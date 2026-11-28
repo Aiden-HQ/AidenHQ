@@ -1,0 +1,94 @@
+// A task's repeat is a Paperclip routine with one trigger per cron line of its plain-English schedule (recurring.ts).
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import pino from "pino";
+import { expect, it } from "bun:test";
+import { BadRequest } from "../src/board.js";
+import type { Issue, Paperclip, Routine } from "../src/paperclip.js";
+import { RecurringSchema, changeRecurring } from "../src/recurring.js";
+import { Store } from "../src/store.js";
+
+type Trigger = NonNullable<Routine["triggers"]>[number];
+function fake() {
+  const routines = new Map<string, Routine & { triggers: Trigger[] }>();
+  let n = 0;
+  const pc = {
+    companyId: "c1",
+    routine: async (id: string) => routines.get(id)!,
+    updateIssue: async () => {},
+    request: async (method: string, path: string, body: Record<string, unknown>) => {
+      let m: RegExpExecArray | null;
+      if (method === "POST" && path === "/api/companies/c1/routines") {
+        const r = { id: `r${++n}`, title: String(body.title), status: String(body.status), triggers: [] as Trigger[] };
+        routines.set(r.id, r);
+        return r;
+      }
+      if ((m = /^\/api\/routines\/([^/]+)\/triggers$/.exec(path)) && method === "POST") routines.get(m[1]!)!.triggers.push({ id: `t${++n}`, kind: "schedule", enabled: true, label: String(body.label), cronExpression: String(body.cronExpression), timezone: String(body.timezone), nextRunAt: "2026-12-01T04:00:00Z" });
+      else if ((m = /^\/api\/routine-triggers\/([^/]+)$/.exec(path)) && method === "PATCH") Object.assign([...routines.values()].flatMap((r) => r.triggers).find((t) => t.id === m![1])!, body.cronExpression ? { cronExpression: body.cronExpression, timezone: body.timezone, enabled: true } : { enabled: body.enabled });
+      else if ((m = /^\/api\/routines\/([^/]+)$/.exec(path)) && method === "PATCH") Object.assign(routines.get(m[1]!)!, body);
+      return {};
+    },
+  } as unknown as Paperclip;
+  return { pc, routines };
+}
+const issue = { id: "i1", identifier: "WOR-1", status: "todo", assigneeUserId: "me", priority: "medium", labels: [] } as unknown as Issue;
+const ctx = { me: "me", labels: [], assistant: "agent-1" };
+const log = pino({ level: "silent" });
+const set = (pc: Paperclip, store: Store, schedule: string) => changeRecurring(pc, store, ctx, issue, RecurringSchema.parse({ action: "set", schedule }), "Asia/Dubai", "12h", log);
+
+it("a schedule is one routine with a trigger per cron line, edited in place", async () => {
+  const { pc, routines } = fake();
+  const store = new Store(":memory:");
+  const v = await set(pc, store, "every weekday at 8am");
+  expect(routines.size).toBe(1);
+  const r = [...routines.values()][0]!;
+  expect(r.triggers.map((t) => [t.label, t.cronExpression, t.timezone])).toEqual([["repeats", "0 8 * * 1-5", "Asia/Dubai"]]);
+  expect(v).toMatchObject({ summary: "Mon–Fri at 8:00 AM", schedule: "every weekday at 8am", paused: false, nextRunAt: "2026-12-01T04:00:00Z" });
+
+  await set(pc, store, "weekdays at 5:30, 12:00 and 16:00");
+  expect(routines.size).toBe(1);
+  expect(r.triggers.filter((t) => t.enabled).map((t) => [t.label, t.cronExpression])).toEqual([["repeats#1", "30 5 * * 1-5"], ["repeats#2", "0 12,16 * * 1-5"]]);
+  expect(store.recurring("i1")).toMatchObject({ routineId: r.id, crons: ["30 5 * * 1-5", "0 12,16 * * 1-5"] });
+
+  // Back to one line: the old trigger is turned on again, the extra ones off, and a pause stays a pause.
+  await changeRecurring(pc, store, ctx, issue, { action: "pause" }, "Asia/Dubai", "12h", log);
+  await set(pc, store, "every Monday at 9:00");
+  expect(r.status).toBe("paused");
+  expect(r.triggers.filter((t) => t.enabled).map((t) => [t.label, t.cronExpression])).toEqual([["repeats", "0 9 * * 1"]]);
+});
+
+it("a repeat the owner gave no time for runs at 07:00, and monthly or weekly names need their day", async () => {
+  const { pc, routines } = fake();
+  const store = new Store(":memory:");
+  const v = await set(pc, store, "every Monday");
+  expect(v).toMatchObject({ summary: "Every Monday at 7:00 AM" });
+  expect([...routines.values()][0]!.triggers.map((t) => t.cronExpression)).toEqual(["0 7 * * 1"]);
+  await expect(set(pc, store, "monthly at 9am")).rejects.toMatchObject({ message: expect.stringMatching(/monthly schedule needs the day/) });
+  await expect(set(pc, store, "weekly at 9am")).rejects.toMatchObject({ message: expect.stringMatching(/weekly schedule needs the weekday/) });
+});
+
+it("a schedule it can't read is a 400 with the reason and two examples that work", async () => {
+  const { pc, routines } = fake();
+  const store = new Store(":memory:");
+  const err = await set(pc, store, "every 10 minutes").catch((e) => e);
+  expect(err).toBeInstanceOf(BadRequest);
+  expect(err.message).toMatch(/at most every 15 minutes.*Try "every 15 minutes" or "every 30 minutes on weekdays/);
+  expect(routines.size).toBe(0);
+});
+
+it("repeats stored with a cadence become their cron text, so their next runs stay where they are", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "repeats-")), "board.db");
+  const db = new DatabaseSync(path);
+  db.exec("CREATE TABLE repeats (issue_id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, cadence TEXT NOT NULL, time TEXT NOT NULL, anchor INTEGER NOT NULL, repos TEXT NOT NULL)");
+  const put = db.prepare("INSERT INTO repeats VALUES (?, ?, ?, ?, ?, ?)");
+  put.run("a", "ra", JSON.stringify({ kind: "weekly", weekday: "monday", interval: 1 }), "07:00", 11, "[]");
+  put.run("b", "rb", JSON.stringify({ kind: "monthly_day", day: 5, interval: 3 }), "09:30", 2, '["acme/web"]');
+  put.run("c", "rc", JSON.stringify({ kind: "monthly_weekday", nth: 1, weekday: "friday", interval: 1 }), "08:00", 11, "[]");
+  db.close();
+  const store = new Store(path);
+  expect(store.recurring("a")).toEqual({ routineId: "ra", schedule: "0 7 * * 1", crons: ["0 7 * * 1"], repos: [] });
+  expect(store.recurring("b")).toEqual({ routineId: "rb", schedule: "30 9 5 2,5,8,11 *", crons: ["30 9 5 2,5,8,11 *"], repos: ["acme/web"] });
+  expect(store.recurring("c")?.crons).toEqual(["0 8 1-7 * 5"]);
+});

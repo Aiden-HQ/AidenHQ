@@ -349,7 +349,7 @@ function TaskDrawer({ item, board, mergeTargets, onClose, onDone, onDismiss, onM
   const owner = person(board.assignees, card.assignee);
   const filer = person(board.assignees, card.filedBy);
   const project = board.projects?.find((x) => x.id === card.projectId)?.name;
-  const next = issue?.recurring?.nextRun;
+  const next = issue?.recurring?.nextRunAt;
   const cells: [string, React.ReactNode][] = [
     ["Assignee", <Who a={owner} />],
     ["Project", project && <ProjectChip name={project} />],

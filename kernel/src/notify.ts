@@ -45,8 +45,12 @@ const blank = (text: unknown) => silentReply(String(text ?? "").replace(/<!--[\s
 const loopback = (ip: string) => /^127\./.test(ip) || ip === "::1" || ip === "0.0.0.0" || ip === "localhost";
 
 const TAKE_LEASE_MS = 2 * 60_000;
-/** The push test (onboarding's "Send a test"): one fixed decision card whose buttons do nothing (`inert`). */
-export const TEST_MESSAGE = { kind: "decision", text: "Test from AidenHQ: this is how a decision reaches you. The buttons do nothing.", inert: ["Looks good", "Not now"] } as const;
+/**
+ * The push test (onboarding's "Send a test"): one fixed message whose buttons do nothing (`inert`). Its words claim only what
+ * every channel carries — a message — so a channel that takes messages but not approval cards (Slack) doesn't read as if
+ * decisions arrived there; such a transport adds its own `note` to the test's answer (post()).
+ */
+export const TEST_MESSAGE = { kind: "decision", text: "Test from AidenHQ: this is how messages from AidenHQ reach you. The buttons do nothing.", inert: ["Looks good", "Not now"] } as const;
 /** An owner message nobody acknowledged in a week (no router installed): dropped, and logged. */
 const KEEP_MS = 7 * 86_400_000;
 
@@ -64,7 +68,7 @@ export function createNotify({ db, modules, secret, resolver, extra = () => [], 
   db.exec(`CREATE TABLE IF NOT EXISTS owner_notify (id INTEGER PRIMARY KEY, msg TEXT NOT NULL);`);
   const cols = new Set((db.prepare("PRAGMA table_info(owner_notify)").all() as { name: string }[]).map((c) => c.name));
   for (const c of ["at", "taken"]) if (!cols.has(c)) db.exec(`ALTER TABLE owner_notify ADD COLUMN ${c} INTEGER`);
-  async function post(to: string, message: unknown): Promise<{ sent: boolean; off?: true; reason?: string }> {
+  async function post(to: string, message: unknown): Promise<{ sent: boolean; off?: true; reason?: string; note?: string }> {
     // The one send to a transport: a message with no words never goes (answered as sent, so the router doesn't retry it).
     if (blank((message as { text?: unknown } | null)?.text)) {
       log("owner message with no words not sent", { to });
@@ -86,10 +90,12 @@ export function createNotify({ db, modules, secret, resolver, extra = () => [], 
         const req = http.request({ host: target.host, port: target.port, path: target.path, method: "POST", timeout: 30_000, headers: { host: new URL(url).host, authorization: `Bearer ${key}`, "content-type": "application/json", "content-length": data.length } }, (res) => {
           let text = "";
           res.setEncoding("utf8").on("data", (c) => { if (text.length < 100_000) text += c; }).on("end", () => {
-            let j: { sent?: unknown; off?: unknown } = {};
+            let j: { sent?: unknown; off?: unknown; note?: unknown } = {};
             try { j = JSON.parse(text); } catch { /* not sent */ }
             // off: the channel isn't set up (no bot, nobody paired), so there is nothing to retry there.
-            resolve(res.statusCode === 200 && j.sent === true ? { sent: true } : { sent: false, ...(j.off === true ? { off: true as const } : {}), reason: `the transport answered ${res.statusCode}` });
+            // `note`: what the transport says of this kind of message (the test's: whether approvals arrive here too).
+            const note = typeof j.note === "string" && j.note.trim() ? { note: j.note.trim().slice(0, 200) } : {};
+            resolve(res.statusCode === 200 && j.sent === true ? { sent: true, ...note } : { sent: false, ...(j.off === true ? { off: true as const } : {}), reason: `the transport answered ${res.statusCode}` });
           });
         });
         req.on("timeout", () => req.destroy(new Error("timeout")));
@@ -140,7 +146,7 @@ export function createNotify({ db, modules, secret, resolver, extra = () => [], 
      * The push test (the board's key): the fixed test card to exactly `to`'s transport, its own answer back. Never queued for
      * the router (no owner_notify row), never retried, never routed elsewhere.
      */
-    test(b: { to?: unknown }): Promise<{ sent: boolean; off?: true; reason?: string }> {
+    test(b: { to?: unknown }): Promise<{ sent: boolean; off?: true; reason?: string; note?: string }> {
       if (typeof b?.to !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(b.to)) throw fail(400, "bad_request", "send {to: a channel module}");
       return post(b.to, TEST_MESSAGE);
     },

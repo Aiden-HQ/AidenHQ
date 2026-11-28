@@ -187,3 +187,16 @@ it("a card the kernel queued reaches the transport with its card, the silent cha
   expect((await notify(d, { kind: "decision", text: "Approval needed · WOR-2: Push x.", dedupe_key: `card:${card.id}:d`, card })).sent).toBe(true);
   expect(sent).toEqual([{ to: "channel-telegram", m: { kind: "decision", text: "Approval needed · WOR-2: Push x.", card } }]);
 });
+
+it("a waiting card is retried past a day, on the channels as ordered now, until a channel takes it", async () => {
+  const sent: string[] = [];
+  let up = false;
+  const d: Deps = { store: openStore(":memory:"), transports: ["channel-telegram"], send: async (to) => (up ? (sent.push(to), { sent: true }) : { sent: false }) };
+  const card = { id: "k-0123456789abcdef", identifier: "WOR-2", sentence: "Push x.", url: "https://board.example/#/approvals/k-0123456789abcdef" };
+  const t0 = Date.now();
+  expect(await notify(d, { kind: "decision", text: "Approval needed · WOR-2: Push x.", card }, undefined, t0)).toMatchObject({ queued: true });
+  d.transports = ["channel-push"];
+  up = true;
+  expect(await retry(d, t0 + 2 * 86_400_000)).toBe(1);
+  expect(sent).toEqual(["channel-push"]);
+});

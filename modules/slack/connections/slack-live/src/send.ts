@@ -46,8 +46,11 @@ export async function postMessage(cfg: SlackConfig, payload: Record<string, unkn
   return false;
 }
 
+/** What the push test says of Slack: it takes messages and questions, never approval cards (those go to another channel, else the board). */
+export const TEST_NOTE = "Slack delivers messages and questions here; approval cards go to your next channel, else the board.";
+
 /** One owner message as a Slack DM: off when no bot or no paired owner (owner-channel tries its next channel). */
-export async function transportSend(cfg: SlackConfig, m: Message): Promise<{ sent: boolean; off?: true }> {
+export async function transportSend(cfg: SlackConfig, m: Message): Promise<{ sent: boolean; off?: true; note?: string }> {
   // Slack doesn't render approval cards: off, so the owner's router tries the next channel (else the card stays on the board).
   if (m.card || !cfg.botToken || !cfg.ownerId) return { sent: false, off: true };
   const head = m.head ? `*${escapeMrkdwn(m.head.agent)}* · ${m.head.task}\n` : "";
@@ -55,5 +58,7 @@ export async function transportSend(cfg: SlackConfig, m: Message): Promise<{ sen
   const payload = m.kind === "alert" ? { text: escapeMrkdwn(m.text), blocks: alertBlocks(m.text) }
     : m.inert?.length ? { text, blocks: [{ type: "section", text: { type: "mrkdwn", text } }, { type: "actions", elements: m.inert.slice(0, 3).map((t, i) => ({ type: "button", action_id: `inert:${i}`, text: { type: "plain_text", text: String(t).slice(0, 40) } })) }] }
     : { text };
-  return { sent: await postMessage(cfg, payload).catch(() => false) };
+  const sent = await postMessage(cfg, payload).catch(() => false);
+  // The test's own answer says what Slack doesn't carry: its words alone would read as approval delivery too.
+  return { sent, ...(sent && m.inert?.length ? { note: TEST_NOTE } : {}) };
 }

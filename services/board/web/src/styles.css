@@ -393,6 +393,13 @@ kbd {
 .carried-bar .btn { padding: 2px 8px; font-size: var(--text-xs); box-shadow: none; }
 .auto-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .auto-block { display: grid; gap: 6px; }
+.sched-field { display: grid; gap: 6px; }
+.sched-examples { display: flex; flex-wrap: wrap; gap: 6px; }
+.sched-examples .btn { padding: 2px 8px; font-size: var(--text-xs); box-shadow: none; }
+.sched-preview { margin: 0; font-size: var(--text-xs); line-height: 1.5; color: var(--text); }
+.sched-preview b { font-weight: 600; }
+.sched-bad { color: var(--danger, var(--text)); }
+.sched-bad code { font-family: inherit; font-weight: 600; }
 .prop-value input.narrow, .task-details input.narrow { width: 52px; }
 
 /* ------------------------------------------------------------ agent activity */

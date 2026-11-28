@@ -45,8 +45,8 @@ const MODULE = {
   name: "review-chaser", description: "Chases pull request reviews",
   agents: { chaser: { name: "Chaser", description: "Chases PR reviews until they land", model: "openrouter/acme-model", reports_to: "chief-of-staff", image: "acme/box" } },
   routines: {
-    "chase-daily": { title: "Chase daily", description: "Chase the open reviews.", agent: "chaser", schedules: [{ cron: "5 9 * * *" }] },
-    "digest-for-cos": { title: "Digest for the chief", description: "A digest.", agent: "chief-of-staff", schedules: [{ cron: "7 9 * * *" }] },
+    "chase-daily": { title: "Chase daily", description: "Chase the open reviews.", agent: "chaser", schedules: [{ schedule: "5 9 * * *" }] },
+    "digest-for-cos": { title: "Digest for the chief", description: "A digest.", agent: "chief-of-staff", schedules: [{ schedule: "7 9 * * *" }] },
   },
 };
 

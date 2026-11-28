@@ -35,6 +35,18 @@ export interface McpDeps {
 /** The board's own tools are the model's: a module view in the owner's Claude calls only its page's tools (MCP Apps visibility). */
 const MODEL_ONLY = { ui: { visibility: ["model"] } };
 
+/**
+ * A channel module's id from what the owner MCP's `notify_test` was given: an installed module id as it is, a short name
+ * (`telegram`) as `channel-telegram` when that module is installed, else `<name>` or `channel-<name>` when the catalog has it.
+ * Undefined when no installed channel module answers to it (the caller refuses by name, never as "not set up").
+ */
+export function resolveChannel(installed: string[], asked: string): string | undefined {
+  const want = [asked, `channel-${asked}`];
+  return want.find((n) => installed.includes(n)) ?? want.find((n) => SHORT_CHANNELS[asked] === n);
+}
+/** The short channel names the owner MCP has always advertised, and the module id each is: a name, never a module id. */
+const SHORT_CHANNELS: Record<string, string> = { telegram: "channel-telegram", slack: "slack", whatsapp: "whatsapp", push: "channel-push" };
+
 /** The tools that change something: the HTTP layer asks the kernel afresh about the bearer before running one. */
 export const WRITE_TOOLS = new Set(["ask", "create_task", "update_task", "decide", "change_settings", "update", "notify_test", "set_up_teammate", "finish_onboarding"]);
 
@@ -302,7 +314,7 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "create_task",
-      "A new task. For the owner by default (in a bucket, optionally on a date); with `agent`, that agent is brought onto it with your instructions. `date` schedules it; `recurring` repeats it (the board's recurring body: {action:'set', cadence:{kind:'weekly',weekday:'monday'}, time:'07:00'}).",
+      "A new task. For the owner by default (in a bucket, optionally on a date); with `agent`, that agent is brought onto it with your instructions. `date` schedules it; `recurring` repeats it (the board's recurring body: {action:'set', schedule:'every Monday at 7:00'}; the schedule is plain English or a cron line, no more often than every 15 minutes).",
       { title: z.string().trim().min(1).max(300), description: z.string().max(60_000).default(""), bucket: z.enum(BUCKETS).default("triage"), agent: z.string().max(64).optional().describe("Agent key to work on it"), instructions: z.string().max(30_000).optional().describe("What the agent should do; defaults to the description"), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), recurring: z.record(z.string(), z.unknown().optional()).optional() },
       { identifier: z.string(), id: z.string() },
       "write",
@@ -466,14 +478,20 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "notify_test",
-      "Send one fixed test message through one channel only (telegram, slack, whatsapp or push: the phone app), as onboarding's Send a test does, and return that channel's own answer: `sent`, or why not (`reason`). Use it after the owner picks where the team reaches them.",
-      { transport: z.enum(["telegram", "slack", "whatsapp", "push"]) },
-      { sent: z.boolean(), reason: z.string().optional() },
+      "Send one fixed test message through one channel module only, as onboarding's Send a test does, and return that channel's own answer: `sent`, or why not (`reason`), and its `note` when the channel says something of the message kind (Slack takes messages and questions but shows no approval cards). `transport` is a channel module's id (`channel-telegram`, `slack`, or any installed channel), or its short name (`telegram`, `slack`, …). Use it after the owner picks where the team reaches them.",
+      { transport: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).describe("A channel module id, or its short name: telegram, slack, …") },
+      { sent: z.boolean(), reason: z.string().optional(), note: z.string().optional() },
       "write",
       async (a) => {
-        const r = (await d.accountRoute("POST", "/api/notify/test", { transport: ({ telegram: "channel-telegram", slack: "slack", whatsapp: "whatsapp", push: "channel-push" } as Record<string, string>)[a.transport as string] }, req)) as { sent: boolean; off?: true; reason?: string };
+        // The channel's module id: any installed channel module by its id or short name (`telegram` is `channel-telegram`).
+        const modules = ((await call("GET", "/api/modules").catch(() => ({ modules: [] }))).modules ?? []) as { name: string; channel?: { transport?: boolean } }[];
+        const ids = modules.filter((m) => m.channel?.transport).map((m) => m.name);
+        const to = resolveChannel(ids, a.transport);
+        // A name no installed channel module answers to is refused by name: it must not read as a channel that isn't set up.
+        if (!to) throw new Error(`there is no channel module ${a.transport} installed${ids.length ? `: ${ids.join(", ")}` : ": none declares providers.channel.transport"}`);
+        const r = (await d.accountRoute("POST", "/api/notify/test", { transport: to }, req)) as { sent: boolean; off?: true; reason?: string; note?: string };
         const reason = r.sent ? undefined : r.off ? `${a.transport} isn't set up yet (see connect)` : (r.reason ?? "it wasn't delivered");
-        return out(r.sent ? `Sent through ${a.transport}.` : `Not sent: ${reason}.`, { sent: r.sent, ...(reason ? { reason } : {}) });
+        return out(r.sent ? `Sent through ${a.transport}.${r.note ? ` ${r.note}` : ""}` : `Not sent: ${reason}.`, { sent: r.sent, ...(reason ? { reason } : {}), ...(r.note ? { note: r.note } : {}) });
       },
     );
 

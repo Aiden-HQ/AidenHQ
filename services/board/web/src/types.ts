@@ -42,7 +42,7 @@ export interface Card {
   createdAt: string;
   activityAt: string;
   scheduled?: { date: string; bucket: Bucket };
-  recurring?: { summary: string; nextRun: string | null; paused: boolean };
+  recurring?: { summary: string; nextRunAt: string | null; paused: boolean };
   /** In Today: workdays carried over unfinished. */
   carried?: number;
   /** An agent is working on it now, or the runner has it queued. */
@@ -230,21 +230,14 @@ export interface RosterAgent {
   lastRunStatus: string | null;
 }
 
-export const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] as const;
-export type Weekday = (typeof WEEKDAYS)[number];
-export type Cadence =
-  | { kind: "weekly"; weekday: Weekday; interval: number }
-  | { kind: "monthly_day"; day: number | "last"; interval: number }
-  | { kind: "monthly_weekday"; nth: number | "last"; weekday: Weekday; interval: number };
-
 export interface RecurringView {
+  /** The schedule in words. */
   summary: string;
-  cadence: Cadence;
-  time: string;
+  /** As the owner wrote it. */
+  schedule: string;
   repos: string[];
   paused: boolean;
-  nextRun: string | null;
-  upcoming: string[];
+  nextRunAt: string | null;
 }
 
 /** The install's spend against its two limits (the owner's day and month: midnight in the owner's timezone). */
@@ -753,7 +746,7 @@ export type SettingChange =
   | { kind: "setting"; key: string; value: unknown }
   | { kind: "agent"; agent: string; field: "model" | "reasoning_effort" | "heartbeat" | "max_parallel" | "name"; value: string | number | boolean }
   | { kind: "module"; name: string; on: boolean }
-  | { kind: "routine"; routine: string; field: "schedules"; value: { cron: string; timezone?: string; label?: string }[] }
+  | { kind: "routine"; routine: string; field: "schedules"; value: { schedule: string; timezone?: string; label?: string }[] }
   | { kind: "routine"; routine: string; field: "model"; value: string | null }
   | { kind: "rules"; agent: string; text: string }
   | { kind: "handbook"; agent: string; text: string }
@@ -858,6 +851,8 @@ export interface SettingsData {
   approvals: { pending: number };
   /** Release updates (services/board/src/settings.ts UpdatesView); null when the instance pins its product by hand. */
   updates: UpdatesData | null;
+  /** Every installed channel module's id: what Message channels can list (the default order is not a catalog). */
+  channels: string[];
 }
 export interface UpdatesData {
   current: { name: string; product: string } | null;
@@ -981,4 +976,4 @@ export type HomeStart = { nextUp: HireRow | null; more: Pick<HireRow, "key" | "n
 /** One device the owner gets push notifications on (GET /api/push). */
 export interface PushDevice { id: string; label: string; created: string; last_ok: string | null }
 /** POST /api/notify/test {transport}: the transport's own answer. */
-export interface NotifyTestResult { sent: boolean; off?: true; reason?: string }
+export interface NotifyTestResult { sent: boolean; off?: true; reason?: string; /** What the channel says of this message kind (Slack: messages only, no approval cards). */ note?: string }

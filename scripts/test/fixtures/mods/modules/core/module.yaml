@@ -15,4 +15,4 @@ connections:
 agents:
   boss: { connections: { tasks: [t] } }
 routines:
-  daily: { title: Daily, agent: boss, description: "Today is {{date}}", schedules: [ { cron: "0 9 * * *", timezone: "${settings.timezone}", label: m } ] }
+  daily: { title: Daily, agent: boss, description: "Today is {{date}}", schedules: [ { schedule: "0 9 * * *", timezone: "${settings.timezone}", label: m } ] }

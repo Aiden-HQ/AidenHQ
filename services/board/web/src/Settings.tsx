@@ -194,7 +194,7 @@ function Pane({ cat, data, conns, session, onSignIn, can, checking, check }: { c
         </Page>
       );
     case "notifications":
-      return <NotificationsPage rows={rows("notifications")} all={data.settings} conns={conns} owner={session?.account?.owner === true} onSignIn={onSignIn} />;
+      return <NotificationsPage rows={rows("notifications")} all={data.settings} conns={conns} installed={data.channels ?? []} owner={session?.account?.owner === true} onSignIn={onSignIn} />;
     case "autonomy":
       return <AutonomyPage data={data} card={card("autonomy", { autonomy: { sub: "How much of Tier 1 the AI reviewer decides.", labels: { off: "Off", tier0: "Tier 0", full: "Full" } } })} />;
     case "spend":
@@ -304,14 +304,18 @@ function OrderControl({ value, set, candidates, ready }: { value: string[]; set:
   );
 }
 
-function NotificationsPage({ rows, all, conns, owner, onSignIn }: { rows: SettingRow[]; all: SettingRow[]; conns: ConnectionsData | null; owner: boolean; onSignIn: () => void }) {
+function NotificationsPage({ rows, all, conns, installed, owner, onSignIn }: { rows: SettingRow[]; all: SettingRow[]; conns: ConnectionsData | null; installed: string[]; owner: boolean; onSignIn: () => void }) {
   // Each channel module's health says which of its channels are set up, by channel id (the module name minus `channel-`:
   // channel-telegram: telegram, voice; channel-push: push; slack: slack).
   const probes = (conns?.connections ?? []).map((c) => c.probe?.channels).filter(Boolean);
   const channels = probes.length ? (Object.assign({}, ...probes) as Record<string, boolean>) : undefined;
   const ready = (id: string) => (channels ? Boolean(channels[id.replace(/^channel-/, "")]) : undefined);
   const transports = rows.find((r) => r.key === "notify_transports");
-  const candidates = [...new Set([...[transports?.default].flat(), ...[transports?.value].flat()].filter((x): x is string => typeof x === "string"))];
+  // Every channel offered: each installed channel module (the catalog's, never the default order as a catalog) and the
+  // saved order, so a channel the owner saved before removing its module stays visible to remove. A compile from before the
+  // catalog carried channels has none: the default order stands in, as the picker offered before.
+  const offered = installed.length ? installed : ([transports?.default] as unknown[]).flat().filter((x): x is string => typeof x === "string");
+  const candidates = [...new Set([...offered, ...([transports?.value] as unknown[]).flat()].filter((x): x is string => typeof x === "string"))];
   const opts: Record<string, RowOpts> = {
     notify_transports: { sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={(v as string[]) ?? []} set={set} candidates={candidates} ready={ready} /> },
     notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },
