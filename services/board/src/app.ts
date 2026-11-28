@@ -2489,7 +2489,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     },
     { method: "GET", path: /^\/api\/modules$/, handle: async () => ({ modules: moduleStates(readFileSync(process.env.BOARD_MODULES_FILE ?? "/config/modules.json", "utf8")), advisories: await records.advisories().catch(() => []) }) },
     // Browse, marketplaces and an agent's grants (lane E, src/marketplace.ts), read from the compiled catalog and config.
-    { method: "GET", path: /^\/api\/modules\/browse$/, handle: async (_m, _b, url) => browseModules(readSources(settingsFiles()).catalog, url.searchParams.get("q") ?? "", url.searchParams.get("kind") ?? "", await connectedOf(), await library.states()) },
+    // A recipe's schedule runs in the instance's zone (compile's default): the Library previews its first run there.
+    { method: "GET", path: /^\/api\/modules\/browse$/, handle: async (_m, _b, url) => { const b = browseModules(readSources(settingsFiles()).catalog, url.searchParams.get("q") ?? "", url.searchParams.get("kind") ?? "", await connectedOf(), await library.states()); return { modules: b.modules.map((m) => (m.kind === "recipe" ? { ...m, timezone: opts.timezone } : m)) }; } },
     { method: "GET", path: /^\/api\/scheduled$/, handle: async () => ({ scheduled: await scheduledData() }) },
     // The Library (library-install.ts): an entry's install plan from the kernel, and the owner's install of the plan he read.
     {

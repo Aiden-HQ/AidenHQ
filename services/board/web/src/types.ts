@@ -886,8 +886,9 @@ export interface BrowseModule {
   group?: "start-your-day" | "code" | "follow-ups" | "meetings" | "week";
   /** A sample of what the owner receives. */
   sample?: string;
-  /** The recipe's routine schedule, as written in its manifest. */
+  /** The recipe's routine schedule, as written in its manifest, and the zone it runs in (the instance's). */
   schedule?: string;
+  timezone?: string;
   needs: LibraryNeed[];
   /** The last Library install of this entry, while it is under way or stopped. */
   install?: { state: "review" | "applying" | "active" | "failed"; identifier: string; error?: string };

@@ -53,9 +53,9 @@ const connectWord = (n: LibraryNeed) => (n.installed === false ? "Install" : "Co
 const whenOf = (m: BrowseModule): { words: string; perDay: number; first?: string } | undefined => {
   const p = m.schedule ? parseSchedule(m.schedule, clockFormat()) : undefined;
   if (!p || isRefusal(p)) return undefined;
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const next = nextRuns(p.crons, zone, new Date(), 1)[0];
-  return { words: cap(p.words), perDay: p.perDay, ...(next ? { first: runTime(next.toISOString(), zone) } : {}) };
+  // The first run is found in the zone it runs in, and shown in the viewer's own.
+  const next = m.timezone ? nextRuns(p.crons, m.timezone, new Date(), 1)[0] : undefined;
+  return { words: cap(p.words), perDay: p.perDay, ...(next ? { first: runTime(next.toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone) } : {}) };
 };
 
 const STAGE_WORD: Record<Install["state"], string> = { review: "In review", applying: "Applying", active: "Active", failed: "Install failed" };
