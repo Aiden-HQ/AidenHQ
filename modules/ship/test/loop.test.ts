@@ -464,7 +464,8 @@ test("red checks whose job never started are re-run once at the head, with no wa
 // fix wake only when the check is still red after that one re-run.
 test("a red required job is re-run once per head before its task is woken; still red after the re-run, the fix wake follows", async (t) => {
   const c = await rig(t, { redRerun: true });
-  c.set([c.agentPr(6, redPr(6))]);
+  // Two failed jobs of one workflow run: one request re-runs both (a second job request would be refused while the run goes again).
+  c.set([c.agentPr(6, { commits: { nodes: [{ commit: { statusCheckRollup: redNodes(["test", "lint"]) } }] } })]);
   await c.watch.tick(); await c.watch.tick();
   const asks = () => c.gh.filter((g) => g === "POST /repos/acme/app/actions/runs/500/rerun-failed-jobs").length;
   assert.equal(asks(), 1, "the red job's run is re-run once at the head");
@@ -479,7 +480,7 @@ test("a red required job is re-run once per head before its task is woken; still
   await c.watch.tick(); await c.watch.tick();
   assert.equal(asks(), 1, "never re-run twice at one head");
   assert.equal(c.woke.length, 1, "still red after the re-run: the task is woken to fix it");
-  assert.match(c.woke[0].text, /pull\/6: required checks are red at head h6: `test`/);
+  assert.match(c.woke[0].text, /pull\/6: required checks are red at head h6: `test`, `lint`/);
 });
 
 // A check run GitHub left in_progress while its Actions job finished: the job is re-run at its source, once per head, so
