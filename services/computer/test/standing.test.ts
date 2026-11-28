@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Jobs, jobEnvFile, standingMounts } from "../lib.ts";
+import { CLAUDE_BOX, Jobs, claudeBoxArgs, claudeLoginMount, jobEnvFile, standingMounts } from "../lib.ts";
 import type { Box } from "../lib.ts";
-import { SESSION_STOP, Standing } from "../standing.ts";
+import { ClaudeBox, ON_DEMAND_MS, SESSION_STOP, Standing } from "../standing.ts";
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "standing-"));
@@ -113,4 +113,37 @@ test("a lapsed lease drops only itself", async () => {
   assert.equal(t.jobs.byKernelToken("ahqj_PEN-2.sig")!.container, b.container);
   assert.equal(t.jobs.renew(a.container, { issueId: "i-PEN-1", gen: 1, lease: a.lease }), undefined, "a stopped lease renews nothing");
   t.done();
+});
+
+test("the claude box follows the provider, and the model step can start it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-box-"));
+  let state = "missing";
+  const calls: string[][] = [];
+  const docker = async (args: string[]) => {
+    calls.push(args);
+    if (args[0] === "inspect") return state === "missing" ? { exitCode: 1, stdout: "", stderr: "Error: No such object: aidenhq-claude" } : { exitCode: 0, stdout: `${state}\n`, stderr: "" };
+    if (args[0] === "run") state = "running";
+    if (args[0] === "rm") state = "missing";
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+  const loginDir = join(dir, "claude-login");
+  const box = new ClaudeBox({ docker, name: CLAUDE_BOX, log: () => {}, runArgs: async () => claudeBoxArgs({ image: "sha256:img", network: "net", limits: { memory: "1g", cpus: 1, shm: "64m", pids: 64 }, resolvConf: join(dir, "resolv.conf"), loginDir }) });
+  const runs = () => calls.filter((c) => c[0] === "run");
+  await box.tick("openrouter", 0);
+  assert.equal(runs().length, 0, "not on another provider");
+  await box.tick("claude", 0);
+  await box.tick("claude", 60_000);
+  assert.equal(runs().length, 1, "started once, kept");
+  const run = runs()[0]!;
+  assert.ok(run.includes(`${loginDir}:/claude`) && run.includes("CLAUDE_CONFIG_DIR=/claude") && run.includes("--runtime=runsc"));
+  assert.ok(run.indexOf("CLAUDE_CONFIG_DIR=/claude") < run.indexOf("sha256:img"), "env before the image");
+  await box.tick("openrouter", 120_000);
+  assert.equal(state, "missing", "gone when the provider isn't claude");
+  await box.ensure(200_000);
+  await box.tick("openrouter", 200_000 + ON_DEMAND_MS - 1);
+  assert.equal(state, "running", "the model step's start holds a while");
+  assert.throws(() => claudeLoginMount(loginDir), /isn't signed in/);
+  writeFileSync(join(loginDir, ".credentials.json"), "");
+  assert.equal(claudeLoginMount(loginDir), `${loginDir}:/claude-login`);
+  rmSync(dir, { recursive: true, force: true });
 });

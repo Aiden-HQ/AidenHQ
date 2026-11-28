@@ -130,6 +130,10 @@
       "source": "./models-chatgpt"
     },
     {
+      "name": "models-claude",
+      "source": "./models-claude"
+    },
+    {
       "name": "models-openrouter",
       "source": "./models-openrouter"
     },
@@ -217,6 +221,7 @@
     "memory",
     "model-tools",
     "models-chatgpt",
+    "models-claude",
     "models-openrouter",
     "owner-channel",
     "platform",

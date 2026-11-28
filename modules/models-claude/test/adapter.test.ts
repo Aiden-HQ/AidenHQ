@@ -1,0 +1,156 @@
+// The Claude provider against a stand-in `claude` (fake-claude.ts) run where the box would run it: sign-in from a fresh
+// install to connected, the Responses stream the gateway and the SDK reader take, the one warm slot, the envelope's one
+// repair, and a plan limit.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { createAdapter, kindOf } from "../src/adapter.ts";
+import { createSignin } from "../src/signin.ts";
+import { respond } from "../../../kernel/sdk/src/responses.ts";
+
+const fake = join(import.meta.dirname, "fake-claude.ts");
+function deps() {
+  const vault = new Map<string, string>();
+  const spawns: { argv: string[]; at: number; pid: number; env?: Record<string, string> }[] = [];
+  return {
+    vault, spawns,
+    secret: (n: string) => vault.get(n) ?? "",
+    saveSecret: (n: string, v: string) => void vault.set(n, v),
+    env: (_n: string, d: string) => d,
+    log: () => {},
+    now: Date.now,
+    boxSpawn: (box: string, argv: string[], env?: Record<string, string>) => {
+      assert.equal(box, "aidenhq-claude");
+      const c = spawn(process.execPath, [fake, ...argv], { stdio: "pipe" });
+      spawns.push({ argv, at: Date.now(), pid: c.pid!, ...(env ? { env } : {}) });
+      return c;
+    },
+  };
+}
+const lane = (text: string) => ({ model: "sonnet", reasoning: { effort: "medium" }, stream: true, store: false, input: [{ role: "user", content: text }], tools: [{ type: "function", name: "tasks_list", description: "List tasks", parameters: { type: "object", properties: {} } }] });
+const call = (a: ReturnType<typeof createAdapter>, body: Record<string, unknown>) => a.invoke("responses", body, { signal: new AbortController().signal, headers: {} });
+const fetchVia = (a: ReturnType<typeof createAdapter>): typeof fetch => (async (_u: unknown, init?: RequestInit) => call(a, JSON.parse(String(init!.body)))) as typeof fetch;
+
+test("fresh install to connected (claude)", async () => {
+  const d = deps();
+  let started = 0;
+  const s = createSignin(d, { startBox: async () => void started++ });
+  assert.equal(s.signedIn(), false);
+  const b = await s.begin("owner", "https://board");
+  assert.deepEqual(b, { url: "https://claude.ai/oauth/authorize?code=true&state=s1", paste: "code" });
+  assert.equal(started, 1, "the claude box is started first");
+  const bad = await s.finish("owner", "nope nope");
+  assert.equal(bad.ok, false);
+  assert.deepEqual(await s.finish("owner", "GOODCODE#state"), { ok: true, account: "owner@example.com" });
+  assert.equal(s.signedIn(), true);
+  assert.equal(d.vault.get("claude_account"), "owner@example.com", "only the account's address is kept");
+  assert.equal(createAdapter(d).unready(), undefined);
+  assert.ok(d.spawns.some((x) => x.argv.join(" ") === "claude auth status --json"));
+  assert.ok(d.spawns.every((x) => !x.argv.includes("--bare")));
+});
+
+test("no code reads the Claude login", () => {
+  const root = join(import.meta.dirname, "../../..");
+  const hits: string[] = [];
+  const walk = (dir: string) => {
+    for (const n of readdirSync(dir)) {
+      if (n === "node_modules" || n.startsWith(".") || n === "test") continue;
+      const p = join(dir, n);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (/\.(ts|mjs|js|sh)$/.test(n) && /(readFile|createReadStream|\bcat\b|\bcp\b)[^\n]*\.credentials\.json/.test(readFileSync(p, "utf8"))) hits.push(p);
+    }
+  };
+  for (const d of ["kernel", "modules", "services"]) walk(join(root, d));
+  assert.deepEqual(hits, []);
+});
+
+test("a plain answer streams through the SDK reader, with its usage", async () => {
+  const a = createAdapter(deps());
+  let streamed = "";
+  const r = await respond({ url: "http://gw/api/v1", headers: {}, model: "sonnet", input: [{ role: "user", content: "hi" }], fetchFn: fetchVia(a), onText: (t) => (streamed += t) });
+  assert.equal(r.text, "OK");
+  assert.equal(streamed, "OK");
+  assert.deepEqual(r.usage, { input: 105, cached: 40, output: 7, costUsd: 0.0123, model: "claude-sonnet-5-5" });
+  const res = await call(a, { model: "sonnet", input: "hi" });
+  assert.match(res.headers.get("content-type") ?? "", /event-stream/);
+  // The gateway's ledger reads the completed response: its own id (the ledger key), and usage with the cost in it.
+  const done = (await res.text()).split("\n\n").map((e) => e.split("\n").find((l) => l.startsWith("data: "))?.slice(6)).filter(Boolean).map((d) => JSON.parse(d!)).find((e) => e.type === "response.completed");
+  assert.match(done.response.id, /^resp_/);
+  assert.deepEqual(done.response.usage, { input_tokens: 145, input_tokens_details: { cached_tokens: 40 }, output_tokens: 7, cost: 0.0123 });
+  a.close?.();
+});
+
+test("function calls and an envelope's streamed final, with an image", async () => {
+  const a = createAdapter(deps());
+  const r = await respond({ url: "http://gw/api/v1", headers: {}, model: "sonnet", input: [{ role: "user", content: "CALLTOOL" }], tools: [{ name: "tasks_list", description: "", parameters: {}, run: () => "" }], fetchFn: fetchVia(a) });
+  assert.deepEqual(r.calls.map((c) => [c.name, c.arguments]), [["tasks_list", '{"status":"open"}']]);
+  assert.match(r.calls[0]!.id, /^call_/);
+  let streamed = "";
+  const png = "data:image/png;base64,iVBORw0KGgo=";
+  const f = await respond({ url: "http://gw/api/v1", headers: {}, model: "sonnet", input: [{ role: "user", content: "look" }], images: [png], tools: [{ name: "tasks_list", description: "", parameters: {}, run: () => "" }], fetchFn: fetchVia(a), onText: (t) => (streamed += t) });
+  assert.match(f.text, /^pid:\d+ img:1 "q"\n$/);
+  assert.equal(streamed, f.text, "the final text streams as it arrives, escapes decoded");
+  a.close?.();
+});
+
+test("warm process serves one request", async () => {
+  const d = deps();
+  const a = createAdapter(d);
+  assert.equal(await a.probe("sonnet"), true); // a call succeeded: the slot fills
+  const pidOf = async (text: string) => {
+    const t = Date.now();
+    const res = await call(a, lane(text));
+    const body = await res.text();
+    return { t, pid: Number(/pid:(\d+)/.exec(body)![1]) };
+  };
+  await new Promise((r) => setTimeout(r, 300));
+  const one = await pidOf("first"), two = await pidOf("second");
+  assert.notEqual(one.pid, two.pid, "one process per request");
+  for (const r of [one, two]) {
+    const s = d.spawns.find((x) => x.pid === r.pid)!;
+    assert.ok(s.at < r.t, "spawned before its request arrived");
+  }
+  a.close?.();
+});
+
+test("bad envelope repaired once, then billed and never retried", async () => {
+  const d = deps();
+  const a = createAdapter(d);
+  const ok = await call(a, lane("REPAIRME"));
+  assert.equal(ok.status, 200);
+  assert.match(await ok.text(), /pid:/);
+  const before = d.spawns.length;
+  const res = await call(a, { ...lane("ALWAYSBAD"), max_output_tokens: 5000 });
+  assert.equal(res.status, 200);
+  const last = (await res.text()).trim().split("\n\n").pop()!;
+  const ev = JSON.parse(last.split("\n").find((l) => l.startsWith("data: "))!.slice(6));
+  assert.equal(ev.type, "response.incomplete");
+  assert.deepEqual(ev.response.output, []);
+  assert.equal(ev.response.usage.cost, 0.0246, "both tries are billed");
+  const runs = d.spawns.slice(before).filter((s) => s.argv[1] === "-p");
+  assert.ok(runs.length >= 2, "the first try and one repair");
+  assert.equal(runs.at(-1)!.env?.CLAUDE_CODE_MAX_OUTPUT_TOKENS, String(5000 - 7), "the repair fits in what is left of the reservation");
+  await assert.rejects(respond({ url: "http://gw/api/v1", headers: {}, model: "sonnet", input: [{ role: "user", content: "ALWAYSBAD" }], tools: [{ name: "tasks_list", description: "", parameters: {}, run: () => "" }], fetchFn: fetchVia(a) }), (e: { kind?: string }) => e.kind === "other", "a failure to the caller, never retried");
+  a.close?.();
+});
+
+test("limit prefix is quota", async () => {
+  const a = createAdapter(deps());
+  const res = await call(a, { model: "sonnet", input: "LIMIT" });
+  assert.equal(res.status, 429);
+  const e = a.classify(res.status, await res.text());
+  assert.equal(e?.kind, "quota");
+  assert.equal(e?.resetAt, new Date(1796083200 * 1000).toISOString());
+  assert.equal(kindOf("You've hit your weekly limit"), "quota");
+  assert.equal(kindOf("You've hit your Opus limit"), "quota");
+  assert.equal(kindOf("Request rejected (429) · overloaded"), "unavailable");
+  assert.equal(kindOf("You're out of extra usage · resets 3am"), "quota");
+  assert.equal(kindOf("Server is temporarily limiting requests"), "unavailable");
+  assert.notEqual(kindOf("The weekly limit on uploads was raised; your session limit applies"), "quota", "prose that mentions a limit is no plan limit");
+  assert.equal(kindOf("Not logged in · Please run /login"), "auth");
+  assert.equal((await call(a, { model: "haiku", input: "x" })).status, 400, "haiku is not offered");
+  assert.equal(await a.price("responses", ["haiku"]).then((p) => "missing" in p), true);
+  a.close?.();
+});
