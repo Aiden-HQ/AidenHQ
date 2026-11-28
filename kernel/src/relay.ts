@@ -8,10 +8,15 @@ import type { Api } from "./channels.ts";
 import type { Notice } from "./notify.ts";
 
 export type Via = "telegram" | "slack";
+/** The source marker modtasks.ts writes on a task summon.ts filed. */
+const SUMMONED = /<!--\s*source:summon:\S+\s*-->/;
 type C = { body?: unknown; authorUserId?: unknown; authorAgentId?: unknown; deletedAt?: unknown };
 
 /** Where the owner's newest words on a task came from: a channel's label, else the board (undefined). Newest comment first. */
 export function ownerVia(issue: { description?: unknown; createdByUserId?: unknown; createdByAgentId?: unknown }, newestFirst: C[]): Via | undefined {
+  // A summoned task (summon.ts files it under a `summon:` source) answers in the conversation it was summoned in, through
+  // conversation_reply only: nothing of it reaches the owner's own channel, whatever label the owner's words there carry.
+  if (SUMMONED.test(String(issue.description ?? ""))) return undefined;
   const from = (t: string): Via | undefined => (/^\[telegram\b/.test(t) ? "telegram" : /^\[slack\b/.test(t) ? "slack" : undefined);
   for (const c of newestFirst) {
     const body = String(c.body ?? "").trim();

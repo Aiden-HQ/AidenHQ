@@ -65,11 +65,21 @@ export function scope(files: Changed[], ignore: unknown[] = [], prChanged = new 
 
 
 const GUIDES = ["REVIEW.md", "AGENTS.md", "CLAUDE.md"];
-/** The guidance files that apply to `paths`: REVIEW.md, AGENTS.md and CLAUDE.md at the root and in every folder above one of them. */
+/** Rule files CLAUDE.md links to (a repo without them skips them). */
+const ROOT_RULES = ["docs/conventions-design.md", "docs/conventions-safety-delivery.md"];
+/**
+ * The guidance files that apply to `paths`: REVIEW.md, AGENTS.md and CLAUDE.md at the root and in every folder above one of
+ * them, then the root's linked convention files. The root's own rules come first, and the conventions right after them, because
+ * both loaders keep the first ~80k characters they read (review.ts guidance, self-review.ts guides): guidance that applies to
+ * every change must not be the first this budget drops. A PR touching many agent folders otherwise spends the budget on scoped
+ * handbooks before the conventions are reached.
+ */
 export function guidePaths(paths: string[]) {
   const dirs = new Set(["."]);
   for (const p of paths) for (let d = posix.dirname(p); d !== "." && d !== "/"; d = posix.dirname(d)) dirs.add(d);
-  return [...new Set([...dirs].sort().flatMap((d) => GUIDES.map((g) => (d === "." ? g : `${d}/${g}`))))];
+  const root = GUIDES.filter((g) => dirs.has("."));
+  const scoped = [...dirs].filter((d) => d !== ".").sort().flatMap((d) => GUIDES.map((g) => `${d}/${g}`));
+  return [...new Set([...root, ...ROOT_RULES, ...scoped])];
 }
 
 /** The head file's lines for a tracked regular file the review read (never a link out of the tree), else undefined. */

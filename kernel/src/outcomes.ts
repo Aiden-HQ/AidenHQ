@@ -15,7 +15,7 @@ import { createOnce } from "./once.ts";
 import { wrote } from "./cplimit.ts";
 import { signature } from "../../services/paperclip-events/sign.js";
 import { heldRoles } from "./identity.ts";
-import { sanitizeReply } from "../sdk/src/model-text.ts";
+import { sanitizeReply, silentReply } from "../sdk/src/model-text.ts";
 
 const PLUGIN = "aidenhq.events";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -82,7 +82,7 @@ export function createPluginPost({ controlUrl, agentKey, postKey, timeoutMs = 30
 }
 export type PluginPost = ReturnType<typeof createPluginPost>;
 
-export function createOutcomes({ db, plugin, delegates, finish, relay, facts, agentKey = (id) => id, chatTask, task, log = () => {} }: {
+export function createOutcomes({ db, plugin, delegates, finish, snapshot, relay, facts, agentKey = (id) => id, chatTask, task, log = () => {} }: {
   db: DatabaseSync; plugin: PluginPost;
   /** A task as the control plane has it now (undefined when gone): a reply is not posted or relayed on a closed one. */
   task?: (id: string) => Promise<{ status?: string } | undefined>;
@@ -90,8 +90,10 @@ export function createOutcomes({ db, plugin, delegates, finish, relay, facts, ag
   facts?: Facts; agentKey?: (agent: string) => string;
   /** The ids of the agents an agent may hand a child task to (grants `delegate_to`). */
   delegates: (agent: string) => Promise<string[]>;
-  /** The finish gate (checks.ts): a `done` it refuses throws, and nothing is posted. */
-  finish: (task: string) => Promise<void>;
+  /** The finish gate (checks.ts): a `done` it refuses throws, and nothing is posted. `before` is its pre-read snapshot. */
+  finish: (task: string, before?: string[]) => Promise<void>;
+  /** The task's open and running write ids now, taken before this post reads the task. */
+  snapshot?: (task: string) => string[];
   /** A reply, once posted, also goes to the channel the owner wrote from (relay.ts). */
   relay?: (job: { agent: string; task: string }, body: string) => Promise<void>;
   /** The grants table's `chat_task` for an agent: the only task a `listed` post may name (the lane's reply). */
@@ -108,7 +110,8 @@ export function createOutcomes({ db, plugin, delegates, finish, relay, facts, ag
     // markup at the back) never reaches the comment or the owner's channel. The sanitized body is the one `once` keys, posts
     // and relays, so a retry reads the same reply the first call did.
     if (typeof req.body !== "string") throw new OutcomeError(400, "bad-request", "send {kind, body}");
-    const body = req.kind === "reply" ? sanitizeReply(req.body) : req.body;
+    // A reply ending in a NO_REPLY line is the run's note: posted on the task without the sentinel, never relayed to a channel.
+    const { text: body, silent } = req.kind === "reply" ? silentReply(sanitizeReply(req.body)) : { text: req.body, silent: false };
     // Only model-format markup leaves a reply with no words: no comment and no channel copy, as an empty final. A status the
     // caller asked for alongside it (`done`, `blocked`) is still the write, so it is not dropped with the body.
     const wordless = req.kind === "reply" && req.body.trim() !== "" && body.trim() === "";
@@ -128,6 +131,9 @@ export function createOutcomes({ db, plugin, delegates, finish, relay, facts, ag
     // to delete a comment (`post.js` reads, then writes: a window, not a guard). A close landing inside that window is refused
     // by Paperclip at the write itself, and dispatch acknowledges that refusal without paging the owner (#1676). A read that
     // fails is a 502, so the dispatcher's retry decides later; a reply on an open task is never dropped because a read was short.
+    // A done close's finish gate judges writes that were open or running before this post reads the task for its reply:
+    // take the snapshot now, so one rejected during that read still refuses the close.
+    const before = req.status === "done" ? snapshot?.(job.task) : undefined;
     if (req.kind === "reply" && task) {
       let now: { status?: string } | undefined;
       try { now = await task(job.task); } catch (e) { throw new OutcomeError(502, "unknown", `reading task ${job.task} before its reply failed (${(e as Error).message.slice(0, 200)}): try again`); }
@@ -141,7 +147,7 @@ export function createOutcomes({ db, plugin, delegates, finish, relay, facts, ag
     const key = tag(req.turn ? `${job.id}-${createHash("sha1").update(req.turn).digest("hex").slice(0, 16)}` : job.id, req.kind);
     const { value, again } = await once(key, async (retry): Promise<Outcome> => {
       const status = req.status;
-      if (status === "done") await finish(job.task);
+      if (status === "done") await finish(job.task, before);
       const params = { issueId: job.task, tag: key, ...(wordless ? {} : { body }), ...(req.scope ? { scope: req.scope } : {}), ...(retry ? { again: true } : {}), ...(status ? { status } : {}), ...(status === "blocked" ? { blockedBy: req.blockedBy ?? [] } : {}), ...(status === "done" ? { gated: true } : {}), ...(req.child ? { child: req.child, delegateTo: await delegates(job.agent) } : {}) };
       const r = await plugin.post(job.agent, params);
       // A 5xx (502: the plugin is down, or it threw) leaves the key pending: whether it wrote is unknown, and the retry looks.
@@ -159,7 +165,7 @@ export function createOutcomes({ db, plugin, delegates, finish, relay, facts, ag
     });
     // A reply also goes to the channel the owner wrote from: its own once, after the post. A read that fails now fails this call
     // (a 502), so the dispatcher's retry, which gets the post back as it was, relays it then; a 4xx is final.
-    if (req.kind === "reply" && relay && !wordless) {
+    if (req.kind === "reply" && relay && !wordless && !silent) {
       await once(`${key}:relay`, async () => {
         try {
           await relay(job, body);

@@ -132,7 +132,7 @@ settings:
   # Muted groups and channels: `tagged` stores muted groups but triages only messages that tag or reply to you, and skips
   # muted channels; `all` treats muted like unmuted.
   telegram_muted:
-    title: Muted Telegram chats
+    title: Muted chats
     default: tagged
     values: [ tagged, all ]
   # Chat ids never stored or triaged.

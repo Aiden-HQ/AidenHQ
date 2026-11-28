@@ -241,8 +241,8 @@ export function createMerges(d: {
           const rank = contextRank(node);
           const done = key === "check_runs" ? (x.status === "completed" ? String(x.conclusion ?? "").toUpperCase() : undefined) : String(x.state ?? "").toUpperCase();
           out.push(key === "check_runs"
-            ? { name: String(x.name ?? ""), kind: "run", ...(rank !== undefined ? { rank } : {}), status: done, ...(done === "SKIPPED" ? { skipped: true as const } : {}), success: done === "SUCCESS", pending: x.status !== "completed", ok: x.status === "completed" && ["success", "skipped", "neutral"].includes(x.conclusion) }
-            : { name: String(x.context ?? ""), kind: "status", ...(rank !== undefined ? { rank } : {}), status: done, success: done === "SUCCESS", pending: x.state === "pending", ok: x.state === "success" });
+            ? { name: String(x.name ?? ""), kind: "run", ...(rank !== undefined ? { rank } : {}), status: done, ...(done === "SKIPPED" ? { skipped: true as const } : {}), success: done === "SUCCESS", pending: x.status !== "completed", ok: x.status === "completed" && ["success", "skipped", "neutral"].includes(x.conclusion), ...(x.completed_at ? { at: String(x.completed_at) } : {}) }
+            : { name: String(x.context ?? ""), kind: "status", ...(rank !== undefined ? { rank } : {}), status: done, success: done === "SUCCESS", pending: x.state === "pending", ok: x.state === "success", ...(x.created_at ? { at: String(x.created_at) } : {}) });
         }
         if (items.length < 100) break;
       }

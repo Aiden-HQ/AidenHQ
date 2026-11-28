@@ -132,7 +132,7 @@ export function localHost({ root, sources = {}, tasksDir, scratchDir, instanceRe
       if (checkedBase !== undefined && checkedBase !== c.base) throw fail(409, `${changeUrl(repo, n)}: the default branch moved while its checks ran, so their base is no longer the one it would merge onto; asking for the merge again`);
       const def = await defaultBranch(repo);
       const tree = await g(repo, ["merge-tree", "--write-tree", `--merge-base=${c.base}`, c.main, head]).catch((e: { code?: number }) => (e.code === 1 ? "" : Promise.reject(e)));
-      if (!tree) throw fail(409, `${changeUrl(repo, n)} conflicts with ${def} as it is now: rebase it and publish again`);
+      if (!tree) throw fail(409, `${changeUrl(repo, n)} conflicts with ${def} as it is now: merge ${def} into it and publish again`);
       const message = `${String(c.meta.title ?? "").replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 300) || c.meta.branch} (change ${n})\n\n${await g(repo, ["log", "-1", "--format=%B", head])}`;
       const sha = await g(repo, ["commit-tree", tree.split("\n")[0]!, "-p", c.main, "-m", message], { env: IDENTITY });
       // Compare-and-swap on the base ref, and the merged marker, in one transaction: a base that moved under the merge is refused,

@@ -6,6 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { bound, history, review } from "../recipe/review.ts";
+import { guidePaths } from "../recipe/scope.ts";
 import { scrub } from "../recipe/brief.ts";
 
 import { page, tools } from "../recipe/review-tools.ts";
@@ -26,6 +27,18 @@ function box({ head, base, from }) {
 const combo = (p = {}) => JSON.stringify({ engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "high", max_nits: 1, ignore: ["docs/**"], ...p });
 const spec = (p = {}) => ({ repo: "acme/app", head: A, base: B, incremental_from: B, pr: "7", focus: "", combo: combo(), ...p });
 const F = (o) => ({ severity: "important", path: "src/pay.js", line: 2, title: "Refund adds instead of subtracting", failure_scenario: "refund(10, 5) returns 15", why: "w", evidence: "e", fix_brief: "f", ...o });
+
+test("guidePaths keeps the root's rules and conventions before the scoped handbooks the 80k budget can drop", () => {
+  // Both loaders keep the first ~80k characters of guidance (review.ts guidance, self-review.ts guides). A change across many
+  // agent folders must not spend that budget on scoped handbooks before the conventions every change is held to.
+  const paths = ["modules/a/AGENTS.md", "modules/b/AGENTS.md", "modules/c/probes/deep/AGENTS.md"];
+  const got = guidePaths(paths);
+  assert.deepEqual(got.slice(0, 5), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
+  // Then the scoped guides, a folder's parents before it, in sorted order, nothing dropped or repeated.
+  assert.deepEqual(got.slice(5), ["modules/REVIEW.md", "modules/AGENTS.md", "modules/CLAUDE.md", "modules/a/REVIEW.md", "modules/a/AGENTS.md", "modules/a/CLAUDE.md", "modules/b/REVIEW.md", "modules/b/AGENTS.md", "modules/b/CLAUDE.md", "modules/c/REVIEW.md", "modules/c/AGENTS.md", "modules/c/CLAUDE.md", "modules/c/probes/REVIEW.md", "modules/c/probes/AGENTS.md", "modules/c/probes/CLAUDE.md", "modules/c/probes/deep/REVIEW.md", "modules/c/probes/deep/AGENTS.md", "modules/c/probes/deep/CLAUDE.md"]);
+  assert.equal(new Set(got).size, got.length);
+  assert.deepEqual(guidePaths(["README.md"]), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
+});
 
 test("a review: base guidance only, excluded files, finders fanned out, the verifier's confirmations kept at real places", async () => {
   const base = { "src/pay.js": "export const pay = (a) => a;\n", "AGENTS.md": "Money is integer cents.\n", "src/REVIEW.md": "Check rounding.\n", "src/billing/REVIEW.md": "not on the path\n", "src/REVIEW.md": "Check rounding.\n" };

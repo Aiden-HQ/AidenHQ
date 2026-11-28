@@ -51,7 +51,7 @@ settings:
   # The AidenHQ OAuth App's client ID: the device sign-in's client (public, no secret, like `gh`'s). Set it only to sign in
   # through your own OAuth App (device flow enabled); empty: the sign-in says it isn't configured.
   github_oauth_client_id:
-    title: GitHub OAuth client id
+    title: OAuth App client ID
     default: Ov23liJ0rnoi7nCmm4FZ
     pattern: '^[A-Za-z0-9._-]{8,40}$'
   # GitHub's own MCP server: the sign-in's token is its bearer.
@@ -84,12 +84,12 @@ settings:
   # orgs the owner can create repos in; unset, the fleet's repos live in `local`. It survives a disconnect (create_repo then
   # refuses "GitHub isn't connected" rather than switching to `local`).
   github_fleet_org:
-    title: Fleet GitHub org
+    title: Fleet's GitHub org
     pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$'
   # GitHub orgs/users (besides the fleet org) the owner allows: the apps platform builds trusted apps from their repos, and
   # create_repo may create in them.
   github_orgs:
-    title: Allowed GitHub orgs
+    title: Trusted GitHub orgs
     default: []
     pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$'
     # An org added here is trusted for apps, and create_repo may write there.

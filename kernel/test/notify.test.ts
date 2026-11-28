@@ -69,3 +69,15 @@ test("a push test reaches only the named transport and reports its answer", asyn
   // Nothing was queued for the router.
   assert.deepEqual((await k.v1("GET", "/v1/notify/take", undefined, "router-key")).json.messages, []);
 });
+
+test("a message with no words never reaches a transport, queued or sent", async (t) => {
+  const seen = [];
+  const tg = await serve(async (req, res) => { seen.push(JSON.parse(await readBody(req))); res.writeHead(200, { "content-type": "application/json" }).end('{"sent":true}'); });
+  t.after(() => tg.s.close());
+  const modules = { modules: { "owner-channel": { roles: ["kernel.notify"], token: "router_token" }, "channel-telegram": { privileged: ["speaks-as-owner"], channel: { transport: `${tg.url}/transport/send` }, token: "tg_token" } } };
+  const k = await kernel(t, { modules, secrets: { router_token: "router-key", tg_token: "tg-key" } });
+  for (const text of ["", " \n\t", "\n\nNO_REPLY", "<!-- aidenhq-reply -->"]) {
+    assert.deepEqual((await k.v1("POST", "/v1/notify/send", { to: "channel-telegram", message: { kind: "done", text } }, "router-key")).json, { sent: true, reason: "no words: not sent" });
+  }
+  assert.deepEqual(seen, [], "the transport got nothing");
+});

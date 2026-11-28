@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
-import { compile } from "../modules.ts";
+import { compile, READING_MAX } from "../modules.ts";
 import { BUNDLE } from "./bundle.ts";
 
 const product = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -14,14 +14,14 @@ const PRIMER_DOCS = ["primer_create_document", "primer_add_version", "primer_rep
 const settings = { timezone: "UTC", owner_name: "Sam", owner_email: "o@example.com", product_repo: "acme/aidenhq" };
 
 /** An instance with the local module `acme` (agent review-chaser, its `skills`) and its own skill acme.nudge (`skillMeta` frontmatter). */
-function instance({ skills, overrides, skillMeta = "" }: { skills?: string[]; overrides?: object; skillMeta?: string } = {}) {
+function instance({ skills, overrides, skillMeta = "", skillBody = "Nudge kindly.\n" }: { skills?: string[]; overrides?: object; skillMeta?: string; skillBody?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "skills-"));
   const write = (p: string, t: string) => (mkdirSync(dirname(join(dir, p)), { recursive: true }), writeFileSync(join(dir, p), t));
   write("instance.yaml", YAML.stringify({ product: "0".repeat(40), modules: [...BUNDLE, "github"], settings, ...(overrides ? { overrides } : {}) }));
   const def = { name: "Review Chaser", description: "Chases pull requests waiting on review.", reports_to: "chief-of-staff", model: "~deepseek/deepseek-flash-latest", connections: { primer: PRIMER_DOCS, github: "read" }, ...(skills ? { skills } : {}) };
   write("modules/acme/module.yaml", YAML.stringify({ name: "acme", description: "Chases reviews.", agents: { "review-chaser": def } }));
   write("modules/acme/agents/review-chaser/AGENTS.md", "# Review Chaser\n\nYou chase reviews.\n");
-  write("modules/acme/skills/nudge/SKILL.md", `---\nname: nudge\ndescription: How to nudge a reviewer.\n${skillMeta}---\n\nNudge kindly.\n`);
+  write("modules/acme/skills/nudge/SKILL.md", `---\nname: nudge\ndescription: How to nudge a reviewer.\n${skillMeta}---\n\n${skillBody}`);
   return dir;
 }
 const skillsOf = (dir: string, key: string) => compile(product, dir).paperclip.agents[key].skills ?? [];
@@ -63,4 +63,10 @@ test("a skill's tools must be granted to every agent that lists it", () => {
   // a destructive tool is reached only by a grant naming it: listing the skill without a grant naming it fails compile.
   assert.throws(() => compile(product, instance({ skills: ["acme.nudge"], skillMeta: meta })), /agent review-chaser: skill acme\.nudge calls primer\.primer_add_collaborator, which the agent is not granted/);
   assert.deepEqual(skillsOf(instance({ skillMeta: meta }), "review-chaser"), []);
+});
+
+test("a skill longer than agents can read whole is named in the compile's warnings", () => {
+  const warned = (body: string) => compile(product, instance({ skillBody: body })).warnings.filter((w: string) => w.startsWith("acme.nudge"));
+  assert.deepEqual(warned("Nudge kindly.\n"), []);
+  assert.match(warned("x".repeat(READING_MAX + 1)).join("\n"), /acme\.nudge \(nudge\/SKILL\.md\): \d+ characters; required reading stays under 10000/);
 });

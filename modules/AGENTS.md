@@ -1,20 +1,20 @@
 # Building a module
 
 The framework every official module follows, so all of them install, connect, look and behave alike. It is a short list on
-purpose: each line links the rule's home, and [CLAUDE.md](../CLAUDE.md) "Conventions" still applies in full.
+purpose: each line links the rule's home, and [conventions-design.md](../docs/conventions-design.md) and [conventions-safety-delivery.md](../docs/conventions-safety-delivery.md) still apply in full.
 
 ## The owner's experience
 
 - **Quiet until the owner turns it on.** A module installs with nothing scheduled and no spend. Unconnected, it is an empty
   state that says how to connect, never an error or a failing check
-  ([quiet-start.md](../docs/design/quiet-start.md), CLAUDE.md "Every owner, every new install").
+  ([quiet-start.md](../docs/design/quiet-start.md), conventions-design.md "Every owner, every new install").
 - **Fewest steps to connected.** One Connect (a `board.signins` entry), module defaults for every fixed or discoverable
-  value, and one inline field only for a genuinely per-install value (CLAUDE.md "A connection connects in one click").
+  value, and one inline field only for a genuinely per-install value (conventions-design.md "A connection connects in one click").
 - **A setup flow only when the owner must act elsewhere.** Use a `board.setup_flows` entry for something the owner makes
   first (an OAuth client, an app, a token, a bot), a channel to pair, or a mode to pick (`choose`, a setting with
   `values`) ([guided-setup.md](../docs/design/guided-setup.md), [configuration.md](../docs/configuration.md)).
 - **Every mode, every surface.** A mode changes the Connect, status, setup help and secrets alike, with one test per mode
-  from a fresh install to connected (CLAUDE.md "Modules with modes").
+  from a fresh install to connected (conventions-safety-delivery.md "Modules with modes").
 
 ## Declare, and the board and the owner's Claude both drive it
 
@@ -41,10 +41,7 @@ purpose: each line links the rule's home, and [CLAUDE.md](../CLAUDE.md) "Convent
 - **A module's user-facing features are configured from its own page (under Team); the module-settings screen is for advanced settings only.**
   Declare the page in `module.yaml` and ship it as a module view; the how-to is in
   [board-ui.md](../docs/design/board-ui.md) "Modules". One editor per setting: moving a feature setting to its page removes
-  it from the generic screens in the same change (CLAUDE.md "One way to do each thing"). Lay it out as "Settings pages" below says.
-- **General Settings holds kernel settings only** (You, Agents, System: `services/board/web/src/settings-layout.ts`), plus the few module
-  settings a general page lists there (the owner-channel's `notify_transports` and `notify_fyi`). Every other module setting is edited on
-  its module's page and nowhere else; a setting few owners ever change is a constant in code, not a setting.
+  it from the generic screens in the same change (conventions-design.md "One way to do each thing"). Lay it out as "Settings pages" below says.
 - **Saves are validated against the module's declared settings on every path.** An owner's Fleet save goes through the
   board's `/api/pages/<id>/save`, limited to the page's declared settings, as the owner's own change; an agent's change goes
   through the kernel's tiered settings-change path (`/v1/settings/agent`, [settings-changes.md](../docs/design/settings-changes.md)).
@@ -59,6 +56,9 @@ The Maintainer page (`modules/maintainer/service/src/page.html`) is the referenc
   the option is picked. No column is reserved for it.
 - Give each item (a repo, an app) a plain-language summary line built from its settings, and show collapsed items with Edit.
 - Give every setting a `title:` in module.yaml (a few words, the label teammates' cards show; the comment above it is the hover help).
+  Compile fails an official module's setting without one.
+- Offer a setting only when most owners need it; a value one owner in a hundred would change is a product constant.
+- A module's settings live on its own page. The general Settings screen holds only owner-wide settings (name, timezone, channels).
 - Choose good defaults instead of offering presets. Fold near-duplicate settings into one, and make rarely-changed numbers product
   constants.
 - Advanced holds at most a few settings and starts collapsed.
@@ -76,19 +76,40 @@ The Maintainer page (`modules/maintainer/service/src/page.html`) is the referenc
 - **Not signed in still starts.** `/healthz` says whether it is connected, the tools it saw last stay listed, and every call
   says how to connect: never a crash loop, never a silently empty tool list. Health comes from the kernel, not board
   probes.
-- **Grants decide access.** Any agent a tool is granted may use it ([CLAUDE.md](../CLAUDE.md) "One shared tools
+- **Grants decide access.** Any agent a tool is granted may use it ([conventions-design.md](../docs/conventions-design.md) "One shared tools
   repository").
+
+### Tools
+
+A tool's description and replies land in the agent's context, every turn. Keep them small:
+
+- **Replies stay under about 8,000 characters** and page with a cursor: end a cut list with "more: call with cursor X".
+  The engine cuts a long output itself (Codex keeps about 3k tokens and drops the middle without saying so), so a tool
+  pages its own replies.
+- **A repeat read answers what changed**: "unchanged since <time>", or only the items after a cursor. The kernel SDK's
+  `repeat.ts` (#2075) does this for the tasks tools.
+- **Descriptions stay short**, under about 600 characters: what the tool does and when to call it. Detail goes in the
+  reply or a skill. `node scripts/tool-budget.ts` lists every description over that.
+- **An agent is granted the tools its job uses**, named in its `connections:`.
+- **A tool that sends into a chat** (a message, reply or draft, in any channel) joins the `tools_any` list of the tasks
+  module's `chat-writing` prompt, so every agent holding it writes for a phone. Its connector renders that markdown
+  natively for its channel (Slack's `toSlackMrkdwn`, telegram-live's `format.ts`).
 
 ## Code
 
-- **TypeScript, one way, one owner.** These are CLAUDE.md's "TypeScript", "One way to do each thing" and "One authority per
+- **TypeScript, one way, one owner.** These are conventions-design.md's "TypeScript", "One way to do each thing" and "One authority per
   concern". Behaviour that varies lives in the module, never as a kernel branch.
-- **Agent behaviour is a module skill or prompt.** A handbook states the mission and links the skill (CLAUDE.md "Rules live
+- **Agent behaviour is a module skill or prompt.** A handbook states the mission and links the skill (conventions-design.md "Rules live
   in one place").
+- **Cards state facts.** A write's card (and any record a reviewer reads) says who asked, the exact ask fenced, and what
+  will happen. It never addresses the reviewer ("block only malice", "the owner trusts this"): the reviewer reads such a
+  line as injection, and its policy (`modules/ai-reviewer/service/security/policy/`) already holds the rules. Compile fails
+  a card template that does; a planner's code-written card is held to the same rule by its tests
+  (`kernel/test/summon.test.ts`).
 - **Gates.** A new non-security gate ships in observe mode. A module never touches the host firewall
   ([minimal-core-install.md](../docs/design/minimal-core-install.md)).
 - **Times:** a module's services, connections and tool schemas keep and exchange UTC instants and take local time only where
-  the input says so (CLAUDE.md "Times are UTC instants").
+  the input says so (conventions-safety-delivery.md "Times are UTC instants").
 - **Apps a module owns** start from the app starter and the design system (`modules/apps-platform/`).
 
 ## Agent anatomy
@@ -118,6 +139,19 @@ routine or memory.
   - Limits such as "at most N a night" go in that prompt or the skill, not in a code counter.
   - A service runs its own scheduler only for many dynamic slots that one fixed routine can't express: server-manager's
     per-machine windows, design's always-on passes per app.
+- **One output path per run type.** A run's words go to one place, and code routes them:
+  - an owner's chat or task: the final message is the reply, relayed to the channel the owner wrote from
+    (`kernel/src/relay.ts`);
+  - a summoned task: `conversation_reply` only. Its final message is a run note on the task and never reaches the owner's
+    own channel;
+  - a routine, heartbeat or delegated task: a report on its task. The owner hears of it only through `notify`;
+  - a fast-lane chat: the lane's reply on the agent's chat task, or `chat_send` from a background run.
+
+  A run with nothing to say ends with exactly `NO_REPLY` as its whole final message. Empty messages are never sent
+  (`kernel/src/notify.ts`). A new run type names its one path here and in code.
+- **Required reading fits under the cut.** A skill, prompt or doc agents are told to read stays under 10,000 characters;
+  detail goes in a reference file it links. Compile warns for a longer SKILL.md or prompt.
+- **Designing an agent:** the agent-builder's `agent-design` skill.
 - **Memory** is the kernel's, one file per agent at `data/kernel/memory/agents/<key>.json`; the repo and the instance hold
   no memory files. An agent uses `memory_note`, `memory_forget`, `memory_read` and `memory_rewrite`.
 - **Self-change.** An agent edits its own handbook, skill list, `library` skills and `library` routines with `self_change`;

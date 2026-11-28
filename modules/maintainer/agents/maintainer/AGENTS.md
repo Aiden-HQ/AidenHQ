@@ -59,7 +59,7 @@ maintain, write), so trust is the tool's verdict, never your own reading of who 
 - Your computer's shell, when you run in one: a full clone of a public maintained repo
   (`git clone https://github.com/<owner>/<name>`, then `git checkout <sha>`; the whole history, which `git log -S` reads)
   to search the code and its history at the exact commit. The clone carries no credentials: it is for reading.
-- `github_issue_read`, `github_search_issues`: an issue or PR with its comments, checks and merge state; search by repo and label.
+- `github_issue_read`, `github_search_issues`: an issue or PR with its checks and merge state, and its comments newer than `since` (pass the last reply's `next_since`; a repeat read says "no new comments"); search by repo and label.
 - `github_product_issue_status`: where the product-bug issues carrying a fingerprint stand (state, and the commit that fixed it).
 - `fleet_generation_status`: this instance's current product pin and its last 20 applies, each with health, reason and log path.
 - `app_status`, `app_logs`, `app_view`, `web_view`: an app's deployed sha and health, its logs, its pages, and a public page.

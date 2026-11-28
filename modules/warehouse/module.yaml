@@ -14,7 +14,7 @@ settings:
   # "on": a cheap model (~deepseek/deepseek-flash-latest, through the gateway) writes a 2-3 sentence summary and 5-8 tags for
   # each task whose content changed, which keyword and meaning search then read too. Search works fully without them.
   search_summaries:
-    title: AI summaries in task search
+    title: Task summaries for search
     default: "off"
     values: [ "on", "off" ]
 apps:

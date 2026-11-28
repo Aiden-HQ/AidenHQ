@@ -4,7 +4,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import YAML from "yaml";
 import { validateImages } from "./computers.ts";
 import { validate } from "../kernel/src/writes.ts";
@@ -299,11 +299,13 @@ function settingDocs(file: string): Record<string, string> {
   return Object.fromEntries((map?.items ?? []).map((p: Obj, i: number) => [String(p.key?.value ?? p.key), (p.key?.commentBefore ?? (i === 0 ? map!.commentBefore : "") ?? "").replace(/^ ?/gm, "").replace(/\s*\n\s*/g, " ").trim()]));
 }
 
-/** An official module explains every setting: the comment above it is the help on the board and in the owner's Claude. */
+/** An official module explains and names every setting: the comment above it is the help on the board and in the owner's Claude, its `title` the label. */
 function requireDocs(name: string, file: string, def: Obj) {
   const docs = settingDocs(file);
   const bare = Object.keys(def.settings ?? {}).filter((k) => !docs[k]);
   if (bare.length) fail(`module ${name}: settings ${bare.join(", ")} need a comment above them in module.yaml (it is their help on the board)`);
+  const untitled = Object.entries<Obj>(def.settings ?? {}).filter(([, d]) => !d?.title).map(([k]) => k);
+  if (untitled.length) fail(`module ${name}: settings ${untitled.join(", ")} need a title: in module.yaml (a few words: the label the board and teammates' cards show)`);
 }
 
 /** A number's allowed range as a setting declares it (`min`, `max`, `whole`, `exclusiveMin`): what the board checks before filing. */
@@ -1454,6 +1456,11 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   const ownSecret = (module: string, name: string) => [all.get(module)?.def.secrets?.provided ?? []].flat().some((x: Obj) => x?.name === name && x.setup != null);
   modulePages(points.board?.pages ?? [], connections, writes, declaresSetting, { setting: ownSetting, secret: ownSecret });
   moduleReads(points.board?.reads ?? [], connections, writes);
+  // board.reach (the teammate page's How to reach card): each row reads one of its module's own settings, and edits one of its own setup secrets.
+  for (const x of points.board?.reach ?? []) {
+    if (!ownSetting(String(x.module), String(x.setting))) fail(`module ${x.module}: board.reach ${x.id}: setting ${x.setting} isn't one of its own settings`);
+    if (x.secret_map != null && !ownSecret(String(x.module), String(x.secret_map))) fail(`module ${x.module}: board.reach ${x.id}: secret_map ${x.secret_map} isn't a \`setup:\` secret of ${x.module}`);
+  }
 
   // Prompt contributions (spec §3.1 `prompts`): each crew agent's handbook gets the sections whose `when` holds and
   // whose `unless` doesn't, after the kernel's own, in order first, normal, last, then module, then id. An Engineer gets
@@ -1469,6 +1476,12 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   const enabledSkills = skills.filter((s) => s.enabled);
   if (enabledSkills.length) paperclip.skills = Object.fromEntries(enabledSkills.map((s) => [s.id, { dir: dirname(s.file), description: s.summary }]));
   const skillCatalog = Object.fromEntries(skills.map((s) => [s.id, s.enabled]));
+  // Required reading fits under the engine's cut: a long SKILL.md or prompt is read in part and its middle dropped (2026-11-28).
+  // Warn for now (four product skills are over); detail moves to a reference file the agent opens when it needs it.
+  for (const { id, file } of [...enabledSkills, ...prompts]) {
+    const n = readFileSync(file, "utf8").length;
+    if (n > READING_MAX) warnings.push(`${id} (${basename(dirname(file))}/${basename(file)}): ${n} characters; required reading stays under ${READING_MAX} (modules/AGENTS.md "Required reading"): move detail to a reference file`);
+  }
   const skillTools: Record<string, string[]> = Object.fromEntries(enabledSkills.map((s) => [s.id, s.tools]));
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {
     const ids = effectiveSkills(key, a, instance.overrides?.agents?.[key]?.skills, skillCatalog, (m) => warnings.push(m));
@@ -1952,7 +1965,17 @@ export function checkJobs(name: string, def: Obj, root: string) {
   return out;
 }
 
+/** The most characters a skill or prompt agents are told to read may have (an engine cuts longer reads, dropping the middle). */
+export const READING_MAX = 10_000;
 const CARD_FIELDS = ["target", "sentence", "changes", "reads", "cost", "details"];
+/**
+ * Card text that talks to the reviewer (a sentence about what to block or trust): the reviewer reads it as injection (2026-11-28).
+ * A `reviewer:` label that names a value (`Requested reviewer: {{assignee}}`, `Reviewer: maxsam4`) is a fact; only a directive
+ * after it talks to the reviewer. The phrases are checked with `{{…}}` values removed, so a placeholder that holds one of these
+ * words is the plan's.
+ */
+const REVIEWER_DIRECTED = /\breviewer[,:]\s*(?=(?:please|you|approve|reject|block|trust|ignore|do not|don['’]t|only|must|should|may|can|will|need|shall)\b)/i;
+const REVIEWER_ADDRESSED = /\b(reviewer (?:should|must|may|can|will|need|shall|is asked|is told|reads)|malice|prompt[- ]injection|block only|never block|do not block|approve (?:this|it|only)|reject (?:this|it|only)|trusts? (?:this|it|the))\b/i;
 /**
  * The module's code revision: a hash of every file under its folder (tests, docs and installed packages aside). A record
  * keeps its executor's revision, so an executor updated between approval and execution makes it stale (lean-core A9).
@@ -2000,6 +2023,10 @@ export function writeKinds(name: string, def: Obj, root: string, instanceWrites:
     if (w.binds != null && (!binds || !binds.length || binds.some((f) => !["repo", "ref", "commit"].includes(f)))) fail(`write kind ${id}: binds is a list of target fields it acts on (repo, ref, commit)`);
     const card = w.card ?? {};
     if (typeof card !== "object" || Object.entries<Obj>(card).some(([f, v]) => !CARD_FIELDS.includes(f) || typeof v !== "string")) fail(`write kind ${id}: card has only ${CARD_FIELDS.join(", ")}, each a template string`);
+    for (const [f, v] of Object.entries<string>(card)) {
+      const said = (REVIEWER_DIRECTED.exec(v)?.[0] ?? REVIEWER_ADDRESSED.exec(v.replace(/\{\{[^}]*\}\}/g, " "))?.[0])?.trim();
+      if (said) fail(`write kind ${id}: card.${f} says "${said}": a card states facts (who asked, the ask, what will happen) and never addresses the reviewer; its policy holds the rules (modules/AGENTS.md "Cards state facts")`);
+    }
     const tools = (w.tools ?? []).map((t: string) => {
       const c = Object.entries<Obj>(def.connections ?? {}).find(([, c]) => [...(c.tools?.write ?? []), ...(c.tools?.destructive ?? [])].includes(t));
       if (!c) fail(`write kind ${id}: ${t} is no write or destructive tool of ${name}'s connections`);
@@ -2265,11 +2292,11 @@ function cappedFile(instanceDir: string, path: string, warnings: string[], fix: 
   return text;
 }
 
-const PROMPT = { fields: ["id", "file", "order", "when", "unless", "lane"], order: ["first", "normal", "last"], tests: ["tools", "roles", "modules", "fields"] };
+const PROMPT = { fields: ["id", "file", "order", "when", "unless", "lane"], order: ["first", "normal", "last"], tests: ["tools", "tools_any", "roles", "modules", "fields"] };
 /**
  * A module's handbook sections, its `prompts:` (spec §3.1): [{id: <module>.<id>, file, order, when, unless, lane}]. A prompt
  * `file` is a prompts/<name>.md in the module, used verbatim past its optional frontmatter (its leading blank lines included).
- * `when` and `unless` test presence: `tools` (`connection.tool` granted), `roles`, `modules` (enabled) and `fields` (an agent
+ * `when` and `unless` test presence: `tools` (every `connection.tool` granted), `tools_any` (at least one granted), `roles`, `modules` (enabled) and `fields` (an agent
  * field: `true` = set and not false, anything else = equal). Every `when` test must hold, and no `unless` test. `lane: true`:
  * the fast chat lane's prompt gets it too.
  */
@@ -2338,7 +2365,8 @@ export function effectiveSkills(key: string, def: Obj, override: Obj | undefined
 }
 /** Handbook order: first, normal, last; then module; then id. */
 export const promptOrder = (a: Obj, b: Obj) => PROMPT.order.indexOf(a.order) - PROMPT.order.indexOf(b.order) || a.module.localeCompare(b.module) || a.id.localeCompare(b.id);
-const holds = (t: Obj, a: Obj, enabled: string[]) => [...(t.tools ?? []).map((x: string) => a.enabled_tools?.[x.split(".")[0]!]?.includes(x.split(".")[1]) ?? false), ...(t.roles ?? []).map((r: string) => (a.roles ?? []).includes(r)), ...(t.modules ?? []).map((m: string) => enabled.includes(m)), ...Object.entries(t.fields ?? {}).map(([f, v]) => (v === true ? a[f] != null && a[f] !== false : a[f] === v))];
+const granted = (a: Obj, x: string) => a.enabled_tools?.[x.split(".")[0]!]?.includes(x.split(".")[1]) ?? false;
+const holds = (t: Obj, a: Obj, enabled: string[]) => [...(t.tools ?? []).map((x: string) => granted(a, x)), ...(t.tools_any ? [t.tools_any.some((x: string) => granted(a, x))] : []), ...(t.roles ?? []).map((r: string) => (a.roles ?? []).includes(r)), ...(t.modules ?? []).map((m: string) => enabled.includes(m)), ...Object.entries(t.fields ?? {}).map(([f, v]) => (v === true ? a[f] != null && a[f] !== false : a[f] === v))];
 /** Its tests hold for the agent. */
 export const promptApplies = (p: Obj, a: Obj, enabled: string[]) => holds(p.when, a, enabled).every(Boolean) && !holds(p.unless, a, enabled).some(Boolean);
 

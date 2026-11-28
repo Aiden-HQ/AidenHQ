@@ -7,7 +7,7 @@
 // record never fails the others (a record that can't be shaped is skipped and counted; a database error is rethrown).
 // HubSpot sends no delete signal, so a record deleted there stays here. No LLM.
 import type { Logger } from "pino";
-import { ACTIVITY_TYPES, dealStages, isoOf, ownersPage, OBJECTS, SEARCH_LIMIT, searchPage, searchTie, SETTING_OBJECTS, type CallHubSpot, type CrmRecord, type ObjectDef } from "./adapter.js";
+import { ACTIVITY_TYPES, dealPipelines, isoOf, ownersPage, OBJECTS, SEARCH_LIMIT, searchPage, searchTie, SETTING_OBJECTS, type CallHubSpot, type CrmRecord, type ObjectDef } from "./adapter.js";
 import { capText, SourceStore, tableDdl, USERS, type Pass, type Row, type Table } from "./source-store.js";
 
 const CONTACT: Table = {
@@ -58,7 +58,13 @@ const ACTIVITY: Table = {
   url: "url",
   search: ["subject", "body"],
 };
-const DEAL_STAGE: Table = { name: "deal_stage", key: ["stage_id"], cols: { stage_id: "text", label: "text", pipeline: "text", display_order: "integer" }, tracked: ["label"] };
+const DEAL_STAGE: Table = {
+  name: "deal_stage",
+  key: ["stage_id"],
+  cols: { stage_id: "text", label: "text", pipeline: "text", display_order: "integer", probability: "numeric", is_closed: "boolean", is_won: "boolean" },
+  tracked: ["label", "is_won"],
+};
+const PIPELINE: Table = { name: "pipeline", key: ["pipeline_id"], cols: { pipeline_id: "text", label: "text", display_order: "integer" }, tracked: ["label"] };
 
 const common = "baseline, first_seen_at, ingested_at, seq";
 export const DDL = `${tableDdl("src_hubspot", CONTACT)}
@@ -66,6 +72,8 @@ ${tableDdl("src_hubspot", COMPANY)}
 ${tableDdl("src_hubspot", DEAL)}
 ${tableDdl("src_hubspot", ACTIVITY)}
 ${tableDdl("src_hubspot", DEAL_STAGE)}
+ALTER TABLE src_hubspot.deal_stage ADD COLUMN IF NOT EXISTS probability numeric, ADD COLUMN IF NOT EXISTS is_closed boolean, ADD COLUMN IF NOT EXISTS is_won boolean;
+${tableDdl("src_hubspot", PIPELINE)}
 ${tableDdl("src_hubspot", USERS)}
 CREATE OR REPLACE VIEW src_hubspot.contacts AS
   SELECT contact_id, email, first_name, last_name, job_title, lifecycle_stage, lead_status, owner_id, company_ids, created_at_src, source_updated_at, url, ${common}, tsv
@@ -77,9 +85,18 @@ CREATE OR REPLACE VIEW src_hubspot.companies AS
 COMMENT ON VIEW src_hubspot.companies IS 'HubSpot companies. owner_id joins src_hubspot.users.';
 CREATE OR REPLACE VIEW src_hubspot.deals AS
   SELECT d.deal_id, d.name, d.pipeline, d.stage, s.label AS stage_label, d.amount, d.currency, d.close_date, d.owner_id, d.company_ids, d.contact_ids,
-    d.created_at_src, d.source_updated_at, d.url, d.baseline, d.first_seen_at, d.ingested_at, d.seq, d.tsv
-  FROM src_hubspot.deal d LEFT JOIN src_hubspot.deal_stage s ON s.stage_id = d.stage;
-COMMENT ON VIEW src_hubspot.deals IS 'HubSpot deals: stage (HubSpot''s id) and stage_label, amount in currency, close_date, owner_id (joins src_hubspot.users), the associated company_ids and contact_ids. Stage, amount, close date and owner changes: src_hubspot.changes, entity deal.';
+    d.created_at_src, d.source_updated_at, d.url, d.baseline, d.first_seen_at, d.ingested_at, d.seq, d.tsv, p.label AS pipeline_label
+  FROM src_hubspot.deal d LEFT JOIN src_hubspot.deal_stage s ON s.stage_id = d.stage LEFT JOIN src_hubspot.pipeline p ON p.pipeline_id = d.pipeline;
+COMMENT ON VIEW src_hubspot.deals IS 'HubSpot deals: pipeline (HubSpot''s id) and pipeline_label, stage (HubSpot''s id) and stage_label, amount in currency, close_date, owner_id (joins src_hubspot.users), the associated company_ids and contact_ids. Stage, amount, close date and owner changes: src_hubspot.changes, entity deal.';
+CREATE OR REPLACE VIEW src_hubspot.deal_stages AS
+  SELECT s.stage_id, s.label AS stage_label, s.pipeline, p.label AS pipeline_label, s.display_order, s.probability, s.is_closed, s.is_won
+  FROM src_hubspot.deal_stage s LEFT JOIN src_hubspot.pipeline p ON p.pipeline_id = s.pipeline;
+COMMENT ON VIEW src_hubspot.deal_stages IS 'Every deal stage of every pipeline, in pipeline order (display_order): HubSpot''s win probability and its closed and won flags (won = closed at probability 1). HubSpot''s flags are one definition; a company may count other stages as won (see the owner''s recorded decisions).';
+CREATE OR REPLACE VIEW src_hubspot.deals_won AS
+  SELECT d.deal_id, d.name, d.pipeline, d.pipeline_label, d.stage, d.stage_label, d.amount, d.currency, d.close_date, d.owner_id, d.company_ids, d.contact_ids,
+    d.source_updated_at, d.url, d.ingested_at, d.seq, d.baseline
+  FROM src_hubspot.deals d JOIN src_hubspot.deal_stage s ON s.stage_id = d.stage WHERE s.is_won;
+COMMENT ON VIEW src_hubspot.deals_won IS 'Deals in a stage HubSpot flags as won (closed at win probability 1) in every pipeline, with pipeline_label, stage_label, amount and close_date. HubSpot''s flag is one definition of "closed deal": a company may count other stages (src_hubspot.deal_stages lists every stage), so apply its recorded definition when there is one and state which stages you counted.';
 CREATE OR REPLACE VIEW src_hubspot.activities AS
   SELECT activity_id, type, subject, body, body_truncated, direction, status, owner_id, occurred_at, contact_ids, company_ids, deal_ids, created_at_src, source_updated_at, url, ${common}, tsv
   FROM src_hubspot.activity;
@@ -88,7 +105,7 @@ CREATE OR REPLACE VIEW src_hubspot.changes AS
   SELECT seq, entity, entity_id, scope, field, old_value, new_value, url, observed_at, false AS baseline FROM src_hubspot.change;
 COMMENT ON VIEW src_hubspot.changes IS 'Field changes after the baseline: entity contact (scope = lifecycle stage), company (scope = industry), deal (scope = pipeline) or activity (scope = type), with observed_at (when the sync saw it; HubSpot''s own time is the row''s source_updated_at).';
 COMMENT ON TABLE src_hubspot.users IS 'HubSpot owners (the people records are assigned to) by owner id: name and email.';
-GRANT SELECT ON src_hubspot.contacts, src_hubspot.companies, src_hubspot.deals, src_hubspot.activities, src_hubspot.changes, src_hubspot.users TO agents_open;`;
+GRANT SELECT ON src_hubspot.contacts, src_hubspot.companies, src_hubspot.deals, src_hubspot.deals_won, src_hubspot.deal_stages, src_hubspot.activities, src_hubspot.changes, src_hubspot.users TO agents_open;`;
 
 export const DAY = 86_400_000;
 /** How far before a caught-up cursor the next pass starts. */
@@ -487,7 +504,7 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
   return written;
 }
 
-/** Owners (the people records are assigned to) and deal stage labels: small, so each pass reads them whole. */
+/** Owners (the people records are assigned to) and deal pipelines and stages: small, so each pass reads them whole. */
 export async function syncReference(store: SourceStore, call: CallHubSpot, kinds: string[], deadline = Infinity): Promise<number> {
   await store.migrate(DDL);
   let written = 0;
@@ -507,9 +524,13 @@ export async function syncReference(store: SourceStore, call: CallHubSpot, kinds
     next = page.next;
     await store.saveScope("owners", next === undefined ? "" : String(next));
   } while (next !== undefined && Date.now() < deadline);
-  // The deal stages are one call and a dozen rows: they run whatever the owner scan left of the budget.
-  if (kinds.includes("deals"))
-    for (const s of await dealStages(call)) if ((await store.upsert(DEAL_STAGE, { stage_id: s.id, label: s.label, pipeline: s.pipeline, display_order: s.order }, { baseline: false })) !== "same") written++;
+  // The pipelines and their stages are one call and a dozen rows: they run whatever the owner scan left of the budget.
+  if (kinds.includes("deals")) {
+    const { pipelines, stages } = await dealPipelines(call);
+    for (const p of pipelines) if ((await store.upsert(PIPELINE, { pipeline_id: p.id, label: p.label, display_order: p.order }, { baseline: false })) !== "same") written++;
+    for (const s of stages)
+      if ((await store.upsert(DEAL_STAGE, { stage_id: s.id, label: s.label, pipeline: s.pipeline, display_order: s.order, probability: s.probability, is_closed: s.closed, is_won: s.won }, { baseline: false })) !== "same") written++;
+  }
   return written;
 }
 

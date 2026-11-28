@@ -79,7 +79,7 @@ export function localApply({ bare, instanceRepo, ingest }: { bare: string; insta
     async land(s: Source & { official: { from: Pin; to: Pin } }) {
       const c = await commit(s);
       if (c.base === c.sha) return { landed: c.main };
-      if (c.base !== c.main) throw fail(409, "the instance's main moved on since this commit's base; it needs a rebase and a new approval");
+      if (c.base !== c.main) throw fail(409, "the instance's main moved on since this commit's base; merge main into it and ask for a new approval");
       if (JSON.stringify(s.official?.from ?? null) !== JSON.stringify(s.official?.to ?? null)) throw fail(422, "it moves the official modules' marketplace pin, which this server has no reviewer-eval gate for");
       // The compare-and-swap: main moves to the commit only from the main read above.
       await g(["update-ref", "-m", "aidenhq apply", "refs/heads/main", c.sha, c.main]);

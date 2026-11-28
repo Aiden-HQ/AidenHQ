@@ -26,6 +26,9 @@ Thanks for helping. Contributors have read access to this repository; the mainta
   For example `feat(kernel): retry a job after a flaky check`, `fix(board): keep the drawer open on refresh`,
   `docs: explain instance pins`. The `pr-title` CI check enforces it; after fixing a title, re-run the failed jobs.
 - **The PR body says why**: the problem, and why this is the fix. The diff already shows what.
+- **Changes that must deploy together land together.** A contract and the code that uses it (a kernel change and the
+  connectors that call it) go in one PR. Otherwise split them so each PR is safe on `main` alone, and merge them strictly in
+  dependency order. `main` must be deployable after every merge.
 - Commits on your branch may be as granular as you like; they are squashed.
 
 To set up your own instance to test on, follow [SETUP.md](SETUP.md), or ask Claude Code to "set up AidenHQ" (the
@@ -77,7 +80,7 @@ No live instance and no paid keys are needed. Use Node 24 (the product's runtime
 
 ## What a good change looks like
 
-Read [CLAUDE.md](CLAUDE.md) first; it is also the guide coding agents follow. In short:
+Read [CLAUDE.md](CLAUDE.md) and the [conventions](docs/conventions-design.md) ([part 2](docs/conventions-safety-delivery.md)) first; they are also the guide coding agents follow. In short:
 
 - **Generic core.** New behaviour is an agent definition, handbook text or a tool, not a special-case branch.
 - **Gates in code.** Writes, approvals and access checks are enforced below the model. Don't move a gate into a

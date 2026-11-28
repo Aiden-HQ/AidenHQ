@@ -2077,7 +2077,7 @@ export function createService(o: Options) {
     const c = await instanceCommit(b);
     // Already on main (a land that ran before a restart): main is what applies, and it contains this commit.
     if (c.base === c.sha) return { landed: c.main, already: true };
-    if (c.base !== c.main) throw fail(409, `the instance's ${c.def} moved on since this commit's base; it needs a rebase and a new approval`);
+    if (c.base !== c.main) throw fail(409, `the instance's ${c.def} moved on since this commit's base; merge \`${c.def}\` into it and ask for a new approval`);
     // The official modules are the product's modules/: their reviewer code reaches this host only with the product pin, whose
     // reviewer changes merged on CI's reviewer eval (ci-required). An `aidenhq` marketplace pin an apply adds or
     // moves would bring reviewer code past that gate, so it never lands; dropping one (a pre-monorepo install) does. The kernel reads the pin structurally from both sides

@@ -14,7 +14,7 @@ description: "Sets how code is changed in any repository: starting the branch, P
     one and fast-forward it (`git merge --ff-only origin/<branch>`).
   - It doesn't: start a new branch, or keep your local one as it is.
   - A failed clone or fast-forward: stop and report. Build on the branch's existing commits (rebasing is fine).
-- A PR stays under about 1,500 changed lines. Plan bigger work as stacked PRs: `references/large-changes.md`.
+- A PR stays under about 1,500 changed lines. Bigger work is slices of one PR each, merged in turn: `references/large-changes.md`.
 - App repos: `references/apps.md`. Before app work, check the app's open PRs for a large rewrite holding your files
   (`references/large-changes.md`).
 
@@ -22,6 +22,7 @@ description: "Sets how code is changed in any repository: starting the branch, P
 
 - Ship it live: a flag or off switch only when the request asks for one.
 - Under the AI reviewer (Tier 1), list clean-ups you spot in your reply and keep the PR to the ask.
+- Find a symbol with `rg -n`, read that range with `sed -n`, and note what you learned in your plan so you can use it later.
 - Let long builds and tests stream, or log to a file and read its end: about 35 silent minutes stops the run as stalled.
 - A flaky test gets its root cause fixed, or is deleted with the reason in the commit.
 - Image CVEs are the PR's `image-scan` check (advisory in the product repo).
@@ -42,7 +43,7 @@ description: "Sets how code is changed in any repository: starting the branch, P
     notes said, what you would change and what the change must do. Your final reply repeats the ids and question.
   - Publish again once a reply says what the change must do; meet any other reply with the same question.
 - **Code-review findings:** the merge waits on each important one (the wait reason, `code_review_findings`, or
-  `github_pr_threads`). Answer each with `code_review_resolve` (`repo`, `number`, `id`, `word`, `reason`): `fixed` with
+  `github_pr_threads`, which lists the unresolved threads). Answer each with `code_review_resolve` (`repo`, `number`, `id`, `word`, `reason`): `fixed` with
   `<what changed, commit>` after publishing the fix, or `disputed` with `<reason, file:line>`. Each answer closes the
   finding at once. Code review posts the reply.
   - After the opening review, decide first: if the findings point at a design problem, change the architecture and

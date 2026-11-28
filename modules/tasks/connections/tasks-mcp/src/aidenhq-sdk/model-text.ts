@@ -308,3 +308,16 @@ export function sanitizeReply(text: string): string {
   }
   return text.slice(skipStart(text, from, to), skipEnd(text, from, to));
 }
+
+/** The agent's word for "nothing to send to anyone". */
+export const NO_REPLY = "NO_REPLY";
+/**
+ * A final message read for NO_REPLY: the whole message, or its last line after the run's note. Either way the run is silent
+ * (nothing relayed to a person), the sentinel itself is dropped, and the note before it stays as `text` for the task.
+ */
+export function silentReply(text: string): { text: string; silent: boolean } {
+  const t = text.trimEnd();
+  if (t.trim() === NO_REPLY) return { text: "", silent: true };
+  const at = /\n[ \t]*NO_REPLY$/.exec(t)?.index;
+  return at === undefined ? { text, silent: false } : { text: t.slice(0, at).trimEnd(), silent: true };
+}
