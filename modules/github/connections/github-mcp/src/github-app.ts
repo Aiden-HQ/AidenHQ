@@ -65,8 +65,8 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
    * refusal holds back only the anonymous lookup (`anonBlockedUntil`), never the App.
    */
   let blockedUntil = 0, anonBlockedUntil = 0;
-  /** The installation whose token reads the bot user while the anonymous lookup is spent (one listing finds it). */
-  let botAs: number | undefined;
+  /** The installation whose token reads the bot user while the anonymous lookup is spent (one listing finds it), per App. */
+  let botAs: { for: string; id: number } | undefined;
 
   async function api(method: string, path: string, auth: string, body?: unknown): Promise<{ status: number; body: any }> {
     const held = auth ? blockedUntil : anonBlockedUntil;
@@ -167,16 +167,23 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
       const read = (auth: string) => api("GET", `/users/${encodeURIComponent(login)}`, auth);
       let bot = anonBlockedUntil > now() ? undefined : await read("");
       if (bot?.status !== 200 || !Number.isInteger(bot.body?.id)) {
-        // One installation is enough (the bot is the App's own user): the one found before, else the first GitHub lists.
-        if (botAs === undefined) {
-          const list = await api("GET", "/app/installations?per_page=1", jwt(c));
-          const first = Number(Array.isArray(list.body) ? list.body[0]?.id : NaN);
-          if (!Number.isInteger(first)) throw refused(`couldn't read its bot ${login}`, bot ?? list);
-          botAs = first;
+        // One installation is enough (the bot is the App's own user): the one found before for this App, else the first GitHub
+        // lists. A replaced App, or an installation removed or suspended since, is found again rather than kept failing.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (botAs?.for !== c.id) {
+            const list = await api("GET", "/app/installations?per_page=1", jwt(c));
+            const first = Number(Array.isArray(list.body) ? list.body[0]?.id : NaN);
+            if (!Number.isInteger(first)) throw refused(`couldn't read its bot ${login}`, list);
+            botAs = { for: c.id, id: first };
+          }
+          try { bot = await read(await installationToken(botAs.id)); break; } catch (e) {
+            // It no longer mints a token (gone, suspended, or refused): drop it, and the next turn of this loop lists again.
+            botAs = undefined;
+            if (!(e instanceof AppError)) throw e;
+          }
         }
-        bot = await read(await installationToken(botAs));
       }
-      if (bot.status !== 200 || !Number.isInteger(bot.body?.id)) throw refused(`couldn't read its bot ${login}`, bot);
+      if (bot === undefined || bot.status !== 200 || !Number.isInteger(bot.body?.id)) throw refused(`couldn't read its bot ${login}`, bot ?? { status: 0, body: {} });
       const identity = { id: Number(app.body.id), slug: String(app.body.slug), login, botId: Number(bot.body.id) };
       who = { for: c.id, identity, at: now() };
       return identity;
