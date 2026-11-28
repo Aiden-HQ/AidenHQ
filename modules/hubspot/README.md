@@ -20,7 +20,9 @@ The `hubspot` connection. Call `tool_guidance` first, then `discover_hubspot_sch
 - Write: `manage_crm_objects`. Destructive (reviewed, named grants only): `manage_marketing_email`,
   `manage_landing_page`, `manage_segment`, `manage_social_posts` and others.
 - Warehouse: setting `hubspot_objects` picks which types land (default all four) and `hubspot_history_days` (365) how
-  far the first pass reads.
+  far the first pass reads. Deals carry their pipeline's name (`deals.pipeline_label`); `deal_stages` lists every stage with
+  HubSpot's win probability and closed/won flags, and `deals_won` is the deals in a won stage. HubSpot's flag is one
+  definition of a closed deal: when a company counts other stages too, its recorded decision applies.
 
 ## New installs
 

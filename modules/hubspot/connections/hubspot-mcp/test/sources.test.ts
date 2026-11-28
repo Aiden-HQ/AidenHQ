@@ -1,6 +1,6 @@
 import { expect, it, vi } from "bun:test";
 import { ownersPage } from "../src/adapter.js";
-import { selected, syncObject, syncReference } from "../src/sources.js";
+import { DDL, selected, syncObject, syncReference } from "../src/sources.js";
 import type { SourceStore } from "../src/source-store.js";
 
 // The writer side against a fake store: what lands, with which baseline flag, and how the cursor moves (the SQL itself is the
@@ -263,4 +263,30 @@ it("a short page that fills out on retry is read whole in the same pass", async 
   expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(150);
   expect(pass.complete).toEqual({ total: 150, fetched: 150 });
   expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: new Date(Date.parse(T) - 10 * 60_000).toISOString() }); // caught up, with the overlap
+});
+
+it("deals: pipelines and their stages land with names, win probability and closed/won flags (won = closed at probability 1)", async () => {
+  const { store, writes } = fakeStore();
+  const stage = (id: string, label: string, displayOrder: number, probability: string, extra = {}) => ({ id, label, displayOrder, metadata: { probability, ...extra } });
+  const call = async (tool: string, args: Record<string, any>) => {
+    if (tool === "search_owners") return json({ owners: [] });
+    expect(tool).toBe("discover_hubspot_schema");
+    expect(args).toEqual({ query: { _queryType: "GET_PIPELINES", objectType: "DEAL" } });
+    return json({ pipelineResults: { objectType: "DEAL", results: [
+      { id: "3557429463", label: "Sales Pipeline", displayOrder: 0, stages: [stage("a", "Processing", 2, "0.7"), stage("b", "Signed - Integration", 3, "0.9"), stage("c", "Booking Revenue", 4, "1.0"), stage("d", "Closed Lost", 5, "0.0")] },
+      { id: "p2", label: "Other", displayOrder: 1, stages: [stage("e", "Closed won", 1, "1.0", { isClosed: "true" }), stage("f", "Won, still open", 0, "1.0", { isClosed: "false" })] },
+    ] } });
+  };
+  await syncReference(store, call, ["deals"]);
+  expect(writes.filter((w) => w.table === "pipeline").map((w) => w.row)).toEqual([
+    { pipeline_id: "3557429463", label: "Sales Pipeline", display_order: 0 },
+    { pipeline_id: "p2", label: "Other", display_order: 1 },
+  ]);
+  const flags = Object.fromEntries(writes.filter((w) => w.table === "deal_stage").map((w) => [w.row.stage_id, [w.row.pipeline, w.row.is_closed, w.row.is_won]]));
+  expect(flags).toEqual({ a: ["3557429463", false, false], b: ["3557429463", false, false], c: ["3557429463", true, true], d: ["3557429463", true, false], e: ["p2", true, true], f: ["p2", false, false] });
+});
+
+it("the deals view names the pipeline and deals_won keeps only won stages", () => {
+  expect(DDL).toMatch(/p\.label AS pipeline_label/);
+  expect(DDL).toMatch(/VIEW src_hubspot\.deals_won AS[\s\S]*?WHERE s\.is_won;/);
 });

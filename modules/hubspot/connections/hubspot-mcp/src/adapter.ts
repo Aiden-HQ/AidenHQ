@@ -139,9 +139,25 @@ export async function ownersPage(call: CallHubSpot, offset?: number): Promise<{ 
   return { owners, next: Number(o.offset) };
 }
 
-/** Deal stage ids to labels, from the dealstage property's options. */
-export async function dealStages(call: CallHubSpot): Promise<{ id: string; label: string; pipeline: string | null; order: number | null }[]> {
-  const o = toolJson(await call("get_properties", { objectType: "deals", propertyNames: ["dealstage"] }), "get_properties");
-  const prop = (Array.isArray(o) ? o : (o?.results ?? o?.properties ?? [o])).find((p: any) => p?.name === "dealstage") ?? {};
-  return (prop.options ?? []).filter((x: any) => x?.value != null).map((x: any) => ({ id: String(x.value), label: String(x.label ?? x.value), pipeline: x.pipelineLabel ?? x.pipelineId ?? null, order: Number.isFinite(Number(x.displayOrder)) ? Number(x.displayOrder) : null }));
+export interface DealPipeline { id: string; label: string; order: number | null }
+export interface DealStage { id: string; label: string; pipeline: string; order: number | null; probability: number | null; closed: boolean; won: boolean }
+
+/** Deal pipelines and their stages, from HubSpot's pipelines API (discover_hubspot_schema GET_PIPELINES). A stage is closed when
+    HubSpot says so (metadata.isClosed) or its win probability is 0 or 1, and won when it is closed at probability 1. */
+export async function dealPipelines(call: CallHubSpot): Promise<{ pipelines: DealPipeline[]; stages: DealStage[] }> {
+  const o = toolJson(await call("discover_hubspot_schema", { query: { _queryType: "GET_PIPELINES", objectType: "DEAL" } }), "discover_hubspot_schema");
+  const num = (v: unknown) => (v != null && v !== "" && Number.isFinite(Number(v)) ? Number(v) : null);
+  const pipelines: DealPipeline[] = [];
+  const stages: DealStage[] = [];
+  for (const p of o?.pipelineResults?.results ?? []) {
+    if (p?.id == null) continue;
+    pipelines.push({ id: String(p.id), label: String(p.label ?? p.id), order: num(p.displayOrder) });
+    for (const s of p.stages ?? []) {
+      if (s?.id == null) continue;
+      const probability = num(s.metadata?.probability);
+      const flagged = s.metadata?.isClosed != null ? String(s.metadata.isClosed) === "true" : probability === 0 || probability === 1;
+      stages.push({ id: String(s.id), label: String(s.label ?? s.id), pipeline: String(p.id), order: num(s.displayOrder), probability, closed: flagged, won: flagged && probability === 1 });
+    }
+  }
+  return { pipelines, stages };
 }

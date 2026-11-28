@@ -11,6 +11,8 @@ roles:
     - { id: app-requests, description: "In-app requests and people roles of every shared app (apps-mcp app_requests, app_role_set)." }
     - { id: app-tester, description: "Sign in as the test user (settings.edge.test_user) on its own open task, through the gate's test listener: read-only, or app_page_canary's one submission (kernel/src/test-session.ts)." }
     - { id: apps.read, description: "Read the apps' source health, quality checks and open PRs (apps-mcp /internal/sources, /quality, /open-prs): a module that reports on apps, with its own token." }
+prompts:
+  - { id: definitions, file: prompts/definitions.md, when: { tools: [ apps.warehouse_query ] } }
 # The apps connection: apps-mcp, still in the root compose until 4c moves it here.
 connections:
   apps:
