@@ -21,6 +21,8 @@ export function createProviderSwitch(o: {
   adapters: () => Adapter[];
   /** Ends one running job (the owner's Stop path): a session's turn is over, the job's row stays. */
   stop: (job: string) => void;
+  /** A session job in a turn whose model calls the gateway can't see (an engine that calls its vendor itself). */
+  turning?: (job: string) => boolean;
   /** Check runs still in their boxes (they call the model too). */
   busy?: () => number;
   /** Saved code review recipes the target can't run, each as the line the dialog shows: "<where>: <from> becomes <to>". */
@@ -60,7 +62,7 @@ export function createProviderSwitch(o: {
     if (!(await until(() => finite() === 0, drainMs))) return fail(`${finite()} job${finite() === 1 ? " is" : "s are"} still running. Try again when they finish.`);
     // Standing sessions end between turns: nothing in flight, or after a short wait whatever is.
     // A session still answering is a turn not over: the switch waits for a quiet moment and gives up (the owner tries again) rather than cutting one off.
-    if (!(await until(() => o.gw.inflight() === 0, 5 * 60_000))) return fail("An agent is still answering. Try again in a minute.");
+    if (!(await until(() => o.gw.inflight() === 0 && !sessions().some((id) => o.turning?.(id)), 5 * 60_000))) return fail("An agent is still answering. Try again in a minute.");
     for (const id of sessions()) o.stop(id);
     if (!(await until(() => sessions().length === 0 && finite() === 0, 60_000))) return fail("A session didn't end. Try again in a minute.");
     // One step: the sessions go, then the state is written (without the old provider's pause), then the next kernel starts.

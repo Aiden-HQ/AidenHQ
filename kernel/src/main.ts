@@ -686,6 +686,7 @@ const providerSwitch = createProviderSwitch({
   gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: () => gw.unpause(), inflight: () => gw.inflight() },
   // The machinery's stop (no account): dispatch starts the session again, fresh, on the new provider once it is up.
   stop: (job) => void jobs.stopRunning({ job }, ""),
+  turning: (job) => { const e = (records.db.prepare("SELECT engine FROM jobs WHERE id = ?").get(job) as { engine: string } | undefined)?.engine; return Boolean(e && meter.metered(e) && jobs.turning(job)); },
   busy: () => checkJobs.inflight(),
   parked: wakeCutOff,
   restart: () => process.kill(process.pid, "SIGUSR2"),

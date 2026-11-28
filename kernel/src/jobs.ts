@@ -276,7 +276,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     exits.set(exitFile, fn);
     return () => { if (exits.get(exitFile) === fn) exits.delete(exitFile); };
   };
-  const watchers = new Map<string, { stop: () => void; send?: (text: string, from: string, comment?: string) => boolean; cancel: (by?: string) => void }>();
+  const watchers = new Map<string, { stop: () => void; send?: (text: string, from: string, comment?: string) => boolean; cancel: (by?: string) => void; turning: () => boolean }>();
   const versions = new Map<string, number>();
   const waiters = new Map<string, Set<() => void>>();
   const bump = (id: string) => {
@@ -348,6 +348,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     let over = false;
     /** Comments appended to the inbox that no step of the engine has followed yet (see read). */
     const pending: string[] = [];
+    // A turn under way (an engine that reports each result's cost, meter.ts): asked since its last result. The run's prompt is the first ask.
+    let asked = Date.now(), answered = 0;
     let retried = false;
     const save = () => db.prepare("UPDATE jobs SET offset = ?, session = ?, final = ?, vendor_error = ?, progress = ?, usage = ? WHERE id = ?").run(offset, session, final ?? "", vendorError, JSON.stringify(progress), usage.seen ? JSON.stringify({ input: usage.input, cached: usage.cached, output: usage.output, ...(usage.n ? { cost: usage.cost, n: usage.n } : {}) }) : null, id);
     /**
@@ -386,6 +388,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
           // no room for the next one stops the job.
           if (Number.isFinite(e.cost_usd) && e.cost_usd >= 0) {
             (usage.cost += e.cost_usd), (usage.n += 1);
+            answered = Date.now();
             save();
             if (!onTurn(id) && !cancelled) (cancelled = true), kill();
           }
@@ -499,6 +502,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
           if (over || final !== undefined || exitStatus(exitFile) || !alive(pid)) return false;
           try {
             appendLine(join(jobDir, "inbox.jsonl"), { t: "comment", from, text });
+            asked = Date.now();
             if (comment && SAW.test(comment)) pending.push(comment);
             return true;
           } catch {
@@ -508,7 +512,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       : undefined;
     // A later cancel with no account (dispatch's progress stop racing the owner's Stop) keeps the account already recorded: only the
     // owner's Stop names one, and it is what tells the two apart downstream.
-    watchers.set(id, { stop: () => (quiet(), save()), send, cancel: (by) => { cancelled = true; if (by) stoppedBy = by; kill(); } });
+    watchers.set(id, { stop: () => (quiet(), save()), send, cancel: (by) => { cancelled = true; if (by) stoppedBy = by; kill(); }, turning: () => asked >= answered });
     timer = setInterval(tick, POLL_MS);
     // The deadline on its own timer, so a run is stopped when it runs out, not up to a poll later.
     if (deadline !== Infinity) deadlineTimer = setTimeout(tick, Math.max(0, deadline - Date.now()) + 5);
@@ -690,6 +694,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       return view(row(id)!);
     },
     /** The owner's Stop (the board, as `by`, an account id): every running job of a task, or of an agent, whatever module runs it; or one job (the Steward's reviewed stop). */
+    /** A followed run is in a turn (asked since its last costed result): only meaningful for an engine that reports each result's cost. */
+    turning: (id: string) => watchers.get(id)?.turning() ?? false,
     /** `by`: the account that stopped it; "" for the machinery (a provider switch), whose stop dispatch retries. */
     stopRunning(f: { task: string } | { agent: string } | { job: string }, by: string) {
       const [col, v] = "task" in f ? ["task", f.task] : "agent" in f ? ["agent", f.agent] : ["id", f.job];
