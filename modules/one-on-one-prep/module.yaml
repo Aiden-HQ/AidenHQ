@@ -35,4 +35,5 @@ routines:
 
       Message shape: the headline first in **bold** (how many 1:1s), then one line per person, in calendar order: day, first name, what the owner owes, what they owe the owner (task identifiers), the one topic from last time. A person with nothing open is named together on the last line. At most 5 lines on a phone.
       When there is no 1:1 this week, send nothing. A failed read is named in one line.
-      Finish with one `notify` call (kind `done`, no `task`, `actions`: ["Change 1:1 prep time", "Pause 1:1 prep"]), then `task_finish` with a one-line summary.
+      Name a task by its identifier (WOR-123); use only links a tool returned.
+      Finish with one `notify` call (kind `report`, no `task`, `actions`: ["Change 1:1 prep time", "Pause 1:1 prep"]), then `task_finish` with a one-line summary.

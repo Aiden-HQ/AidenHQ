@@ -45,4 +45,5 @@ routines:
 
       Message shape: the headline first in **bold** ("2 of your pull requests went quiet"), then one line each (at most 4): `repo#number`, days idle, the next step. At most 5 lines on a phone.
       When none is quiet, send nothing. A failed read is named in one line.
-      Finish with one `notify` call (kind `done`, no `task`, `actions`: ["Change Stale PR nudge time", "Pause Stale PR nudge"]), then `task_finish` with a one-line summary.
+      Name a task by its identifier (WOR-123); use only links a tool returned.
+      Finish with one `notify` call (kind `report`, no `task`, `actions`: ["Change Stale PR nudge time", "Pause Stale PR nudge"]), then `task_finish` with a one-line summary.
