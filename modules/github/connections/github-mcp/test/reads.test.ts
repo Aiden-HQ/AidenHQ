@@ -1,0 +1,93 @@
+import { describe, expect, it } from "bun:test";
+import { GitHub } from "../src/github.js";
+import { compactThreads, type Thread } from "../src/review-post.js";
+import { accessFor } from "./fake-access.js";
+
+const REF = { owner: "a", repo: "b", number: 5 };
+const ok = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
+/** A fake GitHub: `route(pathname, url)` answers; anything else is 404. */
+const gh = (route: (path: string, url: URL) => Response | undefined) => {
+  const impl = (async (input: URL | string) => {
+    const url = new URL(String(input));
+    return route(url.pathname, url) ?? new Response("Not Found", { status: 404 });
+  }) as typeof fetch;
+  return new GitHub(accessFor((u, i) => impl(u, i), "gho_test"), impl);
+};
+const comment = (id: number, at: string, body = "hi") => ({ id, html_url: `u${id}`, user: { login: "x" }, created_at: at, updated_at: at, body });
+
+describe("github_issue_read", () => {
+  const comments = [comment(1, "2026-01-01T00:00:00Z"), comment(2, "2026-01-02T00:00:00Z"), comment(3, "2026-01-03T00:00:00Z")];
+  const reader = () => gh((path, url) => {
+    if (path === "/repos/a/b/issues/5") return ok({ number: 5, state: "open", html_url: "u", title: "t", body: "the body", comments: 3, labels: [], updated_at: "2026-01-03T00:00:00Z" });
+    if (path === "/repos/a/b/issues/5/comments") { const s = url.searchParams.get("since"); return ok(comments.filter((c) => !s || c.updated_at >= s)); }
+  });
+
+  it("returns the body and comments once, then only what is newer than next_since; a repeat says nothing is new", async () => {
+    const first = (await reader().read(REF)) as any;
+    expect(first.body).toBe("the body");
+    expect(first.comments.map((c: any) => c.id)).toEqual([1, 2, 3]);
+    const again = (await reader().read(REF, { since: first.next_since })) as any;
+    expect(again.comments).toEqual([]);
+    expect(again.body).toBeUndefined();
+    expect(again.note).toBe(`no new comments since ${first.next_since}`);
+    expect(again.next_since).toBe(first.next_since);
+    const mid = (await reader().read(REF, { since: "2026-01-01T00:00:00Z#1" })) as any;
+    expect(mid.comments.map((c: any) => c.id)).toEqual([2, 3]);
+  });
+
+  it("holds a reply to ~8k characters and names the cursor to continue from instead of cutting", async () => {
+    const big = Array.from({ length: 6 }, (_, i) => comment(i + 1, `2026-01-0${i + 1}T00:00:00Z`, "x".repeat(3000)));
+    const g = gh((path) => (path.endsWith("/comments") ? ok(big) : ok({ number: 5, state: "open", html_url: "u", title: "t", body: "b", comments: 6, labels: [], updated_at: "2026-01-06T00:00:00Z" })));
+    const page = (await g.read(REF)) as any;
+    expect(JSON.stringify(page).length).toBeLessThan(9_000);
+    expect(page.comments.length).toBe(2);
+    expect(page.more).toContain(`since=${page.next_since}`);
+    expect(page.next_since).toBe("2026-01-02T00:00:00Z#2");
+  });
+});
+
+describe("github_pr_threads", () => {
+  const t = (id: string, resolved: boolean, replies: Thread["replies"] = []): Thread => ({ id, resolved, outdated: false, path: "src/a.ts", line: 3, finding: null, comment: 1, ours: false, author: "alice", body: "first", bot: false, can_resolve: true, url: "u", run: null, replies });
+  it("lists unresolved threads compactly (last comment, path:line); include_resolved adds the rest", () => {
+    const all = [t("T1", false, [{ id: 2, author: "bob", body: "later" }]), t("T2", true)];
+    const out = compactThreads(all) as any;
+    expect(out.threads).toEqual([{ id: "T1", comment: 1, at: "src/a.ts:3", author: "alice", last: { author: "bob", body: "later" }, replies: 1 }]);
+    expect(out.resolved_hidden).toBe(1);
+    expect((compactThreads(all, { include_resolved: true }) as any).threads).toHaveLength(2);
+  });
+});
+
+describe("github_job_log", () => {
+  it("returns the failing step's tail by default and pages the whole log with full", async () => {
+    const log = `##[group]Run setup\n${"ok\n".repeat(10000)}##[endgroup]\n##[group]Run tests\nlots\n##[error]boom\n##[endgroup]\n##[group]Post\ndone\n`;
+    const impl = (async (input: URL | string) => {
+      const url = new URL(String(input));
+      if (url.hostname === "pipelines.actions.githubusercontent.com") return new Response(log, { status: 200 });
+      if (url.pathname.endsWith("/logs")) return new Response(null, { status: 302, headers: { location: "https://pipelines.actions.githubusercontent.com/x" } });
+      return ok({ steps: [{ name: "Run tests", conclusion: "failure" }] });
+    }) as typeof fetch;
+    const g = new GitHub(accessFor((u, i) => impl(u, i), "gho_test"), impl);
+    const out = (await g.jobLog("a/b", 9)) as any;
+    expect(out.failing_step).toBe("Run tests");
+    expect(out.log).toContain("##[error]boom");
+    expect(out.log).not.toContain("Run setup");
+    const full = (await g.jobLog("a/b", 9, { full: true })) as any;
+    expect(full.log.length).toBeLessThanOrEqual(16_000);
+    expect(full.more).toContain("page: 2");
+  });
+});
+
+describe("github_pr_files", () => {
+  const files = Array.from({ length: 5 }, (_, i) => ({ filename: `f${i}.ts`, status: "modified", additions: 1, deletions: 0, patch: "p".repeat(4000) }));
+  const g = () => gh((path) => (path.endsWith("/files") ? ok(files) : undefined));
+  it("lists stats without patches by default; patches come paged by offset", async () => {
+    const stats = (await g().prFiles(REF)) as any;
+    expect(stats.files).toHaveLength(5);
+    expect(stats.files[0]).toEqual({ filename: "f0.ts", status: "modified", additions: 1, deletions: 0 });
+    const withPatches = (await g().prFiles(REF, { patches: true })) as any;
+    expect(withPatches.files.length).toBeLessThan(5);
+    expect(withPatches.more).toBe(`call with offset: ${withPatches.files.length} for the next files`);
+    const next = (await g().prFiles(REF, { patches: true, offset: withPatches.files.length })) as any;
+    expect(next.files[0].filename).toBe(`f${withPatches.files.length}.ts`);
+  });
+});
