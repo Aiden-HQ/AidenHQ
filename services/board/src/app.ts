@@ -106,6 +106,8 @@ export interface AppOptions {
   sessions?: SessionSources;
   /** Sessions (sessions.ts): the kernel's session rows, and the computer launcher with the board's session key (computer_session_key) for a session's terminal and phone UI. Without it, the Sessions page says the module is off. */
   terminals?: { kernel: SessionsKernel; launcher?: { url: string; key: string } };
+  /** The channel-push module's board endpoints (/api/push/*): the owner's phone and desktop devices. Without it the routes answer 503. */
+  push?: { url: string; token: string };
   /** Google sign-in state and re-consent; no banner and no reconnect without it. */
   google?: GoogleAuth;
   /** The modules' sign-ins through their MCP proxies (board.signins, config.ts): a banner and a Connect each. */
@@ -2743,6 +2745,16 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     sources: () => { const s = readSources(settingsFiles()); return { compiled: s.compiled, catalog: s.catalog as HireCatalogRow[], grants: s.grants as HireGrants }; },
     flowStates: async () => (await setupFlows?.states()) ?? [],
   });
+  /** One call to the channel-push module as the owner; its status and message pass through. */
+  async function pushCall(who: AccountSession, method: string, path: string, body?: unknown): Promise<{ error?: string }> {
+    if (!who.account.owner) throw new HttpError(403, "only the owner manages push devices");
+    if (!opts.push) throw new HttpError(503, "push notifications aren't set up on this server");
+    const res = await (opts.fetch ?? fetch)(`${opts.push.url}${path}`, { method, headers: { authorization: `Bearer ${opts.push.token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(15_000) }).catch(() => { throw new HttpError(503, "push notifications aren't answering"); });
+    const out = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) throw new HttpError(res.status, out.error ?? `push answered ${res.status}`);
+    return out;
+  }
+
   const accountRoutes: { method: string; path: RegExp; maxBody?: number; handle: (m: RegExpMatchArray, body: unknown, who: AccountSession, host: string) => Promise<unknown> }[] = [
     { method: "GET", path: /^\/api\/accounts$/, handle: async (_m, _b, who) => opts.accounts!.call("list", who) },
     // Your own signed-in browsers.
@@ -2764,13 +2776,19 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
       : []),
     // Hiring and a teammate's setup (teammates.ts): the list, its start and trial, each account's set-up-next queue.
     ...hiring.routes,
+    // The phone app's push devices (channel-push, with the board's bearer): the owner's alone. The module's status passes through
+    // (a decide on a card already decided answers 409); a module that is off answers 503.
+    { method: "GET", path: /^\/api\/push$/, handle: async (_m, _b, who) => pushCall(who, "GET", "/devices") },
+    { method: "POST", path: /^\/api\/push$/, maxBody: 20_000, handle: async (_m, body, who) => pushCall(who, "POST", "/devices", body) },
+    { method: "DELETE", path: /^\/api\/push\/([\w-]{1,64})$/, handle: async (m, _b, who) => pushCall(who, "DELETE", `/devices/${m[1]}`) },
+    { method: "POST", path: /^\/api\/push\/decide$/, maxBody: 2_000, handle: async (_m, body, who) => pushCall(who, "POST", "/decide", body) },
     // The push test (onboarding's reach screen): the kernel sends its fixed card to that one transport and answers as it did.
     {
       method: "POST",
       path: /^\/api\/notify\/test$/,
       handle: async (_m, body, who) => {
         if (!who.account.owner) throw new HttpError(403, "only the owner sends a push test");
-        const { transport } = parse(z.object({ transport: z.enum(["channel-telegram", "slack"]) }).strict(), body);
+        const { transport } = parse(z.object({ transport: z.enum(["channel-telegram", "slack", "channel-push"]) }).strict(), body);
         if (!opts.notifyTest) throw new HttpError(503, "the board can't reach the kernel's notify");
         return opts.notifyTest(transport);
       },

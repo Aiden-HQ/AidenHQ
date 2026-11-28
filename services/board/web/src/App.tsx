@@ -20,7 +20,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { flushSync } from "react-dom";
 import { SignInRequired, api, type Session } from "./api";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { SignInScreen, RETURN_KEY } from "./Accounts";
+import { SignInScreen } from "./Accounts";
 import { SettingsView } from "./Settings";
 import { isCategory, type Category } from "./settings-layout";
 import { clearCache, load, peek, setAccount, subscribe as cacheSubscribe } from "./cache";
@@ -28,7 +28,6 @@ import { subscribe } from "./events";
 import type { AgentTab } from "./AgentPage";
 import type { ModuleTab } from "./ModulePage";
 import { QUERIES, VIEW_CHUNKS, hashPath, landsOnBoard, useQuery } from "./queries";
-import { watchNeedsYou } from "./notify";
 import { HomeView } from "./Home";
 import { AskAiden, closeAsk, openAsk, toggleAsk } from "./AskAiden";
 import { CardView, GoogleBanner, PlusIcon, PoweredBy, SignInBanners, SortableCard } from "./components";
@@ -324,20 +323,16 @@ export function App() {
   const [needs, setNeeds] = useState<NeedRow[]>([]);
   const needsCount = needs.length;
   const signInNeeded = useCallback(() => setNeedsSignIn(true), []);
-  // Browser notifications and the badge: Home's needs, polled while the board is open (the same cache entry Home reads).
-  useEffect(
-    () =>
-      watchNeedsYou(
-        () =>
-          load(QUERIES.home.key, QUERIES.home.fetch, false, true).then((h) => {
-            setNeeds(h.needs);
-            return { items: h.needs.map((n) => ({ title: n.question, agent: n.teammate.name, key: `${n.id}:${n.since}`, href: n.kind === "approval" ? `#/approvals/${n.id}` : `#/t/${n.task.identifier}` })) };
-          }),
-        (href) => go(href),
-        (tick) => subscribe(["approvals", "chat", "tasks", "home"], tick),
-      ),
-    [],
-  );
+  // The tab's Needs-you count: Home's needs, read again when cards, chats, tasks or Home change (the same cache entry Home reads).
+  useEffect(() => {
+    const tick = () => void load(QUERIES.home.key, QUERIES.home.fetch, false, true).then((h) => setNeeds(h.needs), () => {});
+    tick();
+    const t = setInterval(tick, 30_000);
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    // Events come in bursts (an agent's every step): one read after they settle.
+    const off = subscribe(["approvals", "chat", "tasks", "home"], () => (clearTimeout(soon), (soon = setTimeout(tick, 2_000))));
+    return () => (clearInterval(t), clearTimeout(soon), off());
+  }, []);
   const [showDone, setShowDone] = useState(false);
   // My day's Done column pages its cards (a search can bring hundreds); a new query starts it over.
   const [doneShown, setDoneShown] = useState(DONE_PAGE);
@@ -474,11 +469,6 @@ export function App() {
 
   useEffect(() => {
     load("session", api.session, false).then((s) => {
-      // Back from signing in: open the page the link named (a card, a task) before the sign-in.
-      try {
-        const back = s.account ? sessionStorage.getItem(RETURN_KEY) : null;
-        if (back) (sessionStorage.removeItem(RETURN_KEY), location.hash.length <= 2 && (location.hash = back));
-      } catch {}
       setSession(s);
     }, () => {});
     // Tasks, or a first visit with nothing cached (the page waits for a board), needs the inventory now; any other landing paints the
