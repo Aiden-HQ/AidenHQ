@@ -6,11 +6,15 @@
 export const MARKER = "<!-- aidenhq-ship -->";
 
 /** The line that acknowledges a member's explicit hand-off (the `ship` label or a `/ship` comment). */
-export const ACK = "Ship has this PR: it will rebase, fix CI and review comments, and merge when ready.";
+export const ACK = "Ship has this PR: it will merge the base branch in when needed, fix CI and review comments, and merge when ready.";
 
 const FIXED = {
   /** Ship is working, or waiting on something that needs no one. */
   active: ACK,
+  /** A conflict with the base branch: Ship's repair, or the Engineer it hands what that leaves, is on it. */
+  conflict: "Resolving a conflict with the base branch.",
+  /** A required check is red: Ship's task is fixing it. */
+  fixing_ci: "Fixing a failing required check.",
   /** Code review's findings are open: Ship's task fixes or answers them. */
   findings: "Waiting for review findings to be fixed or answered.",
   review: "Waiting for a required review.",

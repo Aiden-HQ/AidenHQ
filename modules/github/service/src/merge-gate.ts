@@ -187,6 +187,9 @@ export function judgedCheck<T extends NamedCheck>(checks: T[], name: string): T 
   return headChecks(same).find((c) => c.pending);
 }
 
+/** How long after the head's last check GitHub's BLOCKED may still be its merge state catching up. */
+export const SETTLE_MS = 2 * 60_000;
+
 /**
  * The one readiness rule: what to do with one PR from `data` (PR_QUERY's answer, withGate applied) and its bound `head`.
  * Without `ship` it is the merge queue's for an approved record: { do: "merge" | "done" | "wait" | "fail", why }, and before a
@@ -282,9 +285,9 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
       return ship ? { do: ship.queue ? "enqueue" : "merge", why: "ready" } : { do: "merge" };
     }
     case "DIRTY":
-      return { do: "fail", why: `it conflicts with \`${def}\`: rebase it and ask for its merge again` };
+      return { do: "fail", why: `it conflicts with \`${def}\`: merge \`${def}\` into it and ask for its merge again` };
     case "BEHIND":
-      return { do: "fail", why: `it is behind \`${def}\`: rebase it and ask for its merge again` };
+      return { do: "fail", why: `it is behind \`${def}\`: merge \`${def}\` into it and ask for its merge again` };
     case "BLOCKED": {
       if (!ship) return { do: "fail", why: "GitHub won't merge it (blocked by a branch rule)" };
       // With the head's approval in, a code owner (or another required review) is what GitHub still waits for.
@@ -301,6 +304,10 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
       const advisory = (c: NamedCheck) => c.kind === "status" && c.name === CODE_REVIEW_STATUS;
       const held = headChecks(ship.checks).filter((c) => !advisory(c));
       if (held.some((c) => c.pending)) return { do: "wait", why: "checks are still running on its head" };
+      // GitHub works out the merge state a few seconds after the head's last check lands, and reads BLOCKED meanwhile (2026-11-28,
+      // #2073: a stall 4 s after `ci-required` passed, cleared 18 s later, its author assigned in between): a wait, judged again.
+      const landed = Math.max(0, ...(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? []).map((n: Json) => Date.parse(n.completedAt ?? n.createdAt ?? "") || 0));
+      if (Date.now() - landed < SETTLE_MS) return { do: "wait", why: "GitHub is still working out whether it can merge" };
       // Any other rule (conversations to resolve, signed commits, a deployment) is one ship doesn't handle: a visible stall.
       return { do: "stall", why: "blocked by a branch rule ship doesn't handle" };
     }

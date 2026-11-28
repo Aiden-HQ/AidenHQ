@@ -382,7 +382,7 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
   const fix = ["fix_ci", "fix_review"].includes(v.do) || (v.do === "repair" && !f.dirty);
   if (!followed && c.lastRound === key) return "nothing";
   // The fix is out already: nothing is asked again, but the status still says what Ship is on (report skips a same text).
-  if (!followed && fix && (c.acted ?? []).includes(act)) { await save(v.do === "fix_review" ? { kind: "findings" } : { kind: "active" }); return "nothing"; }
+  if (!followed && fix && (c.acted ?? []).includes(act)) { await save(v.do === "fix_review" ? { kind: "findings" } : v.do === "fix_ci" ? { kind: "fixing_ci" } : { kind: "active" }); return "nothing"; }
   // Each new action spends a round; past `rounds` the PR holds.
   const spend = () => (over(c.rounds, caps.rounds) ? hold(`${c.rounds} rounds (rounds)`, HOLD.cap) : (c.rounds++, undefined));
   let queueWait: string | undefined, updatedOnly = false, ownerWait = false;
@@ -654,7 +654,7 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
   c.lastRound = marker;
   // What a person is asked for, if anything; the rest is Ship's own work and says so only once a comment exists.
   const person = risk?.state !== "pending" && merge === "off";
-  await save(ownerWait ? { kind: "owner_card" } : queueWait ? { kind: "requeue" } : v.do === "merge" || v.do === "enqueue" ? { kind: person ? "person_merge" : "active" } : v.do === "approve" ? { kind: a!.approve?.why ? "approval" : "active" } : v.do === "wait" ? waitFacts(v.why) : v.do === "fix_review" ? { kind: "findings" } : { kind: "active" });
+  await save(ownerWait ? { kind: "owner_card" } : queueWait ? { kind: "requeue" } : v.do === "merge" || v.do === "enqueue" ? { kind: person ? "person_merge" : "active" } : v.do === "approve" ? { kind: a!.approve?.why ? "approval" : "active" } : v.do === "wait" ? waitFacts(v.why) : v.do === "fix_review" ? { kind: "findings" } : v.do === "repair" && f.dirty ? { kind: "conflict" } : v.do === "fix_ci" && !updatedOnly ? { kind: "fixing_ci" } : { kind: "active" });
   return did;
 }
 
