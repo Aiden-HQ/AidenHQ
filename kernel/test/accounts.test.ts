@@ -2,7 +2,7 @@
 // the owner signs in on the admin listener and decides a card there; adversarial checks A6 and A7 (spec §8.9).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
@@ -277,4 +277,17 @@ test("wrong codes back off per account, whatever the peer: 100 from the tailnet 
   assert.ok(checked >= 1 && checked <= 5, `${checked} codes checked`);
   assert.ok(codes.some((r) => r.status === 429 && r.headers["retry-after"] === "1"), "a code that arrived during a check was refused");
   assert.equal(codes.filter((r) => r.status === 429).length, 20 - checked);
+});
+
+test("a preset setup token opens first run for its own token only; a second preset replaces it; an admin ends it", async () => {
+  const accounts = await openAccounts({ dataDir: ":memory:", hosts: [HOST], adminUrl: "https://203.0.113.7:8446", edgeSecret: () => "", notify: () => {}, log: silent });
+  const hash = (t) => createHash("sha256").update(t).digest("hex");
+  assert.deepEqual(accounts.presetSetup(hash("first")), { admin: "https://203.0.113.7:8446" });
+  assert.equal(accounts.setupOpen("first"), true);
+  assert.equal(accounts.setupOpen("other"), false);
+  accounts.presetSetup(hash("second"));
+  assert.deepEqual([accounts.setupOpen("first"), accounts.setupOpen("second")], [false, true]);
+  assert.throws(() => accounts.presetSetup("not-a-hash"), /64 lowercase hex/);
+  await accounts.claimSetup("second", { email: "o@example.com", name: "O", password: "correct horse battery staple 42" });
+  assert.throws(() => accounts.presetSetup(hash("third")), (e) => e.status === 409);
 });

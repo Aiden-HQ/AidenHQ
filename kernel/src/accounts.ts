@@ -698,6 +698,16 @@ export async function openAccounts(o: AccountsOptions) {
       return { url: `${o.adminUrl ?? "http://localhost:3120"}/setup?token=${token}` };
     },
 
+    /** First run with a token the installer chose (ops/setup.sh, AIDENHQ_SETUP_TOKEN_HASH): the hex sha256 of it replaces any setup token; the live admin origin comes back so setup can check it. */
+    presetSetup(hash: string): { admin: string } {
+      if (accounts.hasAdmin()) throw new AccountError(409, "an admin exists: first-run setup is over (a lost owner: ops/setup.sh --reset)");
+      if (!/^[0-9a-f]{64}$/.test(hash)) throw new AccountError(400, "the setup token hash is 64 lowercase hex characters (sha256)");
+      db.exec("DELETE FROM setup_token");
+      db.prepare("INSERT INTO setup_token (hash, expires) VALUES (?, ?)").run(hash, Date.now() + LINK_TTL_MS);
+      log.info({}, "first-run setup token preset");
+      return { admin: o.adminUrl ?? "http://localhost:3120" };
+    },
+
     /** `token` is the live setup token: no admin yet, unexpired, its hash compared in constant time. */
     setupOpen(token: string): boolean {
       if (accounts.hasAdmin()) return false;
