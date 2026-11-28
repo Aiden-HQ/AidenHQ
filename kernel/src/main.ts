@@ -92,6 +92,7 @@ import { JobError, admittedJob, createJobs, dispatchesFrom } from "./jobs.ts";
 import { agentJobsLive, createAdmission, wakeInbox } from "./admission.ts";
 import { createPool } from "./pool.ts";
 import { createBoxes, handbookFrom, launcherClient, type Boxes } from "./boxes.ts";
+import { createMeter, type MeterGateway } from "./meter.ts";
 import { checkJobsFrom } from "./checkbox.ts";
 import type { Recipes } from "./checkjobs.ts";
 import { localSnapshot } from "../../modules/codehost-local/src/snapshot.ts";
@@ -506,8 +507,12 @@ const declaredServers = (agentId: string): string[] | undefined => {
 };
 // The agents a module dispatches (compile: an agent runs on the engine runner, and this module holds kernel.jobs), by key.
 const mayDispatch = dispatchesFrom(() => (modulesFile().modules ?? {}) as never, () => grantsTable().agents ?? {});
+// Metering at admission (meter.ts) for engines that call their vendor themselves: the gateway's holds, once the gateway is up.
+let meterGateway: MeterGateway | undefined;
+const meter = createMeter({ db: records.db, cfg: sandbox, gateway: () => meterGateway, log });
 const jobs = createJobs({
   db: records.db, cfg: sandbox, log, facts, agentKey, boxWrap: BOX_EXEC_WRAP, onEnd: (id) => boxes?.ended(id), mayDispatch, stateNeed: (e, episode) => warnStateNeed(e, episode),
+  budget: (id) => meter.budget(id), onTurn: (id) => meter.turn(id), beforeEnd: (id) => meter.end(id),
   cp: {
     task: async (id) => { const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`); return r.ok ? ((await r.json()) as never) : undefined; },
   },
@@ -702,7 +707,7 @@ const codehostRepos = () => ({ instance: baseRepos.instance, product: baseRepos.
 // The backplane's one address: modules and boxes reach the kernel there, and a code-mode engine's tools are listed there at launch.
 const backplaneAddr = env("AIDENHQ_KERNEL_BACKPLANE", "10.231.0.1:3130");
 boxes = createBoxes({
-  db: records.db, cfg: sandbox, jobs, kernelUrl: `http://${backplaneAddr}`, stopping: () => draining, call: launcherClient(launcherUrl, () => secret("launcher_kernel_key")), secret, whoami,
+  db: records.db, cfg: sandbox, jobs, meter, kernelUrl: `http://${backplaneAddr}`, stopping: () => draining, call: launcherClient(launcherUrl, () => secret("launcher_kernel_key")), secret, whoami,
   connections: () => computers().connections ?? {}, declaredServers, handbook: (agent, run) => {
     const book = handbookFrom(configDir)(agent, run), key = String(grantsTable().agents?.[agent]?.key ?? "");
     if (book !== undefined && !key) throw new Error(`agent ${agent} has no key in the grants table`);
@@ -924,6 +929,7 @@ const gw = createGateway({
   jobProfile: (id) => admittedJob(records.db, id)?.authority?.profile,
   log,
 });
+meterGateway = { hold: gw.hold, settleHold: gw.settleHold, classify: (text) => gw.adapter().classify(0, text), pause: gw.pause };
 // The previous kernel's check runs are its own until it has exited (it hands their box runs on as it drains); then this one
 // follows those again to their end, and what never reached its box is lost. Asked only after the gateway exists: with no
 // previous kernel alive afterPrevious runs at once, and a lost run's cost is read from the gateway (spent).

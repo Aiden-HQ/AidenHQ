@@ -62,6 +62,10 @@
       "source": "./dispatch"
     },
     {
+      "name": "engine-claude",
+      "source": "./engine-claude"
+    },
+    {
       "name": "engine-codex",
       "source": "./engine-codex"
     },
@@ -207,6 +211,7 @@
     "codehost-local",
     "design",
     "dispatch",
+    "engine-claude",
     "engine-codex",
     "engine-opencode",
     "engineering",

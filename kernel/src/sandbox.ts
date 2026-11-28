@@ -338,10 +338,12 @@ export interface Box { container: string; envFile: string; outDir: string; lease
  * read-only at /opt/aidenhq/engine. The model comes through the box gateway with the box's run token; its connections are in
  * its Codex home already (the launcher's). Only an engine that runs in a box (`box: true`) runs at all.
  */
-export function buildJob({ cfg, engine, worktree, jobDir, sessionId, prompt = "", job = {}, box, boxWrap, models = [] }: {
+export function buildJob({ cfg, engine, worktree, jobDir, sessionId, prompt = "", job = {}, box, boxWrap, models = [], budgetUsd }: {
   cfg: SandboxConfig; engine: Engine; worktree: string; jobDir: string; sessionId?: string; prompt?: string; job?: JobClaims; box: Box; boxWrap: string;
   /** The model ids the agent offers (its frozen authority's `models`). */
   models?: string[];
+  /** A metered job's budget (meter.ts): an engine that calls its vendor itself spends at most this. */
+  budgetUsd?: number;
 }) {
   const entry = engineEntry(cfg, engine.kind);
   if (entry.box !== true) throw new Error(`The ${entry.label ?? engine.kind} engine doesn't run in an agent computer, and every job does.`);
@@ -352,6 +354,7 @@ export function buildJob({ cfg, engine, worktree, jobDir, sessionId, prompt = ""
     mcp: box.servers ?? [], env: [], limits: { timeout_s: (cfg.timeout_minutes ?? 60) * 60 }, web: !observes(engine), // no web search when its agent turns it off
     ...(box.stateIn ? { state: box.stateIn } : {}),
     ...(box.tools ? { tools: box.tools } : {}),
+    ...(budgetUsd !== undefined ? { budget_usd: budgetUsd } : {}),
     sandbox: { kind: "box", writable: [worktree], network: true },
   };
   writeFileSync(join(jobDir, "job.json"), JSON.stringify(spec), { mode: 0o600, flag: "wx" });

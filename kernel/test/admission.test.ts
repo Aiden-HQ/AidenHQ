@@ -137,6 +137,11 @@ test("foreign override is dormant: on a plan an agent's model the catalog doesn'
   assert.deepEqual({ engine, model, dormant }, { engine: "codex-openrouter", model: "gpt-6-luna", dormant: "openrouter/moonshotai/kimi-k3" });
   assert.deepEqual(providerAuthority(chatgpt, ["gpt-6-luna", "gpt-6.1-sol"], plan, { engine: "codex-openrouter", model: "gpt-6.1-sol", effort: "" }), { engine: "codex-openrouter", model: "gpt-6.1-sol", effort: "medium" });
   assert.deepEqual(providerAuthority(chatgpt, ["gpt-6-luna"], plan, { engine: "codex-openrouter", model: "role:advisor", effort: "" }).model, "gpt-6.1-sol");
+  // A plan whose session takes live input on an engine of its own: a session job runs there, every other profile on the default.
+  const claude = { provider: "claude", picks: { claude: { default: { model: "sonnet", effort: "medium" }, checker: { model: "sonnet", effort: "" }, advisor: { model: "opus", effort: "" } } } };
+  const byProfile = { billing: "plan", engine: { default: "claude", session: "claude-session" } };
+  assert.equal(providerAuthority(claude, ["sonnet"], byProfile, { engine: "opencode", model: "", effort: "", profile: "session" }).engine, "claude-session");
+  assert.equal(providerAuthority(claude, ["sonnet"], byProfile, { engine: "codex-openrouter", model: "", effort: "", profile: "engineer" }).engine, "claude");
 });
 
 test("with no provider file the authority is today's: the agent's own engine, model and effort; no model is OpenRouter's default", () => {
