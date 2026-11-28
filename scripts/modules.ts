@@ -11,7 +11,7 @@ import { validate } from "../kernel/src/writes.ts";
 import { AUTH_PORT, checkPorts, edgeConfig, GATE_PORT, TEST_LISTENER_PORT } from "./edge.ts";
 import { urlSettingProblem } from "../services/shared/url-setting.ts";
 import { numberProblem } from "../services/shared/number-setting.ts";
-import { isRefusal, MIN_GAP_MINUTES, minGapInstant, parseSchedule, refusalText } from "../services/shared/schedule.ts";
+import { isRefusal, MIN_GAP_MINUTES, minGapOf, parseSchedule, refusalText } from "../services/shared/schedule.ts";
 import { teammateNameProblem } from "../services/shared/teammate-name.ts";
 import { faceKitProblem, type FaceKit } from "../services/shared/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";
@@ -2242,7 +2242,9 @@ function expandSchedules(key: string, list: unknown, legacyOk: boolean, tz: stri
   }
   const labels = out.map((o) => o.label);
   if (new Set(labels).size !== labels.length) fail(`routine ${key}: two schedules share a label (each trigger is found by its label)`);
-  const gap = minGapInstant(out.map((o) => o.cron), out.map((o) => String(o.timezone)), new Date());
+  // Clock times in different zones can land closer than they read, so one routine's schedules share one zone and the gap is the clock's.
+  if (new Set(out.map((o) => String(o.timezone))).size > 1) fail(`routine ${key}: its schedules are in different time zones; give them all one zone (or split them into routines)`);
+  const gap = minGapOf(out.map((o) => o.cron));
   if (gap !== null && gap < MIN_GAP_MINUTES) fail(`routine ${key}: its schedules together run every ${gap} minutes; a routine runs at most every ${MIN_GAP_MINUTES} minutes (past midnight too)`);
   return out;
 }

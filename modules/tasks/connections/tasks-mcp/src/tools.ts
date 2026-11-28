@@ -1454,7 +1454,8 @@ const TOOLS: Record<string, Tool> = {
       if (markers.some((k) => !/^[A-Za-z0-9:._\/-]{3,200}$/.test(k))) throw new Error("invalid related marker");
       // Idempotency keys expire after 7 days in Paperclip, so also look for an open task
       // (or, with dedupe_closed, a closed one) that already carries one of these markers.
-      const statuses = dedupe_closed ? `${OPEN_STATUSES},done,cancelled` : OPEN_STATUSES;
+      // A recurring chat request also finds a closed task from the same owner message: a retry never makes a second repeat.
+      const statuses = dedupe_closed || chat ? `${OPEN_STATUSES},done,cancelled` : OPEN_STATUSES;
       // Work handed to an agent that ships something carries a rubric as a delegation does (refused here, before it is created, without a deliverable).
       const grade = target ? gradeFor(target, rubric, deliverable, description) : undefined;
       for (const k of new Set(markers)) {

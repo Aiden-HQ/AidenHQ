@@ -2,7 +2,7 @@
 // found inside a chat message.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, minGapInstant, nextRuns, parseSchedule } from "../../services/shared/schedule.ts";
+import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, nextRuns, parseSchedule } from "../../services/shared/schedule.ts";
 
 const crons = (text: string) => {
   const p = parseSchedule(text);
@@ -124,10 +124,14 @@ test("a quote, a typographic apostrophe and a dotted meridiem in a chat message"
   assert.equal(findSchedule("I'll send 'em a digest every weekday at 8")?.text, "every weekday at 8");
 });
 
-test("the gap between schedules is measured on instants across zones", () => {
-  // 09:00 UTC and 18:05 Asia/Tokyo fire 5 minutes apart, though their clock times are 9 hours apart.
-  const gap = minGapInstant(["0 9 * * *", "5 18 * * *"], ["UTC", "Asia/Tokyo"], new Date("2026-11-01T00:00:00Z"));
-  assert.equal(gap, 5);
-  // One zone keeps the cheap clock comparison.
-  assert.equal(minGapInstant(["0 9 * * *", "0 18 * * *"], ["UTC", "UTC"], new Date("2026-11-01T00:00:00Z")), 540);
+test("a qualifier the grammar can't say refuses the whole match, never a broader schedule", () => {
+  for (const m of ["every weekday at 8am Pacific time, summarise my PRs", "summarise my PRs every Monday at 9, only in December", "every day at 8 unless it's a holiday", "every day at 9 in the evening"]) assert.equal(findSchedule(m), null, m);
+  assert.equal(findSchedule("summarise my PRs every weekday at 8am and send me the list")?.text, "every weekday at 8am");
+});
+
+test("'8am or 9am' is ambiguous and refused; a weekday list with a repeat is not every day", () => {
+  assert.ok(isRefusal(parseSchedule("every day at 8am or 9am")));
+  assert.equal(findSchedule("every day at 8am or 9am"), null);
+  assert.deepEqual(crons("Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Monday at 9"), ["0 9 * * 1-6"]);
+  assert.deepEqual(crons("every Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Sunday at 9"), ["0 9 * * *"]);
 });

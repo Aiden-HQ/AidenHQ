@@ -7,6 +7,8 @@
 // on a Monday). It has no "last day" and no every-other-week: those are refused with the reason, with two examples that work.
 
 export const MIN_GAP_MINUTES = 15;
+/** The time of day a day-only schedule ("every Monday") runs at when the owner names none, in minutes: 07:00. */
+export const DEFAULT_TIME = 7 * 60;
 
 export type Parsed = { crons: string[]; words: string; perDay: number; minGapMinutes: number };
 export type Refusal = { error: string; examples: [string, string] };
@@ -145,20 +147,6 @@ export function minGapOf(crons: string[]): number | null {
   return times?.length ? gapOf(times) : null;
 }
 
-/**
- * The smallest gap, in minutes, between the instants a set of cron lines fire at once time zones are applied (null when one isn't a
- * valid cron line). Clock times alone can be closer than they look ("09:00 UTC" and "18:05 Asia/Tokyo" are 5 minutes apart), so a
- * routine that mixes zones is checked on its real instants, over one year from `from`.
- */
-export function minGapInstant(crons: string[], zones: string[], from: Date): number | null {
-  if (zones.every((z) => z === zones[0])) return minGapOf(crons);
-  const instants: number[] = [];
-  for (let i = 0; i < crons.length; i++) for (const d of nextRuns([crons[i]!], zones[i] ?? "UTC", from, 2000)) instants.push(d.getTime());
-  if (instants.length < 2) return 1440;
-  const sorted = [...new Set(instants)].sort((a, b) => a - b);
-  return Math.min(...sorted.slice(1).map((t, i) => t - sorted[i]!)) / 60_000;
-}
-
 function measured(crons: string[], words: string): Parsed | Refusal {
   const times = timesOf(crons);
   if (!times?.length) return refuse("that isn't a schedule a cron line can say");
@@ -263,6 +251,7 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
   const timeAt: number[] = [];
 
   if (/\b(?:other|alternate|alternating|fortnight\w*|bi-?weekly|bi-?monthly|fortnightly)\b/.test(s)) return refuse("alternate days and weeks can't be said exactly in a schedule; pick every day, a weekday list, or a day of the month");
+  if (/\bor\b/.test(s)) return refuse("'or' can't be said exactly in a schedule (it would run at both); give each time its own schedule, or list them with 'and'", ["every weekday at 8am and 9am", "every Monday and Thursday at 9:00"]);
   if (/\blast\b/.test(s)) return refuse("the last day or weekday of a month can't be said exactly (months differ in length); pick the 1st to the 28th, or the first to fourth weekday");
   if (/\bevery\s+\d+\s*(?:days?|weeks?|months?|years?)\b/.test(s)) return refuse("a schedule repeats on days of the week or month, or every few minutes or hours; every N days, weeks or months can't be said exactly");
 
@@ -315,6 +304,7 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
     }
     for (let m; (m = take(new RegExp(`\\b(${DAY})\\b`))); ) (dow = [...(dow ?? []), dayIndex(m[1]!)]), dayAt.push(m.index);
   }
+  if (dow) dow = [...new Set(dow)].sort((x, y) => x - y);
   const weekly = take(/\bweekly\b/);
   const monthly = take(/\b(?:(?:every|each)\s+month|monthly)\b/);
 
@@ -331,7 +321,7 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
   // Days on both sides of a time ("every Monday at 8 and every Friday at 9"): one schedule has one set of days, so it would run each time on each day.
   if (dayAt.some((d) => timeAt.some((t) => t < d)) && dayAt.some((d) => timeAt.some((t) => t > d))) return refuse("one schedule has one set of days and times; give each its own schedule ('every Monday at 8', then 'every Friday at 9')");
 
-  const left = s.replace(/\b(?:every|each|on|at|the|of|and|or|from|to|then|a|day|days|month|monthly|weekly|daily)\b/g, " ").replace(/[,;&-]/g, " ").replace(/\s+/g, " ").trim();
+  const left = s.replace(/\b(?:every|each|on|at|the|of|and|from|to|then|a|day|days|month|monthly|weekly|daily)\b/g, " ").replace(/[,;&-]/g, " ").replace(/\s+/g, " ").trim();
   if (left) return refuse(`I didn't understand "${left}"`);
 
   if (dom !== null && (dow || every || window)) return refuse("a day of the month takes a time of day only: 'every month on the 1st at 9:00'");
@@ -419,6 +409,21 @@ function continues(next: string[]): boolean {
   if (/^(?:starting|beginning)$/.test(n0 ?? "")) return n1 !== undefined && (/^\d/.test(n1) || /^(?:at|from|noon|midnight)$/.test(n1));
   return /^(?:and|or|&)$/.test(n0) ? n1 !== undefined && more(n1) : more(n0);
 }
+const MONTH_WORD = "(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)";
+const ZONE_ABBR = "(?:utc|gmt|[ecmp][sd]t|ist|cet|cest|bst|jst|gst|sgt|hkt|aest|aedt|eet|msk)";
+/**
+ * Words after a found schedule that narrow it in a way the grammar can't say ("Pacific time", "only in December", "unless it's a holiday",
+ * "for the next week"): the owner meant something narrower or elsewhere than what was found, so the match is refused, not cut off.
+ * Plain trailing words ("summarise my PRs", "and send it to me") are not qualifiers.
+ */
+const ZONE_WORD = "(?:pacific|eastern|central|mountain|atlantic|alaska|hawaii|local|standard|daylight|british|greenwich|gulf|india|indian|japan|singapore|dubai|london|paris|berlin|tokyo|sydney|new\\s+york|los\\s+angeles)";
+const QUALIFIER = new RegExp(
+  "^(?:only|except|excluding|unless|until|till|during|when|whenever|while|if|once|provided|as\\s+long" +
+    "|for\\s+(?:the\\s+)?(?:next|first|rest|coming)\\b|for\\s+(?:an?|one|two|three|\\d+)\\s+(?:days?|weeks?|months?|years?|hours?)\\b" +
+    `|in\\s+(?:the\\s+)?(?:morning|afternoon|evening|night|summer|winter|spring|fall|autumn|${MONTH_WORD}\\b)` +
+    `|(?:in\\s+|at\\s+)?${ZONE_ABBR}\\b|(?:in\\s+|my\\s+|your\\s+|our\\s+)?${ZONE_WORD}(?:\\s+(?:standard|daylight))?\\s+(?:time\\b|zone\\b)|time\\s?zone\\b` +
+    "|(?:america|europe|asia|africa|australia|pacific|atlantic|indian)/[a-z_]+)",
+);
 const NEGATION = /\b(?:don['’]?t|do\s+not|doesn['’]?t|never|stop|stopping|cancel(?:l?ing)?|no\s+longer|not\s+anymore|without|remove|delete|disable|pause|instead\s+of)\b/i;
 
 /** A single quote that could open a quotation: at a word boundary, before a word, and not a closing curly one. */
@@ -473,6 +478,9 @@ export function findSchedule(message: string, fmt: ClockFormat = "12h"): { text:
       const next = tokens.slice(j, j + 2).map(word);
       // After a sentence end nothing continues it; after a line break only an explicit "and <time or day>" does.
       const goesOn = /[.;!?]$/.test(tokens[j - 1]!.word) ? false : /[\n]/.test(gap) ? /^(?:and|or|&)$/.test(next[0] ?? "") && continues(next) : continues(next);
+      // What follows in the same sentence may narrow it past what the grammar says: refused whole, never cut off.
+      const tail = body.slice(tokens[j - 1]!.at + tokens[j - 1]!.word.length).split(/[.;!?\n]/)[0]!.replace(/^[\s,:()\-–—]+/, "").toLowerCase();
+      if (!/[.;!?]$/.test(tokens[j - 1]!.word) && QUALIFIER.test(tail)) return null;
       if (goesOn || tokens.slice(Math.max(0, i - 2), i).some((t) => /^(?:other|alternate|alternating|last)$/.test(word(t)))) return null;
       const before = body.slice(0, tokens[i]!.at);
       const clause = before.split(/[.;!?\n]|\bbut\b/i).at(-1) ?? "";
