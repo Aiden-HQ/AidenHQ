@@ -30,10 +30,16 @@ export function checksFile(file: string): () => Record<string, Check> {
   };
 }
 
-export function createChecks({ db, registry, owner, secret, resolver, pending = () => [], localChanges = async () => [], log = () => {} }: {
+/** How long finishing waits for a write still in the AI review (or approved, about to run) to settle, before refusing. */
+const SETTLE_MS = 90_000;
+
+export function createChecks({ db, registry, owner, secret, resolver, pending = () => [], state = () => undefined, settleMs = SETTLE_MS, localChanges = async () => [], log = () => {} }: {
   db: DatabaseSync; registry: () => Record<string, Check>; owner: Api; secret: (n: string) => string; resolver: Resolver;
   /** The task's records still undecided (records.list over review, owner and approved): none may when it closes. */
-  pending?: (task: string) => { id: string; kind: string }[];
+  pending?: (task: string) => { id: string; kind: string; state?: string }[];
+  /** A write record's state now (finishing reads how a write it waited for ended). */
+  state?: (id: string) => string | undefined;
+  settleMs?: number;
   /** A task's own change requests on this server that are still open (codehost-local's host), with their checks: none may when it closes. */
   localChanges?: (task: { id: string; identifier?: string }) => Promise<{ url: string; checks: { ok: boolean; pending: boolean }[] }[]>;
   log?: (msg: string, f?: Record<string, unknown>) => void;
@@ -48,7 +54,16 @@ export function createChecks({ db, registry, owner, secret, resolver, pending = 
   /** The finish gate for one task: returns when it may close, throws the refusal otherwise. */
   async function finish(ref: string): Promise<void> {
     const i = await issue(ref);
-    const undecided = pending(i.id);
+    let undecided = pending(i.id);
+    // A write the AI is still reviewing (a reply just filed) settles in seconds: finishing waits for it rather than refusing, so
+    // the agent finishes once. One the owner must decide refuses at once.
+    const waited = undecided.map((r) => r.id);
+    for (const until = Date.now() + settleMs; undecided.length && undecided.every((r) => r.state === "review" || r.state === "approved") && Date.now() < until;) {
+      await new Promise((ok) => setTimeout(ok, 1000));
+      undecided = pending(i.id);
+    }
+    const rejected = undecided.length ? [] : waited.filter((id) => ["rejected", "stale"].includes(state(id) ?? ""));
+    if (rejected.length) throw fail(409, "refused", `${rejected.join(", ")} on ${i.identifier ?? i.id} was rejected while finishing: its reason is on the task. Fix what it names and file it again, then finish once it has run.`);
     if (undecided.length) {
       const named = undecided.slice(0, 10).map((r) => `${r.id} (${r.kind})`).join(", ");
       throw fail(409, "refused", `${undecided.length} approval${undecided.length === 1 ? " is" : "s are"} on ${i.identifier ?? i.id} still undecided: ${named}${undecided.length > 10 ? `, and ${undecided.length - 10} more` : ""}. They run when approved, so the task can't be done until they are decided: decide or reject them, or finish again once they have run.`);

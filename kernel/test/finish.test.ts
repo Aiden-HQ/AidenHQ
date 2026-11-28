@@ -71,6 +71,17 @@ test("an undecided approval card of the task refuses the close, whatever the che
   }
 });
 
+test("a finish waits for a write in the AI review: one rejected meanwhile refuses with where its reason is", async (t) => {
+  const card = { sentence: "Reply in the chat.", changes: "", reads: "", cost: "", details: "" };
+  const s = await setup(t);
+  const rec = s.k.records.file({ kind: "conn.tool", module: "twin", args: { connection: "twin", tool: "post", arguments: {} }, targets: {}, executor: { module: "twin" }, policy: "", tier: 1, card, requester: { agent: "ag-ada", key: "ada", name: "Ada", roles: [], kind: "run" }, task: TASK, state: "review" });
+  setTimeout(() => s.k.records.review(rec.id, rec.digest, { decision: "reject", by: "reviewer:x", note: "no" }), 100);
+  const r = await s.finish({ status: "done", comment: "Done." });
+  assert.equal(r.status, 409);
+  assert.match(r.json.error.message, /was rejected while finishing: its reason is on the task/);
+  assert.deepEqual(s.writes, [], "nothing moved");
+});
+
 test("a cross-task close is refused", async (t) => {
   const { finish, writes } = await setup(t);
   assert.equal((await finish({ status: "done" }, DELEGATED)).status, 403);

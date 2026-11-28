@@ -8,6 +8,8 @@ import type { Api } from "./channels.ts";
 import type { Notice } from "./notify.ts";
 
 export type Via = "telegram" | "slack";
+/** The source marker modtasks.ts writes on a task summon.ts filed. */
+const SUMMONED = /<!--\s*source:summon:\S+\s*-->/;
 type C = { body?: unknown; authorUserId?: unknown; authorAgentId?: unknown; deletedAt?: unknown };
 
 /** Where the owner's newest words on a task came from: a channel's label, else the board (undefined). Newest comment first. */
@@ -36,6 +38,9 @@ export function createReplyRelay({ owner, queue, log = () => {} }: {
     // A task that is gone has no one to relay to; any other failed read throws with its status (outcomes.ts retries a 5xx).
     if (issue.status === 404) return;
     for (const [what, r] of [["task", issue], ["comments", comments]] as const) if (r.status !== 200) throw Object.assign(new Error(`reading task ${job.task}'s ${what}: ${r.status}`), { status: r.status });
+    // A summoned task (summon.ts files it under a `summon:` source) answers in the conversation it was summoned in, through
+    // conversation_reply only: its run notes never reach the owner's own channel, whatever label the owner's words there carry.
+    if (SUMMONED.test(String(issue.json?.description ?? ""))) return;
     const via = ownerVia(issue.json ?? {}, Array.isArray(comments.json) ? comments.json : []);
     if (!via) return;
     const name = String(agent.json?.name ?? "") || "Your agent";
