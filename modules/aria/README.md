@@ -31,6 +31,6 @@ for the old standalone assistant's harness.
 
 ## New installs
 
-Not in the default bundle (it needs Google to be useful). Once added, nothing is scheduled and nothing is spent: the tidy-up routine
+In the default bundle (owner, 2026-11-28), idle until Google is connected. Nothing is scheduled and nothing is spent: the tidy-up routine
 is paused and nothing runs, and the page opens with Aria's suggestion for your hours when she has read your calendar (setting her up
 as a teammate asks her to). With Google not connected the page says so and shows the defaults; every limit starts empty.
