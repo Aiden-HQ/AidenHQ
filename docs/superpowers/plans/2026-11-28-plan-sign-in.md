@@ -303,7 +303,8 @@ Commit: `feat(kernel): resolve each job's engine and model from the provider`.
 **Produces:**
 - `judgeAsk(cred, {url, schema, effort?, onProgress?}) → (model, {system, user, tools}) → {content, refusal, usage, turns}`, built on `respondLoop`. It replaces `openRouterAsk`.
 - `judgeModels(roles, author)`:
-  - on OpenRouter, today's cross-family rule over `[checker, default]`;
+  - on OpenRouter, today's cross-family rule over `[checker, default]`, then `[advisor, chat]` so an owner's same-family
+    picks for the first two still leave an independent model (never a review that fails open for want of one);
   - on a plan, `[checker]`, and the result carries `same_family: true`.
 - `secondModels` returns `[]` on a plan.
 - Roles are read once per review from `/api/v1/provider`.

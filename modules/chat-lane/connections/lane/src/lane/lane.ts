@@ -258,14 +258,16 @@ export function makeLane(d: LaneDeps) {
       const msg = (e as Error).message;
       d.store.endTurn(turnId, { steps: 0, tools: [], status: "error", error: msg }, now());
       if (e instanceof ModelError && (e.kind === "quota" || e.kind === "auth")) {
-        // The plan stopped the turn: no retry (the gateway has paused inference and told the owner once). The ask is kept, what the model had written is posted marked interrupted, and "Resume" runs it again.
-        if (c) d.store.settle(c.id, now());
+        // The plan stopped the turn: no retry (the gateway has paused inference and told the owner once). It is not settled
+        // either — that would drop the work: what the model had written is posted marked interrupted, the ask is kept for
+        // "Resume", and a continuation stays owed so the lane runs it again when the plan is back.
+        if (c) d.store.retryAt(c.id, now() + RESUME_MS);
         // Kept for "Resume" whether an owner message or a wake asked: a wake was taken when the turn began, so it is not lost.
-        if (!c) d.store.setKv(`interrupted:${agent.key}`, ask);
+        d.store.setKv(`interrupted:${agent.key}`, ask);
         if (!first) d.store.firstSent(turnId, now());
         first = true;
         const why = e.kind === "quota" ? "the plan's usage limit was reached" : "the model sign-in needs to be reconnected";
-        await send(agent, `t${turnId}`, `${partial.trim() ? `${partial.trim()}\n\n` : ""}Interrupted: ${why}. ${c ? "" : 'Reply "Resume" and I\'ll run it again.'}`.trim(), telegram, answered);
+        await send(agent, `t${turnId}`, `${partial.trim() ? `${partial.trim()}\n\n` : ""}Interrupted: ${why}. Reply "Resume" and I\'ll run it again.`, telegram, answered);
         d.log.warn({ agent: agent.key, kind: e.kind }, "lane turn interrupted by the plan");
         return;
       }

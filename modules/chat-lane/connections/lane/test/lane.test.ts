@@ -218,6 +218,34 @@ describe("fast chat lane", () => {
     expect(m.texts().at(-1)).toBe("Done: lunch is booked.");
   });
 
+  it("a continuation the plan stopped stays owed and keeps the ask, not settled as if finished", async () => {
+    let quota = true;
+    const gw = await serve((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        if (!quota) return say(res, "Done: lunch is booked.");
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(`data: ${JSON.stringify({ type: "error", error: { type: "quota", message: "the plan's usage limit is reached" } })}\n\n`);
+      });
+    });
+    const m = memChat();
+    let clock = Date.now();
+    const store = openLaneStore(":memory:");
+    // The lane promised on an earlier turn: a continuation is owed for the same ask.
+    const id = store.owe("aria", "continue", "book lunch", clock, clock);
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", now: () => clock, log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    await lane.poke("aria");
+    // Not settled: the continuation is still owed, and its ask is parked for Resume; the owner is told to reply Resume.
+    expect(store.owesContinue("aria")).toBe(true);
+    expect(store.getKv("interrupted:aria")).toBe("book lunch");
+    expect(m.texts().at(-1)).toMatch(/Interrupted: the plan's usage limit was reached\. Reply "Resume"/);
+    quota = false;
+    clock += 3_600_000; // the pause it set before it tries again
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe("Done: lunch is booked.");
+    expect(store.owesContinue("aria")).toBe(false);
+  });
+
   it("a wake the plan stopped is kept for Resume too, never silently lost", async () => {
     let quota = true;
     const gw = await serve((req, res) => {

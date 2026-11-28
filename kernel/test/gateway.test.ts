@@ -562,23 +562,23 @@ const read = (req) => new Promise((ok) => { let b = ""; req.on("data", (d) => (b
 const PLAN_PICKS = { default: { model: "plan-m", effort: "medium" }, checker: { model: "plan-m", effort: "" }, advisor: { model: "plan-big", effort: "" } };
 const planAdapter = (url, o = {}) => ({
   id: "acme-plan", billing: "plan", engine: "codex-openrouter", routes: ["responses"], ...o,
-  unready: () => undefined, catalog: async () => [], price: async (_r, ids) => ({ prices: ids.map(() => price) }), suggest: () => PLAN_PICKS,
+  unready: () => undefined, catalog: async () => [], price: (r, ids) => (o.planPrice ?? (async (_r, xs) => ({ prices: xs.map(() => ({ in: 1, cached_in: 0.1, out: 1, max_output: 4096 })) })))(r, ids), suggest: () => PLAN_PICKS,
   invoke: (route, body, { signal, headers }) => fetch(`${url}/${route}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal }),
   classify: (_status, text) => { let code; try { code = JSON.parse(text)?.error?.code; } catch {} const k = errorKind(String(code)); return k && new ProviderError(k, `the plan said ${code}`); },
   probe: async () => true,
 });
-const planRig = async (t, upstream, { settings = {}, ...o } = {}) => {
+const planRig = async (t, upstream, { settings = {}, planPrice, ...o } = {}) => {
   const dir = mkdtempSync(join(tmpdir(), "gw-"));
   writeFileSync(join(dir, "grants.json"), JSON.stringify({ agents: { ag1: { key: "eng" }, ag2: { key: "aiden" } } }));
   writeFileSync(join(dir, "gateway.json"), JSON.stringify(settings));
   const stateFile = join(dir, "provider.json");
   writeFileSync(stateFile, JSON.stringify({ provider: "acme-plan", picks: { "acme-plan": PLAN_PICKS } }));
   const told = [];
-  const gw = createGateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), stateFile, adapters: [planAdapter(upstream.url, o)], secret: (n) => ({ gateway_job_secret: "job-secret", gateway_lane_secret: "lane-secret" })[n] ?? "", jobLive: () => true, retryDelaysMs: [0, 0, 0], notifyOwner: (text) => void told.push(text) });
+  const gw = createGateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), stateFile, adapters: [planAdapter(upstream.url, { ...o, planPrice })], secret: (n) => ({ gateway_job_secret: "job-secret", gateway_lane_secret: "lane-secret" })[n] ?? "", jobLive: () => true, retryDelaysMs: [0, 0, 0], notifyOwner: (text) => void told.push(text) });
   const front = await serve((req, res) => gw.handle(req, res));
   t.after(() => { upstream.s.close(); front.s.close(); gw.close(); });
   const job = (n) => mintToken("job-secret", { kind: "job", job: `run${n}`, agentId: "ag1", issueId: null, ttlMs: 3600_000 }, Date.now());
-  const post = (cred, path = "/api/v1/responses", body = { model: "role:default", stream: true, input: [] }) => fetch(front.url + path, { method: "POST", headers: { authorization: `Bearer ${cred}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const post = (cred, path = "/api/v1/responses", body = { model: "role:default", stream: true, input: [] }, signal) => fetch(front.url + path, { method: "POST", headers: { authorization: `Bearer ${cred}`, "content-type": "application/json" }, body: JSON.stringify(body), ...(signal ? { signal } : {}) });
   return { gw, front, told, stateFile, job, post };
 };
 const completedSse = (model) => `data: ${JSON.stringify({ type: "response.completed", response: { id: "resp-1", model, usage: { input_tokens: 5, output_tokens: 2 } } })}\n\n`;
@@ -675,4 +675,31 @@ test("gateway: interactive slot: with one agent call in flight on {max: 2, inter
   await wait(3);
   held[2]();
   assert.equal((await second).status, 200);
+});
+
+test("gateway: a caller that hung up while waiting for a slot is never sent up", async (t) => {
+  const held = [];
+  const upstream = await serve(async (req, res) => { const body = await read(req); held.push(() => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse(body.model)); }); });
+  // Pricing is async and slow, so the caller is hung up during it: before the slot's close listener exists (the gate's case).
+  const rig = await planRig(t, upstream, { concurrency: { max: 1, interactive: 0 }, planPrice: async (_r, ids) => { await new Promise((ok) => setTimeout(ok, 150)); return { prices: ids.map(() => ({ in: 1, cached_in: 0.1, out: 1, max_output: 4096 })) }; } });
+  const wait = async (n) => { for (let i = 0; i < 200 && held.length < n; i++) await new Promise((ok) => setTimeout(ok, 10)); };
+  // One agent call in flight fills the only slot; a second waits, then hangs up before the slot frees.
+  const first = rig.post(rig.job(1));
+  await wait(1);
+  // A raw request whose socket is destroyed during the gateway's price lookup: the response's `close` fires before `slot()`
+  // registers its listener, so nothing would ever abort the wait.
+  const token = rig.job(2);
+  const u = new URL(`${rig.front.url}/api/v1/responses`);
+  const raw = http.request({ hostname: u.hostname, port: u.port, path: u.pathname, method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" } });
+  raw.on("error", () => {});
+  raw.end(JSON.stringify({ model: "role:default", stream: true, input: [] }));
+  await new Promise((ok) => setTimeout(ok, 60));
+  raw.destroy();
+  await new Promise((ok) => setTimeout(ok, 120));
+  held[0]();
+  assert.equal((await first).status, 200);
+  await new Promise((ok) => setTimeout(ok, 150));
+  // The slot freed but the caller was gone: nothing was sent to the vendor for it (one call, not two).
+  assert.equal(held.length, 1);
+  assert.equal(rig.gw.db.prepare("SELECT COUNT(*) AS n FROM calls").get().n, 1);
 });

@@ -268,6 +268,10 @@ test("plan judge is same-family: the checker alone, and the verdict says so", as
   assert.deepEqual(secondModels(plan, "gpt-6-luna", "gpt-6-luna"), []);
   const vendors = { billing: "metered" as const, roles: { checker: { model: "google/gemini-2.5-pro" }, default: { model: "~deepseek/deepseek-flash-latest" } } };
   assert.deepEqual(judgeModels(vendors, "google/gemini-2.5-flash"), ["~deepseek/deepseek-flash-latest"], "one vendor is one family");
+  // The owner's role picks may put the checker and the default in one family: the advisor (or chat) pick keeps an independent
+  // model in the list, where returning none would make the review fail open on that family's own agent.
+  const sameFamily = { billing: "metered" as const, roles: { checker: { model: "~openai/gpt-luna-latest" }, default: { model: "~openai/gpt-sol-latest" }, advisor: { model: "~z-ai/glm-flash-latest" } } };
+  assert.deepEqual(judgeModels(sameFamily, "~openai/gpt-luna-latest"), ["~z-ai/glm-flash-latest"]);
   const r = asker([ok]);
   const v = await review({ card, diff: "+x", policy: "p", roles: plan, requesterModel: "gpt-6-luna", ask: r.ask });
   assert.deepEqual([v.decision, v.model, v.same_family, r.asked], ["approve", "gpt-6-luna", true, ["gpt-6-luna"]]);

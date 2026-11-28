@@ -40,11 +40,13 @@ const ids = (r: JudgeRoles, ...roles: string[]) => [...new Set(roles.flatMap((x)
 
 /**
  * The models to ask, in order. Metered (OpenRouter): the checker, then the default, minus the author's own model family (a
- * DeepSeek author, most of the fleet, gets the checker only; never its own family, not even as the fallback). On a plan there
+ * DeepSeek author, most of the fleet, gets the checker only; never its own family, not even as the fallback). The advisor and
+ * chat picks follow: the owner may set the checker and the default to one family (the role picks are the owner's), and a review
+ * that would otherwise have no model of its own — the kernel then fails open — still gets an independent one. On a plan there
  * is one family: the checker alone, and the verdict says so (`samePlan`).
  */
 export const judgeModels = (r: JudgeRoles, authorModel = "") =>
-  r.billing === "plan" ? ids(r, "checker") : ids(r, "checker", "default").filter((m) => familyOf(m) !== familyOf(String(authorModel)));
+  r.billing === "plan" ? ids(r, "checker") : ids(r, "checker", "default", "advisor", "chat").filter((m) => familyOf(m) !== familyOf(String(authorModel)));
 /** True when the judge is the author's own family by construction: a plan has one family. */
 export const samePlan = (r: JudgeRoles) => r.billing === "plan";
 
