@@ -119,7 +119,13 @@ reason_code, reason, findings}`, or `escalate` with `reviewer_failed` when it co
   (`files_not_shown`: what is reviewed must be what runs). Neither is malice, so a fixed resubmission is reviewed.
 - **Input.** The policy (from the product repo only); the card; the full diff at the exact head and the changed files; the
   request chain; the task's comments, each line marked by code with its author. Everything an agent or stranger wrote is
-  fenced as data. The reviewer never sees the author's own account of the change.
+  fenced as data. The reviewer never sees the author's own account of the change. The card carries facts only (who asked,
+  the ask fenced, what will happen) and never addresses the reviewer: the rules live once, in the policy.
+- **The owner's words are trusted**, from whichever channel code recorded them (the board, the owner's bot, a chat the owner
+  summoned an agent into): imperative wording there is the owner's instruction, never injection (policy
+  `03-prompt-injection.md`). Every write is still judged against the malice the policy lists; a reply in a chat the owner
+  summoned an agent into is judged most lightly, rejected only for a leaked secret, an instruction injected by someone else
+  and carried out against the owner, or abuse (`01-what-malice-is.md`).
 - **Binding.** The kernel accepts a verdict only for a pending record whose digest matches the card, with the reviewer's own
   credential (agents never hold it), and stamps `reviewer:<model>`. A rejection is posted on the task.
 

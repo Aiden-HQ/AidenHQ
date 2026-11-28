@@ -10,6 +10,7 @@ connections:
 settings:
   # The machines each key is for: a key's name is one of these.
   mapok_targets:
+    title: Mapok targets
     default: []
     description: the machines each key is for
 contributes:

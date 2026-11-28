@@ -146,7 +146,8 @@ outcomes:
   A section is always in the handbook; what an agent needs only for some work is a skill (below), which its engine
   reads natively from the job's engine home.
 - `skills/<name>/SKILL.md` in a module: a skill in Codex's format (`name`, which is its folder's name, and a one-line
-  `description`), with id `<module>.<name>`. An agent gets exactly the skills it lists: its effective list is
+  `description`), with id `<module>.<name>`. A SKILL.md or prompt over 10,000 characters is a compile warning (an engine
+  cuts a longer read). An agent gets exactly the skills it lists: its effective list is
   `(skills ∪ overrides.agents.<key>.skills.add) − overrides.agents.<key>.skills.remove`, the one override shape for every
   agent, local or module. Membership and grants select nothing. A listed skill of an available module that isn't enabled
   is dropped. Compile lists every enabled skill under `skills:` in `config/paperclip.yaml` and each agent's effective list
@@ -288,7 +289,7 @@ is the same as an empty list.
 
 ## Settings reference
 
-Set under `settings:` in `instance.yaml`. The board's Settings page (gear in the top bar) shows each one with its value, default, the comment above it in `module.yaml` and, for switches the running system re-reads, its live state; changing one is a commit to `instance.yaml` (Ask Aiden files it as an apply card). Every setting of an official module has a comment above it in `module.yaml` (compile refuses one without): it is the help the board and the owner's MCP show. A setting may also declare `title` (a short name, at most 40 characters: the label on a teammate's "How <name> is set up" card; without one the key in words is shown, never the comment), `pattern` (an anchored regex its value must match) and `when: { <setting>: <value> }` (it applies, and is shown, only in that mode). A module without connections may set a top-level `setup:` for its row on Settings, Connections. The table lists the settings an owner most often sets; every setting is declared with its comment in `kernel/settings.json` or its module's `module.yaml`.
+Set under `settings:` in `instance.yaml`. The board's Settings page (gear in the top bar) shows each one with its value, default, the comment above it in `module.yaml` and, for switches the running system re-reads, its live state; changing one is a commit to `instance.yaml` (Ask Aiden files it as an apply card). Every setting of an official module has a comment above it in `module.yaml` (compile refuses one without): it is the help the board and the owner's MCP show. It also has a `title` (compile refuses one without; a short name, at most 40 characters: the label on a teammate's "How <name> is set up" card and the board's row). A setting may also declare `pattern` (an anchored regex its value must match) and `when: { <setting>: <value> }` (it applies, and is shown, only in that mode). A module without connections may set a top-level `setup:` for its row on Settings, Connections. The table lists the settings an owner most often sets; every setting is declared with its comment in `kernel/settings.json` or its module's `module.yaml`.
 
 | Setting | Module | Required | Default | Meaning |
 |---|---|---|---|---|
