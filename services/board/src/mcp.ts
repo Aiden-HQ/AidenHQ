@@ -466,12 +466,12 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "notify_test",
-      "Send one fixed test message through one channel only (Telegram or Slack), as onboarding's Send a test does, and return that channel's own answer: `sent`, or why not (`reason`). Use it after the owner picks where the team reaches them.",
-      { transport: z.enum(["telegram", "slack"]) },
+      "Send one fixed test message through one channel only (telegram, slack, whatsapp or push: the phone app), as onboarding's Send a test does, and return that channel's own answer: `sent`, or why not (`reason`). Use it after the owner picks where the team reaches them.",
+      { transport: z.enum(["telegram", "slack", "whatsapp", "push"]) },
       { sent: z.boolean(), reason: z.string().optional() },
       "write",
       async (a) => {
-        const r = (await d.accountRoute("POST", "/api/notify/test", { transport: a.transport === "telegram" ? "channel-telegram" : "slack" }, req)) as { sent: boolean; off?: true; reason?: string };
+        const r = (await d.accountRoute("POST", "/api/notify/test", { transport: ({ telegram: "channel-telegram", slack: "slack", whatsapp: "whatsapp", push: "channel-push" } as Record<string, string>)[a.transport as string] }, req)) as { sent: boolean; off?: true; reason?: string };
         const reason = r.sent ? undefined : r.off ? `${a.transport} isn't set up yet (see connect)` : (r.reason ?? "it wasn't delivered");
         return out(r.sent ? `Sent through ${a.transport}.` : `Not sent: ${reason}.`, { sent: r.sent, ...(reason ? { reason } : {}) });
       },

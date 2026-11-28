@@ -353,11 +353,12 @@ export const api = {
   teammateReach: (key: string) => call<TeammateReach>("GET", `/api/teammates/${encodeURIComponent(key)}/reach`),
   teammateQueue: () => call<TeammateQueue>("GET", "/api/teammates/queue"),
   setTeammateQueue: (q: TeammateQueue) => call<TeammateQueue>("PUT", "/api/teammates/queue", q),
-  /** One fixed test card through one transport only; its answer as the transport gave it. */
+  /** The phone app's push devices (channel-push, through the board). */
   push: () => call<{ key: string; devices: PushDevice[] }>("GET", "/api/push"),
   pushAdd: (subscription: unknown, label: string) => call<{ id: string }>("POST", "/api/push", { subscription, label }),
   pushRemove: (id: string) => call<unknown>("DELETE", `/api/push/${encodeURIComponent(id)}`),
-  notifyTest: (transport: "channel-telegram" | "slack" | "channel-push") => call<NotifyTestResult>("POST", "/api/notify/test", { transport }),
+  /** One fixed test card through one transport only; its answer as the transport gave it. */
+  notifyTest: (transport: string) => call<NotifyTestResult>("POST", "/api/notify/test", { transport }),
   modules: () => call<{ modules: ModuleRow[]; advisories: Advisory[] }>("GET", "/api/modules"),
   pages: () => call<{ pages: PageRow[] }>("GET", "/api/pages"),
   /** A module view's tool call (ModuleView.tsx): the module's JSON-RPC answer, `result` or `error`. */

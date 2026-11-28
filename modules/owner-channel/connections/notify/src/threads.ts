@@ -1,4 +1,5 @@
 // Which chat a notify message belongs to, and where the owner last wrote in it (their reply goes back there).
+import type { Via } from "./notify.js";
 
 /** The chat's recorded agent (the marker the board and channel-telegram append to a chat's description). */
 function chatAgentOf(description: string | null | undefined): string | undefined {
@@ -25,16 +26,16 @@ export function taskForNotify(
 export const isSummoned = (description: string | null | undefined) => /<!--\s*source:summon:\S+\s*-->/.test(description ?? "");
 
 /**
- * Where the owner last wrote in a chat: the bridge prefixes Telegram and Slack messages ("[telegram] …"); anything else they
+ * Where the owner last wrote in a chat: the kernel labels a channel's messages with its id ("[telegram] …"); anything else they
  * wrote is the board. Agent comments and system notices (aidenhq markers) don't count; the opening message counts when
  * nothing later does.
  */
-export function ownerVia(description: string | null | undefined, comments: { body: string; authorType?: string | null }[]): "board" | "telegram" | "slack" | undefined {
+export function ownerVia(description: string | null | undefined, comments: { body: string; authorType?: string | null }[]): Via | undefined {
   // A summoned task (the kernel's `summon:` source) answers in the owner's conversation it was summoned in (conversation_reply),
   // never in their channel with the agents: its messages stay on the board. The owner's words on it are labelled by that
   // conversation's module, not by where they talk to us.
   if (isSummoned(description)) return "board";
-  const from = (t: string) => (/^\[telegram/.test(t) ? "telegram" : /^\[slack/.test(t) ? "slack" : "board");
+  const from = (t: string): Via => (/^\[(telegram|slack|whatsapp|push)\b/.exec(t)?.[1] as Via | undefined) ?? "board";
   for (let i = comments.length - 1; i >= 0; i--) {
     const c = comments[i]!;
     if (c.authorType === "agent" || c.body.includes("<!-- aidenhq-")) continue;
@@ -51,7 +52,7 @@ type ViaComment = { body: string; authorType?: string | null };
  * own agent or the owner created, e.g. Aiden's delegation) goes where the owner talks in that chat until they write on the
  * sub-task itself; its description is the delegating agent's words, not theirs. Another agent's sub-task never borrows it.
  */
-export function ownerViaOf(issue: ViaIssue, comments: ViaComment[], parent?: { issue: ViaIssue & { assigneeAgentId?: string | null }; comments: ViaComment[] }): "board" | "telegram" | "slack" | undefined {
+export function ownerViaOf(issue: ViaIssue, comments: ViaComment[], parent?: { issue: ViaIssue & { assigneeAgentId?: string | null }; comments: ViaComment[] }): Via | undefined {
   const own = ownerVia(issue.parentId ? null : issue.description, comments);
   if (own || !issue.parentId || !parent) return own;
   const parentAgent = parent.issue.assigneeAgentId ?? chatAgentOf(parent.issue.description);

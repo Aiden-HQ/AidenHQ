@@ -1,23 +1,24 @@
 // A job's reply goes back where the owner wrote: an agent's answer on a task is its job's final message (outcomes.ts, kind
 // `reply`), posted there once as the agent. When the owner's newest words on that task came from a channel (the kernel labels
-// them `[telegram]` or `[slack]` when it posts them, channels.ts ownerMessageAs), the same reply is queued once for the owner's
+// them with the channel's id, `[telegram]`, `[whatsapp]`, when it posts them, channels.ts ownerMessageAs), the same reply is queued once for the owner's
 // one notify path (notify.ts → the owner-channel module), which sends it to that channel only, headed by the agent and task
 // so the owner's answer there comes back to the task. Words typed on the board stay on the board. The origin is read from the
 // task's own comments, never from the reply or the dispatcher.
 import type { Api } from "./channels.ts";
 import type { Notice } from "./notify.ts";
 
-export type Via = "telegram" | "slack";
+/** Where the owner's words came from: a channel's id (its module name minus `channel-`), or the board. */
+export type Via = "telegram" | "slack" | "whatsapp" | "push" | "board";
 /** The source marker modtasks.ts writes on a task summon.ts filed. */
 const SUMMONED = /<!--\s*source:summon:\S+\s*-->/;
 type C = { body?: unknown; authorUserId?: unknown; authorAgentId?: unknown; deletedAt?: unknown };
 
 /** Where the owner's newest words on a task came from: a channel's label, else the board (undefined). Newest comment first. */
-export function ownerVia(issue: { description?: unknown; createdByUserId?: unknown; createdByAgentId?: unknown }, newestFirst: C[]): Via | undefined {
+export function ownerVia(issue: { description?: unknown; createdByUserId?: unknown; createdByAgentId?: unknown }, newestFirst: C[]): Exclude<Via, "board"> | undefined {
   // A summoned task (summon.ts files it under a `summon:` source) answers in the conversation it was summoned in, through
   // conversation_reply only: nothing of it reaches the owner's own channel, whatever label the owner's words there carry.
   if (SUMMONED.test(String(issue.description ?? ""))) return undefined;
-  const from = (t: string): Via | undefined => (/^\[telegram\b/.test(t) ? "telegram" : /^\[slack\b/.test(t) ? "slack" : undefined);
+  const from = (t: string) => /^\[(telegram|slack|whatsapp|push)\b/.exec(t)?.[1] as Exclude<Via, "board"> | undefined;
   for (const c of newestFirst) {
     const body = String(c.body ?? "").trim();
     // The owner's words: a user's comment, not one of the kernel's or a module's marked posts.

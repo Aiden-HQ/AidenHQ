@@ -340,7 +340,8 @@ const TEST = { text: "Test from AidenHQ: this is how a decision reaches you. The
 
 /** Screen 2: where the team reaches the owner, set up inline, with a real test message through the picked transport only. */
 function ReachScreen({ row, settings, onFinish, onSignIn, fail }: { row?: HireRow; settings: SettingRow[]; onFinish: () => Promise<void>; onSignIn: () => void; fail: (e: unknown) => void }) {
-  const current = (settings.find((s) => s.key === "notify_transports")?.value ?? null) as string[] | null;
+  const setting = settings.find((s) => s.key === "notify_transports");
+  const current = (setting?.value ?? null) as string[] | null;
   const [pick, setPick] = useState<Reach>(() => (current && current.length === 0 ? "board" : current?.[0] === "slack" ? "slack" : "channel-telegram"));
   const [flows, setFlows] = useState<SetupFlowView[] | null>(null);
   // Each channel's own test: an answer that arrives after the owner picked another channel stays with the one it tested.
@@ -370,8 +371,9 @@ function ReachScreen({ row, settings, onFinish, onSignIn, fail }: { row?: HireRo
   const go = async () => {
     setBusy(true);
     try {
-      // A channel that isn't set up yet is not saved: the working one keeps delivering.
-      const want = pick === "board" ? [] : ready ? [pick] : current;
+      // The pick goes first and the owner's other channels stay after it; a channel that isn't set up yet is not saved: the
+      // working ones keep delivering.
+      const want = pick === "board" ? [] : ready ? [pick, ...((current ?? setting?.default ?? []) as string[]).filter((t) => t !== pick)] : current;
       if (want && JSON.stringify(want) !== JSON.stringify(current)) await api.changeSettings([{ kind: "setting", key: "notify_transports", value: want }]);
       await onFinish();
     } catch (e) {
