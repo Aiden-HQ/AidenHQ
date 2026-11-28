@@ -302,6 +302,8 @@ if [ ! -d /etc/ssh/sshd_config.d ]; then
 elif ! grep -qE '(ssh|ecdsa|sk)-[a-z0-9@.-]+ AAAA' "$home_dir/.ssh/authorized_keys" 2>/dev/null; then
   echo "warning: $USER_NAME has no key in $home_dir/.ssh/authorized_keys; password logins stay on until one is added and setup reruns" >&2
 else
+  # Ubuntu 24.04 starts sshd on demand (ssh.socket), so /run/sshd, which sshd -t needs, exists only after a first login.
+  mkdir -p -m 0755 /run/sshd
   printf '%s\n' "# AidenHQ (ops/vm/setup.sh): keys only, no root login." "PasswordAuthentication no" \
     "KbdInteractiveAuthentication no" "PermitRootLogin no" >"$dropin"
   sshd -t || { rm -f "$dropin"; echo "sshd -t failed; SSH hardening not applied" >&2; exit 1; }
