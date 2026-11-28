@@ -13,7 +13,6 @@ agents:
       sample: "Your digest: 4 threads worth reading, 2 PRs merged, one number moved."
       face: { hair: long, accessory: round-glasses, body: none, skin: 5, hair_color: 1, palette: 3 }
     skills: [ tasks.delegate-work ]
-    model: ~deepseek/deepseek-flash-latest
     connections:
       slack?: read
       github?: read

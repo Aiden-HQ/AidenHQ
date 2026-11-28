@@ -1,4 +1,4 @@
-// The model picker's catalog: OpenRouter's text models as the kernel's gateway holds them (GET /v1/models/catalog), and the
+// The model picker's catalog: the active provider's text models as the kernel's gateway holds them (GET /v1/models/catalog), and the
 // pure rules that turn it into the picker's list (shared with the web app: no node imports here).
 
 /** One model: USD per million tokens, `created` in unix seconds (the gateway's CatalogModel). */
@@ -32,9 +32,9 @@ export interface Listing { sections: Section[]; /** older versions left out */ o
  * The picker's list for a search: Recommended (the engine's short list, as listed), then the `~…-latest` aliases, then each
  * provider's models, newest first. A model shows once. Older versions of a family are left out until `showOlder`, or a search
  * (which looks for the old one on purpose). With no catalog (not loaded, or it failed) only the recommended models are offered.
- * `current`, a saved id the list no longer holds, stays first so an unrelated edit keeps it.
+ * `current`, a saved id the list doesn't hold (another provider's), stays first, labelled dormant, so an unrelated edit keeps it.
  */
-export function listing({ catalog, recommended, accepts, query, showOlder, current }: { catalog: CatalogModel[]; recommended: readonly string[]; accepts?: Accepts; query: string; showOlder: boolean; current?: string }): Listing {
+export function listing({ catalog, recommended, accepts, query, showOlder, current, provider }: { catalog: CatalogModel[]; recommended: readonly string[]; accepts?: Accepts; query: string; showOlder: boolean; current?: string; /** the active provider: a saved id its catalog lacks is dormant on it */ provider?: string }): Listing {
   const usable = catalog.filter((m) => fits(m, accepts));
   const byId = new Map(usable.map((m) => [m.id, m]));
   const q = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -63,7 +63,7 @@ export function listing({ catalog, recommended, accepts, query, showOlder, curre
     older += mine.length - kept.length;
     add(p, kept.map(row));
   }
-  if (current && catalog.length && !byId.has(current) && match({ id: current })) sections.unshift({ title: "Not offered", rows: [{ id: current }] });
+  if (current && catalog.length && !byId.has(current) && match({ id: current })) sections.unshift({ title: `Dormant on ${provider ?? "this provider"}`, rows: [{ id: current }] });
   return { sections, older };
 }
 

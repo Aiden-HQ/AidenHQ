@@ -57,8 +57,9 @@ install: HTTPS on the server's public IP behind password and TOTP (the default o
 
 ## Models and cost
 
-Agents run on [OpenRouter](https://openrouter.ai) models, set per agent in each `module.yaml` (an instance can
-override them):
+Agents run on the instance's model provider (OpenRouter by default, `modules/models-openrouter`). An agent without its own
+`model:` runs the provider's default; a model may also be a role (`role:default`, `role:checker`, `role:advisor`). On
+OpenRouter the defaults are (an instance can override them):
 
 | Role | Default model |
 |---|---|

@@ -17,7 +17,6 @@ agents:
     # The owner's message must not queue behind a long wake on another task: on 2026-11-14 a Telegram question waited
     # 5m48s for two runs on the chief of staff's notice chat (WOR-2275). Paperclip still runs one at a time per task.
     max_parallel: 2
-    model: ~deepseek/deepseek-flash-latest
     reasoning_effort: high
     timeout_sec: 1200
     # Grants: `connection: read | write | [tools]`; `name?` = only when that module is installed.
@@ -51,7 +50,6 @@ agents:
     skills: [ chief-of-staff.recurring-reports, chief-of-staff.research-tasks, chief-of-staff.research-tools, chief-of-staff.task-replies, google.calendar-changes, google.gmail-writes, primer.primer-docs, tasks.delegate-work ]
     department: leadership
     max_parallel: 3 # research asks are independent
-    model: ~deepseek/deepseek-flash-latest
     reasoning_effort: high
     # Recurring runs read many channels, docs and notes.
     timeout_sec: 3600

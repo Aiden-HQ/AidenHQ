@@ -729,7 +729,8 @@ boxes = createBoxes({
 const pool = createPool({ capacity: () => Number(computers().max) || 0, checkCapacity: () => Number(computers().checks) || 0, agentLive: () => agentJobsLive(records.db) });
 const admission = createAdmission({
   pool, db: records.db, facts, grants: () => (grantsTable().agents ?? {}) as never, kinds: registry, capacity: () => Number(computers().max) || 0,
-  spend: (agent, task) => gw.exhausted(agent, task), paused: () => gw.paused(), mayDispatch, wakes: wakeInbox(records.db), nextTurn: jobTools,
+  spend: (agent, task) => gw.exhausted(agent, task), paused: () => gw.paused(), mayDispatch,
+  provider: async () => { const a = gw.adapter(); return { state: gw.provider(), billing: a.billing, engine: a.engine, catalog: a.billing === "plan" ? (await a.catalog()).map((m) => m.id) : [] }; }, wakes: wakeInbox(records.db), nextTurn: jobTools,
   routineKey: (id) => (grantsTable().routine_keys as Record<string, string> | undefined)?.[id], launch: (job) => boxes!.launch(job), release: (id) => boxes!.release(id), log,
   // A task gone is none (a refusal dispatch drops); a read that fails otherwise is a 503, so the wake comes back.
   cp: { task: async (id) => {

@@ -39,7 +39,7 @@ describe("model picker list", () => {
   });
 
   it("a saved id the catalog doesn't offer stays first", () => {
-    expect(ids(listing({ ...base, current: "gone/old" }))[0]).toBe("Not offered: gone/old");
+    expect(ids(listing({ ...base, current: "gone/old" }))[0]).toBe("Dormant on this provider: gone/old");
   });
 
   it("a stored model's prefix is taken off for the catalog and put back on a pick", () => {

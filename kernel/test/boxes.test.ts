@@ -16,6 +16,7 @@ import { createOnce } from "../src/once.ts";
 import { createIdentity } from "../src/identity.ts";
 import { admittedJob, createJobs } from "../src/jobs.ts";
 import { createJobTools } from "../src/jobtools.ts";
+import { OPENROUTER_ACTIVE } from "./gateway-rig.ts";
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(what, ok, ms = 20_000) {
@@ -128,6 +129,7 @@ async function host(t) {
   const admission = createAdmission({
     pool: { mayAgent: () => true },
     nextTurn: jobTools,
+    provider: async () => OPENROUTER_ACTIVE,
     db, grants: () => grants, kinds: () => ({}), capacity: () => 12, spend: () => [], mayDispatch: () => true, log: () => {},
     cp: { task: async (id) => ({ id, identifier: `PEN-${id.split("-")[1]}`, assigneeAgentId: id.startsWith("session-") ? "agent-9" : id.startsWith("code-") ? "agent-8" : id.startsWith("eng-") ? "agent-7" : "agent-1", status: "todo" }) },
     wakes: { claimed: (_m, k) => wakes.get(k), bind: () => {}, endWaits: () => [], unclaim: () => {} },

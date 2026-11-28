@@ -14,6 +14,7 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { RETRY_DELAYS_MS, openRouterAsk } from "../../../kernel/sdk/src/judge.ts";
+import { PICKS } from "../../models-openrouter/src/adapter.ts";
 
 const key = process.env.OPENROUTER_API_KEY?.trim();
 if (!key) {
@@ -25,7 +26,8 @@ const dir = resolve(process.argv[2] ?? "");
 const only = process.argv[3] ?? "";
 const conf = JSON.parse(readFileSync(join(dir, "eval.json"), "utf8"));
 if (!conf.writes?.length) throw new Error("eval.json: writes lists the write tools the agents hold");
-const model = conf.model ?? "~deepseek/deepseek-flash-latest";
+// It calls OpenRouter itself (its own key), so a role is OpenRouter's pick.
+const model = conf.model ?? PICKS.default.model;
 const cases = readdirSync(join(dir, "cases")).filter((f) => f.endsWith(".json") && f.includes(only)).sort().map((f) => ({ file: f, ...JSON.parse(readFileSync(join(dir, "cases", f), "utf8")) }));
 
 /** One side of a routine's comparison (eval.json): a handbook, read from a git ref or the working tree. */

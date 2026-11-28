@@ -12,7 +12,6 @@ agents:
     # Designs and onboards new agents. DeepSeek Flash at high effort (owner, 2026-11-26: high is enough; max reasoned 5-20k
     # tokens a step at ~86 tok/s, so one chat reply took an hour). Nothing in its path sets an output cap
     # (Codex and the gateway send none), and the longer timeout covers slow turns.
-    model: ~deepseek/deepseek-flash-latest
     reasoning_effort: high
     timeout_sec: 3600
     # No fleet tools or other roles: it changes the fleet only by delegating to the Engineer, whose change waits for the

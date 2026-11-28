@@ -16,6 +16,7 @@ import { createPool } from "../src/pool.ts";
 import { openRecords } from "../src/records.ts";
 import { createWakes } from "../src/wakes.ts";
 import { createWrites } from "../src/writes.ts";
+import { OPENROUTER_ACTIVE } from "./gateway-rig.ts";
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 // The stand-in docker (fixtures/docker.ts), first on the PATH.
@@ -44,6 +45,7 @@ function admitting({ capacity = 1 } = {}) {
     pool: createPool({ capacity: () => capacity, checkCapacity: () => 1, agentLive: () => agentJobsLive(db) }), spend: () => [], mayDispatch: () => true,
     cp: { task: async (id) => ({ id, identifier: id.toUpperCase(), assigneeAgentId: id.startsWith("t-session") ? "ag-session" : "ag-crew", status: "todo" }) },
     wakes: wakeInbox(db), launch: async () => {}, release: async () => {}, log: () => {},
+    provider: async () => OPENROUTER_ACTIVE,
   });
   const admit = (task) => {
     const key = `w-${task}`;

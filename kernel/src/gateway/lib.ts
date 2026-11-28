@@ -1314,12 +1314,16 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       if (req.method === "GET" && path === "/api/v1/models") {
         // An engine reads each model's real window here (its config's context limit); any credential a model call takes may.
         await identify(bearer(req), "agent");
-        const a = active();
-        const ids = (new URL(req.url ?? "", "http://gateway").searchParams.get("ids") ?? "").split(",").filter(Boolean);
+        const a = active(), s = state();
+        const asked = (new URL(req.url ?? "", "http://gateway").searchParams.get("ids") ?? "").split(",").filter(Boolean);
+        // A role is listed under its own id, with what it resolves to's window.
+        const roleOf = new Map(asked.flatMap((id) => { try { const m = resolveRole(s, id).model; return m !== id ? [[id, m] as const] : []; } catch { return []; } }));
+        const ids = asked.map((id) => roleOf.get(id) ?? id);
         // One bounded read of the list, and one throttled look-up again only for an id it lacks (never the cold start's retries: the engine's deadline is 30 s).
         let rows = await a.catalog();
         if (rows.length && ids.some((id) => !rows.some((m) => m.id === id))) { await a.price("responses", ids); rows = await a.catalog(); }
-        return send(res, 200, { object: "list", data: rows.map((m) => ({ id: m.id, object: "model", context_length: m.context, max_completion_tokens: m.output })) });
+        const roles = [...roleOf].flatMap(([role, id]) => rows.filter((m) => m.id === id).map((m) => ({ ...m, id: role })));
+        return send(res, 200, { object: "list", data: [...rows, ...roles].map((m) => ({ id: m.id, object: "model", context_length: m.context, max_completion_tokens: m.output })) });
       }
       if (req.method === "GET" && path === "/api/v1/provider") {
         await identify(bearer(req), "agent");
@@ -1426,5 +1430,5 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     q.settle.run(key, new Date(now()).toISOString(), u?.model ?? "unknown", u?.input ?? 0, u?.cached ?? 0, u?.output ?? 0, u?.costUsd ?? held, null, u ? "ok" : "unsettled", null, key);
   }
 
-  return { handle, hold, settleHold, pause, unpause, paused: () => state().paused, provider: () => state(), catalog: () => active().catalog(), providerView, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };
+  return { handle, hold, settleHold, pause, unpause, paused: () => state().paused, provider: () => state(), adapter: () => active(), catalog: () => active().catalog(), providerView, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };
 }

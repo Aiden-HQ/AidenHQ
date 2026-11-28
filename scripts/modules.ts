@@ -53,9 +53,9 @@ export const LOCAL_MODULE_KEYS = ["name", "description", "agents", "routines"];
 const TEAM_PAGES = new Set(["hire", "agents", "modules", "m"]);
 const LOCAL_AGENT_FIELDS = ["name", "description", "reports_to", "model", "reasoning_effort", "timeout_sec", "connections", "max_parallel", "image", "heartbeat", "web_search", "graded", "department", "chat", "skills", "profile", "teammate"];
 // A local agent's fast chat lane (`chat:`, the chat-lane module): its chats answered in seconds by a light model
-// loop with a few of its granted tools, instead of Paperclip runs. The default model is the 2026-11-14 bake-off's pick.
+// loop with a few of its granted tools, instead of Paperclip runs. The default model is the active provider's chat pick.
 const CHAT_FIELDS = ["model", "reasoning", "tools", "deadline_s", "telegram"];
-export const CHAT_DEFAULTS = { model: "~z-ai/glm-flash-latest", reasoning: "low", deadline_s: 8, telegram: false };
+export const CHAT_DEFAULTS = { model: "role:chat", reasoning: "low", deadline_s: 8, telegram: false };
 const LOCAL_ROUTINE_FIELDS = ["title", "description", "concurrency", "schedules", "agent", "model", "event"];
 // A tool whose name says it deletes (Jira's camelCase too) must be tagged `destructive`, never plain write or read: the
 // `write` shorthand never grants a destructive tool; an agent gets one only by naming it.
@@ -1106,7 +1106,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
         if (existsSync(extra)) fail(`${key} is a local agent: its rules are its own AGENTS.md`);
         if (a?.budget != null) fail(`agent ${key}: budget ${SPEND_GONE}`);
         for (const f of Object.keys(a ?? {})) if (!LOCAL_AGENT_FIELDS.includes(f)) fail(`agent ${key}: ${f === "roles" ? "a local agent may not have roles" : `unknown field ${f} (known: ${LOCAL_AGENT_FIELDS.join(", ")})`}`);
-        for (const f of ["name", "description", "model"]) if (a?.[f] == null || a[f] === "") fail(`agent ${key}: ${f} is required`);
+        for (const f of ["name", "description"]) if (a?.[f] == null || a[f] === "") fail(`agent ${key}: ${f} is required`);
         if (a.max_parallel != null && !(Number.isInteger(a.max_parallel) && a.max_parallel >= 1 && a.max_parallel <= 10)) fail(`agent ${key}: max_parallel must be 1 to 10`);
         const description = String(a.description).trim();
         // A local agent's face is a kit spec: a shared local module carries its module.yaml and handbooks, never an image.
@@ -2264,7 +2264,7 @@ function heartbeatRoutines(paperclip: Obj, settings: Obj, agentOverrides: Obj, r
     // A heartbeat only looks and nudges, so it runs on the cheap model at low effort.
     put(paperclip.routines, `heartbeat-${key}`, {
       title, agent: key, description: HEARTBEAT_PROMPT, concurrency: "skip_if_active",
-      model: "~deepseek/deepseek-flash-latest", reasoning_effort: "low",
+      model: "role:default", reasoning_effort: "low",
       schedules: [{ cron: `${heartbeatMinute(key)} */${hours} * * *`, timezone: settings.timezone, label: "heartbeat" }],
     }, "routine");
   }

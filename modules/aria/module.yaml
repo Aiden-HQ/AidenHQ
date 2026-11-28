@@ -66,7 +66,6 @@ agents:
   aria:
     skills: [ aria.scheduling, aria.optimize-calendar, google.calendar-changes ]
     department: leadership
-    model: ~deepseek/deepseek-flash-latest
     reasoning_effort: high
     timeout_sec: 1200
     # Her own asks are quick; a summoned conversation and the nightly tidy-up each get their own task and run side by side.

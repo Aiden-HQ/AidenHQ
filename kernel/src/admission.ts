@@ -13,6 +13,8 @@ import { JobError, queueFacts } from "./jobs.ts";
 import type { JobTools } from "./jobtools.ts";
 import type { Skill } from "./sandbox.ts";
 import type { Pool } from "./pool.ts";
+import { resolveRole } from "./gateway/providers.ts";
+import { ROLE_ID, type ProviderState } from "../sdk/src/provider.ts";
 
 export const PROFILES = ["crew", "engineer", "check", "session"] as const;
 export type Profile = (typeof PROFILES)[number];
@@ -40,7 +42,29 @@ export type Authority = {
   tools: Record<string, string[]>; jobcaps: string[]; writes: string[]; roles: string[];
   /** Web search: off for an agent whose definition turns it off (web_search: disabled). */
   web: boolean;
+  /** The agent's or routine's own model, which the active provider doesn't list: the job runs the provider's default instead. */
+  dormant?: string;
 };
+
+/** The active provider as admission reads it, before its transaction: its state, how it bills, its engine and (a plan) its catalog's ids. */
+export type ActiveProvider = { state: ProviderState; billing: "metered" | "plan"; engine: string; catalog: string[] };
+
+/**
+ * A job's engine, model and effort on the active provider. A metered provider (any model its vendor lists) runs the
+ * agent's own engine and model, a role or no model resolving to its pick. A plan runs its own engine, and the agent's
+ * model only when its catalog lists it: any other is dormant (kept, shown as such) and the job runs the plan's default.
+ */
+export function providerAuthority(s: ProviderState, catalog: string[], adapter: { billing: "metered" | "plan"; engine: string }, own: { engine: string; model: string; effort: string }): { engine: string; model: string; effort: string; dormant?: string } {
+  const pick = resolveRole(s, "role:default");
+  const named = own.model ? (ROLE_ID.test(own.model) ? resolveRole(s, own.model) : { model: own.model }) : undefined;
+  if (adapter.billing === "metered") {
+    const m = named ?? pick;
+    return { engine: own.engine, model: m.model, effort: own.effort || m.effort || pick.effort || "" };
+  }
+  const listed = named && (ROLE_ID.test(own.model) || catalog.includes(named.model)) ? named : undefined;
+  const m = listed ?? pick;
+  return { engine: adapter.engine, model: m.model, effort: own.effort || m.effort || pick.effort || "", ...(named && !listed ? { dormant: own.model } : {}) };
+}
 /** A wake in the inbox (wakes.ts): the task and agent it is for and why (`routine:<key>` names the routine whose run it is). */
 export type Wake = { task: string; agent: string; cause: string; at?: number };
 export type Wakes = {
@@ -72,7 +96,7 @@ export type Admitted = { id: string; module: string; agent: string; task: string
 const LIVE = "state IN ('admitted', 'running')";
 const ID = /^[\w.:-]{1,200}$/;
 
-export function createAdmission({ db, grants, kinds, capacity, pool, spend, paused = () => undefined, mayDispatch, cp, wakes, nextTurn, launch, release, facts, routineKey = () => undefined, log }: {
+export function createAdmission({ db, grants, kinds, capacity, pool, spend, paused = () => undefined, provider, mayDispatch, cp, wakes, nextTurn, launch, release, facts, routineKey = () => undefined, log }: {
   /** A Paperclip routine's compiled key (grants.json routine_keys): a routine run's task names its routine (originId), so a
    * later job on it (a retry, a reopen) is still that routine's. */
   routineKey?: (id: string) => string | undefined;
@@ -92,6 +116,8 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
   pool: Pool;
   /** The spend limits a new job of this agent on this task would start over (the gateway's `exhausted`). */
   spend: (agent: string, task: string) => { scope: string }[];
+  /** The active model provider (the gateway's), read before the transaction: a job's engine and model are resolved on it. */
+  provider: () => Promise<ActiveProvider>;
   /** The model provider's pause (the gateway's): while it stands nothing is admitted, and the wake waits with its workspace. */
   paused?: () => { kind: string } | undefined;
   mayDispatch: (module: string, agent: string) => boolean;
@@ -172,6 +198,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
     const identifier = String(t.identifier ?? "");
     if (!/^[\w.-]{1,100}$/.test(identifier)) throw new JobError(400, "bad-task", `task ${task} has no identifier`);
 
+    const active = await provider();
     // From here to COMMIT nothing awaits: two admits never interleave.
     const id = `j-${randomBytes(8).toString("hex")}`;
     let job: Admitted;
@@ -196,6 +223,8 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
       // The routine whose run this is: the wake's cause, else the routine its task came from (a retry or reopen of a run).
       const routineOf = /^routine:(.+)$/.exec(w.cause)?.[1] ?? (t.originKind === "routine_execution" && t.originId ? routineKey(t.originId) : undefined);
       const authority = freeze(g, routineOf, platformTask(t));
+      const resolved = providerAuthority(active.state, active.catalog, active, authority);
+      Object.assign(authority, resolved, active.billing === "plan" ? { engines: [resolved.engine] } : {});
       // The last job's `aidenhq engine`: applied when the agent may still run it now, else ignored loudly (refusing would
       // wedge the task: the request would stand at every retry). Never widens `models`.
       const asked = nextTurn.pending(task);
