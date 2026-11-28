@@ -481,7 +481,7 @@ export interface ModuleRow {
   description: string;
   agents: string[];
   requires: string[];
-  /** Where it comes from and its computed tier: declared or official (never claimed by the module). */
+  /** Where it comes from and its computed tier: official, verified, community, unlisted or local (never claimed by the module). */
   marketplace: string;
   tier: string;
   state: "core" | "on" | "dependency" | "off";
@@ -895,7 +895,7 @@ export interface BrowseModule {
   sample?: string;
   /** The recipe's routine schedule, as written in its manifest. */
   schedule?: string;
-  needs?: LibraryNeed[];
+  needs: LibraryNeed[];
   /** The last Library install of this entry, while it is under way or stopped. */
   install?: { state: "review" | "applying" | "active" | "failed"; identifier: string; error?: string };
 }
@@ -904,23 +904,13 @@ export interface AuthorityLine {
   text: string;
   class: "serious" | "notable" | "plain";
 }
-/** GET /api/library/plan: what the install would change, from the kernel's planner. */
-export interface LibraryPlan {
-  entry: string;
-  /** Where the code comes from and the commit it is held at. */
-  tuple: { url: string; path: string; sha: string };
-  digest: string;
-  authority: {
-    lines: AuthorityLine[];
-    agents: string[];
-    services: string[];
-    secrets: string[];
-    writes: string[];
-    routines: { key: string; title: string; agent: string; schedule: string; tools: Record<string, string[]> }[];
-  };
-  /** A setting with no default: asked in the dialog. */
-  settingsNeeded: { key: string; title: string; help: string }[];
-}
+/** A setting with no default: asked in the install dialog. */
+export interface LibrarySetting { key: string; title: string; help: string; required: boolean }
+/** The kernel's install plan of a catalog entry (GET /api/library/plan): what it hands out, serious lines first. */
+export type LibraryPlan =
+  | { entry: string; needsSettings: true; settingsNeeded: LibrarySetting[] }
+  | { entry: string; needsSettings?: undefined; tuple: { url: string; path: string; sha: string }; digest: string; settingsNeeded: LibrarySetting[];
+      authority: { lines: AuthorityLine[]; agents: string[]; services: string[]; secrets: string[]; writes: string[]; routines: { key: string; title: string; agent: string; schedule: string; tools: Record<string, string[]> }[] } };
 export interface MarketplaceRow {
   name: string;
   source: string;

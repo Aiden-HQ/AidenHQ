@@ -418,11 +418,11 @@ export const api = {
   handbookHistory: (key: string) => call<import("./AgentHandbook").HandbookHistory>("GET", `/api/agents/by-key/${encodeURIComponent(key)}/handbook/history`),
   // Lane E: Browse, marketplaces, an agent's grants, and the setup flows other work adds (a 404 means none).
   browse: (q: string, kind: string) => call<{ modules: BrowseModule[] }>("GET", `/api/modules/browse?${new URLSearchParams({ q, kind })}`),
-  libraryPlan: (entry: string) => call<LibraryPlan>("GET", `/api/library/plan?${new URLSearchParams({ entry })}`),
-  libraryInstall: (body: { entry: string; digest: string; settings?: Record<string, unknown> }) => call<{ change: { identifier: string; record: string; tier: number; state: string } }>("POST", "/api/library/install", body),
   scheduled: () => call<{ scheduled: ScheduledRow[] }>("GET", "/api/scheduled"),
   runRoutine: (id: string) => call<{ ok: true }>("POST", `/api/routines/${encodeURIComponent(id)}/run`, {}),
   resolveMarketplace: (repo: string) => call<{ sha: string; date: string }>("POST", "/api/marketplaces/resolve", { repo }),
   marketplaces: () => call<{ marketplaces: MarketplaceRow[] }>("GET", "/api/marketplaces"),
+  libraryInstall: (entry: string, digest: string, settings?: Record<string, unknown>) => call<{ change: { identifier: string; record: string } }>("POST", "/api/library/install", { entry, digest, ...(settings ? { settings } : {}) }),
+  libraryPlan: (entry: string, settings?: Record<string, unknown>) => call<LibraryPlan>("GET", `/api/library/plan?${new URLSearchParams({ entry, ...(settings ? { settings: JSON.stringify(settings) } : {}) })}`),
   agentGrants: (key: string) => call<{ connections: GrantConnection[] }>("GET", `/api/agents/by-key/${encodeURIComponent(key)}/grants`),
 };

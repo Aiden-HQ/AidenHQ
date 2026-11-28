@@ -25,7 +25,7 @@ interface CatalogEntry {
   /** Its handbook sections (id and file) and the start of its README. */
   prompts?: { id: string; file: string }[];
   readme?: string;
-  /** Where it comes from and its computed tier (spec §6.5: declared or official). */
+  /** Where it comes from and its computed tier (spec §6.5: official, verified, community, unlisted or local). */
   marketplace?: string;
   tier?: string;
   /** A third-party listing the instance doesn't install (compile's browse): shown as Available, turned on by its `id`. */

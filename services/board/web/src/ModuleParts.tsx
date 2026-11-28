@@ -1,4 +1,4 @@
-// Shared by the Modules list and a module's page: the on/off switch with its turn-off confirm, the Turn on card, a
+// Shared by the Modules list and a module's page: the on/off switch with its turn-off confirm, a
 // module's state in one word, its facts, and which modules need setup.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { pairingNext, useFlows } from "./SetupButton";

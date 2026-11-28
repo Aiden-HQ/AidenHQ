@@ -2,9 +2,10 @@
 // never a ref. Sources are a relative path in the marketplace, or a hosted repo, a folder of a git URL (`git-subdir`) or a git `url`, each
 // with its own sha. Git fetches the sha into a cache (through the credential helper the caller passes, per command, never
 // into a checkout's config), checks it is that commit, refuses symlinks and submodules, and extracts the tree; nothing is
-// built or run (no third-party code runs on the host). The tier is computed, never claimed: declared (it compiles), official
-// (from the `aidenhq` marketplace, whose contract kit runs in CI). A third-party module's kit is a check job (platform's
-// `contract` recipe); a source none can snapshot stays declared. Sync: the compiler is.
+// built or run (no third-party code runs on the host). The tier is computed, never claimed by a module: official (from the
+// `aidenhq` marketplace, whose contract kit runs in CI); verified or community (listed in the library index, ours, at exactly
+// the running tuple); unlisted (anything else). A third-party module's kit is a check job (platform's `contract` recipe).
+// Sync: the compiler is.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -19,11 +20,35 @@ type Dict = Record<string, unknown>;
  */
 export type Where = { url: string; path: string; sha: string; owned?: boolean };
 export type Fetch = { cacheDir: string; credentialHelper?: string };
-export type Tier = "declared" | "official";
+export type Tier = "official" | "verified" | "community" | "unlisted";
+/** Tiers of code that isn't the product's: its routines start paused, it isolates untrusted by default, the Library warns. */
+export const THIRD_PARTY: readonly string[] = ["verified", "community", "unlisted"];
 /** `market`: where its marketplace is (advisories are read from that repository's head); `fork`: the owner's fork it runs. */
-export type Remote = { name: string; marketplace: string; market: Where; at: Where; root: string; def: Dict; tier: Tier; fork?: Fork };
+export type Remote = { name: string; marketplace: string; market: Where; at: Where; root: string; def: Dict; tier: Tier; author?: string; fork?: Fork };
 
 export const OFFICIAL = "aidenhq";
+/**
+ * The library index (aidenhq-distro `library/`): the one marketplace whose listings carry a tier (verified, community) and an
+ * author, and only at this canonical URL and path, whatever the instance names it. The product pins it by default
+ * (modules/library.json); an instance's own `library` entry wins.
+ */
+export const LIBRARY = "library";
+export const LIBRARY_URL = "https://github.com/Aiden-HQ/aidenhq-distro.git";
+export const LIBRARY_PATH = "library";
+export const isLibrary = (w: Where) => w.url === LIBRARY_URL && w.path === LIBRARY_PATH;
+
+/**
+ * The instance as the module readers see it: the product's default library marketplace (modules/library.json's text, at the
+ * product sha being read) first, unless the instance lists a marketplace named `library` itself.
+ */
+export function withLibrary(instance: Dict, libraryJson: string | undefined): Dict {
+  if (!libraryJson) return instance;
+  const list = Array.isArray(instance.marketplaces) ? instance.marketplaces : [];
+  if (list.some((m) => isMap(m) && m.name === LIBRARY)) return instance;
+  const d = JSON.parse(libraryJson) as Dict;
+  if (d.name !== LIBRARY || d.url !== LIBRARY_URL || d.path !== LIBRARY_PATH || !SHA.test(String(d.sha))) throw new Error("modules/library.json: { name: library, url, path, sha } at the canonical index");
+  return { ...instance, marketplaces: [{ name: LIBRARY, source: { source: "git-subdir", url: LIBRARY_URL, path: LIBRARY_PATH }, sha: d.sha }, ...list] };
+}
 const SHA = /^[0-9a-f]{40}$/;
 const NAME = /^[a-z][a-z0-9-]{0,62}$/;
 const isMap = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.isArray(v);
@@ -76,14 +101,24 @@ function remoteOf(src: unknown, where: string, sha?: unknown): Where {
   throw new Error(`${where}: source ${JSON.stringify(src.source)} is not supported`);
 }
 
-/** A marketplace.json's entries, checked where the kernel uses them; any other field is ignored (decision 6). */
-export function marketplaceEntries(json: unknown, where: string): { name: string; source: unknown }[] {
+/** modules/library.json at product commit `sha` (the default library pin that product carries), or undefined before it had one. */
+export function libraryAt(product: string, sha: string): string | undefined {
+  try { return execFileSync("git", ["-C", product, "show", `${sha}:modules/library.json`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return undefined; }
+}
+
+/** A library index listing's own fields (only the canonical library's count): its tier and its author. */
+export type Listed = { tier: "verified" | "community"; author: string };
+/**
+ * A marketplace.json's entries, checked where the kernel uses them; any other field is ignored (decision 6), except the
+ * library index's `tier` and `author` when `library` (the canonical index: isLibrary).
+ */
+export function marketplaceEntries(json: unknown, where: string, library = false): { name: string; source: unknown; listed?: Listed }[] {
   if (!isMap(json) || !Array.isArray(json.plugins)) throw new Error(`${where}: plugins must be a list`);
   if (json.name != null && (typeof json.name !== "string" || !NAME.test(json.name))) throw new Error(`${where}: name must be kebab-case`);
   return json.plugins.map((p, i) => {
     if (!isMap(p) || typeof p.name !== "string" || !NAME.test(p.name)) throw new Error(`${where}: plugins[${i}] needs a kebab-case name`);
     if (isMap(p.source) && ["npm", "archive", "command"].includes(String(p.source.source))) throw new Error(`${where}: ${p.name}: ${p.source.source} sources are refused`);
-    return { name: p.name, source: p.source };
+    return { name: p.name, source: p.source, ...(library ? { listed: { tier: p.tier === "verified" ? "verified" as const : "community" as const, author: plainText(p.author, 60) } } : {}) };
   });
 }
 
@@ -213,13 +248,13 @@ export function officialSides(baseInstance: Dict, headInstance: Dict, from: stri
       if (w.url === product) throw new Error(`${p.name}: an official module is part of the product: pin the product (product:), not the module`);
       const root = checkout(pw, f);
       defs[p.name] = (f.parse(readFileSync(join(root, "module.yaml"), "utf8")) ?? {}) as Dict;
-      forks[p.name] = { at: pw, origin: onOfficialMain(pw, f) ? `${OFFICIAL} pinned at ${p.sha.slice(0, 12)}` : `${OFFICIAL} pinned at ${p.sha.slice(0, 12)}, unreviewed: not on its main (tier declared)` };
+      forks[p.name] = { at: pw, origin: onOfficialMain(pw, f) ? `${OFFICIAL} pinned at ${p.sha.slice(0, 12)}` : `${OFFICIAL} pinned at ${p.sha.slice(0, 12)}, unreviewed: not on its main (tier unlisted)` };
     }
     for (const k of forksOf(instance).filter((x) => x.target !== "kernel" && trees[x.target])) {
       const fw = onFork({ ...w, path: posix.join(w.path, k.target) }, k, f);
       const root = checkout(fw, f);
       defs[k.target] = (f.parse(readFileSync(join(root, "module.yaml"), "utf8")) ?? {}) as Dict;
-      forks[k.target] = { at: fw, origin: `fork ${fw.url} at ${fw.sha.slice(0, 12)} (tier declared)` };
+      forks[k.target] = { at: fw, origin: `fork ${fw.url} at ${fw.sha.slice(0, 12)} (tier unlisted)` };
     }
     // Official: read from the product's own modules/ at this commit (no kernel fork), not pinned or forked on its own.
     const official = w.url === product && w.path === "modules" ? Object.keys(trees).filter((m) => !forks[m]) : [];
@@ -355,20 +390,23 @@ export function remoteModules(instance: Dict, f: Fetch & { parse: (s: string) =>
     const dir = checkout(at, f);
     const file = join(dir, "marketplace.json");
     if (!existsSync(file)) throw new Error(`marketplace ${mkt}: no marketplace.json at ${at.url}@${at.sha}${at.path ? `:${at.path}` : ""}`);
-    const entries = marketplaceEntries(JSON.parse(readFileSync(file, "utf8")), `marketplace ${mkt}`);
+    const entries = marketplaceEntries(JSON.parse(readFileSync(file, "utf8")), `marketplace ${mkt}`, isLibrary(at));
     for (const name of names) {
       const e = entries.find((x) => x.name === name);
       if (!e) throw new Error(`marketplace ${mkt} lists no module ${name}`);
       const fork = forks.find((x) => x.target === name);
       const pin = pins.find((x) => x.name === name && x.marketplace === mkt);
-      const listed = { ...sourceOf(e.source, `marketplace ${mkt}: ${name}`, at), ...(pin ? { sha: pin.sha } : {}) };
+      const source = sourceOf(e.source, `marketplace ${mkt}: ${name}`, at);
+      const listed = { ...source, ...(pin ? { sha: pin.sha } : {}) };
       const w = fork ? onFork(listed, fork, f) : listed;
+      // The index's tier holds only for exactly the tuple it lists (no fork, no pin elsewhere); anything else is unlisted.
+      const tier: Tier = e.listed && !fork && w.sha === source.sha ? e.listed.tier : "unlisted";
       const root = checkout(w, f);
       if (!existsSync(join(root, "module.yaml"))) throw new Error(`${name}@${mkt}: no module.yaml at ${w.url}@${w.sha}${w.path ? `:${w.path}` : ""}`);
       const def = (f.parse(readFileSync(join(root, "module.yaml"), "utf8")) ?? {}) as Dict;
       if (def.name !== name) throw new Error(`${name}@${mkt}: module.yaml name is ${String(def.name)}, expected ${name}`);
       def.isolation ??= "untrusted";
-      out.push({ name, marketplace: mkt, market: at, at: w, root, def, tier: "declared", ...(fork ? { fork } : {}) });
+      out.push({ name, marketplace: mkt, market: at, at: w, root, def, tier, ...(e.listed?.author && tier !== "unlisted" ? { author: e.listed.author } : {}), ...(fork ? { fork } : {}) });
     }
   }
   return out;
@@ -376,13 +414,29 @@ export function remoteModules(instance: Dict, f: Fetch & { parse: (s: string) =>
 
 /** One teammate of a browsable module, as the catalog lists it (`department` is the agent's department id). */
 export type BrowseTeammate = { key: string; name: string; job: string; sample: string; description: string; department: string; first?: number; face?: unknown };
-/** A third-party module the instance doesn't install, listed for browsing and hiring (metadata only, never installed). */
-export type BrowseEntry = { name: string; marketplace: string; description: string; requires: string[]; agents: string[]; teammates: BrowseTeammate[]; revision: string; source: { url: string; path: string } };
+/**
+ * A third-party module the instance doesn't install, listed for browsing and hiring (metadata only, never installed). `at`: the
+ * tuple it would install (its source and sha); `tier` and `author` as the library index lists them (else unlisted); a recipe's
+ * kind, needs, group, sample and schedule text from its own module.yaml.
+ */
+export type BrowseEntry = { name: string; marketplace: string; description: string; requires: string[]; agents: string[]; teammates: BrowseTeammate[]; revision: string; source: { url: string; path: string };
+  at: Where; tier: Tier; author?: string; kind?: "recipe"; needs?: string[]; group?: string; sample?: string; schedule?: string;
+  /** Its settings' titles and whether each has a default (the install dialog asks for those without one). */
+  settings?: Record<string, { title: string; default?: unknown; required?: true }> };
 /** How long the whole browse step may take across every marketplace, so dead remotes never hold an apply. */
 const BROWSE_BUDGET_MS = 90_000;
 const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** Third-party text: one line, control characters dropped, at most `max` characters. */
 const plainText = (v: unknown, max: number) => String(v ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);
+/** A listed recipe's display fields (kind: recipe), from its own module.yaml, plain text capped: compile checks them on install. */
+function recipeOf(def: Dict): Pick<BrowseEntry, "kind" | "needs" | "group" | "sample" | "schedule"> {
+  if (def.kind !== "recipe") return {};
+  const routine = Object.values(isMap(def.routines) ? def.routines : {})[0];
+  const first = isMap(routine) && Array.isArray(routine.schedules) && isMap(routine.schedules[0]) ? routine.schedules[0] : {};
+  const schedule = plainText(first.schedule ?? first.cron, 200);
+  return { kind: "recipe", needs: (Array.isArray(def.needs) ? def.needs : []).map(String).filter((n) => /^[a-z0-9][a-z0-9-]*\??$/.test(n)).slice(0, 20),
+    ...(typeof def.group === "string" && /^[a-z-]{1,40}$/.test(def.group) ? { group: def.group } : {}), ...(def.sample != null ? { sample: String(def.sample).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => (c === "\n" ? c : " ")).slice(0, 400) } : {}), ...(schedule ? { schedule } : {}) };
+}
 /** A fetch that failed (network, timeout, a commit not there yet): retried next apply, so that listing isn't cached. */
 class Transient extends Error {}
 /** checkout(), its failures sorted: a refused tree (symlinks, empty) is the entry's own fault; anything else is the fetch's. */
@@ -405,15 +459,15 @@ export function browseMarketplaces(instance: Dict, f: Fetch & { parse: (s: strin
   const until = Date.now() + BROWSE_BUDGET_MS;
   const out: BrowseEntry[] = [];
   for (const { name: mkt, at } of mkts) {
-    const file = join(f.cacheDir, "browse", `${hash(`${at.url}|${at.path}|${at.sha}`)}.json`);
+    const file = join(f.cacheDir, "browse", `${hash(`v2|${at.url}|${at.path}|${at.sha}`)}.json`);
     let listing: BrowseEntry[] | undefined;
+    let entries: { name: string; source: unknown; listed?: Listed }[];
     if (existsSync(file)) try { listing = JSON.parse(readFileSync(file, "utf8")); } catch { listing = undefined; }
     if (!listing) {
-      let entries: { name: string; source: unknown }[];
       try {
         if (Date.now() > until) throw new Error("browse ran out of time");
         const dir = checkout(at, f, until);
-        entries = marketplaceEntries(JSON.parse(readFileSync(join(dir, "marketplace.json"), "utf8")), `marketplace ${mkt}`);
+        entries = marketplaceEntries(JSON.parse(readFileSync(join(dir, "marketplace.json"), "utf8")), `marketplace ${mkt}`, isLibrary(at));
       } catch (e) {
         warn(`marketplace ${mkt}: its listing can't be read (${(e as Error).message.slice(0, 200)})`);
         continue;
@@ -443,7 +497,9 @@ export function browseMarketplaces(instance: Dict, f: Fetch & { parse: (s: strin
               warn(`${where}: its teammate isn't listed (${(err as Error).message.slice(0, 200)})`);
             }
           }
-          listing.push({ name: e.name, marketplace: mkt, description: plainText(def.description, 300), requires: (Array.isArray(def.requires) ? def.requires : []).map(String).filter((r) => NAME.test(r)), agents: Object.keys(agents).filter((k) => AGENT_KEY.test(k)), teammates, revision: at.sha, source: { url: at.url, path: at.path } });
+          listing.push({ name: e.name, marketplace: mkt, description: plainText(def.description, 300), requires: (Array.isArray(def.requires) ? def.requires : []).map(String).filter((r) => NAME.test(r)), agents: Object.keys(agents).filter((k) => AGENT_KEY.test(k)), teammates, revision: at.sha, source: { url: at.url, path: at.path },
+            at: { url: w.url, path: w.path, sha: w.sha }, tier: e.listed?.tier ?? "unlisted", ...(e.listed?.author ? { author: e.listed.author } : {}), ...recipeOf(def),
+            settings: Object.fromEntries(Object.entries(isMap(def.settings) ? def.settings : {}).filter(([k]) => /^[a-z][a-z0-9_]{0,60}$/.test(k) && !/token|secret|password/i.test(k)).slice(0, 20).map(([k, x]) => [k, { title: plainText(isMap(x) ? x.title ?? k : k, 80), ...(isMap(x) && "default" in x ? { default: x.default } : {}), ...(isMap(x) && x.required === true ? { required: true } : {}) }])) });
         } catch (err) {
           if (err instanceof Transient) complete = false;
           warn(`marketplace ${mkt}: ${e.name} not listed: ${(err as Error).message.slice(0, 200)}`);

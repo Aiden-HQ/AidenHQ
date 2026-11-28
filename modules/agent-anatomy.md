@@ -16,6 +16,8 @@ routine or memory.
   its `events: { kinds: [...] }` (modules/slack/module.yaml) and mapping the vendor event to a router event in its service
   (slack-live `map.ts` `toSourceEvent`, which sends the owner's `reaction_added` and `reaction_removed` for the task
   emoji); a routine's `filter.kind` then names it.
+- **Recipes** (`kind: recipe`, docs/configuration.md): a module that is one routine on an existing agent, whose
+  description is the run's instructions. Its `uses` lists every tool the run calls; the kernel gives the run only those.
 - **Scheduled work is a declared routine, never a service clock.** A module that runs something on a schedule declares a
   routine in module.yaml: `schedules: [{ cron, timezone: "${settings.timezone}", label }]`. Paperclip runs the clock,
   so the run happens even while the module's service is down.

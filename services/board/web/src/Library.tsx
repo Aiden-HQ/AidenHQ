@@ -216,12 +216,14 @@ const PlanIcon = ({ c }: { c: AuthorityLine["class"] }) => (
   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={ICON[c]} /></svg>
 );
 /** The source at the pinned commit (a GitHub repository), for a person to read before they trust it; none for AidenHQ's own. */
-export function sourceLink(t: LibraryPlan["tuple"]): string | undefined {
+export function sourceLink(t: Ready["tuple"]): string | undefined {
   const repo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(t.url)?.[1];
   return repo && /^[0-9a-f]{40}$/.test(t.sha) ? `https://github.com/${repo}/tree/${t.sha}/${t.path}`.replace(/\/$/, "") : undefined;
 }
 
-type PlanState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; plan: LibraryPlan };
+type Ready = Exclude<LibraryPlan, { needsSettings: true }>;
+/** `asked`: the kernel needs the entry's settings before it can plan; `sent`: the settings the shown plan was read with. */
+type PlanState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "asked"; settings: LibraryPlan["settingsNeeded"] } | { kind: "ready"; plan: Ready; sent: string };
 
 function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: BrowseModule; stage?: Install; onClose: () => void; onFiled: (identifier: string) => void; onSignIn: () => void }) {
   const title = useNeedTitle();
@@ -235,11 +237,14 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
   const [problem, setProblem] = useState("");
   const [moved, setMoved] = useState(false);
   const plan = useRef(0);
-  const read = useCallback(() => {
+  const typed = (v: Record<string, string>) => Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x.trim()]).filter(([, x]) => x));
+  // The plan is read with the settings typed so far; the install sends exactly those (the kernel plans again with them).
+  const read = useCallback((v: Record<string, string> = {}) => {
     const mine = ++plan.current;
+    const sent = typed(v);
     setState({ kind: "loading" });
-    api.libraryPlan(m.id).then(
-      (p) => mine === plan.current && setState({ kind: "ready", plan: p }),
+    api.libraryPlan(m.id, Object.keys(sent).length ? sent : undefined).then(
+      (p) => mine === plan.current && setState(p.needsSettings ? { kind: "asked", settings: p.settingsNeeded } : { kind: "ready", plan: p, sent: JSON.stringify(sent) }),
       (e) => (e instanceof SignInRequired ? onSignIn() : mine === plan.current && setState({ kind: "error", message: (e as Error).message })),
     );
   }, [m.id, onSignIn]);
@@ -251,21 +256,25 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
   const unchecked = UNCHECKED.includes(m.tier);
   const needsBox = unchecked && Boolean(firstSerious);
   const missing = unmet(m);
-  const settings = state.kind === "ready" ? state.plan.settingsNeeded : [];
-  const filled = settings.every((s) => (values[s.key] ?? "").trim());
-  const ready = state.kind === "ready" && missing.length === 0 && filled && (!needsBox || ticked) && !busy;
+  const settings = state.kind === "ready" ? state.plan.settingsNeeded : state.kind === "asked" ? state.settings : [];
+  const filled = settings.every((s) => !s.required || (values[s.key] ?? "").trim());
+  // Settings typed or changed since the plan was read: plan again before installing.
+  const stale = state.kind === "asked" || (state.kind === "ready" && JSON.stringify(typed(values)) !== state.sent);
+  const ready = (state.kind === "ready" || state.kind === "asked") && missing.length === 0 && filled && (stale || !needsBox || ticked) && !busy;
   const source = state.kind === "ready" ? sourceLink(state.plan.tuple) : undefined;
   const install = async () => {
+    if (stale) return (setTicked(false), read(values));
     if (state.kind !== "ready") return;
     setBusy(true);
     setProblem("");
     try {
-      const { change } = await api.libraryInstall({ entry: m.id, digest: state.plan.digest, ...(settings.length ? { settings: Object.fromEntries(settings.map((s) => [s.key, values[s.key]!.trim()])) } : {}) });
+      const sent = JSON.parse(state.sent) as Record<string, string>;
+      const { change } = await api.libraryInstall(m.id, state.plan.digest, Object.keys(sent).length ? sent : undefined);
       (onFiled(change.identifier), setRetrying(false));
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
       // 409: the plan or the pinned commit moved after the owner looked, so what they approved is no longer what installs.
-      else if (e instanceof HttpStatusError && e.status === 409) (setMoved(true), setTicked(false), read());
+      else if (e instanceof HttpStatusError && e.status === 409) (setMoved(true), setTicked(false), read(values));
       else setProblem((e as Error).message);
     } finally {
       setBusy(false);
@@ -273,7 +282,7 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
   };
   const when = whenOf(m);
   return (
-    <Dialog open onClose={onClose} title={`${m.installed || stage ? "" : "Install "}${titleOf(m.name)}`} wide actions={<Footer m={m} stage={stage} onRetry={shown?.state === "failed" && !retrying ? () => setRetrying(true) : undefined} busy={busy} ready={ready} missing={missing[0]} title={title} onClose={onClose} install={install} />}>
+    <Dialog open onClose={onClose} title={`${m.installed || stage ? "" : "Install "}${titleOf(m.name)}`} wide actions={<Footer m={m} stage={stage} onRetry={shown?.state === "failed" && !retrying ? () => setRetrying(true) : undefined} busy={busy} ready={ready} stale={stale} missing={missing[0]} title={title} onClose={onClose} install={install} />}>
       <div className="lib-dialog">
         <div className="lib-dialog-meta">
           <Tag tone={TIER_TONE[m.tier]}>{TIER_WORD[m.tier]}</Tag>
@@ -296,10 +305,10 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
         ) : state.kind === "loading" ? (
           <div className="lib-plan-loading"><SkeletonLines lines={4} /></div>
         ) : state.kind === "error" ? (
-          <Banner tone="danger" action={<button className="btn" onClick={read}>Try again</button>}>Couldn't read what this would change: {state.message}</Banner>
+          <Banner tone="danger" action={<button className="btn" onClick={() => read(values)}>Try again</button>}>Couldn't read what this would change: {state.message}</Banner>
         ) : (
           <>
-            <section aria-label="What it can do">
+            {state.kind === "ready" && <section aria-label="What it can do">
               <h3 className="lib-h">What it can do</h3>
               <ul className="lib-plan">
                 {lines.map((l, i) => (
@@ -311,7 +320,7 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
                 ))}
                 {!lines.length && <li className="lib-line plain"><PlanIcon c="plain" /><span className="lib-line-text">Nothing beyond its own settings.</span></li>}
               </ul>
-            </section>
+            </section>}
             {m.kind === "recipe" && (
               <section aria-label="When it runs">
                 <h3 className="lib-h">When it runs</h3>
@@ -322,7 +331,7 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
               <section aria-label="Settings" className="lib-settings">
                 {settings.map((s) => (
                   <Field key={s.key} label={s.title} help={s.help}>
-                    {(id, by) => <Input id={id} aria-describedby={by} value={values[s.key] ?? ""} onChange={(e) => setValues({ ...values, [s.key]: e.target.value })} />}
+                    {(id, by) => <Input id={id} aria-describedby={by} required={s.required} value={values[s.key] ?? ""} onChange={(e) => setValues({ ...values, [s.key]: e.target.value })} />}
                   </Field>
                 ))}
               </section>
@@ -342,12 +351,12 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
   );
 }
 
-function Footer({ m, stage, onRetry, busy, ready, missing, title, onClose, install }: { m: BrowseModule; stage?: Install; onRetry?: () => void; busy: boolean; ready: boolean; missing?: LibraryNeed; title: (n: LibraryNeed) => string; onClose: () => void; install: () => void }) {
+function Footer({ m, stage, onRetry, busy, ready, stale, missing, title, onClose, install }: { m: BrowseModule; stage?: Install; onRetry?: () => void; busy: boolean; ready: boolean; stale: boolean; missing?: LibraryNeed; title: (n: LibraryNeed) => string; onClose: () => void; install: () => void }) {
   if (stage || m.installed) return <>{onRetry && <button className="btn" onClick={onRetry}>Try again</button>}<button className="btn primary" autoFocus onClick={onClose}>{stage && STAGE_TONE[stage.state] === "working" ? "Close: it keeps going" : "Done"}</button></>;
   return (
     <>
       <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
-      {missing ? <a className="btn primary" href={connectHref(missing, m.id)}>Connect {title(missing)} first</a> : <button className="btn primary" disabled={!ready} onClick={() => void install()}>{busy ? "Installing…" : "Install"}</button>}
+      {missing ? <a className="btn primary" href={connectHref(missing, m.id)}>Connect {title(missing)} first</a> : <button className="btn primary" disabled={!ready} onClick={() => void install()}>{busy ? "Installing…" : stale ? "Continue" : "Install"}</button>}
     </>
   );
 }

@@ -88,8 +88,12 @@ export function libraryRoute(method: string, url: URL, body: Record<string, unkn
     if (libraryMock.plan === "error") return [422, { error: "the kernel didn't answer the plan request" }];
     const plan = PLANS[entry];
     if (!plan) return [404, { error: `there is no library entry ${entry}` }];
+    // The kernel asks for a required setting before it plans (needsSettings), then plans with the values sent.
+    const sent = JSON.parse(url.searchParams.get("settings") ?? "{}") as Record<string, string>;
+    const settingsNeeded = (plan.settings ?? []).map((x) => ({ help: "", required: true, ...x }));
+    if (settingsNeeded.some((x) => !sent[x.key])) return [200, { entry, needsSettings: true, settingsNeeded }];
     const github = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([0-9a-f]{40})$/.exec(plan.source ?? "");
-    return [200, { entry, tuple: github ? { url: `https://github.com/${github[1]}.git`, path: "", sha: github[2] } : { url: "aidenhq", path: `modules/${entry}`, sha: "" }, digest: `digest-${entry}-${libraryMock.moved ? "2" : "1"}`, authority: { lines: plan.lines, agents: [], services: [], secrets: [], writes: [], routines: [{ key: entry, title: entry, agent: "assistant", schedule: "", tools: {} }] }, settingsNeeded: (plan.settings ?? []).map((x) => ({ help: "", ...x })) }];
+    return [200, { entry, tuple: github ? { url: `https://github.com/${github[1]}.git`, path: "", sha: github[2] } : { url: "aidenhq", path: `modules/${entry}`, sha: "" }, digest: `digest-${entry}-${libraryMock.moved ? "2" : "1"}`, authority: { lines: plan.lines, agents: [], services: [], secrets: [], writes: [], routines: [{ key: entry, title: entry, agent: "assistant", schedule: "", tools: {} }] }, settingsNeeded }];
   }
   if (method === "POST" && p === "/api/library/install") {
     const entry = String(body.entry ?? "");

@@ -21,6 +21,9 @@ const MODEL = z.string().regex(/^[A-Za-z0-9~][\w./~:@-]{0,119}$/);
 /** Handbook text: Markdown without control characters but tab and newlines. */
 const TEXT = (max: number) => z.string().max(max).regex(/^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/);
 const SCHEDULE = z.object({ cron: z.string().regex(/^[0-9*/,\- ]{9,100}$/), timezone: z.string().regex(/^[A-Za-z_]+(\/[A-Za-z0-9_+\-]+){0,2}$|^UTC$/).optional(), label: z.string().max(60).regex(/^[^\x00-\x1f\x7f$]*$/).optional() }).strict();
+// An install from the Library (kernel settings-change.ts install): the owner's save of one plan, bound to its digest; the kernel
+// plans it again and writes the module on (a third-party one pinned at its listed commit) with the settings asked in the dialog.
+export const InstallSchema = z.object({ kind: z.literal("install"), entry: z.string().regex(NAME_Q), digest: z.string().regex(/^[0-9a-f]{64}$/), settings: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,60}$/), z.union([z.string().max(500), z.number(), z.boolean(), z.array(z.string().max(500)).max(50)])).optional() }).strict();
 export const ChangeSchema = z.discriminatedUnion("kind", [
   // A setting a module declares `type: object` takes a whole map (settings.code_review); one it declares `entry:` takes a list whose entries may be maps (maintainer_repos). checkChange holds each to its declaration.
   z.object({ kind: z.literal("setting"), key: KEY, value: z.union([SCALAR, z.array(z.union([z.string().max(200), z.number().finite(), z.record(z.string(), z.unknown())])).max(50), z.record(z.string(), z.unknown())]) }).strict(),
@@ -46,11 +49,13 @@ export const ChangeSchema = z.discriminatedUnion("kind", [
   // A local module shared to a public repo (docs/design/sharing.md): the owner's save of one preview, bound to its digest,
   // source commit, repo, ref and base tip. The kernel exports it again and files it as his own github.publish_module.
   z.object({ kind: z.literal("share"), module: NAME, repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/), ref: z.string().regex(/^(?!-)(?!.*\.\.)[\w./-]{1,200}$/), source: SHA, base: SHA, digest: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
+
 ]);
 export const ChangesSchema = z.object({ changes: z.array(ChangeSchema).min(1).max(10) }).strict();
 /** A share's preview request: which local module, to which repo and branch. */
 export const SharePreviewSchema = z.object({ module: NAME, repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/), ref: z.string().regex(/^(?!-)(?!.*\.\.)[\w./-]{1,200}$/) }).strict();
 export type Change = z.infer<typeof ChangeSchema>;
+export type InstallChange = z.infer<typeof InstallSchema>;
 
 interface Catalog {
   name: string;
@@ -87,7 +92,7 @@ export function boundedProblem(v: unknown): string | undefined {
 }
 
 /** The setting changes grouped by the module that declares each, as its validate hook is asked (module.yaml `validate:`). */
-export function settingsByModule(changes: Change[], catalog: Catalog[]): Map<string, Record<string, unknown>> {
+export function settingsByModule(changes: (Change | InstallChange)[], catalog: Catalog[]): Map<string, Record<string, unknown>> {
   const out = new Map<string, Record<string, unknown>>();
   for (const ch of changes) {
     const m = ch.kind === "setting" ? catalog.find((x) => x.enabled && x.settings?.[ch.key]) : undefined;
@@ -120,9 +125,9 @@ export function catalogModule(catalog: Catalog[], id: string, on = true): Catalo
 }
 
 /** The change, checked; throws ChangeRefused with a reason the owner can act on. */
-export function checkChange(ch: Change, compiled: Compiled | null, catalog: Catalog[]): Change {
+export function checkChange(ch: Change | InstallChange, compiled: Compiled | null, catalog: Catalog[]): Change | InstallChange {
   // The kernel checks a share whole (the export again, at the previewed source).
-  if (ch.kind === "share") return ch;
+  if (ch.kind === "share" || ch.kind === "install") return ch;
   if (!compiled) throw new ChangeRefused("the board can't read the compiled config yet");
   if (ch.kind === "setting") {
     if (/token|secret|password/i.test(ch.key)) throw new ChangeRefused(`${ch.key} is a secret: secrets live in the vault, not in settings`);
@@ -246,13 +251,14 @@ export function checkChange(ch: Change, compiled: Compiled | null, catalog: Cata
 }
 
 /** One sentence per change, for the task title and the page. */
-export function describe(ch: Change, compiled: Compiled | null): string {
+export function describe(ch: Change | InstallChange, compiled: Compiled | null): string {
   if (ch.kind === "setting" && isPlainMap(ch.value)) return `${ch.key} updated`;
   if (ch.kind === "setting") return `${ch.key} → ${Array.isArray(ch.value) ? ch.value.map((v) => (isPlainMap(v) ? String(v.repo ?? Object.values(v)[0]) : v)).join(", ") || "none" : ch.value === "" ? "not set" : String(ch.value)}`;
   if (ch.kind === "module") return `${ch.on ? "turn on" : "turn off"} the ${ch.name} module`;
   if (ch.kind === "pin") return ch.sha ? `pin the ${ch.name} module at ${ch.sha.slice(0, 12)}` : `the ${ch.name} module follows its marketplace`;
   if (ch.kind === "marketplace") return `${ch.op} the ${ch.name} marketplace${ch.source ? ` (${ch.source.repo})` : ""}${ch.sha ? ` at ${ch.sha.slice(0, 12)}` : ""}`;
   if (ch.kind === "share") return `share the ${ch.module} module to ${ch.repo} (${ch.ref})`;
+  if (ch.kind === "install") return `install ${ch.entry} from the Library`;
   if (ch.kind === "routine") return `routine ${compiled?.routines?.[ch.routine]?.title ?? ch.routine}: ${ch.field} → ${ch.field === "schedules" ? ch.value.map((x) => x.label ?? x.cron).join(", ") || "none" : ch.value ?? "the agent's model"}`;
   const name = compiled?.agents?.[ch.agent]?.name ?? ch.agent;
   if (ch.kind === "rules") return `${name}'s rules${ch.text.trim() ? "" : " cleared"}`;
@@ -270,7 +276,7 @@ const MARK = "aidenhq-settings-change";
  * The owner's settings task: its title, and a description built here from the typed change only (no free text). No agent
  * runs on it: the kernel writes the change the board hands it (kernel/src/settings-change.ts); the hidden marker is for the page.
  */
-export function taskFor(changes: Change[], compiled: Compiled | null): { title: string; description: string } {
+export function taskFor(changes: (Change | InstallChange)[], compiled: Compiled | null): { title: string; description: string } {
   const lines = changes.map((c) => describe(c, compiled));
   const title = `Settings: ${lines.join("; ")}`.slice(0, 160);
   const description = [
@@ -284,11 +290,14 @@ export function taskFor(changes: Change[], compiled: Compiled | null): { title: 
 }
 
 /** The typed changes a settings task was filed with (its hidden marker), or undefined for any other task. */
-export function changesOf(description: string | null | undefined): Change[] | undefined {
+export function changesOf(description: string | null | undefined): (Change | InstallChange)[] | undefined {
   const m = new RegExp(`<!-- ${MARK} ([A-Za-z0-9+/=]+) -->`).exec(description ?? "");
   if (!m) return undefined;
   try {
-    return ChangesSchema.parse({ changes: JSON.parse(Buffer.from(m[1]!, "base64").toString("utf8")) }).changes;
+    // An install's marker is its own (the Library files it; the generic route never takes one).
+    const changes = JSON.parse(Buffer.from(m[1]!, "base64").toString("utf8"));
+    const install = InstallSchema.safeParse(Array.isArray(changes) && changes.length === 1 ? changes[0] : undefined);
+    return install.success ? [install.data] : ChangesSchema.parse({ changes }).changes;
   } catch {
     return undefined;
   }

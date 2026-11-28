@@ -18,7 +18,9 @@ const rows = [
   recipe("pr-digest"),
   recipe("competitor-watch", { id: "competitor-watch@library", marketplace: "library", tier: "community", author: "marta-k", group: "week", needs: [{ module: "slack", optional: false, connected: true }] }),
   recipe("inbox-zero", { needs: [{ module: "google", optional: false, connected: false }] }),
+  recipe("topic-watch"),
 ];
+const TOPICS = { key: "topics", title: "Topics to watch", help: "", required: true };
 const plan = (digest: string) => ({
   entry: "competitor-watch@library", digest, tuple: { url: "https://github.com/marta-k/competitor-watch.git", path: "", sha: "0123456789abcdef0123456789abcdef01234567" },
   authority: { lines: [{ text: "Posts messages to a Slack channel as you.", class: "serious" }, { text: "Messages you in Telegram.", class: "plain" }], agents: [], services: [], secrets: [], writes: [], routines: [] },
@@ -39,14 +41,15 @@ const settle = async () => {
 };
 const json = (body: unknown, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
 
-async function mount(entry?: string, onInstall: (body: { entry: string; digest: string }) => unknown = () => json({ change: { identifier: "WOR-950", record: "k-1", tier: 1, state: "review" } })) {
-  const sent: { path: string; body?: { entry: string; digest: string } }[] = [];
+async function mount(entry?: string, onInstall: (body: { entry: string; digest: string; settings?: unknown }) => unknown = () => json({ change: { identifier: "WOR-950", record: "k-1", tier: 1, state: "review" } })) {
+  const sent: { path: string; body?: { entry: string; digest: string; settings?: unknown } }[] = [];
   let digest = "d1";
   stubGlobal("fetch", vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
     const body = init?.body ? JSON.parse(init.body) : undefined;
     sent.push({ path, body });
     if (path.startsWith("/api/modules/browse")) return json({ modules: rows });
     if (path === "/api/setup-flows") return json({ flows: [{ module: "github", title: "GitHub", done: true }, { module: "google", title: "Google", done: false }], board_url: "http://localhost:3121" });
+    if (path.startsWith("/api/library/plan?entry=topic-watch")) return json(path.includes("settings=") ? { ...plan("t1"), entry: "topic-watch", settingsNeeded: [TOPICS] } : { entry: "topic-watch", needsSettings: true, settingsNeeded: [TOPICS] });
     if (path.startsWith("/api/library/plan")) return json(plan(digest));
     if (path === "/api/library/install") { const r = onInstall(body); if ((r as { status?: number }).status === 409) digest = "d2"; return r; }
     return json({ error: `no route ${path}` }, 404);
@@ -86,6 +89,24 @@ describe("the Library", () => {
     expect(sent.filter((s) => s.path.startsWith("/api/library/plan"))).toHaveLength(2);
     expect((dialog().querySelector(".lib-understand input") as HTMLInputElement).checked).toBe(false);
     expect(installButton().disabled).toBe(true);
+  });
+
+  it("a recipe with a required setting asks for it, plans with it, and installs with exactly those settings", async () => {
+    const { sent } = await mount("topic-watch");
+    const button = (word: string) => [...dialog().querySelectorAll("button")].find((b) => b.textContent === word) as HTMLButtonElement;
+    expect(dialog().textContent).not.toContain("What it can do");
+    expect(button("Continue").disabled).toBe(true);
+    const input = dialog().querySelector(".lib-settings input") as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "stablecoins");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button("Continue").click());
+    await settle();
+    expect(dialog().textContent).toContain("What it can do");
+    await act(async () => installButton().click());
+    await settle();
+    expect(sent.find((s) => s.path === "/api/library/install")?.body).toEqual({ entry: "topic-watch", digest: "t1", settings: { topics: "stablecoins" } });
   });
 
   it("a recipe whose connection is missing offers Connect it first, with the way back to its dialog", async () => {

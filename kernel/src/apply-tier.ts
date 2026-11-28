@@ -12,7 +12,7 @@ import { strayFiles } from "../sdk/src/instance-paths.ts";
 import { applyCard, repoKey } from "./kinds.ts";
 import { authorityLines, diffAll, forkChanges, grantOverrides, marketplaceChanges, moduleInputs, skillLines, withGrantOverrides, type ModuleInput } from "../../scripts/compiler/authority.ts";
 import { effective } from "../../scripts/compiler/release.ts";
-import { hostFetch, officialSides, remoteCodeText, withRemote } from "../../scripts/compiler/sources.ts";
+import { hostFetch, libraryAt, officialSides, remoteCodeText, withLibrary, withRemote } from "../../scripts/compiler/sources.ts";
 import { UPDATER, canonical, type Requester } from "./records.ts";
 import { DEFAULT_WEIGHTS, teamProblems } from "./team-routing.ts";
 import type { Raise } from "./tier.ts";
@@ -149,10 +149,12 @@ export function moduleTierState(baseText: string | undefined, headText: string |
     // the official marketplace, read at its distro sha on both sides; a fork sits on top of what it resolves to.
     const fetch = { ...hostFetch(product), parse: (t: string) => YAML.parse(t) };
     const [eb, eh] = [effective(bi, fetch), effective(hi, fetch)];
-    const read = withRemote({ baseInstance: eb, headInstance: eh, ...officialSides(eb, eh, from, to, product, fetch) }, fetch);
+    // Each side's modules as that side's compile reads them: with the default library its product pins (modules/library.json).
+    const [lb, lh] = [withLibrary(eb, libraryAt(product, from)), withLibrary(eh, libraryAt(product, to))];
+    const read = withRemote({ baseInstance: lb, headInstance: lh, ...officialSides(eb, eh, from, to, product, fetch) }, fetch);
     // Each side's agent grants overrides folded into its module defs: the authority diff judges them like module grants.
     const sides = { ...read, baseDefs: withGrantOverrides(read.baseDefs, bi), headDefs: withGrantOverrides(read.headDefs, hi) };
-    return { modules: moduleInputs({ ...sides, always: [] }), marketplaces: [...marketplaceChanges(eb, eh), ...forkChanges(bi, hi)], effective: { base: eb, head: eh }, remote: remoteCodeText(eb, eh, fetch, product) };
+    return { modules: moduleInputs({ ...sides, always: [] }), marketplaces: [...marketplaceChanges(eb, eh), ...forkChanges(bi, hi)], effective: { base: eb, head: eh }, remote: remoteCodeText(lb, lh, fetch, product) };
   } catch (err) {
     return { modulesError: String((err as Error).message ?? err).split("\n")[0]!.slice(0, 200) };
   }

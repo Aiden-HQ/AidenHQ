@@ -22,6 +22,8 @@ import { hasBounds, numberProblem } from "../../services/shared/number-setting.t
 import { teammateNameProblem } from "../../services/shared/teammate-name.ts";
 import { MEMORY_MAX, compile } from "../../scripts/modules.ts";
 import { loadInputs } from "../../scripts/compiler/inputs.ts";
+import { hostFetch, LIBRARY as LIBRARY_MARKET, LIBRARY_PATH, LIBRARY_URL, remoteModules, withLibrary } from "../../scripts/compiler/sources.ts";
+import { libraryAuthority, planDigest, type LibraryAuthority, type Tuple } from "./library-plan.ts";
 import type { Write } from "./apply.ts";
 import type { Requester } from "./records.ts";
 
@@ -35,6 +37,8 @@ const isCredential = (c: unknown): c is Credential => {
 };
 
 export class Refused extends Error { status = 422; }
+/** The plan an install was saved from moved (its digest or tuple): the dialog shows the new one. */
+export class Moved extends Error { status = 409; }
 /** The label the board files a settings task with (services/board/src/board.ts SETTINGS_LABEL). */
 const SETTINGS_LABEL = "settings-change";
 const refuse = (msg: string): never => {
@@ -195,8 +199,10 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       return;
     }
     case "module": {
-      only(c, ["kind", "name", "on"]);
+      only(c, ["kind", "name", "on", "sha"]);
       if (c.name === "kernel" || typeof c.on !== "boolean") refuse("a module is turned on or off");
+      // An install from the Library: a third-party module on, pinned at the commit its plan read (the per-module pin).
+      if (c.sha !== undefined && !(c.on && String(c.name).includes("@") && SHA.test(String(c.sha)))) refuse("sha pins a third-party module (name@marketplace) as it is turned on");
       const m = qualified(c.name, c.on);
       if (Boolean(m.chosen) === c.on) refuse(`${c.name} is already ${c.on ? "on" : "off"}`);
       return;
@@ -416,7 +422,7 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         const bare = ch.name.split("@")[0]!;
         const s = seq("modules");
         const i = s.items.findIndex((x) => entryName(x) === bare);
-        if (ch.on && i < 0) s.items.push(doc.createNode(ch.name));
+        if (ch.on && i < 0) s.items.push(doc.createNode(ch.sha ? { id: ch.name, sha: ch.sha } : ch.name));
         if (!ch.on && i >= 0) s.items.splice(i, 1);
         // modules_removed: a default module the owner turned off stays off across upgrades; turning it on takes it off the list.
         const removed = seq("modules_removed");
@@ -443,6 +449,9 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         if (ch.op === "add") {
           if (i >= 0) refuse(`marketplace ${ch.name} is already configured`);
           s.items.push(doc.createNode({ name: ch.name, source: ch.source, sha: ch.sha }));
+        } else if (i < 0 && ch.name === LIBRARY_MARKET && ch.op === "update") {
+          // The product's default library: its first update writes the canonical entry, which from then on wins over the default.
+          s.items.push(doc.createNode({ name: LIBRARY_MARKET, source: { source: "git-subdir", url: LIBRARY_URL, path: LIBRARY_PATH }, sha: ch.sha }));
         } else if (i < 0) refuse(`there is no marketplace ${ch.name}`);
         else if (ch.op === "update") (s.items[i] as YAML.YAMLMap).set("sha", ch.sha);
         else s.items.splice(i, 1);
@@ -542,7 +551,7 @@ export type SettingsDeps = {
 };
 
 /** An instance tree compiled as this host compiles it (the staged compiler's own inputs, scripts/compiler/inputs.ts), without the marketplace browse listing: validating a change needs none of its remote reads. */
-export const compileTree = (product: string, dir: string) => compile(product, dir, { ...loadInputs(product), browse: false });
+export const compileTree = (product: string, dir: string) => compile(product, dir, loadInputs(product));
 
 /**
  * POST /v1/settings/change: the owner's typed change on their settings task, written and filed as one kernel.apply. `asAgent`
@@ -664,7 +673,76 @@ export function createSettingsChanges(d: SettingsDeps) {
     d.log?.("settings change filed", { task: issue.identifier, kinds: typed.map((c) => c.kind), record: r.id, tier: r.tier, ...(requester ? { agent: requester.key } : {}) });
     return { record: r.id, tier: r.tier, state: r.state, sha };
   }
-  return Object.assign(apply, { asAgent, ownerTask });
+  /**
+   * The Library's install plan of a catalog entry (`name`, or `name@marketplace`): the instance at main with the install written
+   * in (the module on, a third-party one pinned at the commit the catalog lists), compiled as this host compiles it, and what it
+   * hands out (library-plan.ts), bound by a digest. `settings`: values for its settings with no default, asked in the dialog.
+   */
+  async function libraryPlan(entry: unknown, settings: unknown = {}) {
+    if (!NAME_Q.test(String(entry))) refuse("entry is name or name@marketplace");
+    const [name, mkt = "aidenhq"] = String(entry).split("@") as [string, string?];
+    const src = sources();
+    const row = src.catalog.find((m) => m.name === name && String(m.marketplace ?? "aidenhq") === mkt) ?? refuse(`there is no ${entry} in the catalog`);
+    if (row.enabled) refuse(`${entry} is already installed`);
+    const official = mkt === "aidenhq";
+    const listed = official ? undefined : isMap(row.at) && SHA.test(String(row.at.sha)) ? String(row.at.sha) : refuse(`${entry} has no commit to install`);
+    const values: Dict = isMap(settings) && Object.keys(settings).length <= 20 ? settings : refuse("settings is a map of the entry's own settings");
+    for (const [k, v] of Object.entries(values)) {
+      // A credential is a sign-in's secret, never a setting written to instance.yaml.
+      if (!has(row.settings, k) || /token|secret|password/i.test(k)) refuse(`${entry} has no setting ${k}`);
+      // Settings are one namespace (instance.yaml settings:): a key the kernel or another module declares is never the entry's to set.
+      const owner = src.catalog.find((m) => m !== row && has(m.settings, k));
+      if (owner) refuse(`${entry} can't set ${k}: it is ${owner.name}'s setting`);
+      if (!([v].flat().every((x) => ["string", "number", "boolean"].includes(typeof x) && (typeof x !== "string" || (x.length <= 500 && plain(x)))) && (!Array.isArray(v) || v.length <= 50))) refuse(`${k}: plain values only`);
+    }
+    // Its settings with no default, asked in the dialog; a required one the instance doesn't set yet must be given first.
+    const settingsNeeded = Object.entries<Dict>(row.settings ?? {}).filter(([k, x]) => !has(x, "default") && !/token|secret|password/i.test(k) && !src.catalog.some((m) => m !== row && has(m.settings, k))).map(([key, x]) => ({ key, title: String(x.title ?? key), help: String(x.doc ?? ""), required: x.required === true }));
+    const changes: Change[] = [{ kind: "module", name: String(entry), on: true, ...(listed ? { sha: listed } : {}) }];
+    checkTyped(changes[0], src);
+    const typed: Change[] = [...changes, ...Object.entries(values).map(([key, value]) => ({ kind: "setting", key, value }))];
+    const { base } = await d.main([]);
+    const dir = mkdtempSync(join(tmpdir(), "aidenhq-library-"));
+    try {
+      await d.tree(base, dir);
+      const read = (p: string) => (existsSync(join(dir, p)) ? readFileSync(join(dir, p), "utf8") : undefined);
+      const set = (YAML.parse(read("instance.yaml") ?? "{}") ?? {}).settings ?? {};
+      if (settingsNeeded.some((x) => x.required && [values[x.key], set[x.key]].every((v) => v === undefined || v === ""))) return { entry: String(entry), settingsNeeded, needsSettings: true as const };
+      const files = planFiles(typed, { read, localOf: () => undefined, teamOf: () => undefined, moduleHandbook: () => undefined, bundle: bundle() });
+      for (const [p, t] of files) if (t !== null) writeFileSync(join(dir, p), t);
+      const head = (() => { try { return compileTree(d.product, dir); } catch (e) { return refuse(`${entry} doesn't install here: ${(e as Error).message}`); } })();
+      const headRow = head.catalog.find((m: Dict) => m.name === name && m.enabled) ?? refuse(`${entry} isn't on after the install`);
+      // The tuple is what compiled (its source and commit), so a listing that moved between the dialog and the save moves the digest.
+      const tuple: Tuple = official ? { url: "aidenhq", path: `modules/${name}`, sha: String(headRow.revision ?? "") } : isMap(headRow.at) ? { url: String(headRow.at.url), path: String(headRow.at.path ?? ""), sha: String(headRow.at.sha) } : refuse(`${entry} has no source after the install`);
+      if (listed && tuple.sha !== listed) refuse(`${entry} compiled at ${tuple.sha.slice(0, 12)}, not the listed ${listed.slice(0, 12)}`);
+      const libraryFile = join(d.product, "modules", "library.json");
+      const remote = () => remoteModules(withLibrary(YAML.parse(read("instance.yaml") ?? "{}") ?? {}, existsSync(libraryFile) ? readFileSync(libraryFile, "utf8") : undefined), { ...hostFetch(d.product), parse: (t: string) => YAML.parse(t) });
+      // Each manifest from where it compiled: the product's own modules/ (official), or its marketplace. A fork's isn't planned here.
+      const defOf = (m: Dict): Dict => (m.tier === "official" ? (YAML.parse(readFileSync(join(d.product, "modules", m.name, "module.yaml"), "utf8")) ?? {}) : m.marketplace !== "aidenhq" ? remote().find((r) => r.name === m.name && r.marketplace === m.marketplace)?.def ?? refuse(`${m.name}@${m.marketplace} can't be read`) : refuse(`${m.name} runs a fork: turn it on on its own first`));
+      // Everything the install turns on: the entry, and each module its requires turn on with it.
+      const was = new Set(src.catalog.filter((m) => m.enabled).map((m) => m.name));
+      const deps = head.catalog.filter((m: Dict) => m.enabled && m.name !== name && m.name !== "kernel" && !was.has(m.name)).map((m: Dict) => ({ name: String(m.name), def: defOf(m), row: m }));
+      const authority: LibraryAuthority = libraryAuthority(name, defOf(headRow), official ? undefined : `${mkt} at ${tuple.sha.slice(0, 12)} (tier ${headRow.tier})`, headRow, head.paperclip, deps);
+      return { entry: String(entry), tuple, digest: planDigest(String(entry), tuple, authority), authority, settingsNeeded, base, typed, files };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  /**
+   * The owner's install from the Library, on his own settings task: planned again at main, refused (409) unless it is exactly
+   * what his dialog showed (digest, which binds the tuple), then written on that same base and filed as his own save.
+   */
+  async function install(taskId: unknown, b: Dict, credential?: unknown) {
+    const { issue, account } = await ownerTask(taskId, credential);
+    if (d.filed(taskId as string)) refuse("a settings change was already written on that task: file a new one");
+    if (typeof b?.digest !== "string" || !/^[0-9a-f]{64}$/.test(b.digest)) refuse("digest is the plan's");
+    const planned = await libraryPlan(b.entry, b.settings ?? {});
+    if ("needsSettings" in planned) return refuse(`${planned.entry} needs its settings: ${planned.settingsNeeded.map((x) => x.title).join(", ")}`);
+    const p = planned as Exclude<typeof planned, { needsSettings: true }>;
+    if (p.digest !== b.digest) throw new Moved(`what ${p.entry} would install changed since you looked: review it again`);
+    const repo = d.instanceRepo() ?? refuse("this kernel has no instance repo (AIDENHQ_INSTANCE_REPO)");
+    return commit(repo, p.base, taskId as string, issue, p.typed, p.files, undefined, account ? { account, via: "save" } : undefined);
+  }
+  return Object.assign(apply, { asAgent, ownerTask, libraryPlan: async (entry: unknown, settings?: unknown) => { const p = await libraryPlan(entry, settings); if ("needsSettings" in p) return p; const { base: _b, typed: _t, files: _f, ...plan } = p; return plan; }, install });
 }
 
 /** The module other than library whose tree ships `name` as a skill (`modules/<module>/skills/<name>/SKILL.md`), if any. */

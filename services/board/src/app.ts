@@ -38,7 +38,8 @@ import { searchView, type TaskSearch } from "./search.js";
 import { moduleAuthority, moduleId, moduleStates } from "./modules.js";
 import { CommitUnreadable, agentGrants, browseModules, createResolver, marketplacesOf } from "./marketplace.js";
 import { connectionsView, readSources, readUpdates, settingsView, type Probe, type Wakes } from "./settings.js";
-import { ChangeRefused, ChangesSchema, SETTINGS_LABEL, SharePreviewSchema, changesOf, checkChange, settingsByModule, stageOf, taskFor, type Change } from "./settings-change.js";
+import { createLibrary, InstallBusy, type Library } from "./library-install.js";
+import { ChangeRefused, ChangesSchema, InstallSchema, NAME_Q, SETTINGS_LABEL, type InstallChange, SharePreviewSchema, changesOf, checkChange, settingsByModule, stageOf, taskFor, type Change } from "./settings-change.js";
 import { createGrading, type Grading } from "./grading.js";
 import { costReport, keyUsage, modelCatalog, modelCatalogCached, spendSummary } from "./costs.js";
 import { ledgerRange, ledgerSummary, ledgerTop } from "./cost-ledger.js";
@@ -250,7 +251,7 @@ export function checkRequest(req: Pick<IncomingMessage, "method" | "headers" | "
 }
 
 /** The board's listener, and its sweep (the writes the live watch runs: see `sweep`). */
-export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; suggestRecipes(): Promise<void> } {
+export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; suggestRecipes(): Promise<void>; library: Library } {
   const { paperclip: boardPc, store, log } = opts;
   const mode = opts.mode ?? "lan";
   if (mode !== "internal" && !opts.accounts && !opts.session) throw new Error(`the ${mode} listener needs board accounts`);
@@ -336,7 +337,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
 
   // ------------------------------------------------------------ the library: Scheduled, and Aiden's suggestions
   /** The library's rows (GET /api/modules/browse): what Scheduled, the suggestions and fleet_catalog's library section read. */
-  const libraryRows = async (): Promise<LibraryRow[]> => browseModules(readSources(settingsFiles()).catalog, "", "").modules as unknown as LibraryRow[];
+  const libraryRows = async (): Promise<LibraryRow[]> => browseModules(readSources(settingsFiles()).catalog, "", "", await connectedOf(), await library.states()).modules;
   /** What the owner calls a connection module: its setup flow's title. */
   const flowTitle = async (module: string) => (await setupFlows?.states(module))?.[0]?.title;
   /** A recipe offered after a connection, once each ever (library_suggested:<recipe>), as one message through the owner's notify. */
@@ -482,7 +483,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * the page), and handed to the kernel with the owner's sign-in it was made in (the board session of a save, the OAuth bearer
    * of the MCP's change_settings), so the kernel checks it and decides the change as that account.
    */
-  async function fileSettingsChange(changes: Change[]) {
+  async function fileSettingsChange(changes: (Change | InstallChange)[], onTask?: (task: { id: string; identifier: string }) => void) {
     const ctx0 = perRequest.getStore();
     let credential = ctx0?.credential;
     if (!credential && ctx0?.req && opts.accounts) {
@@ -493,6 +494,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // A share is the owner's save on the board alone (its preview is a board page), one per task.
     const sharing = changes.find((c) => c.kind === "share");
     if (sharing && (changes.length > 1 || !credential || !("board" in credential))) throw new HttpError(400, "a share is saved on its own, from the module's page on the board");
+    // An install likewise: the owner's save of one Library plan (library-install.ts), on the board alone.
+    const installing = changes.find((c) => c.kind === "install");
+    if (installing && (changes.length > 1 || !credential || !("board" in credential))) throw new HttpError(400, "an install is saved on its own, from the Library on the board");
     const { compiled, catalog } = readSources(settingsFiles());
     try {
       for (const ch of changes) checkChange(ch, compiled, catalog);
@@ -511,11 +515,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const label = await labelNamed(ctx, SETTINGS_LABEL, "#7048e8");
     const { title, description } = taskFor(changes, compiled);
     const issue = await pc.createIssue({ title, description, status: "todo", priority: "medium", assigneeUserId: ctx.me, labelIds: [label.id] });
+    // Kept before the kernel is asked (a Library install): a lost answer is then read from the task's own records.
+    onTask?.({ id: issue.id, identifier: issue.identifier });
     store.setMeta(`settings-change:${issue.id}`, JSON.stringify(changes));
     // The kernel checks it again, has the instance repo's code host write exactly its files and files the apply on the task.
     let filed: { record: string; tier: number; state: string };
     try {
-      filed = sharing ? await records.share(issue.id, sharing, credential) : await records.settingsChange(issue.id, changes, credential);
+      filed = sharing ? await records.share(issue.id, sharing, credential) : installing ? await records.install(issue.id, installing, credential) : await records.settingsChange(issue.id, changes, credential);
     } catch (e) {
       if (!(e as { refused?: boolean }).refused) {
         // A lost response, a timeout or a 5xx: the kernel may have filed it, so the task stays open to show whatever it did.
@@ -527,10 +533,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       await pc.addComment(issue.id, `**Not written:** ${String((e as Error).message).slice(0, 500)}`).catch(() => {});
       await pc.updateIssue(issue.id, { status: "cancelled" }).catch(() => {});
       log.warn({ issue: issue.identifier, err: String((e as Error).message).slice(0, 300) }, "settings change not written");
-      throw new HttpError(422, `not written: ${(e as Error).message}`);
+      // 409: what the owner previewed moved (an install's plan): the page shows it again.
+      throw new HttpError((e as { status?: number }).status === 409 ? 409 : 422, `not written: ${(e as Error).message}`);
     }
     log.info({ issue: issue.identifier, changes: changes.map((c) => c.kind) }, "settings change filed");
-    return { identifier: issue.identifier, ...filed, ...(unchecked.length ? { unchecked } : {}) };
+    return { identifier: issue.identifier, task: issue.id, ...filed, ...(unchecked.length ? { unchecked } : {}) };
   }
 
   // Agent activity (Paperclip runs).
@@ -1544,6 +1551,25 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   /** Setup's routine ids by key (grants.json `routine_keys`: Paperclip id -> compiled key); empty before the first apply. */
   const grantsTable = (): { routine_keys?: Record<string, string>; routine_events?: Record<string, Wakes> } => { try { return JSON.parse(readFileSync(process.env.AIDENHQ_GRANTS_FILE ?? "", "utf8")); } catch { return {}; } };
   const routineKeys = () => grantsTable().routine_keys ?? {};
+  // The Library's installs (library-install.ts): filed as the owner's settings change, then their routines resumed once applied.
+  const library = createLibrary({
+    store, records, catalog: () => readSources(settingsFiles()).catalog as never, routineKeys, pc: pc as never, log,
+    file: async (change, onTask) => { const f = await fileSettingsChange([change], onTask); return { identifier: f.identifier, task: f.task, record: f.record, tier: f.tier, state: f.state }; },
+  });
+  /**
+   * The one readiness rule the Library, chat and suggestions use: a module is connected when it is on and every setup flow it
+   * has is done (the setup page's own rule, setup-flows.ts); a module with no setup flow is connected once it is on.
+   */
+  async function connectedOf(): Promise<(module: string) => boolean> {
+    const catalog = readSources(settingsFiles()).catalog;
+    // A states read that failed proves nothing: a module with a setup flow or a sign-in then reads not connected.
+    const flows = await (setupFlows?.states() ?? Promise.resolve([])).catch(() => undefined);
+    const signIns = await signInStates().catch(() => undefined);
+    const flowed = (module: string) => (opts.setupFlows?.flows ?? []).some((f) => f.module === module);
+    // A sign-in's id is its module's name (compile): its live state, "none" for one that needs no sign-in.
+    const signedIn = (module: string) => { const x = (opts.signIns ?? []).find((i) => i.id === module); if (!x) return true; return ["ok", "none"].includes(signIns?.find((i) => i.id === module)?.status?.state ?? ""); };
+    return (module) => Boolean(catalog.find((m) => m.name === module && m.enabled)) && (!flowed(module) || (flows !== undefined && flows.filter((f) => f.module === module).every((f) => f.done))) && signedIn(module);
+  }
   const settingsFiles = () => ({ compiled: process.env.BOARD_PAPERCLIP_CONFIG ?? "/config/paperclip.yaml", catalog: process.env.BOARD_MODULES_FILE ?? "/config/modules.json", grants: process.env.AIDENHQ_GRANTS_FILE });
 
   /** The owner's `time_format` setting (kernel/settings.json) as the last apply compiled it; the file is re-read only when it changes. */
@@ -2423,8 +2449,23 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     },
     { method: "GET", path: /^\/api\/modules$/, handle: async () => ({ modules: moduleStates(readFileSync(process.env.BOARD_MODULES_FILE ?? "/config/modules.json", "utf8")), advisories: await records.advisories().catch(() => []) }) },
     // Browse, marketplaces and an agent's grants (lane E, src/marketplace.ts), read from the compiled catalog and config.
-    { method: "GET", path: /^\/api\/modules\/browse$/, handle: async (_m, _b, url) => browseModules(readSources(settingsFiles()).catalog, url.searchParams.get("q") ?? "", url.searchParams.get("kind") ?? "") },
+    { method: "GET", path: /^\/api\/modules\/browse$/, handle: async (_m, _b, url) => browseModules(readSources(settingsFiles()).catalog, url.searchParams.get("q") ?? "", url.searchParams.get("kind") ?? "", await connectedOf(), await library.states()) },
     { method: "GET", path: /^\/api\/scheduled$/, handle: async () => ({ scheduled: await scheduledData() }) },
+    // The Library (library-install.ts): an entry's install plan from the kernel, and the owner's install of the plan he read.
+    {
+      method: "GET",
+      path: /^\/api\/library\/plan$/,
+      // `settings`: JSON of the values the dialog asked for (a plan with settings it still needs says so instead of planning).
+      handle: async (_m, _b, url) => records.libraryPlan(parse(z.string().regex(NAME_Q), url.searchParams.get("entry") ?? ""), parse(InstallSchema.shape.settings, (() => { try { return JSON.parse(url.searchParams.get("settings") ?? "null") ?? undefined; } catch { return null; } })())).catch((e: Error & { refused?: boolean }) => { throw new HttpError(e.refused ? 422 : 502, e.message); }),
+    },
+    {
+      method: "POST",
+      path: /^\/api\/library\/install$/,
+      handle: async (_m, body) => {
+        const b = parse(InstallSchema.omit({ kind: true }), body);
+        return library.install(b.entry, b.digest, b.settings).catch((e) => { throw e instanceof InstallBusy ? new HttpError(429, e.message) : e; });
+      },
+    },
     { method: "GET", path: /^\/api\/marketplaces$/, handle: async () => marketplacesOf(readSources(settingsFiles()).catalog, resolveCommit) },
     // The commit a marketplace would be pinned at (the newest 7+ days old), for the owner to see before filing add or update.
     { method: "POST", path: /^\/api\/marketplaces\/resolve$/, handle: async (_m, body) => resolveCommit(parse(z.object({ repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/) }).strict(), body).repo).catch((e) => Promise.reject(e instanceof CommitUnreadable ? new HttpError(422, e.message) : e)) },
@@ -3340,7 +3381,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     if (!terminals || mode === "internal" || !isSessionPath(url.pathname)) return refuse(404, "Not Found");
     void terminals.upgrade(req, socket, head, url).catch((err) => refuse(err instanceof SessionError ? err.status : 502, "Refused"));
   });
-  return Object.assign(server, { sweep, suggestRecipes: () => suggestRecipes().then(() => {}) });
+  return Object.assign(server, { sweep, suggestRecipes: () => suggestRecipes().then(() => {}), library });
 }
 
 /** ops/setup.sh's welcome chat (the operator's key): written as the owner, and never an approver. */

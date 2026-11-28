@@ -230,7 +230,7 @@ describe("sharing a local module (V4)", () => {
     const inst = mkdtempSync(join(root, "importer-"));
     writeFileSync(join(inst, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: ["core", "review-chaser@acme"], marketplaces: [{ name: "acme", source: { source: "url", url: gh(market) }, sha: head }], settings: { timezone: "UTC", owner_name: "Sam", owner_email: "me@example.com" } }));
     const out = compile(join(repoRoot, "scripts/test/fixtures/mods"), inst, { fetch: { cacheDir: mkdtempSync(join(root, "sources-")) } });
-    expect(out.paperclip.agents.chaser).toMatchObject({ module: "review-chaser", tier: "declared", isolation: "trusted" });
+    expect(out.paperclip.agents.chaser).toMatchObject({ module: "review-chaser", tier: "unlisted", isolation: "trusted" });
     expect(out.paperclip.agents.chaser.reports_to).toBeUndefined();
     expect(out.paperclip.routines["chase-daily"].status).toBe("paused");
   });

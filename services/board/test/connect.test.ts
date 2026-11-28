@@ -128,7 +128,8 @@ it("finishes a loopback sign-in from the pasted address, refusing any other addr
   expect(seen.some((x) => x.path === "/auth/finish")).toBe(false);
   expect(JSON.parse((await post("/api/sign-ins/plain/finish", { url: "http://localhost:3121/plain/callback?state=s&error=access_denied" })).body).error).toBe("Couldn't connect Acme: Acme didn't grant access: access was declined on the sign-in page; press Connect and choose Allow");
   expect(await post("/api/sign-ins/plain/finish", { url: " http://127.0.0.1:3121/plain/callback?code=c0de&state=s " })).toEqual({ status: 200, body: '{"ok":true}' });
-  expect(seen.at(-1)).toEqual({ path: "/auth/finish", body: { state: "s", code: "c0de" } });
+  // A finished connection also reads sign-in states (the recipe suggestions' readiness), so look for the finish itself.
+  expect(seen.filter((x) => x.path === "/auth/finish").at(-1)).toEqual({ path: "/auth/finish", body: { state: "s", code: "c0de" } });
   expect(JSON.parse((await get("/api/sign-ins/plain", "board.example.ts.net")).body).state).toBe("ok");
 });
 
