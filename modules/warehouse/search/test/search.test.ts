@@ -257,21 +257,22 @@ test("the backfill runs rebuilds in parallel, bounded, live changes first, each 
   assert.equal(search.pending(), 0);
 });
 
-test("a summary the model cut off is a failure, and the request leaves it room and no reasoning", async () => {
+test("a summary the model cut off is a failure, and the request is role:default over responses", async () => {
   const bodies: any[] = [];
   const real = globalThis.fetch;
-  let finish = "length";
+  let text = '{"summary": "Cut o';
   globalThis.fetch = (async (_u: unknown, init: { body: string }) => {
     bodies.push(JSON.parse(init.body));
-    return new Response(JSON.stringify({ choices: [{ finish_reason: finish, message: { content: finish === "length" ? '{"summary": "Cut o' : '{"summary":"Done.","tags":["a"]}' } }] }));
+    const done = { type: "response.completed", response: { model: "m", output: [], usage: { input_tokens: 1, output_tokens: 1 } } };
+    return new Response(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: text })}\n\ndata: ${JSON.stringify(done)}\n\n`);
   }) as never;
   try {
     const m = gatewayModels({ url: "http://gw", token: () => "k", model: "acme/embed-1", threshold: 0.8, summaries: () => true })();
     await assert.rejects(m.summarize!("task text"), /cut off/);
-    finish = "stop";
+    text = '{"summary":"Done.","tags":["a"]}';
     assert.deepEqual(await m.summarize!("task text"), { summary: "Done.", tags: ["a"] });
-    assert.deepEqual(bodies[0].reasoning, { enabled: false });
-    assert.ok(bodies[0].max_tokens >= 1000);
+    assert.equal(bodies[0].model, "role:default");
+    assert.ok(bodies[0].max_output_tokens >= 1000);
   } finally { globalThis.fetch = real; }
 });
 

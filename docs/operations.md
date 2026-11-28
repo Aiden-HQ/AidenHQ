@@ -409,10 +409,10 @@ exact email match only).
   equals the unit count. When the writer does list two SBOMs under one key, the scanner reconciles them as one
   inventory, and any image row the batch listed that did not scan cleanly leaves every absent image unverified (it may
   be running under the name the writer chose for it), so only a pass that inventoried every image it listed may retire
-  one. src_docs has two scopes: `drive` (code) and `summaries` (OpenRouter, the root `openrouter_key`; model
-  `DOCS_SUMMARY_MODEL`, default `~deepseek/deepseek-flash-latest`, ZDR). Without the key it stores metadata only.
+  one. src_docs has two scopes: `drive` (code) and `summaries` (the model gateway with the source
+  writers' key, the provider's `role:default`). Without the key it stores metadata only.
 - Confluence pages are `src_jira.confluence_pages` (jira-mcp; ingest_run source `jira`, scopes `confluence` and
-  `confluence_summaries`, model `CONFLUENCE_SUMMARY_MODEL`, else `DOCS_SUMMARY_MODEL`). To check the Atlassian tool
+  `confluence_summaries`, the provider's `role:default`). To check the Atlassian tool
   parameters it uses: `docker compose exec jira-mcp node dist/src/probe.js` (schemas), or with a tool name and JSON args
   to make one read call.
 
