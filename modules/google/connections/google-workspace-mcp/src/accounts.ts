@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { needsOwner } from "./aidenhq-sdk/needs.js";
 import { type AuthStatus, FREEBUSY, GoogleAuthError, GoogleClient, type StoredCredentials, WRITE_SCOPE } from "./google.js";
 import { blocksOf, checkTimes, DEFAULT_HOURS, DEFAULT_STRETCH, DEFAULT_STRETCH_HOURS, HISTORY_DAYS, hhmm, inferHours, locationsOf, minutes, type AttendeeFreebusy, type AttendeeStatus, findTimes, type FindTimesArgs, type FoundTimes, LOOKBACK_MS, type LocationDay, type PersonInput, type PersonView, windowOf } from "./find-times.js";
-import { type DriveFile, type EventInput, type MailInput, type NormalizedEvent, type SendUpdates, Workspace, type Attendee } from "./workspace.js";
+import { type DriveFile, type DriveSearch, type EventInput, type MailInput, type NormalizedEvent, type SendUpdates, Workspace, type Attendee } from "./workspace.js";
 import { apiNotEnabled, enableRedo, type Redo } from "./google-errors.js";
 import { validZone } from "./zones.js";
 import { mailKey, ReachState, SendLedger } from "./reach.js";
@@ -153,6 +153,68 @@ export function loadAccounts(path: string): { primary: string; accounts: Map<str
 export function gmailLink(threadId: string, account: string): string {
   const user = account.includes("@") ? encodeURIComponent(account) : "0";
   return `https://mail.google.com/mail/u/${user}/#all/${encodeURIComponent(threadId)}`;
+}
+
+/** What drive_search_files takes, as the tool passes it (the schema in main.ts checks the parts). */
+export interface DriveSearchArgs {
+  query?: string;
+  q?: string;
+  modified_after?: string;
+  parent_id?: string;
+  max_results: number;
+  page_token?: string;
+  account?: string;
+}
+
+/**
+ * drive_search_files' and drive_list_recent_files' page token: this tool's own, so it resumes the right account of a
+ * sweep. `{ account, index, token?, skip?, pending? }`: `token` continues a page on that account, `skip` drops the rows
+ * already returned from it (a reply cut by its size budget, mid-page), and `pending` means account `index` itself has
+ * sent nothing yet — the cut came at the boundary before its first row, so the next call must start at it, not after it.
+ * A token with none of the three resumes the account after `index`. `incomplete` carries Drive's own "this all-drives
+ * search could not reach every shared drive" across a page boundary, so no later reply can call the sweep complete.
+ */
+function encodePageToken(t: { account?: string; index: number; token?: string; skip?: number; pending?: boolean; incomplete?: boolean }): string {
+  return `v1.${Buffer.from(JSON.stringify(t), "utf8").toString("base64url")}`;
+}
+
+function decodePageToken(pageToken: string): { account?: string; index: number; token?: string; skip: number; pending: boolean; incomplete: boolean } {
+  const [version, body] = pageToken.split(".", 2);
+  if (version !== "v1" || !body) throw new Error("page_token is not one this tool issued (pass back next_page_token unchanged)");
+  try {
+    const t = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as { account?: unknown; index?: unknown; token?: unknown; skip?: unknown; pending?: unknown; incomplete?: unknown };
+    const index = typeof t.index === "number" ? t.index : -1;
+    if (typeof t.account !== "string" && index < 0) throw new Error("empty token");
+    return {
+      ...(typeof t.account === "string" ? { account: t.account } : {}),
+      index,
+      ...(typeof t.token === "string" ? { token: t.token } : {}),
+      skip: typeof t.skip === "number" && t.skip >= 0 ? t.skip : 0,
+      pending: t.pending === true,
+      incomplete: t.incomplete === true,
+    };
+  } catch {
+    throw new Error("page_token is not one this tool issued (pass back next_page_token unchanged)");
+  }
+}
+
+/** The reply's own size limit (modules/AGENTS.md: under about 8,000 characters, paged by a cursor). */
+const DRIVE_REPLY_BUDGET = 7600;
+
+/** What an empty reply's own keys, a full-size token, its account list and the MCP envelope cost; the rows get the rest. */
+function envelopeChars(accounts: number): number {
+  const token = `v1.${"x".repeat(400)}`; // the schema's page_token cap is 2,048, far above any token this tool issues
+  return JSON.stringify({ files: [], next_page_token: token, truncated: true, incomplete_search: true, served: Array.from({ length: accounts }, (_, i) => `someone-reasonably-long@example.com${i}`) }, null, 2).length;
+}
+
+/**
+ * One row as the production MCP handler serializes the reply (`JSON.stringify(result, null, 2)` in main.ts): a row inside
+ * the `files` array sits four spaces deep, so its nested lines gain four spaces over a standalone stringify, plus the
+ * separator before the next element.
+ */
+function prettyRowChars(row: unknown): number {
+  const pretty = JSON.stringify(row, null, 2);
+  return pretty.length + 4 * pretty.split("\n").length + 2;
 }
 
 const notFound = (err: unknown) => /\b(404|403)\b|not found|notFound|insufficient/i.test(String(err));
@@ -401,12 +463,102 @@ export class MultiWorkspace {
     return Object.assign(out, { served });
   }
 
-  recentFiles(since: string, max = 50, account?: string) {
-    return this.all(account, (w) => w.recentFiles(since, max));
+  /** Recent files across accounts, `max` rows walked page by page; see pagedSweep for the token. */
+  recentFilesPaged(since: string, max = 50, pageToken?: string, account?: string) {
+    return this.pagedSweep(account, pageToken, max, (w, n, token) => w.recentFilesPaged(since, n, token));
   }
 
-  searchFiles(query: string, max = 25, account?: string) {
-    return this.all(account, (w) => w.searchFiles(query, max));
+  /** Drive files matching a text query, a raw `q` and/or filters, across accounts; see pagedSweep for the token. */
+  searchFiles(a: DriveSearchArgs) {
+    // The parts go to the workspace as a DriveSearch (not a composed string): only then is the raw q left verbatim.
+    const search: DriveSearch = { text: a.query, q: a.q, modifiedAfter: a.modified_after, parentId: a.parent_id };
+    if (!a.query?.trim() && !a.q?.trim() && !a.modified_after?.trim() && !a.parent_id?.trim()) throw new Error("give a text query, a raw q, or a filter (modified_after or parent_id) to search for");
+    return this.pagedSweep(a.account, a.page_token, a.max_results, (w, n, token) => w.searchFiles(search, n, token));
+  }
+
+  /**
+   * `max` rows over the accounts in order, each walked page by page, and never more than a reply can carry: the token
+   * names the account to resume at, its Google page token, and (for a reply cut mid-page) how many of that page's rows
+   * already went out, so the caller's next call continues exactly where it stopped.
+   */
+  private async pagedSweep<T extends object>(
+    account: string | undefined,
+    pageToken: string | undefined,
+    max: number,
+    fetch: (w: Workspace, max: number, token?: string) => Promise<{ files: T[]; nextPageToken?: string; truncated: boolean }>,
+  ): Promise<{ files: (T & { account: string })[]; next_page_token?: string; truncated: boolean; served: string[]; incomplete_search?: true }> {
+    const names = account ? [this.one(account)[0]] : this.accounts();
+    const out: (T & { account: string })[] = [], served: string[] = [];
+    let start = 0, token: string | undefined, skip = 0, incomplete = false;
+    if (pageToken) {
+      const from = decodePageToken(pageToken);
+      incomplete = from.incomplete;
+      const at = from.account ? names.indexOf(from.account) : -1;
+      const index = at >= 0 ? at : from.index;
+      if (index >= 0 && index < names.length) {
+        // `pending` covers the cut that landed just before this account's first row: nothing of it went out yet.
+        const samePage = from.token !== undefined || from.skip > 0 || from.pending;
+        start = samePage ? index : index + 1;
+        token = from.token;
+        skip = from.skip;
+      }
+    }
+    let chars = envelopeChars(names.length);
+    for (let i = start; i < names.length; i++) {
+      const name = names[i]!;
+      const left = max - out.length;
+      // Account i has sent nothing and the cap is already met: resume at i, not after it.
+      if (left <= 0) return { files: out, next_page_token: encodePageToken({ account: name, index: i, pending: true, ...(incomplete ? { incomplete } : {}) }), truncated: true, served, ...(incomplete ? { incomplete_search: true } : {}) };
+      let page: { files: T[]; nextPageToken?: string; truncated: boolean; incompleteSearch?: boolean };
+      // The rows already sent from this page still have to be fetched and dropped, so the fetch asks for `left` new rows
+      // on top of the skip: asking for `left` alone would spend the whole allowance on rows the caller already has.
+      try {
+        page = await this.in(name, (w) => fetch(w, left + skip, token)) as typeof page;
+        served.push(name);
+      } catch (err) {
+        // A refused sign-in only the owner can fix answers the call (toolFailure), like every other tool.
+        if (err instanceof ScopeMissing || (err instanceof GoogleAuthError && err.expired)) throw err;
+        out.push({ account: name, error: String((err as Error).message).slice(0, 200) } as unknown as T & { account: string });
+        token = undefined;
+        skip = 0;
+        continue;
+      }
+      incomplete ||= !!page.incompleteSearch;
+      let taken = 0;
+      for (const row of page.files.slice(skip)) {
+        const tagged = { ...row, account: name } as T & { account: string };
+        const size = prettyRowChars(tagged);
+        // A reply that would outgrow its budget stops here; the token resumes at this same page, past the rows already sent.
+        // `page.nextPageToken` is only for the rows of that page that didn't come back: the rows still buffered here would
+        // be skipped by it, so the continuation keeps this page's own token (`token`) and the count of rows already sent.
+        // With nothing of this account sent yet, `pending` makes the next call start at it rather than after it.
+        // One row always goes out, so a single huge row can't leave a caller with an empty reply and the same token.
+        if (out.length > 0 && chars + size > DRIVE_REPLY_BUDGET) {
+          const sent = skip + taken;
+          return {
+            files: out,
+            next_page_token: encodePageToken({ account: name, index: i, ...(token ? { token } : {}), ...(sent ? { skip: sent } : { pending: true }), ...(incomplete ? { incomplete } : {}) }),
+            truncated: true,
+            served,
+            ...(incomplete ? { incomplete_search: true } : {}),
+          };
+        }
+        out.push(tagged);
+        chars += size;
+        taken++;
+      }
+      token = undefined;
+      skip = 0;
+      if (page.truncated) {
+        // A token means Google had more of this account; without one, only an incomplete all-drives search can truncate,
+        // and there is no page to resume — the flag rides on to the next reply instead of a token that yields nothing.
+        if (page.nextPageToken) return { files: out, next_page_token: encodePageToken({ account: name, index: i, token: page.nextPageToken, ...(incomplete ? { incomplete } : {}) }), truncated: true, served, ...(incomplete ? { incomplete_search: true } : {}) };
+        incomplete = true;
+      }
+      if (out.length >= max && i + 1 < names.length) return { files: out, next_page_token: encodePageToken({ account: name, index: i, ...(incomplete ? { incomplete } : {}) }), truncated: true, served, ...(incomplete ? { incomplete_search: true } : {}) };
+    }
+    // Drive itself said an all-drives search could not reach every shared drive: the list may be short with no page to ask.
+    return { files: out, truncated: incomplete, served, ...(incomplete ? { incomplete_search: true } : {}) };
   }
 
   /** src_docs' sync: one account's changed files (the primary unless given). */

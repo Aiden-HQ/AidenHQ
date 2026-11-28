@@ -357,17 +357,39 @@ export class Workspace {
     return normalizeEvent(await this.g.request<GEvent>("PATCH", this.eventUrl(id), {}, { attendees: [mine], attendeesOmitted: true }));
   }
 
-  async listFiles(q: string, max = 50): Promise<DriveFile[]> {
-    const res = await this.g.get<{ files?: DriveFile[] }>(`${DRIVE}/files`, {
+  /**
+   * One page of at most `max` files (100 at a time) matching `q`, with the token for the next page.
+   * `incompleteSearch` is Drive's own admission that an all-drives request could not cover every shared drive.
+   */
+  async listFiles(q: string, max = 50, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean }> {
+    const res = await this.g.get<{ files?: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean }>(`${DRIVE}/files`, {
       q,
-      pageSize: Math.min(100, max),
+      pageSize: Math.max(1, Math.min(100, max)),
       orderBy: "modifiedTime desc",
-      fields: "files(id,name,mimeType,modifiedTime,createdTime,version,webViewLink,size,owners(displayName,emailAddress))",
+      pageToken,
+      fields: "nextPageToken,incompleteSearch,files(id,name,mimeType,modifiedTime,createdTime,version,webViewLink,size,owners(displayName,emailAddress))",
       supportsAllDrives: true,
       includeItemsFromAllDrives: true,
       corpora: "allDrives",
     });
-    return res.files ?? [];
+    return { files: res.files ?? [], ...(res.nextPageToken ? { nextPageToken: res.nextPageToken } : {}), ...(res.incompleteSearch ? { incompleteSearch: true } : {}) };
+  }
+
+  /**
+   * `max` rows matching `q`, fetched page by page: truncated only when the cap stopped it while a page was still to come,
+   * or when Drive said the all-drives search was itself incomplete (no token can fetch what it could not reach).
+   */
+  private async collectFiles(q: string, max: number, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string; truncated: boolean; incompleteSearch?: boolean }> {
+    const files: DriveFile[] = [];
+    let token = pageToken, incomplete = false;
+    for (;;) {
+      const page = await this.listFiles(q, Math.max(1, Math.min(100, max - files.length)), token);
+      files.push(...page.files);
+      token = page.nextPageToken;
+      incomplete ||= !!page.incompleteSearch;
+      if (files.length >= max) return { files: files.slice(0, max), ...(token ? { nextPageToken: token } : {}), truncated: !!token || incomplete, ...(incomplete ? { incompleteSearch: true } : {}) };
+      if (!token) return { files, truncated: incomplete, ...(incomplete ? { incompleteSearch: true } : {}) };
+    }
   }
 
   /** One page of files modified at or after `since`, oldest first (src_docs' sync: a cap only delays, never skips). Folders excluded. */
@@ -385,22 +407,30 @@ export class Workspace {
     return { files: res.files ?? [], ...(res.nextPageToken ? { nextPageToken: res.nextPageToken } : {}) };
   }
 
-  recentFiles(since: string, max = 50): Promise<DriveFile[]> {
-    return this.listFiles(`modifiedTime > '${new Date(since).toISOString()}' and trashed = false`, max);
+  /** One page of files modified since `since`, newest first, with the token for the next page (checkGoogle reads its rows). */
+  async recentFiles(since: string, max = 50, pageToken?: string): Promise<DriveFile[] & { nextPageToken?: string }> {
+    const page = await this.listFiles(`modifiedTime > '${new Date(since).toISOString()}' and trashed = false`, max, pageToken);
+    return Object.assign([...page.files], page.nextPageToken ? { nextPageToken: page.nextPageToken } : {});
+  }
+
+  /** `max` files modified since `since`, newest first, fetched page by page. */
+  recentFilesPaged(since: string, max = 50, pageToken?: string) {
+    return this.collectFiles(`modifiedTime > '${new Date(since).toISOString()}' and trashed = false`, max, pageToken);
   }
 
   /** Google Meet transcripts and Gemini notes modified since a time. */
-  meetingDocuments(since: string, nameHints: string[], max = 50): Promise<DriveFile[]> {
+  async meetingDocuments(since: string, nameHints: string[], max = 50): Promise<DriveFile[]> {
     const names = nameHints.map((h) => `name contains '${escapeQ(h)}'`).join(" or ");
-    return this.listFiles(
+    const { files } = await this.listFiles(
       `modifiedTime > '${new Date(since).toISOString()}' and trashed = false and mimeType = 'application/vnd.google-apps.document' and (${names})`,
       max,
     );
+    return files;
   }
 
-  searchFiles(query: string, max = 25): Promise<DriveFile[]> {
-    const q = escapeQ(query);
-    return this.listFiles(`trashed = false and (name contains '${q}' or fullText contains '${q}')`, max);
+  /** `max` files matching a text query or a Drive expression, fetched page by page. */
+  searchFiles(query: string | DriveSearch, max = 25, pageToken?: string) {
+    return this.collectFiles(driveSearchQ(query), max, pageToken);
   }
 
   /**
@@ -924,4 +954,35 @@ export interface DriveFile {
 
 function escapeQ(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+}
+
+/** A Drive search: a plain-text query (escaped) or a raw Drive `q` (verbatim), with optional filters combined by `and`. */
+export interface DriveSearch {
+  /** Plain text: `name contains` OR `fullText contains`, escaped as a literal. */
+  text?: string;
+  /** A raw Drive `q` expression, used verbatim as the whole search. */
+  q?: string;
+  /** ISO-8601: `modifiedTime > '...'`. */
+  modifiedAfter?: string;
+  /** `'<id>' in parents`. */
+  parentId?: string;
+}
+
+/** The Drive `q` for a search (see DriveSearch): a raw `q` goes in verbatim and only the plain-text path and filters are escaped. */
+export function driveSearchQ(search: string | DriveSearch): string {
+  const s: DriveSearch = typeof search === "string" ? { text: search } : search;
+  const parts: string[] = [];
+  // A raw expression is the caller's own Drive query: never escaped. Grouped, so a filter joined with `and` applies to the
+  // whole expression rather than only its last alternative (`a or b` and `c` must not become `a or (b and c)`).
+  if (s.q?.trim()) parts.push(`(${s.q.trim()})`);
+  if (s.text?.trim()) {
+    const t = escapeQ(s.text.trim());
+    parts.push(`(name contains '${t}' or fullText contains '${t}')`);
+  }
+  if (s.modifiedAfter) parts.push(`modifiedTime > '${new Date(s.modifiedAfter).toISOString()}'`);
+  if (s.parentId) parts.push(`'${escapeQ(s.parentId)}' in parents`);
+  if (!parts.length) throw new Error("nothing to search: give a text query, a raw q, or a filter (modified_after, parent_id)");
+  // A raw q is the whole query as given; the text path and filters leave out trashed files, as search always has.
+  if (!s.q?.trim()) parts.push("trashed = false");
+  return parts.join(" and ");
 }

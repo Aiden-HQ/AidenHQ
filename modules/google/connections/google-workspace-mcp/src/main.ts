@@ -8,6 +8,7 @@ import pino from "pino";
 import { z } from "zod";
 import type { FindTimesArgs } from "./find-times.js";
 import { checkGoogle, gmailLink, healthBody, MultiWorkspace, servedBy, toolFailure } from "./accounts.js";
+import { registerDriveReads } from "./drive-tools.js";
 import { FixtureWorkspace } from "./fixtures.js";
 import { registerWrites } from "./write-tools.js";
 import { Reconnect, ReconnectError } from "./reconnect.js";
@@ -43,7 +44,7 @@ const token = tokenFile && existsSync(tokenFile) ? readFileSync(tokenFile, "utf8
 const meetingNameHints = (process.env.MEETING_DOC_NAME_HINTS ?? "Transcript,Notes by Gemini").split(",").map((s) => s.trim()).filter(Boolean);
 
 // MultiWorkspace (real Google, one or more accounts) or FixtureWorkspace (tests).
-type WorkspaceLike = Pick<MultiWorkspace, "listEvents" | "getEvent" | "recentFiles" | "meetingDocuments" | "searchFiles" | "readFile"> &
+type WorkspaceLike = Pick<MultiWorkspace, "listEvents" | "getEvent" | "recentFilesPaged" | "meetingDocuments" | "searchFiles" | "readFile"> &
   Partial<Pick<MultiWorkspace, "readDoc" | "gmailSearch" | "gmailInbox" | "gmailThread" | "accounts" | "findTimes" | "freeBusyView" | "checkTimes" | "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailLabel">> & { primary?: string };
 let workspace: WorkspaceLike | undefined;
 let multi: MultiWorkspace | undefined;
@@ -253,15 +254,7 @@ function buildServer(caller?: Caller): McpServer {
     { description: "Get one calendar event by ID (its `etag` is what calendar_update_event takes to refuse a change if the event moved on).", inputSchema: { id: z.string().min(1).max(1024), account }, annotations: ro },
     run("calendar_get_event", (ws, a: { id: string; account?: string }) => ws.getEvent(a.id, a.account)),
   );
-  server.registerTool(
-    "drive_list_recent_files",
-    {
-      description: "List Drive files modified since an ISO-8601 time (newest first).",
-      inputSchema: { since: z.string(), max_results: z.number().int().min(1).max(100).default(50), account },
-      annotations: ro,
-    },
-    run("drive_list_recent_files", (ws, a: { since: string; max_results: number; account?: string }) => ws.recentFiles(a.since, a.max_results, a.account), true),
-  );
+  registerDriveReads(server, run, account);
   server.registerTool(
     "drive_list_meeting_documents",
     {
@@ -270,11 +263,6 @@ function buildServer(caller?: Caller): McpServer {
       annotations: ro,
     },
     run("drive_list_meeting_documents", (ws, a: { since: string; max_results: number; account?: string }) => ws.meetingDocuments(a.since, meetingNameHints, a.max_results, a.account)),
-  );
-  server.registerTool(
-    "drive_search_files",
-    { description: "Search Drive files by name or full text (all accounts unless one is given).", inputSchema: { query: z.string().min(1).max(200), account }, annotations: ro },
-    run("drive_search_files", (ws, a: { query: string; account?: string }) => ws.searchFiles(a.query, 25, a.account), true),
   );
   server.registerTool(
     "drive_read_file",
