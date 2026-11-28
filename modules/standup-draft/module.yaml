@@ -39,4 +39,4 @@ routines:
       Write the standup in Slack formatting, in the owner's plain voice, as three parts: "Yesterday" (what shipped or moved, with PR numbers and ticket keys), "Today" (open pull requests and in-progress tickets they will continue), "Blocked" (what waits on someone, or "none"). One line each. Never post it anywhere.
 
 
-      Finish with one `notify` call (kind `done`, no `task`) whose text is the paste-ready standup itself: a first line "Standup draft:", then the Yesterday, Today and Blocked lines, at most 5 lines on a phone, tasks by identifier. If nothing is found, send nothing. Then `task_finish` with a one-line summary.
+      Finish with one `notify` call (kind `done`, no `task`, `actions`: ["Change Standup draft time", "Pause Standup draft"]) whose text is the paste-ready standup itself: a first line "Standup draft:", then the Yesterday, Today and Blocked lines, at most 5 lines on a phone, tasks by identifier. If nothing is found, send nothing. Then `task_finish` with a one-line summary.
