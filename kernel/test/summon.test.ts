@@ -279,6 +279,12 @@ test("entry points: a stranger then the owner keep their own authorship; unnamed
   assert.deepEqual([r.issues.size, cos.status, cos.assigneeAgentId], [before, "todo", "ag-cos"]);
   assert.match(r.comments.filter((c) => c.task === cos.id).at(-1)!.body, /opens a new turn on this task[\s\S]*any update\?[\s\S]*aidenhq-for-others/);
   assert.ok(!r.queued().some((id) => id.startsWith("DBOT") || id.startsWith("C5")));
+  // Someone writing to a blocked agent never resumes it, and the message isn't lost: it goes to Intake.
+  cos.status = "blocked";
+  r.reach("DBOT:5", "hello?");
+  await r.summon.pump();
+  assert.deepEqual([cos.status, r.queued().includes("DBOT:5")], ["blocked", true]);
+  cos.status = "todo";
 
   // An agent's own entry point (a key) is that agent's: a dedicated app's DM goes to aria whatever it names.
   r.reach("DAPP:1", "cc Aiden: lunch Friday?", { resource: "DAPP", to_agent: "aria", entry: "slack:app:A1" });

@@ -283,8 +283,10 @@ export function createSummon(o: {
       open(ev, l.conv, agent, l.text, l.at, true);
       return void done("reopened");
     }
-    // No open task holds this conversation any more: the message is the routines' as any other.
-    o.route(ev);
+    // No open task takes it (none left, or someone else writing to a blocked agent: their words never resume it): the message
+    // goes to the routines (Intake) as any other, as a plain event, so it is never dropped.
+    const { to_agent: _to, ...plain } = ev;
+    o.route(plain);
     done("routed");
   }
 
