@@ -35,5 +35,4 @@ routines:
 
       Message shape: the headline first in **bold** ("4 emails need a reply, 11 can be archived"), then one line per bucket: Reply (sender and the ask, most urgent first, at most 3), Delegate (what, to whom), Archive (a count). At most 5 lines on a phone. Nothing from a thread's text beyond a few words.
       When the inbox has nothing new, send nothing. A failed read is named in a one-line message.
-      Name a task by its identifier (WOR-123); use only links a tool returned.
       Finish with one `notify` call (kind `report`, no `task`, `actions`: ["Change Inbox zero time", "Pause Inbox zero"]), then `task_finish` with a one-line summary.

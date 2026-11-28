@@ -33,5 +33,4 @@ routines:
 
       Message shape: the headline first in **bold** ("3 Slack threads wait on you"), then one line each (at most 4): who, where, the ask in a few words, how long. At most 5 lines on a phone, with "+N more" beyond that.
       When nothing waits, send nothing. A failed read is named in one line.
-      Name a task by its identifier (WOR-123); use only links a tool returned.
       Finish with one `notify` call (kind `report`, no `task`, `actions`: ["Change Slack catch-up time", "Pause Slack catch-up"]), then `task_finish` with a one-line summary.
