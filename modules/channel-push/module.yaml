@@ -26,6 +26,7 @@ contributes:
       why: "Get notified and approve requests from your phone's home screen."
       effort: about 1 minute, in the board's Settings
       pair_url: http://push:8089/pair
+      pair: status
       steps: |
         1. Open the board on your phone.
         2. Add it to your Home Screen (iPhone: Share, then Add to Home Screen; Android: the install prompt).
