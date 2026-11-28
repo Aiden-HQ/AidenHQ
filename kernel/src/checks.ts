@@ -30,8 +30,11 @@ export function checksFile(file: string): () => Record<string, Check> {
   };
 }
 
-/** How long finishing waits for a write still in the AI review (or approved, about to run) to settle, before refusing. */
-const SETTLE_MS = 90_000;
+/**
+ * How long finishing waits for a write still in the AI review (or approved, about to run) to settle, before refusing: inside the
+ * tasks module's 20 s call to the control plane, so the agent gets the answer, never a timeout it would retry.
+ */
+const SETTLE_MS = 12_000;
 
 export function createChecks({ db, registry, owner, secret, resolver, pending = () => [], state = () => undefined, settleMs = SETTLE_MS, localChanges = async () => [], log = () => {} }: {
   db: DatabaseSync; registry: () => Record<string, Check>; owner: Api; secret: (n: string) => string; resolver: Resolver;
@@ -64,6 +67,10 @@ export function createChecks({ db, registry, owner, secret, resolver, pending = 
     }
     const rejected = undecided.length ? [] : waited.filter((id) => ["rejected", "stale"].includes(state(id) ?? ""));
     if (rejected.length) throw fail(409, "refused", `${rejected.join(", ")} on ${i.identifier ?? i.id} was rejected while finishing: its reason is on the task. Fix what it names and file it again, then finish once it has run.`);
+    // Only the AI review left (it outlasted the wait): its outcome comes as a comment on the task and wakes the agent.
+    if (undecided.length && undecided.every((r) => r.state === "review" || r.state === "approved")) {
+      throw fail(409, "refused", `${undecided.map((r) => `${r.id} (${r.kind})`).slice(0, 10).join(", ")} on ${i.identifier ?? i.id} is still in its AI review. End this turn: its outcome comes as a comment on the task and wakes you, and you finish then, once it has run.`);
+    }
     if (undecided.length) {
       const named = undecided.slice(0, 10).map((r) => `${r.id} (${r.kind})`).join(", ");
       throw fail(409, "refused", `${undecided.length} approval${undecided.length === 1 ? " is" : "s are"} on ${i.identifier ?? i.id} still undecided: ${named}${undecided.length > 10 ? `, and ${undecided.length - 10} more` : ""}. They run when approved, so the task can't be done until they are decided: decide or reject them, or finish again once they have run.`);
