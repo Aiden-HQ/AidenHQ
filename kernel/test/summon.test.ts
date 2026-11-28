@@ -283,7 +283,11 @@ test("entry points: a stranger then the owner keep their own authorship; unnamed
   r.reach("DAPP:1", "cc Aiden: lunch Friday?", { resource: "DAPP", to_agent: "aria", entry: "slack:app:A1" });
   r.tick(6000);
   await r.summon.pump();
-  assert.equal([...r.issues.values()].at(-1)!.assigneeAgentId, "ag-aria");
+  const app = [...r.issues.values()].at(-1)!;
+  assert.equal(app.assigneeAgentId, "ag-aria");
+  // The serving module reads a task's conversation (slack's channel memory); another module can't.
+  assert.deepEqual(r.summon.conversationOf("slack", app.id), { connection: "slack", resource: "DAPP", thread: null, entry: "slack:app:A1" });
+  assert.equal(r.summon.conversationOf("rogue", app.id), undefined);
 });
 
 test("entry points: to_agent from a connector that can't attest is dropped; an unknown agent is an ordinary event", async () => {
@@ -293,7 +297,8 @@ test("entry points: to_agent from a connector that can't attest is dropped; an u
   const body = JSON.parse((r.records.db.prepare("SELECT body FROM event_queue WHERE id = 'DBOT:1'").get() as { body: string }).body);
   assert.deepEqual([body.to_agent, body.entry, body.from_owner], [undefined, undefined, undefined]);
   r.modules.modules.slack.roles = ["kernel.events", "kernel.attest-owner"];
-  assert.deepEqual(r.reach("DBOT:2", "hello", { to_agent: "nobody" }), { accepted: true, queued: 1 });
+  // Attested but for no teammate: no summons, and never a routine's (a message to an entry point is never Intake's).
+  assert.deepEqual(r.reach("DBOT:2", "hello", { to_agent: "nobody" }), { accepted: true, queued: 0 });
   await r.summon.pump();
   assert.equal(r.issues.size, 0);
 });

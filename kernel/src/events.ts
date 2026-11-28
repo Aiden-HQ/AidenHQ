@@ -151,6 +151,8 @@ export function createEvents(o: {
   };
   /** The routines an event matches, queued (inside ingest's transaction). Over the pending cap, routines drop it (logged). */
   function route(ev: SourceEvent, body: Omit<SourceEvent, "connection">, t: number): { queued: number; dropped?: { n: number; reason: "overflow" } } {
+    // A message to an agent's entry point is that agent's (summon.ts): never a routine's, even when no summons takes it.
+    if (ev.to_agent !== undefined) return { queued: 0 };
     const targets = Object.entries(subs()).filter(([, s]) => s.connection === ev.connection && (s.resource === "*" || same(s.resource, ev.resource)) && reads(s.agent, s.connection) && matches(s.filter ?? {}, ev));
     if (!targets.length) return { queued: 0 };
     const pending = (db.prepare("SELECT count(*) AS n FROM event_queue q JOIN event_batches b ON b.id = q.batch WHERE b.state IN ('open', 'sealed', 'firing')").get() as { n: number }).n;

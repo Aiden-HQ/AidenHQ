@@ -368,6 +368,14 @@ export function createSummon(o: {
         db.prepare("DELETE FROM summon_sends WHERE at < ?").run(t - ROWS_KEEP_MS);
       } finally { pumping = false; }
     },
+    /**
+     * The conversation a task was summoned in, for the module that serves its connection (slack's channel memory links a bound
+     * channel's task by it); undefined for a task no summons of that module's filed.
+     */
+    conversationOf(module: string, task: string): { connection: string; resource: string; thread: string | null; entry: string } | undefined {
+      const r = db.prepare("SELECT connection, resource, thread, entry FROM summons WHERE task = ? AND state IN ('filed', 'closed', 'done') ORDER BY id DESC LIMIT 1").get(task) as Pick<Row, "connection" | "resource" | "thread" | "entry"> | undefined;
+      return r && adapter(r.connection)?.module === module ? { connection: r.connection, resource: r.resource, thread: r.thread, entry: r.entry ?? "" } : undefined;
+    },
     /** conversation_context: the latest `n` messages of the conversation the calling job's task was summoned in. */
     async context(job: { task: string; key: string }, n: unknown) {
       const r = rowOf(job.task, job.key);
