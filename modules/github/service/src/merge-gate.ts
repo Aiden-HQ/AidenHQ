@@ -306,8 +306,8 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
       if (held.some((c) => c.pending)) return { do: "wait", why: "checks are still running on its head" };
       // GitHub works out the merge state a few seconds after the head's last check lands, and reads BLOCKED meanwhile (2026-11-28,
       // #2073: a stall 4 s after `ci-required` passed, cleared 18 s later, its author assigned in between): a wait, judged again.
-      // Judged on every check on the head (all pages), code review's advisory status left out: its updates aren't a merge state.
-      const landed = Math.max(0, ...held.map((c) => Date.parse(c.at ?? "") || 0));
+      // Every report on the head counts (all pages, superseded runs too), code review's status only where the branch requires it.
+      const landed = Math.max(0, ...ship.checks.filter((c) => !advisory(c) || ship.required.includes(CODE_REVIEW_STATUS)).map((c) => Date.parse(c.at ?? "") || 0));
       if (Date.now() - landed < SETTLE_MS) return { do: "wait", why: "GitHub is still working out whether it can merge" };
       // Any other rule (conversations to resolve, signed commits, a deployment) is one ship doesn't handle: a visible stall.
       return { do: "stall", why: "blocked by a branch rule ship doesn't handle" };
