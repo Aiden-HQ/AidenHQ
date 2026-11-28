@@ -114,7 +114,7 @@ export interface Card {
   /** In Today: how many workdays it has been carried over unfinished. */
   carried?: number;
   /** Set on recurring tasks: the rule in words and the next run. */
-  recurring?: { summary: string; nextRun: string | null; paused: boolean };
+  recurring?: { summary: string; nextRunAt: string | null; paused: boolean };
   /** An agent is working on it now, or has it queued. */
   working?: { agent: string; since: string | null; queued: boolean };
   /** The agents on the task: its own agent, and those working in its sub-tasks. */
@@ -237,7 +237,7 @@ export function buildBoard(input: BoardInput): Board {
     buckets[p.bucket].push(card);
     ranked.set(issue.id, p.rank);
   }
-  recurring.sort((a, b) => (a.recurring!.nextRun ?? "~").localeCompare(b.recurring!.nextRun ?? "~"));
+  recurring.sort((a, b) => (a.recurring!.nextRunAt ?? "~").localeCompare(b.recurring!.nextRunAt ?? "~"));
   for (const b of BUCKETS) buckets[b].sort((x, y) => ranked.get(x.id)! - ranked.get(y.id)! || y.createdAt.localeCompare(x.createdAt));
   const brief = briefs[0];
   const done = [...new Map(input.closed.filter((i) => !isBrief(i) && !isSettings(i) && !folded.has(i.id) && !unique.has(i.id)).map((i) => [i.id, i])).values()]

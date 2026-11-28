@@ -302,7 +302,7 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "create_task",
-      "A new task. For the owner by default (in a bucket, optionally on a date); with `agent`, that agent is brought onto it with your instructions. `date` schedules it; `recurring` repeats it (the board's recurring body: {action:'set', cadence:{kind:'weekly',weekday:'monday'}, time:'07:00'}).",
+      "A new task. For the owner by default (in a bucket, optionally on a date); with `agent`, that agent is brought onto it with your instructions. `date` schedules it; `recurring` repeats it (the board's recurring body: {action:'set', schedule:'every Monday at 7:00'}; the schedule is plain English or a cron line, no more often than every 15 minutes).",
       { title: z.string().trim().min(1).max(300), description: z.string().max(60_000).default(""), bucket: z.enum(BUCKETS).default("triage"), agent: z.string().max(64).optional().describe("Agent key to work on it"), instructions: z.string().max(30_000).optional().describe("What the agent should do; defaults to the description"), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), recurring: z.record(z.string(), z.unknown().optional()).optional() },
       { identifier: z.string(), id: z.string() },
       "write",

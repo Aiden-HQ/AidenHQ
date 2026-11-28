@@ -177,7 +177,7 @@ export function CardView({ card, assignees, selected, overlay, closed, onOpen, o
           ) : null}
           {card.recurring && (
             <span className="tag when" title={card.recurring.summary}>
-              ↻ {card.recurring.paused ? "Paused" : card.recurring.nextRun ? `Next ${shortDate(card.recurring.nextRun)}` : card.recurring.summary}
+              ↻ {card.recurring.paused ? "Paused" : card.recurring.nextRunAt ? `Next ${shortDate(card.recurring.nextRunAt)}` : card.recurring.summary}
             </span>
           )}
           <span className="spacer" />

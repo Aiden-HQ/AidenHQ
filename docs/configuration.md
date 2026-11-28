@@ -108,6 +108,7 @@ outcomes:
   (onboarding and hiring, the board's `POST /api/teammates/<ref>/start`), e.g. Intake's `inbox-lookback`. The same setup
   resumes the teammate's paused scheduled and event routines and those of its module's hidden agents (and of the modules it
   requires), never another teammate's.
+- **Schedules are plain English:** a routine's `schedules` entry is `{ schedule: "<English or cron>", timezone?, label? }` (`cron:` was the key before: an instance's override, local module or imported (pinned, non-bundled) module may still say it, with a compile warning; the bundled module.yaml files say `schedule:`). One parser, `services/shared/schedule.ts`, serves compile, the board's repeats and routine fields and the task tools: "every weekday at 8am", "every 30 minutes on weekdays between 5:30 and 18:00", "weekdays at 5:30, 12:00 and 16:00", "every Monday at 9:00", "every month on the 1st at 9:00", "the first Monday of every month at 9", or a five-field cron. It refuses what cron can't say exactly (every other day, the last day of a month, 90 minutes) and anything that runs more often than every 15 minutes, counted over all of a routine's schedules and past midnight. A schedule that needs several cron lines becomes one trigger per line, labelled `<label>#<n>`.
 - **Missed schedule ticks:** setup sets every routine to catch up (`enqueue_missed_with_cap`), so a tick Paperclip lost (a stalled scheduler, a restart) runs on the next one instead of being dropped. Paperclip enqueues one run per missed tick (at most 25; one for crons that fire 24+ times a day); `always_enqueue` routines skip missed ticks.
 - **A model per routine:** `model: <id>` on a routine runs its tasks on that model instead of the agent's (e.g. a cheap
   model for a frequent sweep, the agent's stronger one for everything else). Compile writes it into the agent's grants
@@ -120,8 +121,7 @@ outcomes:
   `timeout_sec`, `connections`, `max_parallel`, `image`, `heartbeat`, `web_search`, `graded`, `department`, `chat`,
   `skills`, `profile` and `teammate` (below); it cannot have roles, and its handbook (`agents/<key>/AGENTS.md`) is plain Markdown with no
   frontmatter. A local routine takes `title`, `description`, `concurrency`, `schedules`, `agent` (required: any agent),
-  `model` and `event`; it runs at most hourly (at most one schedule, its cron minute one number, checked after
-  `overrides.routines`) and starts active. An agent that writes or designs code lists `engineering.write-code` in `skills`
+  `model` and `event`; it runs at most every 15 minutes (checked after `overrides.routines`, over all its schedules together) and starts active. An agent that writes or designs code lists `engineering.write-code` in `skills`
   (how code is written here), plus `engineering.publish` when it runs `aidenhq publish`; every agent gets "How we work".
   The Agent Architect designs local agents (templates in `modules/agent-builder/templates/`); a new one starts with its
   designed grants, and the AI reviewer reads it at apply. The old `agents/<key>/agent.yaml` is a compile error naming

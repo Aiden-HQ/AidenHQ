@@ -41,7 +41,7 @@ routines:
       whose label was removed as the skill says, then finish this task with a count summary.
     concurrency: skip_if_active
     schedules:
-      - { cron: "*/30 8-19 * * 1-5", timezone: "${settings.timezone}", label: "work hours" }
+      - { schedule: "*/30 8-19 * * 1-5", timezone: "${settings.timezone}", label: "work hours" }
   slack-triage:
     title: Slack triage
     agent: inbox-agent
@@ -79,7 +79,7 @@ routines:
     concurrency: skip_if_active
     when: { module: primer }
     schedules:
-      - { cron: "0 8 * * *", timezone: "${settings.timezone}", label: "every morning" }
+      - { schedule: "0 8 * * *", timezone: "${settings.timezone}", label: "every morning" }
 labels:
   # Intake's tasks: `waiting-on` (a promise made to the owner, which open-loops chases) and `email` (a thread labelled Aiden).
   - { name: waiting-on, color: "#7c3aed" }
