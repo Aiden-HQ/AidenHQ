@@ -284,9 +284,11 @@ export function createAuth(o: {
         await c.close();
       }
       rmSync(`${o.dataDir}/wa`, { recursive: true, force: true });
-      // A failed purge leaves the local rows and answers the board, so Disconnect can be pressed again (it re-runs the purge).
+      // A failed purge keeps the local rows and answers the board, so Disconnect can be pressed again (it re-runs the purge);
+      // the service still restarts idle, so a later Connect starts from a clean process.
       await o.purgeWarehouse?.().catch((err) => {
-        log.warn({ err: String(err).slice(0, 200) }, "warehouse copy not cleared");
+        log.warn({ err: String(err).slice(0, 200) }, "warehouse copy not cleared; restarting idle");
+        setTimeout(() => exit(0), 200).unref?.();
         throw new AuthInputError("Couldn't delete the warehouse copy; try Disconnect again.");
       });
       store.tx(() => {
