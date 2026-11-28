@@ -89,7 +89,7 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
     const msgId = header(m, "Message-ID") ?? "";
     const { to, cc } = recipients(m, new Set([address, account.toLowerCase(), from.toLowerCase()]));
     // The owner's own mail to the agent alone (nobody else on it): the agent answers the owner.
-    if (!to.length && as === "agent" && mailboxesIn(header(m, "From")).includes(account.toLowerCase())) to.push(account.toLowerCase());
+    if (!to.length && as === "agent" && fromOwner(m)) to.push(account.toLowerCase());
     if (!to.length) throw new SummonError(422, "nobody to reply to");
     if (to.length + cc.length > MAX_RECIPIENTS) throw new SummonError(422, `more than ${MAX_RECIPIENTS} recipients`);
     const name = (as === "agent" ? who.name ?? str((b.agent as Json | undefined)?.name, 200) : who.name) ?? undefined;

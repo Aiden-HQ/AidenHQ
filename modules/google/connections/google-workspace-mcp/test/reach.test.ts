@@ -212,6 +212,10 @@ describe("summon calls", () => {
     const t = setup([mail("o1", "t9", FRESH, { From: `Me <${ME}>`, To: ARIA, Subject: "Test", "Message-ID": "<o1@x>" }, ["SENT", "INBOX"])]);
     const { payload } = (await t.calls.prepare({ ...conv, thread: "t9", in_reply_to: `${ME}:o1:${ARIA}`, text: "Your first meeting is at 9.", reply_as: "agent" })) as { payload: Record<string, unknown> };
     expect(payload).toMatchObject({ to: [ME], cc: [], as: "agent", subject: "Re: Test" });
+    // From an alias of the owner's: still the owner's sent mail. Inbound mail forging the owner's From is not.
+    t.g.msgs.push(mail("o2", "t9", FRESH + 1, { From: "Me <me@alias.com>", To: ARIA, Subject: "Test" }, ["SENT"]), mail("f1", "t9", FRESH + 2, { From: ME, To: ARIA, Subject: "Test" }, ["INBOX"]));
+    expect(((await t.calls.prepare({ ...conv, thread: "t9", in_reply_to: `${ME}:o2:${ARIA}`, text: "ok", reply_as: "agent" })) as { payload: Record<string, unknown> }).payload).toMatchObject({ to: [ME] });
+    await expect(t.calls.prepare({ ...conv, thread: "t9", in_reply_to: `${ME}:f1:${ARIA}`, text: "ok", reply_as: "agent" })).rejects.toMatchObject({ status: 422 });
   });
 
   it("refuses a reply without the frozen payload, an unverified sender and another agent's address", async () => {
