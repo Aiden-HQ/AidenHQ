@@ -14,7 +14,7 @@ Models are Claude Code's aliases: `sonnet` (the default and the checker, at medi
 
 On the model step (`/setup/model`), choose Claude and Continue with Claude. Sign in to claude.ai in the page that opens,
 copy the code it shows and paste it back. Your server runs `claude auth login` in its own box (the claude box) and keeps the
-login there (`data/claude-login`); it then makes one test call. Before the first call you acknowledge that your prompts,
+login there (outside the data dir, so backups never copy it; a restored server signs in again); it then makes one test call. Before the first call you acknowledge that your prompts,
 code, tool results and screenshots go to Anthropic under your plan's consumer terms; we recommend turning "Help improve
 Claude" off in claude.ai's privacy controls.
 

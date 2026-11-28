@@ -31,10 +31,11 @@
 //                             next job (restarted, so nothing of the job runs on), or destroyed (`destroy`, a check's box, or
 //                             parking failed); idempotent, and a release of an earlier lease touches nothing →
 //                             {released, state} (state "missing" once the box is gone)
-//   POST /check {check, image, workspace, out, readOnly, token?, timeoutMs, claudeLogin?}   the kernel's only: a box for one run of a check
+//   POST /check {check, image, workspace, out, readOnly, token?, timeoutMs}   the kernel's only: a box for one run of a check
 //                             (kernel/src/checkjobs.ts), with only its snapshot and out folder → {container}; /job/release ends it
 //   POST /claude/start        the kernel's only (the model step's Claude sign-in): the claude box up (standing.ts ClaudeBox) →
-//                             {box, state}. A /job or /check with `claudeLogin: true` gets its login folder (lib.ts claudeLoginMount).
+//                             {box, state}. A /job with `claudeLogin: true` gets its login folder (lib.ts claudeLoginMount); a
+//                             check box never does (it runs on a change's snapshot: its model calls go through the gateway).
 //
 import http from "node:http";
 import { spawn } from "node:child_process";
@@ -91,9 +92,8 @@ const CFG = {
   runnerState: readJson(path.join(configDir, "computers.json")).state_dir,
 };
 const GATEWAY_URL = `http://${CFG.gateway.host}:${CFG.gateway.port}`;
-// The kernel's data folder: its provider state (which provider the instance runs on) and the claude box's login folder.
+// The kernel's data folder: its provider state (which provider the instance runs on).
 const dataDir = path.resolve(repo, env("AIDENHQ_DATA_DIR", "data"));
-const claudeLoginDir = path.join(dataDir, "claude-login");
 // The model gateway on host loopback (kernel/src/gateway): every box's model call goes on to it.
 const MODEL_GATEWAY_URL = "http://127.0.0.1:8201";
 // The kernel's backplane listener: every box's tool call and `aidenhq` command goes on to it.
@@ -108,6 +108,9 @@ const KERNEL_KEY = secret("launcher_kernel_key");
 const stateDir = path.join(os.homedir(), ".local/state/aidenhq-computers");
 mkdirSync(stateDir, { recursive: true });
 const resolvConf = path.join(stateDir, "resolv.conf");
+// The claude box's login folder (Claude Code's own CLAUDE_CONFIG_DIR): in the launcher's state, outside the data dir, so no
+// backup copies the login (a restored server signs in to Claude again).
+const claudeLoginDir = path.join(stateDir, "claude-login");
 writeFileSync(resolvConf, "nameserver 1.1.1.1\nnameserver 8.8.8.8\n");
 const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
 const DEBUG = env("AIDENHQ_COMPUTERS_DEBUG") === "1"; // log every exec, with its env keys (never values)
@@ -407,7 +410,7 @@ const jobControl = {
    * none). Its lease is its time limit: a kernel that dies mid-run leaves nothing behind. The kernel runs the command itself
    * (docker exec) and ends it with /job/release.
    */
-  async "/check"({ check, image: imageName, workspace, out, readOnly, token, timeoutMs, claudeLogin }: { check: string; image: unknown; workspace: string; out: string; readOnly?: boolean; token?: string | null; timeoutMs: unknown; claudeLogin?: boolean }, { kernel = false }: { kernel?: boolean } = {}) {
+  async "/check"({ check, image: imageName, workspace, out, readOnly, token, timeoutMs }: { check: string; image: unknown; workspace: string; out: string; readOnly?: boolean; token?: string | null; timeoutMs: unknown }, { kernel = false }: { kernel?: boolean } = {}) {
     if (!kernel) throw fail(403, "check boxes are the kernel's");
     if (typeof check !== "string" || !/^c-[0-9a-f]{16}$/.test(check)) throw fail(400, "check is the kernel's check id");
     if (token != null && (typeof token !== "string" || !token.startsWith("ahqj_") || /\s/.test(token))) throw fail(400, "a check's token is the kernel's (ahqj_)");
@@ -418,14 +421,13 @@ const jobControl = {
     if (!["ws", "tree"].includes(path.basename(String(workspace))) || !/^out(-\d)?$/.test(path.basename(String(out)))) throw fail(400, "not a check's folders");
     const ws = jobFolder(workspace, root, path.basename(workspace));
     const o = jobFolder(out, root, path.basename(out));
-    const login = claudeLogin === true ? [claudeLoginMount(claudeLoginDir)] : [];
     const image = await imageNamed(imageName);
     await makeRoom();
     const name = newName();
     boxes.set(name, { agentId: "check", lastUsed: Date.now(), busy: 1 }); // reserve the slot while starting
     jobs.add({ container: name, agentId: "check", issueId: `check:${check}`, check, kernel: true, ...(token ? { tokenHash: tokenHash(token) } : {}) }, Date.now(), ms + 5 * 60_000); saveJobs();
     try {
-      const mounts = [...checkMounts({ resolvConf, workspace: ws, out: o, readOnly: readOnly === true, supplyChain: path.join(repo, "scripts/supply-chain") }), ...login];
+      const mounts = checkMounts({ resolvConf, workspace: ws, out: o, readOnly: readOnly === true, supplyChain: path.join(repo, "scripts/supply-chain") });
       const r = await docker(dockerRunArgs({ name, image, agentId: "check", network: CFG.network, limits: CFG.limits, mounts, user: JOB_USER, labels: [`aidenhq.check=${check}`], home: "/aidenhq-out/home" }));
       if (r.exitCode !== 0) throw fail(500, `docker run failed: ${r.stderr.trim()}`);
       if (draining) throw fail(503, "the launcher is restarting; ask the next one");

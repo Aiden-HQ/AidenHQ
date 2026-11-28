@@ -13,7 +13,7 @@ import { respond } from "../../../kernel/sdk/src/responses.ts";
 const fake = join(import.meta.dirname, "fake-claude.ts");
 function deps() {
   const vault = new Map<string, string>();
-  const spawns: { argv: string[]; at: number; pid: number }[] = [];
+  const spawns: { argv: string[]; at: number; pid: number; env?: Record<string, string> }[] = [];
   return {
     vault, spawns,
     secret: (n: string) => vault.get(n) ?? "",
@@ -21,10 +21,10 @@ function deps() {
     env: (_n: string, d: string) => d,
     log: () => {},
     now: Date.now,
-    boxSpawn: (box: string, argv: string[]) => {
+    boxSpawn: (box: string, argv: string[], env?: Record<string, string>) => {
       assert.equal(box, "aidenhq-claude");
       const c = spawn(process.execPath, [fake, ...argv], { stdio: "pipe" });
-      spawns.push({ argv, at: Date.now(), pid: c.pid! });
+      spawns.push({ argv, at: Date.now(), pid: c.pid!, ...(env ? { env } : {}) });
       return c;
     },
   };
@@ -115,18 +115,23 @@ test("warm process serves one request", async () => {
   a.close?.();
 });
 
-test("bad envelope repaired once then unavailable", async () => {
+test("bad envelope repaired once, then billed and never retried", async () => {
   const d = deps();
   const a = createAdapter(d);
   const ok = await call(a, lane("REPAIRME"));
   assert.equal(ok.status, 200);
   assert.match(await ok.text(), /pid:/);
   const before = d.spawns.length;
-  const res = await call(a, lane("ALWAYSBAD"));
-  assert.equal(res.status, 503);
-  const text = await res.text();
-  assert.equal(a.classify(res.status, text)?.kind, "unavailable");
-  assert.ok(d.spawns.length - before >= 2, "the first try and one repair");
+  const res = await call(a, { ...lane("ALWAYSBAD"), max_output_tokens: 5000 });
+  assert.equal(res.status, 200);
+  const last = (await res.text()).trim().split("\n\n").pop()!;
+  const ev = JSON.parse(last.split("\n").find((l) => l.startsWith("data: "))!.slice(6));
+  assert.equal(ev.type, "response.incomplete");
+  assert.deepEqual(ev.response.output, []);
+  assert.equal(ev.response.usage.cost, 0.0246, "both tries are billed");
+  const runs = d.spawns.slice(before).filter((s) => s.argv[1] === "-p");
+  assert.ok(runs.length >= 2, "the first try and one repair");
+  assert.equal(runs.at(-1)!.env?.CLAUDE_CODE_MAX_OUTPUT_TOKENS, String(5000 - 7), "the repair fits in what is left of the reservation");
   a.close?.();
 });
 

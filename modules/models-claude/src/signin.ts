@@ -87,7 +87,7 @@ export function createSignin(deps: AdapterDeps & { probe?(): Promise<true | Prov
     },
     async finish(account, pasted) {
       // Nothing pasted: check the login the box already holds (a reconnect after a lost sign-in or a plan limit).
-      if (!pasted.trim()) return verify();
+      if (!pasted.trim()) { await startBox(); return verify(); }
       const p = pending.get(account);
       if (!p || p.exited || deps.now() - p.at > PENDING_MS) { pending.delete(account); return { ok: false, why: "That sign-in has ended. Start again with Continue with Claude." }; }
       const code = pasted.trim();

@@ -7,9 +7,11 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import { SYSTEM } from "./envelope.ts";
 
-/** What fixes a process at spawn: its model, effort and `--json-schema` (all argv). */
-export type Shape = { model: string; effort?: string; schema?: string };
-export const shapeKey = (s: Shape) => `${s.model}\u0000${s.effort ?? ""}\u0000${s.schema ?? ""}`;
+/** What fixes a process at spawn: its model, effort and `--json-schema` (argv), and its output ceiling (its env). */
+export type Shape = { model: string; effort?: string; schema?: string; maxOutput: number };
+export const shapeKey = (s: Shape) => `${s.model}\u0000${s.effort ?? ""}\u0000${s.schema ?? ""}\u0000${s.maxOutput}`;
+/** The env that holds a process to the output the gateway reserved for its call. */
+export const claudeEnv = (s: Shape) => ({ CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(s.maxOutput) });
 
 /** `claude -p` reading one stream-json message: no tools, no MCP, no settings, no session kept; never --bare (it ignores a plan login). */
 export function claudeArgv(s: Shape): string[] {

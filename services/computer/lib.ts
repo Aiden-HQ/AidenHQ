@@ -429,7 +429,7 @@ export const CLAUDE_ROUTES = ["/claude/start"];
 /**
  * The claude box (modules/models-claude): one standing box, outside the pool, where the unmodified `claude` binary is signed
  * in with the owner's own Claude login and the kernel's Claude adapter runs every `claude` process (`docker exec -i`). Its
- * login folder (the host's data/claude-login) is its CLAUDE_CONFIG_DIR, read-write: Claude Code keeps and refreshes the
+ * login folder (the launcher's state dir, claude-login: outside the data dir, so no backup copies it) is its CLAUDE_CONFIG_DIR, read-write: Claude Code keeps and refreshes the
  * login there itself; nothing of ours reads it. The image's own env turns auto-update and non-essential traffic off.
  */
 export const CLAUDE_BOX = "aidenhq-claude";
@@ -443,8 +443,8 @@ export function claudeBoxArgs({ image, network, limits, resolvConf, loginDir, us
 }
 
 /**
- * A job or check box asked for with `claudeLogin` (an engine-claude job, code review's Claude Code on the plan): the claude
- * box's login folder at /claude-login, read-write. Claude Code refreshes a plan login by writing a new file in place of the
+ * A job box asked for with `claudeLogin` (an engine-claude job): the claude box's login folder at /claude-login, read-write.
+ * Never a check box: it runs on a change's snapshot, so its model calls go through the gateway. Claude Code refreshes a plan login by writing a new file in place of the
  * old (the refresh token rotates), which neither a read-only nor a single-file mount takes, and a refresh it couldn't keep
  * would sign the claude box out (owner decision 5). Refused while nobody has signed in: Docker would make the missing source
  * as root.
