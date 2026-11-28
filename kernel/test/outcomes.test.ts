@@ -262,6 +262,16 @@ test("a reply ending in a NO_REPLY line stays on the task as the run's note, wit
   assert.equal(relayed, 0, "nothing to the owner's channel");
 });
 
+test("words typed on the board relay the reply to the phone app only (via push)", async () => {
+  const queued = [];
+  const issue = { id: TASK, identifier: "WOR-9", description: "A chat.", createdByUserId: null, createdByAgentId: null };
+  const comments = [{ body: "Which deals closed?", authorUserId: "u-1" }];
+  const owner = async (_m, p) => ({ status: 200, json: p.endsWith("/comments?order=desc&limit=50") ? comments : p.startsWith("/api/agents/") ? { name: "Aiden" } : issue });
+  await createReplyRelay({ owner, queue: (n) => void queued.push(n) })({ agent: AGENT, task: TASK }, "Latest deals: …");
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].reply.via, "push");
+});
+
 test("a summoned task's reply is never relayed to the owner's channel, even when their words there carry a channel label", async () => {
   const queued = [];
   const issue = (description) => ({ id: TASK, identifier: "WOR-9", description, createdByUserId: null, createdByAgentId: null });

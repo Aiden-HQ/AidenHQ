@@ -1004,5 +1004,7 @@ export interface TeammateStart { resumed: string[]; trials: string[] }
 /** GET|PUT /api/teammates/queue: teammate refs, at most 20 each. */
 export interface TeammateQueue { first?: string; next: string[]; later: string[] }
 export type HomeStart = { nextUp: HireRow | null; more: Pick<HireRow, "key" | "name" | "job" | "face">[] };
+/** One device the owner gets push notifications on (GET /api/push). */
+export interface PushDevice { id: string; label: string; created: string; last_ok: string | null }
 /** POST /api/notify/test {transport}: the transport's own answer. */
 export interface NotifyTestResult { sent: boolean; off?: true; reason?: string; /** What the channel says of this message kind (Slack: messages only, no approval cards). */ note?: string }

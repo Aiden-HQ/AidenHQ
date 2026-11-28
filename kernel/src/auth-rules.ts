@@ -173,6 +173,21 @@ export function tailnetPeer(req: Pick<IncomingMessage, "headers" | "socket">, li
   if (peer !== "127.0.0.1" && peer !== "::1") return "";
   return String(req.headers["tailscale-user-login"] ?? "").trim() ? "tailnet" : "";
 }
+/**
+ * Cloudflare exposure (settings.exposure cloudflare): the visitor's address on the admin listener, named by Cloudflare in
+ * CF-Connecting-IP (it overwrites any client copy) and passed on by cloudflared, which dials this listener from the host's
+ * loopback. Believed only there (a socket that isn't loopback names nobody). A verified front-door secret (`trusted`) names the
+ * address first, so a request with an unverified copy of that header still takes Cloudflare's address, never the unnamed path;
+ * a request that carries it is never the tailnet peer, so a client can't pick the limits that apply by sending
+ * Tailscale-User-Login. Anything else on the host's loopback could name an address too, as with the tailnet peer: it decides
+ * which limits apply, never who is signed in.
+ */
+export function cloudflarePeer(req: Pick<IncomingMessage, "headers" | "socket">, listener: Listener): string {
+  if (listener !== "admin") return "";
+  const peer = String(req.socket?.remoteAddress ?? "").replace(/^::ffff:/, "");
+  if (peer !== "127.0.0.1" && peer !== "::1") return "";
+  return ipOr(req.headers["cf-connecting-ip"]);
+}
 /** Wrong codes per account in 15 minutes before each next one waits (TOTP back-off). */
 const TOTP_FREE = 5;
 /** Failures a minute from the tailnet peer (rate limit only: it is never locked or banned). */
@@ -200,6 +215,8 @@ export interface AuthCoreOptions {
   log: Log;
   /** The clock (tests). */
   now?: () => number;
+  /** Exposure cloudflare: the admin listener believes CF-Connecting-IP from the host's loopback (`cloudflarePeer`). */
+  cloudflare?: boolean;
 }
 
 /** Better Auth's options for the accounts file, with the lockout, bans, alerts and TOTP rules, and the per-listener handler. */
@@ -578,7 +595,7 @@ export function authCore(o: AuthCoreOptions) {
     if (a.cookie) headers.set("cookie", a.cookie);
     for (const k of [...headers.keys()]) if (k.startsWith("x-aidenhq-")) headers.delete(k);
     headers.set(LISTENER_HEADER, listener);
-    const named = (a.trusted ? ipOr(req.headers[CLIENT_IP_HEADER]) : "") || tailnetPeer(req, listener);
+    const named = (a.trusted ? ipOr(req.headers[CLIENT_IP_HEADER]) : "") || (o.cloudflare ? cloudflarePeer(req, listener) : "") || (o.cloudflare && req.headers["cf-connecting-ip"] !== undefined ? "" : tailnetPeer(req, listener));
     headers.set(PEER_HEADER, named || ipOr(req.socket?.remoteAddress) || "unknown");
     if (named) headers.set(NAMED_HEADER, named);
     if (a.body) headers.set("content-type", a.type ?? "application/json");

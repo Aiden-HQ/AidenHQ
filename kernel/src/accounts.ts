@@ -139,6 +139,8 @@ export interface AccountsOptions {
   boardUrl?: string;
   /** The front door's proof on the admin listener (edge_board_secret). */
   edgeSecret: () => string;
+  /** Exposure cloudflare: the admin listener believes CF-Connecting-IP from cloudflared on the host's loopback. */
+  cloudflare?: boolean;
   /** The gate's proof on the sign-in listener (gate_board_secret): only a request carrying it may name the client's address. */
   gateSecret?: () => string;
   /** The gate's config, re-read on use (none: no shared apps, so no user links and no handoffs). */
@@ -227,6 +229,7 @@ export async function openAccounts(o: AccountsOptions) {
       return [...(o.origins ?? []), ...(h ? [`https://${h}`] : [])];
     },
     linkTtlMs: LINK_TTL_MS,
+    ...(o.cloudflare ? { cloudflare: true } : {}),
     mcpResource: mcpResource(o.boardUrl),
     notify: o.notify,
     // A new password ends every MCP grant too: a client signed in with the old one must sign in again.

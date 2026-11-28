@@ -2,8 +2,8 @@
 // `reply`), posted there once as the agent. When the owner's newest words on that task came from a channel (the kernel labels
 // them with the channel's id, `[telegram]`, `[whatsapp]`, when it posts them, channels.ts ownerMessageAs), the same reply is queued once for the owner's
 // one notify path (notify.ts → the owner-channel module), which sends it to that channel only, headed by the agent and task
-// so the owner's answer there comes back to the task. Words typed on the board stay on the board. The origin is read from the
-// task's own comments, never from the reply or the dispatcher.
+// so the owner's answer there comes back to the task. Words typed on the board keep the reply on the board, and the phone app
+// (channel-push) alone gets it as its notification. The origin is read from the task's own comments, never from the reply or the dispatcher.
 import type { Api } from "./channels.ts";
 import type { Notice } from "./notify.ts";
 
@@ -13,8 +13,8 @@ export type Via = "telegram" | "slack" | "whatsapp" | "push" | "board";
 const SUMMONED = /<!--\s*source:summon:\S+\s*-->/;
 type C = { body?: unknown; authorUserId?: unknown; authorAgentId?: unknown; deletedAt?: unknown };
 
-/** Where the owner's newest words on a task came from: a channel's label, else the board (undefined). Newest comment first. */
-export function ownerVia(issue: { description?: unknown; createdByUserId?: unknown; createdByAgentId?: unknown }, newestFirst: C[]): Exclude<Via, "board"> | undefined {
+/** Where the owner's newest words on a task came from: a channel's label, "board" for words typed there (none, or a summoned task: undefined). Newest comment first. */
+export function ownerOrigin(issue: { description?: unknown; createdByUserId?: unknown; createdByAgentId?: unknown }, newestFirst: C[]): Via | undefined {
   // A summoned task (summon.ts files it under a `summon:` source) answers in the conversation it was summoned in, through
   // conversation_reply only: nothing of it reaches the owner's own channel, whatever label the owner's words there carry.
   if (SUMMONED.test(String(issue.description ?? ""))) return undefined;
@@ -23,12 +23,18 @@ export function ownerVia(issue: { description?: unknown; createdByUserId?: unkno
     const body = String(c.body ?? "").trim();
     // The owner's words: a user's comment, not one of the kernel's or a module's marked posts.
     if (c.deletedAt || c.authorAgentId || !c.authorUserId || !body || body.includes("<!-- aidenhq")) continue;
-    return from(body);
+    return from(body) ?? "board";
   }
   // A chat a channel opened for the owner (a Telegram `@agent …`): its description carries the label. An agent's task never
   // borrows it, whatever its description quotes.
   return issue.createdByUserId && !issue.createdByAgentId ? from(String(issue.description ?? "").trim()) : undefined;
 }
+
+/** The channel the owner wrote from (a label), else undefined. */
+export const ownerVia = (issue: Parameters<typeof ownerOrigin>[0], newestFirst: C[]): Exclude<Via, "board"> | undefined => {
+  const o = ownerOrigin(issue, newestFirst);
+  return o === "board" ? undefined : o;
+};
 
 export function createReplyRelay({ owner, queue, log = () => {} }: {
   owner: Api;
@@ -42,7 +48,9 @@ export function createReplyRelay({ owner, queue, log = () => {} }: {
     // A task that is gone has no one to relay to; any other failed read throws with its status (outcomes.ts retries a 5xx).
     if (issue.status === 404) return;
     for (const [what, r] of [["task", issue], ["comments", comments]] as const) if (r.status !== 200) throw Object.assign(new Error(`reading task ${job.task}'s ${what}: ${r.status}`), { status: r.status });
-    const via = ownerVia(issue.json ?? {}, Array.isArray(comments.json) ? comments.json : []);
+    const origin = ownerOrigin(issue.json ?? {}, Array.isArray(comments.json) ? comments.json : []);
+    // Words typed on the board: the reply is already on the task, so only the phone app is told.
+    const via = origin === "board" ? "push" : origin;
     if (!via) return;
     const name = String(agent.json?.name ?? "") || "Your agent";
     queue({ kind: "done", text: body, task: String(issue.json.identifier), reply: { via, agent: name, issue: String(issue.json.id) } });

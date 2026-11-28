@@ -18,6 +18,7 @@ updates:
       - /modules/google/connections/google-workspace-mcp
       - /modules/grafana/connections/grafana-mcp
       - /modules/slack/connections/slack-live
+      - /modules/channel-push/connections/push
       - /modules/channel-telegram/connections/telegram
       - /modules/chat-lane/connections/lane
       - /modules/jira/connections/jira-mcp

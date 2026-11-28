@@ -771,6 +771,9 @@ function route(method: string, url: URL): [number, unknown] {
   if (method === "GET" && p === "/api/sign-ins/chatapp/device") { const n = mock.qrStep++; return [200, n >= 99 ? (mock.qr = "ok", { state: "ok" }) : n < 3 ? { state: "pending", qr: `chat://login?token=poll${n}` } : { state: "secret", secret: { label: "Two-step verification password", hint: "your first pet" } }]; }
   if (method === "GET" && p === "/api/sign-ins/chatapp") return [200, { label: "Chat app", connect: "/chatapp/connect", configured: true, asks: false, fields: [], scopes: null, state: mock.qr, redirect: null, oneClick: null, mode: "qr" }];
   if (method === "POST" && p === "/api/notify/test") return [200, { sent: true }];
+  if (p === "/api/push" && method === "GET") return [200, { key: "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U", devices: [{ id: "d1", label: "Safari on iPhone", created: ago(3000), last_ok: ago(20) }, { id: "d2", label: "Chrome on Mac", created: ago(9000), last_ok: null }] }];
+  if (p === "/api/push" && method === "POST") return [200, { id: "d3" }];
+  if (p.startsWith("/api/push/") && method === "DELETE") return [200, {}];
   if (method === "POST" && p === "/api/welcome/finish") return (mock.welcome = false, hireMock.finishedAt = Date.now(), [200, { ok: true }]);
   if (method === "POST" && /^\/api\/setup-flows\/[^/]+\/dismiss$/.test(p)) return (hireMock.dismissed.add(p.split("/")[3]!), [200, { ok: true }]);
   if (method === "POST" && p === "/api/settings/change") {

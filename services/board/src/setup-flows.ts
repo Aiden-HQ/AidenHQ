@@ -34,6 +34,8 @@ export interface SetupFlowPoint {
   console_url?: string;
   pair_url?: string;
   pair_token?: string;
+  /** `status`: the pairing endpoint only reports whether it is paired; no code is minted (board.setup_flows `pair`). */
+  pair?: "status";
   /** A module with modes: the owner picks one first (a module setting), then Connect (modules/board/schemas/setup_flows.json). */
   choose?: ChooseSpec;
   /** Who else may need to approve (an honest label beside the effort). */
