@@ -936,7 +936,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   }
 
   /** The models CI may use now and its review model: the active provider's picks and the instance's `ci_review_model` when listed (ci.ts). */
-  const ciReview = (c: CiConf) => ciModels(state(), async (id) => "prices" in (await active().price("responses", [id])), c.review);
+  const ciReview = (c: CiConf) => ciModels(state(), async (id) => (await Promise.race([active().catalog(), new Promise<never[]>((ok) => setTimeout(() => ok([]), 5_000).unref())])).some((m) => m.id === id), c.review);
 
   /** The CI settings, when CI is on; else a 403 (taking the module out refuses every CI token at once). */
   function ciOn(): CiConf {
@@ -956,6 +956,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     const claims = await verifyGithubOidc(bearer(req), { orgs: Array.isArray(c.orgs) ? c.orgs : [], keyFor, now });
     let body: { head?: unknown } = {};
     try { body = JSON.parse((await readBody(req, 4096)) || "{}") ?? {}; } catch (e) { if ((e as GatewayError).status) throw e; }
+    // The review model is settled before the token row exists: a slow list never leaves a traded run without its token.
+    const { review } = await ciReview(c);
     // No await from here on.
     const minute = Math.floor(now() / 60_000);
     if (issued.minute !== minute) issued = { minute, byRepo: new Map() };
@@ -973,7 +975,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     log("ci token issued", { repo: claims.repo, pr: claims.pr, run: claims.runId });
     // The repo's risk tier rules and class (its code review entry; none: the template's default rules) and the instance App's login.
     const entry = (c.tiers ?? {})[claims.repo.toLowerCase()] as { rules?: unknown; repo_class?: unknown } | undefined;
-    send(res, 200, { token, expires_at: exp, review: (await ciReview(c)).review, tiers: { rules: entry?.rules ?? null, repo_class: entry?.repo_class, self: await appLogin().catch(() => undefined) } });
+    send(res, 200, { token, expires_at: exp, review, tiers: { rules: entry?.rules ?? null, repo_class: entry?.repo_class, self: await appLogin().catch(() => undefined) } });
   }
 
   /**

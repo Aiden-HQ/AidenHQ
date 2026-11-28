@@ -7,7 +7,8 @@
 import { readFileSync } from "node:fs";
 import { ModelError, respond } from "./aidenhq-sdk/responses.ts";
 
-export const DEFAULT_MODEL = "google/gemini-4-carbon";
+/** A run names a role, not a model id: the gateway resolves it to the active provider's default. */
+export const DEFAULT_MODEL = "role:default";
 /** One model call's hard limit, request and body together (a stalled stream once hung a fix-check for good). */
 export const CALL_TIMEOUT_MS = 180_000;
 
@@ -37,29 +38,42 @@ export class VisionUnavailable extends Error {
 export const visionVerdict = (e: unknown): string | undefined => (e instanceof VisionUnavailable ? JSON.stringify({ verdict: e.verdict }) : undefined);
 
 type Message = { role: string; content: unknown };
-let noVision = false;
+// The first call with images (per gateway and model) runs alone, and the rest wait for its answer: a provider that refuses images sees one screenshot, not the whole batch.
+const noVision = new Set<string>(), probes = new Map<string, Promise<unknown>>();
 
 /** One streamed Responses call through the gateway. A transport failure (a reset, a timeout) is tried once more; a model error never is (a plan limit is the caller's). */
 async function complete(o: AskOptions, input: Message[], withImages: boolean): Promise<string> {
   const base = o.base ?? process.env.OPENROUTER_BASE_URL;
   const key = o.key ?? process.env.OPENROUTER_API_KEY;
   if (!base || !key) throw new Error("ui-review: OPENROUTER_BASE_URL and OPENROUTER_API_KEY are required for a model call");
-  if (withImages && noVision) throw new VisionUnavailable("the model refused the run's first screenshot");
-  for (let n = 0; ; n++) {
-    try {
-      const r = await respond({
-        url: base, headers: { authorization: `Bearer ${key}` }, model: o.model, effort: o.effort ?? "low", instructions: o.system, input, maxOutputTokens: 32000,
-        schema: { name: "answer", schema: o.schema }, timeoutMs: CALL_TIMEOUT_MS,
-      });
-      spend.usd += r.usage.costUsd ?? 0;
-      spend.calls++;
-      return r.text;
-    } catch (e) {
-      if (withImages && e instanceof ModelError && e.kind === "unsupported") { noVision = true; throw new VisionUnavailable(e.message); }
-      // Transient is transport only: a ModelError is the model's answer.
-      if (e instanceof ModelError || n > 0 || o.over?.()) throw e;
+  const id = `${base}|${o.model}`;
+  const call = async (): Promise<string> => {
+    for (let n = 0; ; n++) {
+      try {
+        const r = await respond({
+          url: base, headers: { authorization: `Bearer ${key}` }, model: o.model, effort: o.effort ?? "low", instructions: o.system, input, maxOutputTokens: 32000,
+          schema: { name: "answer", schema: o.schema }, timeoutMs: CALL_TIMEOUT_MS,
+        });
+        spend.usd += r.usage.costUsd ?? 0;
+        spend.calls++;
+        return r.text;
+      } catch (e) {
+        if (withImages && e instanceof ModelError && e.kind === "unsupported") { noVision.add(id); throw new VisionUnavailable(e.message); }
+        // Transient is transport only: a ModelError is the model's answer.
+        if (e instanceof ModelError || n > 0 || o.over?.()) throw e;
+      }
     }
+  };
+  if (!withImages) return call();
+  const probe = probes.get(id);
+  if (probe) {
+    await probe;
+    if (noVision.has(id)) throw new VisionUnavailable("the model refused the run's first screenshot");
+    return call();
   }
+  const first = call();
+  probes.set(id, first.catch(() => {}));
+  return first;
 }
 
 /** Asks the model for JSON matching `schema`. A malformed or mis-shaped answer is retried once with the error quoted; a second failure throws. */
