@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { bound, history, review } from "../recipe/review.ts";
 import { guidePaths } from "../recipe/scope.ts";
+import { factsOf, INSTRUCTIONS, classify, DEFAULT_RULES, matches } from "../recipe/tiers.ts";
 import { scrub } from "../recipe/brief.ts";
 
 import { page, tools } from "../recipe/review-tools.ts";
@@ -38,6 +39,16 @@ test("guidePaths keeps the root's rules and conventions before the scoped handbo
   assert.deepEqual(got.slice(5), ["modules/REVIEW.md", "modules/AGENTS.md", "modules/CLAUDE.md", "modules/agent-anatomy.md", "modules/teammates.md", "modules/a/REVIEW.md", "modules/a/AGENTS.md", "modules/a/CLAUDE.md", "modules/b/REVIEW.md", "modules/b/AGENTS.md", "modules/b/CLAUDE.md", "modules/c/REVIEW.md", "modules/c/AGENTS.md", "modules/c/CLAUDE.md", "modules/c/probes/REVIEW.md", "modules/c/probes/AGENTS.md", "modules/c/probes/CLAUDE.md", "modules/c/probes/deep/REVIEW.md", "modules/c/probes/deep/AGENTS.md", "modules/c/probes/deep/CLAUDE.md"]);
   assert.equal(new Set(got).size, got.length);
   assert.deepEqual(guidePaths(["README.md"]), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
+});
+
+test("a folder's linked rule files are instructions for the tier too: a small edit to one stays sensitive", () => {
+  // guidePaths loads them as guidance, so a member's two-line edit must not fall to `trivial`: the tier list holds the same paths.
+  for (const path of ["modules/agent-anatomy.md", "modules/teammates.md"]) {
+    assert.ok(matches(path, INSTRUCTIONS), `${path} is an instruction path`);
+    const facts = factsOf([{ path, additions: 2, deletions: 0 }], { author: "member", base: "main", repo_class: "standard" });
+    assert.equal(classify(facts, DEFAULT_RULES).tier, "sensitive");
+    assert.ok(guidePaths([path]).includes(path), `${path} is loaded as guidance`);
+  }
 });
 
 test("a review: base guidance only, excluded files, finders fanned out, the verifier's confirmations kept at real places", async () => {
