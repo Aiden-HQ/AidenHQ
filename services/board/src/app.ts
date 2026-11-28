@@ -1562,7 +1562,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
       const agent = agents.find((x) => x.id === r?.assigneeAgentId)?.metadata?.setupKey?.toString().replace(/^aidenhq:/, "");
       if (!r || !agent) return [];
       const v = recurringView(rec, r, timeFormat());
-      return [{ agent, title: r.title, task: r.title.replace(ROUTINE_PREFIX, ""), summary: v.summary, paused: v.paused, zone: r.triggers?.find((t) => t.kind === "schedule" && t.label === "repeats")?.timezone ?? undefined, ...(v.nextRun ? { next: v.nextRun } : {}) }];
+      return [{ agent, title: r.title, task: r.title.replace(ROUTINE_PREFIX, ""), summary: v.summary, paused: v.paused, zone: r.triggers?.find((t) => t.kind === "schedule" && t.label === "repeats")?.timezone ?? undefined, ...(v.nextRunAt ? { next: v.nextRunAt } : {}) }];
     });
     // The signed-in owner's own account: the Profile page shows its sign-in email, never the settings value as a login.
     const account = perRequest.getStore()?.session?.accountId;
@@ -1749,7 +1749,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
         const open = mine(inv.open, ctx);
         const closed = mine(inv.closed, ctx).filter((i) => !stillSettled(settledAt.get(i.id), i, null));
         const routines = store.allRecurring().size ? new Map((await pc.routines()).map((r) => [r.id, r])) : new Map<string, Routine>();
-        const recurring = new Map([...store.allRecurring()].map(([id, r]) => { const v = recurringView(r, routines.get(r.routineId), timeFormat()); return [id, { summary: v.summary, nextRun: v.nextRun, paused: v.paused }]; }));
+        const recurring = new Map([...store.allRecurring()].map(([id, r]) => { const v = recurringView(r, routines.get(r.routineId), timeFormat()); return [id, { summary: v.summary, nextRunAt: v.nextRunAt, paused: v.paused }]; }));
         const [busy, google, signIns, names, summary] = await extras;
         // The header's spend line: the day and the month against the install's spend limits.
         const spend = summary?.install ?? null;

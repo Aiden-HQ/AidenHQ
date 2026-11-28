@@ -42,7 +42,7 @@ export interface Card {
   createdAt: string;
   activityAt: string;
   scheduled?: { date: string; bucket: Bucket };
-  recurring?: { summary: string; nextRun: string | null; paused: boolean };
+  recurring?: { summary: string; nextRunAt: string | null; paused: boolean };
   /** In Today: workdays carried over unfinished. */
   carried?: number;
   /** An agent is working on it now, or the runner has it queued. */
@@ -230,21 +230,14 @@ export interface RosterAgent {
   lastRunStatus: string | null;
 }
 
-export const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] as const;
-export type Weekday = (typeof WEEKDAYS)[number];
-export type Cadence =
-  | { kind: "weekly"; weekday: Weekday; interval: number }
-  | { kind: "monthly_day"; day: number | "last"; interval: number }
-  | { kind: "monthly_weekday"; nth: number | "last"; weekday: Weekday; interval: number };
-
 export interface RecurringView {
+  /** The schedule in words. */
   summary: string;
-  cadence: Cadence;
-  time: string;
+  /** As the owner wrote it. */
+  schedule: string;
   repos: string[];
   paused: boolean;
-  nextRun: string | null;
-  upcoming: string[];
+  nextRunAt: string | null;
 }
 
 /** The install's spend against its two limits (the owner's day and month: midnight in the owner's timezone). */

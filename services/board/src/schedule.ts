@@ -342,6 +342,42 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h"): Parsed | 
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
+// ------------------------------------------------------------------ next runs
+
+/** The zone's offset from UTC at an instant, in ms. */
+function offsetAt(ms: number, tz: string): number {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(new Date(ms)).map((x) => [x.type, Number(x.value)]));
+  return Date.UTC(p.year!, p.month! - 1, p.day!, p.hour!, p.minute!, p.second!) - Math.floor(ms / 1000) * 1000;
+}
+
+/**
+ * The next `count` instants after `from` a set of cron lines fires in a time zone (for a preview: the board's live runs come from Paperclip).
+ * A day of the month and a weekday must both match, as Paperclip's scheduler has it; a time a daylight-saving change skips is left out.
+ */
+export function nextRuns(crons: string[], tz: string, from: Date, count = 3): Date[] {
+  const lines = crons.map((c) => c.trim().split(/\s+/)).map((f) => (f.length === 5 ? f.map((x, i) => expand(x, i)) : null));
+  if (lines.some((l) => !l || l.some((x) => !x))) return [];
+  const local = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "numeric", day: "numeric" }).formatToParts(from);
+  const [y, m, d] = ["year", "month", "day"].map((t) => Number(local.find((x) => x.type === t)!.value)) as [number, number, number];
+  const out: Date[] = [];
+  for (let i = 0; i < 800 && out.length < count; i++) {
+    const day = new Date(Date.UTC(y, m - 1, d + i));
+    const at = new Set<number>();
+    for (const l of lines as number[][][]) {
+      const [mins, hours, doms, mons, dows] = l as [number[], number[], number[], number[], number[]];
+      if (doms.includes(day.getUTCDate()) && mons.includes(day.getUTCMonth() + 1) && dows.some((w) => w % 7 === day.getUTCDay())) for (const h of hours) for (const mm of mins) at.add(h * 60 + mm);
+    }
+    for (const t of [...at].sort((a, b) => a - b)) {
+      const wall = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), Math.floor(t / 60), t % 60);
+      const guess = wall - offsetAt(wall, tz);
+      const instant = wall - offsetAt(guess, tz);
+      if (offsetAt(instant, tz) !== wall - instant) continue;
+      if (instant > from.getTime() && out.length < count) out.push(new Date(instant));
+    }
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ a schedule inside a message
 
 const ANCHOR = new RegExp(`^(?:every|each|daily|hourly|weekly|monthly|weekdays?|weekends?|${DAY}|the|on)$`, "i");

@@ -2,7 +2,7 @@
 // found inside a chat message.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, parseSchedule } from "../../services/shared/schedule.ts";
+import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, nextRuns, parseSchedule } from "../../services/shared/schedule.ts";
 
 const crons = (text: string) => {
   const p = parseSchedule(text);
@@ -80,4 +80,11 @@ test("cron lines in words, including the ones the board's old cadences made", ()
   assert.equal(describeCron("0 */4 * * *"), "every 4h");
   assert.equal(describeCron("0 9 1-7 * 1"), "monthly, the first Monday, 9:00 AM");
   assert.equal(describeCron("0 7 1 1,4,7,10 *"), "every 3 months, on the 1st, 7:00 AM");
+});
+
+test("the next runs in a time zone", () => {
+  const from = new Date("2026-11-27T20:00:00Z"); // a Friday, 00:00 Saturday in Dubai
+  assert.deepEqual(nextRuns(["0 8 * * 1-5"], "Asia/Dubai", from, 2).map((d) => d.toISOString()), ["2026-11-30T04:00:00.000Z", "2026-12-01T04:00:00.000Z"]);
+  assert.deepEqual(nextRuns(["0 9 1-7 * 1"], "UTC", from, 1).map((d) => d.toISOString()), ["2026-12-07T09:00:00.000Z"], "the first Monday");
+  assert.deepEqual(nextRuns(["30 5 * * 1-5", "*/30 6-17 * * 1-5"], "UTC", new Date("2026-11-30T05:00:00Z"), 3).map((d) => d.toISOString().slice(11, 16)), ["05:30", "06:00", "06:30"]);
 });

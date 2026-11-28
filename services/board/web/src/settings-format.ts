@@ -5,8 +5,6 @@ import { describeCron } from "../../src/schedule";
 import { clockFormat } from "./time-format.js";
 import type { AgentSettings, SettingChange, SettingRow } from "./types.js";
 
-const num = (s: string) => (/^\d+$/.test(s) ? Number(s) : NaN);
-
 /** A cron line in plain words, in the owner's clock format (describeCron). */
 export const cronText = (cron: string) => describeCron(cron, clockFormat());
 
