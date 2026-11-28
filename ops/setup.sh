@@ -225,10 +225,10 @@ CF_BOARD="" CF_ADMIN="" CF_TUNNEL=""
 if [ "$EXPOSURE" = cloudflare ]; then
   inst_setting() { sed -n "s/^  $1: *\"\{0,1\}\([^\" #]*\)\"\{0,1\} *\(#.*\)\{0,1\}\$/\1/p" "$INST/instance.yaml" 2>/dev/null | head -1 || true; }
   CF_BOARD="$(cfg BOARD_HOSTNAME "$(inst_setting board_hostname)")"; CF_ADMIN="$(cfg ADMIN_HOSTNAME "$(inst_setting admin_hostname)")"
-  CF_TUNNEL="$(grep 'tunnel_id:' "$INST/instance.yaml" 2>/dev/null | grep -oE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' | head -1 || true)"
+  CF_TUNNEL="$(grep -v '^[[:space:]]*#' "$INST/instance.yaml" 2>/dev/null | grep 'tunnel_id:' | grep -oE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' | head -1 || true)"
   # An apps-only instance (no portal hostnames) keeps working on a plain rerun; asking for cloudflare names both.
   [ -n "$CF_BOARD$CF_ADMIN" ] || [ -z "$EXPLICIT" ] || die "exposure cloudflare needs both hostnames: BOARD_HOSTNAME and ADMIN_HOSTNAME (for example board.example.com and signin.example.com), in the environment or --config"
-  if [ -z "$CF_BOARD" ] && [ -n "$CF_ADMIN" ] || [ -n "$CF_BOARD" ] && [ -z "$CF_ADMIN" ]; then die "BOARD_HOSTNAME and ADMIN_HOSTNAME are set together"; fi
+  if { [ -z "$CF_BOARD" ] && [ -n "$CF_ADMIN" ]; } || { [ -n "$CF_BOARD" ] && [ -z "$CF_ADMIN" ]; }; then die "BOARD_HOSTNAME and ADMIN_HOSTNAME are set together"; fi
   for h in "$CF_BOARD" "$CF_ADMIN"; do [ -z "$h" ] || [[ "$h" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || die "'$h' is not a lowercase DNS name"; done
   [ -z "$CF_BOARD" ] || [ "$CF_BOARD" != "$CF_ADMIN" ] || die "BOARD_HOSTNAME and ADMIN_HOSTNAME must differ"
   [ -z "$CF_BOARD" ] || [ "$DRY" = 1 ] || [ -n "$CF_TUNNEL" ] || die "exposure cloudflare needs the instance's tunnel first (settings.edge.tunnel_id in $INST/instance.yaml): docs/setup.md, Shared access, then run setup again"
