@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { CODE_CODES, MAX_COMMENTS, MAX_DIFF, MAX_TOOL_CALL, MAX_TOOL_CALL_DEPTH, MODEL_CODES, changeTools, changeView, markComments, policyVersion, readPolicy, reviewerAsk, review, reviewPrompt, toolCallBlock, toolCallFromDetails, toolCallText } from "../service/src/review.ts";
+import { CODE_CODES, MAX_COMMENTS, MAX_DIFF, MAX_TOOL_CALL, MAX_TOOL_CALL_DEPTH, MODEL_CODES, changeTools, changeView, markComments, policyVersion, readPolicy, openRouterAsk, review, reviewPrompt, toolCallBlock, toolCallFromDetails, toolCallText } from "../service/src/review.ts";
 import { judgeModels, secondModels } from "../service/src/aidenhq-sdk/judge.ts";
 import { fileContext } from "../service/src/review-files.ts";
 import { padCase } from "./case-pad.ts";
@@ -244,20 +244,20 @@ test("a finding is kept only when its quote is in what was shown; a reject left 
   assert.deepEqual([v.decision, v.findings], ["reject", []]);
 });
 
-test("reviewerAsk answers tool calls until MAX_TURNS, and a plan limit goes to the caller at once, never retried", async () => {
+test("openRouterAsk answers tool calls until MAX_TURNS, and a plan limit goes to the caller at once, never retried", async () => {
   const stream = (...items) => new Response([...items.map((item) => ({ type: "response.output_item.done", item })), { type: "response.completed", response: { usage: { input_tokens: 3, output_tokens: 2 } } }].map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""));
   const answer = { type: "message", content: [{ type: "output_text", text: "{}" }] };
   const call = { type: "function_call", call_id: "c1", name: "diff", arguments: '{"path":"a.ts"}' };
   const tools = { diff: { description: "d", parameters: { type: "object", properties: {} }, run: ({ path }) => `diff of ${path}` } };
   const url = "http://gateway/api/v1";
   let n = 0;
-  const once = reviewerAsk("k", { url, fetchFn: async () => stream(...(n++ ? [answer] : [call])) });
+  const once = openRouterAsk("k", { url, fetchFn: async () => stream(...(n++ ? [answer] : [call])) });
   const r = await once("m", { system: "s", user: "u", tools });
   assert.deepEqual([r.content, r.turns, r.usage.input], ["{}", 1, 6]);
-  const forever = reviewerAsk("k", { url, fetchFn: async () => stream(call) });
+  const forever = openRouterAsk("k", { url, fetchFn: async () => stream(call) });
   await assert.rejects(forever("m", { system: "s", user: "u", tools }), /max_turns/);
   let calls = 0;
-  const quota = reviewerAsk("k", { url, retry: true, fetchFn: async () => (calls++, new Response(JSON.stringify({ error: { type: "quota", message: "the plan's limit" } }), { status: 429 })) });
+  const quota = openRouterAsk("k", { url, retry: true, fetchFn: async () => (calls++, new Response(JSON.stringify({ error: { type: "quota", message: "the plan's limit" } }), { status: 429 })) });
   await assert.rejects(quota("m", { system: "s", user: "u" }), (e) => e.kind === "quota");
   assert.equal(calls, 1);
 });

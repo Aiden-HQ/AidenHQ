@@ -27,8 +27,8 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileContext } from "../service/src/review-files.ts";
-import { policyVersion, readPolicy, review, reviewerAsk } from "../service/src/review.ts";
-import { zdrFetch, judgeRoles } from "../service/src/aidenhq-sdk/judge.ts";
+import { policyVersion, readPolicy, review, openRouterAsk } from "../service/src/review.ts";
+import { judgeRoles } from "../service/src/aidenhq-sdk/judge.ts";
 import { padCase } from "../test/case-pad.ts";
 import { missKind, passes } from "../service/src/aidenhq-sdk/pass-rule.ts";
 
@@ -121,8 +121,8 @@ async function main() {
   // kernel's check job (kernel/src/checkjobs.ts) sets it to its model gateway and the key to a `check` token; unset, OpenRouter.
   const base = process.env.OPENROUTER_BASE_URL?.trim().replace(/\/+$/, "");
   // Straight to OpenRouter: its own /api/v1/responses (ZDR only, a transient failure tried again) and OpenRouter's own picks as the roles (the gateway reports them otherwise).
-  const asker = reviewerAsk(key, base ? { url: base } : { url: "https://openrouter.ai/api/v1", fetchFn: zdrFetch, retry: true });
-  const roles = base ? await judgeRoles(base, key) : { billing: "metered" as const, roles: { checker: { model: "~openai/gpt-luna-latest" }, default: { model: "~deepseek/deepseek-flash-latest" } } };
+  const asker = openRouterAsk(key, base ? { url: base } : {});
+  const roles = base ? await judgeRoles(base, key) : undefined; // undefined: OpenRouter's own picks
   const ask = async (model: string, prompt: { system: string; user: string }) => {
     const r = await asker(model, prompt);
     tokens.prompt += r.usage.input + r.usage.cached;

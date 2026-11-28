@@ -20,7 +20,7 @@ import { dataBlock as fence } from "./aidenhq-sdk/fence.ts";
 import { instanceDetails } from "./aidenhq-sdk/reviewer.ts";
 import type { ReviewCard, ReviewRequest, ToolCall, Verdict } from "./aidenhq-sdk/reviewer.ts";
 export { instanceDetails };
-import { MAX_DIFF, judgeAsk, judgeModels, samePlan } from "./aidenhq-sdk/judge.ts";
+import { MAX_DIFF, judgeAsk, judgeModels, samePlan, zdrFetch } from "./aidenhq-sdk/judge.ts";
 import type { JudgeRoles, JudgeTool } from "./aidenhq-sdk/judge.ts";
 
 // The models, the cross-family choice and the model call are the judges' shared library (aidenhq-sdk/judge.ts); the policy,
@@ -518,7 +518,15 @@ function verdictOf(raw: { content?: unknown; refusal?: unknown } | undefined, sh
  * The judge call with the reviewer's strict JSON schema, at EFFORT for every model. Through the model gateway, which retries a
  * transient failure (server.ts); reviewer-eval reaches OpenRouter directly and passes `retry`. A plan limit is never retried.
  */
-export const reviewerAsk = (key: string, { schema = REVIEW_SCHEMA, effort = EFFORT, ...o }: Partial<Parameters<typeof judgeAsk>[1]> & { url: string }) => judgeAsk(key, { schema, effort, ...o });
+export const openRouterAsk = (key: string, { schema = REVIEW_SCHEMA, effort = EFFORT, url, ...o }: Partial<Parameters<typeof judgeAsk>[1]> = {}) =>
+  url
+    // A gateway's URL (the API base, or its old `…/chat/completions` form): the gateway retries, and the call is its own.
+    ? judgeAsk(key, { schema, effort, url: url.replace(/\/chat\/completions$/, ""), ...o })
+    // No URL: straight to OpenRouter's /api/v1/responses (the evals): ZDR only, a transient failure tried again.
+    : judgeAsk(key, { schema, effort, url: "https://openrouter.ai/api/v1", fetchFn: zdrFetch, retry: true, ...o });
+
+/** OpenRouter's role picks: what a call with no `roles` (the direct eval) judges with; the gateway reports the live ones. */
+export const OPENROUTER_ROLES: JudgeRoles = { billing: "metered", roles: { checker: { model: "~openai/gpt-luna-latest" }, default: { model: "~deepseek/deepseek-flash-latest" } } };
 
 /**
  * The reviewer's reasoning effort, on every model (owner, 2026-11-22: high, so "approve when unsure" still catches the
@@ -527,7 +535,7 @@ export const reviewerAsk = (key: string, { schema = REVIEW_SCHEMA, effort = EFFO
 export const EFFORT = "high";
 
 /** One request plus the reviewer's own inputs: the model call and the policy (the deployed product's by default). */
-type ReviewArgs = ReviewRequest & { ask: Ask; roles: JudgeRoles; policy?: string };
+type ReviewArgs = ReviewRequest & { ask: Ask; roles?: JudgeRoles; policy?: string };
 
 /**
  * The verdict on one request: { decision: approve | reject | escalate (reviewer_failed), code, reason, model, findings }.
@@ -536,12 +544,13 @@ type ReviewArgs = ReviewRequest & { ask: Ask; roles: JudgeRoles; policy?: string
  * limit or every model refusing is reviewer_failed, which the kernel tries once more and then approves (fail open).
  */
 export async function review(args: ReviewArgs): Promise<Result> {
-  const r = await judge(args);
+  const roles = args.roles ?? OPENROUTER_ROLES;
+  const r = await judge({ ...args, roles });
   // On a plan the checker is the author's own family: a model's verdict says so (the review card labels it).
-  return samePlan(args.roles) && r.decision !== "escalate" && r.model !== "kernel/code" ? { ...r, same_family: true } : r;
+  return samePlan(roles) && r.decision !== "escalate" && r.model !== "kernel/code" ? { ...r, same_family: true } : r;
 }
 
-async function judge({ card, diff, tool_call: sentToolCall, files = { list: [], leftOut: [] }, chain = "", requesterModel = "", policy = readPolicy(), ask, roles, comments = "", productCommits }: ReviewArgs): Promise<Result> {
+async function judge({ card, diff, tool_call: sentToolCall, files = { list: [], leftOut: [] }, chain = "", requesterModel = "", policy = readPolicy(), ask, roles = OPENROUTER_ROLES, comments = "", productCommits }: ReviewArgs): Promise<Result> {
   const models = judgeModels(roles, requesterModel);
   const failed = (reason: string, model = models[0] ?? roles.roles.checker?.model ?? "kernel/code"): Result => ({ decision: "escalate", code: "reviewer_failed", reason, model });
   // Code's own refusal of an unreadable call: `kernel/code` as the model because no model ran, which is also what keeps the
