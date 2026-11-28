@@ -29,7 +29,7 @@
 //   modules/apps-platform/design-system/      the design system, in the app starter and the agent computers
 //   modules/apps-platform/starter/      the app starter, in the agent computers (a whole folder: SHARED_DIRS)
 //   modules/design/eval/                the UI review's regression set, in the agent computers (/opt/aidenhq/design-eval)
-//   kernel/sdk/src/{types,engine-io,progress}.ts  the SDK's engine side, in every module with an sdk/ folder
+//   kernel/sdk/src/{types,engine-io,progress,model-text}.ts  the SDK's engine side, in every module with an sdk/ folder
 //   modules/engine-opencode/{plugins.json,package.json,bun.lock,bunfig.toml}  opencode's curated, locked plugin set, in the session image
 //   modules/github/checks/{tests,history}.sh  a change's tests, in codehost-local's `change` check job
 //   modules/code-review/recipe/{brief,engines,deepsec,proc,review-checklist,scope,self-review}.ts  an Engineer's pre-publish review, in the engineer image
@@ -192,7 +192,7 @@ export function sharedCopies(root = repo) {
   // The SDK's engine side (A9: no npm package yet): a copy in every module that has an sdk/ folder, so an engine runs from its
   // module folder alone (in a job's sandbox or a computer box). A new module adds the folder; nothing here changes.
   ...Object.fromEntries(
-    ["types.ts", "engine-io.ts", "progress.ts"].map((f) => [
+    ["types.ts", "engine-io.ts", "progress.ts", "model-text.ts"].map((f) => [
       `kernel/sdk/src/${f}`,
       readdirSync(join(root, "modules"), { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(root, "modules", d.name, "sdk"))).map((d) => `modules/${d.name}/sdk/${f}`),
     ]),

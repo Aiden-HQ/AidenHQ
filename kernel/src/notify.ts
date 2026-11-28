@@ -11,6 +11,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ModulesFile } from "./channels.ts";
 import type { Target } from "./net.ts";
 import { fail } from "./proxy.ts";
+import { silentReply } from "../sdk/src/model-text.ts";
 
 export const KINDS = ["decision", "done", "fyi", "alert", "digest"] as const;
 /**
@@ -33,6 +34,8 @@ export function notice(b: { kind?: unknown; text?: unknown; task?: unknown; dedu
 
 /** A transport's host: a compose service name (compile checks the same), never an address or localhost. */
 export const SERVICE_HOST = /^[a-z][a-z0-9-]*$/;
+/** Text a person would read as nothing: empty, whitespace, or only hidden markers and the NO_REPLY sentinel. */
+const blank = (text: unknown) => silentReply(String(text ?? "").replace(/<!--[\s\S]*?-->/g, "")).text.trim() === "";
 const loopback = (ip: string) => /^127\./.test(ip) || ip === "::1" || ip === "0.0.0.0" || ip === "localhost";
 
 const TAKE_LEASE_MS = 2 * 60_000;
@@ -54,6 +57,11 @@ export function createNotify({ db, modules, secret, resolver, extra = () => [], 
   const cols = new Set((db.prepare("PRAGMA table_info(owner_notify)").all() as { name: string }[]).map((c) => c.name));
   for (const c of ["at", "taken"]) if (!cols.has(c)) db.exec(`ALTER TABLE owner_notify ADD COLUMN ${c} INTEGER`);
   async function post(to: string, message: unknown): Promise<{ sent: boolean; off?: true; reason?: string }> {
+    // The one send to a transport: a message with no words never goes (answered as sent, so the router doesn't retry it).
+    if (blank((message as { text?: unknown } | null)?.text)) {
+      log("owner message with no words not sent", { to });
+      return { sent: true, reason: "no words: not sent" };
+    }
     const m = modules().modules?.[to];
     const url = m?.channel?.transport;
     if (!url || !m?.token) throw fail(404, "not_found", `${to} isn't an installed channel with a transport`);
@@ -84,6 +92,7 @@ export function createNotify({ db, modules, secret, resolver, extra = () => [], 
   }
   const router = (roles: string[]) => { if (!roles.includes("kernel.notify")) throw fail(403, "forbidden", "only the owner's router (role kernel.notify) takes and sends owner messages"); };
   const queue = (n: Notice) => {
+    if (blank(n.text)) return void log("owner message with no words not queued", { kind: n.kind, task: n.task ?? null });
     db.prepare("INSERT INTO owner_notify (msg, at) VALUES (?, ?)").run(JSON.stringify(n), now());
     const old = db.prepare("DELETE FROM owner_notify WHERE at < ?").run(now() - KEEP_MS).changes;
     if (old) log("owner messages nobody took in a week dropped", { n: old });

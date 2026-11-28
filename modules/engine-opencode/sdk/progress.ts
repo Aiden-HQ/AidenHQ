@@ -1,6 +1,7 @@
 // What a job shows while it works: its latest words, its own task list and its recent tool calls. An engine feeds this
 // from its event stream and emits `snapshot()` as a progress event whenever a call returns true. The runner blanks secret
 // shapes in steps before showing them.
+import { silentReply } from "./model-text.ts";
 import type { EngineEvent } from "./types.ts";
 
 const SAID_MAX = 600;
@@ -27,8 +28,9 @@ export function tracker() {
   const steps: { at: string; text: string }[] = [];
   return {
     said(text: unknown): boolean {
-      const t = clip(text, SAID_MAX);
-      if (!t || t === said || t === "NO_REPLY") return false;
+      // NO_REPLY is the agent's word to the kernel, never shown: a note before it shows without it.
+      const t = clip(silentReply(String(text ?? "")).text, SAID_MAX);
+      if (!t || t === said) return false;
       said = t;
       return true;
     },

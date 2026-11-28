@@ -11,7 +11,7 @@ import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, 
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { appendLine, lines, readFrom } from "../sdk/src/engine-io.ts";
-import { stripSentinels } from "../sdk/src/model-text.ts";
+import { silentReply, stripSentinels } from "../sdk/src/model-text.ts";
 import { inTx, iso, strictFact } from "./factlog.ts";
 import { REFUSALS_DDL, busyError, refusalColumns, refusalOf, type Refusal } from "./refusals.ts";
 import type { Facts } from "./facts.ts";
@@ -300,8 +300,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         } catch { return false; }
       })();
       // quiet: a routine run that only closed or parked its task (quiet.ts); written here and nowhere else.
-      // no_reply: the run's answer was exactly NO_REPLY, a deliberate silence (a notice, a "thanks"); task state reads it as an answered turn.
-      const noReply = String((row(r.id)?.final as string | undefined) ?? "").trim() === "NO_REPLY";
+      // no_reply: the run's answer was NO_REPLY (the whole message, or its last line after a run note), a deliberate silence (a
+      // notice, a "thanks"); task state reads it as an answered turn.
+      const noReply = silentReply(String((row(r.id)?.final as string | undefined) ?? "")).silent;
       extra = { ...sum, model, acted, ...(noReply ? { no_reply: true } : {}), quiet: (() => { try { return quietRun(db, { id: r.id, task: r.task, at: r.at, routine: r.routine, state: String(data.state), requester: r.agent }); } catch { return false; } })() };
     }
     strictFact(facts)({ type, subject: `job:${r.id}`, version: type === "job.started" ? "started" : "ended", at: iso(at), actor: `agent:${agentKey(r.agent)}`, task: r.task, data: { ...data, ...extra } });

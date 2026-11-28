@@ -58,7 +58,7 @@ test("an undecided approval card of the task refuses the close, whatever the che
       file(s.k, state, "another-task");
       let r = await s.finish({ status: "done", comment: "Done." });
       assert.equal(r.status, 409, state);
-      assert.match(r.json.error.message, /^1 approval is on WOR-1 still undecided: k-[0-9a-f]+ \(conn\.tool\)\. They run when approved/);
+      assert.match(r.json.error.message, state === "review" ? /^k-[0-9a-f]+ on WOR-1 is still in its AI review or running\. End this turn/ : /^1 approval is on WOR-1 still undecided: k-[0-9a-f]+ \(conn\.tool\)\. They run when approved/);
       assert.deepEqual(s.writes, [], "nothing moved");
       assert.equal(s.issue.status, "in_progress");
       // Decided: the review rejects it, the owner's card is approved and its write runs.
@@ -69,6 +69,17 @@ test("an undecided approval card of the task refuses the close, whatever the che
       assert.deepEqual(s.writes, [{ as: "ada-key", body: { status: "done", gated: true } }]);
     }
   }
+});
+
+test("a finish waits for a write in the AI review: one rejected meanwhile refuses with where its reason is", async (t) => {
+  const card = { sentence: "Reply in the chat.", changes: "", reads: "", cost: "", details: "" };
+  const s = await setup(t);
+  const rec = s.k.records.file({ kind: "conn.tool", module: "twin", args: { connection: "twin", tool: "post", arguments: {} }, targets: {}, executor: { module: "twin" }, policy: "", tier: 1, card, requester: { agent: "ag-ada", key: "ada", name: "Ada", roles: [], kind: "run" }, task: TASK, state: "review" });
+  setTimeout(() => s.k.records.review(rec.id, rec.digest, { decision: "reject", by: "reviewer:x", note: "no" }), 100);
+  const r = await s.finish({ status: "done", comment: "Done." });
+  assert.equal(r.status, 409);
+  assert.match(r.json.error.message, /was rejected or failed while finishing: its outcome is on the task/);
+  assert.deepEqual(s.writes, [], "nothing moved");
 });
 
 test("a cross-task close is refused", async (t) => {
