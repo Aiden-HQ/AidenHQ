@@ -412,17 +412,26 @@ function continues(next: string[]): boolean {
 const MONTH_WORD = "(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)";
 const ZONE_ABBR = "(?:utc|gmt|[ecmp][sd]t|ist|cet|cest|bst|jst|gst|sgt|hkt|aest|aedt|eet|msk)";
 /**
- * Words after a found schedule that narrow it in a way the grammar can't say ("Pacific time", "only in December", "unless it's a holiday",
- * "for the next week"): the owner meant something narrower or elsewhere than what was found, so the match is refused, not cut off.
- * Plain trailing words ("summarise my PRs", "and send it to me") are not qualifiers.
+ * Words after a found schedule that narrow it in a way the grammar can't say ("Pacific time", "only in December",
+ * "for the next week"): the owner meant something narrower or elsewhere than what was found, so the match is refused, not
+ * cut off. Plain trailing words ("summarise my PRs", "and send it to me") are not qualifiers.
  */
 const ZONE_WORD = "(?:pacific|eastern|central|mountain|atlantic|alaska|hawaii|local|standard|daylight|british|greenwich|gulf|india|indian|japan|singapore|dubai|london|paris|berlin|tokyo|sydney|new\\s+york|los\\s+angeles)";
 const QUALIFIER = new RegExp(
-  `^(?:only\\s+(?:in|on|during|when|if|for|every|each|from|between|until|weekdays?|weekends?|${DAY}|${MONTH_WORD})\\b|except|excluding|unless|until|till|during|when|whenever|while|if|once|provided|as\\s+long` +
+  `^(?:only\\s+(?:in|on|during|for|every|each|from|between|until|weekdays?|weekends?|${DAY}|${MONTH_WORD})\\b|except|excluding|unless|until|till|during` +
     `|for\\s+(?:the\\s+)?(?:next|first|rest|coming)\\b|for\\s+(?:an?|one|two|three|\\d+)\\s+(?:days?|weeks?|months?|years?|hours?)\\b` +
     `|in\\s+(?:the\\s+)?(?:morning|afternoon|evening|night|summer|winter|spring|fall|autumn|${MONTH_WORD}\\b)` +
     `|(?:in\\s+|at\\s+)?${ZONE_ABBR}\\b|(?:in\\s+|my\\s+|your\\s+|our\\s+)?${ZONE_WORD}(?:\\s+(?:standard|daylight))?\\s+(?:time\\b|zone\\b)|time\\s?zone\\b` +
     "|(?:america|europe|asia|africa|australia|pacific|atlantic|indian)/[a-z_]+)",
+);
+/**
+ * A conditional opening ("while keeping the report brief", "if anything changed") is an instruction for the run unless what follows
+ * narrows the schedule ("while it's a holiday", "if the first Monday is busy"): only then is the match refused.
+ */
+const CONDITIONAL = /^(?:when|whenever|while|if|once|provided|as\s+long\s+as)\b/;
+const TIME_SCOPE = new RegExp(
+  `\\b(?:${DAY}|${MONTH_WORD}|weekdays?|weekends?|business\\s+days?|holidays?|time|hour|noon|midnight|morning|afternoon|evening|night|summer|winter|spring|fall|autumn|${ZONE_ABBR}|${ZONE_WORD})\\b|\\d`,
+  "i",
 );
 const NEGATION = /\b(?:don['’]?t|do\s+not|doesn['’]?t|never|stop|stopping|cancel(?:l?ing)?|no\s+longer|not\s+anymore|without|remove|delete|disable|pause|instead\s+of)\b/i;
 
@@ -480,7 +489,7 @@ export function findSchedule(message: string, fmt: ClockFormat = "12h"): { text:
       const goesOn = /[.;!?]$/.test(tokens[j - 1]!.word) ? false : /[\n]/.test(gap) ? /^(?:and|or|&)$/.test(next[0] ?? "") && continues(next) : continues(next);
       // What follows in the same sentence may narrow it past what the grammar says: refused whole, never cut off.
       const tail = body.slice(tokens[j - 1]!.at + tokens[j - 1]!.word.length).split(/[.;!?\n]/)[0]!.replace(/^[\s,:()\-–—]+/, "").toLowerCase();
-      if (!/[.;!?]$/.test(tokens[j - 1]!.word) && QUALIFIER.test(tail)) return null;
+      if (!/[.;!?]$/.test(tokens[j - 1]!.word) && (QUALIFIER.test(tail) || (CONDITIONAL.test(tail) && TIME_SCOPE.test(tail)))) return null;
       if (goesOn || tokens.slice(Math.max(0, i - 2), i).some((t) => /^(?:other|alternate|alternating|last)$/.test(word(t))) || (i > 0 && /^or$/.test(word(tokens[i - 1])))) return null;
       const before = body.slice(0, tokens[i]!.at);
       const clause = before.split(/[.;!?\n]|\bbut\b/i).at(-1) ?? "";

@@ -127,6 +127,16 @@ test("a quote, a typographic apostrophe and a dotted meridiem in a chat message"
 test("a qualifier the grammar can't say refuses the whole match, never a broader schedule", () => {
   for (const m of ["every weekday at 8am Pacific time, summarise my PRs", "summarise my PRs every Monday at 9, only in December", "every day at 8 unless it's a holiday", "every day at 9 in the evening"]) assert.equal(findSchedule(m), null, m);
   assert.equal(findSchedule("summarise my PRs every weekday at 8am and send me the list")?.text, "every weekday at 8am");
+  // An instruction for the run is not a qualifier, even one opening with a conditional word: only a narrowed time scope refuses.
+  for (const m of [
+    "every weekday at 8am, while keeping the report brief",
+    "every weekday at 8am, while I'm at work",
+    "summarise my PRs every weekday at 8am, if anything changed",
+    "every weekday at 8am, once the report is ready",
+    "every weekday at 8am, when I get in",
+  ]) assert.equal(findSchedule(m)?.text, "every weekday at 8am", m);
+  // A conditional that narrows the schedule itself still refuses the whole match.
+  for (const m of ["every weekday at 8am, when it's a holiday", "every day at 8 while it's winter", "every Monday at 9 if it's the last Monday"]) assert.equal(findSchedule(m), null, m);
 });
 
 test("'8am or 9am' is ambiguous and refused; a weekday list with a repeat is not every day", () => {
