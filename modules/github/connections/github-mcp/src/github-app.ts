@@ -59,16 +59,21 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
   const track = async <T>(go: () => Promise<T>): Promise<T> => {
     try { return await go(); } catch (e) { fail((e as Error).message); throw e; }
   };
-  /** After GitHub rate-limited the App's own requests: none goes before this (epoch ms). */
-  let blockedUntil = 0;
+  /**
+   * After GitHub rate-limited the App's own requests (its JWT's): none goes before this (epoch ms). An anonymous request
+   * (the bot lookup) is counted against this server's shared IP (60 an hour, spent by every agent curl on the box), so its
+   * refusal holds back only the anonymous lookup (`anonBlockedUntil`), never the App.
+   */
+  let blockedUntil = 0, anonBlockedUntil = 0;
 
   async function api(method: string, path: string, auth: string, body?: unknown): Promise<{ status: number; body: any }> {
-    if (blockedUntil > now()) throw new AppError(`the GitHub App is rate limited until ${new Date(blockedUntil).toISOString()}`);
+    if (auth && blockedUntil > now()) throw new AppError(`the GitHub App is rate limited until ${new Date(blockedUntil).toISOString()}`);
     const r = await fetchImpl(`${API}${path}`, { method, headers: { ...(auth ? { authorization: `Bearer ${auth}` } : {}), accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq", ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(20_000) })
       .catch((e: Error) => { throw new AppError(`the GitHub App: GitHub didn't answer (${String(e.message).slice(0, 120)})`); });
     const retry = Number(r.headers.get("retry-after"));
     if (r.status === 429 || (r.status === 403 && ((Number.isFinite(retry) && retry > 0) || r.headers.get("x-ratelimit-remaining") === "0"))) {
-      blockedUntil = Number.isFinite(retry) && retry > 0 ? now() + retry * 1000 : Number(r.headers.get("x-ratelimit-reset")) * 1000 || now() + 60_000;
+      const until = Number.isFinite(retry) && retry > 0 ? now() + retry * 1000 : Number(r.headers.get("x-ratelimit-reset")) * 1000 || now() + 60_000;
+      if (auth) blockedUntil = until; else anonBlockedUntil = until;
     }
     return { status: r.status, body: await r.json().catch(() => ({})) };
   }
@@ -148,6 +153,7 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
       const c = creds();
       if (!c) return undefined;
       if (who?.for === c.id && now() - who.at < LOOKUP_MS) return who.identity;
+      if (anonBlockedUntil > now()) throw new AppError(`the GitHub App: GitHub rate limited this server's anonymous requests until ${new Date(anonBlockedUntil).toISOString()}`);
       const app = await api("GET", "/app", jwt(c));
       if (app.status !== 200 || typeof app.body?.slug !== "string") throw refused("couldn't read the App", app);
       const login = `${app.body.slug}[bot]`;
