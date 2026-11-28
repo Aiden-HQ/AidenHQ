@@ -326,8 +326,12 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, agent
     const ref = decodeURIComponent(/^\/api\/issues\/([^/]+)/.exec(path)![1]!);
     // A close's finish gate judges writes that were open or running before this route's first task read: one rejected
     // while that read is in flight has left the open lists by the time the gate lists them, so take the snapshot here.
-    const before = method === "PATCH" && b.status === "done" ? checks?.snapshot(ref) : undefined;
+    // The URL may name this job's task by its identifier: the caller's own task id is canonical, so snapshot both.
+    const closing = method === "PATCH" && b.status === "done";
+    const beforeOwn = closing ? checks?.snapshot(task) : undefined;
+    const beforeRef = closing ? checks?.snapshot(ref) : undefined;
     const t = await issue(ref);
+    const before = t.id === task ? [...new Set([...(beforeOwn ?? []), ...(beforeRef ?? [])])] : beforeRef;
     const comment = method === "POST" ? b.body : b.comment;
     if (method === "POST" && (typeof comment !== "string" || Object.keys(b).some((k) => k !== "body"))) throw fail(400, "bad_request", "a comment is {body}");
     const status = method === "PATCH" ? b.status : undefined;

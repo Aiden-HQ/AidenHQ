@@ -81,13 +81,14 @@ test("a finish waits for a write in the AI review: one rejected meanwhile refuse
   const held = new Promise((ok) => (release = ok));
   let reached = () => {};
   const gateRead = new Promise((ok) => (reached = ok));
-  // The route reads the task before the finish gate runs: hold that read until the record is rejected, so the rejection
-  // lands before the gate starts and the route's earlier snapshot is what still names it.
+  // The route reads the task before the finish gate runs, and this close names it by identifier rather than id: hold that
+  // read until the record is rejected, so the rejection lands before the gate starts and the route's earlier snapshots are
+  // what still name it.
   const s = await setup(t, { onIssueRead: async ({ n }) => {
     if (n === 1) { reached(); await held; }
   } });
   const rec = s.k.records.file({ kind: "conn.tool", module: "twin", args: { connection: "twin", tool: "post", arguments: {} }, targets: {}, executor: { module: "twin" }, policy: "", tier: 1, card, requester: { agent: "ag-ada", key: "ada", name: "Ada", roles: [], kind: "run" }, task: TASK, state: "review" });
-  const finishing = s.finish({ status: "done", comment: "Done." });
+  const finishing = s.finish({ status: "done", comment: "Done." }, "WOR-1");
   await gateRead;
   s.k.records.review(rec.id, rec.digest, { decision: "reject", by: "reviewer:x", note: "no" });
   release();
