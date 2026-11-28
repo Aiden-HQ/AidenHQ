@@ -105,6 +105,8 @@ const SYSTEM: { source: string } & Record<string, string> = { reviewer: "AI revi
 const ROUTE = /^\/(?:(advisor|fanout)\/)?api\/v1\/(responses|chat\/completions|messages|embeddings)$/;
 const MAX_BODY = MODEL_BODY_MAX;
 /** The Anthropic-format body fields a call may carry (what Claude Code sends); any other is dropped before it goes upstream. */
+/** A breakpoint anywhere in a parsed body: a `cache_control` key holding an object (a tool schema's property of that name holds a schema too, but is rarely a caller's). */
+const marksCache = (v: unknown): boolean => !!v && typeof v === "object" && (Array.isArray(v) ? v.some(marksCache) : Object.entries(v).some(([k, x]) => (k === "cache_control" && !!x && typeof x === "object" && typeof (x as { type?: unknown }).type === "string") || marksCache(x)));
 const MESSAGE_FIELDS = new Set(["model", "messages", "system", "tools", "tool_choice", "metadata", "max_tokens", "thinking", "context_management", "output_config", "stream", "stop_sequences", "temperature", "top_p", "top_k", "provider", "cache_control"]);
 /** The anthropic-beta values passed upstream (Claude Code's; none changes the price); any other is dropped. */
 const ANTHROPIC_BETAS = new Set(["interleaved-thinking-2025-05-14", "context-management-2025-06-27", "claude-code-20250219", "mid-conversation-tool-changes-2026-07-01", "thinking-token-count-2026-05-13", "effort-2025-11-24", "thinking-display-updates-2026-08-18"]);
@@ -931,7 +933,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     // puts one on the last cacheable block, so the whole stable prefix (system, tools, earlier turns) is cached; it works on all
     // three routes (a per-block one on a Responses input_text is not carried). A body that already marks its own breakpoints
     // (Claude Code sends up to Anthropic's 4) is left alone: one more would pass the limit.
-    if (path !== "embeddings" && /^~?anthropic\//.test(body.model) && !raw.includes('"cache_control"')) body.cache_control = { type: "ephemeral" };
+    if (path !== "embeddings" && /^~?anthropic\//.test(body.model) && !marksCache(body)) body.cache_control = { type: "ephemeral" };
     // Settled once, however the call ends: at what OpenRouter billed (usage.cost; tokens x list price if a usage block lacks it,
     // never 0); nothing when the upstream refused before any output or a stream failed in-band (`free`: OpenRouter bills
     // neither; the latter as `stream_error`, so it stays visible); else the reservation (a stream cut or ended without final
