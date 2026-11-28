@@ -224,7 +224,7 @@ export async function fleetStatus(pc: Paperclip, records: Pick<Records, "list">,
     runs: liveRunsOf(act).map((r) => ({ agent: who.get(r.agentId) ?? r.agentId, status: r.status, startedAt: r.startedAt, ageMinutes: r.startedAt ? minutesSince(r.startedAt) : null })),
     approvals: cards.map((a) => ({ id: a.id, task: a.identifier, action: a.action, target: a.target, tier: a.tier, state: a.state, requestedBy: a.requestedBy, ageMinutes: minutesSince(a.createdAt) })),
     agents: agents.filter((a) => a.status !== "terminated").map((a) => ({ name: a.name, paused: agentPaused(a), lastRunAt: last.get(a.id)?.at ?? null, lastRunStatus: last.get(a.id)?.status ?? null, openTasks: open.filter((i) => i.assigneeAgentId === a.id).length })),
-    routines: routines.filter((r) => r.status !== "archived").map((r) => ({ title: r.title, status: r.status, nextRunAt: (r.triggers ?? []).filter((t) => t.enabled).map((t) => t.nextRunAt).filter(Boolean).sort()[0] ?? null, lastRunAt: newest([r.lastTriggeredAt, ...(r.triggers ?? []).map((t) => t.lastFiredAt)]) })),
+    routines: routines.filter((r) => r.status !== "archived").map((r) => ({ id: r.id, title: r.title, status: r.status, nextRunAt: (r.triggers ?? []).filter((t) => t.enabled).map((t) => t.nextRunAt).filter(Boolean).sort()[0] ?? null, lastRunAt: newest([r.lastTriggeredAt, ...(r.triggers ?? []).map((t) => t.lastFiredAt)]) })),
     stuck: open.filter((i) => ["in_progress", "blocked"].includes(i.status) && i.assigneeAgentId && Date.now() - Date.parse(i.updatedAt) > DAY).map((i) => ({ identifier: i.identifier, title: i.title, status: i.status, assignee: who.get(i.assigneeAgentId!) ?? "an agent", updatedAt: i.updatedAt })),
   };
 }
@@ -244,7 +244,20 @@ const STATUS_FIELDS = ["truncated", "runs", "approvals", "agents", "routines", "
  * calls shifts an offset and would skip the next unread row, while dropping the rows already served cannot.
  */
 const continues = (path: string, served: string[]) => Buffer.from(JSON.stringify({ p: path, s: served })).toString("base64url");
-/** A row's identity in a continuation, from the fields these lists carry (a task's identifier, a card's id, an agent's name). */
+/**
+ * Each row's continuation key: its identity and how many rows with that identity came before it, so two rows that share one (two
+ * routines of the same title, a list built before routines carried an id) are still two rows and neither hides the other.
+ */
+const rowKeys = (rows: unknown[]) => {
+  const n = new Map<string, number>();
+  return rows.map((r) => {
+    const id = rowId(r), k = n.get(id) ?? 0;
+    n.set(id, k + 1);
+    return `${id}#${k}`;
+  });
+};
+
+/** A row's identity in a continuation, from the fields these lists carry (a task's identifier, a card's id, a routine's id, an agent's name). */
 const rowId = (r: unknown) => {
   const row = (r ?? {}) as Record<string, unknown>;
   return String(row.id ?? row.identifier ?? row.link ?? row.agent ?? row.title ?? JSON.stringify(r));
@@ -282,7 +295,7 @@ export function boundedFleetStatus<T extends Record<string, unknown>>(reply: T, 
     if (keep < list.length) {
       const name = path.join(".");
       cut.push(`${name}: ${keep} of ${list.length}`);
-      next[name] = continues(name, list.slice(0, keep).map(rowId));
+      next[name] = continues(name, rowKeys(list).slice(0, keep));
     }
   }
   // Still too long (one very long entry): the summary is the extra, so it goes and the notice says so.
@@ -308,18 +321,22 @@ export function fleetStatusPage<T extends Record<string, unknown>>(reply: T, cur
   const path = typeof named?.p === "string" ? named.p : "", served = Array.isArray(named?.s) && named.s.every((x: unknown) => typeof x === "string") ? (named.s as string[]) : undefined;
   const rows = listAt(reply, path);
   if (!path || !served || !rows) throw new Refused("refused: `cursor` names no list in this reply; read fleet_status again for a current `continues`, or leave it out");
-  // Rows are dropped by id, not position: a row that left the list between calls is simply not there to drop, and the rows after
-  // it are not shifted into a gap. A row is served once even if the list grew ahead of it.
+  // Rows are dropped by key, not position: a row that left the list between calls is simply not there to drop, and the rows after
+  // it are not shifted into a gap. A row is served once even if the list grew ahead of it, and two rows sharing an identity are
+  // still two rows (rowKeys).
   const seen = new Set(served.map(String));
-  const rest = rows.filter((r) => !seen.has(rowId(r)));
-  const out: unknown[] = [];
+  const keys = rowKeys(rows);
+  const out: unknown[] = [], rest: number[] = [];
   let size = 0;
-  for (const row of rest) {
-    size += JSON.stringify(row).length;
+  for (let i = 0; i < rows.length; i++) {
+    if (seen.has(keys[i]!)) continue;
+    rest.push(i);
+    size += JSON.stringify(rows[i]).length;
     if (out.length && size > max) break;
-    out.push(row);
+    out.push(rows[i]);
   }
-  return { path, rows: out, total: rows.length, ...(out.length < rest.length ? { more: continues(path, [...seen, ...out.map(rowId)]) } : {}) };
+  const next = [...seen, ...out.map((r) => keys[rows.indexOf(r)]!)];
+  return { path, rows: out, total: rows.length, ...(out.length < rest.length ? { more: continues(path, next) } : {}) };
 }
 
 /** What a fleet_costs row counts, said in the reply: `runs` is the model gateway's calls, and costCents only what OpenRouter priced. */

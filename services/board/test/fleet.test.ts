@@ -173,6 +173,24 @@ describe("fleet_status: a cut list pages on with its continuation, whole rows an
     // row that left the list is still in `seen` from where it was served, and nothing is served twice.
     expect([...seen].sort()).toEqual([...shipped.map((t) => t.identifier), "WOR-new"].sort());
   });
+  it("pages two routines of one title, and rows with no id, each exactly once", () => {
+    // Two routines named the same (Paperclip allows it), repeated over a list long enough to cut, plus one that predates ids: no
+    // row may stand in for another.
+    const routines = Array.from({ length: 30 }, (_, n) => ({ title: "Daily brief", status: n % 2 ? "paused" : "active" }));
+    routines.push({ title: "Scan", status: "active" });
+    const busy = { ...reply, routines, summary: { ...reply.summary, shipped: { tasks: shipped, landed: [] } } };
+    const cut = boundedFleetStatus(busy, 900);
+    expect(cut.continues?.routines).toBeTruthy();
+    const seen: unknown[] = [...(cut.routines as unknown[])];
+    for (let cursor = cut.continues!.routines, n = 0; cursor && n < 30; n++) {
+      const page = fleetStatusPage(busy, cursor);
+      seen.push(...page.rows);
+      cursor = page.more;
+    }
+    // Both same-titled routines and the one with no id come back exactly once: 31 rows, not 2.
+    expect(seen.length).toBe(31);
+    expect(seen.filter((r) => (r as { title: string }).title === "Scan").length).toBe(1);
+  });
   it("refuses a cursor that is not one from a cut reply", () => {
     expect(() => fleetStatusPage(reply, "7")).toThrow(/not one from a fleet_status/);
     expect(() => fleetStatusPage(reply, Buffer.from(JSON.stringify({ p: "nope", n: 0 })).toString("base64url"))).toThrow(/names no list/);
