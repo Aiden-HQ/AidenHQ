@@ -313,6 +313,8 @@ const jobControl = {
     const entry = (() => { try { return readJson(path.join(configDir, "engines.json"))[engine]; } catch { return undefined; } })();
     if (typeof engine !== "string" || entry?.box !== true || !/^modules\/[a-z0-9-]+$/.test(entry.dir ?? "")) throw fail(400, `engine ${engine} doesn't run in a box (config/engines.json)`);
     const tag = imageTag(imageName);
+    // An engine that calls its vendor on the plan login (engine-claude) gets its folder, read-write (lib.ts claudeLoginMount).
+    const login = claudeLogin === true ? [claudeLoginMount(claudeLoginDir)] : [];
     if (standingBox === true) {
       // A session: exactly its own folder under work_dir/sessions and its agent's state folder under the engine's, in the one standing box.
       const sessions = path.join(CFG.runnerWork, "sessions");
@@ -323,7 +325,7 @@ const jobControl = {
       const image = await builtImage(tag, docker, log);
       return standing.lease({
         agentId, job, issueId, identifier, workspace, token, roles, stateIn: `/engine-state/${stateName}`,
-        runArgs: (name) => dockerRunArgs({ name, image, agentId: STANDING_AGENT, network: CFG.network, limits: { ...CFG.limits, ...CFG.limits.session }, mounts: standingMounts({ resolvConf, sessionsDir: sessions, outDir: standingOutDir, stateDir: stateRoot, runnerWork: CFG.runnerWork, repo, engineDir: entry.dir }), user: JOB_USER, labels: ["aidenhq.standing=1"], home: "/aidenhq-out", workdir: "/sessions" }),
+        runArgs: (name) => dockerRunArgs({ name, image, agentId: STANDING_AGENT, network: CFG.network, limits: { ...CFG.limits, ...CFG.limits.session }, mounts: [...standingMounts({ resolvConf, sessionsDir: sessions, outDir: standingOutDir, stateDir: stateRoot, runnerWork: CFG.runnerWork, repo, engineDir: entry.dir }), ...login], user: JOB_USER, labels: ["aidenhq.standing=1"], home: "/aidenhq-out", workdir: "/sessions" }),
         env: (lease) => jobEnvFile({ token, mcp, gatewayUrl: GATEWAY_URL, identity, lease }),
       });
     }
@@ -333,7 +335,6 @@ const jobControl = {
     jobFolder(workspace, path.join(CFG.runnerWork, "tasks"), identifier);
     jobFolder(state, path.join(CFG.runnerState, engine), `${agentId}/${issueId}`.replace(/[^\w.-]/g, "_"));
     const codexHome = state;
-    const login = claudeLogin === true ? [claudeLoginMount(claudeLoginDir)] : [];
     const runArgs = (name: string, image: string) => dockerRunArgs({ name, image, agentId, network: CFG.network, limits: CFG.limits, mounts: [...jobMounts({ resolvConf, workspace, outDir: path.join(jobEnvDir, name), codexHome, runnerWork: CFG.runnerWork, repo, engineDir: entry.dir, roles }), ...login], user: JOB_USER, labels: [`aidenhq.job=${issueId}`], home: JOB_HOME });
     // The image by ID: a tag rebuilt since a box started is another image (and a tag not built yet is a 503).
     const image = await builtImage(tag, docker, log);

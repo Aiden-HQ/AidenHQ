@@ -192,7 +192,8 @@ export function createAdapter(deps: AdapterDeps): Adapter {
   return {
     id: "claude",
     billing: "plan",
-    engine: "claude",
+    // engine-claude: one turn per job, and a live session (live input, connections as code) for the session profile.
+    engine: { default: "claude", session: "claude-session" },
     routes: ["responses"],
     concurrency: { max: 3, interactive: 1 },
     manageUrl: MANAGE_URL,
