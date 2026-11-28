@@ -437,8 +437,9 @@ export function Pairing({ flow, reload, fail, restartFor }: { flow: SetupFlowVie
   // `was`: paired already when minted. Then only a pairing time after the mint shows the re-pair; with no time, keep waiting.
   // `ends`: when this code dies by this browser's clock, from the lifetime the channel gave; `minted_at` stays the board's
   // clock, to compare with the service's `paired_at`.
-  const [pair, setPair] = useState<{ code: string; link?: string; minted_at: number; ends: number; was: boolean } | null>(null);
+  const [pair, setPair] = useState<{ code: string; link?: string; link_label?: string; minted_at: number; ends: number; was: boolean } | null>(null);
   const [expired, setExpired] = useState(false);
+  const [stalled, setStalled] = useState<{ observed: string[]; check: string[] } | null>(null);
   // Bumped on each mint: a check that answers after a newer code was minted is about the old one, so it changes nothing.
   const minted = useRef(0);
   // `restartUntil` is the board's report that a saved secret's service is being recreated, on this page's clock: only then is
@@ -465,6 +466,7 @@ export function Pairing({ flow, reload, fail, restartFor }: { flow: SetupFlowVie
       api.setupPaired(flow.module).then(
         (r) => {
           if (minted.current !== no) return false; // a newer code replaced this one while the check was out
+          setStalled(r.stalled ?? null);
           if (!(r.paired && (r.paired_at != null ? ms(r.paired_at) >= pair.minted_at : !pair.was))) return false;
           setPair(null);
           setExpired(false);
@@ -508,6 +510,7 @@ export function Pairing({ flow, reload, fail, restartFor }: { flow: SetupFlowVie
           restartOver();
           setExpired(false);
           minted.current++;
+          setStalled(null);
           setPair({ ...r, ends: Date.now() + (r.expires_in ?? PAIR_TTL_S) * 1000, was: flow.paired });
           return;
         } catch (e) {
@@ -564,12 +567,20 @@ export function Pairing({ flow, reload, fail, restartFor }: { flow: SetupFlowVie
         <div className="setup-pair-link">
           <QrCode text={pair.link} label="Scan to open the pairing link on your phone" />
           <div>
-            <p className="setup-hint">Scan it with your phone's camera, or open it here.</p>
-            <a className="btn primary" href={pair.link} target="_blank" rel="noreferrer">Open</a>
+            <p className="setup-hint">{pair.link_label ? "Open it here, or scan it with your phone. Then send the code above as your message." : "Scan it with your phone's camera, or open it here."}</p>
+            <a className="btn primary" href={pair.link} target="_blank" rel="noreferrer">{pair.link_label ?? "Open"}</a>
           </div>
         </div>
       )}
       <p className="setup-hint">Waiting for you to send the code. It works once, for 15 minutes.</p>
+      {stalled && (
+        <div className="setup-stalled" role="status">
+          <p className="setup-hint">Nothing has paired yet. What we see:</p>
+          <ul>{stalled.observed.map((l) => <li key={l}>{l}</li>)}</ul>
+          <p className="setup-hint">What to check in Slack (we can't see these):</p>
+          <ul>{stalled.check.map((l) => <li key={l}>{l}</li>)}</ul>
+        </div>
+      )}
     </>
   );
 }

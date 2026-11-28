@@ -26,6 +26,8 @@ interface Deps {
   forward?: (e: SourceEvent) => Promise<void>;
   /** The socket's real connection state, for /healthz: connected, or disconnected (and not yet reconnected). */
   onState?: (s: "connected" | "disconnected") => void;
+  /** Every inbound events_api line (its shape only), for the pairing step's "what reached the bot" report. */
+  onIngress?: (line: Record<string, string>) => void;
   log: Logger;
 }
 
@@ -88,11 +90,11 @@ export function listen({ appToken, onEvent, onState, log }: { appToken: string; 
 
 // Persist BEFORE ack: if the insert throws we do not ack, so Slack redelivers; a duplicate
 // event_id is a no-op. Events during a disconnect are lost (accepted; the scout scan covers it).
-export function startSocket({ appToken, store, chat, pair, bind, route, learnDm, tee, forward, onState, log }: Deps): Listener {
+export function startSocket({ appToken, store, chat, pair, bind, route, learnDm, tee, forward, onState, onIngress, log }: Deps): Listener {
   return listen({ appToken, onState, log, onEvent: async (msg) => {
     // Before any filter: "a DM arrived" is observable, whatever the pairing, chat and routing rules then do with it.
     const ingress = ingressLine(msg.type, msg.body);
-    if (ingress) log.info(ingress, "slack event in");
+    if (ingress) (log.info(ingress, "slack event in"), onIngress?.(ingress));
     if (msg.type === "slash_commands" && bind) {
       // Acked at once (Slack allows 3 s); the answer is private to the sender, through the command's response_url.
       await msg.ack().catch(() => undefined);

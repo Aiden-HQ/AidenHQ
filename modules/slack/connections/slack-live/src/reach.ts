@@ -83,6 +83,19 @@ export function once(store: Pick<Store, "getKv" | "setKv">) {
   };
 }
 
+/** What a bot token and an app-level token prove: they are one app (bots.info names the bot's app, which needs the bot scope
+ * users:read that the app's manifest adds: an app made before needs "Update your bot app" and a reinstall), in the workspace
+ * auth.test names. A mismatch names which token is from which app; an unproven pair is refused, never assumed. */
+export async function proveApp(slack: Slack, p: { app_token: string; bot_token: string }): Promise<{ app_id: string; team_id: string; bot_user: string; handle: string }> {
+  const app_id = appIdOf(p.app_token);
+  if (!app_id) throw new Error("the app-level token isn't an app's (xapp-1-<app id>-…)");
+  const auth = await slack("auth.test", p.bot_token).catch((e: Error) => { throw new Error(`Slack didn't accept the bot token (${e.message})`); });
+  const bot = await slack("bots.info", p.bot_token, { bot: String(auth.bot_id ?? "") }).then((r) => r.bot as { app_id?: string } | undefined, (e: Error) => { throw new Error(/missing_scope/.test(e.message) ? "can't tell whether the two tokens are one app: add the bot scope users:read to that Slack app and reinstall it" : `Slack didn't name the bot's app (${e.message})`); });
+  if (!bot?.app_id) throw new Error("Slack didn't name the bot's app, so the two tokens can't be matched");
+  if (bot.app_id !== app_id) throw new Error(`the bot token and the app-level token are from different apps: the bot token is from app ${bot.app_id} (workspace ${String(auth.team_id ?? "?")}), the app-level token from app ${app_id}`);
+  return { app_id, team_id: String(auth.team_id ?? ""), bot_user: String(auth.user_id ?? ""), handle: String(auth.user ?? "") };
+}
+
 interface Worker { agent: string; app_id: string; fp: string; bot_token: string; bot_user: string; listener: Listener; state: "connected" | "disconnected" }
 
 export interface ReachOptions {
@@ -114,16 +127,8 @@ export function reach(o: ReachOptions) {
   const bots = (): Record<string, Target> => Object.fromEntries([...workers.values()].map((w) => [w.bot_user, { to: w.agent, entry: `${APP_ENTRY}${w.app_id}` }]));
 
   async function check(agent: string, p: { app_token: string; bot_token: string }): Promise<{ app_id: string; team_id: string; bot_user: string }> {
-    const app_id = appIdOf(p.app_token);
-    if (!app_id) throw new Error("the app-level token isn't an app's (xapp-1-<app id>-…)");
-    if (app_id === o.instance.app_id) throw new Error("that is the instance's own Slack app: an agent needs an app of its own");
-    const auth = await slack("auth.test", p.bot_token).catch((e: Error) => { throw new Error(`Slack didn't accept the bot token (${e.message})`); });
-    const team_id = String(auth.team_id ?? ""), bot_user = String(auth.user_id ?? "");
-    // Both tokens must be proven one app: bots.info names the bot's app (it needs the bot scope users:read, which the app's manifest
-    // adds: an app made before needs "Update your bot app" and a reinstall). An unproven pair is refused, never assumed.
-    const bot = await slack("bots.info", p.bot_token, { bot: String(auth.bot_id ?? "") }).then((r) => r.bot as { app_id?: string } | undefined, (e: Error) => { throw new Error(/missing_scope/.test(e.message) ? "can't tell whether the two tokens are one app: add the bot scope users:read to that Slack app and reinstall it" : `Slack didn't name the bot's app (${e.message})`); });
-    if (!bot?.app_id) throw new Error("Slack didn't name the bot's app, so the two tokens can't be matched");
-    if (bot.app_id !== app_id) throw new Error("the bot token and the app-level token are from different apps");
+    if (appIdOf(p.app_token) === o.instance.app_id) throw new Error("that is the instance's own Slack app: an agent needs an app of its own");
+    const { app_id, team_id, bot_user } = await proveApp(slack, p);
     // The workspace is the instance bot's: without it known there is nothing to match.
     await o.instance.identity.load().catch(() => undefined);
     if (!o.instance.identity.team) throw new Error("the instance's own bot isn't connected yet, so the workspace can't be checked; it is tried again shortly");
