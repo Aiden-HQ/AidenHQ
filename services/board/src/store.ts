@@ -127,6 +127,11 @@ export class Store {
     return !!this.db.prepare("SELECT 1 FROM meta WHERE substr(key, 1, ?) = ? LIMIT 1").get(prefix.length, prefix);
   }
 
+  /** Every meta row whose key starts with `prefix`, as [key, value]. */
+  metaWithPrefix(prefix: string): [string, string][] {
+    return (this.db.prepare("SELECT key, value FROM meta WHERE substr(key, 1, ?) = ? ORDER BY key").all(prefix.length, prefix) as { key: string; value: string }[]).map((r) => [r.key, r.value]);
+  }
+
   setMeta(key: string, value: string): void {
     this.db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
   }

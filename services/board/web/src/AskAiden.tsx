@@ -12,7 +12,8 @@ import { Button, Face, Kbd, Segmented, SidePanel, faceProps } from "./ui";
 import { ago } from "./util";
 
 const FRONT = "chief-of-staff";
-const STARTERS = ["What needs me today?", "Who's working on what?", "Brief me on yesterday", "Hire a teammate…"];
+// The empty chat's example asks: a schedule in plain words and the library, then the two everyday ones.
+const STARTERS = ["Every weekday at 9, list my overdue tasks", "What can you do?", "What needs me today?", "Hire a teammate…"];
 
 /** The panel's state, outside React: any button, key or page opens it. `chat`: the chat to show ("" = a new one). */
 const store = { open: false, chat: undefined as string | undefined, text: "", onChat: undefined as ((chat: string) => void) | undefined, n: 0, listeners: new Set<() => void>() };

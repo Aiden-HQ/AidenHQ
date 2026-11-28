@@ -20,7 +20,7 @@ import { generateCompose, ownSecrets, subnetFor } from "./compiler/services.ts";
 import { capabilityProblems, conflictProblems, danglingBindings } from "./compiler/bindings.ts";
 import { current, MANIFEST_KEYS, moduleName } from "./compiler/authority.ts";
 import type { Fetch } from "./compiler/sources.ts";
-import { browseMarketplaces, checkout, forkBase, forksOf, hostFetch, marketplaceEntries, OFFICIAL, onFork, pinsOf, remoteModules } from "./compiler/sources.ts";
+import { browseMarketplaces, checkout, forkBase, forksOf, hostFetch, marketplaceEntries, marketplacesOf, OFFICIAL, onFork, pinsOf, remoteModules, THIRD_PARTY, withLibrary } from "./compiler/sources.ts";
 import { effective } from "./compiler/release.ts";
 import { compilePoints } from "./compiler/points.ts";
 import { gateMode } from "../kernel/src/gates.ts";
@@ -49,7 +49,7 @@ const SETTING = /\$\{settings\.([A-Za-z0-9_]+)\}/g;
 // Local modules (the instance repo's modules/<name>/: module.yaml, agents/<key>/AGENTS.md, skills/): the owner's and the
 // agents' own. A closed allowlist of manifest keys (no roles, services, connections, apps or privileged), the fields one of
 // their agents may set (identity included: a local AGENTS.md has no frontmatter), and the fields one of their routines may set.
-export const LOCAL_MODULE_KEYS = ["name", "description", "agents", "routines"];
+export const LOCAL_MODULE_KEYS = ["name", "description", "agents", "routines", "kind", "needs", "uses", "web_search", "group", "sample"];
 /** Team's own pages under #/team/ (the board's parseRoute): no teammate takes one of these keys. */
 const TEAM_PAGES = new Set(["hire", "agents", "modules", "m"]);
 const LOCAL_AGENT_FIELDS = ["name", "description", "reports_to", "model", "reasoning_effort", "timeout_sec", "connections", "max_parallel", "image", "heartbeat", "web_search", "graded", "department", "chat", "skills", "profile", "teammate"];
@@ -215,16 +215,75 @@ export function grantEntry(key: string, a: Obj, routines: Obj = {}) {
   const models = [...new Set(ids.filter((m) => typeof m === "string" && m.trim()).map((m) => m.replace(/^openrouter\//, "")))];
   // What the kernel freezes into each job at admission (kernel/src/admission.ts): the profile, its engine, model and effort, how
   // many of its jobs run at once, and each of its routines' model.
-  const own = Object.entries(routines).filter(([, r]: [string, Obj]) => runs(r) && (r.model || r.reasoning_effort));
+  // A recipe's routine also carries its tools: a run of it gets only those (the kernel's admission).
+  const own = Object.entries(routines).filter(([, r]: [string, Obj]) => runs(r) && (r.model || r.reasoning_effort || r.tools));
   return {
     name: a.name, models, graded: a.graded === true, ...(a.jobcaps?.length ? { jobcaps: a.jobcaps } : {}), ...(a.feedback_for ? { feedback_for: a.feedback_for } : {}),
     profile: a.profile ?? "crew", ...(a.reports_to ? { reports_to: a.reports_to } : {}), ...(a.engine ? { engine: a.engine } : {}), ...(a.engines ? { engines: a.engines } : {}), ...(a.model ? { model: a.model.replace(/^openrouter\//, "") } : {}), ...(a.reasoning_effort ? { effort: a.reasoning_effort } : {}),
-    max_parallel: a.max_parallel ?? 1, ...(a.web_search ? { web_search: a.web_search } : {}), ...(own.length ? { routines: Object.fromEntries(own.map(([k, r]) => [k, { ...(r.model ? { model: r.model.replace(/^openrouter\//, "") } : {}), ...(r.reasoning_effort ? { effort: r.reasoning_effort } : {}) }])) } : {}),
+    max_parallel: a.max_parallel ?? 1, ...(a.web_search ? { web_search: a.web_search } : {}), ...(own.length ? { routines: Object.fromEntries(own.map(([k, r]) => [k, { ...(r.model ? { model: r.model.replace(/^openrouter\//, "") } : {}), ...(r.reasoning_effort ? { effort: r.reasoning_effort } : {}), ...(r.tools ? { tools: r.tools, ...(r.web ? { web: true } : {}) } : {}) }])) } : {}),
     // Teams (expandTeams): the team record's members and routing weights; a member's team record key and repo preferences.
     ...(a.team ? { team: { name: a.team.name, members: a.team.members, weights: a.team.weights } } : {}),
     ...(a.member_of !== undefined ? { member_of: a.member_of, repos: a.repos ?? [] } : {}),
   };
 }
+/** The Library's outcome groups a recipe sits in (module.yaml `group:`). */
+export const RECIPE_GROUPS = ["start-your-day", "code", "follow-ups", "meetings", "week"];
+const RECIPE_SAMPLE_MAX = 400;
+/** A module that isn't one of its own: a recipe (`kind: recipe`) or a plain module (no `kind`). */
+const MODULE_KINDS = ["recipe"];
+
+/**
+ * A recipe (module.yaml `kind: recipe`): exactly one routine and nothing else of its own (no agents, services, apps or
+ * connections), the connection modules it needs (`needs`, `name?` optional), the tools its run calls (`uses`, in the agent grant
+ * shape: `connection: read | [tools]`, `connection?` optional), whether its run searches the web (`web_search: true`; none
+ * otherwise, whatever its agent may), its Library group and a sample of what it sends (required on official). The routine runs
+ * as an existing agent, with only those tools (recipeTools, the kernel's admission).
+ */
+export function recipeShape(name: string, def: Obj, tier: string) {
+  const at = `module ${name}`;
+  if (def.kind == null) {
+    for (const k of ["needs", "uses", "web_search", "group", "sample"]) if (def[k] != null) fail(`${at}: ${k} is a recipe's (kind: recipe)`);
+    return;
+  }
+  if (!MODULE_KINDS.includes(def.kind)) fail(`${at}: kind is recipe, or absent for a module`);
+  for (const k of ["agents", "services", "apps", "connections"]) if (def[k] != null) fail(`${at}: a recipe has no ${k} of its own: it runs one routine as an existing agent`);
+  const routines = Object.keys(def.routines ?? {});
+  if (routines.length !== 1) fail(`${at}: a recipe has exactly one routine (it has ${routines.length})`);
+  if (!Array.isArray(def.needs) || def.needs.some((n: unknown) => typeof n !== "string" || !/^[a-z0-9][a-z0-9-]*\??$/.test(n))) fail(`${at}: needs is a list of connection module names (name? when optional)`);
+  if (!def.uses || typeof def.uses !== "object" || Array.isArray(def.uses) || !Object.keys(def.uses).length) fail(`${at}: uses maps each connection its run calls to read or a list of tools`);
+  for (const [c, g] of Object.entries<unknown>(def.uses)) {
+    if (!/^[a-z0-9][a-z0-9_-]*\??$/.test(c)) fail(`${at}: uses: ${c} isn't a connection name`);
+    if (g !== "read" && !(Array.isArray(g) && g.length && g.every((t) => typeof t === "string" && /^[\w.-]{1,100}$/.test(t)))) fail(`${at}: uses.${c} is read or a list of tools`);
+  }
+  if (def.web_search != null && def.web_search !== true) fail(`${at}: web_search is true (its run searches the web), or absent`);
+  if (def.group != null && !RECIPE_GROUPS.includes(def.group)) fail(`${at}: group is one of ${RECIPE_GROUPS.join(", ")}`);
+  if (def.sample != null && (typeof def.sample !== "string" || def.sample.length > RECIPE_SAMPLE_MAX)) fail(`${at}: sample is text of at most ${RECIPE_SAMPLE_MAX} characters`);
+  if (tier === "official" && !String(def.sample ?? "").trim()) fail(`${at}: an official recipe shows a sample of what it sends (sample:)`);
+}
+
+/**
+ * A recipe routine's tools (compiled `routines.<key>.tools`, the grants table's, the kernel's at admission): its `uses` against
+ * what the agent it runs as holds. `read` is the agent's read tools there; a listed tool the agent doesn't hold fails, naming it;
+ * `connection?` is dropped when the agent holds nothing there.
+ */
+export function recipeTools(key: string, uses: Obj, agent: string, held: Obj, conns: Obj): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [raw, g] of Object.entries<any>(uses)) {
+    const c = raw.replace(/\?$/, "");
+    const mine: string[] = held[c] ?? [];
+    if (!mine.length) {
+      if (raw.endsWith("?")) continue;
+      fail(`routine ${key}: its recipe uses ${c}, but ${agent} holds no ${c} tools`);
+    }
+    const list = g === "read" ? mine.filter((t) => readTools(conns[c]).includes(t)) : g;
+    for (const t of list) if (!mine.includes(t)) fail(`routine ${key}: its recipe uses ${c}.${t}, which ${agent} doesn't hold`);
+    if (!list.length) fail(`routine ${key}: its recipe reads ${c}, but ${agent} holds no ${c} read tools`);
+    out[c] = [...new Set<string>(list)].sort();
+  }
+  return out;
+}
+/** A recipe's schedule as written (its one routine's first schedule, in English), for the Library. */
+const recipeSchedule = (def: Obj) => { const sc = (Object.values<Obj>(def.routines ?? {})[0]?.schedules ?? [])[0]; return typeof sc?.schedule === "string" ? { schedule: sc.schedule } : {}; };
 /** An agent's profile (kernel/src/admission.ts PROFILES): which tools, writes and computer its kernel jobs get. */
 const JOB_PROFILES = ["crew", "engineer", "check", "session"];
 
@@ -401,14 +460,14 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
     const def = readYaml(join(r, "module.yaml"));
     if (def.name !== k.target) fail(`${k.target}: its fork's module.yaml name is ${def.name}`);
     if (def.apps != null || Object.values(def.services?.run ?? {}).some((s: any) => s?.build != null)) fail(`${k.target}: apps and service builds from a fork aren't supported yet`);
-    out.set(k.target, { name: k.target, root: r, def, marketplace: OFFICIAL, tier: "declared", sha: at.sha, source: { url: at.url, path: at.path } });
+    out.set(k.target, { name: k.target, root: r, def, marketplace: OFFICIAL, tier: "unlisted", sha: at.sha, source: { url: at.url, path: at.path } });
   }
   for (const r of remoteModules(instance, { ...fetch, parse: (t: string) => YAML.parse(t) })) {
     const def = r.def as Obj;
     if (out.has(r.name)) fail(`${r.name}@${r.marketplace}: a module named ${r.name} is already installed from ${out.get(r.name)!.marketplace}`);
     if (def.apps != null || Object.values(def.services?.run ?? {}).some((s: any) => s?.build != null)) fail(`${r.name}@${r.marketplace}: apps and service builds from a remote source aren't supported yet`);
     const pinned = pinsOf(instance).find((p) => p.name === r.name && p.marketplace === r.marketplace)?.sha;
-    out.set(r.name, { name: r.name, root: r.root, def, marketplace: r.marketplace, tier: r.tier, sha: r.at.sha, source: { url: r.market.url, path: r.market.path }, ...(pinned ? { pinned } : {}) });
+    out.set(r.name, { name: r.name, root: r.root, def, marketplace: r.marketplace, tier: r.tier, sha: r.at.sha, source: { url: r.market.url, path: r.market.path }, at: r.at, ...(r.author ? { author: r.author } : {}), ...(pinned ? { pinned } : {}) });
   }
   const local = join(instanceDir, "modules");
   for (const name of existsSync(local) ? readdirSync(local).sort() : []) {
@@ -425,6 +484,7 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
     const unknown = Object.keys(m.def).filter((k) => !MANIFEST_KEYS.has(k) && k !== "compose");
     if (unknown.length) fail(`module ${m.name}: unknown module.yaml key${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}`);
     settingRules(m.name, m.def);
+    recipeShape(m.name, m.def, m.tier);
     if (m.tier === "official") requireDocs(m.name, join(m.root, "module.yaml"), m.def);
   }
   return out;
@@ -835,10 +895,19 @@ export function hostDirs(productDir: string, env = process.env) {
   return { work_dir: expand(String(y.work_dir ?? "~/aidenhq-work")), state_dir: expand(String(y.state_dir ?? "~/.local/state/aidenhq-runner")) };
 }
 
-export function compile(productDir: string, instanceDir: string, { revision, bundleState, oldBundle, fetch = hostFetch(productDir), door, workDir = hostDirs(productDir).work_dir, browse = true }: { revision?: string; bundleState?: Obj; oldBundle?: Obj; fetch?: Fetch; door?: Obj; workDir?: string; browse?: boolean } = {}) {
+/** A module's display name ("GitHub", "Google") for owner messages and the Library: its own sign-in's label, else its setup flow's title. */
+function displayName(name: string, def: Obj): string | undefined {
+  const signin = [def.contributes?.["board.signins"] ?? []].flat().find((x: Obj) => x?.id === name);
+  const label = [signin?.label, [def.contributes?.["board.setup_flows"] ?? []].flat()[0]?.title].find((v) => typeof v === "string" && v.trim());
+  return label ? String(label).trim() : undefined;
+}
+
+export function compile(productDir: string, instanceDir: string, { revision, bundleState, oldBundle, fetch = hostFetch(productDir), door, workDir = hostDirs(productDir).work_dir, browse = false }: { revision?: string; bundleState?: Obj; oldBundle?: Obj; fetch?: Fetch; door?: Obj; workDir?: string; browse?: boolean } = {}) {
   const instFile = join(instanceDir, "instance.yaml");
   if (!existsSync(instFile)) fail(`no instance.yaml in ${instanceDir}: set AIDENHQ_INSTANCE_DIR to your instance checkout (see docs/USAGE.md)`);
-  const instance = readYaml(instFile);
+  // The product's default library marketplace (modules/library.json) unless the instance lists its own `library`.
+  const libraryFile = join(productDir, "modules", "library.json");
+  const instance: Obj = withLibrary(readYaml(instFile) ?? {}, existsSync(libraryFile) ? readFileSync(libraryFile, "utf8") : undefined);
   // Owner-built agents were agents/<key>/agent.yaml; they are local modules now, and the old folder is refused (no second path).
   for (const key of existsSync(join(instanceDir, "agents")) ? readdirSync(join(instanceDir, "agents")).sort() : []) {
     if (existsSync(join(instanceDir, "agents", key, "agent.yaml"))) fail(`agents/${key}/agent.yaml: an owner-built agent is a local module now (modules/<name>/module.yaml + agents/<key>/AGENTS.md)`);
@@ -1109,9 +1178,10 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
         if (when != null) fail(`routine ${key}: when isn't allowed`);
         for (const f of Object.keys(r)) if (!LOCAL_ROUTINE_FIELDS.includes(f)) fail(`routine ${key}: ${f} isn't allowed (known: ${LOCAL_ROUTINE_FIELDS.join(", ")})`);
         if (typeof r.agent !== "string" || !r.agent) fail(`routine ${key}: agent is required (the agent it runs as)`);
-        // Setup's identity marker is setup's alone: a routine can't claim another's compiled key.
-        if (/aidenhq:routine:/.test(String(r.description ?? ""))) fail(`routine ${key}: its description may not carry a routine marker`);
       }
+      // Setup's identity marker is setup's alone: a routine can't claim another's compiled key (a recipe's tools key on it).
+      if (/aidenhq:routine:/.test(String(r.description ?? ""))) fail(`routine ${key}: its description may not carry a routine marker`);
+      if (r.tools != null) fail(`routine ${key}: a routine's tools come from its recipe's uses:, never the routine`);
       if (!r.title || routineTitles.has(r.title)) fail(`duplicate routine title: ${r.title}`);
       // "Repeats: …" names the board's own recurring tasks (services/board recurring.ts): setup never takes one for a module's.
       if (String(r.title).startsWith("Repeats: ")) fail(`routine ${key}: a title starting "Repeats: " is the board's, for the owner's recurring tasks`);
@@ -1121,7 +1191,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
       if (when != null && JSON.stringify(when) !== '{"forks":true}' && !(typeof when.module === "string" && Object.keys(when).length === 1)) fail(`routine ${key}: when must be { forks: true } or { module: <name> }`);
       if (when?.forks && !forksOf(instance).length) continue;
       if (when?.module && !enabled.some((n) => n === when.module)) continue;
-      put(paperclip.routines, key, { ...r, tier }, "routine");
+      put(paperclip.routines, key, { ...r, tier, ...(def.kind === "recipe" ? { uses: def.uses, ...(def.web_search ? { web: true } : {}) } : {}) }, "routine");
     }
     for (const app of def.apps ?? []) {
       const { isolation: iso, ...rest } = app;
@@ -1333,6 +1403,16 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   heartbeatRoutines(paperclip, settings, instance.overrides?.agents ?? {}, routineTitles); // before the overrides, which may change their schedules
   appFeedbackRoutines(paperclip, instanceAppDefs, routineTitles, new Set(defaultGrants.flatMap((g) => g.tools)));
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) if (!paperclip.agents[r.agent]) fail(`routine ${key}: agent ${r.agent} is not enabled`);
+  // A recipe's routine: its run's tools, from what its agent holds after every grant (overrides included).
+  for (const [key, r] of Object.entries<Obj>(paperclip.routines)) {
+    if (r.uses == null) { if (r.web != null) fail(`routine ${key}: web comes from its recipe's web_search:, never the routine`); continue; }
+    // A crew agent only (an Engineer's or a session's powers go by profile, beyond any tool list), and on a schedule (an event
+    // routine reads its batch with tools the recipe would have to declare).
+    if ((paperclip.agents[r.agent].profile ?? "crew") !== "crew") fail(`routine ${key}: a recipe runs as a crew agent (${r.agent} is ${paperclip.agents[r.agent].profile})`);
+    if (r.event != null) fail(`routine ${key}: a recipe runs on a schedule, not on events`);
+    r.tools = recipeTools(key, r.uses, r.agent, paperclip.agents[r.agent].enabled_tools ?? {}, paperclip.mcp_servers);
+    delete r.uses;
+  }
 
   // Instance overrides: a fixed set of fields, on things that exist.
   const scheduleOverrides = new Set<string>(); // routines whose schedules an override set: those may still say `cron:` (once, with a warning)
@@ -1391,10 +1471,10 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     if (r.event != null) eventRoutine(key, r, paperclip); // else Paperclip runs it in UTC
     if (r.schedules !== undefined) r.schedules = expandSchedules(key, r.schedules, r.tier !== "official" || scheduleOverrides.has(key), settings.timezone, warnings);
     // Its status when setup creates it (docs/design/quiet-start.md); after that, Paperclip owns pause and resume. A local
-    // module's routines are the owner's and the agents' own, whichever agent they run as: active. An imported (declared)
-    // module's start paused. An official module's routine that declares `status: paused` starts paused whatever quiet start says (the owner resumes it); its scheduled and event routines that declare no status start paused under quiet start (a heartbeat
+    // module's routines are the owner's and the agents' own, whichever agent they run as: active. A third-party (verified,
+    // community, unlisted) module's start paused; the Library's install resumes exactly its routines once applied. An official module's routine that declares `status: paused` starts paused whatever quiet start says (the owner resumes it); its scheduled and event routines that declare no status start paused under quiet start (a heartbeat
     // the instance turned on, or an app's feedback routine, is generated with no tier: active).
-    r.status = r.tier === "declared" || (r.tier === "official" && (r.status === "paused" || (settings.quiet_start === "on" && (r.schedules?.length || r.event != null)))) ? "paused" : "active";
+    r.status = THIRD_PARTY.includes(r.tier) || (r.tier === "official" && (r.status === "paused" || (settings.quiet_start === "on" && (r.schedules?.length || r.event != null)))) ? "paused" : "active";
     // A local routine (the owner's or an agent's own), checked as it ends up after the overrides: at most 20 per agent.
     if (r.tier === "local") {
       localRoutines.set(r.agent, (localRoutines.get(r.agent) ?? 0) + 1);
@@ -1500,15 +1580,19 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   const profile = profileOf(instanceDir, warnings);
   if (profile) paperclip.owner_profile = profile;
   // The kernel first, always on (the board's Settings lists its settings as the kernel's), then every module.
-  const kernelEntry: Obj = { name: "kernel", description: "The kernel: the settings every instance has.", enabled: true, chosen: false, requires: [], agents: [], teammates: [], routines: [], connections: [], apps: [], ...(revision ? { revision } : {}), settings: Object.fromEntries(Object.entries(KERNEL_SETTINGS).map(([k, d]) => [k, { ...("default" in d ? { default: d.default } : {}), ...(d.values ? { values: d.values } : {}), ...(d.required ? { required: true } : {}), ...(d.title ? { title: d.title } : {}), ...(d.install ? { install: true } : {}), ...numberBounds(d), ...(d.doc ? { doc: d.doc } : {}) }])) };
-  const catalog = [kernelEntry, ...[...all.values()].map(({ name, root, def, marketplace, tier, sha, source, pinned }) => ({
+  // Every marketplace the instance reads (the default library included), listed even with nothing in it: the board's Marketplaces rows.
+  const markets = (() => { try { return marketplacesOf(instance).map(({ name, at }) => ({ name, url: at.url, path: at.path, sha: at.sha })); } catch { return []; } })();
+  const kernelEntry: Obj = { name: "kernel", description: "The kernel: the settings every instance has.", enabled: true, chosen: false, requires: [], agents: [], teammates: [], routines: [], connections: [], apps: [], marketplaces: markets, ...(revision ? { revision } : {}), settings: Object.fromEntries(Object.entries(KERNEL_SETTINGS).map(([k, d]) => [k, { ...("default" in d ? { default: d.default } : {}), ...(d.values ? { values: d.values } : {}), ...(d.required ? { required: true } : {}), ...(d.title ? { title: d.title } : {}), ...(d.install ? { install: true } : {}), ...numberBounds(d), ...(d.doc ? { doc: d.doc } : {}) }])) };
+  const catalog = [kernelEntry, ...[...all.values()].map(({ name, root, def, marketplace, tier, sha, source, at, author, pinned }) => ({
     name, description: def.description ?? "", enabled: enabled.includes(name), chosen: chosen.includes(name), requires: def.requires ?? [],
     ...(def.replaces ? { replaces: [def.replaces].flat().map(String) } : {}),
     agents: Object.keys(def.agents ?? {}), routines: Object.keys(def.routines ?? {}), connections: Object.keys(def.connections ?? {}),
     teammates: catalogTeammates(name, root, def, paperclip.agents, departments, faces, warnings),
     apps: (def.apps ?? []).map((a: Obj) => a.name), ...(sha ? { revision: sha } : revision ? { revision } : {}),
     // Where it comes from and its computed tier (spec §6.5): Settings > Modules and the advisories read them.
-    marketplace, tier, ...(source ? { source } : {}), ...(pinned ? { pinned } : {}),
+    marketplace, tier, ...(source ? { source } : {}), ...(at ? { at } : {}), ...(author ? { author } : {}), ...(pinned ? { pinned } : {}),
+    // A recipe (kind: recipe): what the Library shows and the install dialog plans from.
+    ...(def.kind === "recipe" ? { kind: "recipe", needs: def.needs, uses: def.uses, ...(def.group ? { group: def.group } : {}), ...(def.sample ? { sample: String(def.sample) } : {}), ...recipeSchedule(def) } : {}),
     // The board's Settings: each setting's default, allowed values and the comment above it in module.yaml; `setup`, how to set
     // up a module that serves the runner rather than agents' connections (Grafana, ClickHouse).
     settings: settingDefs(join(root, "module.yaml"), def), ...(def.setup ? { setup: String(def.setup).trim() } : {}),
@@ -1522,6 +1606,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     writes: Object.fromEntries(Object.entries(writes).filter(([, w]) => w.module === name).map(([k, w]) => [k, { floor: w.floor, ...(w.panel ? { panel: true } : {}) }])),
     secrets: ownSecrets(def),
     ...(def.setup_flow != null ? { setup_flow: def.setup_flow } : {}),
+    ...(displayName(name, def) ? { label: displayName(name, def) } : {}),
     prompts: promptEntries(name, def, root).map((p) => ({ id: p.id, file: relative(root, p.file) })),
     ...(existsSync(join(root, "README.md")) ? { readme: readFileSync(join(root, "README.md"), "utf8").slice(0, 4096) } : {}),
     defaults: moduleDefaults(def, settings),
@@ -1531,7 +1616,8 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   // remote reads: a validation compile (the kernel's self_change) must not wait on a marketplace's Git host.
   ...(browse ? browseMarketplaces(instance, { ...fetch, parse: (t: string) => YAML.parse(t) }, (m) => warnings.push(m), browseTeammate) : []).map((b) => ({
     name: b.name, description: b.description, enabled: false, chosen: false, requires: b.requires, agents: b.agents, routines: [], connections: [], apps: [],
-    marketplace: b.marketplace, tier: "declared", browse: true, revision: b.revision, source: b.source,
+    marketplace: b.marketplace, tier: b.tier, browse: true, revision: b.revision, source: b.source, at: b.at, ...(b.author ? { author: b.author } : {}), settings: b.settings ?? {},
+    ...(b.kind ? { kind: b.kind, needs: b.needs ?? [], ...(b.group ? { group: b.group } : {}), ...(b.sample ? { sample: b.sample } : {}), ...(b.schedule ? { schedule: b.schedule } : {}) } : {}),
     teammates: b.teammates.map((t) => ({ key: t.key, name: t.name, job: t.job, sample: t.sample, description: t.description, department: deptName(departments, t.department), face: t.face ?? null, first: t.first ?? null })),
   }))];
   // Secrets of channels the owner may not use: created empty when missing so compose starts (compile.ts).
@@ -1837,11 +1923,9 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<s
       if (seen.has(j.name) && JSON.stringify(seen.get(j.name).j) !== JSON.stringify(j)) fail(`module ${name}: journey ${j.name} differs from module ${seen.get(j.name).name}'s (one journey, one declaration)`);
       seen.set(j.name, { name, j });
     }
-    // Its display name ("GitHub", "Google"), for the kernel's owner messages: its own sign-in's label, else its setup flow's title.
-    const signin = [def.contributes?.["board.signins"] ?? []].flat().find((x: Obj) => x?.id === name);
-    const label = [signin?.label, [def.contributes?.["board.setup_flows"] ?? []].flat()[0]?.title].find((v) => typeof v === "string" && v.trim());
+    const label = displayName(name, def);
     const e = {
-      ...(label ? { label: String(label).trim() } : {}),
+      ...(label ? { label } : {}),
       ...(roles.length ? { roles } : {}), ...(facts ? { facts } : {}), ...(stages ? { stages } : {}), ...(journeys ? { journeys } : {}), ...(subscribes ? { subscribes } : {}), ...(privileged.length ? { privileged } : {}), ...(codehost != null ? { codehost } : {}),
       // A module that generates its own `<module>_token` is known to the kernel by it (whoami): its roles are the kernel.* ones it requests, none otherwise.
       ...((def.generated_secrets ?? []).includes(token) ? { token } : {}),

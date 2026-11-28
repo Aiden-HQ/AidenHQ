@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import YAML from "yaml";
 import { FRAME_CSP } from "../../src/module-views.ts";
+import { libraryFlags, libraryRoute } from "./library-mock.ts";
 
 const port = Number(process.env.PORT ?? 3120);
 const now = Date.now();
@@ -385,7 +386,7 @@ const modules = () => [
   moduleRow("github", "Your GitHub orgs and repos, for agents and the code host.", "on", { connections: ["github"] }),
   moduleRow("owner-channel", "How the fleet reaches you.", "on"),
   // Hiring's modules (below): off until a module change for them goes live; a third-party listing is a browse row.
-  ...HIRE.filter((h) => h.module !== "core").map((h) => ({ ...moduleRow(h.module, h.description, hired(h) ? "on" : "off", { agents: [h.key], requires: h.requires }), id: h.id, marketplace: h.marketplace, tier: h.browse ? "declared" : "official", browse: h.browse && !hired(h) })),
+  ...HIRE.filter((h) => h.module !== "core").map((h) => ({ ...moduleRow(h.module, h.description, hired(h) ? "on" : "off", { agents: [h.key], requires: h.requires }), id: h.id, marketplace: h.marketplace, tier: h.browse ? "unlisted" : "official", browse: h.browse && !hired(h) })),
 ];
 
 // Settings the owner saved from a Settings page: filed, applying, then live (the new value shows from the next read).
@@ -814,7 +815,6 @@ function route(method: string, url: URL): [number, unknown] {
     case "/api/apps": return [200, { apps: apps() }];
     case "/api/app-admins": return [200, { apps: [] }];
     case "/api/modules": return [200, { modules: modules(), advisories: [] }];
-    case "/api/modules/browse": return [200, { modules: [{ name: "hiring", id: "hiring", browse: false, description: "Screens candidates and schedules interviews.", marketplace: "aidenhq", tier: "official", adds: ["agent", "app"], installed: false }] }];
     case "/api/marketplaces": return [200, { marketplaces: [{ name: "aidenhq", source: "github:aidenhq/modules", sha: "a1b2c3d", modules: 14, newer: false }] }];
     case "/api/settings": return [200, settingsData()];
     case "/api/settings/changes": return [200, { changes: [...hireChanges(), ...notesChange(), ...settingChanges()] }];
@@ -899,6 +899,7 @@ createServer((req, res) => {
     if (url.searchParams.has("qr")) mock.qr = url.searchParams.get("qr") ?? "missing";
     if (url.searchParams.has("reach")) mock.reach = url.searchParams.get("reach") ?? "full";
     if (url.searchParams.has("slack")) mock.slack = url.searchParams.get("slack") ?? "none";
+    libraryFlags(url.searchParams);
     return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(mock));
   }
   if (url.pathname === "/api/events") {
@@ -925,7 +926,7 @@ createServer((req, res) => {
   req.on("data", (c) => (text += c));
   req.on("end", () => {
     lastBody = text ? JSON.parse(text) : {};
-    const [status, body] = pageRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? viewRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? route(req.method!, url);
+    const [status, body] = libraryRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? pageRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? viewRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? route(req.method!, url);
     setTimeout(() => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body)), url.pathname === "/api/sessions" ? mock.slowSessions || mock.slow : mock.slow);
   });
 }).listen(port, "127.0.0.1", () => console.log(`board mock API on :${port}`));

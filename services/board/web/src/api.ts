@@ -4,7 +4,7 @@ import type { ConnectionsData } from "./connections";
 import type { TimelineEntry } from "../../src/timeline";
 import type { Explanation } from "../../src/explain";
 import type { CatalogModel } from "../../src/model-catalog";
-import type { BrowseModule, GrantConnection, MarketplaceRow, NotifyTestResult, SavedView, TeammateQueue, TeammateReach, TeammateStart, TeammatesList, TrialView, ViewSpec, WorkCard } from "./types";
+import type { BrowseModule, GrantConnection, LibraryPlan, MarketplaceRow, NotifyTestResult, SavedView, ScheduledRow, TeammateQueue, TeammateReach, TeammateStart, TeammatesList, TrialView, ViewSpec, WorkCard } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown, answered?: Response): Promise<T> {
   const res = answered ?? await fetch(path, {
@@ -419,7 +419,7 @@ export const api = {
   create: (title: string, bucket: Bucket, description = "") => call<{ id: string; identifier: string }>("POST", "/api/issues", { title, bucket, description }),
   schedule: (ref: string, body: { date: string; bucket?: Bucket; park?: Bucket } | { clear: true }) =>
     call<{ scheduled: IssueView["scheduled"]; movedNow: boolean }>("POST", `/api/issues/${encodeURIComponent(ref)}/schedule`, body),
-  recurring: (ref: string, body: { action: "set"; schedule: string; repos: string[] } | { action: "pause" | "resume" | "stop" | "run_now" }) =>
+  recurring: (ref: string, body: { action: "set"; schedule: string; repos?: string[] } | { action: "pause" | "resume" | "stop" | "run_now" }) =>
     call<{ recurring: RecurringView | null }>("POST", `/api/issues/${encodeURIComponent(ref)}/recurring`, body),
   addAgent: (ref: string, agent: string, instructions: string) => call<IssueView>("POST", `/api/issues/${encodeURIComponent(ref)}/agents`, { agent, instructions }),
   merge: (ref: string, into: string) => call<{ merged: string; into: string; files: number }>("POST", `/api/issues/${encodeURIComponent(ref)}/merge`, { into }),
@@ -431,7 +431,11 @@ export const api = {
   handbookHistory: (key: string) => call<import("./AgentHandbook").HandbookHistory>("GET", `/api/agents/by-key/${encodeURIComponent(key)}/handbook/history`),
   // Lane E: Browse, marketplaces, an agent's grants, and the setup flows other work adds (a 404 means none).
   browse: (q: string, kind: string) => call<{ modules: BrowseModule[] }>("GET", `/api/modules/browse?${new URLSearchParams({ q, kind })}`),
+  scheduled: () => call<{ scheduled: ScheduledRow[] }>("GET", "/api/scheduled"),
+  runRoutine: (id: string) => call<{ ok: true }>("POST", `/api/routines/${encodeURIComponent(id)}/run`, {}),
   resolveMarketplace: (repo: string) => call<{ sha: string; date: string }>("POST", "/api/marketplaces/resolve", { repo }),
   marketplaces: () => call<{ marketplaces: MarketplaceRow[] }>("GET", "/api/marketplaces"),
+  libraryInstall: (entry: string, digest: string, settings?: Record<string, unknown>) => call<{ change: { identifier: string; record: string } }>("POST", "/api/library/install", { entry, digest, ...(settings ? { settings } : {}) }),
+  libraryPlan: (entry: string, settings?: Record<string, unknown>) => call<LibraryPlan>("GET", `/api/library/plan?${new URLSearchParams({ entry, ...(settings ? { settings: JSON.stringify(settings) } : {}) })}`),
   agentGrants: (key: string) => call<{ connections: GrantConnection[] }>("GET", `/api/agents/by-key/${encodeURIComponent(key)}/grants`),
 };
