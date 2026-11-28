@@ -130,40 +130,55 @@ There is no words-to-cron parser. Cron-to-words exists only in the board UI (`we
 **Tiers.** There is one vocabulary for users: `official` / `verified` / `community`.
 - `official`: computed by compile from the `aidenhq` marketplace, as today.
 - `verified` and `community`: read from the library index at the instance's pinned library sha. Only the library
-  marketplace's `tier` field counts.
+  marketplace's `tier` field counts, and only when the module that actually runs matches the listing's tuple (URL, path,
+  sha). A per-module pin or fork that moves it off that tuple makes it `unlisted` (`scripts/compiler/sources.ts:347`).
+  `marketplaceEntries` reads `tier`, `kind` and `needs` from the library marketplace only; it keeps ignoring extra fields
+  everywhere else.
 - Any other marketplace an owner adds by URL is `unlisted` and shows the same warnings as community. It's the old
   `declared`, renamed for users; the code keeps one internal value per tier.
 - The index is ours, so a claimed tier there is ours too. An author's own `module.yaml` cannot claim a tier.
 
-**Getting listed (owner: PR).** An author opens a PR adding or bumping one entry. CI on the distro repo then:
+**Getting listed (owner: PR).** An author opens a PR adding or bumping one entry. CI on the distro repo then runs from
+trusted workflow code (`pull_request_target`, the base branch's scripts; the candidate tree is fetched as read-only data,
+never executed):
 1. Checks the entry: the schema, the sha is a commit of the URL, the module compiles as a remote module (same loader,
    `scripts/compiler/sources.ts`), and the name is unique.
 2. Runs the AI security audit on the module tree at that sha: code-review's repo audit on the pinned tree, reading for
    exfiltration, credential access, prompt injection in instructions, and outbound sends. Its verdict lands on the PR.
-- Merge needs green CI. A merged entry is `community`.
-- **`verified` (owner):** the audit passes and an Aiden-HQ member applies the `verified` label. That label is what lets
-  the PR set `"tier": "verified"`; a CI check refuses `verified` without it.
-- The member stamp is per sha: a bump drops back to `community` until re-stamped.
+- The audit is a `codex exec` run on GitHub Actions with the distro repo's existing capped `GRADUATE_OPENROUTER_KEY`
+  (call: no new key), model Sol, a fixed audit brief in `library/AUDIT.md`. It posts its verdict as a check bound to the
+  (URL, path, sha) tuple. A failing audit blocks the merge; an AI false positive is answered on the PR like any finding.
+- Merge needs green CI. A merged entry is `community`: "passed the listing audit, not stamped by a member".
+- **`verified` (owner):** the audit passes and an Aiden-HQ member applies the `verified` label. The check accepts
+  `"tier": "verified"` only when the label was applied after the PR's last push by an org member (read from the PR's
+  timeline), so a later push needs a fresh stamp. A bump drops back to `community` until re-stamped.
+- **Takedown:** `library/advisories.json` (the existing advisory format, `kernel/src/advisories.ts`). The kernel reads a
+  marketplace's advisories from its head, not its pin, once a day, so a bad entry reaches every instance within a day:
+  the board shows the advisory, a high/critical one notifies the owner, and the entry is removed from the index in the same
+  PR. Advisories notify; they never uninstall.
 
 **How instances see it.**
-- The product's `modules/marketplace.json` gains `"library": { "url": "https://github.com/Aiden-HQ/aidenhq-distro.git",
-  "path": "library", "sha": "<pin>" }`. Compile adds it as the built-in `library` marketplace on every instance: browse
-  rows for everything, installs by `name@library`.
-- The pin follows the existing marketplace rules: the board's Marketplaces page shows **Update** when a newer commit at
-  least 7 days old exists, writing `marketplaces.library.sha` in `instance.yaml`.
-- A new index entry is therefore visible about 7 days after merge. This is the supply-chain rule, kept on purpose.
-- The launch starters are official, so they don't wait.
+- The product carries a default library marketplace entry (`modules/library.json`: `{ name: library, url, path: library,
+  sha }`, call: its own small file, so `modules/marketplace.json` keeps its plain-string shape). Compile prepends it to the
+  instance's `marketplaces:` list unless the instance lists a `library` itself, in which case the instance's entry wins.
+- The board's Update on the library writes a `library` entry into `instance.yaml` `marketplaces:` with the new sha (the
+  existing marketplace format), which from then on wins over the product default. The resolver still offers only commits
+  at least 7 days old, so a new third-party entry appears about a week after merge: the supply-chain rule, kept on purpose.
+- The product's default pin is set by us when we release (first party, no wait). The launch starters are official, so
+  they don't wait either. The board shows the library row even when the index is empty (the row comes from the marketplace
+  list, not from counting catalog modules).
 
 ### 2. Recipes
 
-A recipe is a module with `kind: recipe` in `module.yaml`, one routine, and nothing else of its own (no agents, no
-services, no apps). Compile enforces that shape for `kind: recipe`. An example:
+A recipe is a module with `kind: recipe` in `module.yaml`, one routine, `needs`, settings, and nothing else of its own
+(no agents, no services, no apps, no connections). Compile enforces that shape for `kind: recipe`. An example:
 
 ```yaml
 name: pr-digest
 kind: recipe
 description: Every weekday morning, a digest of pull requests waiting on you, failing, or stale.
-requires: [github]          # what it needs connected; the board shows "Needs: GitHub"
+requires: [chief-of-staff] # the module of the agent it runs as (module dependency, as today)
+needs: [github]             # connection modules that must be connected; `slack?` = optional, used when connected
 settings:
   # Repositories to cover (owner/name); empty = every repo you were active in this week.
   repos: { title: Repositories, default: [] }
@@ -176,16 +191,24 @@ routines:
       <the instructions: what to read, what to leave out, the exact shape of the message, done condition>
 ```
 
-**Where the official ones live (call).**
-- Official recipes go in `modules/recipes/<name>/`, listed in `modules/marketplace.json` with `source: ./recipes/<name>`.
-  The official loader reads `source` instead of assuming `modules/<name>`.
-- They are not in the default `bundle`, so a user picks them.
+**Where the official ones live (call, per Codex).** `modules/<name>/` like every module; `kind: recipe` is what the
+Library filters on, so no loader change. They are not in the default `bundle`, so a user picks them.
+
+**Needs.** "Connected" is the setup page's one completion rule (`flowDone` in `services/board/src/setup-flows.ts`) for the
+needed module. The Library shows each need as connected or not. **Install is enabled only when every required need is
+connected**; otherwise the button reads "Connect GitHub first" and opens that module's setup flow (call: never an
+installed routine that fails every run). `tasks` and web search are always present and need no entry.
+
+**Output.** A recipe run is a routine run on the Researcher (a Paperclip issue per run, as today). Its instructions end
+with one `notify_owner` message in the owner's channel; the run's issue is closed by the run. No owner task is created.
 
 **One click means on.**
 - A `kind: recipe` routine starts **active** when its module is installed, whatever its tier and whatever `quiet_start`
   says. Installing it is the owner's explicit consent.
 - This is the one exception to `scripts/modules.ts:1394`, written there with this reason.
 - Turning the module off pauses it, as today.
+- Spend: recipe runs count against the install-wide AI cap like every run. The install dialog shows runs per day from the
+  parser, so the owner sees the cost shape before installing.
 
 **Settings.**
 - Every recipe setting has a working default, so install needs no form.
@@ -214,6 +237,9 @@ connections).**
 | Overdue tasks nudge: your board tasks past due | tasks | every weekday at 11:00 |
 
 - `?` marks an optional connection: the recipe works without it and uses it when it's there.
+- Before merge, the builder checks each recipe against the Researcher's actual tools (`modules/chief-of-staff/module.yaml`
+  grants): a recipe that needs a tool the Researcher lacks either gets the read grant added there or is swapped out.
+  After deploy, each starter is run once by hand on our instance (manual, not CI).
 - Each recipe's instructions follow the chief of staff's "Writing for the owner" rules: a phone, at most 5 lines, the
   decision first.
 - Each reports through notify_owner or as a task comment, as the Researcher already does for recurring reports.
@@ -223,10 +249,14 @@ connections).**
 
 This is the owner's "highlight every permission, especially the serious ones".
 
-**What the card shows.**
-- `addsOf` (in `services/board/src/marketplace.ts`) becomes `permissionsOf`. It covers what the module declares, and for
-  each routine **the effective grants of the agent it runs as** (from compile's paperclip config), so a recipe on the
-  Researcher shows what the Researcher can read and send.
+**What the card shows (per Codex: preview the real install).**
+- Opening the dialog asks the board for a preview: a compile of the instance with the entry (and its `requires` closure)
+  added, diffed against the current compile with the compiler's own authority data (`scripts/compiler/authority.ts`, the
+  same lines the apply card shows). It lists new agents, services and images, secrets, write kinds, grants, routines, and
+  **for each routine the resulting grants of the agent it runs as**, so a recipe on the Researcher shows what the
+  Researcher can read and send. `addsOf` is deleted; this is the one permission source.
+- The install change carries the previewed tuple and a digest of the preview; the apply refuses if either changed, and the
+  dialog re-previews.
 - Every line is classed:
   - **serious:** sends or posts as you, write/destructive tools, a service container image, secrets, code-host writes,
     money;
@@ -262,25 +292,28 @@ change. Then:
 - `parseSchedule(text, tz) → { crons: string[], words: string, perDay: number } | { error, examples }`;
 - `describeCron(cron) → words`. `cronText` moves here from `web/src/settings-format.ts`, so there's one describer.
 
-**Accepted input**, case-insensitive, `at`, `on` and `,` optional:
+**Accepted input** (the 15-minute floor is checked on the union of all of a routine's cron lines, as the smallest gap
+between consecutive runs over a week, midnight included), case-insensitive, `at`, `on` and `,` optional:
 - `every day | weekday | weekend | <weekday list> [at <times>]`;
 - `every <N> minutes|hours [on weekdays] [between <h> and <h>]`;
 - `every hour`, `hourly`, `daily`, `weekly on <day>`;
-- `every month on the <Nth>|last day`, `the first Monday of every month`, `every other <weekday>`;
+- `every month on the <Nth>` (1-28), `the first Monday of every month`;
 - times like `8am`, `8:30`, `17:00`, `noon`, `midnight`; several times like `at 5:30, 12:00 and 16:00`;
 - a raw five-field cron, which passes through validated.
 
 **Acceptance cases**, all must parse to the given crons:
 - `every weekday at 8am` → `0 8 * * 1-5`
 - `every 2 hours` → `0 */2 * * *`
-- `every 30 minutes on weekdays between 5:30 and 18:00` → `*/30 5-17 * * 1-5` plus `30 5 * * 1-5`, folded to the minimal
-  list (#1613 case 1)
+- `every 30 minutes on weekdays between 5:30 and 18:00` (end exclusive) → `30 5 * * 1-5`, `*/30 6-17 * * 1-5`
+  (#1613 case 1)
 - `weekdays at 5:30, 12:00 and 16:00` → `30 5 * * 1-5`, `0 12,16 * * 1-5` (#1613 case 2)
-- `every Monday at 9:00`, `the last day of every month at 17:00`, `every 15 minutes`
+- `every Monday at 9:00`, `every month on the 1st at 9:00`, `every 15 minutes`
 
 **Refusals:**
 - anything more often than every 15 minutes (owner) is refused, with the reason;
-- anything cron can't say exactly (e.g. "every 90 minutes", "every other day") is refused with an example of what works.
+- anything cron can't say exactly is refused with an example of what works: "every 90 minutes", "every other day",
+  alternate weeks, the last day of the month (Paperclip's scheduler matches day fields together and can't say it across
+  leap years).
 
 **Multiple crons.** One schedule may need several cron lines.
 - Module and local routines: `schedules` already takes a list.
@@ -289,14 +322,19 @@ change. Then:
   checked by `perDay` from the same parser.
 
 **Where it's used.** There is one path per surface, and each replaces the old input:
-- **module.yaml / overrides:** a schedule entry is `{ schedule: "<English or cron>", timezone?, label? }`; compile parses
-  it. The old `{cron}` form keeps working only because a cron is valid input to `schedule`. Official modules are migrated
-  to `schedule:` in the same PR (call: one field, not two).
+- **module.yaml / overrides / local modules:** a schedule entry is `{ schedule: "<English or cron>", timezone?, label? }`;
+  compile parses it into triggers. `cron:` as a key is removed: official modules move to `schedule:` in the same PR, and
+  compile normalises a legacy `{cron}` in an instance's overrides or local modules once with a warning naming the new key
+  (a raw cron is valid `schedule` text, so the value carries over unchanged). Each expanded trigger gets a stable label
+  (`<label>#<n>`); reconciliation is the one in `scripts/paperclip-diff.ts:158`.
 - **Board repeats** (`recurring.ts`, `Drawer.tsx` Repeats):
   - the three cadence kinds and their form are replaced by one text field, "When should it run?", with a live preview
     ("Mon-Fri at 8:00 AM · next: Mon 1 Dec, 8:00 · 1 run a day");
-  - the stored row keeps `{schedule text, crons}`;
-  - existing rows are rewritten once into text, and the old cadence code is deleted.
+  - the stored row keeps `{schedule text, crons}`; next run is the earliest enabled trigger's `nextRunAt`;
+  - existing rows are rewritten once to their current cron as text (so month anchors don't shift), and the old cadence
+    code is deleted;
+  - trigger edits reuse the paperclip-diff reconciliation, one edit per task at a time, and reconcile while paused, so a
+    retry never leaves half a schedule or a second routine.
 - **Agent page routine field** (`SettingsAgents.tsx`) and the **module page**: the same text field and preview, replacing
   the raw cron input.
 - **Tools:**
@@ -306,38 +344,38 @@ change. Then:
 
 **Aiden from chat.** "Every weekday at 8, summarise my GitHub":
 - Today Aiden makes a task and waits for the owner to reply on it with the schedule.
-- New: Aiden's `task_create` takes `recurring: { schedule, owner_words: <chat comment id> }`. The owner's own chat message
-  is the authority, the same mechanism as `task_relay_owner_words`.
-- The tool refuses unless that comment is the owner's and the schedule text came from it.
+- New: Aiden's `task_create` takes `recurring: { owner_words: <chat comment id> }`. The board verifies the comment is the
+  owner's (the original-message check at `services/board/src/app.ts:1285`), **parses the schedule out of that message
+  itself** (the parser's find mode), and uses the message as the task's brief source and the idempotency key, so a retry
+  finishes the same task. The schedule is validated before the task is created. It's the same board repeat path as the
+  form: one path.
 - Aiden replies with the schedule in words and the next run, plus a "Change time" action.
 - Handbook text: chief-of-staff Delegating step 1, in positive wording.
 
 ### 5. Aiden suggests recipes (owner)
 
-- **A `library` tool on the aidenhq MCP surface Aiden already uses** (tasks MCP, read-only). It lists catalog entries
-  (recipes first) with tier, summary, needs, whether each fits the instance's connections, and whether it's installed.
-  It reads `config/modules.json`.
-- **Trigger: the existing "connection set up" state.** Per aiden-f6, the connect flows end by marking the setup flow
-  done, with no chat message.
-  - The kernel already emits an event for that change. The builder confirms which one.
-  - An event routine on Aiden, "New connection: suggest recipes", runs once per newly connected module.
-  - It sends one chat message with 2-3 fitting, not-installed recipes as `actions` buttons ("Install PR digest", "Not
-    now").
-  - An install button files the install change through the existing path.
-  - No message when nothing fits.
+- **A Library section in `fleet_catalog`** (per Codex; tasks MCP, read-only, its existing untrusted-text handling). It
+  lists catalog entries (recipes first) with tier, summary, needs and whether each is connected, and whether it's
+  installed. The board's Library page and Aiden read the same projection.
+- **Trigger: the existing "connection set up" state** (per aiden-f6, the connect flows only mark the setup flow done).
+  - A board-server observer evaluates `flowDone` for each connection module on a timer and at startup, and records each
+    newly done one under a durable key (`library_suggested:<module>`, board store), so it fires once per connection,
+    survives restarts and works with the board closed.
+  - For a new one with 2-3 fitting, not-installed recipes, it posts one message to Aiden's owner chat (as Aiden, not as
+    the owner) listing them, each with a structured **Install** action that opens the Library's install dialog for that
+    entry (`#/fleet/library?entry=<name>@<marketplace>`), plus "Not now". Nothing fits: no message.
+  - Not a routine, so quiet start doesn't silence it and it costs no model call.
 - **"What can you do?" / "what else?":** Aiden answers from `library`, in a skill `library` (positive wording), listed on
   the chief of staff.
 
 ### 6. aidenhq.ai `/library` (aidenhq-distro)
 
-**Generation.**
-- `web/library.mjs` runs from `web/build.sh`. It writes `site/library/index.html` and `index.md` (its markdown twin, as
-  every page has) from:
-  - `library/marketplace.json` (community and verified);
-  - `library/official.json`, a snapshot of the official catalog's modules and recipes (name, description, kind, needs,
-    schedule words).
-- `official.json` is regenerated by the release job from the product at the release's pinned sha (it already checks out
-  the product). It's committed with the release manifest, so the site never drifts from what installs.
+**Generation (per Codex).**
+- `web/library.mjs` runs from `web/build.sh` and writes `web/public/library/index.html` and `index.md` (also fed into
+  `llms-full.txt`) from:
+  - `library/marketplace.json` (community and verified), each entry's `module.yaml` read at its sha;
+  - the official modules at the **latest graduated release's** product sha (`releases/` plus `RELEASE_READ_TOKEN`, which
+    the site job already can use), so the site lists only what installs today. Nothing generated is committed.
 
 **The page.**
 - Tier filter, Recipes/Modules tabs, each entry's needs and default schedule in words.
@@ -362,11 +400,26 @@ change. Then:
 
 ## PRs (call)
 
+0. **aidenhq-distro first:** an empty, validated `library/marketplace.json`, `advisories.json`, `CONTRIBUTING.md`,
+   `AUDIT.md` and the listing CI. Its merge sha is the product's first library pin.
 1. **AidenHQ:** parser plus every schedule surface, recipe kind plus loader `source` plus permissions plus the Library
    page, the `library` tool, Aiden's suggestion routine and chat path, and the 15 recipes. This is one PR (about 2-3k
    lines), split by area if it grows past that: schedules, then library and recipes.
-2. **aidenhq-distro:** `library/` (index, CONTRIBUTING, CI checks plus the audit job), `/library` page generator, header
-   link, `/modules` redirect, `official.json` in the release job. This merges after (1), because its pin comes from (1).
+2. **aidenhq-distro:** `/library` page generator, header link, `/modules` redirect. It merges after (1) graduates, since
+   the page reads the official recipes from the graduated release. (0) and (2) may be one PR if (1) lands first; the
+   order is index → product → site.
+
+## Review outcomes (builder check + Codex, 2026-11-28)
+
+Taken: recipes in `modules/<name>/`; Library in `fleet_catalog`; site built from the graduated release; install preview
+from a real compile with tuple binding; tier bound to the exact tuple and a post-push member stamp; schedule fixes (end
+exclusive, union floor, no last-day or alternate weeks); legacy migration without shifted runs; chat schedule parsed from
+the owner's message server-side; a durable once-per-connection observer instead of an event routine; index-first order;
+per-recipe tool check and a manual run of each starter.
+
+Not taken: Codex's "land the product once the index pin is 7 days old". The 7-day rule protects instances from
+third-party commits the board offers; the product's default pin is our own first-party release choice, like the product
+pin itself.
 
 ## Left to the builder
 
