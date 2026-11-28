@@ -203,7 +203,7 @@ export function createMcp(d: McpDeps) {
           safe("connections", unavailable, () => call("GET", "/api/settings/connections")),
           safe("settings", unavailable, () => call("GET", "/api/settings")),
           safe("setup", unavailable, async () => (await d.setupStates()).filter((f) => !f.done && !f.dismissed)),
-          safe("model", unavailable, () => call("GET", "/api/welcome")),
+          safe("model", unavailable, () => call("GET", "/api/model-state")),
         ]);
         const pending = ((approvals?.approvals ?? []) as any[]).filter((a) => a.state === "pending");
         const failing = ((apps?.apps ?? []) as any[]).filter((a) => !a.healthy && ["unhealthy", "failed"].includes(a.state));
@@ -212,7 +212,7 @@ export function createMcp(d: McpDeps) {
         // The setup page's own verdict (not done, not dismissed), so a connected module is never listed.
         const todo = [...down, ...(setup ?? []).map((f) => ({ module: f.module, problem: f.title, link: `${ctx.origin}/#/setup/${f.module}` }))];
         // The model provider's own state: "quota" (a plan limit, inference paused until it resets) or "auth" (a lost sign-in: reconnect on the model step in Settings).
-        const modelState: string | null = welcome?.modelState ?? null;
+        const modelState: string | null = welcome?.model_state ?? null;
         const modelLine = modelState === "quota" ? " The model plan's usage limit is reached: model calls are paused until it resets." : modelState === "auth" ? " The model sign-in expired or was revoked: reconnect it in Settings." : "";
         const text = `${needs?.counts?.needs_you ?? 0} waiting on you, ${pending.length} pending cards, ${failing.length} apps failing, ${todo.length} to set up or fix.${modelLine}`;
         return out(text, { needs_you: needs ?? {}, approvals_pending: pending.length, approvals: (pending.slice(0, 10).map(cardRow(ctx.origin))) as object[], apps_failing: failing, setup_todo: todo, instance: settings?.instance ?? null, model_state: modelState, unavailable });

@@ -31,7 +31,8 @@ export function createModelStep(o: {
   /** Signed in, its probe passed and the step finished (latched), or an install from before the model step whose key checked out. */
   const ready = (): boolean => {
     const s = o.gw.provider();
-    return Boolean(s.ready) || Boolean(signin(s.provider)?.signedIn());
+    const x = signin(s.provider);
+    return Boolean(s.ready) || Boolean(x && !confirms(x) && x.signedIn());
   };
   /** A provider needs its picks confirmed (a plan's models are the account's own) and its privacy notice acknowledged before the step finishes. */
   const confirms = (x: Signin) => adapter(x.id)?.billing === "plan" || Boolean(x.privacy);
@@ -39,7 +40,11 @@ export function createModelStep(o: {
   async function suggest(id: string) {
     const a = adapter(id)!;
     const models = await a.catalog().catch(() => [] as Awaited<ReturnType<Adapter["catalog"]>>);
-    return { picks: a.suggest(models), models: models.filter((m) => m.tools).map((m) => m.id) };
+    const ids = models.filter((m) => m.tools).map((m) => m.id), picks = a.suggest(models);
+    // A reconnect starts from the owner's saved picks, where the account still lists them.
+    const saved = o.gw.provider().picks[id];
+    for (const r of ["default", "checker"] as const) if (saved?.[r]?.model && (!ids.length || ids.includes(saved[r].model))) picks[r] = saved[r];
+    return { picks, models: ids };
   }
 
   /** Once the step is finished, only the chosen provider may be signed in again: another is a switch (Settings). */

@@ -30,7 +30,7 @@
 #   ops/setup.sh --config person.env --dry-run         print what it would do; changes nothing
 # person.env (KEY=value, read here, never printed): OWNER_NAME, OWNER_EMAIL, TIMEZONE (required); AIDENHQ_USER (default
 # the sudo user), COMPANY_NAME (work), MODULES (google), OPENROUTER_MANAGEMENT_KEY + OPENROUTER_LIMIT_USD (100) or
-# OPENROUTER_KEY (neither is required: without one the setup page asks for the provider, ChatGPT, Claude or OpenRouter), GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET (optional: a Desktop-app OAuth client you already have; otherwise the board's Google setup asks), TS_AUTHKEY (tailnet join key),
+# OPENROUTER_KEY (neither is required: without one the setup page asks for the provider), GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET (optional: a Desktop-app OAuth client you already have; otherwise the board's Google setup asks), TS_AUTHKEY (tailnet join key),
 # TS_APPS_AUTHKEY (the apps' own tailnet node: a reusable, tagged, pre-authorized key; docs/setup.md),
 # BOARD_HOST (default: this VM's tailnet name), PAPERCLIP_PASSWORD
 # (with --restore: the old VM's paperclip_owner_password; otherwise one is generated), TIMEOUT_MINUTES
@@ -674,7 +674,7 @@ if [ -z "$(read_secret openrouter_key)" ]; then
   elif [ -n "$(cfg OPENROUTER_MANAGEMENT_KEY)" ]; then
     say "OpenRouter key: a new one for $U, limit \$$LIMIT a month"
     as_user OPENROUTER_MANAGEMENT_KEY="$(cfg OPENROUTER_MANAGEMENT_KEY)" AIDENHQ_SECRETS_DIR="$SECRETS" node "$REPO/scripts/openrouter-key.ts" create "aidenhq-$U" "$LIMIT"
-  else say "Model: none given (the setup page asks which provider: ChatGPT, Claude or OpenRouter)"; fi
+  else say "Model: none given (the setup page asks for the provider)"; fi
 fi
 # The one provider chosen here is an OpenRouter key; ChatGPT and Claude sign in on the setup page. Fail now on a rejected key, not
 # after an apply that waits minutes per agent. (A dry run only says what it would check.)

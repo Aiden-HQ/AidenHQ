@@ -24,6 +24,8 @@ export function costReport(gateway: { url: string; token: string } | undefined):
 export interface SpendSummary {
   day: string;
   month: string;
+  /** The provider's pause apart from the model step's ready: a plan limit ("quota") or a lost sign-in ("auth"). */
+  model_state?: "ready" | "quota" | "auth";
   /** How the active provider bills: "plan" is an estimate the user's plan pays. Absent when no provider is enabled. */
   billing?: "metered" | "plan";
   install: { day: { spent: number; cap: number }; month: { spent: number; cap: number } };

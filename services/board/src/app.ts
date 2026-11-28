@@ -1737,6 +1737,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     },
     {
       method: "GET",
+      path: /^\/api\/model-state$/,
+      handle: async () => ({ model_state: (await spendSummary(opts.gateway))?.model_state ?? null }),
+    },
+    {
+      method: "GET",
       path: /^\/api\/board$/,
       handle: () => served("board", async () => {
         const inv = await inventory();

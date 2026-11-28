@@ -859,12 +859,12 @@ kernelInputs() {
   elif gh="$(jq -c '{github: (.modules // {} | has("github"))}' "$mods_file" 2>/dev/null)" && [ -n "$gh" ]; then printf '%s\n' "$gh"
   else echo "unreadable $mods_file $(date +%s%N)"
   fi
-  # The model providers' adapters, which the kernel imports at start from the compiled table (config/providers.json), with
-  # everything each imports.
+  # The model providers' adapters and sign-ins, which the kernel imports at start from the compiled table (config/providers.json),
+  # with everything each imports.
   local prov="${AIDENHQ_CONFIG_DIR:-config}/providers.json" a
   if [ ! -f "$prov" ]; then echo "no providers.json"; return 0; fi
   sha256sum "$prov" || { echo "unreadable $prov $(date +%s%N)"; return 0; }
-  for a in $(jq -r '.[] | .dir + "/" + .adapter' "$prov" 2>/dev/null || echo "unreadable"); do
+  for a in $(jq -r '.[] | .dir + "/" + .adapter, (select(.signin) | .dir + "/" + .signin)' "$prov" 2>/dev/null || echo "unreadable"); do
     code="$(node scripts/imports.ts "$a")" || { echo "unlisted $a $(date +%s%N)"; continue; }
     # shellcheck disable=SC2086 # repo paths, one word each
     sha256sum -- $code || echo "unreadable $a $(date +%s%N)"

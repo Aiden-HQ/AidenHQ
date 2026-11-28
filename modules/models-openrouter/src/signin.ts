@@ -51,8 +51,10 @@ export async function checkModel(key: string, o: { model: string; upstream?: str
     body: JSON.stringify({ model: o.model, input: "Say OK.", max_output_tokens: 16, provider: { zdr: true } }),
     signal: AbortSignal.timeout(30_000),
   }).catch(() => undefined);
-  await r?.body?.cancel().catch(() => {});
-  return r?.ok ? "ok" : r?.status === 402 ? "no_credit" : "error";
+  if (!r?.ok) { await r?.body?.cancel().catch(() => {}); return r?.status === 402 ? "no_credit" : "error"; }
+  // A usable reply: a completed response, not a failed or empty generation.
+  const j = (await r.json().catch(() => ({}))) as { status?: unknown; error?: unknown };
+  return j.error || (j.status !== undefined && j.status !== "completed") ? "error" : "ok";
 }
 
 /** The vault's model key (the module's provided secret). */
