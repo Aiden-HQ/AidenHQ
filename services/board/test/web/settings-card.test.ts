@@ -99,6 +99,34 @@ describe("a settings card's numeric rows", () => {
     await type(el, "Daily spend limit", "100001");
     expect(el.textContent).toContain("at most 100,000");
   });
+  it("a bounded number with no value or default (a marketplace module) is a number input and files a number, not text", async () => {
+    const sent: unknown[] = [];
+    stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") sent.push(JSON.parse(String(init.body)));
+      return { ok: true, status: 200, text: async () => JSON.stringify(path.includes("/changes") ? { changes: [] } : { identifier: "WOR-903" }) };
+    }));
+    const port = row({ key: "http_port", title: "HTTP port", module: "ports", value: null, set: false, min: 1, max: 65_535, whole: true });
+    const el = document.createElement("div");
+    document.body.append(el);
+    root = createRoot(el);
+    await act(async () => root!.render(createElement(ChangesScope, { onSignIn: () => {}, children: createElement(SettingsCard, { rows: [port] }) })));
+    const input = el.querySelector<HTMLInputElement>("input[aria-label='HTTP port']")!;
+    // The declaration's bounds make it a number with nothing to read the type from: a text field would send "5" to compile.
+    expect(input.type).toBe("number");
+    const set = async (v: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, v);
+      await act(async () => void input.dispatchEvent(new Event("input", { bubbles: true })));
+    };
+    // Its declared range holds it, as compile would.
+    await set("1.5");
+    expect(el.textContent).toContain("Needs a whole number");
+    expect(saveButton(el)!.disabled).toBe(true);
+    await set("8080");
+    expect(saveButton(el)!.disabled).toBe(false);
+    await act(async () => void saveButton(el)!.click());
+    // The number goes as a number: the string "8080" would fail the apply after the owner's Save.
+    expect(sent).toEqual([{ changes: [{ kind: "setting", key: "http_port", value: 8080 }] }]);
+  });
   it("locks every control (segmented included) from Save until the change is live, so no edit is dropped", async () => {
     const seg = row({ key: "autonomy", title: "Autonomy", value: "off", default: "off", values: ["off", "tier0", "full"] });
     let release: (v: unknown) => void = () => {};

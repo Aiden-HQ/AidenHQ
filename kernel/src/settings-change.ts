@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import YAML from "yaml";
 import { urlSettingProblem } from "../../services/shared/url-setting.ts";
-import { numberProblem } from "../../services/shared/number-setting.ts";
+import { hasBounds, numberProblem } from "../../services/shared/number-setting.ts";
 import { teammateNameProblem } from "../../services/shared/teammate-name.ts";
 import { MEMORY_MAX, compile } from "../../scripts/modules.ts";
 import { loadInputs } from "../../scripts/compiler/inputs.ts";
@@ -168,8 +168,8 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       if (def?.values && each.some((v) => !def.values.includes(v))) refuse(`${c.key}: one of ${def.values.join(", ")}`);
       if (def?.type === "url" && urlSettingProblem(c.value, def.host)) refuse(`${c.key}: ${urlSettingProblem(c.value, def.host)}`);
       // A number's declared range (min, max, whole, exclusiveMin): the same rule compile applies, so a value refused here is the
-      // one that would fail the apply.
-      if (def && typeof c.value === "number" && (def.min !== undefined || def.max !== undefined || def.whole || def.exclusiveMin)) {
+      // one that would fail the apply. A declared number sent as text is refused here as not a number, never skipped.
+      if (def && hasBounds(def)) {
         const problem = numberProblem(c.value, def);
         if (problem) refuse(`${c.key} must be ${problem}`);
       }

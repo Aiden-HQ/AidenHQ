@@ -153,6 +153,9 @@ test("a number is refused outside its declared range here, as compile refuses it
   assert.throws(() => checkTyped({ kind: "setting", key: "spend_day_usd", value: 100_001 }, src), /at most 100,000/);
   assert.throws(() => checkTyped({ kind: "setting", key: "computers_max", value: 1.5 }, src), /whole number/);
   assert.throws(() => checkTyped({ kind: "setting", key: "computers_max", value: 0 }, src), /1 to 64/);
+  // A declared number sent as text is refused here as not a number, never skipped: compile would fail the apply otherwise.
+  assert.throws(() => checkTyped({ kind: "setting", key: "computers_max", value: "8" }, src), /must be a number/);
+  assert.throws(() => checkTyped({ kind: "setting", key: "spend_day_usd", value: "25" }, src), /must be a number/);
 });
 
 test("an agent writes a structured setting its module names its role a writer of, on its own task, and nothing else", async () => {

@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { hasBounds, numberProblem } from "../../src/number-setting";
 import { urlSettingProblem } from "../../src/url-setting";
-import { parseInput, settingSummary, settingTitle } from "./settings-format";
+import { isNumberSetting, parseInput, settingSummary, settingTitle } from "./settings-format";
 import { ChangeProgress, IN_FLIGHT, useChanges } from "./settings-ui";
 import type { SettingChange, SettingRow } from "./types";
 import { Button, Checks, Disclosure, FieldRow, Input, Segmented, Select } from "./ui";
@@ -54,14 +54,14 @@ const typed = (s: SettingRow, o: RowOpts, draft: unknown): unknown => {
   if (holdsValue(s, o)) return draft;
   const text = String(draft ?? "");
   // An emptied number is no number (Number("") is 0): it stays a problem until the owner types one.
-  return typeof effective(s) === "number" && !text.trim() ? NaN : parseInput(s, text);
+  return isNumberSetting(s) && !text.trim() ? NaN : parseInput(s, text);
 };
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? "") === JSON.stringify(b ?? "");
 
 function problemOf(s: SettingRow, o: RowOpts, next: unknown): string | null {
   if (holdsValue(s, o)) return null;
   if (s.type === "url") return next === "" ? null : urlSettingProblem(next, s.host);
-  if (typeof effective(s) === "number") {
+  if (isNumberSetting(s)) {
     // The setting's own declared range (min, max, whole, exclusiveMin) unless the row overrides it (a card's own bound): the
     // rule is the compiler's (src/number-setting.ts), so a value the card lets through never fails the apply.
     const bounds = o.min !== undefined || o.max !== undefined ? { min: o.min, max: o.max } : hasBounds(s) ? s : { min: 0 };
@@ -86,7 +86,7 @@ function Control({ s, o, value, set, disabled, invalid }: { s: SettingRow; o: Ro
     return values.length <= 4 ? <Segmented value={String(value)} label={name} options={options} onChange={pick} disabled={disabled} /> : <Select value={String(value)} options={options} onChange={pick} disabled={disabled} aria-label={name} />;
   }
   if (isStructured(s)) return <span className="st-readonly" title="A map: its feature page edits it, or ask Aiden.">{settingSummary(effective(s))}</span>;
-  const numeric = typeof effective(s) === "number";
+  const numeric = isNumberSetting(s);
   return (
     <span className="st-numfield">
       {o.prefix && <span className="st-prefix">{o.prefix}</span>}

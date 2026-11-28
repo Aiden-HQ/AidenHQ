@@ -24,7 +24,7 @@ writeFileSync(
     routines: { digest: { title: "Digest" } },
   }),
 );
-writeFileSync(join(dir, "modules.json"), JSON.stringify([{ name: "github", enabled: true, settings: { maintainer_repos: { default: [], entry: "repo", pattern: "^[\\w.-]+/[\\w.-]+$" } } }, { name: "glean", enabled: true, settings: { glean_mcp_url: { default: "", type: "url", host: "*.glean.com" } } }, { name: "core", enabled: true, settings: { grading: { default: "on", values: ["on", "off"] }, ignore_repos: { default: [], pattern: "^[\\w.-]+/[\\w.-]+$" } } }, { name: "kernel", enabled: true, settings: { spend_day_usd: { default: 50, min: 0, max: 100_000, exclusiveMin: true }, computers_max: { default: 8, min: 1, max: 64, whole: true } } }]));
+writeFileSync(join(dir, "modules.json"), JSON.stringify([{ name: "github", enabled: true, settings: { maintainer_repos: { default: [], entry: "repo", pattern: "^[\\w.-]+/[\\w.-]+$" } } }, { name: "glean", enabled: true, settings: { glean_mcp_url: { default: "", type: "url", host: "*.glean.com" } } }, { name: "core", enabled: true, settings: { grading: { default: "on", values: ["on", "off"] }, ignore_repos: { default: [], pattern: "^[\\w.-]+/[\\w.-]+$" }, http_port: { min: 1, max: 65_535, whole: true } } }, { name: "kernel", enabled: true, settings: { spend_day_usd: { default: 50, min: 0, max: 100_000, exclusiveMin: true }, computers_max: { default: 8, min: 1, max: 64, whole: true } } }]));
 process.env.BOARD_PAPERCLIP_CONFIG = join(dir, "paperclip.yaml");
 process.env.BOARD_MODULES_FILE = join(dir, "modules.json");
 writeFileSync(join(dir, "grants.json"), JSON.stringify({ agents: { pe: { key: "fleet-engineer", roles: ["platform-engineer"], tools: {} } } }));
@@ -75,6 +75,10 @@ describe("POST /api/settings/change", () => {
     expect(await post({ changes: [{ kind: "setting", key: "computers_max", value: 1.5 }] })).toMatchObject({ status: 400, body: { error: expect.stringContaining("whole number") } });
     expect(await post({ changes: [{ kind: "setting", key: "computers_max", value: 65 }] })).toMatchObject({ status: 400, body: { error: expect.stringContaining("1 to 64") } });
     expect((await post({ changes: [{ kind: "agent", agent: "fleet-engineer", field: "heartbeat", value: 4 }] })).status).toBe(400);
+    // A number a module declares bounds for but gives no default (a marketplace module): its value is a number, not text, so a
+    // card or an agent sending "5" is refused here rather than filed and failed by compile after the owner's Save.
+    expect(await post({ changes: [{ kind: "setting", key: "http_port", value: "5" }] })).toMatchObject({ status: 400, body: { error: expect.stringContaining("must be a number") } });
+    expect((await post({ changes: [{ kind: "setting", key: "http_port", value: 70_000 }] })).status).toBe(400);
     // An empty entry in a list fails the setting's pattern the same way compile checks it (`[]` empties the list).
     expect(await post({ changes: [{ kind: "setting", key: "ignore_repos", value: ["acme/probe", ""] }] })).toMatchObject({ status: 400, body: { error: expect.stringContaining("must match") } });
     // A list of entries keeps its maps: a bare name over one would drop its fields, and an entry must be a repo.

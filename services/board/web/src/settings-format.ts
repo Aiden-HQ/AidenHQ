@@ -1,5 +1,6 @@
 // Settings in the owner's words: a schedule's cron as "weekdays 8:45 AM", a model id as its short name, a change as the exact
 // instance.yaml lines it asks for. Pure, so it is tested without a browser (test/settings-format.test.ts).
+import { hasBounds } from "../../src/number-setting";
 import { clockText } from "./time-format.js";
 import type { AgentSettings, SettingChange, SettingRow } from "./types.js";
 
@@ -143,10 +144,17 @@ export function changeLines(ch: SettingChange, was: unknown): { path: string; fr
 }
 
 
+/**
+ * Whether a row is a number: its own value or default is one, or its declaration bounds it (`min`/`max`/`whole`/`exclusiveMin`).
+ * The declaration counts too, so a bounded number with no default and no value is still a number input that parses as one
+ * (a marketplace module may declare one), never a text field whose "5" would reach compile as a string.
+ */
+export const isNumberSetting = (s: SettingRow) => typeof (s.default ?? s.value) === "number" || hasBounds(s);
+
 /** A setting row's value as the change sends it: the input's text back to the setting's type. */
 export function parseInput(s: SettingRow, text: string): unknown {
   const like = s.default ?? s.value;
-  if (typeof like === "number") return Number(text);
+  if (isNumberSetting(s)) return Number(text);
   if (Array.isArray(like)) return text.split(",").map((x) => x.trim()).filter(Boolean);
   if (typeof like === "boolean") return text === "true";
   return text.trim();
