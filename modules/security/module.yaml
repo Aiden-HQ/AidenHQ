@@ -67,7 +67,7 @@ routines:
     description: |
       Today is {{date}}. The scanner finished a pass (or this is the daily check). Follow "Each run" in your handbook:
       triage the new src_security rows since your cursor, verify each new high or critical finding, file fix tasks
-      (deduplicated by finding), alert the owner on confirmed high or critical, then close this task with counts.
+      (deduplicated by finding), tell the owner only what is theirs — a clean triage sends nothing and logs its posture for the Fleet Ops digest — then close this task with counts.
     concurrency: coalesce_if_active
     webhook: true # fired by security-scanner after a pass that wrote anything
     webhook_base: http://paperclip:3100 # the scanner calls it from inside the compose network
