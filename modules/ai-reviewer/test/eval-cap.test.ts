@@ -29,7 +29,8 @@ let server: http.Server, base = "", dir = "";
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), "eval-cap-"));
   // Every call is past the install's daily limit: the gateway's answer when the day's spend is used up.
-  server = http.createServer((req, res) => { req.resume(); req.on("end", () => res.writeHead(402, { "content-type": "application/json" }).end(JSON.stringify({ error: { type: "cap_reached", message: "spend cap reached: the install's daily limit, $0.30 of $0.20 (settings.spend_day_usd); the owner can raise it in Settings" } }))); });
+  const roles = { billing: "metered", roles: { default: { model: "~deepseek/deepseek-flash-latest" }, checker: { model: "~openai/gpt-luna-latest" } } };
+  server = http.createServer((req, res) => { req.resume(); req.on("end", () => req.url?.endsWith("/provider") ? res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(roles)) : res.writeHead(402, { "content-type": "application/json" }).end(JSON.stringify({ error: { type: "cap_reached", message: "spend cap reached: the install's daily limit, $0.30 of $0.20 (settings.spend_day_usd); the owner can raise it in Settings" } }))); });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
 });

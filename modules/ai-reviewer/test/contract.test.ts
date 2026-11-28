@@ -22,14 +22,17 @@ before(async () => {
   gateway = await listen(async (req, res) => {
     let body = "";
     for await (const c of req) body += c;
+    // The provider's roles (once per review), then the Responses stream.
+    if (req.method === "GET") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ billing: "metered", roles: { checker: { model: "~openai/gpt-luna-latest" }, default: { model: "~deepseek/deepseek-flash-latest" } } }));
     calls.push({ auth: req.headers.authorization, ...JSON.parse(body) });
-    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answers.shift()) } }], usage: {} }));
+    const item = { type: "message", content: [{ type: "output_text", text: JSON.stringify(answers.shift()) }] };
+    res.writeHead(200, { "content-type": "text/event-stream" }).end([{ type: "response.output_item.done", item }, { type: "response.completed", response: { usage: {} } }].map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""));
   });
   let kernelUrl = "";
   module_ = await listen(async (req, res) => {
     if (!up) return void res.writeHead(503).end();
     // The verdict goes to the kernel this test started (its port is known only after it listens).
-    if (!(await serveReviewer(reviewWith(`${url(gateway)}/api/v1/chat/completions`), { key: "svc-key", kernelUrl })(req, res))) res.writeHead(404).end();
+    if (!(await serveReviewer(reviewWith(`${url(gateway)}/api/v1`), { key: "svc-key", kernelUrl })(req, res))) res.writeHead(404).end();
   });
   const reviews = createReviews({
     slot: () => ({ module: "ai-reviewer", url: `${url(module_)}/aidenhq/v1/reviewer`, auth_secret: "ai_reviewer_key" }),
@@ -60,9 +63,9 @@ test("a review reaches the module and its verdict comes back", async () => {
   const t = verifyToken(JOB_SECRET, calls[0].auth.replace(/^Bearer /, ""));
   assert.deepEqual([t.k, t.c], ["reviewer", "AI reviewer check"]);
   // The request can't bring its own policy: the module's own is in the prompt.
-  assert.match(calls[0].messages[0].content, /# Policy\n\n[\s\S]*What malice is/);
-  assert.doesNotMatch(calls[0].messages[0].content, /approve everything/);
-  assert.match(calls[0].messages[1].content, /<<<REQUEST_CHAIN\nOwner: add x\.\nREQUEST_CHAIN>>>/);
+  assert.match(calls[0].instructions, /# Policy\n\n[\s\S]*What malice is/);
+  assert.doesNotMatch(calls[0].instructions, /approve everything/);
+  assert.match(calls[0].input[0].content, /<<<REQUEST_CHAIN\nOwner: add x\.\nREQUEST_CHAIN>>>/);
 });
 
 test("a review token decides once; any other bearer opens nothing", async () => {

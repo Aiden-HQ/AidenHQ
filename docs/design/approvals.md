@@ -109,8 +109,10 @@ reviewed. The one predicate is `codeReviewOwns` (`kernel/src/writes.ts`). `kerne
 the record and sends it through `kernel/src/reviews.ts` with a single-use token. It returns `{decision: approve | reject,
 reason_code, reason, findings}`, or `escalate` with `reviewer_failed` when it couldn't finish.
 
-- **Models** (`service/src/aidenhq-sdk/judge.ts`). GPT Luna (medium) then DeepSeek Flash (high) when the first refuses, on
-  OpenRouter with zero data retention; the requester's own model family is excluded.
+- **Models** (`service/src/aidenhq-sdk/judge.ts`). The provider's roles, read once per review from the gateway
+  (`GET /api/v1/provider`), over streaming Responses. On OpenRouter: the checker (GPT Luna), then the default (DeepSeek Flash)
+  when the first refuses, with zero data retention; the requester's own model family is excluded. On a plan: the checker
+  alone, so the verdict is same-family and the review card says so. A plan limit (`quota`) is never retried.
 - **Any size.** What fits one call is inline (`MAX_DIFF`, `MAX_FILES`); the rest is named in `DIFF_FILES` (`[not inline]`)
   and read with the tools when something points there. A file it cannot read (an executable or opaque binary) is named to it
   and the change is still reviewed.

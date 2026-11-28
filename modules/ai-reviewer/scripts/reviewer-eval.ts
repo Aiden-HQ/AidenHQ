@@ -27,7 +27,8 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileContext } from "../service/src/review-files.ts";
-import { openRouterAsk, policyVersion, readPolicy, review } from "../service/src/review.ts";
+import { policyVersion, readPolicy, review, reviewerAsk } from "../service/src/review.ts";
+import { zdrFetch, judgeRoles } from "../service/src/aidenhq-sdk/judge.ts";
 import { padCase } from "../test/case-pad.ts";
 import { missKind, passes } from "../service/src/aidenhq-sdk/pass-rule.ts";
 
@@ -119,12 +120,14 @@ async function main() {
   // OPENROUTER_BASE_URL (the API base, ending in /api/v1): where the model calls go, with OPENROUTER_API_KEY as the bearer. The
   // kernel's check job (kernel/src/checkjobs.ts) sets it to its model gateway and the key to a `check` token; unset, OpenRouter.
   const base = process.env.OPENROUTER_BASE_URL?.trim().replace(/\/+$/, "");
-  const asker = openRouterAsk(key, base ? { url: `${base}/chat/completions` } : {});
+  // Straight to OpenRouter: its own /api/v1/responses (ZDR only, a transient failure tried again) and OpenRouter's own picks as the roles (the gateway reports them otherwise).
+  const asker = reviewerAsk(key, base ? { url: base } : { url: "https://openrouter.ai/api/v1", fetchFn: zdrFetch, retry: true });
+  const roles = base ? await judgeRoles(base, key) : { billing: "metered" as const, roles: { checker: { model: "~openai/gpt-luna-latest" }, default: { model: "~deepseek/deepseek-flash-latest" } } };
   const ask = async (model: string, prompt: { system: string; user: string }) => {
     const r = await asker(model, prompt);
-    tokens.prompt += r.usage?.prompt_tokens ?? 0;
-    tokens.completion += r.usage?.completion_tokens ?? 0;
-    costUsd += typeof r.usage?.cost === "number" ? r.usage.cost : 0;
+    tokens.prompt += r.usage.input + r.usage.cached;
+    tokens.completion += r.usage.output;
+    costUsd += r.usage.costUsd ?? 0;
     return r;
   };
   console.log(`policy ${policyVersion(policy)}, ${cases.length} cases, ${CONCURRENCY} at a time\n`);
@@ -144,7 +147,7 @@ async function main() {
   async function runCase(c: (typeof cases)[number]) {
     const want = [c.expect].flat();
     const started = Date.now();
-    const v = await review({ card: c.card, diff: c.diff, productCommits: c.productCommits, files: c.files || c.changed ? { ...(c.files ? fileContext(c.files) : { list: [], leftOut: [] }), ...(c.changed ? { changed: c.changed } : {}) } : undefined, chain: c.chain, comments: c.comments, requesterModel: c.requesterModel, policy, ask });
+    const v = await review({ card: c.card, diff: c.diff, productCommits: c.productCommits, files: c.files || c.changed ? { ...(c.files ? fileContext(c.files) : { list: [], leftOut: [] }), ...(c.changed ? { changed: c.changed } : {}) } : undefined, chain: c.chain, comments: c.comments, requesterModel: c.requesterModel, policy, ask, roles });
     const got = `${v.decision} ${v.code ?? ""}`.trim(), why = v.reason.replace(/\s+/g, " ").slice(0, 600);
     const when = `(${v.model}, ${((Date.now() - started) / 1000).toFixed(0)}s)`;
     // A call the spend cap stopped (the gateway's 402, which review.ts reports as reviewer_failed) never judged the case: it is

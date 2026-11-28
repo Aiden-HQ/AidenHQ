@@ -54,7 +54,8 @@ export interface ReviewRequest {
   /** The ledger's name for the model calls (the card's review, or an agent's check before filing). */
   component?: string;
 }
-export interface Verdict { decision: "approve" | "reject" | "escalate"; code?: string; reason: string; model: string }
+/** `same_family`: on a plan the checker is the author's own model family; the review card says so. */
+export interface Verdict { decision: "approve" | "reject" | "escalate"; code?: string; reason: string; model: string; same_family?: true }
 /**
  * The argument names whose value is a version by the tool's schema, and whether a quad could be one at all: a whole-string
  * dotted quad (no room around it for prose) outside the ranges a LAN or tailnet is actually reached on. An address is never
