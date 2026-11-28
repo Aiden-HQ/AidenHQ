@@ -19,6 +19,7 @@
 //   kernel/sdk/src/model-text.ts     model-format sentinels and tool-call markup, in the task tools
 //   kernel/sdk/src/tiers.ts          risk tiers (facts, rules, classify), in code review's service and recipe, the engineer image and the CI template
 //   kernel/sdk/src/judge.ts          the judges' models, cross-family choice and model call, in the reviewer, grading and code-review services
+//   kernel/sdk/src/{responses,provider}.ts  the one Responses reader and the provider's roles and error kinds, in every first-party model caller
 //   services/shared/review-files.ts  the changed files as the reviewer reads them, in the reviewer module's service
 //   kernel/sdk/src/source-store.ts   the shared-sources writer side, in every source writer
 //   kernel/sdk/src/quality.ts        the revert and incident linker, in the board (the kernel's flow DORA imports it)
@@ -109,6 +110,17 @@ export function sharedCopies(root = repo) {
   "kernel/sdk/src/tiers.ts": ["modules/code-review/service/src/aidenhq-sdk/tiers.ts", "modules/code-review/recipe/tiers.ts", "services/computer/images/engineer/code-review/tiers.ts", "modules/ci/template/.github/tiers.ts"],
   // The judges' shared library (design §4.4): the reviewer and the grader keep their own contracts and credentials.
   "kernel/sdk/src/judge.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/judge.ts", "modules/grading/service/src/aidenhq-sdk/judge.ts"],
+  // The one Responses reader and the provider's words (roles, error kinds): every first-party model caller.
+  ...Object.fromEntries(["responses.ts", "provider.ts"].map((f) => [`kernel/sdk/src/${f}`, [
+    "modules/ai-reviewer/service/src",
+    "modules/grading/service/src",
+    "modules/chat-lane/connections/lane/src",
+    "modules/google/connections/google-workspace-mcp/src",
+    "modules/jira/connections/jira-mcp/src",
+    "modules/warehouse/search/src",
+    "services/board/src",
+    "services/computer/images/agent-base/ui-review",
+  ].map((d) => `${d}/aidenhq-sdk/${f}`)])),
   // How GitHub check results are read: the merge gate and the PR watcher.
   "kernel/sdk/src/checks.ts": ["modules/github/service/src/aidenhq-sdk/checks.ts", "modules/ship/service/src/aidenhq-sdk/checks.ts"],
   // The one parser of maintainer_repos (per-repo duties): github-mcp's Maintainer tools and the Maintainer's page.

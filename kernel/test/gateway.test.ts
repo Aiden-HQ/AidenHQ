@@ -12,7 +12,8 @@ import { usageTap } from "../src/gateway/lib.ts";
 import { marksCache } from "../../modules/models-openrouter/src/adapter.ts";
 import { gateway } from "./gateway-rig.ts";
 import { createGateway } from "../src/gateway/lib.ts";
-import { ProviderError, errorKind } from "../sdk/src/provider.ts";
+import { ProviderError } from "../sdk/src/provider.ts";
+import { errorKind } from "../sdk/src/responses.ts";
 import { mintToken } from "../src/gateway/token.ts";
 import { modelsList } from "./models-list.ts";
 
