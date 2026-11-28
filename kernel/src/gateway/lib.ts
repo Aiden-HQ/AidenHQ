@@ -883,24 +883,25 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
    * estimate plus that output at `perOut`, so the next call's room is what is left after it. `own`: this call's hold already
    * in the ledger, not counted against it; `extra`: spend not in the ledger yet, counted.
    */
-  function room(who: Caller, t: number, inUsd: number, perOut: number, want: number, own = 0, extra = 0): { usd: number; maxOutput: number } | { over: Limit } | { busy: Limit } {
+  function room(who: Caller, t: number, inUsd: number, perOut: number, want: number, own = 0, extra = 0, floor = 0): { usd: number; maxOutput: number } | { over: Limit } | { busy: Limit } {
     const ls = limits(who, t).map((l) => ({ ...l, spent: l.spent - own + extra, settled: l.settled + extra }));
     const strip = ({ settled: _, ...l }: Limit & { settled: number }): Limit => l;
-    const over = ls.find((l) => l.settled >= l.cap);
+    // A plan's adapter can't bound output (the vendor refuses max_output_tokens): the room must cover `floor`, which is held.
+    const over = ls.find((l) => l.settled >= l.cap || (floor > 0 && l.cap - l.settled - inUsd < floor));
     if (over) return { over: strip(over) };
-    const full = ls.find((l) => l.spent >= l.cap);
+    const full = ls.find((l) => l.spent >= l.cap || (floor > 0 && l.cap - l.spent - inUsd < floor));
     if (full) return { busy: strip(full) };
     const tightest = ls.reduce<Limit | undefined>((a, b) => (!a || b.cap - b.spent < a.cap - a.spent ? b : a), undefined);
     const left = tightest ? tightest.cap - tightest.spent - inUsd : Infinity;
     const maxOutput = Math.min(want, perOut > 0 ? Math.max(MIN_OUTPUT, Math.floor(left / perOut)) : want);
-    return { usd: inUsd + perOut * maxOutput, maxOutput };
+    return { usd: inUsd + Math.max(perOut * maxOutput, floor), maxOutput };
   }
 
   /** One transaction, synchronous, so a call is always checked against every call settled or in flight before it: room(), and
    * when it goes ahead its `reserved` ledger row holding that hold. */
-  function reserve(who: Caller, t: number, key: string, model: string, inUsd: number, perOut: number, want: number): ReturnType<typeof room> {
+  function reserve(who: Caller, t: number, key: string, model: string, inUsd: number, perOut: number, want: number, floor = 0): ReturnType<typeof room> {
     return held(() => {
-      const r = room(who, t, inUsd, perOut, want);
+      const r = room(who, t, inUsd, perOut, want, 0, 0, floor);
       if ("usd" in r) record(who, { key, model, costUsd: r.usd, status: "reserved", t, ms: null });
       return r;
     });
@@ -911,9 +912,9 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
    * call's own periods, its own hold set aside and the attempt counted; when it goes ahead the call's hold is replaced by the
    * re-run's and the attempt gets its own `reserved` row `attemptKey`.
    */
-  function rehold(who: Caller, t: number, key: string, attemptKey: string, model: string, attempt: number, inUsd: number, perOut: number, want: number): ReturnType<typeof room> {
+  function rehold(who: Caller, t: number, key: string, attemptKey: string, model: string, attempt: number, inUsd: number, perOut: number, want: number, floor = 0): ReturnType<typeof room> {
     return held(() => {
-      const r = room(who, t, inUsd, perOut, want, (q.holdOf.get(key) as Sum | undefined)?.s ?? 0, attempt);
+      const r = room(who, t, inUsd, perOut, want, (q.holdOf.get(key) as Sum | undefined)?.s ?? 0, attempt, floor);
       if ("usd" in r) {
         q.rehold.run(r.usd, key);
         record(who, { key: attemptKey, model, costUsd: attempt, status: "reserved", t, ms: null });
@@ -1072,7 +1073,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     // A wait may outlive the credential (a job that ended meanwhile): it is checked again.
     if (await cooledDown(body.model, res)) { t0 = now(); who = await identify(cred, routeKind, ci); }
     const inUsd = (Math.ceil(Buffer.byteLength(raw) / 3) * price.in) / 1e6;
-    const r = reserve(who, t0, id, body.model, inUsd, path === "embeddings" ? 0 : price.out / 1e6, Math.min(price.max_output, ...asked));
+    const floor = a.billing === "plan" && path !== "embeddings" ? (price.out / 1e6) * 16000 : 0; // output a plan's adapter can't cap: held, and the room must cover it
+    const r = reserve(who, t0, id, body.model, inUsd, path === "embeddings" ? 0 : price.out / 1e6, Math.min(price.max_output, ...asked), floor);
     if ("over" in r) {
       const over = r.over;
       void tell(who, over); // the 402 never waits on the notice
@@ -1196,7 +1198,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
           // before any output may be billed, so it holds the input estimate as `unsettled`, trued up from its generation.
           const held = `gw:${randomUUID()}`;
           const billable = failed === NO_OUTPUT, spent = billable ? inUsd : 0;
-          const again = rehold(who, t0, id, held, body.model, spent, inUsd, price.out / 1e6, Math.min(price.max_output, ...asked));
+          const again = rehold(who, t0, id, held, body.model, spent, inUsd, price.out / 1e6, Math.min(price.max_output, ...asked), floor);
           if (!("usd" in again)) break;
           hold = again.usd;
           body[field] = again.maxOutput;

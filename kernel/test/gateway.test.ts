@@ -567,10 +567,10 @@ const planAdapter = (url, o = {}) => ({
   classify: (_status, text) => { let code; try { code = JSON.parse(text)?.error?.code; } catch {} const k = errorKind(String(code)); return k && new ProviderError(k, `the plan said ${code}`); },
   probe: async () => true,
 });
-const planRig = async (t, upstream, o = {}) => {
+const planRig = async (t, upstream, { settings = {}, ...o } = {}) => {
   const dir = mkdtempSync(join(tmpdir(), "gw-"));
   writeFileSync(join(dir, "grants.json"), JSON.stringify({ agents: { ag1: { key: "eng" }, ag2: { key: "aiden" } } }));
-  writeFileSync(join(dir, "gateway.json"), "{}");
+  writeFileSync(join(dir, "gateway.json"), JSON.stringify(settings));
   const stateFile = join(dir, "provider.json");
   writeFileSync(stateFile, JSON.stringify({ provider: "acme-plan", picks: { "acme-plan": PLAN_PICKS } }));
   const told = [];
@@ -647,6 +647,12 @@ test("gateway: plan routes refused: a route the plan doesn't serve is 400 unsupp
     assert.equal(r.status, 400, path);
     assert.equal((await r.json()).error.type, "unsupported");
   }
+  assert.equal(hits, 0);
+  // A plan can't cap its output: a room under the floor (16k tokens at the output price, $0.016 here) is the normal cap refusal.
+  const tight = await planRig(t, await serve((_req, res) => { hits++; json(res, 500, {}); }), { settings: { install_day_usd: 0.01 } });
+  const refused = await tight.post(tight.job(1));
+  assert.equal(refused.status, 402);
+  assert.equal((await refused.json()).error.type, "cap_reached");
   assert.equal(hits, 0);
 });
 
