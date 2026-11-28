@@ -31,7 +31,7 @@ const MODEL_CATALOG = ([
   ["z-ai/glm-5.3", "Z.ai: GLM 5.3", 25, 202752, 0.4, 1.5, 1, 1], ["z-ai/glm-5.2", "Z.ai: GLM 5.2", 80, 202752, 0.4, 1.5, 1, 1], ["moonshotai/kimi-k3.1-pro", "MoonshotAI: Kimi K3.1 Pro", 30, 262144, 0.6, 2.5, 1, 1], ["moonshotai/kimi-k3", "MoonshotAI: Kimi K3", 120, 262144, 0.6, 2.5, 1, 1],
   ["meta-llama/llama-4.5-70b-instruct", "Meta: Llama 4.5 70B Instruct", 100, 131072, 0.15, 0.4, 1, 0], ["meta-llama/llama-4.5-8b-instruct", "Meta: Llama 4.5 8B Instruct", 100, 131072, 0.03, 0.06, 0, 0], ["qwen/qwen3.6-coder", "Qwen: Qwen3.6 Coder", 50, 262144, 0.2, 0.9, 1, 0], ["mistralai/mistral-large-3", "Mistral: Mistral Large 3", 110, 131072, 2, 6, 1, 0], ["x-ai/grok-5", "xAI: Grok 5", 45, 256000, 3, 15, 1, 1], ["minimax/minimax-m3", "MiniMax: M3", 35, 1000000, 0.3, 1.2, 1, 1],
 ] as [string, string, number, number, number, number, number, number][]).map(([id, name, d, context, i, o, tools, reasoning]) => ({ id, name, provider: id.replace(/^~/, "").split("/")[0], created: Math.floor(now / 1000) - d * 86400, context, in: i, cached_in: null, out: o, tools: !!tools, reasoning: !!reasoning }));
-const mock = { slowSessions: 0, sessions: "full", term: "up", welcome: false, empty: false, slow: 0, search: "ok", email: "alex@example.com", org: false, slack: "none", reach: "full", connected: false, key: false, qr: "missing", qrStep: 0 };
+const mock = { provider: "ready", slowSessions: 0, sessions: "full", term: "up", welcome: false, empty: false, slow: 0, search: "ok", email: "alex@example.com", org: false, slack: "none", reach: "full", connected: false, key: false, qr: "missing", qrStep: 0 };
 
 // The kernel's task state (src/task-state.ts) as the board reads it: one row per task, every reason somewhere below.
 const A = (who: string, why: string, ref = "x") => ({ who, why, ref });
@@ -791,7 +791,8 @@ function route(method: string, url: URL): [number, unknown] {
   if (p.startsWith("/api/models/")) return [200, { default: "openrouter/~deepseek/deepseek-flash-latest", models: ["openrouter/~deepseek/deepseek-flash-latest", "openrouter/~openai/gpt-luna-latest", "openrouter/z-ai/glm-5.3"], efforts: ["low", "medium", "high"] }];
   const m = (re: RegExp) => re.exec(p);
   switch (p) {
-    case "/api/model-catalog": return [200, { models: MODEL_CATALOG }];
+    case "/api/model-catalog": return [200, { models: MODEL_CATALOG, provider: "chatgpt" }];
+    case "/api/model-provider": return [200, { provider: "chatgpt", label: "ChatGPT", account: "alex@example.com (Plus)", picks: { default: { model: "gpt-6-luna", effort: "medium" }, checker: { model: "gpt-6-luna", effort: "medium" }, advisor: { model: "gpt-6.2-sol", effort: "high" } }, state: mock.provider, switch: { state: mock.provider === "switching" ? "draining" : "idle", to: "claude" }, others: [{ id: "openrouter", label: "OpenRouter" }, { id: "claude", label: "Claude" }] }];
     case "/api/session": return [200, { mode: "lan", account: { id: "u1", email: mock.email, name: "Alex", role: "admin", owner: true }, signInConnect: true, adminUrl: "http://127.0.0.1:3120" }];
     case "/api/board": return [200, board()];
     case "/api/sessions": return mock.sessions === "error" ? [502, { error: "the kernel didn't answer: connect ECONNREFUSED" }] : [200, { enabled: mock.sessions !== "off", agent: "session", sessions: mock.sessions === "fresh" || mock.sessions === "off" ? [] : SESSIONS() }];
@@ -892,7 +893,7 @@ createServer((req, res) => {
   const url = new URL(req.url!, "http://x");
   if (url.pathname === "/__mock") {
     if (url.searchParams.has("slowSessions")) mock.slowSessions = Number(url.searchParams.get("slowSessions"));
-    for (const k of ["sessions", "term"] as const) if (url.searchParams.has(k)) mock[k] = url.searchParams.get(k) ?? mock[k];
+    for (const k of ["sessions", "term", "provider"] as const) if (url.searchParams.has(k)) mock[k] = url.searchParams.get(k) ?? mock[k];
     for (const k of ["welcome", "empty", "org", "connected", "key"] as const) if (url.searchParams.has(k)) mock[k] = url.searchParams.get(k) === "1";
     // Onboarding starts over: nothing filed, queued, tried or skipped.
     if (url.searchParams.get("welcome") === "1") Object.assign(hireMock, { filed: new Map(), dismissed: new Set(), trials: new Map(), queue: { next: [], later: [] }, finishedAt: 0, chats: new Map() });

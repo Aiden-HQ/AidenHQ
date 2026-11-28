@@ -38,7 +38,7 @@ import { CommitUnreadable, agentGrants, browseModules, createResolver, marketpla
 import { connectionsView, readSources, readUpdates, settingsView, type Probe, type Wakes } from "./settings.js";
 import { ChangeRefused, ChangesSchema, SETTINGS_LABEL, SharePreviewSchema, changesOf, checkChange, settingsByModule, stageOf, taskFor, type Change } from "./settings-change.js";
 import { createGrading, type Grading } from "./grading.js";
-import { costReport, modelCatalog, modelCatalogCached, spendSummary } from "./costs.js";
+import { costReport, modelCatalog, modelCatalogCached, modelCatalogProvider, spendSummary } from "./costs.js";
 import { ledgerRange, ledgerSummary, ledgerTop } from "./cost-ledger.js";
 import { descendants, featureCost, recentFeatures, runsOf } from "./feature-cost.js";
 import { MergeSchema, mergedDescription } from "./merge.js";
@@ -48,6 +48,7 @@ import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organi
 import { setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
 import type { SetupField } from "./config.js";
 import { FINISHED, welcomeRoutes } from "./welcome.js";
+import { providerRoutes } from "./settings-provider.js";
 import { GoogleAuthFailed, loopbackPort, type GoogleAuth } from "./google.js";
 import { Swr } from "./swr.js";
 import { CLOSED_WINDOW_MS, OPEN, Paperclip, PaperclipError, actingAccount, type Agent, type Attachment, type Comment, type Issue, type Label, type Routine } from "./paperclip.js";
@@ -2361,7 +2362,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
       },
     },
     // The model picker's list (OpenRouter's text models, from the kernel's gateway); 503 when it can't be read: the picker then offers each engine's short list.
-    { method: "GET", path: /^\/api\/model-catalog$/, handle: async () => { const models = await modelCatalog(opts.gateway); if (!models) throw new HttpError(503, "OpenRouter's model list isn't available yet"); return { models }; } },
+    { method: "GET", path: /^\/api\/model-catalog$/, handle: async () => { const models = await modelCatalog(opts.gateway); if (!models) throw new HttpError(503, "The model list isn't available yet"); return { models, provider: modelCatalogProvider() ?? null }; } },
     // Module pages (module-views.ts): the Fleet sidebar's entries, a view's tool calls through the kernel, and the owner's Save of the
     // settings a view proposed (shown to him outside the view; only its own module's settings).
     { method: "GET", path: /^\/api\/pages$/, handle: async () => ({ pages: (opts.views?.pages() ?? []).map(({ id, title, icon, order, module }) => ({ id, title, icon, order, module })) }) },
@@ -2763,7 +2764,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     { method: "POST", path: /^\/api\/accounts\/([\w-]{1,64})\/(disable|enable)$/, handle: async (m, _b, who) => opts.accounts!.call(m[2]!, who, { id: m[1]! }) },
     { method: "POST", path: /^\/api\/accounts\/([\w-]{1,64})\/link$/, handle: async (m, _b, who) => opts.accounts!.call("link", who, { id: m[1]! }) },
     ...(opts.accounts && opts.welcomeMarker
-      ? welcomeRoutes({ accounts: opts.accounts, store, marker: opts.welcomeMarker })
+      ? [...welcomeRoutes({ accounts: opts.accounts, store, marker: opts.welcomeMarker }), ...providerRoutes({ accounts: opts.accounts })]
       : []),
     // Hiring and a teammate's setup (teammates.ts): the list, its start and trial, each account's set-up-next queue.
     ...hiring.routes,

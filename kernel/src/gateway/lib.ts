@@ -1389,7 +1389,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       }
       if (req.method === "GET" && path === "/v1/models/catalog") {
         boardKeyed(req);
-        return send(res, 200, { models: await active().catalog() });
+        return send(res, 200, { provider: active().id, models: await active().catalog() });
       }
       send(res, 404, { error: { code: 404, type: "not_found", message: "no such route" } });
     } catch (err) {
