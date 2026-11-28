@@ -12,7 +12,8 @@
 // edit that through an apply. Compile (scripts/compile.ts) writes config/Caddyfile and the `caddy` service from it.
 //   node scripts/front-door.ts detect                  the default route's public IPv4, or exit 1 saying why there is none
 //   node scripts/front-door.ts wait <ip> [seconds]     wait (default 180) until both sites answer over a publicly trusted
-//                                                       certificate (Node's root store); exit 1 if they never do
+//                                                       certificate (Node's root store) with a real answer behind Caddy (no
+//                                                       502-504; the admin listener's /healthz says ok); exit 1 if they never do
 //   node scripts/front-door.ts caddyfile <ip> [<acme directory>]
 //                                                       print the Caddyfile (a directory: ops/test/caddy-staging-issuance.sh)
 import { execFileSync } from "node:child_process";
@@ -139,12 +140,17 @@ ${directory ? `			dir ${directory}\n` : ""}			disable_http_challenge
 ` : ""}`;
 }
 
-/** Whether https://<ip> and https://<ip>:8446 both answer (any status) over a verified certificate within `seconds`. */
+/**
+ * Whether both sites answer over a verified certificate within `seconds`, with a real answer behind Caddy: the board's
+ * site is not a proxy error (502 to 504), and the admin listener's own /healthz says ok (the kernel is up and Caddy reaches it).
+ */
 export async function waitForCertificate(ip: string | undefined, seconds = 180) {
   const until = Date.now() + seconds * 1000;
-  const up = (url: string) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) }).then(() => true, () => false);
+  const get = (url: string) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+  const boardUp = async () => { const r = await get(`https://${ip}/`); return Boolean(r) && ![502, 503, 504].includes(r!.status); };
+  const adminUp = async () => { const r = await get(`https://${ip}:${ADMIN_PORT}/healthz`); return r?.status === 200 && (await r.text().catch(() => "")).trim() === "ok"; };
   for (;;) {
-    if ((await up(`https://${ip}/`)) && (await up(`https://${ip}:${ADMIN_PORT}/`))) return true;
+    if ((await boardUp()) && (await adminUp())) return true;
     if (Date.now() > until) return false;
     await new Promise((r) => setTimeout(r, 5000));
   }
