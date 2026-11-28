@@ -662,20 +662,17 @@ Run on a throwaway VM or container, never the live EX44.
    - `model_ready` replies `{ready: true, model_state: "ready"}`.
 5. `scripts/verify-security.sh` passes on each VM. Record the results in the PR body.
 
-## Owner questions (open; builders don't decide these)
+## Owner decisions on the open questions (2026-11-28, settled)
 
-1. **Sessions on a plan.**
-   - The Session agent runs opencode, which the spec keeps to OpenRouter, yet "both plans power everything".
-   - Options: run sessions on Codex or engine-claude, or mark sessions OpenRouter-only. Until decided, admission refuses with a reason.
-2. **Embeddings beside a plan.**
-   - "Connecting OpenRouter later" means an OpenRouter key alongside a plan provider, against "one provider at a time".
-   - 0.8 assumes embeddings are on whenever an OpenRouter key is ready.
-3. **CI code review on Claude.**
-   - CI runs Codex in GitHub Actions against the gateway; on Claude that means the envelope over a long tool loop, which approach 2 rejected.
-   - Options: allow it, or turn CI review off on Claude.
-4. **Recipes that become invalid on a switch** (codegenie, deepsec). Options: block the switch until the owner edits them, or swap in the provider's default combo on confirm. Users see this.
-5. **The Claude login in job boxes.** If a read-only `.credentials.json` doesn't survive a token refresh, the mount must be read-write. That is a security trade-off.
-6. **Costs on OpenRouter.** "Costs read the ledger" drops the key-usage figures today's OpenRouter installs show. Confirm the drop.
+1. **Sessions on a plan:** the Session agent runs on the provider's own harness: Codex on ChatGPT, engine-claude on Claude;
+   opencode stays OpenRouter-only. Admission picks the harness per provider (task 0.3 / lane C), no refusal.
+2. **Embeddings beside a plan:** an OpenRouter key may sit beside a plan provider for embeddings only; "one provider at a
+   time" governs inference. 0.8 as written (embeddings on whenever an OpenRouter key is ready).
+3. **CI code review on Claude:** allowed, through the envelope (owner's pick). The CI run's model is Sonnet-class.
+4. **Recipes invalid after a switch:** swap in the provider's default combo on confirm; the switch dialog lists each swap.
+5. **Claude login in job boxes:** mount read-write if read-only doesn't survive a refresh (own agents are trusted; the box
+   is the boundary).
+6. **Costs on OpenRouter:** dropped; Costs read the ledger only.
 
 ## What this drops
 
