@@ -11,7 +11,9 @@ export interface SlackConfig {
 /** What owner-channel sends (its Message): the text as the agent wrote it, and the chat it belongs to. */
 export type Message = { kind: string; text: string; head?: { agent: string; task: string; issue: string };
   /** The push test's buttons (the kernel's /v1/notify/test): shown, and a press is acknowledged and nothing else (socket.ts). */
-  inert?: string[] };
+  inert?: string[];
+  /** An approval card (owner-channel's routed card): never rendered here. */
+  card?: { id: string } };
 
 // & < > start link/mention syntax; *_~` are neutralised with a zero-width space so senders can't restyle the DM.
 export function escapeMrkdwn(s: string): string {
@@ -46,7 +48,8 @@ export async function postMessage(cfg: SlackConfig, payload: Record<string, unkn
 
 /** One owner message as a Slack DM: off when no bot or no paired owner (owner-channel tries its next channel). */
 export async function transportSend(cfg: SlackConfig, m: Message): Promise<{ sent: boolean; off?: true }> {
-  if (!cfg.botToken || !cfg.ownerId) return { sent: false, off: true };
+  // Slack doesn't render approval cards: off, so the owner's router tries the next channel (else the card stays on the board).
+  if (m.card || !cfg.botToken || !cfg.ownerId) return { sent: false, off: true };
   const head = m.head ? `*${escapeMrkdwn(m.head.agent)}* · ${m.head.task}\n` : "";
   const text = head + toSlackMrkdwn(m.text, { boardUrl: cfg.boardUrl });
   const payload = m.kind === "alert" ? { text: escapeMrkdwn(m.text), blocks: alertBlocks(m.text) }
