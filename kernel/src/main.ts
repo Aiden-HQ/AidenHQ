@@ -638,7 +638,7 @@ every(syncDeploys, 60_000);
 // the assignee, so the gateway charges the call to that agent on that task (its task cap, gateway/lib.ts).
 const graderToken = (task: string, agent: string) => mintToken(secret("gateway_job_secret"), { kind: "grader", agentId: agent, issueId: task, component: "Grader", ttlMs: 15 * 60_000 });
 // The finish gate and the modules' rubric checks (checks.ts).
-const checks = createChecks({ db: records.db, registry: checksRegistry, owner: ownerApi, secret, resolver, log, pending: (task) => records.list(["review", "owner", "approved"], 100, { task }), state: (id) => records.get(id)?.state,
+const checks = createChecks({ db: records.db, registry: checksRegistry, owner: ownerApi, secret, resolver, log, pending: (task, running) => records.list(running ? ["claimed"] : ["review", "owner", "approved"], 100, { task }), state: (id) => records.get(id)?.state,
   // A task's own change requests on this server: none may be open when it closes (a green-but-unmerged change is not shipped).
   localChanges: async ({ id, identifier }) => localHost() ? (await localCode.open()).filter((c) => (c.task && (c.task === id || c.task === identifier))).map((c) => ({ url: c.url, checks: c.checks.map(({ ok, pending }) => ({ ok, pending })) })) : [] });
 // Tasks the removed finish hold left in review close once their gate passes: tried hourly until none is left (a no-op after).

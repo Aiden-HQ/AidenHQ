@@ -41,7 +41,8 @@ const IN_FLIGHT = ["review", "approved", "claimed"];
 export function createChecks({ db, registry, owner, secret, resolver, pending = () => [], state = () => undefined, settleMs = SETTLE_MS, localChanges = async () => [], log = () => {} }: {
   db: DatabaseSync; registry: () => Record<string, Check>; owner: Api; secret: (n: string) => string; resolver: Resolver;
   /** The task's records still undecided (records.list over review, owner and approved): none may when it closes. */
-  pending?: (task: string) => { id: string; kind: string; state?: string }[];
+  /** The task's undecided write records; with `running`, its claimed (executing) ones instead. */
+  pending?: (task: string, running?: boolean) => { id: string; kind: string; state?: string }[];
   /** A write record's state now (finishing reads how a write it waited for ended). */
   state?: (id: string) => string | undefined;
   settleMs?: number;
@@ -63,14 +64,17 @@ export function createChecks({ db, registry, owner, secret, resolver, pending = 
     let undecided = pending(i.id);
     // A write the AI is still reviewing (a reply just filed) settles in seconds: finishing waits for it to review and run rather
     // than refusing, so the agent finishes once. One the owner must decide refuses at once.
-    const waited = undecided.map((r) => r.id);
+    // A write already running (claimed) is waited on too, so a reply being sent posts before its task closes; one that outlasts
+    // the wait (a long merge) never holds the close, as before.
+    const running = (pending(i.id, true) as { id: string }[]).map((r) => r.id);
+    const waited = [...undecided.map((r) => r.id), ...running];
     const inFlight = () => waited.filter((id) => IN_FLIGHT.includes(state(id) ?? ""));
     if (undecided.every((r) => r.state !== "owner")) while (inFlight().length && Date.now() < until) await new Promise((ok) => setTimeout(ok, 500));
     undecided = pending(i.id);
     const ended = waited.filter((id) => ["rejected", "stale", "failed"].includes(state(id) ?? ""));
     if (ended.length) throw fail(409, "refused", `${ended.join(", ")} on ${i.identifier ?? i.id} was rejected or failed while finishing: its outcome is on the task. Fix what it names and file it again, then finish once it has run.`);
     // Only the AI review or the run left (it outlasted the wait): its outcome comes as a comment on the task and wakes the agent.
-    const flying = inFlight();
+    const flying = inFlight().filter((id) => !running.includes(id));
     if (flying.length && undecided.every((r) => r.state !== "owner")) {
       throw fail(409, "refused", `${flying.slice(0, 10).join(", ")} on ${i.identifier ?? i.id} is still in its AI review or running. End this turn: its outcome comes as a comment on the task and wakes you, and you finish then, once it has run.`);
     }

@@ -344,7 +344,7 @@ export function createSummon(o: {
         card: {
           sentence: `Reply in the ${a.label} conversation the owner summoned ${name} into.`, target: `${a.label} ${where(r)}`,
           changes: `Posts this as the owner, signed:\n${full}`, reads: "Nothing new.", cost: "No model cost.",
-          details: `The owner summoned ${name} into the ${a.label} conversation ${where(r)}.\n\nThe owner's ask (their own words):\n${fenced(r.text)}\n\nThe reply, as it will be posted (the agent's text and code's signature):\n${fenced(full)}`,
+          details: `The owner's ask (their own words):\n${fenced(r.text)}\n\nThe reply, as it will be posted (the agent's text and code's signature):\n${fenced(full)}`,
         },
       };
     }) as Planner,

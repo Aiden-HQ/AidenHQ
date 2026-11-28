@@ -12,7 +12,7 @@ import { kernelClient } from "./kernel.js";
 import { buildServer } from "./mcp.js";
 import { KINDS, notify, retry, sendDigest, type Deps, type Kind } from "./notify.js";
 import { openStore } from "./store.js";
-import { ownerViaOf, taskForNotify } from "./threads.js";
+import { isSummoned, ownerViaOf, taskForNotify } from "./threads.js";
 import { startWatch } from "./watch.js";
 import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.js";
 
@@ -47,6 +47,7 @@ const d: Deps = {
     timezone: process.env.OWNER_TIMEZONE || "UTC",
     warn: (o, msg) => log.warn(o, msg),
   },
+  summoned: async (task) => isSummoned((await kernel.read(`/api/issues/${encodeURIComponent(task)}`))?.description),
   // The task's agent heads the message (notify keeps it only when that is the caller), and the owner's reply goes where they last wrote on it (read through the kernel).
   resolveTask: async (identifier) => {
     const issue = await kernel.read(`/api/issues/${encodeURIComponent(identifier)}`);
@@ -94,7 +95,7 @@ const http = createServer(async (req, res) => {
         return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(Array.isArray(body) ? msgs.map(refusal) : refusal(msgs[0]!)));
       }
     }
-    const server = buildServer(d, caller && { id: caller.agent, name: caller.name, key: caller.key, roles: caller.roles, assertion: String(req.headers["x-aidenhq-caller"]) });
+    const server = buildServer(d, caller && { id: caller.agent, name: caller.name, key: caller.key, roles: caller.roles, assertion: String(req.headers["x-aidenhq-caller"]), task: caller.task });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();

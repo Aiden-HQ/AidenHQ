@@ -144,7 +144,7 @@ export async function kernel(t, { agents = {}, grants = {}, settings = {}, conne
   const brake = createBrake({ db: records.db, owner });
   // The finish gate (checks.ts) over `checks`, config/kernel/checks.json's shape.
   // `checks` is the table, or a function (to stand for a file that fails to load).
-  const checks = checkTable ? createChecks({ db: records.db, registry: typeof checkTable === "function" ? checkTable : () => checkTable, owner, secret, resolver: checkResolver ?? createResolver(), log: logf, agentKey: (id) => grants[id]?.key, graded: (id) => grants[id]?.graded === true, pending: (task) => records.list(["review", "owner", "approved"], 100, { task }), state: (id) => records.get(id)?.state, settleMs: 300, ...(localChanges ? { localChanges } : {}) }) : undefined;
+  const checks = checkTable ? createChecks({ db: records.db, registry: typeof checkTable === "function" ? checkTable : () => checkTable, owner, secret, resolver: checkResolver ?? createResolver(), log: logf, agentKey: (id) => grants[id]?.key, graded: (id) => grants[id]?.graded === true, pending: (task, running) => records.list(running ? ["claimed"] : ["review", "owner", "approved"], 100, { task }), state: (id) => records.get(id)?.state, settleMs: 300, ...(localChanges ? { localChanges } : {}) }) : undefined;
   // The fast lane's exchanges; agent posts (outcomes.ts's, once per job) are kept in `agentPosts`.
   const agentPosts = [];
   const lane = createLane({ once: createOnce(records.db), owner, grantsFile: grantsTable, postAsAgent: async (agent, task, job, body) => {

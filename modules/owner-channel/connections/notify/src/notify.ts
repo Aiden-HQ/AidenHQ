@@ -34,7 +34,7 @@ export interface NotifyArgs {
 export type Message = { kind: Kind; text: string; head?: { agent: string; task: string; issue: string }; actions?: string[]; asks?: true; /** One tap answers it: a single single-choice question's options, and the start of the wait it answers (the kernel claims the answer against it). */ answer?: { options: string[]; since: string } };
 export type Found = { issueId: string; agentId: string; agentName: string; ownerVia?: "board" | "telegram" | "slack" | undefined };
 /** Who called notify: the agent, its key, its roles, and the kernel's assertion of this call (its reply is posted on it). */
-export interface Caller { id: string; name?: string | undefined; key: string; roles?: string[] | undefined; assertion: string }
+export interface Caller { id: string; name?: string | undefined; key: string; roles?: string[] | undefined; assertion: string; /** The calling job's task, from its verified assertion. */ task?: string | undefined }
 export type Result = { sent: boolean; reason?: "duplicate" | "limit" | "muted" | "blocked" | "error"; onChat?: true; queued?: true; note?: string; to?: "steward" | "chief_of_staff" };
 
 export interface Deps {
@@ -45,6 +45,8 @@ export interface Deps {
   send: (to: string, m: Message) => Promise<{ sent: boolean; off?: boolean | undefined }>;
   /** The task's id, its live agent and where the owner last wrote on it (through the kernel; never from the message text). */
   resolveTask?: (identifier: string) => Promise<Found | undefined>;
+  /** Whether a task was filed for a summons (it answers in its conversation, never in the owner's channel). */
+  summoned?: (task: string) => Promise<boolean>;
   /** Posts the reply on its chat as the calling agent (the kernel's /v1/cp/agent, on this call's assertion). */
   postReply?: (issueId: string, body: string, assertion: string) => Promise<boolean>;
   /**
@@ -142,6 +144,8 @@ export async function notify(d: Deps, a: NotifyArgs, caller?: Caller, now = Date
   try {
     const text = stripPlaceholder(a.text);
     if (!text && !a.questions?.length) return { sent: false, reason: "error", note: "The message is empty." };
+    // A summoned job (its verified task) answers only in the conversation it was summoned in: nothing reaches the owner's channel.
+    if (caller?.task && d.summoned && (await d.summoned(caller.task).catch(() => false))) return { sent: false, reason: "error", note: "This task was summoned from a conversation: answer there with conversation_reply. Nothing was sent to the owner." };
     const kind: Kind = a.questions?.length ? "decision" : a.kind;
     // A decision's detail (the draft it is about), quoted under the text wherever the message is read as text.
     const detail = a.detail?.trim() || undefined;

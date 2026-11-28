@@ -21,6 +21,9 @@ export function taskForNotify(
   return { issueId: issue.id, agentId: agent.id, agentName: agent.name };
 }
 
+/** A task the kernel filed for a summons (its `summon:` source marker): it answers in that conversation, never in the owner's channel. */
+export const isSummoned = (description: string | null | undefined) => /<!--\s*source:summon:\S+\s*-->/.test(description ?? "");
+
 /**
  * Where the owner last wrote in a chat: the bridge prefixes Telegram and Slack messages ("[telegram] …"); anything else they
  * wrote is the board. Agent comments and system notices (aidenhq markers) don't count; the opening message counts when
@@ -30,7 +33,7 @@ export function ownerVia(description: string | null | undefined, comments: { bod
   // A summoned task (the kernel's `summon:` source) answers in the owner's conversation it was summoned in (conversation_reply),
   // never in their channel with the agents: its messages stay on the board. The owner's words on it are labelled by that
   // conversation's module, not by where they talk to us.
-  if (/<!--\s*source:summon:\S+\s*-->/.test(description ?? "")) return "board";
+  if (isSummoned(description)) return "board";
   const from = (t: string) => (/^\[telegram/.test(t) ? "telegram" : /^\[slack/.test(t) ? "slack" : "board");
   for (let i = comments.length - 1; i >= 0; i--) {
     const c = comments[i]!;
