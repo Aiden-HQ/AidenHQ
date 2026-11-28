@@ -753,7 +753,7 @@ export type SettingChange =
   | { kind: "setting"; key: string; value: unknown }
   | { kind: "agent"; agent: string; field: "model" | "reasoning_effort" | "heartbeat" | "max_parallel" | "name"; value: string | number | boolean }
   | { kind: "module"; name: string; on: boolean }
-  | { kind: "routine"; routine: string; field: "schedules"; value: { cron: string; timezone?: string; label?: string }[] }
+  | { kind: "routine"; routine: string; field: "schedules"; value: ({ cron: string; timezone?: string; label?: string } | { schedule: string; timezone?: string; label?: string })[] }
   | { kind: "routine"; routine: string; field: "model"; value: string | null }
   | { kind: "rules"; agent: string; text: string }
   | { kind: "handbook"; agent: string; text: string }
@@ -870,17 +870,56 @@ export interface UpdatesData {
 }
 
 // Lane D: the pin change (lane A's schema, settings-change.ts).
-// Lane E: GET /api/modules/browse, /api/marketplaces and /api/agents/by-key/:key/grants (services/board/src/marketplace.ts).
+// The library: GET /api/modules/browse (one row per catalog entry), GET /api/library/plan, POST /api/library/install (lane C),
+// GET /api/scheduled (Library.tsx, Scheduled.tsx).
+/** Official: AidenHQ's own; verified: listed and checked by a person; community: listed, AI-audited; unlisted: a pin outside the index; local: the instance's own. */
+export type LibraryTier = "official" | "verified" | "community" | "unlisted" | "local";
+export type { LibraryNeed, ScheduledRow } from "../../src/library";
+import type { LibraryNeed } from "../../src/library";
 export interface BrowseModule {
   name: string;
+  /** `name` for AidenHQ's own, `name@library` for the library's, `name@<marketplace>` for any other. */
   id: string;
   browse: boolean;
   description: string;
   marketplace: string;
-  tier: string;
-  adds: string[];
+  tier: LibraryTier;
   installed: boolean;
   setupFlow?: { title: string };
+  kind: "recipe" | "module";
+  /** Library index entries only. */
+  author?: string;
+  /** Recipes only. */
+  group?: "start-your-day" | "code" | "follow-ups" | "meetings" | "week";
+  /** A sample of what the owner receives. */
+  sample?: string;
+  /** The recipe's routine schedule, as written in its manifest. */
+  schedule?: string;
+  needs?: LibraryNeed[];
+  /** The last Library install of this entry, while it is under way or stopped. */
+  install?: { state: "review" | "applying" | "active" | "failed"; identifier: string; error?: string };
+}
+/** One line of what an install hands out, classed by the kernel's plan (serious first). */
+export interface AuthorityLine {
+  text: string;
+  class: "serious" | "notable" | "plain";
+}
+/** GET /api/library/plan: what the install would change, from the kernel's planner. */
+export interface LibraryPlan {
+  entry: string;
+  /** Where the code comes from and the commit it is held at. */
+  tuple: { url: string; path: string; sha: string };
+  digest: string;
+  authority: {
+    lines: AuthorityLine[];
+    agents: string[];
+    services: string[];
+    secrets: string[];
+    writes: string[];
+    routines: { key: string; title: string; agent: string; schedule: string; tools: Record<string, string[]> }[];
+  };
+  /** A setting with no default: asked in the dialog. */
+  settingsNeeded: { key: string; title: string; help: string }[];
 }
 export interface MarketplaceRow {
   name: string;
@@ -896,6 +935,7 @@ export interface GrantConnection {
   module: string;
   tools: { name: string; class: "read" | "write" | "destructive"; granted: boolean; default: boolean }[];
 }
+
 
 /** A session (src/sessions.ts SessionRow): a long-lived harness on the always-on computer, held by one task. */
 export type SessionState = "starting" | "running" | "waiting" | "stopped" | "error";

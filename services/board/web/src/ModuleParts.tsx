@@ -2,8 +2,8 @@
 // module's state in one word, its facts, and which modules need setup.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { pairingNext, useFlows } from "./SetupButton";
-import { ChangePreview, IN_FLIGHT, useChanges, useFiled } from "./settings-ui";
-import type { Advisory, BrowseModule, FiledChange, ModuleRow } from "./types";
+import { ChangePreview, IN_FLIGHT, useFiled } from "./settings-ui";
+import type { Advisory, FiledChange, ModuleRow } from "./types";
 import { StatusDot, Switch, type StatusTone } from "./ui";
 
 /** The installed modules whose setup flow isn't done, and the unfinished ones whose next step is pairing. */
@@ -85,44 +85,6 @@ export function useModuleToggle(m: Toggled) {
     </Dialog>
   ) : null;
   return { filed, want, setWant, isOn, fixed, busy, switchEl, dialog };
-}
-
-/** What turning it on adds, who approves, then Turn on: files the same change the switch does. */
-export function TurnOnCard({ m, info, onClose }: { m: Pick<ModuleRow, "name" | "id" | "description" | "marketplace" | "tier">; info?: BrowseModule; onClose: () => void }) {
-  const { file, toast } = useChanges();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const adds = info?.adds ?? [];
-  const taps = adds.some((a) => a.startsWith("needs")) || m.tier !== "official";
-  const go = async () => {
-    setBusy(true);
-    try {
-      const task = await file([{ kind: "module", name: m.id, on: true }]);
-      toast(`Turning on ${m.name}: requested (${task}).`);
-      onClose();
-    } catch (e) {
-      setError((e as Error).message);
-      setBusy(false);
-    }
-  };
-  return (
-    <Dialog label={`Turn on ${m.name}`} onClose={onClose}>
-      <h2>Turn on {m.name}</h2>
-      <p>{m.description}</p>
-      <p>{m.tier === "official" ? "An official module." : `From ${publisher(m)}.`}{info ? " It adds:" : ""}</p>
-      {info && <ul className="mods-adds">{adds.length ? adds.map((a) => <li key={a}>{a}</li>) : <li>nothing beyond its own settings</li>}</ul>}
-      <p className="muted">
-        {taps ? "It adds access or sign-ins, so after the AI review you tap to approve." : "The AI reviewer checks it; you tap only if it turns out to add new authority."}
-        {info?.setupFlow ? ` Afterwards: ${info.setupFlow.title}.` : ""}
-      </p>
-      {error && <p className="st-error" role="alert">{error}</p>}
-      <div className="mods-dialog-actions">
-        <span className="spacer" />
-        <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
-        <button className="btn primary" autoFocus onClick={() => void go()} disabled={busy}>{busy ? "Requesting…" : "Turn on"}</button>
-      </div>
-    </Dialog>
-  );
 }
 
 /** "Official", or where a third-party module comes from and how far it is checked. */

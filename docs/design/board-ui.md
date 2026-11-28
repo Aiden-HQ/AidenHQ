@@ -21,8 +21,8 @@ and type, grids that add columns, never a narrow column in the middle of a big s
 - **Top bar** (`TopNav`): Home (the Needs-you count) · Tasks · Apps · Team (a live dot while agents work) · Insight (today's
   spend, small), then Search ⌘K, **Ask Aiden** ⌘J and Settings. Brief and help live on their keys (`b`, `?`) and in ⌘K.
   No sidebar frame (owner rule).
-- **A section of several pages lists them on its left** (`SubNav`): Tasks is Tasks and Sessions (only with the sessions
-  module, [sessions.md](sessions.md)); Team is Teammates, All agents, Modules, then the modules' pages; Insight is Costs,
+- **A section of several pages lists them on its left** (`SubNav`): Tasks is Tasks, Scheduled and Sessions (only with the
+  sessions module, [sessions.md](sessions.md)); Team is Teammates, All agents, Modules, Library, then the modules' pages; Insight is Costs,
   Flow, Decisions; Apps lists its pinned app panels when there are some. A teammate's own page has no list.
 - **Ask Aiden** (`AskAiden.tsx`): a non-modal side panel on the right, beside the page (the page narrows; it never covers
   it), with Aiden's current chat, its history (Active / Settled) and a composer; "@Max …" starts a chat with that teammate. ⌘J toggles it from anywhere, it stays open across
@@ -339,6 +339,19 @@ teammate has an address) and "AidenHQ bot" (only while the Slack advanced setup'
 **`board.reads`** are a module's owner-view reads for Home: `{id, connection, tool}`, a read tool of its own connection,
 called by the board through the kernel's view route (google's `calendar_today`, owner-channel's `told`). Home names no
 module: it asks for a read by id, and leaves its block out when the read is absent or fails.
+
+## Library and Scheduled
+
+**Library** (`#/fleet/library`, `Library.tsx`) is the one place to add things: recipes and modules from one catalog
+(`GET /api/modules/browse`), Ready to use first, then the outcome groups, then modules; `?entry=<id>` opens that entry's
+install dialog (Aiden's suggestions and aidenhq.ai link there). Tiers read Official (green), Verified (blue), Community (amber),
+Unlisted (red). The dialog renders the kernel's plan (`GET /api/library/plan`: serious lines first in red rows, nothing computed
+here), a banner for an entry no person at AidenHQ checked, a ticked box before an unchecked entry with a serious line installs,
+the settings the recipe can't default, and the install's progress (In review, Applying, Active). A missing connection reads
+"Connect <tool> first" and returns to the dialog (`#/setup/<module>?return=library:<entry>`). Fleet, Modules lists installed
+modules only. **Scheduled** (`#/tasks/scheduled`, `Scheduled.tsx`, `GET /api/scheduled`) lists installed recipes and the owner's
+repeating tasks with the next run, the last result (a failed run offers Reconnect <tool> from the recipe's needs), Run now,
+Change time (one English field) and Pause. The mock API's `?library=` flags (`web/dev/library-mock.ts`) show every state.
 
 ## Working on the UI without an instance
 
