@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
 import { apps, botName, MANIFESTS, named, slugOf } from "../src/apps.js";
-import { adoptLegacy } from "../src/installs.js";
+import { adoptLegacy, installs } from "../src/installs.js";
 import { openStore } from "../src/store.js";
 
 // Built at run time, so no secret scanner takes a test value for a real token.
@@ -165,4 +165,14 @@ it("the instance app's record from before one-per-app is carried over once", () 
   adoptLegacy(store);
   expect(apps(store).status()).toEqual({ app_id: "A0OLD000", part: "advanced", current: false, url: "https://api.slack.com/apps/A0OLD000" });
   expect(store.listKv("app:")).toEqual([]);
+});
+
+it("an app belongs to one setup: the instance's app is refused for an agent before Slack is called", async () => {
+  let called = 0;
+  const slack = (async () => (called++, new Response(JSON.stringify({ ok: true })))) as unknown as typeof fetch;
+  const store = openStore(":memory:");
+  installs(store).put("A0INST000", { part: "advanced" });
+  await expect(apps(store, slack).apply({ token: TOKEN, part: "advanced", app_id: "A0INST000", agent: { key: "aria", name: "Aria" } })).rejects.toThrow(/instance's own app/);
+  expect(called).toBe(0);
+  expect(apps(store).status().app_id).toBe("A0INST000");
 });

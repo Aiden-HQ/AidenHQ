@@ -8,6 +8,8 @@ requires:
 # options side by side, the sign-in alone (basic) or with the bot (advanced). The Slack app is made or updated by slack-live from
 # a pasted App Configuration Token (`app:`), from the one manifest in slack-app-manifest.yml.
 contributes:
+  board.reach:
+    - { id: slack_app, label: Own Slack app, kind: app, setting: slack_agent_apps, secret_map: slack_agent_apps }
   board.signins:
     - { id: slack, label: Slack, status_url: "http://slack-mcp:8082/auth/status", connect_url: /slack/connect, callback: /slack/callback,
         missing: "The agents can't read Slack until it is.", stopped: "The agents can't read Slack." }

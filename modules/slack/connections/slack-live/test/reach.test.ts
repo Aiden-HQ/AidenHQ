@@ -29,15 +29,26 @@ describe("classification", () => {
     expect(m("C0BOUND01")).toMatchObject({ to_agent: "roadmap-keeper", entry: "slack:bot", thread: "6.1" });
     expect(m("C0OTHER01")).toMatchObject({ to_agent: "*", entry: "slack:bot" });
   });
-  it("a message and an app_mention for the same ts are the same event", () => {
+  it("a message and an app_mention for the same ts are the same event", async () => {
     const text = `<@${BOT}> hello`;
     const a = toSourceEvent(env({ type: "message", channel_type: "channel", user: GUEST, channel: "C0OTHER01", ts: "7.1", text }), OWNER, route);
     const b = toSourceEvent(env({ type: "app_mention", user: GUEST, channel: "C0OTHER01", ts: "7.1", text }), OWNER, route);
     expect(a).toEqual(b);
     const seen = once(openStore(":memory:"));
-    expect([seen.begin(a!.id), seen.begin(b!.id)]).toEqual([true, false]);
-    seen.done(a!.id);
-    expect(seen.begin(a!.id)).toBe(false);
+    const delivered: string[] = [];
+    let release!: () => void;
+    const first = seen(a!.id, () => new Promise<void>((ok) => (release = () => (delivered.push("first"), ok()))));
+    const second = seen(b!.id, async () => void delivered.push("second"));
+    release();
+    await Promise.all([first, second]);
+    await seen(a!.id, async () => void delivered.push("third"));
+    expect(delivered).toEqual(["first"]);
+    // A failed delivery fails its twin too (the retry is not acknowledged) and frees the message.
+    const bad = once(openStore(":memory:"));
+    const x = bad("C:1.1", () => Promise.reject(new Error("503")));
+    await expect(Promise.all([x, bad("C:1.1", async () => {})])).rejects.toThrow("503");
+    await bad("C:1.1", async () => void delivered.push("again"));
+    expect(delivered).toEqual(["first", "again"]);
   });
   it("the owner's DM with an agent's own app is the same event from the instance socket (user stream) and from the app's", () => {
     const dmEvent = { type: "message", channel_type: "im", user: OWNER, channel: "D0ARIADM1", ts: "9.9", text: "when is he free?" };
@@ -51,6 +62,12 @@ describe("classification", () => {
     expect(fromApp).toMatchObject({ to_agent: "aria", entry: "slack:app:A0ARIA00", from_owner: true });
     // Before the other party is known the owner's colleague DM stays a plain event.
     expect(toSourceEvent({ event: dmEvent, authorizations: [{ is_bot: false }] }, OWNER, route)?.to_agent).toBeUndefined();
+  });
+  it("a DM with a colleague that names a bot is not addressed to it; a bound channel's agent wins over a first-named app", () => {
+    const dmEvent = { type: "message", channel_type: "im", user: OWNER, channel: "D0COLLEA1", ts: "3.1", text: `ask <@${ARIA_BOT}> about it` };
+    expect(toSourceEvent({ event: dmEvent, authorizations: [{ is_bot: false }] }, OWNER, { ...route, peers: new Map([["D0COLLEA1", "U0COLLEA"]]) })?.to_agent).toBeUndefined();
+    const both = toSourceEvent(env({ type: "message", channel_type: "channel", user: GUEST, channel: "C0BOUND01", ts: "3.2", text: `<@${ARIA_BOT}> and <@${BOT}> please` }), OWNER, route);
+    expect(both).toMatchObject({ to_agent: "roadmap-keeper", entry: "slack:bot" });
   });
   it("a message's mention of the receiving bot is known from the envelope itself, before any lookup", () => {
     const e = toSourceEvent({ event: { type: "message", channel_type: "channel", user: GUEST, channel: "C0OTHER01", ts: "9.5", text: `<@${BOT}> hi` }, authorizations: [{ is_bot: true, user_id: BOT }] }, OWNER, { receiver: route.receiver });
@@ -93,7 +110,7 @@ describe("dedicated apps", () => {
     });
     return { r, opened, order, forwarded, tokens };
   }
-  const dm = (user: string) => ({ type: "events_api", ack: async () => {}, body: { event: { type: "message", channel_type: "im", user, channel: "D0ARIADM1", ts: "9.1", text: "when is he free?" }, authorizations: [{ is_bot: true }] } });
+  const dm = (user: string) => ({ type: "events_api", ack: async () => {}, body: { event: { type: "message", channel_type: "im", user, channel: "D0ARIADM1", ts: "9.1", text: "when is he free?" }, authorizations: [{ is_bot: true, user_id: ARIA_BOT }] } });
 
   it("a DM to the app maps to the app's agent, as the owner only when the owner wrote it", async () => {
     const { r, opened, forwarded } = setup();
@@ -103,6 +120,15 @@ describe("dedicated apps", () => {
     await opened[0]!.onEvent(dm(OWNER));
     expect(forwarded).toMatchObject([{ to_agent: "aria", entry: "slack:app:A0ARIA00", from_owner: false }, { to_agent: "aria", entry: "slack:app:A0ARIA00", from_owner: true }]);
     expect(r.token("slack:app:A0ARIA00")).toBe(XOXB("1"));
+  });
+
+  it("an event from another installation of the same app is not forwarded", async () => {
+    const { r, opened, forwarded } = setup();
+    await r.reconcile();
+    const other = dm(GUEST);
+    other.body.authorizations = [{ is_bot: true, user_id: "U0ELSEWH" } as never];
+    await opened[0]!.onEvent(other);
+    expect(forwarded).toEqual([]);
   });
 
   it("the owner's user-token stream of the app is not this agent's", async () => {

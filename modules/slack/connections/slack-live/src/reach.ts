@@ -67,22 +67,19 @@ export function namer(slack: Slack = slackWeb()) {
 
 /**
  * One addressed message is one event: Slack sends its `message` and its `app_mention` as two envelopes (and a gap replay may find
- * it again), all classified the same (map.ts) and sharing the id. `begin` is true for the first, false while that one is in flight or
- * once it was taken; `done` marks it taken (durably, so a restart doesn't repeat it); `abandon` frees it after a failure.
+ * it again), all classified the same (map.ts) and sharing the id. `run` delivers the first; a second while it is in flight waits for
+ * and shares its outcome (so a retry is acknowledged only once the message was taken, and fails with it); one already taken is
+ * skipped. The taken mark is durable, so a restart doesn't repeat it.
  */
 export function once(store: Pick<Store, "getKv" | "setKv">) {
-  const flying = new Set<string>();
-  return {
-    begin(id: string): boolean {
-      if (flying.has(id) || store.getKv(`reach_seen:${id}`)) return false;
-      flying.add(id);
-      return true;
-    },
-    done(id: string): void {
-      store.setKv(`reach_seen:${id}`, "1");
-      flying.delete(id);
-    },
-    abandon: (id: string): void => void flying.delete(id),
+  const flying = new Map<string, Promise<void>>();
+  return (id: string, deliver: () => Promise<void>): Promise<void> => {
+    if (store.getKv(`reach_seen:${id}`)) return Promise.resolve();
+    const running = flying.get(id);
+    if (running) return running;
+    const p = deliver().then(() => void store.setKv(`reach_seen:${id}`, "1")).finally(() => void flying.delete(id));
+    flying.set(id, p);
+    return p;
   };
 }
 
@@ -149,7 +146,9 @@ export function reach(o: ReachOptions) {
         const ack = () => msg.ack().catch(() => undefined);
         const body = msg.body as { event?: Record<string, unknown>; authorizations?: { is_bot?: boolean }[] } | null;
         // Only what this app's bot was sent: a user-token envelope of the same app is the instance's stream, never this agent's.
-        if (msg.type !== "events_api" || !body?.authorizations?.some((a) => a?.is_bot === true) || carriesCode(body.event as never)) return void (await ack());
+        // And only its verified installation's (the checked bot user): the same app in another workspace is not authorized here.
+        const mine = body?.authorizations?.some((a) => a?.is_bot === true && (a as { user_id?: string }).user_id === v.bot_user);
+        if (msg.type !== "events_api" || !mine || carriesCode(body?.event as never)) return void (await ack());
         const route: Route = { receiver, bots: { ...bots(), [v.bot_user]: receiver } };
         const e = toSourceEvent(body, o.owner(), route);
         if (!e?.to_agent || e.entry !== entry) return void (await ack());

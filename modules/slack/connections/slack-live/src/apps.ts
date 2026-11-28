@@ -184,6 +184,9 @@ export function apps(store: Store, fetchImpl: typeof fetch = fetch) {
       const manifest = base(input.part, Boolean(agent));
       const instanceName = slugOf(process.env.INSTANCE_NAME || process.env.OWNER_NAME);
       let id = input.app_id;
+      // An app belongs to one setup: the instance's, or one agent's. Another's is refused before Slack or the record is touched.
+      const held = id ? records.get(id) : undefined;
+      if (held && (held.agent ?? "") !== (agent?.key ?? "")) throw new AppError(409, held.agent ? `That app is ${held.agent}'s own app.` : "That app is the instance's own app: an agent needs an app of its own.");
       let clientId: string | undefined;
       if (id) {
         // The app's own settings stay (scopes the owner added, other redirect URLs, its name): ours are added on top.

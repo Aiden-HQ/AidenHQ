@@ -8,7 +8,7 @@
 // posted by that bot, under the agent's name for the instance bot (`username`, bot scope chat:write.customize) and as itself for an
 // agent's own app. No signature: the kernel adds one only for a reply as the owner.
 import { BOT_ENTRY } from "./map.js";
-import { escape } from "./mrkdwn.js";
+import { toSlackMrkdwn } from "./mrkdwn.js";
 import type { Api } from "./sources.js";
 import type { Store } from "./store.js";
 
@@ -44,12 +44,6 @@ export interface Relay {
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined);
 const tsOf = (id: string): string => id.slice(id.lastIndexOf(":") + 1);
 const TS = /^\d+\.\d+$/;
-
-/** Agent markdown for a message posted as the owner: everything escaped (no mentions, broadcasts or raw links an agent could
- * form), then each `[label](https://…)` becomes Slack's `<url|label>`. Not toSlackMrkdwn: that one keeps the address visible. */
-export function toSlackLinks(text: string): string {
-  return escape(text).replace(/\[([^\]\n|]+)\]\((https?:\/\/[^\s)"|]+)\)/g, (_, label: string, url: string) => `<${url}|${label}>`);
-}
 
 /** Slack's refusals as the kernel should read them: a missing scope or a gone channel is a failure to report, never a 403
  * (that one means "an excluded conversation": the kernel cancels the summons on it). */
@@ -141,11 +135,13 @@ export function summon(o: { relay?: Relay; store: Pick<Store, "getKv" | "setKv" 
     if (done) return { id: done };
     const running = inflight.get(key);
     if (running) return running;
-    const rendered = toSlackLinks(text);
+    const rendered = toSlackMrkdwn(text, { labelled: true });
     // The instance bot speaks under the agent's name; an agent's own app is the agent already.
     const persona = entry === BOT_ENTRY && asAgent ? { username: (agent.name ?? agent.key ?? "").slice(0, 80), ...(agent.emoji && EMOJI.test(agent.emoji) ? { icon_emoji: agent.emoji } : {}) } : {};
     const read: Api = bot ? bot.read : o.relay!.read;
-    const mine = (m: Json) => (bot ? Boolean(str(m.bot_id)) && (!("username" in persona) || !persona.username || m.username === persona.username) : m.user === o.owner()) && m.text === rendered;
+    // The sender is verified, not guessed: the owner's user id, or the entry bot's own (auth.test), and its exact words.
+    let botUser = "";
+    const mine = (m: Json) => (bot ? botUser !== "" && m.user === botUser : m.user === o.owner()) && m.text === rendered;
     const post = (): Promise<Json> => (bot ? bot.write("chat.postMessage", { channel, text: rendered, unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}), ...persona }) : o.relay!.write("post-message", { channel, text: rendered, ...(thread ? { thread_ts: thread } : {}) }));
     const p = (async () => {
       try {
@@ -153,6 +149,11 @@ export function summon(o: { relay?: Relay; store: Pick<Store, "getKv" | "setKv" 
         if (pending) {
           const since = (JSON.parse(pending) as { at: number }).at / 1000 - 2; // our clock to Slack's: a little skew
           let seen: Json | undefined;
+          if (bot) {
+            const me = await bot.write("auth.test", {});
+            if (me.ok !== true || !str(me.user_id)) throw new Error("couldn't verify the bot's identity to check the unsure post");
+            botUser = String(me.user_id);
+          }
           // Every page of the window, or the attempt stays pending (a throw): a scan that couldn't finish proves nothing.
           for (let cursor = "", pages = 0; !seen; pages++) {
             if (pages >= 10) throw new Error("too many messages since the unsure post to check it");
@@ -190,12 +191,13 @@ export function summon(o: { relay?: Relay; store: Pick<Store, "getKv" | "setKv" 
   async function react(b: Json) {
     const channel = str(b.resource), message = str(b.message), emoji = str(b.emoji), entry = str(b.entry);
     if (!channel || !message || emoji !== "eyes" || !TS.test(tsOf(message))) throw new SummonError(400, "resource, message and emoji \"eyes\" are required");
-    const bot = entry ? botCalls(botOf(entry), fetchFn) : undefined;
-    if (!bot) await same();
+    if (!entry) await same();
     try {
+      // An entry's 👀 is only an acknowledgement: it answers 2xx whatever Slack says (the kernel files the summons on it).
+      const bot = entry ? botCalls(botOf(entry), fetchFn) : undefined;
       const r = bot ? await bot.write("reactions.add", { channel, timestamp: tsOf(message), name: "eyes" }) : await o.relay!.write("add-reaction", { channel, timestamp: tsOf(message), name: "eyes" });
       if (r.ok !== true && r.error !== "already_reacted") throw new Error(String(r.error ?? "reactions.add failed"));
-    } catch (err) { slackError("react", err, bot ? "Add the bot scope reactions:write to the Slack app and reinstall it." : undefined); }
+    } catch (err) { if (!entry) slackError("react", err); }
     return {};
   }
   return { context, reply, react };

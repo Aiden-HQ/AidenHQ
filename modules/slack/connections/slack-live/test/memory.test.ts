@@ -2,7 +2,7 @@
 // returned fenced by slack_channel_context, cleared on unbind or reassign.
 import { afterEach, describe, expect, it } from "bun:test";
 import { channelContext } from "../src/bind.js";
-import { memoryWriter, noteTask } from "../src/memory.js";
+import { memoryWriter } from "../src/memory.js";
 import { openStore } from "../src/store.js";
 
 const realFetch = globalThis.fetch;
@@ -15,10 +15,12 @@ async function setup() {
   const store = openStore(":memory:");
   store.setKv("bind:C0BOUND01", JSON.stringify({ agent: "roadmap-keeper", by: OWNER, at: 1 }));
   store.setKv("bind:C0BOUND02", JSON.stringify({ agent: "roadmap-keeper", by: OWNER, at: 1 }));
-  // Each bound-channel thread is a distinct task, as the kernel names the one it opened (slack-live's forward notes it).
-  noteTask(store, { id: "task-C0BOUND01:1700000000.000100", identifier: "WOR-1" }, "C0BOUND01:1700000000.000100");
-  noteTask(store, { id: "task-C0BOUND02:1700000000.000200", identifier: "WOR-2" }, "C0BOUND02:1700000000.000200");
-  return { store, ex: memoryWriter(store) };
+  // The kernel names the conversation a task was filed for (GET /v1/conversations?task=).
+  const convs: Record<string, { resource: string; thread: string }> = {
+    "task-C0BOUND01:1700000000.000100": { resource: "C0BOUND01", thread: "1700000000.000100" },
+    "task-C0BOUND02:1700000000.000200": { resource: "C0BOUND02", thread: "1700000000.000200" },
+  };
+  return { store, ex: memoryWriter(store, async (task) => convs[task]) };
 }
 const write = async (ex: ReturnType<typeof memoryWriter>, args: any, req: any) => {
   const p = await ex.plan({ kind: "slack.memory", args, requester: req, task: req.task });

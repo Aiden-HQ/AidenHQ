@@ -61,7 +61,12 @@ const channelToken = env("CHANNEL_TOKEN");
 const post = poster(store, { botToken: cfg.botToken, allowed: new Set((process.env.SLACK_POST_CHANNELS ?? "").split(",").map((s) => s.trim()).filter(Boolean)) });
 // slack.bind (bind.ts) shares the executor: the kind says which one.
 const bind = binder(store, { get ownerId() { return cfg.ownerId; }, agents: async () => (await kernelGet("/v1/agents")).agents ?? {} });
-const memory = memoryWriter(store);
+// The conversation a task was filed for (the kernel, GET /v1/conversations?task=): the link channel_memory is allowed by.
+const conversationOf = async (task: string): Promise<{ resource: string; thread: string } | undefined> => {
+  const c = await kernelGet(`/v1/conversations?task=${encodeURIComponent(task)}`).catch(() => undefined);
+  return c && typeof c.resource === "string" ? { resource: c.resource, thread: String(c.thread ?? "") } : undefined;
+};
+const memory = memoryWriter(store, conversationOf);
 const by = (kind: string) => (kind.endsWith(".bind") ? bind : kind.endsWith(".memory") ? memory : post);
 const executor = serveExecutor({ plan: (r) => by(r.kind).plan(r), execute: (r) => by(r.kind).execute(r) }, { key: inboundToken, kernelUrl, log: (msg, f) => log.warn(f ?? {}, msg) });
 
@@ -79,7 +84,16 @@ const owner = ownerReader(slackMcp, relayKey);
 // The instance bot's own identity, and every dedicated agent app (reach.ts): one Socket Mode worker per app, all feeding `forward`.
 const botIdentity = identity(cfg.botToken);
 const retryIdentity = () => void botIdentity.load().catch((err: unknown) => log.warn({ err: String(err) }, "bot identity not known yet"));
-const settingList = (name: string): { agent?: unknown }[] => { try { const v = JSON.parse(process.env[name] || "[]") as unknown; return Array.isArray(v) ? v : []; } catch { return []; } };
+// The setting is a list of `{ agent }`; the compiler renders it as JSON, or (bare names) as a comma list. Both read the same.
+const settingList = (name: string): { agent?: unknown }[] => {
+  const raw = (process.env[name] ?? "").trim();
+  try {
+    const v = JSON.parse(raw || "[]") as unknown;
+    return Array.isArray(v) ? v.map((e) => (typeof e === "string" ? { agent: e } : (e as { agent?: unknown }))) : [];
+  } catch {
+    return raw.split(",").map((a) => ({ agent: a.trim() })).filter((e) => e.agent);
+  }
+};
 const agentApps = reach({
   store, log, owner: () => cfg.ownerId || undefined,
   agents: () => settingList("SLACK_AGENT_APPS").map((e) => String(e?.agent ?? "")),
@@ -297,29 +311,19 @@ const agentPosted = postedByAgent(slackMcp, relayKey);
 const nameOf = namer();
 const slackApi = (method: string, body: unknown) => fetch(`https://slack.com/api/${method}`, { method: "POST", headers: { authorization: `Bearer ${cfg.botToken}`, "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(body) });
 const seen = once(store);
-const forward = async (event: SourceEvent) => {
-  if (event.to_agent && !seen.begin(event.id)) return;
-  try {
-    await deliver(event);
-  } catch (err) {
-    if (event.to_agent) seen.abandon(event.id);
-    throw err;
-  }
-};
+const forward = (event: SourceEvent): Promise<void> => (event.to_agent ? seen(event.id, () => deliver(event)) : deliver(event));
 const deliver = async (event: SourceEvent) => {
   // A bound channel's mentions are rate limited: over it, a reaction and no task.
   const bound = event.to_agent && event.entry === BOT_ENTRY && event.to_agent !== "*" && bindings(store).get(event.resource)?.agent === event.to_agent;
   if (bound && !admit(event.resource)) {
     await slackApi("reactions.add", { channel: event.resource, timestamp: event.id.slice(event.id.lastIndexOf(":") + 1), name: "hourglass_flowing_sand" }).catch(() => undefined);
-    return void seen.done(event.id);
+    return;
   }
   const named = event.to_agent ? { ...event, ...(await nameOf(botFor(event.entry ?? ""), event.author).then((n) => (n ? { author_name: n } : {}))) } : event;
   const e = await attest(named, agentPosted);
   const res = await fetch(`${kernelUrl}/v1/events`, { method: "POST", headers: { authorization: `Bearer ${channelToken}`, "content-type": "application/json" }, body: JSON.stringify(e), signal: AbortSignal.timeout(15_000) });
   if (res.status === 429 || res.status >= 500) throw new Error(`POST /v1/events -> ${res.status}`);
   if (!res.ok) log.warn({ status: res.status }, "the kernel refused an event; passed");
-  if (!event.to_agent) return;
-  seen.done(event.id);
 };
 
 if (appToken) startSocket({ appToken, store, chat, pair, route, learnDm, ...(binding ? { bind: binding } : {}), ...(tee ? { tee } : {}), ...(channelToken ? { forward } : {}), onState: (s) => void (socketState = s), log });

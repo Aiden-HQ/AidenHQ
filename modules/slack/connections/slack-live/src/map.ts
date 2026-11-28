@@ -62,10 +62,12 @@ function addressedTo(ev: Record<string, unknown>, channel: string, text: string,
   // The owner's own DM with a bot of ours (an agent's app): the other party is that bot, whichever app's socket carried it.
   const peer = dm ? route.peers?.get(channel) : undefined;
   if (peer && bots[peer]) return through(bots[peer]!);
-  for (const [, id] of text.matchAll(MENTION)) {
-    const t = bots[id!];
-    if (t) return through(t);
-  }
+  // A DM is with its other party: what it says about a bot is not addressed to it. Elsewhere, a mention of the instance bot comes
+  // first (a bound channel's agent gets it whoever else is named), then the first bot named.
+  if (dm) return undefined;
+  const named = [...text.matchAll(MENTION)].map((m) => bots[m[1]!]).filter((t): t is Target => Boolean(t));
+  const pick = named.find((t) => t.to === "*" && route.bound?.(channel)) ?? named[0];
+  if (pick) return through(pick);
   if (route.receiver && str(ev.type) === "app_mention") return through(route.receiver);
   return undefined;
 }

@@ -55,6 +55,7 @@ export interface Listener {
 export function listen({ appToken, onEvent, onState, log }: { appToken: string; onEvent: (msg: { type: string; body: unknown; ack: () => Promise<void> }) => Promise<void>; onState?: Deps["onState"]; log: Logger }): Listener {
   const client = new SocketModeClient({ appToken });
   let stopped = false;
+  let wake: (() => void) | undefined;
   client.on("slack_event", (msg: { type: string; body: unknown; ack: () => Promise<void> }) => (stopped ? Promise.resolve() : onEvent(msg)));
   client.on("connected", () => { onState?.("connected"); log.info("socket mode connected"); });
   const down = (why: string) => { onState?.("disconnected"); log.warn(why); };
@@ -69,13 +70,15 @@ export function listen({ appToken, onEvent, onState, log }: { appToken: string; 
       } catch (err) {
         if (stopped) return;
         log.error({ err: String(err), retryMs: backoff }, "socket mode start failed");
-        await new Promise((r) => setTimeout(r, backoff));
+        // A stop ends the wait at once (a replaced token must not sit out the backoff).
+        await new Promise<void>((r) => { wake = r; setTimeout(r, backoff).unref?.(); });
       }
     }
   })();
   return {
     async stop() {
       stopped = true;
+      wake?.();
       await running.catch(() => undefined);
       await (client as unknown as { disconnect?: () => Promise<unknown> }).disconnect?.().catch(() => undefined);
       onState?.("disconnected");
