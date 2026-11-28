@@ -1,0 +1,293 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "bun:test";
+import { checkGoogle, MultiWorkspace } from "../src/accounts.js";
+import { GoogleClient } from "../src/google.js";
+import { driveSearchQ, Workspace } from "../src/workspace.js";
+
+type Call = { url: URL };
+const DRIVE = "/drive/v3/files";
+
+const file = (id: string, name = `Doc ${id}`) => ({ id, name, mimeType: "application/vnd.google-apps.document", modifiedTime: "2026-11-20T10:00:00.000Z" });
+
+type Paged = { files: ReturnType<typeof file>[]; nextPageToken?: string }[];
+
+/**
+ * A Drive list of chunks served a page at a time: a request's `pageSize` cuts a chunk, handing back `part-<chunk>-<offset>`
+ * for the rest, else `page-<chunk+1>` for the next chunk. `nextPageToken` on a chunk pins that literal token, so a test can
+ * say what Google hands out.
+ */
+function serve(chunks: Paged, url: URL, forced: Map<string, string>) {
+  const token = url.searchParams.get("pageToken");
+  let chunk = 0, offset = 0;
+  if (token?.startsWith("part-")) [chunk, offset] = token.slice(5).split("-").map(Number) as [number, number];
+  else if (token?.startsWith("page-")) chunk = Number(token.slice(5));
+  const rows = chunks[chunk]?.files ?? [];
+  const rest = rows.slice(offset);
+  const take = rest.slice(0, Math.max(1, Number(url.searchParams.get("pageSize") ?? 100)));
+  const pinned = offset === 0 ? forced.get(`${chunk}`) : undefined;
+  const next = rest.length > take.length ? `part-${chunk}-${offset + take.length}` : pinned ?? (chunks[chunk + 1] ? `page-${chunk + 1}` : undefined);
+  return { files: take, ...(next ? { nextPageToken: next } : {}) };
+}
+
+function oneAccountDrive(chunks: Paged) {
+  const calls: Call[] = [];
+  const forced = new Map(chunks.flatMap((c, i) => (c.nextPageToken ? [[String(i), c.nextPageToken] as [string, string]] : [])));
+  const impl = (async (input: string | URL) => {
+    const url = new URL(String(input));
+    if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+    if (url.pathname !== DRIVE) return new Response("not found", { status: 404 });
+    calls.push({ url });
+    return Response.json(serve(chunks, url, forced));
+  }) as typeof fetch;
+  return { impl, calls };
+}
+
+/** Two accounts: each account's refresh_token becomes its bearer (`at-<refresh>`), so a Drive call is routed to its account. */
+function drive(perAccount: Record<string, Paged>) {
+  const calls: Call[] = [];
+  const forced = new Map(Object.entries(perAccount).flatMap(([who, chunks]) => chunks.flatMap((c, i) => (c.nextPageToken ? [[`${who}:${i}`, c.nextPageToken] as [string, string]] : []))));
+  const impl = (async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.hostname === "oauth2.googleapis.com") {
+      const refresh = new URLSearchParams(String(init?.body ?? "")).get("refresh_token") ?? "";
+      return Response.json({ access_token: `at-${refresh}`, expires_in: 3600 });
+    }
+    if (url.pathname !== DRIVE) return new Response("not found", { status: 404 });
+    calls.push({ url });
+    const who = ((init?.headers as Record<string, string> | undefined)?.authorization ?? "").replace(/^Bearer at-/, "");
+    const chunks = perAccount[who] ?? [];
+    const own = new Map([...forced].filter(([k]) => k.startsWith(`${who}:`)).map(([k, v]) => [k.slice(who.length + 1), v]));
+    return Response.json(serve(chunks, url, own));
+  }) as typeof fetch;
+  return { impl, calls };
+}
+
+const creds = (accounts: Record<string, string>) => {
+  const p = join(mkdtempSync(join(tmpdir(), "gw-")), "creds.json");
+  writeFileSync(p, JSON.stringify({ client_id: "cid", primary: Object.keys(accounts)[0], accounts: Object.fromEntries(Object.entries(accounts).map(([email, token]) => [email, { refresh_token: token }])) }));
+  return p;
+};
+
+describe("Drive paging", () => {
+  it("listFiles sends pageToken and returns the next one; searchFiles walks both pages and every row comes back", async () => {
+    const g = oneAccountDrive([
+      { files: [file("a"), file("b")], nextPageToken: "page-1" },
+      { files: [file("c")] },
+    ]);
+    const ws = new Workspace(new GoogleClient({ client_id: "cid", refresh_token: "r1" }, g.impl), "primary");
+
+    const one = await ws.listFiles("trashed = false", 50);
+    expect(one.files.map((f) => f.id)).toEqual(["a", "b"]);
+    expect(one.nextPageToken).toBe("page-1");
+    expect(g.calls[0]!.url.searchParams.get("fields")).toContain("nextPageToken");
+
+    g.calls.length = 0;
+    const found = await ws.searchFiles("plan", 100);
+    expect(found.files.map((f) => f.id)).toEqual(["a", "b", "c"]);
+    expect(found.truncated).toBe(false);
+    expect(found.nextPageToken).toBeUndefined();
+    // Page two was fetched, and the second request carried the token page one handed out.
+    expect(g.calls).toHaveLength(2);
+    expect(g.calls[1]!.url.searchParams.get("pageToken")).toBe("page-1");
+  });
+
+  it("a raw q is used verbatim, and modified_after + parent_id reach the request unescaped while a plain query is still escaped", async () => {
+    const g = oneAccountDrive([{ files: [] }]);
+    const ws = new Workspace(new GoogleClient({ client_id: "cid", refresh_token: "r1" }, g.impl), "primary");
+
+    const raw = "mimeType = 'application/pdf' and modifiedTime > '2026-01-01T00:00:00Z'";
+    await ws.searchFiles({ q: raw }, 10);
+    expect(g.calls[0]!.url.searchParams.get("q")).toContain(raw);
+
+    g.calls.length = 0;
+    await ws.searchFiles({ modifiedAfter: "2026-11-01T00:00:00Z", parentId: "folder-1" }, 10);
+    const filtered = g.calls[0]!.url.searchParams.get("q")!;
+    expect(filtered).toContain("modifiedTime > '2026-11-01T00:00:00.000Z'");
+    expect(filtered).toContain("'folder-1' in parents");
+    expect(filtered).not.toContain("\\'");
+
+    g.calls.length = 0;
+    await ws.searchFiles({ text: "Q3 plan's" }, 10);
+    const textQ = g.calls[0]!.url.searchParams.get("q")!;
+    expect(textQ).toContain("name contains 'Q3 plan\\'s'");
+    expect(textQ).toContain("fullText contains 'Q3 plan\\'s'");
+
+    expect(() => driveSearchQ({})).toThrow(/nothing to search/);
+  });
+
+  it("truncated is true only when the cap stopped a page that has a token, false when the token runs out", async () => {
+    const g = oneAccountDrive([
+      { files: [file("a"), file("b")], nextPageToken: "page-1" },
+      { files: [file("c")] },
+    ]);
+    const ws = new Workspace(new GoogleClient({ client_id: "cid", refresh_token: "r1" }, g.impl), "primary");
+
+    const capped = await ws.searchFiles("x", 2);
+    expect(capped.files.map((f) => f.id)).toEqual(["a", "b"]);
+    expect(capped.truncated).toBe(true);
+    expect(capped.nextPageToken).toBe("page-1");
+
+    const ends = await ws.searchFiles("x", 100);
+    expect(ends.files.map((f) => f.id)).toEqual(["a", "b", "c"]);
+    expect(ends.truncated).toBe(false);
+  });
+
+  it("max_results above 25 is honoured, never treated as a ceiling, and stops only at the cap", async () => {
+    const many = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => file(`f${from + i}`));
+    const g = oneAccountDrive([{ files: many(0, 40), nextPageToken: "page-1" }, { files: many(40, 60) }]);
+    const ws = new Workspace(new GoogleClient({ client_id: "cid", refresh_token: "r1" }, g.impl), "primary");
+
+    // Above the old hard-coded 25: every row of both pages, and no truncation because the token ran out.
+    const wide = await ws.searchFiles("x", 60);
+    expect(wide.files).toHaveLength(60);
+    expect(wide.truncated).toBe(false);
+    expect(wide.nextPageToken).toBeUndefined();
+
+    // A cap in the middle of page two keeps the token for the rest and says it was truncated.
+    g.calls.length = 0;
+    const cut = await ws.searchFiles("x", 50);
+    expect(cut.files).toHaveLength(50);
+    expect(cut.truncated).toBe(true);
+    expect(cut.nextPageToken).toBe("part-1-10");
+    expect(g.calls.at(-1)!.url.searchParams.get("pageSize")).toBe("10");
+  });
+
+  it("recentFilesPaged walks past 100: page two is fetched with the token page one handed out", async () => {
+    const many = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => file(`r${from + i}`));
+    const g = oneAccountDrive([{ files: many(0, 100), nextPageToken: "page-1" }, { files: many(100, 150) }]);
+    const ws = new Workspace(new GoogleClient({ client_id: "cid", refresh_token: "r1" }, g.impl), "primary");
+
+    const rows = await ws.recentFilesPaged("2026-11-01T00:00:00Z", 150);
+    expect(rows.files).toHaveLength(150);
+    expect(rows.files[100]!.id).toBe("r100");
+    expect(rows.truncated).toBe(false);
+    expect(g.calls).toHaveLength(2);
+    expect(g.calls[0]!.url.searchParams.get("pageSize")).toBe("100");
+    expect(g.calls[1]!.url.searchParams.get("pageToken")).toBe("page-1");
+  });
+
+  it("recentFiles still answers rows (checkGoogle's read) and carries its next page token as a property", async () => {
+    const g = oneAccountDrive([{ files: [file("a")], nextPageToken: "page-1" }, { files: [file("b")] }]);
+    const ws = new Workspace(new GoogleClient({ client_id: "cid", refresh_token: "r1" }, g.impl), "primary");
+    const rows = await ws.recentFiles("2026-11-01T00:00:00Z", 1);
+    expect(rows.map((f) => f.id)).toEqual(["a"]);
+    expect((rows as unknown as { nextPageToken?: string }).nextPageToken).toBe("page-1");
+
+    // checkGoogle reads Calendar, Gmail and Drive on the same workspace: the Drive read (recentFiles, 1 row) still answers rows.
+    const receiving = { listEvents: async () => [], gmailSearch: async () => [], recentFiles: (since: string, max: number) => ws.recentFiles(since, max) };
+    expect(await checkGoogle(receiving)).toMatchObject({ ok: true });
+  });
+});
+
+describe("Drive search across accounts", () => {
+  it("sweeps every account with a token this tool accepts back, resuming at the right account past a cap", async () => {
+    const g = drive({ "r1": [{ files: [file("a1"), file("a2")] }], "r2": [{ files: [file("b1")] }] });
+    const ws = new MultiWorkspace(creds({ "me@work.com": "r1", "me@side.io": "r2" }), "primary", g.impl);
+
+    const first = await ws.searchFiles({ query: "plan", max_results: 2 });
+    expect(first.files.map((f) => [f.id, f.account])).toEqual([["a1", "me@work.com"], ["a2", "me@work.com"]]);
+    expect(first.truncated).toBe(true);
+    expect(first.next_page_token).toBeString();
+
+    const rest = await ws.searchFiles({ query: "plan", max_results: 10, page_token: first.next_page_token });
+    expect(rest.files.map((f) => [f.id, f.account])).toEqual([["b1", "me@side.io"]]);
+    expect(rest.truncated).toBe(false);
+    expect(rest.next_page_token).toBeUndefined();
+  });
+
+  it("a token from inside one account's pages goes back to that same account's next page", async () => {
+    const g = drive({ "r1": [{ files: [file("a1")], nextPageToken: "page-1" }, { files: [file("a2")] }], "r2": [{ files: [file("b1")] }] });
+    const ws = new MultiWorkspace(creds({ "me@work.com": "r1", "me@side.io": "r2" }), "primary", g.impl);
+
+    const first = await ws.searchFiles({ query: "plan", max_results: 1 });
+    expect(first.files.map((f) => f.id)).toEqual(["a1"]);
+    const second = await ws.searchFiles({ query: "plan", max_results: 10, page_token: first.next_page_token });
+    expect(second.files.map((f) => [f.id, f.account])).toEqual([["a2", "me@work.com"], ["b1", "me@side.io"]]);
+  });
+});
+
+// The tools as an agent's MCP client calls them: the schema passes max_results above 25, page_token and the filters through.
+describe("the Drive read tools over MCP", () => {
+  it("drive_search_files takes max_results above 25, resumes on page_token, and refuses a call with nothing to search", async () => {
+    const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const { registerDriveReads } = await import("../src/drive-tools.js");
+    const { z } = await import("zod");
+
+    const many = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => file(`m${from + i}`));
+    const g = oneAccountDrive([{ files: many(0, 40), nextPageToken: "page-1" }, { files: many(40, 90) }]);
+    const ws = new MultiWorkspace(creds({ "me@work.com": "r1" }), "primary", g.impl);
+    const server = new McpServer({ name: "t", version: "0" });
+    const run = <A,>(_name: string, fn: (w: MultiWorkspace, a: A) => Promise<unknown>) => async (a: A) => {
+      try {
+        return { content: [{ type: "text" as const, text: JSON.stringify(await fn(ws, a)) }] };
+      } catch (err) {
+        return { isError: true, content: [{ type: "text" as const, text: `Refused: ${(err as Error).message}.` }] };
+      }
+    };
+    registerDriveReads(server, run, z.string().max(320).optional());
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    const client = new Client({ name: "agent", version: "0" });
+    await client.connect(ct);
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
+      const text = r.content[0]!.text;
+      return { isError: r.isError, text, body: text.startsWith("{") ? JSON.parse(text) : undefined };
+    };
+
+    // 90 rows over three pages, well above the old hard-coded 25.
+    const all = await call("drive_search_files", { query: "plan", max_results: 60 });
+    expect(all.isError).toBeFalsy();
+    expect(all.body.files).toHaveLength(60);
+    expect(all.body.truncated).toBe(true);
+    expect(all.body.next_page_token).toBeString();
+
+    const rest = await call("drive_search_files", { query: "plan", max_results: 60, page_token: all.body.next_page_token });
+    expect(rest.body.files).toHaveLength(30);
+    expect(rest.body.truncated).toBe(false);
+
+    const filtered = await call("drive_search_files", { modified_after: "2026-11-01T00:00:00Z", parent_id: "folder-1", max_results: 5 });
+    expect(filtered.isError).toBeFalsy();
+    expect(g.calls.at(-1)!.url.searchParams.get("q")).toContain("'folder-1' in parents");
+    expect(g.calls.at(-1)!.url.searchParams.get("q")).toContain("modifiedTime > '2026-11-01T00:00:00.000Z'");
+
+    const refused = await call("drive_search_files", {});
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("give a text query, a raw q, or a filter");
+  });
+
+  it("drive_list_recent_files takes a page_token and returns the next one, past 100", async () => {
+    const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const { registerDriveReads } = await import("../src/drive-tools.js");
+    const { z } = await import("zod");
+
+    const many = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => file(`r${from + i}`));
+    const g = oneAccountDrive([{ files: many(0, 100) }, { files: many(100, 130) }]);
+    const ws = new MultiWorkspace(creds({ "me@work.com": "r1" }), "primary", g.impl);
+    const server = new McpServer({ name: "t", version: "0" });
+    const run = <A,>(_name: string, fn: (w: MultiWorkspace, a: A) => Promise<unknown>) => async (a: A) => ({ content: [{ type: "text" as const, text: JSON.stringify(await fn(ws, a)) }] });
+    registerDriveReads(server, run, z.string().max(320).optional());
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    const client = new Client({ name: "agent", version: "0" });
+    await client.connect(ct);
+    const call = async (args: Record<string, unknown>) => JSON.parse((((await client.callTool({ name: "drive_list_recent_files", arguments: args })).content as { text: string }[])[0]!).text);
+
+    const first = await call({ since: "2026-11-01T00:00:00Z", max_results: 100 });
+    expect(first.files).toHaveLength(100);
+    expect(first.truncated).toBe(true);
+    expect(first.next_page_token).toBeString();
+
+    const second = await call({ since: "2026-11-01T00:00:00Z", max_results: 100, page_token: first.next_page_token });
+    expect(second.files).toHaveLength(30);
+    expect(second.files[0].id).toBe("r100");
+    expect(second.truncated).toBe(false);
+    expect(g.calls.at(-1)!.url.searchParams.get("pageToken")).toBe("page-1");
+  });
+});

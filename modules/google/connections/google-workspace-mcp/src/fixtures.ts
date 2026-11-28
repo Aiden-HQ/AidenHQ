@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { DriveFile, NormalizedEvent } from "./workspace.js";
+import type { DriveFile, DriveSearch, NormalizedEvent } from "./workspace.js";
 
 interface FixtureDoc extends DriveFile {
   text: string;
@@ -36,17 +36,25 @@ export class FixtureWorkspace {
     return ev;
   }
 
-  async recentFiles(since: string, max = 50): Promise<DriveFile[]> {
+  async recentFiles(since: string, max = 50, _pageToken?: string): Promise<DriveFile[]> {
     return this.docs.filter((d) => !d.modifiedTime || d.modifiedTime > since).slice(0, max).map(strip);
+  }
+
+  async recentFilesPaged(since: string, max = 50, pageToken?: string) {
+    const files = await this.recentFiles(since, max, pageToken);
+    return { files, truncated: false };
   }
 
   async meetingDocuments(since: string, nameHints: string[], max = 50): Promise<DriveFile[]> {
     return (await this.recentFiles(since, 500)).filter((d) => nameHints.some((h) => d.name.includes(h))).slice(0, max);
   }
 
-  async searchFiles(query: string, max = 25): Promise<DriveFile[]> {
-    const q = query.toLowerCase();
-    return this.docs.filter((d) => d.name.toLowerCase().includes(q) || d.text.toLowerCase().includes(q)).slice(0, max).map(strip);
+  async searchFiles(query: string | DriveSearch | { query?: string; q?: string; max_results?: number }, max = 25, _pageToken?: string) {
+    const s = typeof query === "string" ? { text: query } : query;
+    const text = (("text" in s ? s.text : undefined) ?? ("query" in s ? s.query : undefined) ?? s.q ?? "").toLowerCase();
+    const limit = "max_results" in s && typeof s.max_results === "number" ? s.max_results : max;
+    const files = this.docs.filter((d) => d.name.toLowerCase().includes(text) || d.text.toLowerCase().includes(text)).slice(0, limit).map(strip);
+    return { files, truncated: false };
   }
 
   async readFile(id: string): Promise<{ file: DriveFile; text: string; truncated: boolean }> {

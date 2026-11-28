@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { needsOwner } from "./aidenhq-sdk/needs.js";
 import { type AuthStatus, FREEBUSY, GoogleAuthError, GoogleClient, type StoredCredentials, WRITE_SCOPE } from "./google.js";
 import { blocksOf, checkTimes, DEFAULT_HOURS, DEFAULT_STRETCH, DEFAULT_STRETCH_HOURS, HISTORY_DAYS, hhmm, inferHours, locationsOf, minutes, type AttendeeFreebusy, type AttendeeStatus, findTimes, type FindTimesArgs, type FoundTimes, LOOKBACK_MS, type LocationDay, type PersonInput, type PersonView, windowOf } from "./find-times.js";
-import { type DriveFile, type EventInput, type MailInput, type NormalizedEvent, type SendUpdates, Workspace, type Attendee } from "./workspace.js";
+import { type DriveFile, type DriveSearch, type EventInput, type MailInput, type NormalizedEvent, type SendUpdates, Workspace, type Attendee } from "./workspace.js";
 import { apiNotEnabled, enableRedo, type Redo } from "./google-errors.js";
 import { validZone } from "./zones.js";
 import { mailKey, ReachState, SendLedger } from "./reach.js";
@@ -153,6 +153,37 @@ export function loadAccounts(path: string): { primary: string; accounts: Map<str
 export function gmailLink(threadId: string, account: string): string {
   const user = account.includes("@") ? encodeURIComponent(account) : "0";
   return `https://mail.google.com/mail/u/${user}/#all/${encodeURIComponent(threadId)}`;
+}
+
+/** What drive_search_files takes, as the tool passes it (the schema in main.ts checks the parts). */
+export interface DriveSearchArgs {
+  query?: string;
+  q?: string;
+  modified_after?: string;
+  parent_id?: string;
+  max_results: number;
+  page_token?: string;
+  account?: string;
+}
+
+/**
+ * drive_search_files' and drive_list_recent_files' page token: this tool's own, so it resumes the right account of a
+ * sweep. `{ account, index?, token? }`: `token` continues a cut page on that account, its absence resumes the account after it.
+ */
+function encodePageToken(t: { account?: string; index?: number; token?: string }): string {
+  return `v1.${Buffer.from(JSON.stringify(t), "utf8").toString("base64url")}`;
+}
+
+function decodePageToken(pageToken: string): { account?: string; index: number; token?: string } {
+  const [version, body] = pageToken.split(".", 2);
+  if (version !== "v1" || !body) throw new Error("page_token is not one this tool issued (pass back next_page_token unchanged)");
+  try {
+    const t = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as { account?: unknown; index?: unknown; token?: unknown };
+    if (typeof t.account !== "string" && typeof t.index !== "number") throw new Error("empty token");
+    return { ...(typeof t.account === "string" ? { account: t.account } : {}), index: typeof t.index === "number" ? t.index : -1, ...(typeof t.token === "string" ? { token: t.token } : {}) };
+  } catch {
+    throw new Error("page_token is not one this tool issued (pass back next_page_token unchanged)");
+  }
 }
 
 const notFound = (err: unknown) => /\b(404|403)\b|not found|notFound|insufficient/i.test(String(err));
@@ -401,12 +432,62 @@ export class MultiWorkspace {
     return Object.assign(out, { served });
   }
 
-  recentFiles(since: string, max = 50, account?: string) {
-    return this.all(account, (w) => w.recentFiles(since, max));
+  /** Recent files across accounts, `max` rows walked page by page; see pagedSweep for the token. */
+  recentFilesPaged(since: string, max = 50, pageToken?: string, account?: string) {
+    return this.pagedSweep(account, pageToken, max, (w, n, token) => w.recentFilesPaged(since, n, token));
   }
 
-  searchFiles(query: string, max = 25, account?: string) {
-    return this.all(account, (w) => w.searchFiles(query, max));
+  /** Drive files matching a text query, a raw `q` and/or filters, across accounts; see pagedSweep for the token. */
+  searchFiles(a: DriveSearchArgs) {
+    // The parts go to the workspace as a DriveSearch (not a composed string): only then is the raw q left verbatim.
+    const search: DriveSearch = { text: a.query, q: a.q, modifiedAfter: a.modified_after, parentId: a.parent_id };
+    if (!a.query?.trim() && !a.q?.trim() && !a.modified_after?.trim() && !a.parent_id?.trim()) throw new Error("give a text query, a raw q, or a filter (modified_after or parent_id) to search for");
+    return this.pagedSweep(a.account, a.page_token, a.max_results, (w, n, token) => w.searchFiles(search, n, token));
+  }
+
+  /**
+   * `max` rows over the accounts in order, each walked page by page. The token names the account position to resume at,
+   * plus that account's Google page token when a page was cut, so the caller's next call continues the same sweep.
+   */
+  private async pagedSweep<T extends object>(
+    account: string | undefined,
+    pageToken: string | undefined,
+    max: number,
+    fetch: (w: Workspace, max: number, token?: string) => Promise<{ files: T[]; nextPageToken?: string; truncated: boolean }>,
+  ): Promise<{ files: (T & { account: string })[]; next_page_token?: string; truncated: boolean; served: string[] }> {
+    const names = account ? [this.one(account)[0]] : this.accounts();
+    const out: (T & { account: string })[] = [], served: string[] = [];
+    let start = 0, token: string | undefined;
+    if (pageToken) {
+      const from = decodePageToken(pageToken);
+      const at = from.account ? names.indexOf(from.account) : -1;
+      const index = at >= 0 ? at : from.index;
+      if (index >= 0 && index < names.length) {
+        start = from.token ? index : index + 1;
+        token = from.token;
+      }
+    }
+    for (let i = start; i < names.length; i++) {
+      const name = names[i]!;
+      const left = max - out.length;
+      if (left <= 0) return { files: out, next_page_token: encodePageToken({ account: name, index: i }), truncated: true, served };
+      let page: { files: T[]; nextPageToken?: string; truncated: boolean };
+      try {
+        page = await this.in(name, (w) => fetch(w, left, token)) as typeof page;
+        served.push(name);
+      } catch (err) {
+        // A refused sign-in only the owner can fix answers the call (toolFailure), like every other tool.
+        if (err instanceof ScopeMissing || (err instanceof GoogleAuthError && err.expired)) throw err;
+        out.push({ account: name, error: String((err as Error).message).slice(0, 200) } as unknown as T & { account: string });
+        token = undefined;
+        continue;
+      }
+      out.push(...page.files.map((x) => ({ ...x, account: name })));
+      token = undefined;
+      if (page.truncated) return { files: out, next_page_token: encodePageToken({ account: name, index: i, token: page.nextPageToken }), truncated: true, served };
+      if (out.length >= max && i + 1 < names.length) return { files: out, next_page_token: encodePageToken({ account: name, index: i }), truncated: true, served };
+    }
+    return { files: out, truncated: false, served };
   }
 
   /** src_docs' sync: one account's changed files (the primary unless given). */
