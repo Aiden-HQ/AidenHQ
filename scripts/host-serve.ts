@@ -2,8 +2,9 @@
 // The host's own tailnet name serves Paperclip, the board and Grafana only: a browser sends that name's cookies (the board's
 // session) to every port of it, so agent-built apps live on their own node (compose.yaml apps-edge), never here.
 //   node scripts/host-serve.ts check   prints what else the host's `tailscale serve` has; exit 1 if anything
-//   node scripts/host-serve.ts prune   turns every such route off (ops/apply-config.sh; e.g. an app port served here before)
-//   node scripts/host-serve.ts door    serves the module door (https 8447 → the gate) while config/gate.json has one and the
+//   node scripts/host-serve.ts prune   turns every such route off (ops/apply-config.sh; e.g. an app port served here before):
+//                                      the gate's 8447 too once config/module-door says `closed`
+//   node scripts/host-serve.ts door    serves the module door (https 8447 → the gate) while config/module-door says `open` and the
 //                                      host doesn't serve it yet (apply, in tailscale exposure)
 // Without tailscale on this host: check says so (exit 0), prune does nothing.
 import { execFileSync } from "node:child_process";
@@ -12,21 +13,26 @@ import { fileURLToPath } from "node:url";
 
 // Paperclip, the board (local, LAN), the monitoring module's Grafana and the gate's module door: trusted, signed-in services
 // only (never an agent-built app: the gate serves module services alone on this name, scripts/edge.ts).
-const OK = new Set(["http://127.0.0.1:3100", "http://127.0.0.1:3120", "http://127.0.0.1:3121", "http://127.0.0.1:3131", "http://127.0.0.1:3130"]);
+const OK = ["http://127.0.0.1:3100", "http://127.0.0.1:3120", "http://127.0.0.1:3121", "http://127.0.0.1:3131"];
+const GATE = "http://127.0.0.1:3130";
 const DOOR = "8447"; // scripts/edge.ts DOOR_PORT
 
 /** Ports the host serves that aren't HTTPS to Paperclip or the board, each with why; plus funnel, which prune leaves (loud). */
 interface Served { TCP?: Record<string, { HTTPS?: boolean; TCPForward?: string }>; Web?: Record<string, { Handlers?: Record<string, { Proxy?: string; Path?: string }> }>; AllowFunnel?: Record<string, boolean> }
 
-export function strays(s: Served) {
+export function strays(s: Served, door = false) {
+  const ok = new Set(door ? [...OK, GATE] : OK);
   const bad = new Map<string, { tcp: boolean; why: string }>();
   for (const [port, t] of Object.entries(s.TCP ?? {})) if (!t.HTTPS) bad.set(port, { tcp: true, why: `tcp ${port}${t.TCPForward ? ` -> ${t.TCPForward}` : ""}` });
   for (const [hostPort, w] of Object.entries(s.Web ?? {}))
     for (const [path, h] of Object.entries(w.Handlers ?? {}))
-      if (!OK.has(String(h.Proxy ?? "").replace(/\/$/, ""))) bad.set(hostPort.split(":").pop()!, { tcp: false, why: `${hostPort}${path} -> ${h.Proxy ?? h.Path ?? "text"}` });
+      if (!ok.has(String(h.Proxy ?? "").replace(/\/$/, ""))) bad.set(hostPort.split(":").pop()!, { tcp: false, why: `${hostPort}${path} -> ${h.Proxy ?? h.Path ?? "text"}` });
   const funnel = Object.entries(s.AllowFunnel ?? {}).filter(([, on]) => on).map(([hp]) => `funnel ${hp}`);
   return { ports: [...bad.entries()].map(([port, b]) => ({ port, ...b })), funnel };
 }
+
+/** Whether a module door is served on 8447 (config/module-door, compiled by scripts/compile.ts from edge.ts hasFrontDoor). */
+const moduleDoorOpen = () => { try { return readFileSync("config/module-door", "utf8").trim() === "open"; } catch { return false; } };
 
 const ts = (...args: string[]) => execFileSync("tailscale", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
@@ -38,13 +44,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log("tailscale serve status unavailable on this host");
     process.exit(0);
   }
-  const { ports, funnel } = strays(s);
+  const { ports, funnel } = strays(s, moduleDoorOpen());
   if (cmd === "door") {
-    // Only while the gate serves a module door (config/gate.json, compiled by scripts/edge.ts).
-    let gate: { hosts?: Record<string, { door?: boolean }> } = {};
-    try { gate = JSON.parse(readFileSync("config/gate.json", "utf8")); } catch {}
-    const wanted = Object.values(gate.hosts ?? {}).some((h) => h.door);
-    if (wanted && !Object.keys(s.Web ?? {}).some((hp) => hp.endsWith(`:${DOOR}`))) {
+    if (moduleDoorOpen() && !Object.keys(s.Web ?? {}).some((hp) => hp.endsWith(`:${DOOR}`))) {
       try {
         ts("serve", "--bg", `--https=${DOOR}`, "http://127.0.0.1:3130");
         console.log(`  host tailscale serve: the module door on ${DOOR}`);

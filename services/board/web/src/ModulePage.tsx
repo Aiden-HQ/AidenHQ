@@ -4,13 +4,13 @@ import { SignInRequired, api } from "./api";
 import { ConnectButton, useConnectNeeded, type Can, type Connectable } from "./Connect";
 import { useEvents } from "./events";
 import { STATUS_LABEL, connectionStatus, displayName, type ConnectionRow } from "./connections";
-import { LockIcon, ModuleFacts, ModuleStatus, TurnOnCard, lockedWhy, moduleState, publisher, useModuleToggle, useSetupNeeded, useSetupPairing } from "./ModuleParts";
+import { LockIcon, ModuleFacts, ModuleStatus, lockedWhy, moduleState, publisher, useModuleToggle, useSetupNeeded, useSetupPairing } from "./ModuleParts";
 import { SettingsCard } from "./SettingsForm";
 import { GENERAL_KEYS } from "./settings-layout";
 import { ChangePreview, ChangeProgress, ChangesScope, useChanges } from "./settings-ui";
 import { SetupButton } from "./SetupButton";
 import { SkeletonLines } from "./Skeleton";
-import type { Advisory, BrowseModule, ModuleDetail, ModuleRow, SettingChange, SettingRow, SharePreview, TaskRow } from "./types";
+import type { Advisory, ModuleDetail, ModuleRow, SettingChange, SettingRow, SharePreview, TaskRow } from "./types";
 import { EmptyState } from "./ui/EmptyState";
 import { ListRow, ListRows } from "./ui/ListRow";
 import { PageHeader } from "./ui/PageHeader";
@@ -77,11 +77,6 @@ function ModuleBody({ name, tab, go, onSignIn, can }: { name: string; tab: Modul
 function Loaded({ d, ids, tab, onSignIn, setup, pairing, connect, can, advisory }: { d: ModuleDetail; ids: Map<string, string>; tab: ModuleTab; go: (hash: string) => void; onSignIn: () => void; setup: boolean; pairing: boolean; connect?: { c: Connectable; word: string }; can: Can; advisory?: Advisory }) {
   const m = d.module;
   const t = useModuleToggle(m);
-  const [asking, setAsking] = useState(false);
-  const [info, setInfo] = useState<BrowseModule | undefined>();
-  useEffect(() => {
-    if (m.state === "off") api.browse(m.name, "").then((r) => setInfo(r.modules.find((b) => b.id === m.id)), () => {});
-  }, [m.name, m.state]);
   const s = moduleState(m, { filed: t.filed, setup, pairing, connect: Boolean(connect), advisory });
   const locked = lockedWhy(m);
   return (
@@ -104,7 +99,7 @@ function Loaded({ d, ids, tab, onSignIn, setup, pairing, connect, can, advisory 
           <>
             {!m.browse && <SetupButton module={m.name} primary={setup} word={s.action} />}
             {connect && !setup && <ConnectButton c={connect.c} word={connect.word} variant="primary" />}
-            {m.state === "off" && !t.busy && <button className="btn primary" onClick={() => setAsking(true)}>Turn on</button>}
+            {m.state === "off" && !t.busy && <a className="btn primary" href={`#/fleet/library?entry=${encodeURIComponent(m.id)}`}>Turn on</a>}
             {m.state !== "off" && t.switchEl && (
               <span className="mod-switch">
                 {/* Enabled but unpaired is said once, by the status; the switch doesn't call it on. */}
@@ -122,7 +117,6 @@ function Loaded({ d, ids, tab, onSignIn, setup, pairing, connect, can, advisory 
         }
       />
       {t.dialog}
-      {asking && <TurnOnCard m={m} info={info} onClose={() => setAsking(false)} />}
       {t.filed && <div className="mod-change"><ChangeProgress f={t.filed} /></div>}
       {advisory && (
         <div className={`ui-banner ${advisory.severity === "high" || advisory.severity === "critical" ? "ui-banner-danger" : "ui-banner-warn"}`} role="alert">

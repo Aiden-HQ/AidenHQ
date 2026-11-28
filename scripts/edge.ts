@@ -38,6 +38,10 @@ import { fileURLToPath } from "node:url";
 export const GATE_PORT = 3130; // modules/apps-platform/apps-mcp/src/tailnet.ts reserves the same port
 export const GATE_URL = `http://127.0.0.1:${GATE_PORT}`;
 export const DOOR_PORT = 8447; // the module door: the board's host on this port, through the front door to the gate
+/** The one predicate behind 8447: the gate serves a module door on the front door's port. Caddy's site, the public firewall
+ * (config/module-door, written by compile) and the host's `tailscale serve` all follow it. */
+export const hasFrontDoor = (gate?: { hosts?: Record<string, { door?: boolean; origin?: string }> }) =>
+  Object.values(gate?.hosts ?? {}).some((h) => h.door && h.origin?.endsWith(`:${DOOR_PORT}`));
 // cloudflared's way to the gate: a unix socket in a directory only the two of them mount (data/gate/socket), so the gate
 // believes CF-Connecting-IP there and nowhere else (anything on the host's loopback reaches GATE_URL).
 export const GATE_SOCKET = "/run/gate/gate.sock";

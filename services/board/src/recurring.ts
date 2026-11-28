@@ -8,7 +8,7 @@ import type { Issue, Label, Paperclip, Routine } from "./paperclip.js";
 import type { Recurring, Store } from "./store.js";
 import type { TimeFormat } from "./clock.js";
 import { legacyCron } from "./legacy-cadence.js";
-import { describeCron, isRefusal, parseSchedule, refusalText } from "./schedule.js";
+import { DEFAULT_TIME, describeCron, isRefusal, parseSchedule, refusalText } from "./schedule.js";
 
 export const RECURRING_LABEL = "recurring";
 /** Title prefix of a board-made routine: setup (scripts/retire-agents.ts) leaves routines with it alone. */
@@ -23,7 +23,8 @@ export const RecurringSchema = z.discriminatedUnion("action", [
       action: z.literal("set"),
       /** When it runs, in plain English or a cron line (services/shared/schedule.ts). */
       schedule: z.string().trim().min(1).max(200),
-      repos: z.array(z.string().trim().regex(REPO, "repos are owner/name or GitHub URLs")).max(30).default([]),
+      /** Left out: the task keeps the repositories it has (Scheduled's Change time sends only the schedule). */
+      repos: z.array(z.string().trim().regex(REPO, "repos are owner/name or GitHub URLs")).max(30).optional(),
     })
     .strict(),
   z.object({ action: z.enum(["pause", "resume", "stop", "run_now"]) }).strict(),
@@ -33,9 +34,6 @@ export const RecurringSchema = z.discriminatedUnion("action", [
 export const OwnerWordsSchema = z.object({ comment_id: z.string().min(1).max(100) }).strict();
 
 // ------------------------------------------------------------------ schedule
-
-/** The time a repeat runs at when the owner names none (the task tools' `schedule` promises 07:00). */
-export const DEFAULT_TIME = 7 * 60;
 
 /** A schedule's text as cron lines and words, or a 400 that names the reason and gives two examples that work. */
 export function scheduleOf(text: string, fmt: TimeFormat): { crons: string[]; words: string } {
@@ -146,7 +144,7 @@ export async function change(pc: Paperclip, store: Store, ctx: Ctx, issue: Issue
     if (issue.assigneeUserId !== ctx.me || issue.assigneeAgentId) throw new BadRequest("only your own tasks can be recurring (assign it to yourself first)");
     if (!ctx.assistant) throw new BadRequest("there is no Researcher to run it");
     const { crons, words } = scheduleOf(input.schedule, fmt);
-    const repos = [...new Set(input.repos.map(normalizeRepo))];
+    const repos = [...new Set((input.repos ?? existing?.repos ?? []).map(normalizeRepo))];
     const description = brief(issue, scheduleOf(input.schedule, "24h").words, repos, tz);
     let routineId = existing?.routineId;
     if (routineId) {

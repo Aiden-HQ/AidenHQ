@@ -1,7 +1,7 @@
 // "When should it run?": one text field for every schedule the owner enters (a task's repeat, a routine's time). The preview reads
 // the same parser the server does (services/shared/schedule.ts); the server's answer stays the truth on save.
 import { useId } from "react";
-import { isRefusal, nextRuns, parseSchedule } from "../../src/schedule";
+import { clockWords, isRefusal, nextRuns, parseSchedule } from "../../src/schedule";
 import { clockFormat } from "./time-format";
 import { runTime } from "./util";
 
@@ -19,10 +19,12 @@ export function knownZone(zone: string): boolean {
 const runsText = (n: number, daily: boolean) => (daily ? (n === 1 ? "1 run a day" : `${n} runs a day`) : n === 1 ? "1 run on each day it runs" : `${n} runs on each day it runs`);
 
 /** The schedule's words, time zone, next three runs and runs a day, or why it can't be read with two examples that work. */
-export function SchedulePreview({ value, zone }: { value: string; zone: string }) {
+/** `defaultTime` (minutes of the day): the time a day-only schedule runs at when none is typed; the preview shows it, as the server applies it on save. */
+export function SchedulePreview({ value, zone, defaultTime }: { value: string; zone: string; defaultTime?: number }) {
   if (!value.trim()) return null;
   if (!knownZone(zone)) return <p className="sched-preview sched-bad" role="status">"{zone}" isn't a time zone: use a name like Europe/London.</p>;
-  const p = parseSchedule(value, clockFormat());
+  const p = parseSchedule(value, clockFormat(), { defaultTime });
+  const assumed = defaultTime !== undefined && !isRefusal(p) && isRefusal(parseSchedule(value, clockFormat()));
   if (isRefusal(p))
     return (
       <p className="sched-preview sched-bad" role="status">
@@ -33,6 +35,7 @@ export function SchedulePreview({ value, zone }: { value: string; zone: string }
   return (
     <p className="sched-preview" role="status">
       <b>{p.words}</b>
+      {assumed && <span className="muted"> · no time given, so {clockWords(Math.floor(defaultTime! / 60), defaultTime! % 60, clockFormat())}</span>}
       <span className="muted"> · {zone}</span>
       {next.length > 0 && <span className="muted"> · next: {next.map((d) => runTime(d.toISOString(), zone)).join("; ")}</span>}
       <span className="muted"> · {runsText(p.perDay, p.crons.every((c) => c.split(" ").slice(2).join(" ") === "* * *"))}</span>
@@ -40,7 +43,7 @@ export function SchedulePreview({ value, zone }: { value: string; zone: string }
   );
 }
 
-export function ScheduleField({ value, onChange, zone, label = "When should it run?", examples = true, disabled }: { value: string; onChange: (v: string) => void; zone: string; label?: string; examples?: boolean; disabled?: boolean }) {
+export function ScheduleField({ value, onChange, zone, label = "When should it run?", examples = true, disabled, defaultTime }: { value: string; onChange: (v: string) => void; zone: string; label?: string; examples?: boolean; disabled?: boolean; defaultTime?: number }) {
   const id = useId();
   return (
     <div className="sched-field">
@@ -53,7 +56,7 @@ export function ScheduleField({ value, onChange, zone, label = "When should it r
           ))}
         </div>
       )}
-      <SchedulePreview value={value} zone={zone} />
+      <SchedulePreview value={value} zone={zone} defaultTime={defaultTime} />
     </div>
   );
 }

@@ -73,6 +73,9 @@ mention of the bot there goes to the bound agent, 30 an hour per channel), an ad
   instance bot's workspace; not an app already in use, the instance's own included); a changed pair stops its old worker before the new one starts. Events carry `to_agent: <key>`,
   `entry: slack:app:<app id>`, and the owner is the same Slack user id as the pairing. Replies, context and 👀 use that app's bot token.
   Cutting over an existing app: stop its old Socket Mode consumer first, since two consumers split events.
+- An instance app made before the bot scope `users:read` cannot be matched to its tokens: slack-live still listens (an upgrade never cuts DMs),
+  `/healthz` says to update and reinstall the app (Update my app on the Slack setup page), and pairing waits for that. A proven mismatch (both tokens
+  answer, different apps) keeps the socket off.
 - Every call the kernel makes names the conversation's `entry`; the entry picks the token. An owner chat (`cc <Agent>`, no entry) is
   unchanged: as the owner, through slack-mcp's relay.
 

@@ -29,7 +29,7 @@ export const agentJobsLive = (db: DatabaseSync) => (db.prepare("SELECT COUNT(*) 
 /** A grants-table entry (config/grants/grants.json `agents`, compiled by scripts/modules.ts grantEntry). */
 export type AgentGrant = {
   key?: string; roles?: string[]; web_search?: string; profile?: Profile; image?: string; engine?: string; engines?: string[]; model?: string; effort?: string; models?: string[]; skills?: Skill[];
-  tools?: Record<string, string[]>; jobcaps?: string[]; max_parallel?: number; routines?: Record<string, { model?: string; effort?: string }>;
+  tools?: Record<string, string[]>; jobcaps?: string[]; max_parallel?: number; routines?: Record<string, { model?: string; effort?: string; tools?: Record<string, string[]>; web?: true }>;
   /** A team record (compile's teams): it never runs; its members do. A member names its team record's key. */
   team?: { name: string; members: string[] }; member_of?: string;
 };
@@ -38,8 +38,13 @@ export type Authority = {
   /** `engines`: the engines a job may ask its next turn to run on (`aidenhq engine`): the grant's, else only its own. */
   profile: Profile; image: string; engine: string; engines: string[]; model: string; effort: string; models: string[]; skills: Skill[];
   tools: Record<string, string[]>; jobcaps: string[]; writes: string[]; roles: string[];
-  /** Web search: off for an agent whose definition turns it off (web_search: disabled). */
+  /** Web search: off for an agent whose definition turns it off (web_search: disabled), and for a recipe's run unless its recipe declares it. */
   web: boolean;
+  /**
+   * A recipe routine's run (grants `routines.<key>.tools`): its tools are the agent's ∩ that routine's, with no jobcaps. The key,
+   * or `unresolved` for a later job on a scoped run's task whose routine no longer resolves: no tools at all.
+   */
+  scope?: string;
 };
 /** A wake in the inbox (wakes.ts): the task and agent it is for and why (`routine:<key>` names the routine whose run it is). */
 export type Wake = { task: string; agent: string; cause: string; at?: number };
@@ -72,10 +77,12 @@ export type Admitted = { id: string; module: string; agent: string; task: string
 const LIVE = "state IN ('admitted', 'running')";
 const ID = /^[\w.:-]{1,200}$/;
 
-export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayDispatch, cp, wakes, nextTurn, launch, release, facts, routineKey = () => undefined, log }: {
+export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayDispatch, cp, wakes, nextTurn, launch, release, facts, routineKey = () => undefined, routineKnown = () => true, log }: {
   /** A Paperclip routine's compiled key (grants.json routine_keys): a routine run's task names its routine (originId), so a
    * later job on it (a retry, a reopen) is still that routine's. */
   routineKey?: (id: string) => string | undefined;
+  /** Whether a compiled routine key is still one setup made (a value of grants.json routine_keys). */
+  routineKnown?: (key: string) => boolean;
   /** Flow's fact log (facts.ts): job.queued and wake.bound with a job's first start (jobs.ts queueFacts) or its couldn't-start end, job.held when it is refused or deferred. */
   facts?: Facts;
   /** What the task's last job asked of this turn (jobtools.ts): read in the transaction, spent once the job has started. */
@@ -134,12 +141,32 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayD
     return filer === "owner";
   }
 
-  function freeze(g: AgentGrant, key: string | undefined, platform: boolean): Authority {
+  /**
+   * A routine run's scope (owner, 2026-11-28: "Scope each run"): a recipe routine's run gets only the tools its recipe declares.
+   * Fails closed: a run whose routine was removed after it fired (its wake names a key setup no longer has), and a later job
+   * on a task an earlier scoped job ran on whose routine no longer resolves to a scoped one, get no tools rather than their
+   * agent's full grants.
+   */
+  function scopeOf(g: AgentGrant, key: string | undefined, task: string): { scope: string; tools: Record<string, string[]>; web?: true } | undefined {
+    const declared = key && Object.hasOwn(g.routines ?? {}, key) ? g.routines![key]!.tools : undefined;
+    if (declared) return { scope: key!, ...(g.routines![key!]!.web ? { web: true as const } : {}), tools: Object.fromEntries(Object.entries(g.tools ?? {}).flatMap(([c, t]) => { const keep = t.filter((x) => declared[c]?.includes(x)); return keep.length ? [[c, keep]] : []; })) };
+    if (key && !routineKnown(key)) return { scope: "unresolved", tools: {} };
+    if (db.prepare("SELECT 1 FROM jobs WHERE task = ? AND json_extract(authority, '$.scope') IS NOT NULL LIMIT 1").get(task)) return { scope: "unresolved", tools: {} };
+    return undefined;
+  }
+
+  function freeze(g: AgentGrant, key: string | undefined, platform: boolean, task: string): Authority {
     const profile: Profile = g.profile ?? "crew";
     if (!PROFILES.includes(profile)) throw new JobError(403, "bad-profile", `profile ${profile} isn't one of ${PROFILES.join(", ")}`);
     const routine = key ? g.routines?.[key] : undefined;
-    // A check job runs repo code: no tools, no writes, nothing to reach.
-    const tools = profile === "check" ? {} : Object.fromEntries(Object.entries(g.tools ?? {}).map(([c, t]) => [c, [...t]]));
+    const scoped = profile === "check" ? undefined : scopeOf(g, key, task);
+    // A recipe runs as a crew agent (compile refuses any other): an Engineer's or a session's own powers (clones, git tokens) go by
+    // profile, outside its declared tools, so a scoped run on one is refused rather than handed them.
+    if (scoped && profile !== "crew") throw new JobError(409, "scoped-profile", `routine ${key ?? "(unresolved)"} is scoped to its recipe's tools, and agent profile ${profile} carries more: recipes run as crew agents`);
+    if (scoped?.scope === "unresolved") log("a scoped routine run's later job holds no tools: its routine no longer resolves", { task, routine: key ?? null });
+    // A check job runs repo code: no tools, no writes, nothing to reach. A recipe's run: its declared tools, frozen before the
+    // write kinds below are read off them, and none of an Engineer's or a session's own kinds or roles.
+    const tools = profile === "check" ? {} : scoped ? scoped.tools : Object.fromEntries(Object.entries(g.tools ?? {}).map(([c, t]) => [c, [...t]]));
     const holds = (ct: string) => { const [c, t] = ct.split("."); return Boolean(tools[c!]?.includes(t!)); };
     // An Engineer publishes its workspace's commits (push, PR, merge, close, a new repo) and applies instance changes: each
     // a record its tier decides, filed with the job's own workspace.
@@ -149,12 +176,15 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayD
     // have, and an apply is never a session's.
     const session = (id: string, k: { module: string }) => profile === "session" && CODEHOSTS.includes(k.module) && (id === `${k.module}.merge` || id === `${k.module}.close`);
     // A kind only the owner's own save files (`filer: owner`, a share's publish) is no job's.
-    const writes = Object.entries(kinds()).filter(([id, k]) => !k.filer && ((k.floor >= 1 && k.tools.length > 0 && k.tools.some(holds)) || engineer(id, k) || session(id, k))).map(([id]) => id).sort();
+    const writes = Object.entries(kinds()).filter(([id, k]) => !k.filer && ((k.floor >= 1 && k.tools.length > 0 && k.tools.some(holds)) || (!scoped && (engineer(id, k) || session(id, k))))).map(([id]) => id).sort();
     return {
       profile, image: g.image ?? IMAGE[profile], engine: String(g.engine ?? ""), engines: [...(g.engines ?? [g.engine ?? ""])].filter(Boolean), model: String(routine?.model ?? g.model ?? ""), effort: String(routine?.effort ?? g.effort ?? ""),
-      models: [...(g.models ?? [])], skills: (g.skills ?? []).map((k) => ({ ...k })), tools, jobcaps: profile === "check" ? [] : [...(g.jobcaps ?? [])], writes,
-      roles: profile === "check" ? [] : (g.roles ?? []).filter((r) => (platform || r !== PLATFORM) && (profile === "session" || r !== SESSION_ROLE)),
-      web: g.web_search !== "disabled",
+      models: [...(g.models ?? [])], skills: (g.skills ?? []).map((k) => ({ ...k })), tools, jobcaps: profile === "check" || scoped ? [] : [...(g.jobcaps ?? [])], writes,
+      // A recipe's run holds no roles: what a role opens (repo checkout, module job tools, role-gated tool behaviour) lies outside its tools.
+      roles: profile === "check" || scoped ? [] : (g.roles ?? []).filter((r) => (platform || r !== PLATFORM) && (profile === "session" || r !== SESSION_ROLE)),
+      // A recipe's run searches the web only when its recipe says so (web_search: true, shown in its install plan).
+      web: g.web_search !== "disabled" && (!scoped || scoped.web === true),
+      ...(scoped ? { scope: scoped.scope } : {}),
     };
   }
 
@@ -191,7 +221,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayD
       if (over.length) throw new JobError(429, "over-cap", `${over.map((o) => (o.scope === "task" ? "the task's spend cap" : `the install's ${o.scope === "day" ? "daily" : "monthly"} spend limit`)).join(" and ")} is used up`);
       // The routine whose run this is: the wake's cause, else the routine its task came from (a retry or reopen of a run).
       const routineOf = /^routine:(.+)$/.exec(w.cause)?.[1] ?? (t.originKind === "routine_execution" && t.originId ? routineKey(t.originId) : undefined);
-      const authority = freeze(g, routineOf, platformTask(t));
+      const authority = freeze(g, routineOf, platformTask(t), task);
       // The last job's `aidenhq engine`: applied when the agent may still run it now, else ignored loudly (refusing would
       // wedge the task: the request would stand at every retry). Never widens `models`.
       const asked = nextTurn.pending(task);

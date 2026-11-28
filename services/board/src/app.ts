@@ -14,8 +14,10 @@ import { handbook, history } from "./agent-handbook.js";
 import { PauseSchema, RoutinePauseSchema, setAgentPaused } from "./agent-pause.js";
 import { teammateReach, type ReachPoint } from "./reach.js";
 import { HISTORY_PAGE, agentByKey, agentProfile, historyPage, splitTasks, tasksOf } from "./agent-page.js";
-import { timelineOf } from "./timeline.js";
+import { timelineOf, type AgentJob } from "./timeline.js";
 import { liveActivity, type SessionSources } from "./live-activity.js";
+import { JOB_AFTER_TRIGGER_MS, lastOf, suggest, type LibraryNeed, type LibraryRow, type ScheduledRow } from "./library.js";
+import { ownerAlert } from "./notify.js";
 import { cachedActivity, lastRunsOf, liveRunsOf, makeRuns, pastRunsOf, type LiveRun, type Work } from "./runs.js";
 import { agentsView, roster, runTasks, workingOn, type RunContext, type TaskRef, type Working } from "./activity.js";
 import { type TimeFormat, timeFormatOf } from "./clock.js";
@@ -34,10 +36,11 @@ import { gatherFacts, scorecard, statusSummary } from "./fleet-stats.js";
 import type { AuthorKind, Flow } from "./flow.js";
 import { gradeShown, milestonesOf, runLineOf } from "./task-truth.js";
 import { searchView, type TaskSearch } from "./search.js";
-import { moduleAuthority, moduleStates } from "./modules.js";
+import { moduleAuthority, moduleId, moduleStates } from "./modules.js";
 import { CommitUnreadable, agentGrants, browseModules, createResolver, marketplacesOf } from "./marketplace.js";
 import { connectionsView, readSources, readUpdates, settingsView, type Probe, type Wakes } from "./settings.js";
-import { ChangeRefused, ChangesSchema, SETTINGS_LABEL, SharePreviewSchema, changesOf, checkChange, settingsByModule, stageOf, taskFor, type Change } from "./settings-change.js";
+import { createLibrary, InstallBusy, type Library } from "./library-install.js";
+import { ChangeRefused, ChangesSchema, InstallSchema, NAME_Q, SETTINGS_LABEL, type InstallChange, SharePreviewSchema, changesOf, checkChange, settingsByModule, stageOf, taskFor, type Change } from "./settings-change.js";
 import { createGrading, type Grading } from "./grading.js";
 import { costReport, keyUsage, modelCatalog, modelCatalogCached, spendSummary } from "./costs.js";
 import { ledgerRange, ledgerSummary, ledgerTop } from "./cost-ledger.js";
@@ -49,7 +52,7 @@ import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organi
 import { setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
 import type { SetupField } from "./config.js";
 import { FINISHED, welcomeRoutes } from "./welcome.js";
-import { GoogleAuthFailed, loopbackPort, type GoogleAuth } from "./google.js";
+import { GoogleAuthFailed, loopbackPort, type GoogleAuth, type Redo } from "./google.js";
 import { Swr } from "./swr.js";
 import { CLOSED_WINDOW_MS, OPEN, Paperclip, PaperclipError, actingAccount, type Agent, type Attachment, type Comment, type Issue, type Label, type Routine } from "./paperclip.js";
 import { createMcp, WRITE_TOOLS } from "./mcp.js";
@@ -214,7 +217,7 @@ const TYPES: Record<string, string> = {
 };
 
 class HttpError extends Error {
-  constructor(readonly status: number, message: string, readonly errors?: { field: string; message: string }[]) {
+  constructor(readonly status: number, message: string, readonly errors?: { field: string; message: string }[], readonly redo?: Redo) {
     super(message);
   }
 }
@@ -249,7 +252,7 @@ export function checkRequest(req: Pick<IncomingMessage, "method" | "headers" | "
 }
 
 /** The board's listener, and its sweep (the writes the live watch runs: see `sweep`). */
-export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> } {
+export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; suggestRecipes(): Promise<void>; library: Library } {
   const { paperclip: boardPc, store, log } = opts;
   const mode = opts.mode ?? "lan";
   if (mode !== "internal" && !opts.accounts && !opts.session) throw new Error(`the ${mode} listener needs board accounts`);
@@ -329,8 +332,19 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
    */
   function connected(module: string) {
     store.events.emit("connections");
+    void suggestRecipes(module);
     void records.connectionOk(module).catch((err) => log.warn({ err: String((err as Error).message ?? err).slice(0, 300), module }, "couldn't tell the kernel a connection is up"));
   }
+
+  // ------------------------------------------------------------ the library: Scheduled, and Aiden's suggestions
+  /** The library's rows (GET /api/modules/browse): what Scheduled, the suggestions and fleet_catalog's library section read. */
+  const libraryRows = async (): Promise<LibraryRow[]> => browseModules(readSources(settingsFiles()).catalog, "", "", await connectedOf(), await library.states()).modules;
+  /** A recipe offered after a connection, once each ever (library_suggested:<recipe>), as one message through the owner's notify. */
+  const suggestRecipes = (module?: string): Promise<string[]> =>
+    suggest({ rows: libraryRows, claim: (key) => store.claimMeta(key, new Date().toISOString()), send: (text) => ownerAlert(text, "done"), link: (id) => `${httpsBoard?.origin ?? ""}/#/fleet/library?entry=${encodeURIComponent(id)}` }, module).catch((err) => {
+      log.warn({ err: String((err as Error).message ?? err).slice(0, 300) }, "couldn't suggest library recipes");
+      return [];
+    });
   const identifiers = new Map<string, string>();
   async function named<T extends Approval>(a: T): Promise<T> {
     if (a.identifier !== a.issueId) return a;
@@ -468,7 +482,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
    * the page), and handed to the kernel with the owner's sign-in it was made in (the board session of a save, the OAuth bearer
    * of the MCP's change_settings), so the kernel checks it and decides the change as that account.
    */
-  async function fileSettingsChange(changes: Change[]) {
+  async function fileSettingsChange(changes: (Change | InstallChange)[], onTask?: (task: { id: string; identifier: string }) => void) {
     const ctx0 = perRequest.getStore();
     let credential = ctx0?.credential;
     if (!credential && ctx0?.req && opts.accounts) {
@@ -479,6 +493,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     // A share is the owner's save on the board alone (its preview is a board page), one per task.
     const sharing = changes.find((c) => c.kind === "share");
     if (sharing && (changes.length > 1 || !credential || !("board" in credential))) throw new HttpError(400, "a share is saved on its own, from the module's page on the board");
+    // An install likewise: the owner's save of one Library plan (library-install.ts), on the board alone.
+    const installing = changes.find((c) => c.kind === "install");
+    if (installing && (changes.length > 1 || !credential || !("board" in credential))) throw new HttpError(400, "an install is saved on its own, from the Library on the board");
     const { compiled, catalog } = readSources(settingsFiles());
     try {
       for (const ch of changes) checkChange(ch, compiled, catalog);
@@ -497,11 +514,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     const label = await labelNamed(ctx, SETTINGS_LABEL, "#7048e8");
     const { title, description } = taskFor(changes, compiled);
     const issue = await pc.createIssue({ title, description, status: "todo", priority: "medium", assigneeUserId: ctx.me, labelIds: [label.id] });
+    // Kept before the kernel is asked (a Library install): a lost answer is then read from the task's own records.
+    onTask?.({ id: issue.id, identifier: issue.identifier });
     store.setMeta(`settings-change:${issue.id}`, JSON.stringify(changes));
     // The kernel checks it again, has the instance repo's code host write exactly its files and files the apply on the task.
     let filed: { record: string; tier: number; state: string };
     try {
-      filed = sharing ? await records.share(issue.id, sharing, credential) : await records.settingsChange(issue.id, changes, credential);
+      filed = sharing ? await records.share(issue.id, sharing, credential) : installing ? await records.install(issue.id, installing, credential) : await records.settingsChange(issue.id, changes, credential);
     } catch (e) {
       if (!(e as { refused?: boolean }).refused) {
         // A lost response, a timeout or a 5xx: the kernel may have filed it, so the task stays open to show whatever it did.
@@ -513,10 +532,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
       await pc.addComment(issue.id, `**Not written:** ${String((e as Error).message).slice(0, 500)}`).catch(() => {});
       await pc.updateIssue(issue.id, { status: "cancelled" }).catch(() => {});
       log.warn({ issue: issue.identifier, err: String((e as Error).message).slice(0, 300) }, "settings change not written");
-      throw new HttpError(422, `not written: ${(e as Error).message}`);
+      // 409: what the owner previewed moved (an install's plan): the page shows it again.
+      throw new HttpError((e as { status?: number }).status === 409 ? 409 : 422, `not written: ${(e as Error).message}`);
     }
     log.info({ issue: issue.identifier, changes: changes.map((c) => c.kind) }, "settings change filed");
-    return { identifier: issue.identifier, ...filed, ...(unchecked.length ? { unchecked } : {}) };
+    return { identifier: issue.identifier, task: issue.id, ...filed, ...(unchecked.length ? { unchecked } : {}) };
   }
 
   // Agent activity (Paperclip runs).
@@ -1300,6 +1320,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
 
   // The tasks bridge (agents' tools, with the agent's own credential) and the runner (its key), behind the internal token.
   const internal: typeof routes = [
+    // Aiden's `fleet_catalog` library section reads the same rows the Library page does.
+    { method: "GET", path: /^\/internal\/library$/, handle: async (_m, _b, _u, req) => (await requireAgentTool(req, "fleet_catalog"), { library: await libraryRows() }) },
     // Fleet tools of the Chief of Staff: the kernel's caller assertion names the caller, who must be the CoS.
     // The status read also takes fleet-read (the Fleet Steward).
     { method: "POST", path: /^\/internal\/fleet\/status$/, handle: async (_m, body, _u, req) => fleetCall(req, async (pc) => {
@@ -1571,6 +1593,25 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
   /** Setup's routine ids by key (grants.json `routine_keys`: Paperclip id -> compiled key); empty before the first apply. */
   const grantsTable = (): { routine_keys?: Record<string, string>; routine_events?: Record<string, Wakes> } => { try { return JSON.parse(readFileSync(process.env.AIDENHQ_GRANTS_FILE ?? "", "utf8")); } catch { return {}; } };
   const routineKeys = () => grantsTable().routine_keys ?? {};
+  // The Library's installs (library-install.ts): filed as the owner's settings change, then their routines resumed once applied.
+  const library = createLibrary({
+    store, records, catalog: () => readSources(settingsFiles()).catalog as never, routineKeys, pc: pc as never, log,
+    file: async (change, onTask) => { const f = await fileSettingsChange([change], onTask); return { identifier: f.identifier, task: f.task, record: f.record, tier: f.tier, state: f.state }; },
+  });
+  /**
+   * The one readiness rule the Library, chat and suggestions use: a module is connected when it is on and every setup flow it
+   * has is done (the setup page's own rule, setup-flows.ts); a module with no setup flow is connected once it is on.
+   */
+  async function connectedOf(): Promise<(module: string) => boolean> {
+    const catalog = readSources(settingsFiles()).catalog;
+    // A states read that failed proves nothing: a module with a setup flow or a sign-in then reads not connected.
+    const flows = await (setupFlows?.states() ?? Promise.resolve([])).catch(() => undefined);
+    const signIns = await signInStates().catch(() => undefined);
+    const flowed = (module: string) => (opts.setupFlows?.flows ?? []).some((f) => f.module === module);
+    // A sign-in's id is its module's name (compile): its live state, "none" for one that needs no sign-in.
+    const signedIn = (module: string) => { const x = (opts.signIns ?? []).find((i) => i.id === module); if (!x) return true; return ["ok", "none"].includes(signIns?.find((i) => i.id === module)?.status?.state ?? ""); };
+    return (module) => Boolean(catalog.find((m) => m.name === module && m.enabled)) && (!flowed(module) || (flows !== undefined && flows.filter((f) => f.module === module).every((f) => f.done))) && signedIn(module);
+  }
   const settingsFiles = () => ({ compiled: process.env.BOARD_PAPERCLIP_CONFIG ?? "/config/paperclip.yaml", catalog: process.env.BOARD_MODULES_FILE ?? "/config/modules.json", grants: process.env.AIDENHQ_GRANTS_FILE });
 
   /** The owner's `time_format` setting (kernel/settings.json) as the last apply compiled it; the file is re-read only when it changes. */
@@ -1586,6 +1627,52 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
 
   /** An active routine's next scheduled run: the soonest of its enabled triggers (a paused one has none). */
   const nextRunOf = (r: { status: string; triggers?: { enabled?: boolean; nextRunAt?: string | null }[] }) => (r.status === "active" ? (r.triggers ?? []).filter((t) => t.enabled !== false).map((t) => t.nextRunAt).filter(Boolean).sort()[0] ?? undefined : undefined);
+
+  /** The Scheduled page: each installed recipe's routine and each repeating task, with the next run and the last result. */
+  async function scheduledData(): Promise<ScheduledRow[]> {
+    const { compiled, catalog } = readSources(settingsFiles());
+    const [rows, live, agents] = await Promise.all([libraryRows(), pc.routines().catch(() => []), pc.agents().catch(() => [])]);
+    const byId = new Map(live.filter((x) => x.status !== "archived").map((x) => [x.id, x]));
+    const idOf = new Map(Object.entries(routineKeys()).map(([id, key]) => [key, id]));
+    const routinesOf = new Map((catalog as unknown as { name: string; marketplace?: string; routines?: string[] }[]).map((m) => [moduleId(m), m.routines ?? []]));
+    // Each routine's jobs since its last trigger, quiet runs included, so a quiet run is known as one rather than guessed.
+    const jobsOf = (agentKey: string, triggeredAt: string) => {
+      const id = agents.find((a) => a.metadata?.setupKey === `aidenhq:${agentKey}`)?.id;
+      if (!id) return Promise.resolve(null);
+      return work.agent(id, new Date(Date.parse(triggeredAt) - JOB_AFTER_TRIGGER_MS).toISOString()).catch(() => null);
+    };
+    // Whether each need is connected now is the Library's own reading of it: a failed run offers to repair the one that isn't.
+    const recipes = await Promise.all(
+      rows.filter((r) => r.kind === "recipe" && r.installed).flatMap((r) =>
+        (routinesOf.get(r.id) ?? []).map(async (key): Promise<ScheduledRow | null> => {
+          const spec = compiled?.routines?.[key];
+          const live1 = byId.get(idOf.get(key) ?? "");
+          if (!spec || !live1) return null;
+          // The kernel's runs unread: no result is shown, rather than a guess from the trigger alone.
+          const list = live1.lastTriggeredAt ? (await jobsOf(spec.agent ?? "", live1.lastTriggeredAt))?.filter((j) => j.routine === key) : [];
+          return {
+            id: live1.id, kind: "recipe", title: r.name, ref: key, routine: live1.id,
+            crons: (spec.schedules ?? []).map((x) => x.cron ?? "").filter(Boolean),
+            timezone: spec.schedules?.[0]?.timezone ?? null,
+            nextRunAt: nextRunOf(live1) ?? null, paused: live1.status === "paused",
+            last: list ? lastOf({ triggeredAt: live1.lastTriggeredAt, jobs: list, needs: r.needs }) : null,
+          };
+        }),
+      ),
+    );
+    const repeats = await Promise.all(
+      [...store.allRecurring()].map(async ([issueId, rec]): Promise<ScheduledRow | null> => {
+        const r = byId.get(rec.routineId);
+        const issue = r && (await pc.issueSummary(issueId).catch(() => undefined));
+        if (!r || !issue) return null;
+        const v = recurringView(rec, r, timeFormat());
+        const trigger = r.triggers?.find((t) => t.kind === "schedule" && t.label === "repeats");
+        // A repeat's run is a task the routine files; the kernel ties no outcome to it, so only that it ran.
+        return { id: r.id, kind: "repeat", title: issue.title, ref: issue.identifier, routine: r.id, words: v.summary, timezone: trigger?.timezone ?? null, nextRunAt: nextRunOf(r) ?? null, paused: v.paused, last: r.lastTriggeredAt ? { at: r.lastTriggeredAt, ok: null, summary: "Ran" } : null };
+      }),
+    );
+    return [...recipes, ...repeats].filter((x): x is ScheduledRow => x !== null).sort((a, b) => Number(a.paused) - Number(b.paused) || (a.nextRunAt ?? "9").localeCompare(b.nextRunAt ?? "9"));
+  }
 
   const appliedSettings = () => appliedValues(readSources(settingsFiles()).compiled?.settings);
   async function settingsData() {
@@ -1739,7 +1826,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
           log.info({ account: email }, "Google account connected");
         } catch (err) {
           log.warn({ err: String((err as Error).message ?? err).slice(0, 500) }, "Google sign-in failed");
-          throw err instanceof McpAuthFailed || err instanceof GoogleAuthFailed ? new HttpError(400, `Couldn't connect Google: ${err.message}`) : new HttpError(502, "Couldn't connect Google: google-workspace-mcp isn't answering");
+          throw err instanceof McpAuthFailed ? new HttpError(400, `Couldn't connect Google: ${err.message}`) : err instanceof GoogleAuthFailed ? new HttpError(400, `Couldn't connect Google: ${err.message}`, undefined, err.redo) : new HttpError(502, "Couldn't connect Google: google-workspace-mcp isn't answering");
         }
         connected("google");
         return { ok: true };
@@ -1918,6 +2005,19 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
         store.events.emit("fleet");
         const next = nextRunOf(await pc.routine(t.id).catch(() => t));
         return { status: ask.paused ? "paused" : "active", ...(next ? { next } : {}) };
+      },
+    },
+    // Run now: a routine's run starts at once, and its schedule doesn't move.
+    {
+      method: "POST",
+      path: /^\/api\/routines\/([0-9a-f-]{36})\/run$/,
+      handle: async (m) => {
+        const t = await pc.routine(m[1]!).catch(() => undefined);
+        if (!t || t.status === "archived") throw new HttpError(404, "no such routine");
+        await pc.request("POST", `/api/routines/${t.id}/run`, { source: "manual" });
+        log.info({ routine: t.title }, "routine run now");
+        store.events.emit("fleet");
+        return { ok: true };
       },
     },
     {
@@ -2390,7 +2490,24 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     },
     { method: "GET", path: /^\/api\/modules$/, handle: async () => ({ modules: moduleStates(readFileSync(process.env.BOARD_MODULES_FILE ?? "/config/modules.json", "utf8")), advisories: await records.advisories().catch(() => []) }) },
     // Browse, marketplaces and an agent's grants (lane E, src/marketplace.ts), read from the compiled catalog and config.
-    { method: "GET", path: /^\/api\/modules\/browse$/, handle: async (_m, _b, url) => browseModules(readSources(settingsFiles()).catalog, url.searchParams.get("q") ?? "", url.searchParams.get("kind") ?? "") },
+    // A recipe's schedule runs in the instance's zone (compile's default): the Library previews its first run there.
+    { method: "GET", path: /^\/api\/modules\/browse$/, handle: async (_m, _b, url) => { const b = browseModules(readSources(settingsFiles()).catalog, url.searchParams.get("q") ?? "", url.searchParams.get("kind") ?? "", await connectedOf(), await library.states()); return { modules: b.modules.map((m) => (m.kind === "recipe" ? { ...m, timezone: opts.timezone } : m)) }; } },
+    { method: "GET", path: /^\/api\/scheduled$/, handle: async () => ({ scheduled: await scheduledData() }) },
+    // The Library (library-install.ts): an entry's install plan from the kernel, and the owner's install of the plan he read.
+    {
+      method: "GET",
+      path: /^\/api\/library\/plan$/,
+      // `settings`: JSON of the values the dialog asked for (a plan with settings it still needs says so instead of planning).
+      handle: async (_m, _b, url) => records.libraryPlan(parse(z.string().regex(NAME_Q), url.searchParams.get("entry") ?? ""), parse(InstallSchema.shape.settings, (() => { try { return JSON.parse(url.searchParams.get("settings") ?? "null") ?? undefined; } catch { return null; } })())).catch((e: Error & { refused?: boolean }) => { throw new HttpError(e.refused ? 422 : 502, e.message); }),
+    },
+    {
+      method: "POST",
+      path: /^\/api\/library\/install$/,
+      handle: async (_m, body) => {
+        const b = parse(InstallSchema.omit({ kind: true }), body);
+        return library.install(b.entry, b.digest, b.settings).catch((e) => { throw e instanceof InstallBusy ? new HttpError(429, e.message) : e; });
+      },
+    },
     { method: "GET", path: /^\/api\/marketplaces$/, handle: async () => marketplacesOf(readSources(settingsFiles()).catalog, resolveCommit) },
     // The commit a marketplace would be pinned at (the newest 7+ days old), for the owner to see before filing add or update.
     { method: "POST", path: /^\/api\/marketplaces\/resolve$/, handle: async (_m, body) => resolveCommit(parse(z.object({ repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/) }).strict(), body).repo).catch((e) => Promise.reject(e instanceof CommitUnreadable ? new HttpError(422, e.message) : e)) },
@@ -3051,7 +3168,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
       }
     } catch (err) {
       log.warn({ err: String((err as Error).message ?? err).slice(0, 500) }, "Google sign-in failed");
-      return signInFailed(res, "google", `Couldn't connect Google: ${err instanceof GoogleAuthFailed ? err.message : "google-workspace-mcp isn't answering"}`);
+      return signInFailed(res, "google", `Couldn't connect Google: ${err instanceof GoogleAuthFailed ? err.message : "google-workspace-mcp isn't answering"}`, err instanceof GoogleAuthFailed ? err.redo : undefined);
     }
     throw new HttpError(404, "not found");
   }
@@ -3292,7 +3409,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     } catch (err) {
       const status = statusOf(err);
       if (status >= 500) log.error({ err: String((err as Error).message ?? err).slice(0, 500), path: loggedPath(url.pathname) }, "request failed");
-      if (!res.headersSent) send(res, status, JSON.stringify({ error: (err as Error).message ?? "error", ...(err instanceof HttpError && err.errors ? { errors: err.errors } : {}), ...(err instanceof ViewConflict ? { current: err.current } : {}) }), "application/json");
+      if (!res.headersSent) send(res, status, JSON.stringify({ error: (err as Error).message ?? "error", ...(err instanceof HttpError && err.errors ? { errors: err.errors } : {}), ...(err instanceof HttpError && err.redo ? { redo: err.redo } : {}), ...(err instanceof ViewConflict ? { current: err.current } : {}) }), "application/json");
     }
   });
   // A session's terminal and phone UI speak WebSocket: the same sign-in, origin and creator checks as its HTTP (sessions.ts).
@@ -3307,7 +3424,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     if (!terminals || mode === "internal" || !isSessionPath(url.pathname)) return refuse(404, "Not Found");
     void terminals.upgrade(req, socket, head, url).catch((err) => refuse(err instanceof SessionError ? err.status : 502, "Refused"));
   });
-  return Object.assign(server, { sweep });
+  return Object.assign(server, { sweep, suggestRecipes: () => suggestRecipes().then(() => {}), library });
 }
 
 /** ops/setup.sh's welcome chat (the operator's key): written as the owner, and never an approver. */
@@ -3366,9 +3483,10 @@ async function readJson(req: IncomingMessage, max = 256_000): Promise<unknown> {
 }
 
 /** A failed sign-in: back to its Connect dialog on Settings, Connections, which shows why and Try again (kept short: it rides in a header). */
-function signInFailed(res: ServerResponse, id: string, message: string) {
+function signInFailed(res: ServerResponse, id: string, message: string, redo?: Redo) {
   const why = message.length > 400 ? `${message.slice(0, 399)}…` : message;
-  res.writeHead(302, { ...SECURITY_HEADERS, location: `/#/settings/connections?connect=${id}&error=${encodeURIComponent(why)}`, "cache-control": "no-store" }).end();
+  const step = redo ? `&redo=${encodeURIComponent(redo.step)}&redolink=${encodeURIComponent(redo.link)}` : "";
+  res.writeHead(302, { ...SECURITY_HEADERS, location: `/#/settings/connections?connect=${id}&error=${encodeURIComponent(why)}${step}`, "cache-control": "no-store" }).end();
 }
 
 function send(res: ServerResponse, status: number, body: string | Buffer, type: string, cache = "no-store") {

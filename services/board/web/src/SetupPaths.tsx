@@ -168,7 +168,6 @@ export function SetupPaths({ flow, board, org, reload, fail, restartFor, onSaved
         </>
       ),
     },
-    ...(flow.signin ? [connect] : []),
     ...(a.pair_url
       ? [
           {
@@ -179,6 +178,8 @@ export function SetupPaths({ flow, board, org, reload, fail, restartFor, onSaved
           } satisfies Stage,
         ]
       : []),
+    // After pairing, and optional: the bot's DM works without agents reading Slack as the owner.
+    ...(flow.signin ? [{ ...connect, title: flow.paired || !a.pair_url ? "Let agents read Slack as you" : "Later: let agents read Slack as you" }] : []),
   ];
   const steps = path === "basic" ? basicSteps : path === "advanced" ? advancedSteps : [];
 
