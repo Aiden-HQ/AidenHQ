@@ -11,6 +11,7 @@ contributes:
   # not a board.signins entry, so the flow names it as `connect_url`; the board shows its button and marks the flow done once an
   # account is connected. A Desktop client takes a loopback redirect only: Connect runs on the board's loopback address, or the
   # person pastes the redirected address back. The board's address never matters, so this works on a bare-IP board too.
+  # Steps carry ids (`{#enable}`): the connection's errors name the one to redo (google-errors.ts redoFor) and the board links to it.
   # `console_scopes` is the one place the scopes the steps ask for are listed (keep it equal to SCOPES in
   # connections/google-workspace-mcp/src/google.ts).
   board.setup_flows:
@@ -25,6 +26,10 @@ contributes:
         - https://www.googleapis.com/auth/drive.readonly
         - https://www.googleapis.com/auth/gmail.modify
         - https://www.googleapis.com/auth/calendar.events.freebusy
+      before_connect: |
+        **What happens next.** Google opens in a new tab and asks you to allow access. If it says **Google hasn't verified this app** (your own app, so expected), press **Advanced**, then **Go to AidenHQ (unsafe)**. When you have allowed access, the tab ends on a page that can't load (`127.0.0.1` or `localhost` refused to connect). That is expected: copy its full address, come back here and paste it into the box that appears.
+
+        **If Google shows an error instead:** *access_denied* or *This app is blocked*: [redo the audience step](#/setup/google?step=audience). *redirect_uri_mismatch* or *invalid_client*: [redo the client step](#/setup/google?step=client). *API not enabled*: [redo the enable step](#/setup/google?step=enable).
       steps: |
         AidenHQ needs **one Google app per Workspace**: the app is what Google shows when you approve access. Pick the way that fits you; only its steps show.
       ways:
@@ -34,41 +39,40 @@ contributes:
           effort: about a minute
           organisation: true
         - id: colleague
-          title: A colleague already made one
-          detail: "Ask them for the Client ID and Client secret, then enter them here."
+          title: I already have a client
+          detail: "A colleague or your admin made one: enter its Client ID and Client secret here."
           effort: about a minute
           paste: true
           steps: |
-            1. Ask your colleague (or your Workspace admin) for the Google app's **Client ID** and **Client secret**. They find both in the [Google Cloud console, Clients](https://console.cloud.google.com/auth/clients): open the client and copy them.
-            2. The client's type must be **Desktop app**.
-            3. Enter both under **Paste the details**, then press **Connect**.
+            1. {#client} Ask your colleague (or your Workspace admin) for the Google app's **Client ID** and **Client secret**. They find both in the [Google Cloud console, Clients](https://console.cloud.google.com/auth/clients): open the client and copy them. Its type must be **Desktop app**.
+            2. {#paste} Enter both under **Paste the details**, then press **Connect**.
         - id: create
           title: Create one
           detail: "A Google Workspace address (you@company.com). About 5 minutes in the Google Cloud console."
           paste: true
+          fallback: true
           steps: |
-            1. [Create a project](https://console.cloud.google.com/projectcreate) named `AidenHQ`, then **Create**.
-            2. Turn on three APIs, pressing **Enable** on each: [Calendar](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com), [Drive](https://console.cloud.google.com/apis/library/drive.googleapis.com), [Gmail](https://console.cloud.google.com/apis/library/gmail.googleapis.com).
-            3. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and press **Get started**. App name `AidenHQ`, your email as the support email. Audience: **Internal** (only your organisation can sign in, Google needs no review, sign-ins never expire; your Workspace admin may need to allow it). Your email again as the contact, accept the policy, **Create**.
-            4. On [Data access](https://console.cloud.google.com/auth/scopes) press **Add or remove scopes**, paste these into *Manually add scopes* (one per line), then **Add to table**, **Update**, **Save**:
+            1. {#project} [Create a project](https://console.cloud.google.com/projectcreate) named `AidenHQ`, then **Create**.
+            2. {#enable} [Turn on the four APIs](https://console.cloud.google.com/flows/enableapi?apiid=calendar-json.googleapis.com,drive.googleapis.com,gmail.googleapis.com,docs.googleapis.com) Calendar, Drive, Gmail and Docs in one go: check that **AidenHQ** is the project named at the top, then press **Enable**.
+            3. {#audience} Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and press **Get started**. App name `AidenHQ`, your email as the support email. Audience: **Internal** (only your organisation can sign in, Google needs no review, sign-ins never expire; your Workspace admin may need to allow it). Your email again as the contact, accept the policy, **Create**.
+            4. {#scopes} On [Data access](https://console.cloud.google.com/auth/scopes) press **Add or remove scopes**, paste these into *Manually add scopes* (one per line), then **Add to table**, **Update**, **Save**:
                {scopes}
-            5. Open [Clients](https://console.cloud.google.com/auth/clients/create): type **Desktop app**, name `AidenHQ`, **Create**.
-            6. Copy the **Client ID** and **Client secret** it shows and enter them under **Paste the details**, then press **Connect**.
+            5. {#client} Open [Clients](https://console.cloud.google.com/auth/clients/create): type **Desktop app**, name `AidenHQ`, **Create**.
+            6. {#paste} Copy the **Client ID** and **Client secret** it shows and enter them under **Paste the details**, then press **Connect**.
         - id: personal
           title: Personal Gmail
           detail: "A gmail.com address. One extra step so sign-in does not expire every 7 days."
           paste: true
           domains: [gmail.com, googlemail.com]
           steps: |
-            1. [Create a project](https://console.cloud.google.com/projectcreate) named `AidenHQ`, then **Create**.
-            2. Turn on three APIs, pressing **Enable** on each: [Calendar](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com), [Drive](https://console.cloud.google.com/apis/library/drive.googleapis.com), [Gmail](https://console.cloud.google.com/apis/library/gmail.googleapis.com).
-            3. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and press **Get started**. App name `AidenHQ`, your Gmail address as the support email. Audience: **External**. Your address again as the contact, accept the policy, **Create**.
-            4. On [Data access](https://console.cloud.google.com/auth/scopes) press **Add or remove scopes**, paste these into *Manually add scopes* (one per line), then **Add to table**, **Update**, **Save**:
+            1. {#project} [Create a project](https://console.cloud.google.com/projectcreate) named `AidenHQ`, then **Create**.
+            2. {#enable} [Turn on the four APIs](https://console.cloud.google.com/flows/enableapi?apiid=calendar-json.googleapis.com,drive.googleapis.com,gmail.googleapis.com,docs.googleapis.com) Calendar, Drive, Gmail and Docs in one go: check that **AidenHQ** is the project named at the top, then press **Enable**.
+            3. {#consent} Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and press **Get started**. App name `AidenHQ`, your Gmail address as the support email. Audience: **External**. Your address again as the contact, accept the policy, **Create**.
+            4. {#scopes} On [Data access](https://console.cloud.google.com/auth/scopes) press **Add or remove scopes**, paste these into *Manually add scopes* (one per line), then **Add to table**, **Update**, **Save**:
                {scopes}
-            5. On [Audience](https://console.cloud.google.com/auth/audience) add your Gmail address under **Test users**, then press **Publish app** and confirm. Publishing keeps your sign-in from expiring every 7 days. You do not need to submit the app for verification.
-            6. Open [Clients](https://console.cloud.google.com/auth/clients/create): type **Desktop app**, name `AidenHQ`, **Create**.
-            7. Copy the **Client ID** and **Client secret** it shows and enter them under **Paste the details**, then press **Connect**.
-            8. Google then shows **Google hasn't verified this app**. That is expected for your own app: press **Advanced**, then **Go to AidenHQ (unsafe)**, and allow access. You see this once.
+            5. {#audience} On [Audience](https://console.cloud.google.com/auth/audience) add your Gmail address under **Test users**, then press **Publish app** and confirm. Publishing keeps your sign-in from expiring every 7 days. You do not need to submit the app for verification.
+            6. {#client} Open [Clients](https://console.cloud.google.com/auth/clients/create): type **Desktop app**, name `AidenHQ`, **Create**.
+            7. {#paste} Copy the **Client ID** and **Client secret** it shows and enter them under **Paste the details**, then press **Connect**.
   # The teammate page's "How to reach" card: an agent's own email address, set in google_agent_addresses.
   board.reach:
     - { id: google_address, label: Email, kind: address, setting: google_agent_addresses }

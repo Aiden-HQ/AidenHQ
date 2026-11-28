@@ -12,7 +12,7 @@ roles:
   requests: [ ship-admin? ]
 agents:
   chief-of-staff:
-    skills: [ tasks.delegate-work ]
+    skills: [ chief-of-staff.library, tasks.delegate-work ]
     department: leadership
     # The owner's message must not queue behind a long wake on another task: on 2026-11-14 a Telegram question waited
     # 5m48s for two runs on the chief of staff's notice chat (WOR-2275). Paperclip still runs one at a time per task.

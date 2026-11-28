@@ -224,10 +224,11 @@ export function makeLane(d: LaneDeps) {
         done("error", `incomplete: ${r.incomplete}`);
         // A continuation keeps its owed row: it retries once and then settles, like any other continuation that didn't finish.
         if (c) return await failed(agent, c, `the answer was cut off (${r.incomplete})`);
-        if (wake === undefined) d.store.setKv(`interrupted:${agent.key}`, ask);
+        // The ask is kept for "Resume" — a wake's too: its wake was taken when this turn began, so dropping it here would lose it.
+        d.store.setKv(`interrupted:${agent.key}`, ask);
         if (!first) d.store.firstSent(turnId, now());
         const why = `the answer was cut off (${r.incomplete})`;
-        await send(agent, `t${turnId}`, `${r.text ? `${r.text}\n\n` : ""}Interrupted: ${why}. ${wake === undefined ? 'Reply "Resume" and I\'ll run it again.' : ""}`.trim(), telegram, answered);
+        await send(agent, `t${turnId}`, `${r.text ? `${r.text}\n\n` : ""}Interrupted: ${why}. Reply "Resume" and I\'ll run it again.`, telegram, answered);
         d.log.warn({ agent: agent.key, incomplete: r.incomplete }, "lane turn cut off");
         return;
       }
@@ -259,11 +260,12 @@ export function makeLane(d: LaneDeps) {
       if (e instanceof ModelError && (e.kind === "quota" || e.kind === "auth")) {
         // The plan stopped the turn: no retry (the gateway has paused inference and told the owner once). The ask is kept, what the model had written is posted marked interrupted, and "Resume" runs it again.
         if (c) d.store.settle(c.id, now());
-        if (wake === undefined) d.store.setKv(`interrupted:${agent.key}`, ask);
+        // Kept for "Resume" whether an owner message or a wake asked: a wake was taken when the turn began, so it is not lost.
+        if (!c) d.store.setKv(`interrupted:${agent.key}`, ask);
         if (!first) d.store.firstSent(turnId, now());
         first = true;
         const why = e.kind === "quota" ? "the plan's usage limit was reached" : "the model sign-in needs to be reconnected";
-        await send(agent, `t${turnId}`, `${partial.trim() ? `${partial.trim()}\n\n` : ""}Interrupted: ${why}. ${wake === undefined ? 'Reply "Resume" and I\'ll run it again.' : ""}`.trim(), telegram, answered);
+        await send(agent, `t${turnId}`, `${partial.trim() ? `${partial.trim()}\n\n` : ""}Interrupted: ${why}. ${c ? "" : 'Reply "Resume" and I\'ll run it again.'}`.trim(), telegram, answered);
         d.log.warn({ agent: agent.key, kind: e.kind }, "lane turn interrupted by the plan");
         return;
       }

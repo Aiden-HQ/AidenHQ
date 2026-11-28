@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { PER_SIDE, createSearch, gatewayModels, type Issue, type Models } from "../src/search.ts";
+import { PER_SIDE, createSearch, embeddingsReady, gatewayModels, type Issue, type Models } from "../src/search.ts";
 
 async function setup({ issues, failEmbed = () => false, listFails = () => false, hang = () => false, recent = () => [], summarize, slowEmbed, reconcileTimeoutMs, embeddings = { on: true } }: { embeddings?: { on: boolean }; issues: Map<string, Issue>; failEmbed?: (texts: string[]) => boolean; listFails?: (offset: number) => boolean; hang?: () => boolean; reconcileTimeoutMs?: number; recent?: () => Issue[]; summarize?: () => Models["summarize"]; slowEmbed?: () => Promise<void> }) {
   const pg = new PGlite({ extensions: { vector } });
@@ -300,4 +300,12 @@ test("a reconcile pass that hangs is abandoned at its deadline and the next cycl
   await assert.rejects(search.reconcileDue(), /timed out/);
   hung = false;
   assert.deepEqual(await search.reconcileDue(), { listed: 1, marked: 1, complete: true });
+});
+
+test("a paused provider reads as no embeddings: keyword only, so a later page is never refused", () => {
+  // The gateway's /api/v1/provider says an embedding model exists and is metered; a quota or auth pause still serves no call.
+  assert.deepEqual(
+    [embeddingsReady({ embeddings: true, state: "ready" }), embeddingsReady({ embeddings: true, state: "quota" }), embeddingsReady({ embeddings: true, state: "auth" }), embeddingsReady({ embeddings: false, state: "ready" }), embeddingsReady({})],
+    [true, false, false, false, false],
+  );
 });

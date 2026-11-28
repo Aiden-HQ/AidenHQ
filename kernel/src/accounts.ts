@@ -139,6 +139,8 @@ export interface AccountsOptions {
   boardUrl?: string;
   /** The front door's proof on the admin listener (edge_board_secret). */
   edgeSecret: () => string;
+  /** Exposure cloudflare: the admin listener believes CF-Connecting-IP from cloudflared on the host's loopback. */
+  cloudflare?: boolean;
   /** The gate's proof on the sign-in listener (gate_board_secret): only a request carrying it may name the client's address. */
   gateSecret?: () => string;
   /** The gate's config, re-read on use (none: no shared apps, so no user links and no handoffs). */
@@ -227,6 +229,7 @@ export async function openAccounts(o: AccountsOptions) {
       return [...(o.origins ?? []), ...(h ? [`https://${h}`] : [])];
     },
     linkTtlMs: LINK_TTL_MS,
+    ...(o.cloudflare ? { cloudflare: true } : {}),
     mcpResource: mcpResource(o.boardUrl),
     notify: o.notify,
     // A new password ends every MCP grant too: a client signed in with the old one must sign in again.
@@ -696,6 +699,16 @@ export async function openAccounts(o: AccountsOptions) {
       db.prepare("INSERT INTO setup_token (hash, expires) VALUES (?, ?)").run(sha(token), Date.now() + LINK_TTL_MS);
       log.info({}, "first-run setup link minted");
       return { url: `${o.adminUrl ?? "http://localhost:3120"}/setup?token=${token}` };
+    },
+
+    /** First run with a token the installer chose (ops/setup.sh, AIDENHQ_SETUP_TOKEN_HASH): the hex sha256 of it replaces any setup token; the live admin origin comes back so setup can check it. */
+    presetSetup(hash: string): { admin: string } {
+      if (accounts.hasAdmin()) throw new AccountError(409, "an admin exists: first-run setup is over (a lost owner: ops/setup.sh --reset)");
+      if (!/^[0-9a-f]{64}$/.test(hash)) throw new AccountError(400, "the setup token hash is 64 lowercase hex characters (sha256)");
+      db.exec("DELETE FROM setup_token");
+      db.prepare("INSERT INTO setup_token (hash, expires) VALUES (?, ?)").run(hash, Date.now() + LINK_TTL_MS);
+      log.info({}, "first-run setup token preset");
+      return { admin: o.adminUrl ?? "http://localhost:3120" };
     },
 
     /** `token` is the live setup token: no admin yet, unexpired, its hash compared in constant time. */

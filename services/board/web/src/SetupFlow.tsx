@@ -2,7 +2,7 @@
 // the board's address and the sign-in's exact redirect, each copyable) and the vendor's console link, one paste field per
 // secret, then the sign-in's Connect button or a pairing code, as numbered stages. Nothing here knows which module it is.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { HttpStatusError, SignInRequired, api, type SetupChoice, type SetupFlowView } from "./api";
+import { HttpStatusError, SignInRequired, api, type SetupChoice, type SetupFlowView, type SetupWay } from "./api";
 import { OrganisationPicker } from "./Organisation";
 import { ConnectButton, QrCode } from "./Connect";
 import { forgetFlows } from "./SetupButton";
@@ -103,11 +103,28 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
       setOrg(mine.find((x) => x.id === o?.applied[flow.module])?.name ?? null);
       setOrgListed(mine.length > 0);
       const domain = s?.account?.email.split("@")[1]?.toLowerCase();
-      const pick = (mine.some((x) => x.id === o?.suggested) ? allWays?.find((w) => w.organisation)?.id : undefined) ?? allWays?.find((w) => domain && w.domains?.includes(domain))?.id ?? null;
+      const pick = (mine.some((x) => x.id === o?.suggested) ? allWays?.find((w) => w.organisation)?.id : undefined) ?? allWays?.find((w) => domain && w.domains?.includes(domain))?.id ?? allWays?.find((w) => w.fallback)?.id ?? null;
       setSuggested(pick);
       setWayId((cur) => cur ?? pick);
     });
   }, [flow.module, allWays]);
+  // The step a repair link asks for (`?step=<id>`): shown by switching to the way whose instructions have it.
+  const [want, setWant] = useState(requestedStep);
+  const [pending, setPending] = useState(requestedStep); // the request not yet shown: handled once, so a later pick of another way stands
+  useEffect(() => {
+    const on = () => (setWant(requestedStep()), setPending(requestedStep()), focusStep());
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  // The current (or email-suggested) way keeps the request when it has the step; only a way without it is switched away from.
+  useEffect(() => {
+    const cur = wayId ?? suggested;
+    if (!pending || !allWays || !cur) return;
+    const hasStep = (w: SetupWay) => w.steps?.includes(`{#${pending}}`) && (!w.organisation || orgListed);
+    const to = allWays.find((w) => w.id === cur && hasStep(w)) ?? allWays.find(hasStep);
+    if (to) setWayId(to.id);
+    setPending(null);
+  }, [pending, allWays, orgListed, wayId, suggested]);
   const ways = allWays?.filter((w) => !w.organisation || orgListed);
   const way = ways?.find((w) => w.id === wayId);
   const viaOrg = org !== null && !ownApp && fields.length > 0 && secretsDone;
@@ -149,6 +166,7 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
         {viaOrg ? (
           <Step n={n++} title={`Using ${org}'s app`} state="done">
             <p className="setup-hint">{org} runs this app for you, so there is nothing to make. Connect with your {org} account.</p>
+            {want && <p className="setup-hint">Google reported a problem with {org}'s app: ask your admin to redo its "{want}" step.</p>}
             <button className="link-btn setup-own-app" onClick={() => setOwnApp(true)}>
               Use my own app instead
             </button>
@@ -200,6 +218,7 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
           )}
           {connect && (
             <Step n={n++} title="Connect" state={flow.signedIn ? "done" : secretsDone ? "open" : "wait"}>
+              {flow.before_connect && !flow.signedIn && <Steps text={fill(flow.before_connect)} />}
               {flow.signedIn ? (
                 <div className="setup-actions setup-paired">
                   <p className="setup-ok-line">Connected.</p>
@@ -217,8 +236,8 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
             </Step>
           )}
           {flow.pair_url && (
-            <Step n={n++} title="Pair" state={flow.paired ? "done" : secretsDone ? "open" : "wait"}>
-              {secretsDone ? <Pairing flow={flow} reload={reload} fail={fail} restartFor={restartFor} /> : <p className="setup-hint">Save the details above first.</p>}
+            <Step n={n++} title={flow.pair === "status" ? "Turn on a device" : "Pair"} state={flow.paired ? "done" : secretsDone ? "open" : "wait"}>
+              {secretsDone ? (flow.pair === "status" ? <div className="setup-actions"><p className={flow.paired ? "setup-ok-line" : "setup-hint"}>{flow.paired ? "A device is set up." : "No device yet."}</p><a className="btn primary" href="#/settings/notifications">{flow.paired ? "Phone app settings" : "Open Phone app settings"}</a></div> : <Pairing flow={flow} reload={reload} fail={fail} restartFor={restartFor} />) : <p className="setup-hint">Save the details above first.</p>}
             </Step>
           )}
           {error && (
@@ -365,12 +384,36 @@ function copy(el: HTMLElement, text: string, button: HTMLButtonElement) {
   else select();
 }
 
-/** The flow's steps, with a copy button after each inline code span (an address or value to paste elsewhere). */
+const requestedStep = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("step");
+
+/** Scrolls to the step a link or an error named (`#/setup/<module>?step=<id>`) and marks it until the next one. */
+function focusStep() {
+  const id = requestedStep();
+  document.querySelector(".setup-hit")?.classList.remove("setup-hit");
+  const li = id ? document.getElementById(`step-${id}`) : null;
+  li?.classList.add("setup-hit");
+  li?.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+/**
+ * The flow's steps, with a copy button after each inline code span (an address or value to paste elsewhere). A list item that
+ * starts with `{#id}` is a named step (links and errors point at it; the id isn't shown) and its first link is a button.
+ */
 export function Steps({ text }: { text: string }) {
   const el = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const root = el.current;
     if (!root) return;
+    for (const li of root.querySelectorAll<HTMLElement>("li")) {
+      const first = document.createTreeWalker(li, NodeFilter.SHOW_TEXT).nextNode();
+      const m = first ? /^\{#([a-z][a-z0-9_]*)\}\s*/.exec(first.textContent ?? "") : null;
+      if (!m) continue;
+      first!.textContent = (first!.textContent ?? "").slice(m[0].length);
+      li.id = `step-${m[1]}`;
+      const link = li.querySelector<HTMLAnchorElement>("a");
+      if (link?.href.startsWith("https://")) link.className = "btn setup-link-btn";
+    }
+    focusStep();
     for (const code of root.querySelectorAll<HTMLElement>(":not(pre) > code")) {
       if (code.nextElementSibling?.classList.contains("setup-copy")) continue;
       const b = document.createElement("button");
@@ -410,8 +453,9 @@ export function Pairing({ flow, reload, fail, restartFor }: { flow: SetupFlowVie
   // `was`: paired already when minted. Then only a pairing time after the mint shows the re-pair; with no time, keep waiting.
   // `ends`: when this code dies by this browser's clock, from the lifetime the channel gave; `minted_at` stays the board's
   // clock, to compare with the service's `paired_at`.
-  const [pair, setPair] = useState<{ code: string; link?: string; minted_at: number; ends: number; was: boolean } | null>(null);
+  const [pair, setPair] = useState<{ code: string; link?: string; link_label?: string; minted_at: number; ends: number; was: boolean } | null>(null);
   const [expired, setExpired] = useState(false);
+  const [stalled, setStalled] = useState<{ observed: string[]; check: string[] } | null>(null);
   // Bumped on each mint: a check that answers after a newer code was minted is about the old one, so it changes nothing.
   const minted = useRef(0);
   // `restartUntil` is the board's report that a saved secret's service is being recreated, on this page's clock: only then is
@@ -438,6 +482,7 @@ export function Pairing({ flow, reload, fail, restartFor }: { flow: SetupFlowVie
       api.setupPaired(flow.module).then(
         (r) => {
           if (minted.current !== no) return false; // a newer code replaced this one while the check was out
+          setStalled(r.stalled ?? null);
           if (!(r.paired && (r.paired_at != null ? ms(r.paired_at) >= pair.minted_at : !pair.was))) return false;
           setPair(null);
           setExpired(false);
@@ -481,6 +526,7 @@ export function Pairing({ flow, reload, fail, restartFor }: { flow: SetupFlowVie
           restartOver();
           setExpired(false);
           minted.current++;
+          setStalled(null);
           setPair({ ...r, ends: Date.now() + (r.expires_in ?? PAIR_TTL_S) * 1000, was: flow.paired });
           return;
         } catch (e) {
@@ -537,12 +583,20 @@ export function Pairing({ flow, reload, fail, restartFor }: { flow: SetupFlowVie
         <div className="setup-pair-link">
           <QrCode text={pair.link} label="Scan to open the pairing link on your phone" />
           <div>
-            <p className="setup-hint">Scan it with your phone's camera, or open it here.</p>
-            <a className="btn primary" href={pair.link} target="_blank" rel="noreferrer">Open</a>
+            <p className="setup-hint">{pair.link_label ? "Open it here, or scan it with your phone. Then send the code above as your message." : "Scan it with your phone's camera, or open it here."}</p>
+            <a className="btn primary" href={pair.link} target="_blank" rel="noreferrer">{pair.link_label ?? "Open"}</a>
           </div>
         </div>
       )}
       <p className="setup-hint">Waiting for you to send the code. It works once, for 15 minutes.</p>
+      {stalled && (
+        <div className="setup-stalled" role="status">
+          <p className="setup-hint">Nothing has paired yet. What we see:</p>
+          <ul>{stalled.observed.map((l) => <li key={l}>{l}</li>)}</ul>
+          <p className="setup-hint">What to check in Slack (we can't see these):</p>
+          <ul>{stalled.check.map((l) => <li key={l}>{l}</li>)}</ul>
+        </div>
+      )}
     </>
   );
 }

@@ -12,20 +12,21 @@ import { Button, Face, Kbd, Segmented, SidePanel, faceProps } from "./ui";
 import { ago } from "./util";
 
 const FRONT = "chief-of-staff";
-const STARTERS = ["What needs me today?", "Who's working on what?", "Brief me on yesterday", "Hire a teammate…"];
+// The empty chat's example asks: a schedule in plain words and the library, then the two everyday ones.
+const STARTERS = ["Every weekday at 9, list my overdue tasks", "What can you do?", "What needs me today?", "Hire a teammate…"];
 
 /** The panel's state, outside React: any button, key or page opens it. `chat`: the chat to show ("" = a new one). */
-const store = { open: false, chat: undefined as string | undefined, text: "", n: 0, listeners: new Set<() => void>() };
+const store = { open: false, chat: undefined as string | undefined, text: "", onChat: undefined as ((chat: string) => void) | undefined, n: 0, listeners: new Set<() => void>() };
 const emit = () => (store.n++, store.listeners.forEach((l) => l()));
 const subscribe = (l: () => void) => (store.listeners.add(l), () => void store.listeners.delete(l));
 
-/** Opens Ask Aiden (on `chat`, or with `text` in the composer); `toggle` closes it when open. */
-export function openAsk(opts: { text?: string; chat?: string; toggle?: boolean } = {}): void {
+/** Opens Ask Aiden (on `chat`, or with `text` in the composer); `toggle` closes it when open. `onChat`: told the id of the chat the composer starts. */
+export function openAsk(opts: { text?: string; chat?: string; toggle?: boolean; onChat?: (chat: string) => void } = {}): void {
   if (opts.toggle && store.open) store.open = false;
   else {
     store.open = true;
     if (opts.chat !== undefined) store.chat = opts.chat;
-    if (opts.text) (store.text = opts.text), (store.chat = "");
+    if (opts.text) (store.text = opts.text), (store.chat = ""), (store.onChat = opts.onChat);
   }
   emit();
   window.dispatchEvent(new CustomEvent("aidenhq:ask", { detail: opts }));
@@ -86,6 +87,8 @@ function AskPanel({ mobile, crew, faces, prefix, go, onSignIn, toast }: Props) {
       if (identifier.startsWith("lane:") && files.length) toast(`The fast lane takes text only: ${files.map((f) => f.name).join(", ")} wasn't sent`);
       for (const f of identifier.startsWith("lane:") ? [] : files) await api.attach(identifier, f).catch((e: Error) => toast(`Couldn't attach ${f.name}: ${e.message}`));
       store.text = "";
+      if (!identifier.startsWith("lane:")) store.onChat?.(identifier); // a fast-lane chat has no task-chat to watch
+      store.onChat = undefined;
       pick(identifier);
       void active.reload();
     } catch (e) {

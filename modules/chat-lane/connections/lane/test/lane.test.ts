@@ -218,4 +218,30 @@ describe("fast chat lane", () => {
     expect(m.texts().at(-1)).toBe("Done: lunch is booked.");
   });
 
+  it("a wake the plan stopped is kept for Resume too, never silently lost", async () => {
+    let quota = true;
+    const gw = await serve((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        if (!quota) return say(res, "Reminder: the offsite is on Monday.");
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(`data: ${JSON.stringify({ type: "error", error: { type: "quota", message: "the plan's usage limit is reached" } })}\n\n`);
+      });
+    });
+    const m = memChat();
+    const store = openLaneStore(":memory:");
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.owner("remind me about the offsite");
+    await lane.poke("aria").catch(() => {});
+    await lane.wake("aria", "the offsite is on Monday").catch(() => {});
+    // The wake's turn was stopped by the plan: the ask it carried is kept, and the owner is told Resume runs it.
+    expect(store.getKv("interrupted:aria")).toBe("the offsite is on Monday");
+    expect(m.texts().at(-1)).toBe('Interrupted: the plan\'s usage limit was reached. Reply "Resume" and I\'ll run it again.');
+    quota = false;
+    m.owner("Resume");
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe("Reminder: the offsite is on Monday.");
+    expect(store.getKv("interrupted:aria")).toBe("");
+  });
+
 });

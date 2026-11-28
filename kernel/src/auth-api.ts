@@ -70,7 +70,7 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, recover
         const b = await json(req);
         if (op === "setup") return send(res, 200, await a.setup(need(b, "email", EMAIL), typeof b.name === "string" ? b.name.slice(0, 100) : ""));
         if (op === "reset") { const { url } = await a.reset(need(b, "email", EMAIL)); return send(res, 200, { ok: true, url }); }
-        if (op === "setup_token") return send(res, 200, a.mintSetup());
+        if (op === "setup_token") return send(res, 200, typeof b.hash === "string" ? { preset: true, ...a.presetSetup(b.hash) } : a.mintSetup());
         throw fail(404, "not_found", "no such operator call");
       }
       if (group === "apps") {

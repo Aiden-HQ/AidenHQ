@@ -41,7 +41,7 @@ test("task_create with recurring.owner_words refuses before creating anything, a
       if (req.method === "POST") posts.push(url);
       if (url === "/api/agents/me") return send({ id: "me", name: "Aiden" });
       if (url.endsWith("/agents")) return send([]);
-      if (req.method === "GET" && url.includes("/issues?")) return send(url.includes(COMMENT) ? [existing] : []);
+      if (req.method === "GET" && url.includes("/issues?")) return send(url.includes(COMMENT) && (new URL(url, "http://x").searchParams.get("status") ?? "").split(",").includes(existing.status) ? [existing] : []);
       send({});
     });
   };
@@ -71,4 +71,11 @@ test("task_create with recurring.owner_words refuses before creating anything, a
   assert.deepEqual(boardCalls.map((c) => c.url), ["/internal/recurring/chat", "/internal/issues/WOR-7/recurring-chat"]);
   assert.deepEqual(boardCalls[1]!.body, { comment_id: COMMENT });
   assert.match(parse(await bridge({ handler, board, agents: { me: { key: "scout", roles: [] } } }).call("task_create", ask)).error ?? "", /board-writer role/);
+
+  // The task was closed since: a retry still finds it by the message id, so it never makes a second repeat.
+  existing.status = "done";
+  posts.length = 0;
+  const again = parse(await call("task_create", ask));
+  assert.equal(again.out?.deduplicated, true, JSON.stringify(again));
+  assert.deepEqual(posts, [], "no second task for a closed one");
 });

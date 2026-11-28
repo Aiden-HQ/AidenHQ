@@ -42,9 +42,11 @@ export function priceOf(e: Entry): Price | undefined {
   // Dearest tier: a long prompt's override, and a cache write (billed above plain input) priced as input.
   const most = (keys: string[]) => Math.max(0, ...tiers.flatMap((t) => keys.map((k) => perM(t[k]) ?? 0)));
   const ceiling = Number(e.top_provider?.max_completion_tokens) || Number(e.context_length) || MAX_OUTPUT;
+  // An explicit cache-read price of 0 is a price (some free cached reads), not a missing one: only an absent value falls back to the prompt price.
+  const cacheRead = tiers.flatMap((t) => ["input_cache_read"].map((k) => perM(t[k]))).filter((n): n is number => n !== undefined);
   return {
     in: most(["prompt", "input_cache_write", "input_cache_write_1h"]),
-    cached_in: most(["input_cache_read"]) || prompt,
+    cached_in: cacheRead.length ? Math.max(...cacheRead) : prompt,
     out: most(["completion"]),
     max_output: Math.min(MAX_OUTPUT, Math.max(1, Math.floor(ceiling))),
   };

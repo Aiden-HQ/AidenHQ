@@ -26,6 +26,14 @@
       "source": "./board"
     },
     {
+      "name": "calendar-guard",
+      "source": "./calendar-guard"
+    },
+    {
+      "name": "channel-push",
+      "source": "./channel-push"
+    },
+    {
       "name": "channel-telegram",
       "source": "./channel-telegram"
     },
@@ -62,6 +70,10 @@
       "source": "./dispatch"
     },
     {
+      "name": "end-of-day-wrap",
+      "source": "./end-of-day-wrap"
+    },
+    {
       "name": "engine-codex",
       "source": "./engine-codex"
     },
@@ -76,6 +88,10 @@
     {
       "name": "fleet-steward",
       "source": "./fleet-steward"
+    },
+    {
+      "name": "follow-up-chaser",
+      "source": "./follow-up-chaser"
     },
     {
       "name": "github",
@@ -94,6 +110,10 @@
       "source": "./grading"
     },
     {
+      "name": "inbox-zero",
+      "source": "./inbox-zero"
+    },
+    {
       "name": "intake",
       "source": "./intake"
     },
@@ -110,8 +130,16 @@
       "source": "./jira"
     },
     {
+      "name": "jira-sprint-pulse",
+      "source": "./jira-sprint-pulse"
+    },
+    {
       "name": "maintainer",
       "source": "./maintainer"
+    },
+    {
+      "name": "meeting-prep",
+      "source": "./meeting-prep"
     },
     {
       "name": "meetings",
@@ -134,8 +162,16 @@
       "source": "./monitoring"
     },
     {
+      "name": "one-on-one-prep",
+      "source": "./one-on-one-prep"
+    },
+    {
       "name": "open-loops",
       "source": "./open-loops"
+    },
+    {
+      "name": "overdue-tasks-nudge",
+      "source": "./overdue-tasks-nudge"
     },
     {
       "name": "owner-channel",
@@ -146,8 +182,16 @@
       "source": "./platform"
     },
     {
+      "name": "pr-digest",
+      "source": "./pr-digest"
+    },
+    {
       "name": "primer",
       "source": "./primer"
+    },
+    {
+      "name": "release-notes-draft",
+      "source": "./release-notes-draft"
     },
     {
       "name": "security",
@@ -170,6 +214,18 @@
       "source": "./slack"
     },
     {
+      "name": "slack-catchup",
+      "source": "./slack-catchup"
+    },
+    {
+      "name": "stale-pr-nudge",
+      "source": "./stale-pr-nudge"
+    },
+    {
+      "name": "standup-draft",
+      "source": "./standup-draft"
+    },
+    {
       "name": "tasks",
       "source": "./tasks"
     },
@@ -178,12 +234,24 @@
       "source": "./telegram"
     },
     {
+      "name": "topic-watch",
+      "source": "./topic-watch"
+    },
+    {
       "name": "voice",
       "source": "./voice"
     },
     {
       "name": "warehouse",
       "source": "./warehouse"
+    },
+    {
+      "name": "weekly-review",
+      "source": "./weekly-review"
+    },
+    {
+      "name": "whatsapp",
+      "source": "./whatsapp"
     }
   ],
   "bundle": [
@@ -192,6 +260,7 @@
     "apps-platform",
     "aria",
     "board",
+    "channel-push",
     "channel-telegram",
     "chat-lane",
     "chief-of-staff",
@@ -222,7 +291,8 @@
     "slack",
     "tasks",
     "telegram",
-    "warehouse"
+    "warehouse",
+    "whatsapp"
   ],
   "organisations": [
     {

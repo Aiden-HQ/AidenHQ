@@ -666,6 +666,8 @@ kbd {
 .msg .bubble { font-size: var(--text-body); line-height: 1.6; overflow-wrap: anywhere; min-width: 0; }
 /* Prose keeps a reading measure; tables, code and cards use the whole column. */
 .msg .bubble .md > :is(p, ul, ol, blockquote, h1, h2, h3) { max-width: 90ch; }
+/* Headings inside a message never outgrow the message text: their own weight and margins carry them. */
+.msg .bubble .md h1, .msg .bubble .md h2 { font-size: 1em; }
 .msg .bubble .md h3 { font-size: 1em; margin: 16px 0 6px; }
 .msg .bubble .md table { margin: 4px 0 12px; border-radius: 8px; border: 1px solid var(--border); border-collapse: separate; border-spacing: 0; width: max-content; max-width: 100%; }
 .msg .bubble .md th { background: var(--surface-2); font-weight: 600; font-size: 0.93em; }
@@ -825,7 +827,7 @@ button.live-toggle:focus-visible { outline: 2px solid var(--accent); border-radi
 
 /* Big screens: one step up in reading size. */
 @media (min-width: 1600px) {
-  .msg .bubble, .composer-box textarea { font-size: var(--text-lg); }
+  .composer-box textarea { font-size: var(--text-lg); }
   .msg-meta { font-size: var(--text-sm); }
   .panel-card, .panel-list li, .panel-facts, .handed-row, .plan { font-size: var(--text-md); }
 }

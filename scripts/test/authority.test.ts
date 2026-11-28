@@ -139,7 +139,7 @@ test("a per-module pin is official only on the official repository's main; one o
   const f = { cacheDir: mkdtempSync(join(tmpdir(), "cache-")) };
   assert.equal(onOfficialMain({ url: dir, path: "", sha: onMain, owned: true }, f), true);
   assert.equal(onOfficialMain({ url: dir, path: "", sha: offMain, owned: true }, f), false);
-  const d = authorityDiff("crm", { name: "crm" }, { name: "crm" }, false, undefined, { base: undefined, head: `aidenhq pinned at ${offMain.slice(0, 12)}, unreviewed: not on its main (tier declared)` });
+  const d = authorityDiff("crm", { name: "crm" }, { name: "crm" }, false, undefined, { base: undefined, head: `aidenhq pinned at ${offMain.slice(0, 12)}, unreviewed: not on its main (tier unlisted)` });
   assert.ok(d.changes.some((c) => c.owner && /unreviewed/.test(c.what)));
   assert.equal(authorityDiff("crm", { name: "crm" }, { name: "crm" }, false, undefined, { head: `aidenhq pinned at ${onMain.slice(0, 12)}` }).changes.some((c) => c.owner), false);
 });

@@ -33,6 +33,7 @@ config/gate.json
 config/cloudflared.yml
 config/module-data.json
 config/exposure
+config/module-door
 config/apps-node
 config/Caddyfile
 config/kernel/

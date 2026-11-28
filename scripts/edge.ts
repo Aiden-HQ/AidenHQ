@@ -25,6 +25,10 @@
 // every exposed app to AidenHQ admins at <app>.<base> (`localhost` over http on loopback; <ip-with-dashes>.sslip.io behind
 // Caddy, scripts/front-door.ts), with each app's port from apps-mcp's doors file and sign-in only on the kernel's admin
 // listener (it hands a one-time code back to the app host). Tailscale's apps node and `edge` keep their own doors.
+// settings.board_hostname and settings.admin_hostname (exposure cloudflare, with edge; both or neither): the board and the
+// kernel's admin sign-in listener at their own tunnel hostnames, behind board sign-in (password + TOTP) with no Cloudflare
+// Access, the same exposure as public mode (docs/design/access.md). Two ingress rules ahead of the gate's: board →
+// 127.0.0.1:3121, admin → 127.0.0.1:3120. They may not collide with an app, My apps or preview hostname.
 // The module door (docs/design/app-doors.md): without `edge`, on every exposure mode (local, public, tailscale), a module
 // service shared with no host (services.run.<svc>.share, e.g. the self-hosted Primer) opens for AidenHQ admins at the
 // board's own host name on DOOR_PORT, which the front door (Caddy, `tailscale serve`) passes to the gate (local: the gate's
@@ -38,11 +42,18 @@ import { fileURLToPath } from "node:url";
 export const GATE_PORT = 3130; // modules/apps-platform/apps-mcp/src/tailnet.ts reserves the same port
 export const GATE_URL = `http://127.0.0.1:${GATE_PORT}`;
 export const DOOR_PORT = 8447; // the module door: the board's host on this port, through the front door to the gate
+/** The one predicate behind 8447: the gate serves a module door on the front door's port. Caddy's site, the public firewall
+ * (config/module-door, written by compile) and the host's `tailscale serve` all follow it. */
+export const hasFrontDoor = (gate?: { hosts?: Record<string, { door?: boolean; origin?: string }> }) =>
+  Object.values(gate?.hosts ?? {}).some((h) => h.door && h.origin?.endsWith(`:${DOOR_PORT}`));
 // cloudflared's way to the gate: a unix socket in a directory only the two of them mount (data/gate/socket), so the gate
 // believes CF-Connecting-IP there and nowhere else (anything on the host's loopback reaches GATE_URL).
 export const GATE_SOCKET = "/run/gate/gate.sock";
 export const GATE_SOCKET_URL = `unix:${GATE_SOCKET}`;
 const SOCKET_MOUNT = `\${AIDENHQ_DATA_DIR:-./data}/gate/socket:${dirname(GATE_SOCKET)}`;
+/** cloudflared's way to the board and the admin sign-in listener (cloudflare exposure: settings.board_hostname, admin_hostname). */
+export const BOARD_ORIGIN = "http://127.0.0.1:3121";
+export const ADMIN_ORIGIN = "http://127.0.0.1:3120";
 export const AUTH_PORT = 3129; // the kernel's sign-in listener: sign-in (password mode) and app access (both modes); apps-mcp reserves it too
 /** The test-user canary's listener: its own address, never the gate's port, the front door's socket or the tailnet. */
 export const TEST_LISTENER_PORT = 3132;
@@ -84,6 +95,8 @@ export function edgeConfig(settings: Obj, instanceApps: Obj[], moduleApps: Obj[]
     if (t) fail(`app ${a.name} connects to ${t}, a shared app: shared apps are reached only through the gate`);
   }
   const edge = settings.edge;
+  const portal = portalHosts(settings);
+  if (portal.length && !edge) fail("settings.board_hostname and admin_hostname need settings.edge (the tunnel): docs/setup.md, Cloudflare exposure");
   const urls = Object.fromEntries(shared.filter((a) => a.service).map((a) => [a.service, `https://${a.share.host}`]));
   if (!edge) {
     if (shared.length) fail(`app ${shared[0]!.name} has share.host, but settings.edge isn't set (docs/setup.md, Shared access)`);
@@ -173,6 +186,12 @@ export function edgeConfig(settings: Obj, instanceApps: Obj[], moduleApps: Obj[]
     testUser = { email, apps: [...seen] };
   }
   const gateHosts = [...Object.entries(hosts), ...(myApps ? [[myApps.host, myApps]] : [])];
+  if (portal.length && front) fail("settings.board_hostname and admin_hostname need the tunnel, not app_login header-jwt");
+  // Each portal hostname is its own: never an app's, My apps' or (with previews) under a shared host.
+  for (const { hostname, setting } of portal) {
+    const other = gateHosts.find(([h]) => h === hostname)?.[0] ?? (previews ? Object.keys(hosts).find((h) => hostname.endsWith(`.${h}`)) : undefined);
+    if (other) fail(`settings.${setting} ${hostname} collides with the shared host ${other}`);
+  }
   const anyAud = gateHosts.some(([, h]) => h.aud);
   const team = /^([a-z0-9-]+)\.cloudflareaccess\.com$/.exec(String(edge.team_domain ?? ""))?.[1];
   if (front && edge.team_domain != null) fail("settings.edge.team_domain isn't used with app_login header-jwt");
@@ -192,6 +211,8 @@ export function edgeConfig(settings: Obj, instanceApps: Obj[], moduleApps: Obj[]
     tunnel: edge.tunnel_id,
     "credentials-file": "/run/secrets/cloudflared_credentials",
     ingress: [
+      // The board and its sign-in listener: no Access (board sign-in is the gate), the public Host passed through.
+      ...portal.map(({ hostname, service }) => ({ hostname, service, originRequest: { httpHostHeader: hostname } })),
       // cloudflared checks the Access token too (a second layer); the gate is the one that decides. Only a password-mode
       // host without an aud goes without Access.
       ...[...gateHosts, ...wild].map(([hostname, h]) => ({ hostname, service: GATE_SOCKET_URL, ...(h.aud ? { originRequest: { access: { required: true, teamName: team, audTag: [h.aud] } } } : {}) })),
@@ -234,6 +255,20 @@ const gateService = (extra: string[]) => ({
   ],
 });
 
+/**
+ * The board and admin tunnel hostnames (settings.board_hostname, admin_hostname): [] when neither is set; both or neither, in
+ * cloudflare exposure only, two distinct lowercase DNS names.
+ */
+function portalHosts(settings: Obj): { setting: string; hostname: string; service: string }[] {
+  const [b, a] = [settings.board_hostname, settings.admin_hostname].map((v) => (v == null || v === "" ? undefined : v));
+  if (b === undefined && a === undefined) return [];
+  if (b === undefined || a === undefined) return fail("settings.board_hostname and settings.admin_hostname are set together (board sign-in hands off to the admin listener)");
+  if (settings.exposure !== "cloudflare") fail("settings.board_hostname and admin_hostname are for exposure cloudflare");
+  for (const [k, v] of [["board_hostname", b], ["admin_hostname", a]]) if (typeof v !== "string" || !HOST.test(v)) fail(`settings.${k} ${v} is not a lowercase DNS name`);
+  if (b === a) fail("settings.board_hostname and admin_hostname must differ");
+  return [{ setting: "board_hostname", hostname: b, service: BOARD_ORIGIN }, { setting: "admin_hostname", hostname: a, service: ADMIN_ORIGIN }];
+}
+
 /** The host's own addresses, from .env (compile's `door`). */
 interface Door { publicIp?: string; adminUrl?: string; boardUrl?: string }
 
@@ -275,38 +310,47 @@ function doorConfig(exposure: unknown, { publicIp, adminUrl, boardUrl }: Door = 
 }
 
 /**
- * Refuses any ingress whose target isn't the gate: only hostname → GATE_SOCKET_URL rules, then exactly the 404 catch-all. Every
+ * Refuses any ingress whose target isn't the gate: only hostname → GATE_SOCKET_URL rules (plus, once each, the board and admin listener rules of cloudflare exposure), then exactly the 404 catch-all. Every
  * rule requires Access, except with app_login password (the gate signs people in), where a rule may carry no Access at all.
  */
-export function checkIngress(cfg: Obj | undefined, { login = "access" }: { login?: string } = {}) {
+export function checkIngress(cfg: Obj | undefined, { login = "access", exposure = "" }: { login?: string; exposure?: string } = {}) {
   const bad = (m: string): never => fail(`cloudflared ingress refused: ${m}`);
   for (const k of Object.keys(cfg ?? {})) if (!["tunnel", "credentials-file", "ingress"].includes(k)) bad(`unexpected key ${k}`);
   const rules = cfg?.ingress;
   if (!Array.isArray(rules) || !rules.length) bad("no ingress");
   const last = rules.at(-1);
   if (JSON.stringify(last) !== JSON.stringify({ service: "http_status:404" })) bad("the last rule must be the 404 catch-all");
-  const seen = new Set();
+  const seen = new Set(), portal = new Set<string>();
   for (const r of rules.slice(0, -1)) {
     for (const k of Object.keys(r)) if (!["hostname", "service", "originRequest"].includes(k)) bad(`rule key ${k}`);
     // A wildcard is one leading `*.` label (preview hosts), never alone on a top-level domain.
     if (typeof r.hostname !== "string" || !HOST.test(r.hostname.replace(/^\*\.(?=[^.]+\.)/, "x.")) || seen.has(r.hostname)) bad(`hostname ${r.hostname}`);
     seen.add(r.hostname);
+    // The two portal exceptions (cloudflare exposure): the board and the admin listener, once each, no Access, the public Host.
+    if ((r.service === BOARD_ORIGIN || r.service === ADMIN_ORIGIN) && !portal.has(r.service) && JSON.stringify(r.originRequest) === JSON.stringify({ httpHostHeader: r.hostname })) {
+      if (exposure !== "cloudflare") bad(`${r.hostname} → ${r.service}: the board and sign-in listener are exposed only in cloudflare mode`);
+      if (r.hostname.startsWith("*.")) bad(`${r.hostname}: a portal rule names one exact hostname`);
+      portal.add(r.service);
+      continue;
+    }
     if (r.service !== GATE_SOCKET_URL) bad(`${r.hostname} → ${r.service} (only ${GATE_SOCKET_URL}, the gate)`);
     for (const k of Object.keys(r.originRequest ?? {})) if (k !== "access") bad(`${r.hostname}: originRequest.${k}`);
     if ((login !== "password" || r.originRequest) && r.originRequest?.access?.required !== true) bad(`${r.hostname}: Access must be required`);
   }
+  if (portal.size === 1) bad("the board and the sign-in listener go together (both rules or neither)");
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "check") {
   const file = process.argv[3] ?? "config/cloudflared.yml";
   if (!existsSync(file)) process.exit(0); // edge off
   // The login mode comes from the gate's config beside it; anything unreadable means the strict (access) check.
-  let login = "access";
+  let login = "access", exposure = "";
+  try { exposure = readFileSync(join(dirname(file), "exposure"), "utf8").trim(); } catch {}
   try { login = JSON.parse(readFileSync(join(dirname(file), "gate.json"), "utf8")).login === "password" ? "password" : "access"; } catch {}
   try {
     // Loaded here only: setup.sh runs front-door.ts from a root copy that has no node_modules, and imports this file for DOOR_PORT.
     const { default: YAML } = await import("yaml");
-    checkIngress(YAML.parse(readFileSync(file, "utf8")), { login });
+    checkIngress(YAML.parse(readFileSync(file, "utf8")), { login, exposure });
   } catch (e) {
     console.error((e as Error).message);
     process.exit(1);

@@ -3,6 +3,7 @@ import { needsOwner } from "./aidenhq-sdk/needs.js";
 import { type AuthStatus, FREEBUSY, GoogleAuthError, GoogleClient, type StoredCredentials, WRITE_SCOPE } from "./google.js";
 import { blocksOf, checkTimes, DEFAULT_HOURS, DEFAULT_STRETCH, DEFAULT_STRETCH_HOURS, HISTORY_DAYS, hhmm, inferHours, locationsOf, minutes, type AttendeeFreebusy, type AttendeeStatus, findTimes, type FindTimesArgs, type FoundTimes, LOOKBACK_MS, type LocationDay, type PersonInput, type PersonView, windowOf } from "./find-times.js";
 import { type DriveFile, type EventInput, type MailInput, type NormalizedEvent, type SendUpdates, Workspace, type Attendee } from "./workspace.js";
+import { apiNotEnabled, enableRedo, type Redo } from "./google-errors.js";
 import { validZone } from "./zones.js";
 import { mailKey, ReachState, SendLedger } from "./reach.js";
 import { type Cursor, INBOX_BUDGET_MS, startOf } from "./inbox.js";
@@ -101,20 +102,35 @@ export function servedBy(account: string | undefined, result: unknown, all?: num
   return typeof own === "string" && own ? own : account;
 }
 
-export type Check = { ok: true } | { ok: false; message: string; fix?: string };
+export type Check = { ok: true; detail: string } | { ok: false; message: string; fix?: string; redo?: Redo };
 
-/** The board's Test: one live Calendar read on the primary account (a refresh and an API call), answered in words. */
-export async function checkGoogle(ws: { listEvents(start: string, end: string, query?: string, max?: number): Promise<unknown> } | undefined, err?: unknown): Promise<Check> {
+/** What the connection check reads: the three products the board promises. */
+interface Readable {
+  listEvents(start: string, end: string, query?: string, max?: number): Promise<unknown>;
+  gmailSearch(query: string, max?: number): Promise<unknown>;
+  recentFiles(since: string, max?: number): Promise<unknown>;
+}
+
+/** The board's Test: one live read each of Calendar, Gmail and Drive on the primary account, answered in words, each reported. */
+export async function checkGoogle(ws: Readable | undefined, err?: unknown, clientId?: string): Promise<Check> {
   if (!ws) return { ok: false, message: err instanceof NoGoogleAccounts ? "No Google account is connected." : "Google isn't available.", ...(err instanceof NoGoogleAccounts ? { fix: "Connect" } : {}) };
   const now = Date.now();
-  try {
-    await ws.listEvents(new Date(now).toISOString(), new Date(now + 3_600_000).toISOString(), undefined, 1); // timeMax must exceed timeMin
-    return { ok: true };
-  } catch (e) {
-    return e instanceof GoogleAuthError
-      ? { ok: false, message: "Google no longer accepts the sign-in.", fix: "Reconnect" }
-      : { ok: false, message: `Google didn't answer: ${(e as Error).message.slice(0, 200)}` };
-  }
+  const reads: Record<string, () => Promise<unknown>> = {
+    Calendar: () => ws.listEvents(new Date(now).toISOString(), new Date(now + 3_600_000).toISOString(), undefined, 1), // timeMax must exceed timeMin
+    Gmail: () => ws.gmailSearch("in:inbox", 1),
+    Drive: () => ws.recentFiles(new Date(now - 86_400_000).toISOString(), 1),
+  };
+  const results = await Promise.all(Object.entries(reads).map(async ([name, read]) => read().then(() => ({ name }), (e: unknown) => ({ name, e }))));
+  const failed = results.flatMap((r) => ("e" in r ? [{ name: r.name, e: r.e as Error }] : []));
+  if (!failed.length) return { ok: true, detail: "Calendar, Gmail and Drive answered." };
+  const said = failed.map((f) => `${f.name} didn't answer: ${f.e.message.slice(0, 160)}`).join(" ");
+  const answered = results.filter((r) => !("e" in r)).map((r) => r.name);
+  const message = `${answered.length ? `${answered.join(" and ")} answered. ` : ""}${said}`;
+  // A disabled API answers 403, which the client wraps in a GoogleAuthError (google.ts): the API being off is read first, or the
+  // owner is told to reconnect for a sign-in that is fine.
+  if (failed.some((f) => apiNotEnabled(f.e.message))) return { ok: false, message, redo: enableRedo(clientId) };
+  if (failed.some((f) => f.e instanceof GoogleAuthError)) return { ok: false, message: "Google no longer accepts the sign-in.", fix: "Reconnect" };
+  return { ok: false, message };
 }
 
 export function loadAccounts(path: string): { primary: string; accounts: Map<string, StoredCredentials> } {
@@ -153,6 +169,7 @@ export class MultiWorkspace {
   private readonly clients = new Map<string, GoogleClient>();
   /** Each account's granted scopes, as stored at its sign-in. */
   private readonly scopes = new Map<string, string[]>();
+  private readonly clientIds = new Map<string, string>();
 
   constructor(path: string, calendarId = "primary", fetchImpl: typeof fetch = fetch, private readonly reach: { claims: (account: string) => Promise<readonly { address: string; from: number }[]>; ledger: SendLedger } = { claims: async () => [], ledger: new SendLedger(new ReachState()) }) {
     const { primary, accounts } = loadAccounts(path);
@@ -161,6 +178,7 @@ export class MultiWorkspace {
       const client = new GoogleClient(creds, fetchImpl);
       this.clients.set(email, client);
       this.scopes.set(email, creds.scopes ?? []);
+      this.clientIds.set(email, creds.client_id);
       this.ws.set(email, new Workspace(client, calendarId, () => this.reach.claims(email)));
     }
   }
@@ -196,6 +214,11 @@ export class MultiWorkspace {
   /** One account's workspace (its Gmail, for reach.ts); undefined when it isn't connected. */
   workspace(account: string): Workspace | undefined {
     return this.ws.get(account);
+  }
+
+  /** The primary account's own workspace and OAuth client, for the board's Test (the multi-account reads turn API failures into rows). */
+  primaryProbe(): { ws: Workspace; clientId: string } {
+    return { ws: this.one()[1], clientId: this.clientIds.get(this.primary)! };
   }
 
   private one(account?: string): [string, Workspace] {
