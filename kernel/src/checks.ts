@@ -60,6 +60,9 @@ export function createChecks({ db, registry, owner, secret, resolver, pending = 
   /** The finish gate for one task: returns when it may close, throws the refusal otherwise. */
   async function finish(ref: string): Promise<void> {
     const until = Date.now() + settleMs;
+    // What is open or running before the control-plane read: a write rejected while that read is in flight has left both
+    // lists when it answers, so only this snapshot still names it (to judge its state and refuse with its reason).
+    const before = [...pending(ref).map((r) => r.id), ...pending(ref, true).map((r) => r.id)];
     const i = await issue(ref);
     let undecided = pending(i.id);
     // A write the AI is still reviewing (a reply just filed) settles in seconds: finishing waits for it to review and run rather
@@ -67,7 +70,7 @@ export function createChecks({ db, registry, owner, secret, resolver, pending = 
     // A write already running (claimed) is waited on too, so a reply being sent posts before its task closes; one that outlasts
     // the wait (a long merge) never holds the close, as before.
     const running = (pending(i.id, true) as { id: string }[]).map((r) => r.id);
-    const waited = [...undecided.map((r) => r.id), ...running];
+    const waited = [...new Set([...before, ...undecided.map((r) => r.id), ...running])];
     const inFlight = () => waited.filter((id) => IN_FLIGHT.includes(state(id) ?? ""));
     if (undecided.every((r) => r.state !== "owner")) while (inFlight().length && Date.now() < until) await new Promise((ok) => setTimeout(ok, 500));
     undecided = pending(i.id);
