@@ -746,7 +746,7 @@ export type SettingChange =
   | { kind: "setting"; key: string; value: unknown }
   | { kind: "agent"; agent: string; field: "model" | "reasoning_effort" | "heartbeat" | "max_parallel" | "name"; value: string | number | boolean }
   | { kind: "module"; name: string; on: boolean }
-  | { kind: "routine"; routine: string; field: "schedules"; value: { cron: string; timezone?: string; label?: string }[] }
+  | { kind: "routine"; routine: string; field: "schedules"; value: { schedule: string; timezone?: string; label?: string }[] }
   | { kind: "routine"; routine: string; field: "model"; value: string | null }
   | { kind: "rules"; agent: string; text: string }
   | { kind: "handbook"; agent: string; text: string }

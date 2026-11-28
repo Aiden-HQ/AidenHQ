@@ -1624,23 +1624,23 @@ const TOOLS: Record<string, Tool> = {
   },
   task_recurring: {
     description:
-      "Researcher only, when the user asks in their own comment: make one of their tasks recurring, or pause, resume, stop or run it now. Each run follows the task's description as instructions; the schedule is a Paperclip routine and each run lands on top of the user's Today as a new task, at 07:00 unless they name a time. cadence: {kind: \"weekly\", weekday} (weekly only: every other week is refused), {kind: \"monthly_day\", day: 1-28, interval?}, or {kind: \"monthly_weekday\", nth: 1-4, weekday, interval?} (interval 1, 2, 3, 4, 6 or 12 months); weekdays lowercase English. Cadences cron can't say (the last day or weekday of a month, days 29-31, other intervals) are refused with the reason. repos: GitHub repositories (owner/name) the instructions name; each run reads their activity. Returns the rule in words and the next run: tell the user.",
+      "Researcher only, when the user asks in their own comment: make one of their tasks recurring, or pause, resume, stop or run it now. Each run follows the task's description as instructions; the schedule is a Paperclip routine and each run lands on top of the user's Today as a new task. schedule: the user's own words as plain English, e.g. \"every weekday at 8am\", \"every 30 minutes on weekdays between 5:30 and 18:00\", \"weekdays at 5:30, 12:00 and 16:00\", \"every Monday at 9:00\", \"every month on the 1st at 9:00\", \"the first Monday of every month at 9\", or five cron fields; a time of day is required (07:00 if they name none). A schedule that can't be said exactly (every other day, the last day of a month, every 90 minutes) or that runs more often than every 15 minutes is refused with the reason and two examples that work: offer the closest one. repos: GitHub repositories (owner/name) the instructions name; each run reads their activity. Returns the schedule in words and the next run: tell the user.",
     inputSchema: {
       type: "object",
       properties: {
         issue: { type: "string", description: "the task holding the instructions, e.g. PEN-12" },
         action: { type: "string", enum: ["set", "pause", "resume", "stop", "run_now"] },
-        cadence: { type: "object", description: "for set; see the tool description" },
-        time: { type: "string", description: "for set: HH:MM, 24-hour, the user's timezone; default 07:00" },
+        schedule: { type: "string", description: "for set: when it runs, in the user's words (see the tool description); their timezone" },
         repos: { type: "array", items: { type: "string" }, description: "for set: owner/name" },
       },
       required: ["issue", "action"],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    run: async ({ issue, action, cadence, time, repos }: Args) => {
+    run: async ({ issue, action, schedule, repos }: Args) => {
       await requireAssistant();
-      const body = action === "set" ? { action, cadence, ...(time ? { time } : {}), ...(repos ? { repos } : {}) } : { action };
+      if (action === "set" && !String(schedule ?? "").trim()) throw new Error("set needs `schedule`, e.g. \"every weekday at 8am\"");
+      const body = action === "set" ? { action, schedule: String(schedule).trim(), ...(repos ? { repos } : {}) } : { action };
       return boardApi(`/internal/issues/${issueRef(issue)}/recurring`, body);
     },
   },
@@ -2297,7 +2297,7 @@ const SELF_CHANGE = {
       properties: {
         title: { type: "string", minLength: 1, description: "its title, required and unique in the instance" },
         description: { type: "string", description: "the whole prompt its run starts with, ending with how the run finishes" },
-        schedules: { type: "array", maxItems: 1, description: "at most one schedule, at most hourly: its cron minute is one number", items: { type: "object", properties: { cron: { type: "string", description: "five fields (minute hour day month weekday)" }, timezone: { type: "string", description: "IANA timezone, e.g. Europe/London (default: the instance timezone)" }, label: { type: "string" } }, required: ["cron"], additionalProperties: false } },
+        schedules: { type: "array", maxItems: 10, description: "when it runs, in plain English, no more often than every 15 minutes in all", items: { type: "object", properties: { schedule: { type: "string", description: "e.g. \"every weekday at 8am\", \"every 30 minutes on weekdays between 5:30 and 18:00\", \"weekdays at 5:30, 12:00 and 16:00\", \"every Monday at 9:00\", \"every month on the 1st at 9:00\"; or five cron fields" }, timezone: { type: "string", description: "IANA timezone, e.g. Europe/London (default: the instance timezone)" }, label: { type: "string" } }, required: ["schedule"], additionalProperties: false } },
         concurrency: { type: "string", enum: ["coalesce_if_active", "always_enqueue", "skip_if_active"], description: "what a run does while an earlier one is open (default: coalesce_if_active)" },
         model: { type: "string", description: "the model its runs use" },
         event: { type: "object", description: "start a run for each batch of a connection's events instead of a schedule", properties: { connection: { type: "string" }, resource: { type: "string" }, filter: { type: "object", minProperties: 1, description: "non-empty; keys from the connection's events.filter (kind, author, label, contains, bot)", properties: { kind: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }] }, author: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }] }, label: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }] }, contains: { type: "array", items: { type: "string" } }, bot: { type: "boolean" } }, additionalProperties: false } }, required: ["connection", "resource", "filter"], additionalProperties: false },
