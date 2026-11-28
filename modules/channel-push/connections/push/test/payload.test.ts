@@ -19,9 +19,9 @@ describe("payload", () => {
     expect(p.title).toBe("A request needs you");
     expect(Buffer.byteLength(JSON.stringify(p))).toBeLessThanOrEqual(MAX_BYTES);
   });
-  it("a card's body carries the sentence and its changes, reads and cost; details that don't fit go link-only", () => {
-    const p = build(card("Send a message?"), tokens, { requestedBy: "Aiden", changes: "slack.send to #ops: hello", reads: "none", cost: "$0" })!;
-    expect(p.body).toBe("Send a message?\nFrom: Aiden\nChanges: slack.send to #ops: hello\nReads: none\nCost: $0");
+  it("a card's body carries the sentence and its target, changes, reads, cost and full request; details that don't fit go link-only", () => {
+    const p = build(card("Send a message?"), tokens, { requestedBy: "Aiden", target: "#ops", changes: "slack.send", reads: "none", cost: "$0", details: "text: hello" })!;
+    expect(p.body).toBe("Send a message?\nFrom: Aiden\nTarget: #ops\nChanges: slack.send\nReads: none\nCost: $0\ntext: hello");
     expect(p.actions).toHaveLength(2);
     const big = build(card("Send?"), tokens, { changes: "y".repeat(5000) })!;
     expect(big.actions).toBeUndefined();

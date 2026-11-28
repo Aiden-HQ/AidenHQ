@@ -214,7 +214,7 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
       const { live, finished } = await ownerCards();
       db.prepare(`DELETE FROM channel_tokens WHERE card NOT IN (SELECT value FROM json_each(?))`).run(JSON.stringify(live.map((a) => a.id)));
       const shown = (a: (typeof live)[number], tokens?: { approve: string; reject: string }) => ({ id: a.id, identifier: a.identifier, kind: a.action, tier: a.tier, digest: a.digest, sentence: a.sentence, changes: a.changes, reads: a.reads, cost: a.cost,
-        requestedBy: a.requestedBy, replaced: Boolean(a.replaced), ...(a.reason ? { reason: a.reason } : {}), ...(a.review ? { review: a.review } : {}), ...(tokens ? { tokens } : {}) });
+        ...(a.target ? { target: a.target } : {}), details: a.details, requestedBy: a.requestedBy, replaced: Boolean(a.replaced), ...(a.reason ? { reason: a.reason } : {}), ...(a.review ? { review: a.review } : {}), ...(tokens ? { tokens } : {}) });
       if (card !== undefined) {
         // By its id, whatever its age (the list holds the newest 200).
         const r = KERNEL_ID.test(card) ? records.detail(card) : undefined;

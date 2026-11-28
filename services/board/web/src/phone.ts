@@ -42,6 +42,8 @@ export async function preparePush(): Promise<Prepared> {
   const [registration, list] = await Promise.all([navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready), api.push()]);
   const pad = "=".repeat((4 - (list.key.length % 4)) % 4);
   const raw = atob((list.key + pad).replace(/-/g, "+").replace(/_/g, "/"));
+  // The saved id counts only while this browser still holds a live subscription (a reset permission drops it silently).
+  if (hereId() && !(await registration.pushManager.getSubscription())) rememberHere(null);
   return { registration, key: Uint8Array.from(raw, (c) => c.charCodeAt(0)), devices: list.devices };
 }
 

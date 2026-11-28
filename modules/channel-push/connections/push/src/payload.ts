@@ -21,9 +21,9 @@ const size = (p: Payload) => Buffer.byteLength(JSON.stringify(p), "utf8");
 const plain = (s: string) => s.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
 const clip = (s: string, n: number) => { const a = Array.from(s); return a.length > n ? `${a.slice(0, n - 1).join("")}…` : s; };
 
-/** What the card shows beside Approve: its sentence and the details Telegram's card carries (changes, reads, cost). */
-export type Details = { requestedBy?: string; changes?: string; reads?: string; cost?: string };
-const cardBody = (sentence: string, d?: Details) => [sentence, d?.requestedBy && `From: ${d.requestedBy}`, d?.changes && `Changes: ${d.changes}`, d?.reads && `Reads: ${d.reads}`, d?.cost && `Cost: ${d.cost}`].filter(Boolean).join("\n");
+/** What the card shows beside Approve: its sentence, who asked, its target and the full request (a generic write's sentence names only the tool, so its arguments must show). */
+export type Details = { requestedBy?: string; target?: string; changes?: string; reads?: string; cost?: string; details?: string };
+const cardBody = (sentence: string, d?: Details) => [sentence, d?.requestedBy && `From: ${d.requestedBy}`, d?.target && `Target: ${d.target}`, d?.changes && `Changes: ${d.changes}`, d?.reads && `Reads: ${d.reads}`, d?.cost && `Cost: ${d.cost}`, d?.details].filter(Boolean).join("\n");
 
 /** The message as a payload, or null when there is nothing to show. `tokens`: this channel's decision tokens for the routed card, when the kernel issued them; `d`: that card's details. */
 export function build(m: Message, tokens?: Tokens, d?: Details): Payload | null {
