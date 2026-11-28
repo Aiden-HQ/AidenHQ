@@ -1,11 +1,11 @@
 name: intake
-description: "Intake: turns what needs you in your inbox, Slack, Telegram and Primer comments into deduplicated tasks."
+description: "Intake: turns what needs you in your inbox, Slack, Telegram, WhatsApp and Primer comments into deduplicated tasks."
 requires:
   - slack
   - google
 agents:
   inbox-agent:
-    skills: [ intake.triage-email, intake.triage-slack, intake.triage-telegram, intake.look-back, primer.primer-digest, tasks.delegate-work, tasks.owner-triage ]
+    skills: [ intake.triage-email, intake.triage-slack, intake.triage-telegram, intake.triage-whatsapp, intake.look-back, primer.primer-digest, tasks.delegate-work, tasks.owner-triage ]
     # Intake: everything that comes in for the owner (live Slack, the inbox, the Primer digest), one routine and one skill each (design §4.5).
     department: intake
     model: ~deepseek/deepseek-flash-latest
@@ -25,6 +25,8 @@ agents:
       slack_live?: [ slack_owner ]
       # The owner's Telegram identity and message lookups for the live events it triages (the telegram-triage routine, telegram when installed). Reads only.
       telegram_account?: read
+      # The owner's WhatsApp identity and message lookups for the live events it triages (the whatsapp-triage routine, whatsapp when installed). Reads only.
+      whatsapp_account?: read
       # gmail_inbox_new/ack: the inbox since its cursor, automated mail set aside in code (skill triage-email). gmail_label: clears
       # `Aiden` from a thread whose task is closed; the owner's own labels only, checked in code.
       google_workspace: [ gmail_inbox_new, gmail_inbox_ack, gmail_search, gmail_read_thread, gmail_label ]
@@ -60,6 +62,16 @@ routines:
       event into nothing, a task (task_create) or, rarely, an alert (notify, kind alert); you never send on Telegram. Then close this
       task with one line saying what you did.
     event: { connection: telegram_account, resource: "*", filter: { kind: message } } # the kernel's event router fires it once a minute at most
+  # Exists only while the whatsapp module is enabled.
+  whatsapp-triage:
+    title: WhatsApp triage
+    agent: inbox-agent
+    when: { module: whatsapp }
+    description: |
+      Today is {{date}}. The user's WhatsApp identity is what whatsapp_owner returns. Follow your triage-whatsapp skill: triage each
+      event into nothing, a task (task_create) or, rarely, an alert (notify, kind alert); you never send on WhatsApp. Then close this
+      task with one line saying what you did.
+    event: { connection: whatsapp_account, resource: "*", filter: { kind: message } } # the kernel's event router fires it once a minute at most
   # Run once when the owner sets up a teammate that needs Intake (trial: the board's setup runs it; no schedule, no event).
   inbox-lookback:
     title: Inbox look-back

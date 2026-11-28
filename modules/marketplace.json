@@ -248,6 +248,10 @@
     {
       "name": "weekly-review",
       "source": "./weekly-review"
+    },
+    {
+      "name": "whatsapp",
+      "source": "./whatsapp"
     }
   ],
   "bundle": [
@@ -287,7 +291,8 @@
     "slack",
     "tasks",
     "telegram",
-    "warehouse"
+    "warehouse",
+    "whatsapp"
   ],
   "organisations": [
     {

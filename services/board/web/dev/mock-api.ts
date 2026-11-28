@@ -767,9 +767,10 @@ function route(method: string, url: URL): [number, unknown] {
   // The sample QR sign-in: start, then each poll walks pending (a fresh link) -> secret -> ok (after a secret other than "wrong").
   if (method === "POST" && p === "/api/sign-ins/chatapp/device") return (mock.qrStep = 0, [200, { qr: "chat://login?token=start", expires_in: 30, interval: 2 }]);
   if (method === "POST" && p === "/api/sign-ins/chatapp/device/secret") return lastBody.value === "wrong" ? [400, { error: "That password is not right. Try again." }] : (mock.qrStep = 99, [200, { ok: true }]);
+  if (method === "POST" && p === "/api/sign-ins/chatapp/device/phone") return /^\+[1-9][0-9]{6,14}$/.test(String(lastBody.phone)) ? [200, { code: "ABCD-EFGH", expires_in: 60 }] : [400, { error: "an international number is needed, like +14155550123" }];
   if (method === "POST" && p === "/api/sign-ins/chatapp/disconnect") return (mock.qr = "missing", [200, { ok: true }]);
   if (method === "GET" && p === "/api/sign-ins/chatapp/device") { const n = mock.qrStep++; return [200, n >= 99 ? (mock.qr = "ok", { state: "ok" }) : n < 3 ? { state: "pending", qr: `chat://login?token=poll${n}` } : { state: "secret", secret: { label: "Two-step verification password", hint: "your first pet" } }]; }
-  if (method === "GET" && p === "/api/sign-ins/chatapp") return [200, { label: "Chat app", connect: "/chatapp/connect", configured: true, asks: false, fields: [], scopes: null, state: mock.qr, redirect: null, oneClick: null, mode: "qr" }];
+  if (method === "GET" && p === "/api/sign-ins/chatapp") return [200, { label: "Chat app", connect: "/chatapp/connect", configured: true, asks: false, fields: [], scopes: null, state: mock.qr, redirect: null, oneClick: null, mode: "qr", phone: true }];
   if (method === "POST" && p === "/api/notify/test") return [200, { sent: true }];
   if (p === "/api/push" && method === "GET") return [200, { key: "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U", devices: [{ id: "d1", label: "Safari on iPhone", created: ago(3000), last_ok: ago(20) }, { id: "d2", label: "Chrome on Mac", created: ago(9000), last_ok: null }] }];
   if (p === "/api/push" && method === "POST") return [200, { id: "d3" }];

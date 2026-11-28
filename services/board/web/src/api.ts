@@ -91,6 +91,8 @@ export interface SignInView {
   mode?: "redirect" | "device" | "qr";
   /** Its service can revoke the sign-in at the vendor (Disconnect). */
   disconnect?: true;
+  /** A qr sign-in that can also link by a code typed in the vendor's app for the person's phone number. */
+  phone?: true;
   /** What stops this sign-in before it starts, in words. */
   preflight?: string | null;
 }
@@ -344,6 +346,7 @@ export const api = {
   deviceProgress: (id: string) => call<DeviceProgress>("GET", `/api/sign-ins/${encodeURIComponent(id)}/device`),
   deviceSecret: (id: string, value: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/secret`, { value }),
   disconnect: (id: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/disconnect`, {}),
+  devicePhone: (id: string, phone: string) => call<{ code: string; expires_in: number }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/phone`, { phone }),
   deviceCancel: (id: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/cancel`, {}),
   googleFinish: (url: string) => call<{ ok: boolean }>("POST", "/api/google/finish", { url }),
   organisations: () => call<Organisations>("GET", "/api/organisations"),

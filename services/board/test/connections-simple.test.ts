@@ -28,6 +28,7 @@ const chat = {
 const logged: string[] = [];
 let qrStates: Record<string, unknown>[] = [];
 const secrets: string[] = [];
+const phones: string[] = [];
 let disconnects = 0;
 const tg = {
   status: async () => ({ state: "missing", configured: true }),
@@ -41,6 +42,7 @@ const tg = {
     if (v === "wrong") throw new McpAuthFailed("PASSWORD_HASH_INVALID");
     qrStates = [{ state: "ok" }];
   },
+  devicePhone: async (n: string) => (phones.push(n), { code: "ABCD-EFGH", expires_in: 60 }),
   disconnect: async () => void disconnects++,
 };
 
@@ -57,7 +59,7 @@ describe("simple connections", () => {
     app = createApp({ paperclip, store, records: fakeRecords(), log: pino({ level: "trace" }, { write: (l: string) => void logged.push(l) }), staticDir: "/nonexistent", timezone: "UTC", accounts, allowedHosts: ["localhost:3121", "lan.example.com:3121"], mode: "lan", lan: { url: "https://aiden.example.com" },
       signIns: [
         { id: "chat", label: "Chat", connect: "/chat/connect", callback: "/chat/callback", mode: "device", missing: "m", stopped: "s", fields: [], auth: chat as never },
-        { id: "telegram", label: "Telegram", connect: "/telegram/connect", callback: "/telegram/callback", mode: "qr", disconnect: true, missing: "m", stopped: "s", fields: [], auth: tg as never },
+        { id: "telegram", label: "Telegram", connect: "/telegram/connect", callback: "/telegram/callback", mode: "qr", disconnect: true, phone: true, missing: "m", stopped: "s", fields: [], auth: tg as never },
         { id: "team", label: "Team", connect: "/team/connect", callback: "/team/callback", httpsOnly: true, missing: "m", stopped: "s", fields: [], auth: { ...chat, status: async () => ({ state: "missing", configured: true }) } as never },
       ],
       setupFlows: { flows: flows.map((f) => ({ ...f, token: "pair-secret" })), fetchImpl: pair }, organisations });
@@ -134,6 +136,15 @@ describe("simple connections", () => {
     const all = logged.join("\n");
     expect(all).not.toContain("wrong");
     expect(all).not.toContain("right-pw-123");
+  });
+
+  it("a qr sign-in links by phone number: the number is checked, then the module's code comes back", async () => {
+    qrStates = [{ state: "pending" }];
+    await owner("POST", "/api/sign-ins/telegram/device");
+    expect((await owner("POST", "/api/sign-ins/telegram/device/phone", { phone: "0501234567" })).status).toBe(400);
+    expect((await owner("POST", "/api/sign-ins/telegram/device/phone", { phone: "+971501234567" })).json).toEqual({ code: "ABCD-EFGH", expires_in: 60 });
+    expect((await owner("POST", "/api/sign-ins/chat/device/phone", { phone: "+971501234567" })).status).toBe(404);
+    expect(phones).toEqual(["+971501234567"]);
   });
 
   it("disconnect", async () => {
