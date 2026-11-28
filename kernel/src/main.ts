@@ -50,7 +50,7 @@ import { createIdentity, type Connection, type Grant, type Jobcap } from "./iden
 import { createAdvisories } from "./advisories.ts";
 import { hostFetch } from "../../scripts/compiler/sources.ts";
 import { createResolver } from "./net.ts";
-import { CODEHOST, covers, createCodehost, hostOf, localFacts, type OpsGrant } from "./codehost.ts";
+import { CODEHOST, CODEHOSTS, covers, createCodehost, hostOf, localFacts, type OpsGrant } from "./codehost.ts";
 import { createConnectionHealth, createHealthProbe } from "./health.ts";
 import { createProxy } from "./proxy.ts";
 import { SETTINGS, UPDATER, openRecords } from "./records.ts";
@@ -698,6 +698,8 @@ boxes = createBoxes({
     if (book !== undefined && !key) throw new Error(`agent ${agent} has no key in the grants table`);
     return book === undefined ? undefined : fillMemory(book, memory.view(key));
   }, cleanup: jobTools.cleanup, log, once: outcomes.once,
+  // A code host's PR writes on the task that landed, newest first: an Engineer's round after one starts fresh (boxes.ts).
+  published: (task) => records.list(["done"], null, { task }).filter((r) => CODEHOSTS.includes(r.module) && r.kind === `${r.module}.pr`) as never,
   stateNeed: (e, episode) => warnStateNeed(e, episode),
   attachments: {
     list: async (task) => (await cpJson(`/api/issues/${encodeURIComponent(task)}/attachments`)) as { originalFilename?: string; byteSize?: number }[],

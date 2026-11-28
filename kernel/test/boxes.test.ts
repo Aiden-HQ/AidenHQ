@@ -50,6 +50,7 @@ async function host(t) {
   writeFileSync(join(dir, "config/handbooks/agent-1.md"), "# Acme crew handbook\n");
   writeFileSync(join(dir, "config/handbooks/agent-9.md"), "# Session handbook\n");
   writeFileSync(join(dir, "config/handbooks/agent-8.md"), "# Code-mode session handbook\n");
+  writeFileSync(join(dir, "config/handbooks/agent-7.md"), "# Engineer handbook\n");
   // The kernel's own proxy as a code-mode launch lists a job's tools there: one tool on every connection, any job token.
   const kernelSeen = [];
   const kernelProxy = http.createServer((req, res) => {
@@ -86,9 +87,9 @@ async function host(t) {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   t.after(() => server.close());
   const url = `http://127.0.0.1:${server.address().port}`;
-  const grants = { "agent-1": { key: "acme-crew", roles: ["notes"], max_parallel: 2, engine: "wait", engines: ["wait", "wait2"], model: "acme/m1", models: ["acme/m1", "acme/m2"], tools: { slack: ["search"], tasks: ["create"] } }, "agent-9": { key: "session", profile: "session", roles: ["session"], max_parallel: 2, engine: "wait", model: "acme/m1", tools: { slack: ["search"] } }, "agent-8": { key: "coder", profile: "session", roles: ["session"], max_parallel: 2, engine: "code", model: "acme/m1", tools: { slack: ["search"] } } };
+  const grants = { "agent-1": { key: "acme-crew", roles: ["notes"], max_parallel: 2, engine: "wait", engines: ["wait", "wait2"], model: "acme/m1", models: ["acme/m1", "acme/m2"], tools: { slack: ["search"], tasks: ["create"] } }, "agent-9": { key: "session", profile: "session", roles: ["session"], max_parallel: 2, engine: "wait", model: "acme/m1", tools: { slack: ["search"] } }, "agent-8": { key: "coder", profile: "session", roles: ["session"], max_parallel: 2, engine: "code", model: "acme/m1", tools: { slack: ["search"] } }, "agent-7": { key: "eng", profile: "engineer", roles: [], max_parallel: 2, engine: "wait", model: "acme/m1", tools: { slack: ["search"] } } };
   // The compiled declaration (config/paperclip.yaml) and the connections the box may use, both mutable per test.
-  const declared = { "agent-1": ["slack", "tasks"], "agent-9": ["slack"], "agent-8": ["slack"] };
+  const declared = { "agent-1": ["slack", "tasks"], "agent-9": ["slack"], "agent-8": ["slack"], "agent-7": ["slack"] };
   const conns = { slack: {}, tasks: {} };
   const db = new DatabaseSync(":memory:");
   // The wakes table admission's facts read (a real kernel's inbox; this host's wakes are fakes).
@@ -119,20 +120,22 @@ async function host(t) {
   const attachments = { list: async () => attached.map((a) => ({ originalFilename: a.name, byteSize: a.data.length })), add: async (task, name, type, data) => void attached.push({ task, name, type, data }) };
   const once = createOnce(db);
   const draining = { on: false };
-  const make = (now) => createBoxes({ kernelUrl: `http://127.0.0.1:${kernelProxy.address().port}`, stopping: () => draining.on, db, cfg, jobs, attachments, once, cleanup: jobTools.cleanup, clones, boxExec, call: launcherClient(url, () => secret("launcher_kernel_key")), secret, whoami, connections: () => conns, declaredServers: (id) => declared[id], identity: (a) => ({ name: "Kai", email: `${grants[a].key}@acme.aidenhq.ai` }), handbook: (a) => (existsSync(join(dir, "config/handbooks", `${a}.md`)) ? readFileSync(join(dir, "config/handbooks", `${a}.md`), "utf8") : undefined), log: () => {}, ...(now ? { now } : {}) });
+  // The task's landed PR publishes, newest first (the kernel's records in main.ts), by task.
+  const published = {};
+  const make = (now) => createBoxes({ kernelUrl: `http://127.0.0.1:${kernelProxy.address().port}`, stopping: () => draining.on, db, cfg, jobs, attachments, once, cleanup: jobTools.cleanup, published: (task) => published[task] ?? [], clones, boxExec, call: launcherClient(url, () => secret("launcher_kernel_key")), secret, whoami, connections: () => conns, declaredServers: (id) => declared[id], identity: (a) => ({ name: "Kai", email: `${grants[a].key}@acme.aidenhq.ai` }), handbook: (a) => (existsSync(join(dir, "config/handbooks", `${a}.md`)) ? readFileSync(join(dir, "config/handbooks", `${a}.md`), "utf8") : undefined), log: () => {}, ...(now ? { now } : {}) });
   boxes = make();
   const wakes = new Map();
   const admission = createAdmission({
     pool: { mayAgent: () => true },
     nextTurn: jobTools,
     db, grants: () => grants, kinds: () => ({}), capacity: () => 12, spend: () => [], mayDispatch: () => true, log: () => {},
-    cp: { task: async (id) => ({ id, identifier: `PEN-${id.split("-")[1]}`, assigneeAgentId: id.startsWith("session-") ? "agent-9" : id.startsWith("code-") ? "agent-8" : "agent-1", status: "todo" }) },
+    cp: { task: async (id) => ({ id, identifier: `PEN-${id.split("-")[1]}`, assigneeAgentId: id.startsWith("session-") ? "agent-9" : id.startsWith("code-") ? "agent-8" : id.startsWith("eng-") ? "agent-7" : "agent-1", status: "todo" }) },
     wakes: { claimed: (_m, k) => wakes.get(k), bind: () => {}, endWaits: () => [], unclaim: () => {} },
     launch: (job) => boxes.launch(job), release: (id) => boxes.release(id),
   });
-  const admit = (task, { full } = {}) => { wakes.set(task, { task, agent: task.startsWith("session-") ? "agent-9" : task.startsWith("code-") ? "agent-8" : "agent-1" }); return admission.admit("acme-dispatch", { wake: task, prompt: "hello", ...(full ? { full_prompt: full } : {}) }); };
+  const admit = (task, { full } = {}) => { wakes.set(task, { task, agent: task.startsWith("session-") ? "agent-9" : task.startsWith("code-") ? "agent-8" : task.startsWith("eng-") ? "agent-7" : "agent-1" }); return admission.admit("acme-dispatch", { wake: task, prompt: "hello", ...(full ? { full_prompt: full } : {}) }); };
   const release = () => writeFileSync(join(cfg.logsDir, "release"), "");
-  return { kernelSeen, attached, dir, cfg, db, grants, conns, declared, calls, whoami, admit, release, make, jobTools, cloned, codehostDown, launcher, draining };
+  return { published, kernelSeen, attached, dir, cfg, db, grants, conns, declared, calls, whoami, admit, release, make, jobTools, cloned, codehostDown, launcher, draining };
 }
 
 test("admit → box → run: the kernel's key, the job token as the box's credential, the frozen tools in its config, the handbook home", async (t) => {
@@ -223,6 +226,46 @@ test("a job resumes only a session its engine ran in: never one from before the 
   row("j-dead", Date.now() + 1000, "s-1", 0, "{}"); // resumed s-1, died before writing anything
   const second = await h.admit("task-1");
   assert.equal(session(second), undefined); // fresh, not s-1 again
+});
+
+/**
+ * An Engineer's session ends at a landed publish: a wake before it resumes the session, the round after it starts a fresh
+ * session whose prompt leads with the handoff (the PR, its branch and head, the reply the publishing job wrote), and a wake in
+ * that round with no new publish resumes the round's own session.
+ */
+test("a round after a publish starts a fresh session from a handoff; a wake before it resumes", async (t) => {
+  const h = await host(t);
+  const job = (j) => JSON.parse(readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(j.id).dir, "job.json"), "utf8"));
+  const done = async (j, session, final) => {
+    h.release();
+    await until("a job's end", () => h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(j.id).state === "done");
+    h.db.prepare("UPDATE jobs SET session = ?, offset = 900, final = ? WHERE id = ?").run(session, final, j.id);
+  };
+  const first = await h.admit("eng-1", { full: "FULL PROMPT" });
+  await done(first, "s-1", "Started on the change.");
+  // A wake before any publish: the session resumes.
+  const second = await h.admit("eng-1", { full: "FULL PROMPT" });
+  assert.equal(job(second).session, "s-1");
+  assert.equal(job(second).prompt, "hello");
+  // The second job publishes (its record lands), then ends with its reply.
+  h.published["eng-1"] = [{ kind: "github.pr", args: { only: [{ repo: "acme/widget", branch: "agent/PEN-1/fix", sha: "a".repeat(40) }] }, outcome: { text: `PRs: https://github.com/acme/widget/pull/7 at \`${"b".repeat(40)}\`` }, created_at: new Date(Date.now() + 10).toISOString() }];
+  await wait(20);
+  await done(second, "s-1", "Published #7. Decided: kept the cache per task, because a shared one raced.");
+  // The round after the publish (a review finding's wake): a fresh session, led by the handoff, then the full prompt.
+  const third = await h.admit("eng-1", { full: "FULL PROMPT" });
+  const p = job(third).prompt;
+  assert.equal(job(third).session, undefined);
+  assert.match(p, /^## Handoff: a new round on your published work/);
+  assert.match(p, /`acme\/widget` branch `agent\/PEN-1\/fix`/);
+  assert.match(p, /pull\/7 at `b{40}`/);
+  assert.match(p, /Decided: kept the cache per task, because a shared one raced\./);
+  assert.match(p, /FULL PROMPT$/);
+  await done(third, "s-2", "Fixed the finding.");
+  // A wake in that round with no new publish resumes the round's own session.
+  const fourth = await h.admit("eng-1", { full: "FULL PROMPT" });
+  assert.equal(job(fourth).session, "s-2");
+  assert.equal(job(fourth).prompt, "hello");
+  await done(fourth, "s-2", "Answered.");
 });
 
 /** The instructions file is written when a session starts and left alone while it is resumed; a task's 20th turn starts a fresh session. */
