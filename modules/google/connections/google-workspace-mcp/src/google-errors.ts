@@ -2,6 +2,41 @@
  * Google's own error, in words. Google answers with a short code (`access_denied`, `invalid_grant`) and sometimes a sentence;
  * the person needs to know what to change in their Cloud project. Both are shown: the explanation first, then what Google said.
  */
+/** The step of the setup flow to redo (an id in modules/google/module.yaml) and the Cloud console page that does it. */
+export interface Redo {
+  step: string;
+  link: string;
+}
+
+const CONSOLE = "https://console.cloud.google.com";
+/** One link that turns on every API the product uses (Docs reads multi-tab documents). */
+export const ENABLE_APIS = `${CONSOLE}/flows/enableapi?apiid=calendar-json.googleapis.com,drive.googleapis.com,gmail.googleapis.com,docs.googleapis.com`;
+
+/** A client ID starts with its Cloud project's number. */
+const projectOf = (clientId: string | undefined) => /^(\d+)-/.exec(clientId ?? "")?.[1];
+
+const onProject = (url: string, clientId: string | undefined) => {
+  const project = projectOf(clientId);
+  return project ? `${url}${url.includes("?") ? "&" : "?"}project=${project}` : url;
+};
+
+/** The step that fixes Google's error `code`, for the client `clientId` (whose project the links open). */
+export function redoFor(code: string | undefined, clientId?: string): Redo | undefined {
+  switch (code) {
+    case "access_denied":
+    case "org_internal":
+    case "invalid_grant":
+      return { step: "audience", link: onProject(`${CONSOLE}/auth/audience`, clientId) };
+    case "redirect_uri_mismatch":
+    case "unauthorized_client":
+    case "invalid_client":
+    case "disabled_client":
+      return { step: "client", link: onProject(`${CONSOLE}/auth/clients`, clientId) };
+    default:
+      return undefined;
+  }
+}
+
 const HINTS: Record<string, string> = {
   access_denied:
     "Google didn't let this account in. If the consent screen's audience is External and in Testing, add the account under Audience, Test users; if it is Internal, sign in with an account of that Workspace organisation.",
@@ -27,8 +62,12 @@ export function explainGoogle(code: string | undefined, description?: string): s
 export function explainApi(status: number, body: { error?: { message?: string; status?: string } | string; error_description?: string } | undefined): string {
   const e = body?.error;
   const message = typeof e === "string" ? [e, body?.error_description].filter(Boolean).join(": ") : (e?.message ?? "");
-  if (/has not been used in project|is disabled|accessNotConfigured/i.test(message)) {
-    return `A Google API isn't turned on in your project: press Enable on Calendar, Drive and Gmail in the Cloud console's API library. (Google said: ${message})`;
-  }
+  if (apiNotEnabled(message)) return `A Google API isn't turned on in your project: Calendar, Drive, Gmail and Docs all need to be. (Google said: ${message})`;
   return message ? `Google said: ${message}` : `Google answered ${status}`;
 }
+
+/** Whether Google's message says an API of the project is off. */
+export const apiNotEnabled = (message: string) => /has not been used in project|is disabled|accessNotConfigured/i.test(message);
+
+/** The enable step, opened on the client's project. */
+export const enableRedo = (clientId?: string): Redo => ({ step: "enable", link: onProject(ENABLE_APIS, clientId) });

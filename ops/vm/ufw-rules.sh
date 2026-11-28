@@ -2,7 +2,8 @@
 # The rules an active host ufw needs for AidenHQ to work (ops/vm/setup.sh runs this after the public firewall). ufw, when
 # active, drops everything by default; the compose containers reach the kernel's host listeners through their bridge
 # gateways, so a missing rule leaves the board unable to exchange its sign-in code and sign-in loops.
-#   public  also opens 443, 8446 and 8447 (the HTTPS front door: the board, sign-in, the module door)
+#   public  also opens 443, 8446 and 8447 (the HTTPS front door: the board, sign-in, the module door; an active ufw keeps 8447
+#           allowed whether or not a module door exists: nothing listens there without one)
 # Every mode adds the host listeners the containers use, and nothing else:
 #   10.231.0.1:3130 tcp  the kernel's backplane (every module and connection)
 #   10.231.0.1:8199 tcp  the computer launcher

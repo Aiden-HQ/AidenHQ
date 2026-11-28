@@ -10,6 +10,11 @@
 #                                                      authenticator, the model key, channels and a GitHub bot token, and
 #                                                      shows the vault's recovery key once. A rerun reads OWNER_EMAIL from
 #                                                      the instance when it isn't given.
+#                                                      AIDENHQ_SETUP_TOKEN_HASH=<64 hex, sha256 of a token the installer chose>:
+#                                                      the kernel takes that hash as the first-run token instead of minting one,
+#                                                      and the last line is AIDENHQ_SETUP_PRESET=ok (no URL; --link still mints).
+#                                                      AIDENHQ_NO_FALLBACK=1: public HTTPS that doesn't work is an error, never a
+#                                                      fall back to local.
 #                                                      --kernel-token-file: a read token for a private kernel repo, used
 #                                                      only for setup's fetch of it, never written into the checkout.
 #   --exposure (or AIDENHQ_EXPOSURE; --no-tailscale = local): how the owner reaches the board (settings.exposure):
@@ -119,6 +124,9 @@ else
   OWNER_NAME="$(cfg OWNER_NAME)"; TIMEZONE="$(cfg TIMEZONE)"
   [ -n "$OWNER_NAME" ] && [ -n "$OWNER_EMAIL" ] && [ -n "$TIMEZONE" ] || die "OWNER_NAME, OWNER_EMAIL and TIMEZONE are required"
 fi
+SETUP_HASH="${AIDENHQ_SETUP_TOKEN_HASH:-}"; NO_FALLBACK="${AIDENHQ_NO_FALLBACK:-0}"
+[ "$LINK_ONLY" = 0 ] || SETUP_HASH=""   # --link mints a fresh token
+[ -z "$SETUP_HASH" ] || [ "$UNATTENDED" = 0 ] || [[ "$SETUP_HASH" =~ ^[0-9a-f]{64}$ ]] || die "AIDENHQ_SETUP_TOKEN_HASH must be 64 lowercase hex characters (the sha256 of the setup token)"
 [[ "$OWNER_EMAIL" =~ ^[^[:space:][:cntrl:]@]+@[^[:space:][:cntrl:]@]+\.[^[:space:][:cntrl:]@]+$ ]] || die "OWNER_EMAIL doesn't look like an email address"
 # Sizing (config/runner.yaml, CI runner units): whole numbers in a sane range, or unset (left as they are).
 TIMEOUT_MINUTES="$(cfg TIMEOUT_MINUTES)"; CI_RUNNERS="$(cfg CI_RUNNERS)"
@@ -276,20 +284,43 @@ link_tunnel() { # [URL]
   echo "  $(ssh_tunnel)"
 }
 
-# Unattended: the kernel's first-run page (/setup), its single-use link the last line of the output, exactly once, for the
-# installer to read: AIDENHQ_SETUP_URL=<url>. The vault's recovery key moves from root's home into the vault for that page,
+# Public: the origin the live kernel hands out must be the one this run set up (#1749: a service that never got .env says
+# loopback while the file is right). The kernel answers for itself; the board's container is read from Docker. Either one
+# stale stops setup before it reports success.
+check_admin_origin() { # KERNEL_ORIGIN
+  local expected="" ip stale="" board
+  if [ "$LINK_ONLY" = 1 ]; then
+    ip="$(sed -n 's/^AIDENHQ_PUBLIC_IP=//p' "$ENVF" 2>/dev/null | tail -1 || true)"
+    [ "$(sed -n 's/^AIDENHQ_EXPOSURE=//p' "$ENVF" 2>/dev/null | tail -1 || true)" = public ] && [ -n "$ip" ] && expected="https://$ip:8446"
+  elif [ "$PUBLIC" = 1 ]; then expected="https://$PUBLIC_IP:8446"; fi
+  [ -n "$expected" ] || return 0
+  board="$(as_user bash -c "cd '$REPO' && docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' \$(docker compose ps -q board)" 2>/dev/null | sed -n 's/^AIDENHQ_ADMIN_URL=//p' || true)"
+  [ "$1" = "$expected" ] || stale="the kernel says $1 (systemctl --user restart aidenhq-kernel)"
+  [ "$board" = "$expected" ] || stale="${stale:+$stale; }the board container says ${board:-nothing} (cd $REPO && docker compose up -d --force-recreate board)"
+  [ -z "$stale" ] || die "the running services don't have the address $expected that setup wrote to $ENVF: $stale. Setup didn't finish; fix that, then run: sudo ops/setup.sh --unattended --link"
+}
+# Unattended: the kernel's first-run page (/setup). The installer reads the last line: AIDENHQ_SETUP_URL=<url>, the page's
+# single-use link, or (a token the installer chose, AIDENHQ_SETUP_TOKEN_HASH) AIDENHQ_SETUP_PRESET=ok and no URL, the page
+# being <admin origin>/setup?token=<its token>. The vault's recovery key moves from root's home into the vault for that page,
 # which shows it once.
 setup_link() {
-  if [ "$DRY" = 1 ]; then [ "$LINK_ONLY" = 1 ] && link_tunnel; loopback_link_note; echo "  + kernel: the first-run page's one-time link, last: AIDENHQ_SETUP_URL=<url>"; return 0; fi
+  if [ "$DRY" = 1 ]; then [ "$LINK_ONLY" = 1 ] && link_tunnel; loopback_link_note; echo "  + kernel: the first-run page's $( [ -n "$SETUP_HASH" ] && echo 'preset token, last: AIDENHQ_SETUP_PRESET=ok' || echo 'one-time link, last: AIDENHQ_SETUP_URL=<url>')"; return 0; fi
   for _ in $(seq 60); do curl -fsS -o /dev/null "http://${AIDENHQ_KERNEL_BACKPLANE:-10.231.0.1:3130}/healthz" 2>/dev/null && break; sleep 2; done
-  local resp code url
-  resp="$(operator setup_token "" -w '\n%{http_code}' 2>/dev/null || true)"
+  local resp code url admin body=""
+  [ -z "$SETUP_HASH" ] || body="{\"hash\":\"$SETUP_HASH\"}"
+  resp="$(operator setup_token "$body" -w '\n%{http_code}' 2>/dev/null || true)"
   code="${resp##*$'\n'}"; url="$(printf '%s' "${resp%$'\n'*}" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')"
-  if [ "$code" = 200 ] && [[ "$url" =~ ^https?://[^[:space:]\"]+/setup\?token=[A-Za-z0-9_-]+$ ]]; then
+  admin="$(printf '%s' "${resp%$'\n'*}" | sed -n 's/.*"admin":"\([^"]*\)".*/\1/p')"
+  if [ -n "$SETUP_HASH" ] && [ "$code" = 200 ] && [[ "$admin" =~ ^https?://[^[:space:]\"/]+$ ]]; then url=""
+  elif [ -z "$SETUP_HASH" ] && [ "$code" = 200 ] && [[ "$url" =~ ^https?://[^[:space:]\"]+/setup\?token=[A-Za-z0-9_-]+$ ]]; then admin="${url%%/setup?*}"
+  else admin=""; fi
+  if [ -n "$admin" ]; then
+    check_admin_origin "$admin"
     if [ -e /root/aidenhq-vault-recovery.txt ]; then
       tr -d '[:space:]' < /root/aidenhq-vault-recovery.txt | write_user_file "$SECRETS/vault_recovery_key" 600
       shred -u /root/aidenhq-vault-recovery.txt
     fi
+    if [ -n "$SETUP_HASH" ]; then echo "The first-run page is ready at $admin/setup (its token is the one you chose; until an admin exists, a rerun can replace it)."; echo "AIDENHQ_SETUP_PRESET=ok"; return 0; fi
     echo "Open this page to finish: your account and authenticator, the model key, channels (one use; until an admin exists, a rerun prints a new one):"
     # A --link rerun prints no tunnel block above, so the tunnel the caveat names is printed here when the link is loopback.
     [ "$LINK_ONLY" = 1 ] && link_tunnel "$url"
@@ -376,6 +407,7 @@ say "Board address: $BOARD_URL (sign-in: $ADMIN_URL)"
 # Public mode that can't work here falls back to local, loudly: the board on loopback through the SSH tunnel (printed at the
 # end), the instance's settings.exposure set to local, never a half-working public address.
 fall_back_local() { # WHY
+  [ "$NO_FALLBACK" = 0 ] || die "public HTTPS isn't working: $1 (AIDENHQ_NO_FALLBACK=1: nothing was switched to local)"
   echo; echo "!!! PUBLIC MODE IS NOT WORKING: $1"
   echo "!!! The board stays on this host's loopback instead, reached through the SSH tunnel printed at the end."
   echo "!!! To try public again once that is fixed: sudo ops/setup.sh --unattended --exposure public"; echo
@@ -400,7 +432,7 @@ if [ "$PUBLIC" = 1 ]; then
   if [ -z "$PUBLIC_IP" ] && [ "$DRY" = 1 ]; then PUBLIC_IP="<this host's public IPv4>"
   elif [ -z "$PUBLIC_IP" ]; then PUBLIC_IP="$(node "$SRC/scripts/front-door.ts" detect)" || true; fi
 fi
-if [ "$PUBLIC" = 1 ] && [ -z "$PUBLIC_IP" ] && [ "$AUTO_PUBLIC" = 1 ]; then
+if [ "$PUBLIC" = 1 ] && [ -z "$PUBLIC_IP" ] && [ "$AUTO_PUBLIC" = 1 ] && [ "$NO_FALLBACK" = 0 ]; then
   # Not asked for: a host behind NAT (a home VM, a laptop VM) is a local install, nothing to fix.
   say "No public IPv4 here (behind NAT, or a private address only): the board stays on loopback, reached through the SSH tunnel printed at the end"
   PUBLIC=0 EXPOSURE=local

@@ -18,10 +18,12 @@ export interface SetupFlowPoint {
   why: string;
   effort: string;
   steps: string;
+  /** What will happen at the vendor, and which step to redo on an error: shown beside Connect. */
+  before_connect?: string;
   /** The scopes `{scopes}` in the steps stands for. */
   console_scopes?: string[];
   /** Alternative ways to get the paste fields' values: the page shows the picked one's steps (modules/board/schemas/setup_flows.json). */
-  ways?: { id: string; title: string; detail: string; effort?: string; steps?: string; organisation?: boolean; paste?: boolean; domains?: string[] }[];
+  ways?: { id: string; title: string; detail: string; effort?: string; steps?: string; organisation?: boolean; paste?: boolean; fallback?: boolean; domains?: string[] }[];
   secrets?: string[];
   /** Each secret's paste field (compile fills it from the secret's `setup:`): the board shows the label and help and checks the pattern. */
   fields?: { secret: string; label: string; pattern: string; help?: string }[];
@@ -143,11 +145,19 @@ export type SetupRoute = { method: string; path: RegExp; /** The request body's 
 
 const DISMISSED = "setup_dismissed";
 
+/** A pairing that stalled (the module reports it after about a minute): what it observes, and, apart from it, what to check. */
+type Stalled = { observed: string[]; check: string[] };
+const lines = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 8).map((x) => x.slice(0, 300)) : []);
+const stalledOf = (v: unknown): Stalled | undefined => {
+  const s = v as { observed?: unknown; check?: unknown } | undefined;
+  return s && typeof s === "object" ? { observed: lines(s.observed), check: lines(s.check) } : undefined;
+};
+
 export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; states: (module?: string) => Promise<{ module: string; title: string; done: boolean; dismissed: boolean }[]> } {
   const doFetch = d.fetchImpl ?? fetch;
   const changed = () => d.onSetupChange?.();
   /** A pairing read's answer: the module's `paired` and the time it reports, both from that one answer. */
-  type Pairing = { paired: boolean; paired_at?: string | number };
+  type Pairing = { paired: boolean; paired_at?: string | number; stalled?: Stalled };
   /** Each module's last confirmed pairing: what the board shows, and what a real change is measured against. */
   const observed = new Map<string, Pairing>();
   /** Each module's pairing reads: the one out, and the one waiting behind it. */
@@ -190,7 +200,8 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
       // Only an explicit boolean is an answer; a 200 with a missing or malformed body says nothing about pairing.
       if (typeof r?.paired !== "boolean") return undefined;
       // The time is this answer's own, so a state never ships another answer's time.
-      return notePairing(f.module, { paired: r.paired, ...(r.paired_at != null ? { paired_at: r.paired_at as string | number } : {}) });
+      const stalled = stalledOf(r.stalled);
+      return notePairing(f.module, { paired: r.paired, ...(r.paired_at != null ? { paired_at: r.paired_at as string | number } : {}), ...(stalled ? { stalled } : {}) });
     };
     const st = reads.get(f.module) ?? {};
     reads.set(f.module, st);
@@ -455,13 +466,13 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
         const f = flow(m[1]!);
         // A save that lands while this request is out set the marker after the module answered: that restart is not over.
         const before = Number(d.store.meta(RESTARTING(f.module)) ?? 0);
-        const { code, link, expires_in } = (await pairCall(f, "POST")) as { code?: string; link?: string; expires_in?: number };
+        const { code, link, link_label, expires_in } = (await pairCall(f, "POST")) as { code?: string; link?: string; link_label?: string; expires_in?: number };
         // How many seconds the code lives, as the channel keeps it: the page times its screen by this, not by a copy or a clock.
         const ttl = typeof expires_in === "number" && expires_in > 0 ? Math.round(expires_in) : PAIR_CODE_TTL_S;
         // Paired: the restart this marker was waiting out is over, so it must not turn a later 409 into a five-minute wait. Only
         // the marker this call found goes, never one a concurrent save set meanwhile.
         if (Number(d.store.meta(RESTARTING(f.module)) ?? 0) === before) d.store.delMeta(RESTARTING(f.module));
-        return { code, ...(link ? { link } : {}), minted_at, expires_in: ttl };
+        return { code, ...(link ? { link, ...(link_label ? { link_label: String(link_label).slice(0, 120) } : {}) } : {}), minted_at, expires_in: ttl };
       },
     },
     {
@@ -479,7 +490,7 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
         if (read?.paired && Number(d.store.meta(RESTARTING(f.module)) ?? 0) === before) d.store.delMeta(RESTARTING(f.module));
         // An answer that says nothing keeps the last confirmed state; the state and its time are one answer's, never mixed.
         const pairing = read ?? confirmedPairing(f.module);
-        return { paired: pairing?.paired ?? false, ...(pairing?.paired_at != null ? { paired_at: pairing.paired_at } : {}) };
+        return { paired: pairing?.paired ?? false, ...(pairing?.paired_at != null ? { paired_at: pairing.paired_at } : {}), ...(pairing?.stalled && !pairing.paired ? { stalled: pairing.stalled } : {}) };
       },
     },
   ];

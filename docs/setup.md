@@ -58,7 +58,7 @@ the vault still works, but its password is sealed with a key stored on the same 
 folder but not a stolen disk.
 
 Tailscale is optional. A new install without a tailnet serves the board over HTTPS on
-the server's public IP (tcp 443, 8446 and 8447 open, password and authenticator), or on loopback through an SSH tunnel
+the server's public IP (tcp 443 and 8446 open, and 8447 only while a module door exists; password and authenticator), or on loopback through an SSH tunnel
 behind NAT: `--exposure public|tailscale|local` picks one, and running setup again with another switches
 ([design/access.md](design/access.md#exposure-modes)).
 
@@ -197,6 +197,10 @@ shell doesn't have it yet (setup restarts your systemd user manager itself, so t
 | Containers | `cd ~/aidenhq && docker compose ps --format '{{.Service}} {{.State}}'` | every service `running` |
 | Kernel (model gateway) and agent computers | `systemctl --user is-active aidenhq-kernel aidenhq-computers` | `active` twice |
 
+The `curl` checks run on the server's own shell. Container images carry no `curl`: inside one, use Node's `fetch`, for example
+`docker compose exec slack-live node -e "fetch('http://127.0.0.1:8089/healthz').then(r=>r.text()).then(console.log)"` (the
+module's own port; the images' `HEALTHCHECK` is the same call).
+
 ## 4. Finish the secrets
 
 1. **Vault recovery key** [human] (an unattended install shows it once on `/recovery-key` after the owner signs in instead, and keeps no copy): copy `/root/aidenhq-vault-recovery.txt` (64 hex characters) into your password
@@ -322,7 +326,8 @@ app, never shared):
 `scripts/healthcheck.sh | grep slack` shows `ok  slack read (own profile)`.
 
 To check pairing without the board, `GET /pair` on the module's local listener with the pair token answers
-`{"paired": false}` or `{"paired": true, "paired_at": "…"}`:
+`{"paired": false}` or `{"paired": true, "paired_at": "…"}`. `POST /pair` mints the code the setup page shows: the board
+makes that call (a `GET` never returns a code), so the check below only reads the state:
 
 ```sh
 docker compose exec slack-live node -e 'const t=require("fs").readFileSync("/run/secrets/slack_pair_token","utf8").trim();fetch("http://127.0.0.1:8089/pair",{headers:{authorization:`Bearer ${t}`}}).then((r)=>r.text()).then(console.log)'
