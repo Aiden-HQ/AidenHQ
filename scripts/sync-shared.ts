@@ -115,6 +115,7 @@ export function sharedCopies(root = repo) {
     "modules/ai-reviewer/service/src",
     "modules/grading/service/src",
     "modules/chat-lane/connections/lane/src",
+    "modules/tasks/connections/tasks-mcp/src",
     "modules/google/connections/google-workspace-mcp/src",
     "modules/jira/connections/jira-mcp/src",
     "modules/warehouse/search/src",

@@ -1095,7 +1095,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
   }
 
   /**
-   * The side chat: the owner's question about a task, answered by the front agent's model through the gateway with the task
+   * The side chat: the owner's question about a task, answered by the default role's model through the gateway with the task
    * as fenced data. Nothing is posted on the task and no agent wakes; the conversation lives in the owner's browser.
    */
   async function aside(ref: string, body: unknown) {
@@ -1104,8 +1104,6 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     const { ctx, issue } = await ownIssue(ref);
     const [comments, kids] = await Promise.all([pc.comments(issue.id), pc.children(issue.id).catch(() => [] as Issue[])]);
     const name = (id: string | null | undefined) => ctx.agents.find((a) => a.id === id)?.name ?? "Agent";
-    const front = ctx.agents.find((a) => a.metadata?.setupKey === "aidenhq:chief-of-staff") ?? ctx.agents[0];
-    const model = String(front?.metadata?.model ?? "~deepseek/deepseek-flash-latest").replace(/^openrouter\//, "");
     const prompt = asideMessages(
       {
         issue,
@@ -1115,7 +1113,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
       },
       messages,
     );
-    return { answer: await askGateway(opts.gateway, model, prompt) };
+    return { answer: await askGateway(opts.gateway, prompt) };
   }
 
   /** Upload one file to a task (validation, decoding, a PDF's text); returns the new attachment and whether a PDF was readable. */
