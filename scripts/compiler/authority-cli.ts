@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { authorityLines, diffAll, forkChanges, marketplaceChanges, moduleInputs } from "./authority.ts";
 import { effective } from "./release.ts";
-import { hostFetch, officialSides, withRemote } from "./sources.ts";
+import { hostFetch, libraryAt, officialSides, withLibrary, withRemote } from "./sources.ts";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 // The kernel has no YAML dependency; the compiler's (scripts/, installed by every apply) reads the manifests.
@@ -41,7 +41,8 @@ function main(argv: string[]) {
     const official = officialSides(baseInstance, headInstance, from!, to!, product, fetch);
     // No instance at all: every module, on both sides.
     if (inst === undefined && !current) baseInstance = headInstance = { modules: [...new Set([...Object.keys(official.baseDefs), ...Object.keys(official.headDefs)])] };
-    const sides = withRemote({ baseInstance, headInstance, ...official }, fetch);
+    // Each side with the default library its product pins (modules/library.json), as compile reads it.
+    const sides = withRemote({ baseInstance: withLibrary(baseInstance, libraryAt(product, from!)), headInstance: withLibrary(headInstance, libraryAt(product, to!)), ...official }, fetch);
     const lines = authorityLines([...marketplaceChanges(baseInstance, headInstance), ...forkChanges(baseInstance, headInstance), ...diffAll(moduleInputs({ ...sides, always: [] }))]);
     for (const l of lines.length ? lines : ["none"]) console.log(`apply authority: ${l}`);
     return 0;

@@ -384,7 +384,7 @@ const modules = () => [
   moduleRow("github", "Your GitHub orgs and repos, for agents and the code host.", "on", { connections: ["github"] }),
   moduleRow("owner-channel", "How the fleet reaches you.", "on"),
   // Hiring's modules (below): off until a module change for them goes live; a third-party listing is a browse row.
-  ...HIRE.filter((h) => h.module !== "core").map((h) => ({ ...moduleRow(h.module, h.description, hired(h) ? "on" : "off", { agents: [h.key], requires: h.requires }), id: h.id, marketplace: h.marketplace, tier: h.browse ? "declared" : "official", browse: h.browse && !hired(h) })),
+  ...HIRE.filter((h) => h.module !== "core").map((h) => ({ ...moduleRow(h.module, h.description, hired(h) ? "on" : "off", { agents: [h.key], requires: h.requires }), id: h.id, marketplace: h.marketplace, tier: h.browse ? "unlisted" : "official", browse: h.browse && !hired(h) })),
 ];
 
 // Settings the owner saved from a Settings page: filed, applying, then live (the new value shows from the next read).

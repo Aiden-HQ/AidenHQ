@@ -79,7 +79,7 @@ test("a fork not descending from the release sha is refused; one on top of it ru
   assert.throws(() => compile(r.product, instanceDir({ product: r.p1, modules: [{ ...forked(r, r.f), upstream_pr: "https://evil.example/x" }] }), { fetch: fetch(r) }), /upstream_pr must be/);
   const out = compile(r.product, instanceDir({ product: r.p1, modules: [forked(r, r.f)] }), { fetch: fetch(r) });
   const core = out.catalog.find((m) => m.name === "core");
-  assert.deepEqual([core.tier, core.revision], ["declared", r.f]);
+  assert.deepEqual([core.tier, core.revision], ["unlisted", r.f]);
 });
 
 test("entering a fork is new authority on the card, with the patch diff quoted", () => {

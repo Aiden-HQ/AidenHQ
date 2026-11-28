@@ -542,7 +542,7 @@ export type SettingsDeps = {
 };
 
 /** An instance tree compiled as this host compiles it (the staged compiler's own inputs, scripts/compiler/inputs.ts), without the marketplace browse listing: validating a change needs none of its remote reads. */
-export const compileTree = (product: string, dir: string) => compile(product, dir, { ...loadInputs(product), browse: false });
+export const compileTree = (product: string, dir: string) => compile(product, dir, loadInputs(product));
 
 /**
  * POST /v1/settings/change: the owner's typed change on their settings task, written and filed as one kernel.apply. `asAgent`
