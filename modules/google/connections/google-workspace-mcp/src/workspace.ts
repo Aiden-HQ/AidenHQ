@@ -144,7 +144,7 @@ export class Workspace {
     private readonly g: GoogleClient,
     private readonly calendarId = "primary",
     /** The agent addresses this mailbox is the poller's for (reach.ts Identities.assigned): mail to or cc one is the poller's, never the inbox feed's. */
-    private readonly agentAddresses: () => Promise<readonly string[]> = async () => [],
+    private readonly agentAddresses: () => Promise<readonly { address: string; from: number }[]> = async () => [],
   ) {}
 
   async listEvents(start: string, end: string, query?: string, max = 100): Promise<NormalizedEvent[]> {
@@ -493,12 +493,12 @@ export class Workspace {
     // An address nobody is assigned to (its send-as not verified, another mailbox's) leaves its mail here.
     const claimed = new Set<string>();
     const mine = await this.agentAddresses(); // a failed lookup fails the account's call (it keeps its cursor): never read as "no address is assigned"
-    if (mine.length) {
+    for (const c of mine) {
       let next: string | undefined;
       do {
         // Like the listing above, it stops at the walk's deadline: a call that cannot classify its window serves nothing and says `more`.
         if (Date.now() >= deadline) return { threads: [], dropped: {}, cursor: after, more: true };
-        const page = await this.g.get<{ messages?: { id: string }[]; nextPageToken?: string }>(`${GMAIL}/messages`, { q: `${agentQuery(mine)} after:${Math.floor(after / 1000)}`, maxResults: 500, pageToken: next });
+        const page = await this.g.get<{ messages?: { id: string }[]; nextPageToken?: string }>(`${GMAIL}/messages`, { q: `${agentQuery([c.address])} after:${Math.floor(Math.max(after, c.from) / 1000)}`, maxResults: 500, pageToken: next });
         for (const m of page.messages ?? []) claimed.add(m.id);
         next = page.nextPageToken;
       } while (next);
@@ -815,7 +815,8 @@ export function mimeMessage(m: { from?: string; to: string[]; cc?: string[]; bcc
   // Long headers are folded (a line break then a space) so no line passes the 998-character limit.
   const list = (name: string, xs: string[]) => xs.map((x) => oneLine(name, x)).join(`,${FOLD}`);
   const lines = [
-    ...(m.from ? [`From: ${oneLine("From", m.from)}`] : []),
+    // fromHeader's own folding (CRLF and a space between encoded words) is the one line break allowed; anything else is refused.
+    ...(m.from ? [`From: ${/\r\n(?! )|(?<!\r)\n|\r(?!\n)/.test(m.from) ? oneLine("From", m.from + "\n") : m.from}`] : []),
     ...(m.token ? [`${SEND_HEADER}: ${oneLine(SEND_HEADER, m.token)}`] : []),
     `To: ${list("To", m.to)}`,
     ...(m.cc?.length ? [`Cc: ${list("Cc", m.cc)}`] : []),

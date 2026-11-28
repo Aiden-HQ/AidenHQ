@@ -63,6 +63,7 @@ export class ReachState {
 
 // ------------------------------------------------------------------------------------------------ identities
 
+export type Claim = { address: string; from: number };
 export type Sender = { email: string; name?: string; primary: boolean; verified: boolean };
 /** Each account's send-as list (`users.settings.sendAs`), kept 5 minutes. */
 export class Identities {
@@ -86,10 +87,14 @@ export class Identities {
     if (base && m && `${m[1]}@${m[2]}` === base.email) return { ok: true, ...(base.name ? { name: base.name } : {}) };
     return { ok: false };
   }
-  /** The addresses of `addresses` that `account` is the mailbox of (see owner): the only ones whose mail the inbox feed leaves alone. */
-  async assigned(accounts: string[], addresses: readonly string[], account: string): Promise<string[]> {
-    const mine: string[] = [];
-    for (const a of addresses) if ((await this.owner(accounts, a))?.account === account) mine.push(a);
+  /** The addresses of `addresses` that `account` is the mailbox of (see owner), each with when the poller switched it on: the only mail the
+   *  inbox feed leaves alone is that address's mail since then (older mail, and an address not yet scanned, stays in the feed). */
+  async assigned(accounts: string[], addresses: readonly string[], account: string, started: (address: string) => number | undefined): Promise<Claim[]> {
+    const mine: Claim[] = [];
+    for (const address of addresses) {
+      const from = started(address);
+      if (from !== undefined && (await this.owner(accounts, address))?.account === account) mine.push({ address, from });
+    }
     return mine;
   }
   /** The first account (the primary first) that may send as `address`. */
@@ -124,6 +129,7 @@ export function ambiguous(err: unknown): boolean {
   return err instanceof TypeError || err instanceof SyntaxError || e?.name === "TimeoutError" || e?.name === "AbortError";
 }
 
+const PENDING_MS = 10 * 60_000;
 type Sent = { message_id: string; thread_id: string };
 /**
  * Every outbound Gmail write is recorded before it is attempted (the key, the account, the time) and stamped with its token in
@@ -147,6 +153,8 @@ export class SendLedger {
     if (prior?.state === "pending") {
       const found = await ops.find(prior.token, prior.at);
       if (found) { this.state.setSend(key, { ...prior, state: "sent", ...found }); return found; }
+      // An empty search proves nothing yet (Sent can lag): the attempt stays pending for a while and is not resent.
+      if (this.now() - prior.at < PENDING_MS) throw new Error("an earlier send of this message may have gone through: not resent yet, retry in a few minutes");
     }
     const at = this.now(), token = tokenOf(key, at);
     this.state.setSend(key, { at, account, token, state: "pending" });
@@ -218,7 +226,7 @@ export function newWords(text: string): string {
   const lines = text.replace(/\r/g, "").split("\n");
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i]!;
-    if (/^On .{5,300} wrote:\s*$/.test(l) || (/^On .{5,300}$/.test(l) && /^.*wrote:\s*$/.test(lines[i + 1] ?? "")) || /^-{2,}\s*(original message|forwarded message)/i.test(l)) break;
+    if (/^_{8,}\s*$/.test(l) || /^begin forwarded message/i.test(l) || (/^\s*from:\s.+/i.test(l) && lines.slice(i + 1, i + 5).some((x) => /^\s*(sent|date|to|subject):/i.test(x))) || /^On .{5,300} wrote:\s*$/.test(l) || (/^On .{5,300}$/.test(l) && /^.*wrote:\s*$/.test(lines[i + 1] ?? "")) || /^-{2,}\s*(original message|forwarded message)/i.test(l)) break;
     if (l.startsWith(">")) continue;
     out.push(l);
   }

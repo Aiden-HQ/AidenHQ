@@ -154,7 +154,7 @@ export class MultiWorkspace {
   /** Each account's granted scopes, as stored at its sign-in. */
   private readonly scopes = new Map<string, string[]>();
 
-  constructor(path: string, calendarId = "primary", fetchImpl: typeof fetch = fetch, private readonly reach: { claims: (account: string) => Promise<readonly string[]>; ledger: SendLedger } = { claims: async () => [], ledger: new SendLedger(new ReachState()) }) {
+  constructor(path: string, calendarId = "primary", fetchImpl: typeof fetch = fetch, private readonly reach: { claims: (account: string) => Promise<readonly { address: string; from: number }[]>; ledger: SendLedger } = { claims: async () => [], ledger: new SendLedger(new ReachState()) }) {
     const { primary, accounts } = loadAccounts(path);
     this.primary = primary;
     for (const [email, creds] of accounts) {

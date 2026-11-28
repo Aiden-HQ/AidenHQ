@@ -46,7 +46,8 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
     if (!thread) throw new SummonError(400, "thread is required");
     const before = str(b.before) ? parseEventId(str(b.before)!) : undefined;
     const n = Math.min(Math.max(Number(b.n) || 10, 1), 50);
-    const all = await ws.gmailThreadRaw(thread).catch((err) => { throw new SummonError(502, String((err as Error).message).slice(0, 200)); });
+    // An unsent draft is the owner's private text: never part of the context.
+    const all = (await ws.gmailThreadRaw(thread).catch((err) => { throw new SummonError(502, String((err as Error).message).slice(0, 200)); })).filter((m) => !(m.labelIds ?? []).includes("DRAFT"));
     const upTo = before ? all.findIndex((m) => m.id === before.message) : -1;
     const kept = (upTo >= 0 ? all.slice(0, upTo) : all).slice(-n);
     return {
@@ -119,8 +120,8 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
     }
   }
 
-  // Email has no acknowledgement to give (a read receipt would tell a stranger); the kernel's 👀 step is satisfied by an empty answer.
-  async function react(b: Json) { bind(b, false); return {}; }
+  // Email has no acknowledgement to give (a read receipt would tell a stranger); the kernel's 👀 step needs a 2xx, always.
+  async function react(_b: Json) { return {}; }
 
   return { context, prepare, reply, react };
 }

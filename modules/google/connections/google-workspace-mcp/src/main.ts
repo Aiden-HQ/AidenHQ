@@ -62,7 +62,7 @@ const identities = new Identities((account) => multi?.workspace(account));
 // address nobody can send as stays in the feed.
 const claimsOf = (account: string) => {
   const m = multi;
-  return agentAddresses.length && m ? identities.assigned([m.primary, ...m.accounts().filter((x) => x !== m.primary)], agentAddresses.map((a) => a.address), account) : Promise.resolve([]);
+  return agentAddresses.length && m ? identities.assigned([m.primary, ...m.accounts().filter((x) => x !== m.primary)], agentAddresses.map((a) => a.address), account, (address) => reachState.start(address)) : Promise.resolve([]);
 };
 
 /** (Re)loads the accounts: at start, after a reconnect from the board, and when google-auth.sh rewrites the file. */

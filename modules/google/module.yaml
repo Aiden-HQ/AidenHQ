@@ -69,6 +69,9 @@ contributes:
             6. Open [Clients](https://console.cloud.google.com/auth/clients/create): type **Desktop app**, name `AidenHQ`, **Create**.
             7. Copy the **Client ID** and **Client secret** it shows and enter them under **Paste the details**, then press **Connect**.
             8. Google then shows **Google hasn't verified this app**. That is expected for your own app: press **Advanced**, then **Go to AidenHQ (unsafe)**, and allow access. You see this once.
+  # The teammate page's "How to reach" card: an agent's own email address, set in google_agent_addresses.
+  board.reach:
+    - { id: google_address, label: Email, kind: address, setting: google_agent_addresses }
   # The owner's day on Home (the board's own read, by id).
   board.reads:
     - { id: calendar_today, connection: google_workspace, tool: calendar_today }

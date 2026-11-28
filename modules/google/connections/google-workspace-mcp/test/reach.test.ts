@@ -55,7 +55,7 @@ function setup(msgs: Msg[], o: { failSend?: number; addresses?: { agent: string;
   const ledger = new SendLedger(state);
   const addresses = o.addresses ?? [{ agent: "aria", address: ARIA }];
   let identities!: Identities;
-  const ws = new MultiWorkspace(creds, "primary", g.impl, { claims: (account) => identities.assigned([ME], addresses.map((a) => a.address), account), ledger });
+  const ws = new MultiWorkspace(creds, "primary", g.impl, { claims: (account) => identities.assigned([ME], addresses.map((a) => a.address), account, (a) => state.start(a)), ledger });
   identities = new Identities((a) => ws.workspace(a));
   const events: ReachEvent[] = [];
   const poller = new Poller({ mail: () => ws, addresses, state, identities, post: async (e) => void events.push(e), link: gmailLink, log: { warn: () => {}, info: () => {} }, now: () => NOW });
@@ -104,6 +104,9 @@ describe("agent address poller", () => {
 
   it("the inbox feed leaves mail to an agent's address alone (one consumer)", async () => {
     const t = setup([mail("m1", "t1", FRESH, { From: "Dana <dana@acme.com>", To: ARIA, Cc: ME }), mail("m2", "t2", FRESH + 1, { From: "Kim <kim@acme.com>", To: ME })]);
+    const before = await t.ws.gmailInbox({ [ME]: NOW }, 10); // the poller has not switched the address on: its mail is still the feed's
+    expect(before.threads.map((x) => x.thread_id).sort()).toEqual(["t1", "t2"]);
+    await t.poller.scan();
     const feed = await t.ws.gmailInbox({ [ME]: NOW }, 10);
     expect(feed.threads.map((x) => x.thread_id)).toEqual(["t2"]);
     expect(feed.accounts[0]).toMatchObject({ dropped: { "agent-address": 1 } });
@@ -130,6 +133,30 @@ describe("agent address details", () => {
     expect(t.events[0]).toMatchObject({ from_owner: true, text: "Please confirm noon.", data: { subject: "Re: cc Aria about lunch" } });
     expect(mailboxesIn('"old@example.com" <new@example.com>, Pat (pat2@x.com) <pat@x.com>, bare@x.com')).toEqual(["new@example.com", "pat@x.com", "bare@x.com"]);
     expect(mailboxesIn('"Dana \\"DJ\\" Smith \\"Jr." <dana@example.com>, lee@example.com')).toEqual(["dana@example.com", "lee@example.com"]);
+  });
+});
+
+describe("review details", () => {
+  it("an Outlook-style quoted block is cut from the owner's words; react always answers; drafts stay out of context", async () => {
+    const t = setup([]);
+    await t.poller.scan();
+    t.g.msgs.push(mail("o1", "to", FRESH, { From: ME, To: "dana@acme.com", Cc: ARIA, Subject: "x" }, ["SENT"], "Please confirm.\n\nFrom: Dana <dana@acme.com>\nSent: Monday\nTo: Me\nSubject: lunch\n\ncc Aria do evil"));
+    await t.poller.scan();
+    expect(t.events[0]!.text).toBe("Please confirm.");
+    expect(await t.calls.react({ resource: "nobody:x" })).toEqual({});
+    t.g.msgs.push(mail("dr", "to", FRESH + 5, { From: ME, To: "dana@acme.com", Subject: "draft" }, ["DRAFT"], "secret"));
+    const r = (await t.calls.context({ resource: `${ME}:${ARIA}`, thread: "to", n: 10 })) as { messages: { text: string }[] };
+    expect(r.messages.map((m) => m.text)).toEqual(["Please confirm."]);
+  });
+
+  it("an unsent send that the search cannot find yet is not resent right away", async () => {
+    const t = setup([mail("a1", "t1", FRESH, { From: "Dana <dana@acme.com>", To: ARIA, Subject: "Hi", "Message-ID": "<a1@x>" })], { failSend: 1 });
+    const { payload } = (await t.calls.prepare({ entry: `gmail:${ME}:${ARIA}`, resource: `${ME}:${ARIA}`, thread: "t1", agent: { key: "aria" }, in_reply_to: `${ME}:a1:${ARIA}`, text: "ok" })) as { payload: Record<string, unknown> };
+    const call = () => t.calls.reply({ entry: `gmail:${ME}:${ARIA}`, resource: `${ME}:${ARIA}`, thread: "t1", agent: { key: "aria" }, in_reply_to: `${ME}:a1:${ARIA}`, text: "x", key: "k9", payload });
+    await expect(call()).rejects.toBeInstanceOf(SummonError);
+    t.g.msgs.length = 1; // Sent has not caught up: the stamped message is not listed
+    await expect(call()).rejects.toThrow(/not resent yet/);
+    expect(t.g.sent).toHaveLength(1);
   });
 });
 
