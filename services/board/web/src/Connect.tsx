@@ -6,7 +6,7 @@
 // choice of scopes the vendor offers. One click (back to the board's https address) stays as a link where it exists.
 import { useEffect, useMemo, useRef, useState } from "react";
 import qrcode from "qrcode-generator";
-import { SignInRequired, api, type DeviceCode, type DeviceProgress, type SignInView } from "./api";
+import { HttpStatusError, SignInRequired, api, type DeviceCode, type DeviceProgress, type Redo, type SignInView } from "./api";
 import { connectionStatus, displayName, type SignIn } from "./connections";
 import { useEvents } from "./events";
 import { changes, groupScopes } from "./scopes";
@@ -465,8 +465,9 @@ export function DeviceSignIn({ c, label, onClose }: { c: Connectable; label: str
  * Google with a Desktop client: its sign-in ends on a loopback address that doesn't load (Google sends a Desktop client back
  * only there). The tab opens Google's consent; the person pastes the address it ended on.
  */
-export function GoogleConnect({ account, error, onClose }: { account?: string | null; error?: string | null; onClose: () => void }) {
+export function GoogleConnect({ account, error, redo: redoFrom, onClose }: { account?: string | null; error?: string | null; redo?: Redo | null; onClose: () => void }) {
   const [opened, setOpened] = useState(false);
+  const [redo, setRedo] = useState<Redo | null>(redoFrom ?? null);
   const [pasted, setPasted] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(error ? error.replace(/^Couldn't connect Google: /, "") : "");
@@ -479,10 +480,12 @@ export function GoogleConnect({ account, error, onClose }: { account?: string | 
   const finish = async () => {
     setBusy(true);
     setProblem("");
+    setRedo(null);
     try {
       await api.googleFinish(pasted.trim());
       onClose();
     } catch (e) {
+      if (e instanceof HttpStatusError) setRedo(e.redo ?? null);
       setProblem(e instanceof SignInRequired ? "Your session ended. Sign in again, then press Connect." : (e as Error).message.replace(/^Couldn't connect Google: (.)/, (_m, x: string) => x.toUpperCase()));
     } finally {
       setBusy(false);
@@ -504,19 +507,34 @@ export function GoogleConnect({ account, error, onClose }: { account?: string | 
         </>
       }
     >
-      {problem && <Banner tone="danger">{problem}</Banner>}
+      {problem && <Banner tone="danger">{problem}{redo && <RedoLinks redo={redo} onGo={onClose} />}</Banner>}
       <ol className="connect-steps">
-        <li>Sign in to Google in the tab that opens and allow access.</li>
-        <li>Google then sends you to a page that can't load. Copy its full address and paste it here.</li>
+        <li>Sign in to Google in the tab that opens and allow access. If Google says <strong>hasn't verified this app</strong>, press <strong>Advanced</strong>, then <strong>Go to AidenHQ (unsafe)</strong>.</li>
+        <li>Google then sends you to a page that can't load (your browser says it can't connect to 127.0.0.1 or localhost). That is expected: copy the page's full address and paste it below.</li>
       </ol>
-      {opened && (
-        <label className="ui-field">
-          <span className="ui-field-label">Address of that page</span>
-          <input className="ui-input" type="url" inputMode="url" spellCheck={false} autoComplete="off" autoFocus placeholder="http://localhost:3121/google/callback?…" value={pasted} onChange={(e) => setPasted(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void finish()} />
-          <span className="ui-field-help">It starts with http://localhost:3121/google/callback and holds a one-time code for this sign-in.</span>
-        </label>
-      )}
+      <label className="ui-field">
+        <span className="ui-field-label">Address of that page</span>
+        <input className="ui-input" type="url" inputMode="url" spellCheck={false} autoComplete="off" placeholder="http://localhost:3121/google/callback?…" value={pasted} onChange={(e) => setPasted(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void finish()} />
+        <span className="ui-field-help">It starts with http://localhost:3121/google/callback and holds a one-time code for this sign-in.</span>
+      </label>
     </Dialog>
+  );
+}
+
+/** The setup step an error says to redo, and the console page that does it (only a Google Cloud console link is opened). */
+export function RedoLinks({ redo, onGo }: { redo: Redo; onGo?: () => void }) {
+  const console = redo.link.startsWith("https://console.cloud.google.com/");
+  return (
+    <>
+      {" "}
+      <a href={`#/setup/google?step=${encodeURIComponent(redo.step)}`} onClick={onGo}>Show me the step</a>
+      {console && (
+        <>
+          {" · "}
+          <a href={redo.link} target="_blank" rel="noreferrer">Open it in Google ↗</a>
+        </>
+      )}
+    </>
   );
 }
 

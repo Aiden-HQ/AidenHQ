@@ -14,6 +14,7 @@
 //   config/kernel/modules.json → the kernel: modules' kernel roles, privileged entries, own tokens and channels (settings),
 //                                each enabled module's compose services and its setup secrets
 //   config/exposure           → ops/vm/setup.sh (root) and verify-security: settings.exposure, one word
+//   config/module-door        → the public firewall and the host's tailscale serve: `open` while a module door is served on 8447, else `closed`
 //   config/apps-node          → apps-mcp: `tailnet` in tailscale mode, where the apps' tailnet node is the instance's door, else `none`
 //   config/Caddyfile           → the `caddy` service, the public front door (only with exposure public, scripts/front-door.ts)
 //   config/module-data.json    → the apply (ops/lib/generations.sh): each data module's data_version
@@ -30,7 +31,7 @@ import YAML from "yaml";
 import type { Obj } from "./modules.ts";
 import { compile, composeSecretFiles, ensureMountedSecrets, ensureOptionalSecrets, hostMounts, hostDirs, migrateSettings } from "./modules.ts";
 import { computersConfig } from "./computers.ts";
-import { checkIngress } from "./edge.ts";
+import { checkIngress, hasFrontDoor } from "./edge.ts";
 import { caddyfile, caddyService, publicUrls } from "./front-door.ts";
 import { ensureIdentityKeys } from "./identity.ts";
 import { report, staticCheck } from "./agent-check.ts";
@@ -134,7 +135,7 @@ if (hostMode && hostMode !== out.exposure) die(`settings.exposure is ${out.expos
 let caddy: string | undefined;
 if (out.exposure === "public") {
   const ip = env("AIDENHQ_PUBLIC_IP"), urls = publicUrls(ip);
-  try { caddy = caddyfile(ip, undefined, out.edge?.gate?.doors?.base); } catch (e) { die(`exposure public: AIDENHQ_PUBLIC_IP in .env: ${(e as Error).message} (sudo ops/setup.sh sets it)`); }
+  try { caddy = caddyfile(ip, undefined, out.edge?.gate?.doors?.base, hasFrontDoor(out.edge?.gate)); } catch (e) { die(`exposure public: AIDENHQ_PUBLIC_IP in .env: ${(e as Error).message} (sudo ops/setup.sh sets it)`); }
   if (env("BOARD_LAN_URL") !== urls.board || env("AIDENHQ_ADMIN_URL") !== urls.admin) die(`exposure public: .env needs BOARD_LAN_URL=${urls.board} and AIDENHQ_ADMIN_URL=${urls.admin} (sudo ops/setup.sh sets them)`);
   out.compose.services.caddy = caddyService(caddy);
   if (!stage) mkdirSync(join(dataDir, "caddy"), { recursive: true, mode: 0o700 });
@@ -184,6 +185,10 @@ writeFileSync(join(cfgOut, "kernel/checks.json"), JSON.stringify(out.checks, nul
 writeFileSync(join(cfgOut, "kernel/modules.json"), JSON.stringify(out.kernelModules, null, 2) + "\n");
 writeFileSync(join(cfgOut, "engines.json"), JSON.stringify(out.engines, null, 2) + "\n");
 writeFileSync(join(cfgOut, "exposure"), `${out.exposure}\n`);
+// 8447's predicate for the root-owned firewall and the host's tailscale serve; written only when it changes, because the
+// firewall's path unit (ops/units/aidenhq-public-fw.path) reruns the firewall on every write.
+const door = hasFrontDoor(out.edge?.gate) ? "open\n" : "closed\n";
+if (!existsSync(join(cfgOut, "module-door")) || readFileSync(join(cfgOut, "module-door"), "utf8") !== door) writeFileSync(join(cfgOut, "module-door"), door);
 writeFileSync(join(cfgOut, "apps-node"), `${appsNode ? "tailnet" : "none"}\n`);
 if (caddy) writeFileSync(join(cfgOut, "Caddyfile"), caddy);
 else rmSync(join(cfgOut, "Caddyfile"), { force: true });

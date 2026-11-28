@@ -1,8 +1,8 @@
 // Settings > Connections: tiles, what needs you first (with Connect, Reconnect or Set up on the tile), then what is connected,
 // then what is built in; a tile opens its dialog (state, grants, health, Google accounts). Connect is one click (Connect.tsx).
 import { useEffect, useState } from "react";
-import { api } from "./api";
-import { ConnectButton, ConnectDialog, GoogleConnect } from "./Connect";
+import { api, type Redo, type TestResult } from "./api";
+import { ConnectButton, ConnectDialog, GoogleConnect, RedoLinks } from "./Connect";
 import { OrganisationPicker } from "./Organisation";
 import { STATUS_LABEL, connectionStatus, displayName, sourceStatus, type ConnectionRow, type ConnectionsData, type Status, type Verdict } from "./connections";
 import { Group, Page, Row } from "./settings-ui";
@@ -18,6 +18,8 @@ const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString(undefi
 
 /** The hash's query: `connect=<id>[&error=…]` opens that connection's Connect (an old link, or a sign-in that failed); `connected=<id>`: this tab was opened for a sign-in that just landed. */
 const asked = () => new URLSearchParams(location.hash.split("?")[1] ?? "");
+/** A failed sign-in's step to redo (`redo=<step>&redolink=<url>`). */
+const redoOf = (q: URLSearchParams): Redo | null => (q.get("redo") && q.get("redolink") ? { step: q.get("redo")!, link: q.get("redolink")! } : null);
 
 export function ConnectionsPage({ conns, can, refresh, onRefresh }: { conns: ConnectionsData | null; can: Can; refresh: boolean; onRefresh: () => void }) {
   const [q, setQ] = useState(asked);
@@ -39,7 +41,7 @@ export function ConnectionsPage({ conns, can, refresh, onRefresh }: { conns: Con
   const tiles = (list: typeof rows) => (
     <TileGrid>
       {list.map(({ r, v }) => (
-        <ConnectionTile key={r.name} r={r} v={v} can={can} connect={target === r.name ? { error: q.get("error"), account: q.get("account") } : undefined} onAsked={clear} />
+        <ConnectionTile key={r.name} r={r} v={v} can={can} connect={target === r.name ? { error: q.get("error"), account: q.get("account"), redo: redoOf(q) } : undefined} onAsked={clear} />
       ))}
     </TileGrid>
   );
@@ -57,7 +59,7 @@ export function ConnectionsPage({ conns, can, refresh, onRefresh }: { conns: Con
       {/* A failed sign-in of a connection without a tile here (Google's): its reason, and the way on. */}
       {q.get("error") && !conns.connections.some((r) => r.name === q.get("connect")) && (
         <Banner tone="danger" action={<Button size="sm" onClick={clear}>Dismiss</Button>}>
-          {q.get("error")} Nothing changed; press Connect to try again.
+          {q.get("error")}{redoOf(q) && <RedoLinks redo={redoOf(q)!} />} Nothing changed; press Connect to try again.
         </Banner>
       )}
       <OrganisationPicker compact onApplied={onRefresh} />
@@ -82,7 +84,7 @@ export function ConnectionsPage({ conns, can, refresh, onRefresh }: { conns: Con
 }
 
 /** One connection: a tile with its state and its one action (Connect, Reconnect, Set up); everything else in its dialog. */
-function ConnectionTile({ r, v, can, connect: asked, onAsked }: { r: ConnectionRow; v: Verdict; can: Can; connect?: { error: string | null; account?: string | null }; onAsked: () => void }) {
+function ConnectionTile({ r, v, can, connect: asked, onAsked }: { r: ConnectionRow; v: Verdict; can: Can; connect?: { error: string | null; account?: string | null; redo?: Redo | null }; onAsked: () => void }) {
   const [open, setOpen] = useState(false);
   const c = { id: r.signIn?.id ?? r.name, label: displayName(r.name), signIn: r.signIn };
   // A module sign-in connects in one click (Connect.tsx); Google's own Connect is a link; one that needs its client made first
@@ -124,7 +126,7 @@ function ConnectionTile({ r, v, can, connect: asked, onAsked }: { r: ConnectionR
       >
         {v.reason}
       </Tile>
-      {asked && (r.google ? <GoogleConnect account={asked.account} error={asked.error} onClose={onAsked} /> : <ConnectDialog c={c} error={asked.error} onClose={onAsked} />)}
+      {asked && (r.google ? <GoogleConnect account={asked.account} error={asked.error} redo={asked.redo} onClose={onAsked} /> : <ConnectDialog c={c} error={asked.error} onClose={onAsked} />)}
       <Dialog open={open} onClose={() => setOpen(false)} title={displayName(r.name)} wide actions={connect ?? again}>
         <div className="st-conn">
           <p className="st-conn-state">
@@ -178,7 +180,7 @@ function DisconnectSignIn({ id, label }: { id: string; label: string }) {
 /** Test connection: one live read through the sign-in; what is wrong comes back in words with the one thing to do. */
 function TestSignIn({ id, google }: { id: string; google?: boolean }) {
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<Awaited<ReturnType<typeof api.testSignIn>> | null>(null);
+  const [result, setResult] = useState<TestResult | null>(null);
   const test = () => {
     setBusy(true);
     setResult(null);
@@ -189,7 +191,7 @@ function TestSignIn({ id, google }: { id: string; google?: boolean }) {
       <Button size="sm" disabled={busy} onClick={test}>
         {busy ? "Testing…" : "Test"}
       </Button>
-      {result && (result.ok ? <Banner>It works: {displayName(id)} answered.</Banner> : <Banner tone="danger">{result.message}{result.fix ? ` ${result.fix}.` : ""}</Banner>)}
+      {result && (result.ok ? <Banner>It works: {result.detail || `${displayName(id)} answered.`}</Banner> : <Banner tone="danger">{result.message}{result.fix ? ` ${result.fix}.` : ""}{result.redo && <RedoLinks redo={result.redo} />}</Banner>)}
     </div>
   );
 }

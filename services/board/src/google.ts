@@ -1,5 +1,11 @@
 import type { Logger } from "pino";
 
+/** The setup step to redo (an id in the flow's steps) and the Cloud console page that does it. */
+export interface Redo {
+  step: string;
+  link: string;
+}
+
 export interface GoogleAccountStatus {
   email: string;
   primary: boolean;
@@ -32,8 +38,8 @@ export class GoogleAuth {
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(20_000),
     });
-    const data = (await res.json().catch(() => ({}))) as T & { error?: string };
-    if (!res.ok) throw new GoogleAuthFailed(data.error ?? `google-workspace-mcp answered ${res.status}`);
+    const data = (await res.json().catch(() => ({}))) as T & { error?: string; redo?: Redo };
+    if (!res.ok) throw new GoogleAuthFailed(data.error ?? `google-workspace-mcp answered ${res.status}`, data.redo);
     return data;
   }
 
@@ -53,8 +59,8 @@ export class GoogleAuth {
     return status;
   }
 
-  /** The sign-in tried live (the service's /auth/check: one Calendar read): works, or what is wrong and the one thing to do. */
-  async check(): Promise<{ ok: true } | { ok: false; message: string; fix?: string }> {
+  /** The sign-in tried live (the service's /auth/check: one read each of Calendar, Gmail and Drive): works, or what is wrong and the one thing to do. */
+  async check(): Promise<{ ok: true; detail?: string } | { ok: false; message: string; fix?: string; redo?: Redo }> {
     try {
       return await this.call("GET", "/auth/check");
     } catch (err) {
@@ -77,7 +83,11 @@ export class GoogleAuth {
   }
 }
 
-export class GoogleAuthFailed extends Error {}
+export class GoogleAuthFailed extends Error {
+  constructor(message: string, readonly redo?: Redo) {
+    super(message);
+  }
+}
 
 /** Connect needs a loopback address: Google sends a Desktop-app sign-in back only to one. */
 export function loopbackPort(host: string | undefined): number | undefined {

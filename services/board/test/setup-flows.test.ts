@@ -35,6 +35,8 @@ let pairUnreachable: boolean | "timeout" = false;
 let pairBodyEmpty = false;
 // The module's headers arrive but its body is cut off (it restarted while answering): the read itself times out.
 let pairBodyTimeout = false;
+// What a module adds to its pairing answers (a link's label, a stall report).
+let pairExtra: Record<string, unknown> = {};
 const pairCalls: { method: string; auth: string }[] = [];
 const fakePair = (async (_url: string, init: RequestInit) => {
   pairCalls.push({ method: String(init.method), auth: String((init.headers as Record<string, string>).authorization) });
@@ -51,7 +53,7 @@ const fakePair = (async (_url: string, init: RequestInit) => {
   }
   if (init.method === "POST" && pairRefusal) return new Response(JSON.stringify({ error: pairRefusal.error }), { status: pairRefusal.status });
   if (init.method === "GET" && pairBodyEmpty) return new Response(JSON.stringify({}), { status: 200 });
-  return new Response(JSON.stringify(init.method === "POST" ? { code: "ABCD-1234", link: "https://t.me/bot?start=ABCD" } : { paired, ...(paired ? { paired_at: "2026-11-17T10:00:00.000Z" } : {}) }), { status: 200 });
+  return new Response(JSON.stringify(init.method === "POST" ? { code: "ABCD-1234", link: "https://t.me/bot?start=ABCD", ...pairExtra } : { ...pairExtra, paired, ...(paired ? { paired_at: "2026-11-17T10:00:00.000Z" } : {}) }), { status: 200 });
 }) as unknown as typeof fetch;
 
 describe("setup flows", () => {
@@ -233,6 +235,16 @@ describe("setup flows", () => {
     expect(r.json).toEqual({ code: "ABCD-1234", link: "https://t.me/bot?start=ABCD", minted_at: expect.any(Number), expires_in: 900 });
     expect(pairCalls.at(-1)).toEqual({ method: "POST", auth: "Bearer pair-secret" });
     expect((await admin("GET", "/api/setup-flows/phone/pair")).json).toEqual({ paired: false });
+  });
+
+  it("a link's label and a stalled pairing's report reach the page; a paired one drops it", async () => {
+    pairExtra = { link_label: "Open the DM with @aiden-acme", stalled: { observed: ["No Slack event has reached the bot"], check: ["Messages Tab is on"] } };
+    expect((await admin("POST", "/api/setup-flows/phone/pair")).json).toMatchObject({ link_label: "Open the DM with @aiden-acme" });
+    expect((await admin("GET", "/api/setup-flows/phone/pair")).json).toEqual({ paired: false, stalled: { observed: ["No Slack event has reached the bot"], check: ["Messages Tab is on"] } });
+    paired = true;
+    expect((await admin("GET", "/api/setup-flows/phone/pair")).json).toEqual({ paired: true, paired_at: "2026-11-17T10:00:00.000Z" });
+    paired = false;
+    pairExtra = {};
   });
 
   it("a module still restarting answers 409, and any other refusal is a 502", async () => {

@@ -9,6 +9,7 @@ import { SkeletonLines } from "./Skeleton";
 import { BUCKETS, BUCKET_NAMES, type Assignee, type Board, type Bucket, type CommentView, type CrewState, type IssueView, type Label, type Milestone, type Models, type Update } from "./types";
 import { MAX_FILE, PRIORITIES, PRIORITY_NAMES, ago, dayDate, elapsed, fileSize, runTime, handleOf, shortName, todayIn, when, stampOpts } from "./util";
 import { ScheduleField } from "./ScheduleField";
+import { DEFAULT_TIME } from "../../src/schedule";
 import { ModelPicker, StatusDot, type StatusTone } from "./ui";
 import { bare, prefixOf, shortId } from "../../src/model-catalog";
 import { useModelCatalog } from "./useModelCatalog";
@@ -1319,7 +1320,7 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
 
   return (
     <div className="auto-block">
-      <ScheduleField value={schedule} onChange={setSchedule} zone={board.timezone} />
+      <ScheduleField value={schedule} onChange={setSchedule} zone={board.timezone} defaultTime={DEFAULT_TIME} />
       <input placeholder="GitHub repos (owner/name, comma-separated)" value={repos} onChange={(e) => setRepos(e.target.value)} aria-label="GitHub repositories" />
       <div className="auto-row">
         <button className="btn primary" disabled={busy || !schedule.trim()} onClick={() => void save()}>
