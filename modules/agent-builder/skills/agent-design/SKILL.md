@@ -17,8 +17,8 @@ work in #2075). Design every agent so each run stays well under that.
 ## A lean handbook
 
 - The handbook states the mission; how-to lives in skills ([modules/AGENTS.md](../../../AGENTS.md) "Agent anatomy").
-- Tag a section that only one kind of run needs with `<!-- runs: task routine heartbeat -->` (the run types it serves), so
-  the others' handbooks leave it out.
+- Tag a section that only one kind of run needs with `<!-- runs: task routine heartbeat -->` (the run types it serves; the
+  handbook loader's run-type sections, #2075), so the others' handbooks leave it out.
 - Every skill and handbook section the agent reads stays under 10,000 characters (modules/AGENTS.md "Required reading").
 
 ## How it reads
@@ -27,8 +27,8 @@ work in #2075). Design every agent so each run stays well under that.
   whole file, thread or list.
 - **Note what it learned.** A fact it worked out (where something lives, how a person replies) goes in its memory with
   `memory_note`, so the next run reads one line instead of re-reading the source.
-- **A long-lived chat rotates sessions.** The kernel starts a fresh session after a set number of jobs on one task; design
-  the chat so its state lives in the task, its memory and its files, never only in the session.
+- **A long-lived chat keeps its state outside the session**: in the task, its memory and its files. Sessions restart (a
+  fresh one after many jobs on one task, #2075), and the next one picks up from there.
 
 ## Schedules and settings
 
