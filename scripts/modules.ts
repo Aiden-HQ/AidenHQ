@@ -11,7 +11,7 @@ import { validate } from "../kernel/src/writes.ts";
 import { AUTH_PORT, checkPorts, edgeConfig, GATE_PORT, TEST_LISTENER_PORT } from "./edge.ts";
 import { urlSettingProblem } from "../services/shared/url-setting.ts";
 import { numberProblem } from "../services/shared/number-setting.ts";
-import { isRefusal, MIN_GAP_MINUTES, minGapOf, parseSchedule, refusalText } from "../services/shared/schedule.ts";
+import { isRefusal, MIN_GAP_MINUTES, minGapInstant, parseSchedule, refusalText } from "../services/shared/schedule.ts";
 import { teammateNameProblem } from "../services/shared/teammate-name.ts";
 import { faceKitProblem, type FaceKit } from "../services/shared/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";
@@ -2236,7 +2236,7 @@ function expandSchedules(key: string, list: unknown, legacyOk: boolean, tz: stri
   }
   const labels = out.map((o) => o.label);
   if (new Set(labels).size !== labels.length) fail(`routine ${key}: two schedules share a label (each trigger is found by its label)`);
-  const gap = minGapOf(out.map((o) => o.cron));
+  const gap = minGapInstant(out.map((o) => o.cron), out.map((o) => String(o.timezone)), new Date());
   if (gap !== null && gap < MIN_GAP_MINUTES) fail(`routine ${key}: its schedules together run every ${gap} minutes; a routine runs at most every ${MIN_GAP_MINUTES} minutes (past midnight too)`);
   return out;
 }

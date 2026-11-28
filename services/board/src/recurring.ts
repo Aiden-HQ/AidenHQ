@@ -34,16 +34,19 @@ export const OwnerWordsSchema = z.object({ comment_id: z.string().min(1).max(100
 
 // ------------------------------------------------------------------ schedule
 
+/** The time a repeat runs at when the owner names none (the task tools' `schedule` promises 07:00). */
+export const DEFAULT_TIME = 7 * 60;
+
 /** A schedule's text as cron lines and words, or a 400 that names the reason and gives two examples that work. */
 export function scheduleOf(text: string, fmt: TimeFormat): { crons: string[]; words: string } {
-  const p = parseSchedule(text, fmt);
+  const p = parseSchedule(text, fmt, { defaultTime: DEFAULT_TIME });
   if (isRefusal(p)) throw new BadRequest(refusalText(p));
   return p;
 }
 
 /** A stored schedule in words (a row the parser no longer reads shows as its cron). */
 const wordsOf = (schedule: string, fmt: TimeFormat) => {
-  const p = parseSchedule(schedule, fmt);
+  const p = parseSchedule(schedule, fmt, { defaultTime: DEFAULT_TIME });
   return isRefusal(p) ? describeCron(schedule, fmt) : p.words;
 };
 

@@ -127,6 +127,13 @@ describe("task_create recurring.owner_words", () => {
     expect(r.check.json.error).toMatch(/no schedule in the owner's message/);
     const agentSaid = say(chat, "every weekday at 8", { authorType: "agent", authorUserId: null, authorAgentId: COS });
     expect((await both(agentSaid.id)).check.status).toBe(403);
+    // A quoted example or a typographic negation is not the owner's request, and a dotted p.m. is 5 PM.
+    const quoted = say(chat, "The vendor suggested 'a digest every weekday at 8' as an example.");
+    expect((await both(quoted.id)).check.status).toBe(400);
+    const curly = say(chat, "I don’t want a summary every weekday at 8");
+    expect((await both(curly.id)).check.status).toBe(400);
+    const dotted = say(chat, "Please send a summary every weekday at 5 p.m.");
+    expect((await both(dotted.id)).check.json.schedule.words).toBe("Mon–Fri at 5:00 PM");
     const ok = say(chat, "every Monday at 9:00");
     expect((await both(ok.id, SCOUT)).check.status).toBe(403);
     expect(routines.size).toBe(0);

@@ -145,6 +145,20 @@ export function minGapOf(crons: string[]): number | null {
   return times?.length ? gapOf(times) : null;
 }
 
+/**
+ * The smallest gap, in minutes, between the instants a set of cron lines fire at once time zones are applied (null when one isn't a
+ * valid cron line). Clock times alone can be closer than they look ("09:00 UTC" and "18:05 Asia/Tokyo" are 5 minutes apart), so a
+ * routine that mixes zones is checked on its real instants, over one year from `from`.
+ */
+export function minGapInstant(crons: string[], zones: string[], from: Date): number | null {
+  if (zones.every((z) => z === zones[0])) return minGapOf(crons);
+  const instants: number[] = [];
+  for (let i = 0; i < crons.length; i++) for (const d of nextRuns([crons[i]!], zones[i] ?? "UTC", from, 2000)) instants.push(d.getTime());
+  if (instants.length < 2) return 1440;
+  const sorted = [...new Set(instants)].sort((a, b) => a - b);
+  return Math.min(...sorted.slice(1).map((t, i) => t - sorted[i]!)) / 60_000;
+}
+
 function measured(crons: string[], words: string): Parsed | Refusal {
   const times = timesOf(crons);
   if (!times?.length) return refuse("that isn't a schedule a cron line can say");
@@ -157,7 +171,7 @@ function measured(crons: string[], words: string): Parsed | Refusal {
 // ------------------------------------------------------------------ English
 
 const DAY = "(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues?|wed|thu(?:rs?)?|fri|sat|sun)s?";
-const TIME = "(?:noon|midnight|\\d{1,2}(?::\\d{2})?\\s*(?:am|pm|a\\.m\\.|p\\.m\\.)?)";
+const TIME = "(?:noon|midnight|\\d{1,2}(?::\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?)?)";
 const NTH_WORD = "(?:first|second|third|fourth|1st|2nd|3rd|4th)";
 const dayIndex = (s: string) => ({ sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 })[s.slice(0, 3) as "sun"] as number;
 const nthIndex = (s: string) => ({ first: 1, "1st": 1, second: 2, "2nd": 2, third: 3, "3rd": 3, fourth: 4, "4th": 4 })[s] as number;
@@ -227,7 +241,7 @@ function daysLabel(dow: string): string {
  * Turn English (or a five-field cron) into cron lines. `fmt` is the owner's clock format for the words. A phrase the grammar can't say
  * exactly is refused with the reason and two examples that work.
  */
-export function parseSchedule(text: string, fmt: ClockFormat = "12h"): Parsed | Refusal {
+export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { defaultTime?: number } = {}): Parsed | Refusal {
   const raw = text.trim().replace(/[.,;!?\s]+$/, "");
   if (!raw) return refuse("say when it should run");
   const clock = (t: number) => clockWords(Math.floor(t / 60), t % 60, fmt);
@@ -301,7 +315,8 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h"): Parsed | 
     }
     for (let m; (m = take(new RegExp(`\\b(${DAY})\\b`))); ) (dow = [...(dow ?? []), dayIndex(m[1]!)]), dayAt.push(m.index);
   }
-  take(/\bweekly\b/);
+  const weekly = take(/\bweekly\b/);
+  const monthly = take(/\b(?:(?:every|each)\s+month|monthly)\b/);
 
   // Times of day: "at 8am", "at 5:30, 12:00 and 16:00".
   const at: number[] = [];
@@ -311,6 +326,8 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h"): Parsed | 
     at.push(t);
     timeAt.push(m.index);
   }
+  // A day given without a time takes the caller's default (the tasks tools promise 07:00 when the owner names none).
+  if (!at.length && !every && !window && (dom !== null || dow !== null) && opts.defaultTime !== undefined) at.push(opts.defaultTime);
   // Days on both sides of a time ("every Monday at 8 and every Friday at 9"): one schedule has one set of days, so it would run each time on each day.
   if (dayAt.some((d) => timeAt.some((t) => t < d)) && dayAt.some((d) => timeAt.some((t) => t > d))) return refuse("one schedule has one set of days and times; give each its own schedule ('every Monday at 8', then 'every Friday at 9')");
 
@@ -318,6 +335,9 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h"): Parsed | 
   if (left) return refuse(`I didn't understand "${left}"`);
 
   if (dom !== null && (dow || every || window)) return refuse("a day of the month takes a time of day only: 'every month on the 1st at 9:00'");
+  // "monthly at 9am" or "weekly at 9am" would silently become every day: ask for the day it means.
+  if (monthly && dom === null) return refuse("a monthly schedule needs the day it runs ('every month on the 1st at 9:00', or 'the first Monday of every month at 9')", ["every month on the 1st at 9:00", "the first Monday of every month at 9"]);
+  if (weekly && !dow) return refuse("a weekly schedule needs the weekday it runs ('every Monday at 9:00', or 'every Monday and Thursday at 7:30pm')", ["every Monday at 9:00", "every Monday and Thursday at 7:30pm"]);
   if (every) {
     if (at.length) return refuse("pick either a repeat ('every 2 hours') or times of day ('at 8:00 and 16:00'), not both");
     const stepMinutes = every.unit === "min" ? every.n : every.n * 60;
@@ -394,10 +414,23 @@ const DAY_WORD = new RegExp(`^${DAY}$`, "i");
 function continues(next: string[]): boolean {
   const [n0, n1] = next;
   if (!n0) return false;
-  const more = (w: string) => /^(?:at|on|every|each|between|from|through|until|except|other|plus|weekdays?|weekends?|noon|midnight)$/.test(w) || DAY_WORD.test(w) || /^\d/.test(w);
+  const more = (w: string) => /^(?:at|on|every|each|between|from|through|until|except|other|plus|starting|beginning|weekdays?|weekends?|noon|midnight)$/.test(w) || DAY_WORD.test(w) || /^\d/.test(w);
   return /^(?:and|or|&)$/.test(n0) ? n1 !== undefined && more(n1) : more(n0);
 }
-const NEGATION = /\b(?:don'?t|do\s+not|doesn'?t|never|stop|stopping|cancel(?:l?ing)?|no\s+longer|not\s+anymore|without|remove|delete|disable|pause|instead\s+of)\b/i;
+const NEGATION = /\b(?:don['’]?t|do\s+not|doesn['’]?t|never|stop|stopping|cancel(?:l?ing)?|no\s+longer|not\s+anymore|without|remove|delete|disable|pause|instead\s+of)\b/i;
+
+/**
+ * Whether `before` ends inside a quotation: an odd count of `"`, more `“` than `”`, an odd count of backticks, or an opening single
+ * quote (' or ‘) with no closing one. A bare apostrophe inside a word ("don't") is not a quote.
+ */
+function inQuote(before: string): boolean {
+  if ((before.match(/"/g) ?? []).length % 2 === 1) return true;
+  if ((before.match(/`/g) ?? []).length % 2 === 1) return true;
+  if ((before.match(/“/g) ?? []).length > (before.match(/”/g) ?? []).length) return true;
+  const open = (before.match(/(?:^|[\s(\[{])['‘]/g) ?? []).length;
+  const close = (before.match(/['’](?=$|[\s.,;:!?)\]}])/g) ?? []).length;
+  return open > close;
+}
 
 /**
  * The schedule phrase in a chat message ("please summarise my GitHub every weekday at 8" → "every weekday at 8"), or null when there
@@ -426,7 +459,8 @@ export function findSchedule(message: string, fmt: ClockFormat = "12h"): { text:
       const before = body.slice(0, tokens[i]!.at);
       const clause = before.split(/[.;!?\n]|\bbut\b/i).at(-1) ?? "";
       if (NEGATION.test(clause)) return null;
-      if (((before.match(/["“`]/g) ?? []).length - (before.match(/”/g) ?? []).length) % 2 === 1) return null;
+      // Inside a quote ('…', "…", “…”, `…`): the words are someone else's example, not the owner's request.
+      if (inQuote(before)) return null;
       return { text, parsed };
     }
   }

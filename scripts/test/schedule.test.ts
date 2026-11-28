@@ -2,7 +2,7 @@
 // found inside a chat message.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, nextRuns, parseSchedule } from "../../services/shared/schedule.ts";
+import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, minGapInstant, nextRuns, parseSchedule } from "../../services/shared/schedule.ts";
 
 const crons = (text: string) => {
   const p = parseSchedule(text);
@@ -93,4 +93,35 @@ test("the next runs in a time zone", () => {
   assert.deepEqual(nextRuns(["0 8 * * 1-5"], "Asia/Dubai", from, 2).map((d) => d.toISOString()), ["2026-11-30T04:00:00.000Z", "2026-12-01T04:00:00.000Z"]);
   assert.deepEqual(nextRuns(["0 9 1-7 * 1"], "UTC", from, 1).map((d) => d.toISOString()), ["2026-12-07T09:00:00.000Z"], "the first Monday");
   assert.deepEqual(nextRuns(["30 5 * * 1-5", "*/30 6-17 * * 1-5"], "UTC", new Date("2026-11-30T05:00:00Z"), 3).map((d) => d.toISOString().slice(11, 16)), ["05:30", "06:00", "06:30"]);
+});
+
+test("weekly and monthly names need their day, and a time the caller defaults", () => {
+  for (const bad of ["monthly at 9am", "every month at 9am", "weekly at 9am"]) {
+    const p = parseSchedule(bad);
+    assert.ok(isRefusal(p), `${bad} should be refused, not run every day`);
+    assert.equal(p.examples.length, 2);
+  }
+  assert.deepEqual(crons("every month on the 1st at 9:00"), ["0 9 1 * *"]);
+  assert.deepEqual(crons("every Monday at 9:00"), ["0 9 * * 1"]);
+  // A day with no time takes the caller's default (the task tools keep their 07:00).
+  const p = parseSchedule("every Monday", "12h", { defaultTime: 7 * 60 });
+  assert.ok(!isRefusal(p));
+  assert.deepEqual(p.crons, ["0 7 * * 1"]);
+  assert.ok(isRefusal(parseSchedule("every Monday")), "without a default, a day with no time still asks for one");
+});
+
+test("a quote, a typographic apostrophe and a dotted meridiem in a chat message", () => {
+  assert.equal(findSchedule("Please send a summary every weekday at 5 p.m.")?.parsed.crons[0], "0 17 * * 1-5", "p.m. is 5 PM, not 5 AM");
+  assert.equal(findSchedule("I don’t want a summary every weekday at 8"), null, "a curly apostrophe's negation counts");
+  assert.equal(findSchedule("The vendor suggested 'a digest every weekday at 8' as an example."), null, "a quoted example is not a request");
+  assert.equal(findSchedule("He wrote ‘every weekday at 8’ in the doc"), null, "curly quotes too");
+  assert.equal(findSchedule("Every 2 hours starting at 9am, summarise my PRs"), null, "a truncated repeat plus a start time is refused, not read as midnight-aligned");
+});
+
+test("the gap between schedules is measured on instants across zones", () => {
+  // 09:00 UTC and 18:05 Asia/Tokyo fire 5 minutes apart, though their clock times are 9 hours apart.
+  const gap = minGapInstant(["0 9 * * *", "5 18 * * *"], ["UTC", "Asia/Tokyo"], new Date("2026-11-01T00:00:00Z"));
+  assert.equal(gap, 5);
+  // One zone keeps the cheap clock comparison.
+  assert.equal(minGapInstant(["0 9 * * *", "0 18 * * *"], ["UTC", "UTC"], new Date("2026-11-01T00:00:00Z")), 540);
 });

@@ -59,6 +59,16 @@ it("a schedule is one routine with a trigger per cron line, edited in place", as
   expect(r.triggers.filter((t) => t.enabled).map((t) => [t.label, t.cronExpression])).toEqual([["repeats", "0 9 * * 1"]]);
 });
 
+it("a repeat the owner gave no time for runs at 07:00, and monthly or weekly names need their day", async () => {
+  const { pc, routines } = fake();
+  const store = new Store(":memory:");
+  const v = await set(pc, store, "every Monday");
+  expect(v).toMatchObject({ summary: "Every Monday at 7:00 AM" });
+  expect([...routines.values()][0]!.triggers.map((t) => t.cronExpression)).toEqual(["0 7 * * 1"]);
+  await expect(set(pc, store, "monthly at 9am")).rejects.toMatchObject({ message: expect.stringMatching(/monthly schedule needs the day/) });
+  await expect(set(pc, store, "weekly at 9am")).rejects.toMatchObject({ message: expect.stringMatching(/weekly schedule needs the weekday/) });
+});
+
 it("a schedule it can't read is a 400 with the reason and two examples that work", async () => {
   const { pc, routines } = fake();
   const store = new Store(":memory:");

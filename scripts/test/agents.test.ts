@@ -77,6 +77,8 @@ test("a local agent compiles like today's instance agent, with no trial", () => 
   // A routine's schedules are plain English: every cron line the parser makes is one trigger, and together they run at most every 15 minutes.
   assert.throws(() => compile(product, withAgents({ x: { routines: sweep([{ schedule: "every 10 minutes", label: "often" }]) } })), /routine x-sweep: schedule 1: a schedule runs at most every 15 minutes, not every 10/);
   assert.throws(() => compile(product, withAgents({ x: { routines: sweep([{ schedule: "at 9:00", label: "a" }, { schedule: "at 9:10", label: "b" }]) } })), /routine x-sweep: its schedules together run every 10 minutes; a routine runs at most every 15 minutes/);
+  // Two zones are compared on real instants: 09:00 UTC and 18:05 Asia/Tokyo fire 5 minutes apart.
+  assert.throws(() => compile(product, withAgents({ x: { routines: sweep([{ schedule: "at 9:00", timezone: "UTC", label: "a" }, { schedule: "at 18:05", timezone: "Asia/Tokyo", label: "b" }]) } })), /x-sweep: its schedules together run every 5 minutes/);
   const at = (routines) => compile(product, withAgents({ x: { routines } })).paperclip.routines["x-sweep"].schedules;
   assert.deepEqual(at(sweep([{ schedule: "every 15 minutes", label: "q" }])).map((t) => t.cron), ["*/15 * * * *"], "every 15 minutes is allowed");
   assert.deepEqual(at(sweep([{ schedule: "every 30 minutes on weekdays between 5:30 and 18:00", label: "w" }])).map((t) => [t.cron, t.label]), [["30 5 * * 1-5", "w#1"], ["*/30 6-17 * * 1-5", "w#2"]], "one schedule, two labelled triggers");

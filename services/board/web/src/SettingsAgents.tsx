@@ -205,7 +205,10 @@ function RoutineField({ r, models, agentModel, zone, reload }: { r: Routine; mod
   const items: SettingChange[] = [];
   const was: unknown[] = [];
   const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
-  if (!same(sched, initial)) (items.push({ kind: "routine", routine: r.key, field: "schedules", value: sched.map((s) => ({ schedule: s.schedule.trim(), ...(s.timezone.trim() ? { timezone: s.timezone.trim() } : {}), ...(s.label ? { label: s.label } : {}) })) }), was.push(initial.map((s) => ({ schedule: s.schedule, timezone: s.timezone }))));
+  // A field the owner emptied is that trigger taken away, not an empty schedule (the server refuses one): a routine whose fields
+  // are all cleared has no schedule at all. So a schedule that expanded into several triggers can be replaced one at a time.
+  const kept = sched.filter((s) => s.schedule.trim());
+  if (!same(kept, initial)) (items.push({ kind: "routine", routine: r.key, field: "schedules", value: kept.map((s) => ({ schedule: s.schedule.trim(), ...(s.timezone.trim() ? { timezone: s.timezone.trim() } : {}), ...(s.label ? { label: s.label } : {}) })) }), was.push(initial.map((s) => ({ schedule: s.schedule, timezone: s.timezone }))));
   if (model.trim() !== (r.model ?? "")) (items.push({ kind: "routine", routine: r.key, field: "model", value: model.trim() || null }), was.push(r.model ?? null));
   const diff = Object.keys(own).filter((f) => !same(f === "schedules" ? triggersOf(own[f], zone) : own[f], f === "schedules" ? triggersOf(r.schedules, zone) : (r as unknown as Record<string, unknown>)[f] ?? null) && own[f] !== null);
   const busy = Boolean(filed && IN_FLIGHT.includes(filed.stage));
@@ -244,6 +247,7 @@ function RoutineField({ r, models, agentModel, zone, reload }: { r: Routine; mod
                 <div key={i} className="ui-field">
                   <ScheduleField label={sched.length > 1 ? `When should it run? (${i + 1})` : "When should it run?"} value={s.schedule} zone={s.timezone.trim() || zone} examples={false} onChange={(v) => (setSched(sched.map((x, j) => (j === i ? { ...x, schedule: v } : x))), setReview(false))} />
                   <input className="ui-input" value={s.timezone} aria-label={`${r.title}: timezone`} placeholder="timezone" onChange={(e) => (setSched(sched.map((x, j) => (j === i ? { ...x, timezone: e.target.value } : x))), setReview(false))} spellCheck={false} />
+                  {sched.length > 1 && <button className="btn" type="button" aria-label={`Remove schedule ${i + 1}`} onClick={() => (setSched(sched.filter((_, j) => j !== i)), setReview(false))}>Remove</button>}
                 </div>
               ))}
               <div className="ui-field">
