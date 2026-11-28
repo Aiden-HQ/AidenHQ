@@ -2,7 +2,7 @@
 // found inside a chat message.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, nextRuns, parseSchedule } from "../../services/shared/schedule.ts";
+import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, minGapOf, nextRuns, parseSchedule } from "../../services/shared/schedule.ts";
 
 const crons = (text: string) => {
   const p = parseSchedule(text);
@@ -146,4 +146,17 @@ test("'8am or 9am' is ambiguous and refused; a weekday list with a repeat is not
   assert.equal(findSchedule("every weekday at 8am, only include open PRs")?.text, "every weekday at 8am", "an instruction for the run is not a qualifier");
   assert.deepEqual(crons("Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Monday at 9"), ["0 9 * * 1-6"]);
   assert.deepEqual(crons("every Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Sunday at 9"), ["0 9 * * *"]);
+});
+
+test("partial matches refuse: repeats the grammar can't say, dotted meridiems, places, and triggers at the same moment", () => {
+  assert.equal(findSchedule("every 2 weeks on Monday at 9"), null);
+  assert.equal(findSchedule("Mondays at 8 a.m. and 8:05 a.m."), null, "the second time is part of the schedule, not a new sentence");
+  assert.equal(findSchedule("every weekday at 5 p.m. Then summarise")?.text, "every weekday at 5 p.m");
+  assert.equal(findSchedule("every weekday at 9 in London"), null);
+  assert.equal(findSchedule("every weekday at 9 in New York, summarise"), null);
+  assert.equal(findSchedule("every weekday at 9 in Slack")?.text, "every weekday at 9");
+  assert.equal(findSchedule("every weekday at 9 in Outlook, summarise my inbox")?.text, "every weekday at 9");
+  assert.equal(minGapOf(["0 8 * * 1-5", "0 8 * * 1"]), 0, "two triggers on the same instant");
+  assert.equal(minGapOf(["0 8 * * 1", "0 8 * * 5"]), 1440, "the same time on different days is no collision");
+  assert.equal(minGapOf(["0 9 30 * *", "0 9 * 2 *"]), 1440, "February has no 30th");
 });

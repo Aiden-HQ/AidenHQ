@@ -2245,6 +2245,7 @@ function expandSchedules(key: string, list: unknown, legacyOk: boolean, tz: stri
   // Clock times in different zones can land closer than they read, so one routine's schedules share one zone and the gap is the clock's.
   if (new Set(out.map((o) => zoneId(String(o.timezone)))).size > 1) fail(`routine ${key}: its schedules are in different time zones; give them all one zone (or split them into routines)`);
   const gap = minGapOf(out.map((o) => o.cron));
+  if (gap === 0) fail(`routine ${key}: two of its schedules fire at the same moment; each trigger runs once, so give them different times or days`);
   if (gap !== null && gap < MIN_GAP_MINUTES) fail(`routine ${key}: its schedules together run every ${gap} minutes; a routine runs at most every ${MIN_GAP_MINUTES} minutes (past midnight too)`);
   return out;
 }
