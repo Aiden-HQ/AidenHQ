@@ -7,16 +7,18 @@ import { DEFAULT_RULES, parseRules, REPO_CLASSES, selectable, TIERS, type RepoCl
 
 // The recipe's values (recipe/engines.ts runs the review in its own box: no shared import across that image boundary).
 // `models`: the short list the board and the Reviewer Manager offer for each, the "Recommended" group of the board's picker.
+// `providers`: the model providers the engine can run on (deepsec, which has no entry here, is OpenRouter's too): a combo on any other
+// is invalid there (`combo` names it; `readConfig` swaps in the provider's default combo, `fit`).
 // `accepts`: which of OpenRouter's models the engine can run, which filters the picker's full list: `provider` one vendor's
 // models only, `tools` models that call tools. The gateway refuses an id OpenRouter doesn't list.
 export const ENGINES = {
-  codex: { label: "Codex", accepts: { tools: true }, efforts: ["minimal", "low", "medium", "high", "xhigh"],
+  codex: { label: "Codex", providers: ["openrouter", "chatgpt"], accepts: { tools: true }, efforts: ["minimal", "low", "medium", "high", "xhigh"],
     models: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "~openai/gpt-sol-latest", "deepseek/deepseek-v4-pro", "z-ai/glm-5.3"] },
-  "claude-code": { label: "Claude Code", accepts: { provider: "anthropic" }, efforts: ["low", "medium", "high", "xhigh", "max"],
+  "claude-code": { label: "Claude Code", providers: ["openrouter", "claude"], accepts: { provider: "anthropic" }, efforts: ["low", "medium", "high", "xhigh", "max"],
     models: ["anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5", "anthropic/claude-haiku-5.5"] },
-  codegenie: { label: "Codegenie", accepts: { tools: true }, efforts: ["low", "medium", "high", "xhigh", "max"],
+  codegenie: { label: "Codegenie", providers: ["openrouter"], accepts: { tools: true }, efforts: ["low", "medium", "high", "xhigh", "max"],
     models: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "~openai/gpt-sol-latest", "z-ai/glm-5.3"] },
-  "codex-native": { label: "Codex review", accepts: { tools: true }, efforts: ["minimal", "low", "medium", "high", "xhigh"],
+  "codex-native": { label: "Codex review", providers: ["openrouter", "chatgpt"], accepts: { tools: true }, efforts: ["minimal", "low", "medium", "high", "xhigh"],
     models: ["openai/gpt-6.2-sol", "~openai/gpt-terra-latest", "~openai/gpt-luna-latest", "~openai/gpt-sol-latest", "~deepseek/deepseek-flash-latest"] },
 } as const;
 export type Engine = keyof typeof ENGINES;
@@ -50,7 +52,8 @@ export type Entry = {
 };
 /** One tier of an entry in the shape the engine reviews with (tierCfg). */
 export type Repo = TierCfg & Pick<Entry, "repo" | "drafts" | "forks" | "ignore" | "max_nits"> & { tier: Tier };
-export type Config = { repos: Entry[]; errors: string[] };
+/** `swaps`: the combos the active provider can't run, each replaced by its default (never written back: the saved setting keeps them, so switching back restores them). */
+export type Config = { repos: Entry[]; errors: string[]; swaps: Swap[] };
 
 export const DEFAULT_MODEL = "~deepseek/deepseek-flash-latest";
 const SOL = "openai/gpt-6.2-sol";
@@ -102,22 +105,44 @@ export const policyOf = (e: Entry, tier: Tier, base_ref: string) => createHash("
 export const MAX_COMBOS = 4;
 
 const SLUG = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
-const MODEL = /^~?[\w.-]+\/[\w.:~-]+$/;
+/** A model id: an OpenRouter id, a role (the provider's own pick: `role:checker`), or a plan's own bare id (`sonnet`, `gpt-6-luna`). */
+const MODEL = /^(~?[\w.-]+\/[\w.:~-]+|role:(default|checker|advisor)|[\w.:-]{1,100})$/;
 const num = (v: unknown, d: number, min = 0, max = 100_000) => (typeof v === "number" && Number.isFinite(v) && v >= min && v <= max ? v : v === undefined ? d : NaN);
 
 /** A combo checked whole (engine, model and effort together): the combo, or why not. */
-export function combo(raw: unknown): Combo | { error: string } {
+export function combo(raw: unknown, provider?: string): Combo | { error: string } {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { error: "a combo is { engine, model, effort }" };
   const c = raw as Record<string, unknown>;
   const extra = Object.keys(c).filter((k) => !["engine", "model", "effort", "mandatory"].includes(k));
   if (extra.length) return { error: `unknown field ${extra.join(", ")} (a combo is engine, model, effort and optionally mandatory)` };
   const e = ENGINES[c.engine as Engine];
   if (!e) return { error: `engine is one of ${Object.keys(ENGINES).join(", ")}` };
-  if (typeof c.model !== "string" || !MODEL.test(c.model)) return { error: "model is an OpenRouter model id such as ~deepseek/deepseek-flash-latest" };
+  if (typeof c.model !== "string" || !MODEL.test(c.model)) return { error: "model is a model id such as ~deepseek/deepseek-flash-latest, or a role (role:checker)" };
   if (!(e.efforts as readonly string[]).includes(c.effort as string)) return { error: `effort for ${c.engine} is one of ${e.efforts.join(", ")}` };
   if (c.mandatory !== undefined && typeof c.mandatory !== "boolean") return { error: "mandatory is true or false" };
-  return { engine: c.engine as Engine, model: c.model, effort: c.effort as string, mandatory: c.mandatory === true };
+  const out: Combo = { engine: c.engine as Engine, model: c.model, effort: c.effort as string, mandatory: c.mandatory === true };
+  const why = provider === undefined ? undefined : misfit(out, provider);
+  return why ? { error: why } : out;
 }
+
+/** Why a combo can't run on this provider (its engine, or an id from another provider's list), or undefined when it can. */
+export function misfit(c: Pick<Combo, "engine" | "model">, provider: string): string | undefined {
+  const e = ENGINES[c.engine];
+  if (!(e.providers as readonly string[]).includes(provider)) return `${c.engine} doesn't run on ${provider} (it runs on ${e.providers.join(" and ")})`;
+  // A plan lists its own models by bare id (or a role): an OpenRouter id (vendor/name, or a ~alias) is another provider's.
+  if (provider !== "openrouter" && /[/~]/.test(c.model)) return `${c.model} is an OpenRouter model, not one of ${provider}'s`;
+}
+
+/** The combo a provider runs where a saved one doesn't fit it: its own harness on its checker model (the effort kept where the harness has it). */
+const HARNESS: Record<string, Engine> = { openrouter: "codex", chatgpt: "codex", claude: "claude-code" };
+export const fitted = (c: Combo, provider: string): Combo => {
+  const engine = HARNESS[provider] ?? "codex";
+  const model = provider === "openrouter" ? DEFAULT_MODEL : "role:checker";
+  return { engine, model, effort: (ENGINES[engine].efforts as readonly string[]).includes(c.effort) ? c.effort : "medium", mandatory: c.mandatory };
+};
+
+/** One combo swapped for the provider's default: where it was (`repos[0] standard on_open[1]`), what it was and what runs now. */
+export type Swap = { at: string; from: string; to: string; why: string };
 
 /** A list of combos (a moment's, or a one-off's): the combos, or the first reason one isn't. */
 export function combos(raw: unknown, what: string): Combo[] | { error: string } {
@@ -161,6 +186,23 @@ function tier(name: Tier, base: TierCfg, raw: unknown): TierCfg | { error: strin
   return out;
 }
 
+/** An entry's tiers with every combo the provider can't run swapped for its default (a repeat of one already in the moment dropped); the swaps. */
+function fit(e: Entry, provider: string): Swap[] {
+  const swaps: Swap[] = [];
+  for (const t of TIERS) for (const k of MOMENTS) {
+    const out: Combo[] = [];
+    for (const [i, c] of e.tiers[t][k].entries()) {
+      const why = misfit(c, provider);
+      const n = why ? fitted(c, provider) : c;
+      if (why) swaps.push({ at: `${e.repo} ${t} ${k}[${i}]`, from: label(c), to: label(n), why });
+      if (!out.some((x) => x.engine === n.engine && x.model === n.model && x.effort === n.effort)) out.push(n);
+      else if (n.mandatory) out.find((x) => x.engine === n.engine && x.model === n.model && x.effort === n.effort)!.mandatory = true;
+    }
+    e.tiers[t] = { ...e.tiers[t], [k]: out };
+  }
+  return swaps;
+}
+
 function repo(raw: unknown): Entry | { error: string } {
   const r = (raw ?? {}) as Record<string, unknown>;
   if (typeof r.repo !== "string" || !SLUG.test(r.repo)) return { error: "repo is owner/name" };
@@ -193,13 +235,13 @@ function repo(raw: unknown): Entry | { error: string } {
 }
 
 /** The setting as the service runs it. Bad JSON is the defaults with nothing watched. */
-export function readConfig(text: string | undefined): Config {
+export function readConfig(text: string | undefined, provider = "openrouter"): Config {
   const errors: string[] = [];
   let raw: Record<string, unknown> = {};
   try { raw = text?.trim() ? JSON.parse(text) : {}; } catch { errors.push("settings.code_review isn't JSON"); }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) (raw = {}, errors.push("settings.code_review is a map"));
   if ("reviewers" in raw) errors.push("reviewers are gone: each repo's by_tier lists its combos (engine, model, effort); re-save the repo");
-  const repos: Entry[] = [];
+  const repos: Entry[] = [], swaps: Swap[] = [];
   // A repos value that isn't a list (a YAML entry missing its `-`) is an error, never "nothing watched".
   if (raw.repos !== undefined && !Array.isArray(raw.repos)) errors.push("settings.code_review.repos is a list of { repo: owner/name, … }");
   const given = Array.isArray(raw.repos) ? raw.repos : [];
@@ -210,7 +252,7 @@ export function readConfig(text: string | undefined): Config {
     const v = repo(r);
     if ("error" in v) errors.push(`repos[${i}]: ${v.error}`);
     else if (twice.has(v.repo)) errors.push(`repos[${i}]: ${v.repo} is listed more than once`);
-    else repos.push(v);
+    else (repos.push(v), swaps.push(...fit(v, provider)));
   }
-  return { repos, errors };
+  return { repos, errors, swaps };
 }
