@@ -182,6 +182,10 @@
       "source": "./voice"
     },
     {
+      "name": "whatsapp",
+      "source": "./whatsapp"
+    },
+    {
       "name": "warehouse",
       "source": "./warehouse"
     }

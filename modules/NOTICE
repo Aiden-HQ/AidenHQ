@@ -20,6 +20,10 @@ Files derived from it, wholly or in part, include:
 - the inbox-agent handbook, the intake skill triage-email, and the meetings skill meeting-notes
 Modifications to these files are Copyright (c) 2026 Mudit Gupta and the AidenHQ contributors.
 
+The whatsapp module's Go child (whatsapp/connections/whatsapp-live/wa/) links go.mau.fi/whatsmeow, Copyright the whatsmeow
+authors, under the Mozilla Public License 2.0. whatsmeow's files are used unmodified (file-level copyleft), so the module stays
+MIT; its source is https://github.com/tulir/whatsmeow.
+
 The app starter (apps-platform/starter/) includes code and designs from shadcn/ui, Origin UI, Radix Colors, cmdk,
 react-day-picker (MIT), Tremor and tweakcn (Apache-2.0); its THIRD_PARTY.md lists each file and its licence. npm,
 container and other dependencies keep their own licences.

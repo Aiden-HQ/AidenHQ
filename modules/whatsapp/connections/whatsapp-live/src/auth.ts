@@ -1,0 +1,283 @@
+// Sign-in: the board's QR device sign-in (services/board/src/device-signin.ts, mode qr, with `phone`) over wa's pairing, plus
+// session health. WhatsApp unlinking the device (logged out, about 14 days without the phone using WhatsApp, about 30 days
+// inactive) tells the owner once (a connection need plus one deduplicated notice). A ban or a "client outdated" signal stops
+// everything: wa is closed, nothing is sent or received, one notice names the signal, and nothing relinks by itself: relinking is
+// the owner's Connect. Our own close (SIGTERM) and Disconnect are never a halt.
+import { existsSync, rmSync } from "node:fs";
+import type { Logger } from "pino";
+import type { Me } from "./filter.js";
+import type { Kernel } from "./kernel.js";
+import { ACCOUNT_TABLES, type Store } from "./store.js";
+import { WaError, type WaClient, type WaEvent } from "./wa.js";
+
+/** A row the board shows on the sign-in's card (services/board/src/mcpauth.ts McpAuthStatus.lines). */
+export type Line = { label: string; value: string; state: "ok" | "warn" | "error" };
+/** The board's McpAuthStatus, as this service answers it. */
+export type AuthStatus = { state: "missing" | "ok" | "expired"; configured: true; since: string; detail?: string; login?: string; lines?: Line[] };
+export type DeviceView = { state: "idle" | "pending" | "ok" | "expired" | "denied" | "cancelled" | "failed"; detail?: string; qr?: string };
+
+/** A refusal the board shows as given (400). */
+export class AuthInputError extends Error {
+  status = 400;
+}
+
+const ATTEMPT_MS = 300_000;
+const QR_WAIT_MS = 20_000;
+const PHONE_CODE_S = 160;
+const UNLINKED = "WhatsApp unlinked AidenHQ (you removed it in Linked devices, or WhatsApp ended it: it does that when the phone hasn't opened WhatsApp for about 14 days, or a linked device stays inactive for about 30). Reconnect it on the board: Connections, WhatsApp.";
+const HALTS: Record<string, string> = {
+  banned: "WhatsApp restricted the account (a ban signal). AidenHQ stopped reading and sending and will not reconnect on its own. Check the account in WhatsApp, then reconnect on the board when you want to.",
+  client_outdated: "WhatsApp says AidenHQ's WhatsApp client is out of date. AidenHQ stopped reading and sending and will not reconnect on its own. Update AidenHQ, then reconnect on the board.",
+  logged_out: UNLINKED,
+};
+
+export interface Auth {
+  status(): AuthStatus;
+  deviceStart(): Promise<{ qr: string; expires_in: number; interval: number }>;
+  deviceState(): DeviceView;
+  /** The 8-character code to type in WhatsApp (Link with phone number), for a number in international format. */
+  phone(number: string): Promise<{ code: string; expires_in: number }>;
+  cancel(): void;
+  /** logout (ends the link in WhatsApp too), deletes wa's session and every stored row, then exits for a fresh start. */
+  disconnect(): Promise<void>;
+  /** Our own close (SIGTERM). */
+  close(): Promise<void>;
+  /** Set while connected (not halted, not closing). */
+  wa(): WaClient | undefined;
+  me(): Me | undefined;
+  /** Starts wa again after a restart when a session exists and nothing halted it. */
+  resume(): Promise<void>;
+  setProgress(fn: () => string | undefined): void;
+}
+
+export function createAuth(o: {
+  /** Spawns wa (its fatal exit is the caller's: the service exits and the container restarts). */
+  open: () => WaClient;
+  hasSession: () => boolean;
+  /** Everything but the sign-in's own events (messages, mute, contacts…): ingest. */
+  dispatch: (e: WaEvent) => Promise<void>;
+  /** The Aiden chat, once, after pairing. */
+  onPaired: () => Promise<void>;
+  store: Store;
+  dataDir: string;
+  kernel: Pick<Kernel, "notify" | "need">;
+  log: Pick<Logger, "info" | "warn" | "error">;
+  now?: () => number;
+  exit?: (code: number) => void;
+}): Auth {
+  const { store, log, kernel } = o;
+  const now = o.now ?? Date.now;
+  const exit = o.exit ?? ((code: number) => process.exit(code));
+  let client: WaClient | undefined;
+  let state: "idle" | "connecting" | "pairing" | "connected" = "idle";
+  let since = new Date(now()).toISOString();
+  let qr: string | undefined;
+  let attempt: { started: number; cancelled?: boolean } | undefined;
+  let me: Me | undefined = (() => {
+    try {
+      return JSON.parse(store.getKv("me") ?? "null") ?? undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+  let ours = false;
+  let progress: () => string | undefined = () => undefined;
+  const waiters = new Set<() => void>();
+  const haltReason = () => store.getKv("halt") || undefined;
+  const setState = (s: typeof state) => {
+    state = s;
+    since = new Date(now()).toISOString();
+    for (const w of waiters) w();
+  };
+
+  /** Tells the owner once per halt: a connection need and one deduplicated notice; retried until both landed. */
+  function report(reason: string): void {
+    if (store.getKv("halt_notified") === reason) return;
+    const text = HALTS[reason] ?? UNLINKED;
+    void Promise.all([kernel.need("expired", text.slice(0, 200)), kernel.notify(text, `whatsapp:halt:${reason}`)])
+      .then(() => store.setKv("halt_notified", reason))
+      .catch((err) => {
+        log.warn({ err: String(err).slice(0, 200) }, "halt reports not delivered; retrying in a minute");
+        setTimeout(() => void (haltReason() && report(haltReason()!)), 60_000).unref?.();
+      });
+  }
+
+  /** Stops everything and remembers why. A logged-out link is dead (a fresh Connect pairs again); a ban or outdated client is never retried. */
+  async function halt(reason: string): Promise<void> {
+    store.setKv("halt", reason);
+    log.warn({ reason }, "whatsapp halted");
+    const old = client;
+    client = undefined;
+    attempt = undefined;
+    ours = true;
+    setState("idle");
+    await old?.close().catch(() => undefined);
+    ours = false;
+    report(reason);
+  }
+
+  async function onEvent(e: WaEvent): Promise<void> {
+    switch (e.event) {
+      case "qr":
+        qr = String(e.data?.code ?? "");
+        return;
+      case "paired":
+      case "connected": {
+        if (e.event === "paired") {
+          attempt = undefined;
+          qr = undefined;
+          store.setKv("halt", "");
+          store.setKv("halt_notified", "");
+        }
+        setState("connected");
+        const who = await client?.call<{ jid: string; lid?: string; phone?: string; push_name?: string }>("me").catch(() => undefined);
+        if (who?.jid) {
+          me = who;
+          store.setKv("me", JSON.stringify(who));
+        }
+        // The Aiden chat is created once (a failure is retried at the next connect, never twice).
+        await o.onPaired().catch((err) => log.warn({ err: String(err).slice(0, 200) }, "the Aiden chat could not be set up; retrying at the next connect"));
+        return;
+      }
+      case "disconnected":
+        if (state === "connected") setState("connecting"); // wa reconnects by itself
+        return;
+      case "logged_out":
+      case "banned":
+      case "client_outdated":
+        await halt(e.event);
+        return;
+      default:
+        await o.dispatch(e);
+    }
+  }
+
+  function open(): WaClient {
+    if (client) return client;
+    const c = o.open();
+    c.onEvent((e) => onEvent(e));
+    client = c;
+    return c;
+  }
+
+  const waitFor = (ok: () => boolean, ms: number, what: string): Promise<void> =>
+    ok()
+      ? Promise.resolve()
+      : new Promise((resolve, reject) => {
+          const check = () => {
+            if (!ok()) return;
+            clearTimeout(t);
+            waiters.delete(check);
+            resolve();
+          };
+          const t = setTimeout(() => {
+            waiters.delete(check);
+            reject(new AuthInputError(`WhatsApp didn't answer in time (${what}); try again`));
+          }, ms);
+          waiters.add(check);
+        });
+
+  /** Connect is the owner's: it clears a halt and pairs afresh. */
+  function begin(): WaClient {
+    if (state === "connected" && !haltReason()) throw new AuthInputError("WhatsApp is signed in already.");
+    store.setKv("halt", "");
+    attempt = { started: now() };
+    qr = undefined;
+    setState("pairing");
+    return open();
+  }
+
+  return {
+    status() {
+      const why = haltReason();
+      if (why) return { state: "expired", configured: true, since, detail: HALTS[why] ?? UNLINKED };
+      if (state === "connected") {
+        const line = progress();
+        const login = me ? [me.push_name, me.phone ? `+${me.phone}` : undefined].filter(Boolean).join(" ") : undefined;
+        return { state: "ok", configured: true, since, ...(login ? { login } : {}), ...(line ? { lines: [{ label: "History", value: line, state: "ok" as const }] } : {}) };
+      }
+      if (client && state === "connecting") return { state: "missing", configured: true, since, detail: "Reconnecting to WhatsApp…" };
+      return { state: "missing", configured: true, since, detail: "Not linked: Connect, then scan the QR code in WhatsApp (Settings, Linked devices, Link a device)." };
+    },
+
+    async deviceStart() {
+      const c = begin();
+      await c.call("pair_qr");
+      await waitFor(() => !!qr || state === "connected", QR_WAIT_MS, "the QR code");
+      return { qr: qr ?? "", expires_in: ATTEMPT_MS / 1000, interval: 2 };
+    },
+
+    deviceState() {
+      if (state === "connected" && !haltReason()) return { state: "ok" };
+      if (!attempt) return { state: "idle" };
+      if (attempt.cancelled) return { state: "cancelled" };
+      if (now() - attempt.started > ATTEMPT_MS) return { state: "expired", detail: "The sign-in took too long: press Connect again." };
+      return { state: "pending", ...(qr ? { qr } : {}) };
+    },
+
+    async phone(number) {
+      const digits = number.replace(/^\+/, "");
+      if (!/^[1-9][0-9]{6,14}$/.test(digits)) throw new AuthInputError("Enter your number in international format, digits only (for example 447700900123).");
+      const c = begin();
+      try {
+        const r = await c.call<{ code: string }>("pair_phone", { phone: digits });
+        return { code: r.code, expires_in: PHONE_CODE_S };
+      } catch (err) {
+        throw new AuthInputError(err instanceof WaError ? `WhatsApp refused that number: ${err.message}` : "WhatsApp couldn't make a code; try again.");
+      }
+    },
+
+    cancel() {
+      if (attempt) attempt.cancelled = true;
+      if (state === "pairing") {
+        // A QR or code already shown stays usable inside wa: close that client, in process, and let the next start open a fresh one.
+        const old = client;
+        client = undefined;
+        qr = undefined;
+        ours = true;
+        setState("idle");
+        void old?.close().finally(() => void (ours = false));
+      }
+    },
+
+    async disconnect() {
+      ours = true;
+      const c = client;
+      client = undefined;
+      if (c) {
+        await c.call("logout").catch((err) => log.warn({ err: String(err).slice(0, 200) }, "logout failed; the link may stay in WhatsApp's Linked devices"));
+        await c.close();
+      }
+      rmSync(`${o.dataDir}/wa`, { recursive: true, force: true });
+      store.tx(() => {
+        for (const t of ACCOUNT_TABLES) store.db.exec(`DELETE FROM ${t}`);
+      });
+      log.info("whatsapp disconnected; restarting idle");
+      setTimeout(() => exit(0), 200).unref?.(); // after the board has its answer
+    },
+
+    async close() {
+      ours = true;
+      await client?.close();
+    },
+
+    wa: () => (state === "connected" && client && !ours ? client : undefined),
+    me: () => me,
+    async resume() {
+      if (client || haltReason() || !o.hasSession()) return;
+      setState("connecting");
+      const c = open();
+      await c.call("connect").catch((err) => {
+        // Not paired any more (WhatsApp removed the device while we were down): idle, the board offers Connect.
+        log.warn({ err: String(err).slice(0, 200) }, "connect failed");
+        client = undefined;
+        setState("idle");
+        void c.close();
+      });
+    },
+    setProgress(fn) {
+      progress = fn;
+    },
+  };
+}
+export const sessionExists = (dataDir: string) => existsSync(`${dataDir}/wa/session.db`);
