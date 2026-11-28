@@ -1333,7 +1333,7 @@ const TOOLS: Record<string, Tool> = {
   },
   task_create: {
     description:
-      "Create a Paperclip task, idempotent per marker (the same marker returns the same task, deduplicated: true). Put the source and reason in the description. Without `assignee` it goes to the owner's board: only for what the owner must read. A step to take (a command, a click, a sign-in) goes to the agent that can take it, or to the Fleet Steward, never to the owner. Work for an agent (a fix, a follow-up, your own log) always names its `assignee`, yourself included; `status: backlog` parks it. Work for a graded agent names its `deliverable` (kind none for a log or a question).",
+      "Create a Paperclip task, idempotent per `marker` (the same marker returns the same task, `deduplicated: true`). Put the source and reason in the description. Without `assignee` it goes to the owner's board: only for what the owner must read. A step to take (a command, a click, a sign-in) goes to the agent that can take it, or to the Fleet Steward. Work for an agent (a fix, a follow-up, your own log) names its `assignee`, yourself included; `status: backlog` parks it. Work for a graded agent names its `deliverable` (kind none for a log or a question).",
     inputSchema: {
       type: "object",
       properties: {
@@ -1439,7 +1439,7 @@ const TOOLS: Record<string, Tool> = {
   },
   task_delegate: {
     description:
-      "Delegate work: create a task assigned to one of your reports (direct or indirect; see task_team), status todo, which wakes them. Give a clear title, a checkable done condition and all the context, because the assignee cannot see your conversation. Defaults to a child of the current task. Idempotent per parent and marker. Work that must wait for other tasks names them in `after`: it is filed blocked on the open ones and starts by itself (its agent woken) once each is done or cancelled, so delegate a sequence in one go. A brief the report already has open under the same parent is refused, naming that task: comment on it with what changed, or cancel it first. Engineers can be delegated code jobs (one repo, a self-contained request).",
+      "Delegate work: create a todo task assigned to one of your reports (direct or indirect; see task_team), which wakes them. Give a clear title, a checkable done condition and all the context: the assignee cannot see your conversation. A child of the current task by default; idempotent per parent and `marker`. Work that waits for other tasks names them in `after`: it is filed blocked and starts by itself once each is done or cancelled. A brief the report already has open under the same parent is refused, naming that task: comment on it or cancel it first. Engineers take code jobs (one repo, a self-contained request).",
     inputSchema: {
       type: "object",
       properties: {
@@ -1910,7 +1910,7 @@ const TOOLS: Record<string, Tool> = {
   },
   task_wait: {
     description:
-      "Record that the task this run is working on waits on something, so it isn't left idle: why, and until when (`until`, an ISO time with Z or an offset, at most 7 days ahead) or for what (`on`, the event, e.g. \"PR #12 merged\"; then you're woken in 24 hours to check). When it waits on a judgement you can't make yourself, even with your handbook, the brief and the advisor (what the brief means, what to do about a reviewer's repeated rejection, a choice that is someone else's), set `for` to who makes it, `delegator` (whoever handed you the task) or `owner`, and `question` to the decision with what another agent needs to settle it: the context, the options and your recommendation. The owner hears it directly only on a task they are talking to you on; otherwise the Fleet Steward settles it from the owner's decisions (as it does a delegator question when nobody handed you the task). The answer comes back to this task as a comment and wakes you; the result says who got it (`to`). To ask the owner in a chat with them, use notify's form instead: it records this wait itself. You're woken by the event when it comes as a comment on the task, and otherwise at `until`. End your turn after it. Only ever touches the current run's task.",
+      "Record that this run's task waits, so it isn't left idle: why, and until when (`until`, ISO time with Z or an offset, at most 7 days ahead) or for what (`on`, the event, e.g. \"PR #12 merged\"; you are woken in 24 hours to check). A judgement you can't make yourself, even with your handbook, the brief and the advisor, goes to whoever makes it: set `for` to `delegator` (whoever handed you the task) or `owner`, and `question` to the decision with the context, the options and your recommendation. The owner hears it directly only on a task they are talking to you on; otherwise the Fleet Steward settles it from the owner's decisions. The answer comes back as a comment that wakes you; the result's `to` says who got it. In a chat with the owner, use notify's form instead (it records this wait itself). End your turn after it. Only touches the current run's task.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2025,7 +2025,7 @@ Object.assign(TOOLS, {
   },
   task_relay_owner_words: {
     description:
-      "Chief of Staff only: relay the owner's own chat message to an engineer's or the Researcher's task, word for word, so that agent treats it as the owner's. Use it for every go-ahead or answer an engineer task waits on (\"go\", \"yes do it\"), and right after delegating an owner's ask that needs his words (an email or calendar change: relay that message to the Researcher task you just made for it); never paraphrase it into a task, the agent would refuse your words. Pushes, PRs, merges and applies are approval cards: never relay those. The board refuses unless the comment is their own original message (not forwarded or relayed, under 2 hours old) and the target is an engineer's or the Researcher's task. Once per message and task. It only delivers the message: not done until that task reports it.",
+      "Chief of Staff only: relay the owner's own chat message, word for word, to an engineer's or the Researcher's task, so that agent treats it as the owner's: every go-ahead or answer such a task waits on (\"go\", \"yes do it\"), and, right after delegating an ask that needs the owner's words (an email or calendar change), that message to the new Researcher task. Pushes, PRs, merges and applies are approval cards: never relay those. The board refuses unless the comment is the owner's original message (not forwarded or relayed, under 2 hours old) and the target is such a task. Once per message and task. It only delivers the message: not done until that task reports it.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2222,7 +2222,7 @@ Object.assign(TOOLS, {
 const SELF_CHANGE = {
   type: "object",
   properties: {
-    kind: { type: "string", enum: ["rules", "skill", "skills", "routine_def", "profile"] },
+    kind: { type: "string", enum: ["rules", "skill", "skills", "routine_def", "profile"], description: "rules: your own rules; skill: a shared skill library.<name> (any agent may improve one); skills: the skills you use; routine_def: your own routines; profile: the owner's profile (a decision line: fleet-admin only)" },
     agent: { type: "string", description: "rules, skills: your own key" },
     text: { type: "string", description: "rules: your own rules, whole (a local agent's handbook, plain Markdown with no frontmatter; a module agent's instance rules, added to its module handbook); skill: the whole SKILL.md; profile: the whole owner profile" },
     name: { type: "string", description: "skill: its name (a-z, 0-9, -), id library.<name>" },
@@ -2252,7 +2252,8 @@ const SELF_CHANGE = {
 };
 Object.assign(TOOLS, {
   self_change: {
-    description: "Change yourself: `changes` is a list of typed changes, each one of: { kind: rules, agent: <your key>, text } (your own rules, whole: a local agent's handbook, a module agent's instance rules); { kind: skill, name, text } (a shared skill library.<name>, its whole SKILL.md with name and a one-line description in its frontmatter; any agent may improve one); { kind: skills, agent: <your key>, add?, remove? } (the skills you use); { kind: routine_def, key, routine } or { kind: routine_def, key, delete: true } (your own routines); { kind: profile, decision, replaces? } (one standing decision in the owner's profile as it is now, fleet-admin only) or { kind: profile, text } (the whole profile). `why`: one line on what it fixes and its evidence. The kernel checks and files it as one change record that the AI reviewer decides; the result is { record, tier, state }. Wait on the record with task_wait (`on`: the record id) before you finish your task: a change on a closed task isn't applied.",
+    description:
+      "Change yourself: `changes` is a list of typed changes (see its schema), `why` one line on what it fixes and its evidence. The kernel checks and files it as one change record that the AI reviewer decides; the result is { record, tier, state }. Wait on the record with task_wait (`on`: the record id) before you finish your task: a change on a closed task isn't applied.",
     inputSchema: { type: "object", properties: { changes: { type: "array", items: SELF_CHANGE, minItems: 1, maxItems: 10 }, why: { type: "string" } }, required: ["changes", "why"], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     run: async ({ changes, why }: Args) => {

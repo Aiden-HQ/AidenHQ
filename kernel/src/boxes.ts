@@ -62,6 +62,8 @@ export type Clones = {
   may: (module: string, repo: string) => boolean;
 };
 const MAX_CLONES = 5;
+/** Jobs one Codex session serves on a task before the next starts fresh (its handbook is frozen for the session). */
+const MAX_SESSION_JOBS = 20;
 /** The in-box `aidenhq`'s exit code when the kernel or the code host can't answer now (a 5xx, or unreachable). */
 export const CLONE_UNAVAILABLE = 75;
 
@@ -102,7 +104,7 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
   /** The MCP servers the agent's compiled config declares (config/paperclip.yaml, by its Paperclip id): undefined skips the check. */
   declaredServers?: (agentId: string) => string[] | undefined;
   /** The agent's compiled handbook (setup writes config/handbooks/<agent id>.md), or undefined. */
-  handbook: (agent: string) => string | undefined;
+  handbook: (agent: string, run: Run) => string | undefined;
   log: (msg: string, fields?: Record<string, unknown>) => void;
   now?: () => number;
   /** The kernel is draining (main.ts): a launch that got its box gives it back instead of starting the run. */
@@ -119,10 +121,17 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     const workspace = join(root, job.identifier);
     const state = engineState(cfg, a.engine, `${job.agent}/${job.task}`, a.skills, stateNeed);
     if (!state) throw new JobError(400, "no-engine-home", `the ${a.engine} engine keeps no state folder, so the job can't have its own home`);
-    // The agent's compiled handbook is the engine's instructions file (what Paperclip delivered to crew runs).
-    const book = handbook(job.agent);
-    if (!book) throw new JobError(500, "no-handbook", `agent ${job.agent} has no compiled handbook (config/handbooks; apply writes it)`);
-    writeFileSync(join(state, "AGENTS.md"), book, { mode: 0o600 });
+    // The session to resume, or none: the handbook is written only when a session starts, so Codex never sees it change under a
+    // running session (a changed instructions file is appended to its history again, whole). Memory, rules and deploys take
+    // effect at the next session, which MAX_SESSION_JOBS bounds.
+    const resumed = job.fresh ? undefined : lastSession(job.agent, job.task, a.engine);
+    const file = join(state, "AGENTS.md");
+    if (!resumed || !existsSync(file)) {
+      // The agent's compiled handbook for this kind of run is the engine's instructions file (what Paperclip delivered to crew runs).
+      const book = handbook(job.agent, runOf(db, job.id));
+      if (!book) throw new JobError(500, "no-handbook", `agent ${job.agent} has no compiled handbook (config/handbooks; apply writes it)`);
+      writeFileSync(file, book, { mode: 0o600 });
+    }
     const token = mintToken(secret("gateway_job_secret"), { kind: "job", job: job.id, agentId: job.agent, issueId: job.task, ttlMs: session ? SESSION_TOKEN_TTL_MS : (cfg.timeout_minutes + 60) * 60_000 }, now());
     // The box's connections: exactly what this job's token resolves to (its frozen authority), never the grants table.
     const tools = (await whoami(token)).tools;
@@ -168,7 +177,7 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
       // A kernel that began draining while the tools were listed (its backplane closing) starts no session on that listing.
       if (code && stopping()) throw new JobError(503, "draining", "the kernel is restarting; the job starts on the next one");
       const notes = a.profile === "engineer" ? await cloneNamed(job, box) : [];
-      const session = job.fresh ? undefined : lastSession(job.agent, job.task, a.engine);
+      const session = resumed;
       const withNotes = (text: string) => (notes.length ? `(Kernel note: ${notes.join(" ")})\n\n${text}` : text);
       const prompt = withNotes(session ? job.prompt : job.fullPrompt ?? job.prompt);
       jobs.runAdmitted(job.id, { box: spec as Box, worktree: workspace, prompt, session, fullPrompt: withNotes(job.fullPrompt ?? job.prompt), label: job.identifier });
@@ -211,7 +220,11 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
    */
   const lastSession = (agent: string, task: string, engine: string) => {
     const r = db.prepare("SELECT session, offset FROM jobs WHERE agent = ? AND task = ? AND engine = ? AND authority IS NOT NULL AND NOT (offset = 0 AND session IS NULL) AND state NOT IN ('admitted', 'running') ORDER BY at DESC LIMIT 1").get(agent, task, engine) as { session: string | null; offset: number } | undefined;
-    return r && r.offset > 0 ? r.session ?? undefined : undefined;
+    if (!r || r.offset <= 0 || !r.session) return undefined;
+    // A long-lived task (the owner's chat) starts a new session after MAX_SESSION_JOBS turns: the task and its comments stay, the
+    // fresh session reads them through the job's full prompt and gets the current handbook and memory.
+    const turns = (db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE agent = ? AND task = ? AND engine = ? AND session = ?").get(agent, task, engine, r.session) as { n: number }).n;
+    return turns >= MAX_SESSION_JOBS ? undefined : r.session;
   };
 
   /**
@@ -316,8 +329,15 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
 }
 export type Boxes = ReturnType<typeof createBoxes>;
 
-/** The compiled handbook setup wrote for an agent (config/handbooks/<id>.md). */
-export const handbookFrom = (configDir: string) => (agent: string) => {
+/** What kind of run a job is, which picks its handbook: a heartbeat routine's, another routine's (the brief, a scan), or a task's (a chat, a delegation, a request). */
+export type Run = "task" | "routine" | "heartbeat";
+export const runOf = (db: DatabaseSync, job: string): Run => {
+  const routine = (db.prepare("SELECT routine FROM jobs WHERE id = ?").get(job) as { routine: string | null } | undefined)?.routine;
+  return routine ? (routine.startsWith("heartbeat-") ? "heartbeat" : "routine") : "task";
+};
+
+/** The compiled handbook setup wrote for an agent's kind of run (config/handbooks/<id>.<run>.md). */
+export const handbookFrom = (configDir: string) => (agent: string, run: Run) => {
   if (!/^[\w-]+$/.test(agent)) return undefined;
-  try { return readFileSync(join(configDir, "handbooks", `${agent}.md`), "utf8"); } catch { return undefined; }
+  try { return readFileSync(join(configDir, "handbooks", `${agent}.${run}.md`), "utf8"); } catch { return undefined; }
 };

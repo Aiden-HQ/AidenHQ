@@ -692,8 +692,8 @@ const codehostRepos = () => ({ instance: baseRepos.instance, product: baseRepos.
 const backplaneAddr = env("AIDENHQ_KERNEL_BACKPLANE", "10.231.0.1:3130");
 boxes = createBoxes({
   db: records.db, cfg: sandbox, jobs, kernelUrl: `http://${backplaneAddr}`, stopping: () => draining, call: launcherClient(launcherUrl, () => secret("launcher_kernel_key")), secret, whoami,
-  connections: () => computers().connections ?? {}, declaredServers, handbook: (agent) => {
-    const book = handbookFrom(configDir)(agent), key = String(grantsTable().agents?.[agent]?.key ?? "");
+  connections: () => computers().connections ?? {}, declaredServers, handbook: (agent, run) => {
+    const book = handbookFrom(configDir)(agent, run), key = String(grantsTable().agents?.[agent]?.key ?? "");
     if (book !== undefined && !key) throw new Error(`agent ${agent} has no key in the grants table`);
     return book === undefined ? undefined : fillMemory(book, memory.view(key));
   }, cleanup: jobTools.cleanup, log, once: outcomes.once,
