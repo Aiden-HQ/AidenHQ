@@ -8,7 +8,7 @@ import http from "node:http";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createGateway, usageTap } from "../src/gateway/lib.ts";
+import { createGateway, marksCache, usageTap } from "../src/gateway/lib.ts";
 import { mintToken } from "../src/gateway/token.ts";
 import { modelsList } from "./models-list.ts";
 
@@ -327,7 +327,7 @@ test("gateway: Anthropic format: a check token's call settles at the streamed us
   assert.equal(ok.status, 200);
   await ok.text();
   assert.deepEqual([seen[0].url, seen[0].beta, seen[0].version], ["/messages", "claude-code-20250219,effort-2025-11-24", "2023-06-01"]);
-  assert.deepEqual(Object.keys(seen[0].body).sort(), ["max_tokens", "messages", "model", "provider", "stream", "tools"]);
+  assert.deepEqual(Object.keys(seen[0].body).sort(), ["cache_control", "max_tokens", "messages", "model", "provider", "stream", "tools"]);
   assert.equal(seen[0].body.provider.zdr, true);
   const row = gw.db.prepare("SELECT input, cached, output, cost_usd, status, gen FROM calls").get();
   assert.deepEqual({ ...row }, { input: 112, cached: 1000, output: 14, cost_usd: 0.0021, status: "ok", gen: "gen-1795-abc" });
@@ -335,6 +335,26 @@ test("gateway: Anthropic format: a check token's call settles at the streamed us
   const refused = await call({ model: "anthropic/claude-haiku-5.5", max_tokens: 1024, tools: [{ type: "web_search_20250305", name: "web_search" }], messages: [] });
   assert.equal(refused.status, 403);
   assert.equal(seen.length, 1);
+});
+test("gateway: an Anthropic model gets a cache breakpoint on every route unless the body marks its own; other models are unchanged", async (t) => {
+  const rig = await streamRig(t);
+  const ok = () => rig.answers.push(streamed(completed));
+  const eph = { type: "ephemeral" };
+  for (const path of ["responses", "chat/completions", "messages"]) {
+    ok(); await rig.call(path, { model: "anthropic/claude-haiku-5.5", max_tokens: 64, stream: true, input: "hi", messages: [] });
+    assert.deepEqual(rig.bodies.at(-1).cache_control, eph, path);
+  }
+  ok(); await rig.call("messages", { model: "anthropic/claude-haiku-5.5", max_tokens: 64, stream: true, system: [{ type: "text", text: "s", cache_control: eph }], messages: [] });
+  assert.equal(rig.bodies.at(-1).cache_control, undefined);
+  ok(); await rig.call("responses", { model: "~deepseek/deepseek-flash-latest", stream: true, input: "hi" });
+  assert.equal(rig.bodies.at(-1).cache_control, undefined);
+});
+test("gateway: marksCache walks a body nested too deeply for recursion without throwing (it runs between the reservation and its settlement)", () => {
+  // JSON.parse accepts this depth; a recursive walk over it would throw a RangeError, which the handler's catch turns into a
+  // 500 with the call's `reserved` row left unsettled (its hold never freed). Walked with an explicit stack, it answers instead.
+  const deep = (n: number, leaf: unknown) => JSON.parse("[".repeat(n) + JSON.stringify(leaf) + "]".repeat(n)) as unknown;
+  assert.equal(marksCache(deep(200_000, "x")), false);
+  assert.equal(marksCache(deep(200_000, { system: [{ type: "text", text: "s", cache_control: { type: "ephemeral" } }] })), true);
 });
 // An in-stream failure as OpenRouter sends it (seen live on 2026-11-22): HTTP 200 and a generation, the answer opened, then failed.
 const sse = (events) => events.map((e) => `data:${JSON.stringify(e)}\n\n`).join(""); // no space after the colon: valid SSE
