@@ -10,9 +10,11 @@
 // after it is sent), with no task_create behind it, becomes an owed continuation (lane_owed) that the lane runs itself
 // with a bigger budget; a task_create becomes an owed follow-up that the background run's chat_send settles, or the
 // owner hears it stalled. Owed rows and turns a restart cut off are resumed on start. A continuation that fails says so
-// in the chat and retries once; nothing is dropped silently. Every post carries a key the kernel posts once.
+// in the chat and retries once; nothing is dropped silently. A turn the plan stops (`quota`, `auth`) is not retried: it keeps the
+// ask, posts what it had marked interrupted, and the owner's reply "Resume" runs the ask again. Every post carries a key the kernel posts once.
 import { randomUUID } from "node:crypto";
 import { fillMemory } from "../aidenhq-sdk/fence.js";
+import { ModelError } from "../aidenhq-sdk/responses.js";
 import type { Chat, ChatLine } from "./chat.js";
 import type { LaneAgent } from "./config.js";
 import { complete, laneToken, runLoop, type ChatMsg } from "./model.js";
@@ -30,6 +32,7 @@ const CONTINUE_TRIES = 2;
 const RETRY_MS = 60_000;
 const DELIVER_TRIES = 5;
 const RESUME_MS = 3600_000;
+const RESUME = /^resume[.!]?$/i;
 /** How long an agent's turns pause after one could not post (the kernel or the control plane down). */
 const PAUSE_MS = 60_000;
 /** How long a background task may take before the owner hears that its follow-up hasn't come. */
@@ -156,7 +159,9 @@ export function makeLane(d: LaneDeps) {
     const last = [...history].reverse().find((m) => m.role !== "other");
     // An owner message newer than the last finished turn's trigger is unanswered even when a reply landed after it (it was sent mid-turn).
     if (!c && wake === undefined && last?.role !== "owner" && !(lastOwner && lastOwner.at > d.store.answeredAt(agent.key))) return; // nothing new to answer
-    const ask = c ? c.ask : wake ?? lastOwner!.text;
+    // "Resume" runs the ask a plan limit interrupted (kept per agent) again.
+    const interrupted = !c && wake === undefined && RESUME.test(lastOwner?.text.trim() ?? "") ? d.store.getKv(`interrupted:${agent.key}`) || undefined : undefined;
+    const ask = c ? c.ask : wake ?? interrupted ?? lastOwner!.text;
     // The owner message this turn answers (the newest it read), recorded on the reply so a caller waiting on an earlier one can tell it apart.
     const answered = c ? c.answers ?? undefined : wake === undefined ? lastOwner!.id : undefined;
     // A wake or a continuation goes where the owner is most likely to read it; an answer, where the ask came in.
@@ -171,6 +176,7 @@ export function makeLane(d: LaneDeps) {
       ...history.filter((m) => m.text !== ACK).map((m) => asMessage(m, d.ownerName)),
     ];
     if (wake !== undefined) messages.push({ role: "user", content: `[wake] ${wake}` });
+    if (interrupted) messages.push({ role: "user", content: `[resume] ${d.ownerName} asked to resume: this ask was interrupted: "${interrupted}". Answer it now, in full.` });
     if (c)
       messages.push({
         role: "user",
@@ -188,6 +194,7 @@ export function makeLane(d: LaneDeps) {
     // What the turn actually did (a tool name is recorded even when its call fails; these only count successes).
     let tasked = false;
     let woke = false;
+    let partial = ""; // what the model had written when the plan stopped it
     try {
       const r = await runLoop({
         gatewayUrl: d.gatewayUrl,
@@ -206,6 +213,7 @@ export function makeLane(d: LaneDeps) {
         },
         ...(c ? { maxSteps: CONTINUE_STEPS } : {}),
         signal: abort.signal,
+        onText: (piece) => void (partial += piece),
       });
       clearTimeout(ack);
       const done = (status: "ok" | "error", error?: string) => d.store.endTurn(turnId, { steps: r.steps, tools: r.tools, status, ...(error ? { error } : {}) }, now());
@@ -222,6 +230,7 @@ export function makeLane(d: LaneDeps) {
       await send(agent, `t${turnId}`, text, telegram, answered);
       done("ok");
       d.log.info({ agent: agent.key, ms: now() - (c ? c.due_at : wake !== undefined ? now() : lastOwner!.at), steps: r.steps, tools: r.tools, ...(c ? { continued: c.id } : {}) }, "lane turn done");
+      if (interrupted) d.store.setKv(`interrupted:${agent.key}`, "");
       if (c) d.store.settle(c.id, now());
       else if (wake === undefined) d.store.settleAsk(agent.key, ask, now()); // a failed try of this ask left a continuation owed: this answer is it
       if (tasked) d.store.owe(agent.key, "task", ask, now() + TASK_GRACE_MS, now());
@@ -233,6 +242,17 @@ export function makeLane(d: LaneDeps) {
       clearTimeout(ack);
       const msg = (e as Error).message;
       d.store.endTurn(turnId, { steps: 0, tools: [], status: "error", error: msg }, now());
+      if (e instanceof ModelError && (e.kind === "quota" || e.kind === "auth")) {
+        // The plan stopped the turn: no retry (the gateway has paused inference and told the owner once). The ask is kept, what the model had written is posted marked interrupted, and "Resume" runs it again.
+        if (c) d.store.settle(c.id, now());
+        if (wake === undefined) d.store.setKv(`interrupted:${agent.key}`, ask);
+        if (!first) d.store.firstSent(turnId, now());
+        first = true;
+        const why = e.kind === "quota" ? "the plan's usage limit was reached" : "the model sign-in needs to be reconnected";
+        await send(agent, `t${turnId}`, `${partial.trim() ? `${partial.trim()}\n\n` : ""}Interrupted: ${why}. ${wake === undefined ? 'Reply "Resume" and I\'ll run it again.' : ""}`.trim(), telegram, answered);
+        d.log.warn({ agent: agent.key, kind: e.kind }, "lane turn interrupted by the plan");
+        return;
+      }
       if (c) return await failed(agent, c, msg.slice(0, 160));
       if (!first) d.store.firstSent(turnId, now());
       first = true;

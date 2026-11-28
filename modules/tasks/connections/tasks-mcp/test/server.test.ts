@@ -15,7 +15,7 @@ test("two agents on one server: each its own run counts, its own task and its ow
       const who = req.headers.authorization; // the kernel's credential for the caller
       if (req.url === "/api/agents/me") return send({ id: callerOf(who), companyId: `co-${callerOf(who)}` });
       if (req.url.startsWith("/api/issues/")) return send({ id: req.url.split("/")[3], identifier: "WOR-1", title: "t", status: "todo" });
-      if (req.url.includes("/advisor/")) return send({ choices: [{ message: { content: "ok" } }] });
+      if (req.url.includes("/advisor/")) return res.writeHead(200, { "content-type": "text/event-stream" }).end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }], usage: {} } })}\n\n`);
       send([]);
     },
   });
