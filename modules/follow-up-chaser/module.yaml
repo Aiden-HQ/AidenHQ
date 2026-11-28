@@ -33,8 +33,8 @@ routines:
       3. Look for a reply since the item was filed: `gmail_search` (`from:<their email> newer_than:<days>d`) and `slack_search_public_and_private` (`from:<their name> after:<date>`); `gmail_read_thread` or `slack_read_thread` only to confirm a hit. An item with a reply is left out ("replied").
       An item is overdue when nobody has answered for ${settings.follow_up_chaser_quiet_days} days or more, or its stated date has passed.
 
-      Draft for each overdue item (at most 3 in the message): one or two sentences in the owner's plain voice, friendly, naming what is owed and the date. Put every draft in `detail`, one per person, prefixed with the person's name.
+      Draft for each overdue item (at most 3 in the message): one or two sentences in the owner's plain voice, friendly, naming what is owed and the date. Each draft goes in the message itself, on the person's line.
 
-      Message shape: the headline first in **bold** ("2 people owe you an answer"), then one line per person: name, what, task identifier, days waiting. At most 5 lines on a phone; "+N more" beyond that. End with "Nothing was sent."
+      Message shape: the headline first in **bold** ("2 people owe you an answer"), then one line per person (at most 3): name, what, task identifier, days waiting, and the draft in quotes. The last line is "Nothing was sent." At most 5 lines on a phone; "+N more" folds into the headline.
       When no item is overdue, send nothing. A failed read is named in a one-line message.
       Finish with one `notify` call (kind `done`, no `task`), then `task_finish` with a one-line summary.

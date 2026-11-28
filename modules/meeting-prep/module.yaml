@@ -10,14 +10,6 @@ uses:
   ops_mcp?: [ obsidian_search, obsidian_read ]
   owner_channel: [ notify ]
   paperclip_tasks: [ task_finish ]
-settings:
-  # Hours ahead to prepare for. It matches the schedule's gap, so each meeting is prepared once.
-  meeting_prep_hours_ahead:
-    title: Hours ahead
-    default: 2
-    min: 1
-    max: 6
-    whole: true
 routines:
   meeting-prep:
     title: Meeting prep
@@ -25,9 +17,9 @@ routines:
     schedules:
       - schedule: "every 2 hours on weekdays between 8:00 and 18:00"
     description: |
-      Today is {{date}}, now {{timestamp}}. Prepare a one-pager for the owner's meetings that start in the next ${settings.meeting_prep_hours_ahead} hours.
+      Today is {{date}}, now {{timestamp}}. Prepare a one-pager for the owner's meetings that start in the next 2 hours (the schedule's own gap, so each meeting is prepared once).
 
-      Read: `calendar_list_events` from now to ${settings.meeting_prep_hours_ahead} hours ahead. Keep an event with two or more attendees that the owner has not declined; leave out all-day events, focus blocks and events with only the owner. Take at most 3, soonest first.
+      Read: `calendar_list_events` from now to 2 hours ahead. Keep an event with two or more attendees that the owner has not declined; leave out all-day events, focus blocks and events with only the owner. Take at most 3, soonest first.
       For each:
       1. The last time it met: `calendar_search_events` for the same title over the past 8 weeks. Notes from it: `obsidian_search` on the title, then `obsidian_read` on the newest note (when the notes vault is connected).
       2. What happened since: `gmail_search` for the attendees' recent mail (`(from:<email> OR to:<email>) newer_than:14d`) and `gmail_read_thread` on the one or two most relevant threads.
