@@ -69,7 +69,7 @@ async function reconcile(pc: Paperclip, routineId: string, crons: string[], tz: 
 
 /** One edit per task at a time: a retry or a second tab waits for the first, so no half a schedule or second routine is left. */
 const editing = new Map<string, Promise<unknown>>();
-function exclusive<T>(issueId: string, f: () => Promise<T>): Promise<T> {
+export function exclusive<T>(issueId: string, f: () => Promise<T>): Promise<T> {
   const run = (editing.get(issueId) ?? Promise.resolve()).catch(() => {}).then(f);
   const tail = run.catch(() => {});
   editing.set(issueId, tail);
@@ -135,7 +135,7 @@ export function changeRecurring(pc: Paperclip, store: Store, ctx: Ctx, issue: Is
   return exclusive(issue.id, () => change(pc, store, ctx, issue, input, tz, fmt, log));
 }
 
-async function change(pc: Paperclip, store: Store, ctx: Ctx, issue: Issue, input: z.infer<typeof RecurringSchema>, tz: string, fmt: TimeFormat, log: Logger): Promise<RecurringView | null> {
+export async function change(pc: Paperclip, store: Store, ctx: Ctx, issue: Issue, input: z.infer<typeof RecurringSchema>, tz: string, fmt: TimeFormat, log: Logger): Promise<RecurringView | null> {
   const existing = store.recurring(issue.id);
   const label = ctx.labels.find((l) => l.name === RECURRING_LABEL);
   if (input.action === "set") {

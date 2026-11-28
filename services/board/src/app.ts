@@ -19,7 +19,7 @@ import { liveActivity, type SessionSources } from "./live-activity.js";
 import { cachedActivity, lastRunsOf, liveRunsOf, makeRuns, pastRunsOf, type LiveRun, type Work } from "./runs.js";
 import { agentsView, roster, runTasks, workingOn, type RunContext, type TaskRef, type Working } from "./activity.js";
 import { type TimeFormat, timeFormatOf } from "./clock.js";
-import { OwnerWordsSchema, ROUTINE_PREFIX, RecurringSchema, changeRecurring, recurringView } from "./recurring.js";
+import { OwnerWordsSchema, ROUTINE_PREFIX, RecurringSchema, change as recurringChange_, changeRecurring, exclusive, recurringView } from "./recurring.js";
 import { findSchedule } from "./schedule.js";
 import { ScheduleSchema, scheduleMove } from "./scheduled-moves.js";
 import { moveStale, staleTasks } from "./stale.js";
@@ -1283,10 +1283,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     // owner changed the time, repositories or stopped it finds the binding and leaves what they did.
     if (!String(issue.description ?? "").includes(`<!-- source:owner-words:${comment_id} -->`)) throw new HttpError(403, "that task wasn't filed from the owner's message");
     const bound = `owner-words:${comment_id}`;
-    if (!store.meta(bound)) {
-      await changeRecurring(pc, store, { me: ctx.me, labels: ctx.labels, assistant: ctx.assignees.find((a) => a.kind === "assistant")?.key }, issue, { action: "set", schedule: text, repos: [] }, opts.timezone, timeFormat(), log);
+    // Checked and written inside the task's edit lock. A repeat that already exists (made before bindings, or by a concurrent call) counts as applied.
+    await exclusive(issue.id, async () => {
+      if (store.meta(bound)) return;
+      if (!store.recurring(issue.id)) await recurringChange_(pc, store, { me: ctx.me, labels: ctx.labels, assistant: ctx.assignees.find((a) => a.kind === "assistant")?.key }, issue, { action: "set", schedule: text, repos: [] }, opts.timezone, timeFormat(), log);
       store.setMeta(bound, issue.id);
-    }
+    });
     const have = store.recurring(issue.id);
     const recurring = have ? recurringView(have, await pc.routine(have.routineId).catch(() => undefined), timeFormat()) : null;
     return { identifier: issue.identifier, schedule: recurring ? { words: recurring.summary, nextRunAt: recurring.nextRunAt } : null, recurring };
