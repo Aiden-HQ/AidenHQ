@@ -80,7 +80,7 @@ No live instance and no paid keys are needed. Use Node 24 (the product's runtime
 
 ## What a good change looks like
 
-Read [CLAUDE.md](CLAUDE.md) first; it is also the guide coding agents follow. In short:
+Read [CLAUDE.md](CLAUDE.md) and the [conventions](docs/conventions-design.md) ([part 2](docs/conventions-safety-delivery.md)) first; they are also the guide coding agents follow. In short:
 
 - **Generic core.** New behaviour is an agent definition, handbook text or a tool, not a special-case branch.
 - **Gates in code.** Writes, approvals and access checks are enforced below the model. Don't move a gate into a

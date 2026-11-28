@@ -1,4 +1,4 @@
-// Server code keeps times as UTC instants and never reads the host's timezone (CLAUDE.md "Times are UTC instants"): a
+// Server code keeps times as UTC instants and never reads the host's timezone (docs/conventions-safety-delivery.md "Times are UTC instants"): a
 // static scan of the kernel, services, modules, scripts and ops for the patterns that do. Browser code (the board's web app,
 // the app starter's src, the design system, page kits, module pages) formats in the viewer's zone and is not scanned.
 import { test } from "node:test";
@@ -75,5 +75,5 @@ test("server code keeps UTC instants and never reads the host's timezone", () =>
       }
     }
   }
-  assert.deepEqual(found, [], `times on the server are UTC instants (CLAUDE.md "Times are UTC instants"):\n${found.join("\n")}`);
+  assert.deepEqual(found, [], `times on the server are UTC instants (docs/conventions-safety-delivery.md "Times are UTC instants"):\n${found.join("\n")}`);
 });

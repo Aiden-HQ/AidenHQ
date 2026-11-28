@@ -57,8 +57,18 @@ export function createChecks({ db, registry, owner, secret, resolver, pending = 
     return r.json as Issue;
   }
 
-  /** The finish gate for one task: returns when it may close, throws the refusal otherwise. */
-  async function finish(ref: string): Promise<void> {
+  /** The task's open and running write ids now: a caller takes this before its own task read and hands it to `finish`. */
+  function snapshot(ref: string): string[] {
+    return [...pending(ref).map((r) => r.id), ...pending(ref, true).map((r) => r.id)];
+  }
+
+  /**
+   * The finish gate for one task: returns when it may close, throws the refusal otherwise. `before` is a snapshot the caller
+   * took before its own task read (the route reads the task before it gets here); without one, it is taken before this
+   * gate's read. Either way a write rejected while a read is in flight has left both open lists when it answers, and only
+   * the snapshot still names it (to judge its state and refuse with its reason).
+   */
+  async function finish(ref: string, before = snapshot(ref)): Promise<void> {
     const until = Date.now() + settleMs;
     const i = await issue(ref);
     let undecided = pending(i.id);
@@ -67,7 +77,7 @@ export function createChecks({ db, registry, owner, secret, resolver, pending = 
     // A write already running (claimed) is waited on too, so a reply being sent posts before its task closes; one that outlasts
     // the wait (a long merge) never holds the close, as before.
     const running = (pending(i.id, true) as { id: string }[]).map((r) => r.id);
-    const waited = [...undecided.map((r) => r.id), ...running];
+    const waited = [...new Set([...before, ...undecided.map((r) => r.id), ...running])];
     const inFlight = () => waited.filter((id) => IN_FLIGHT.includes(state(id) ?? ""));
     if (undecided.every((r) => r.state !== "owner")) while (inFlight().length && Date.now() < until) await new Promise((ok) => setTimeout(ok, 500));
     undecided = pending(i.id);
@@ -172,6 +182,6 @@ export function createChecks({ db, registry, owner, secret, resolver, pending = 
     if (!db.prepare("SELECT 1 FROM check_holds LIMIT 1").get()) db.exec("DROP TABLE check_holds");
   }
 
-  return { finish, rubric, releaseHolds };
+  return { finish, snapshot, rubric, releaseHolds };
 }
 export type Checks = ReturnType<typeof createChecks>;

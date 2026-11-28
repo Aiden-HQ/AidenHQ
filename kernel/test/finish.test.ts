@@ -11,12 +11,13 @@ const agents = { "run-jwt-ada": { id: ADA, name: "Ada", task: TASK } };
 const grants = { [ADA]: { key: "ada", roles: [], tools: { todo: ["task_finish"] } } };
 
 /** A kernel with a task connection and a control plane holding TASK (Ada's) and DELEGATED (Bo's). The rubric module's check points nowhere. */
-async function setup(t, { checks, localChanges } = {}) {
+async function setup(t, { checks, localChanges, onIssueRead } = {}) {
   const issue = { id: TASK, identifier: "WOR-1", companyId: "co", status: "in_progress", assigneeAgentId: ADA, assigneeUserId: null, createdByAgentId: "ag-cos", parentId: null, labelIds: [] };
   const delegated = { id: DELEGATED, identifier: "WOR-2", companyId: "co", status: "in_review", assigneeAgentId: "ag-bo", assigneeUserId: null, createdByAgentId: ADA, parentId: null, labelIds: [] };
   const issues = { [TASK]: issue, [DELEGATED]: delegated };
   const byRef = (ref: string) => issues[ref] ?? Object.values(issues).find((i) => i.identifier === ref);
   const writes = [];
+  let issueReads = 0;
   let k;
   const todo = await moduleServer(t, { key: "todo-key", tools: ["task_finish"], answer: async (msg, req) => {
     const r = await fetch(`${k.url}/v1/cp/agent/api/issues/${msg.params.arguments.task}`, { method: "PATCH", headers: { authorization: "Bearer todo-key", "x-aidenhq-caller": req.headers["x-aidenhq-caller"], "content-type": "application/json" }, body: JSON.stringify(msg.params.arguments.body) });
@@ -29,7 +30,10 @@ async function setup(t, { checks, localChanges } = {}) {
     ...(localChanges ? { localChanges } : {}),
     onControl: async (req, body, auth) => {
       const ref = /^\/api\/issues\/([^/?]+)$/.exec(req.url ?? "")?.[1];
-      if (req.method === "GET" && ref && byRef(decodeURIComponent(ref))) return { body: byRef(decodeURIComponent(ref)) };
+      if (req.method === "GET" && ref && byRef(decodeURIComponent(ref))) {
+        await onIssueRead?.({ ref: decodeURIComponent(ref), n: ++issueReads });
+        return { body: byRef(decodeURIComponent(ref)) };
+      }
       if (req.method === "PATCH") { const b = JSON.parse(body); writes.push({ as: auth, body: b }); Object.assign(issue, b); return { body: issue }; }
       if (req.url === "/api/agents/me" && auth === "ada-key") return { body: { id: ADA, companyId: "co" } };
       if (req.url === "/api/plugins/aidenhq.events/actions/post") { const p = JSON.parse(body).params; const i = byRef(p.issueId ?? "") ?? issue; writes.push({ as: auth, body: { status: p.status, gated: p.gated } }); Object.assign(i, { status: p.status }); return { body: { data: { comment: null, child: null, found: false, status: p.status } } }; }
@@ -73,10 +77,22 @@ test("an undecided approval card of the task refuses the close, whatever the che
 
 test("a finish waits for a write in the AI review: one rejected meanwhile refuses with where its reason is", async (t) => {
   const card = { sentence: "Reply in the chat.", changes: "", reads: "", cost: "", details: "" };
-  const s = await setup(t);
+  let release = () => {};
+  const held = new Promise((ok) => (release = ok));
+  let reached = () => {};
+  const gateRead = new Promise((ok) => (reached = ok));
+  // The route reads the task before the finish gate runs, and this close names it by identifier rather than id: hold that
+  // read until the record is rejected, so the rejection lands before the gate starts and the route's earlier snapshots are
+  // what still name it.
+  const s = await setup(t, { onIssueRead: async ({ n }) => {
+    if (n === 1) { reached(); await held; }
+  } });
   const rec = s.k.records.file({ kind: "conn.tool", module: "twin", args: { connection: "twin", tool: "post", arguments: {} }, targets: {}, executor: { module: "twin" }, policy: "", tier: 1, card, requester: { agent: "ag-ada", key: "ada", name: "Ada", roles: [], kind: "run" }, task: TASK, state: "review" });
-  setTimeout(() => s.k.records.review(rec.id, rec.digest, { decision: "reject", by: "reviewer:x", note: "no" }), 100);
-  const r = await s.finish({ status: "done", comment: "Done." });
+  const finishing = s.finish({ status: "done", comment: "Done." }, "WOR-1");
+  await gateRead;
+  s.k.records.review(rec.id, rec.digest, { decision: "reject", by: "reviewer:x", note: "no" });
+  release();
+  const r = await finishing;
   assert.equal(r.status, 409);
   assert.match(r.json.error.message, /was rejected or failed while finishing: its outcome is on the task/);
   assert.deepEqual(s.writes, [], "nothing moved");

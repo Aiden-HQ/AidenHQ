@@ -28,7 +28,7 @@ test("matchSummons: cc, cc:, @ and Name@AidenHQ, word-bounded; a plain mention o
   assert.deepEqual(m("cc Ariana"), []);
 });
 
-function rig(o: { on?: boolean } = {}) {
+function rig(o: { on?: boolean; ctx?: string } = {}) {
   let t = Date.parse("2026-11-28T10:00:00Z");
   const grants = { agents: { "ag-aria": { key: "aria" }, "ag-cos": { key: "chief-of-staff", roles: ["fleet-admin"] }, "ag-tri": { key: "triage", tools: { slack: ["read"] } } } as Record<string, any>,
     routine_events: { r1: { key: "slack-triage", agent: "ag-tri", connection: "slack", resource: "*", filter: { kind: ["message"] } } } as Record<string, any> };
@@ -63,7 +63,7 @@ function rig(o: { on?: boolean } = {}) {
   const call = async (_d: unknown, op: string, body: any) => {
     calls.push({ op, body });
     if (excluded) return { status: 403, json: { error: "excluded" } };
-    if (op === "context") return { status: 200, json: { messages: [{ id: "D1:1", author: "U-BO", is_owner: false, text: "can we talk tomorrow?", ts: "2026-11-28T09:59:00Z" }] } };
+    if (op === "context") return { status: 200, json: { messages: [{ id: "D1:1", author: "U-BO", is_owner: false, text: o.ctx ?? "can we talk tomorrow?", ts: "2026-11-28T09:59:00Z" }] } };
     if (op === "prepare") return prepare ? prepare(body) : { status: 404, json: { error: "unknown call" } };
     if (op === "reply") { if (!posted.has(body.key)) posted.set(body.key, `D1:${++nextId}`); return { status: 200, json: { id: posted.get(body.key) } }; }
     return { status: 200, json: {} };
@@ -175,6 +175,101 @@ test("a summons: one task within the debounce, 👀, the owner's words as his ow
   assert.deepEqual(last.map((c) => c.typed), [false, true]);
   assert.match(last[0]!.body, /can we talk tomorrow\?[\s\S]*<!-- aidenhq-for-others -->$/);
   assert.match(last[1]!.body, /^\[slack\] one more thing cc Aria\n\n<!-- summon-ask:\d+ -->$/);
+});
+
+test("summons: a finished task's rows close within a minute, and the person's next message to the bot (in its thread too) goes back to that teammate", async () => {
+  const r = rig();
+  r.reach("DBOT:1", "@Aria lunch Friday?");
+  r.tick(6000);
+  await r.summon.pump();
+  r.reach("DBOT:2", "@Aria and the venue?"); // a follow-up on its task
+  r.tick(6000);
+  await r.summon.pump();
+  const task = [...r.issues.values()][0];
+  task.status = "done";
+  r.tick(60_000);
+  await r.summon.pump();
+  const rows = r.records.db.prepare("SELECT state FROM summons ORDER BY id").all() as { state: string }[];
+  assert.ok(rows.length >= 1 && rows.every((x) => x.state !== "filed"), JSON.stringify(rows));
+  r.reach("DBOT:3", "thanks, one more question", { thread: "1" }); // a reply in the closed summons' thread
+  r.tick(6000);
+  await r.summon.pump();
+  assert.deepEqual([r.issues.size, task.status, task.assigneeAgentId], [1, "todo", "ag-aria"]);
+});
+
+test("summons: an unnamed message before the sweep goes to the newest teammate, the same one it reaches after the sweep", async () => {
+  const r = rig();
+  // Two teammates' tasks in one bot conversation; both finish before the sweep next runs.
+  r.reach("DBOT:1", "@Aria and @Aiden plan lunch");
+  r.tick(6000);
+  await r.summon.pump();
+  const [older, newer] = [...r.issues.values()] as any[];
+  assert.deepEqual([older.assigneeAgentId, newer.assigneeAgentId], ["ag-aria", "ag-cos"]);
+  older.status = "done";
+  newer.status = "done";
+  r.tick(6000);
+  r.reach("DBOT:2", "one more thing"); // unnamed: the sweep has not closed the rows yet
+  r.tick(6000); // past the reopened summons' debounce; the 60 s sweep is not due, so forward() alone chose it
+  await r.summon.pump();
+  r.tick(6000);
+  await r.summon.pump(); // the reopened summons files
+  assert.equal((r.records.db.prepare("SELECT agent FROM summons ORDER BY id DESC LIMIT 1").get() as { agent: string }).agent, "chief-of-staff");
+  assert.deepEqual([older.status, newer.status], ["done", "todo"], "the newest teammate's task reopens, not the older one");
+  assert.equal(r.issues.size, 2, "no third task");
+});
+
+test("summons: a task reopened in Paperclip takes its conversation back, blocked included, instead of a new summons resetting it", async () => {
+  const r = rig();
+  r.reach("DBOT:1", "@Aria lunch Friday?");
+  r.tick(6000);
+  await r.summon.pump();
+  const task = [...r.issues.values()][0];
+  task.status = "done";
+  r.tick(60_000);
+  await r.summon.pump();
+  assert.equal((r.records.db.prepare("SELECT state FROM summons WHERE id = 1").get() as { state: string }).state, "closed");
+  // The owner reopens it and parks it on the teammate: the row follows it back, so the chat reaches the same task.
+  task.status = "blocked";
+  r.tick(60_000);
+  await r.summon.pump();
+  assert.equal((r.records.db.prepare("SELECT state FROM summons WHERE id = 1").get() as { state: string }).state, "filed");
+  r.reach("DBOT:2", "and the venue?");
+  r.tick(6000);
+  await r.summon.pump();
+  // Someone else's unnamed message never resumes blocked work, and opens no second summons over it.
+  assert.deepEqual([r.issues.size, task.status], [1, "blocked"]);
+  // The owner's own words do reach the reopened task, on the same task.
+  r.events.ingest("slack", { connection: "slack", resource: "DBOT", id: "DBOT:3", kind: "message", author: "U-ME", text: "and the venue?", from_owner: true, to_agent: "*", entry: "slack:bot" });
+  r.tick(6000);
+  await r.summon.pump();
+  assert.equal(r.issues.size, 1, "the owner's words reach the same task, never a second one");
+  assert.match(r.comments.at(-1)!.body, /and the venue\?/);
+});
+
+test("summons: a row closed long after it opened is kept for the full retention period, counted from the close", async () => {
+  const r = rig();
+  r.reach("DBOT:1", "@Aria lunch Friday?");
+  r.tick(6000);
+  await r.summon.pump();
+  const task = [...r.issues.values()][0];
+  // It stayed active for 40 days, then the task finished and the sweep closed the row.
+  const openedAt = r.records.db.prepare("SELECT at FROM summons WHERE id = 1").get() as { at: number };
+  r.tick(40 * 24 * 3600_000);
+  task.status = "done";
+  r.tick(60_000);
+  await r.summon.pump();
+  const row = r.records.db.prepare("SELECT state, closed_at FROM summons WHERE id = 1").get() as { state: string; closed_at: number };
+  const age = row.closed_at - openedAt.at;
+  assert.deepEqual([row.state, age > 40 * 24 * 3600_000, age < 40 * 24 * 3600_000 + 120_000], ["closed", true, true]);
+  // The next pass's retention keeps it: 40 days old by its opening, minutes old by its close.
+  r.tick(60_000);
+  await r.summon.pump();
+  assert.equal((r.records.db.prepare("SELECT COUNT(*) AS n FROM summons WHERE id = 1").get() as { n: number }).n, 1, "a newly closed row survives retention");
+  // And the last-teammate link still routes the conversation to the teammate, not the chief of staff.
+  r.reach("DBOT:2", "one more thing");
+  r.tick(6000);
+  await r.summon.pump();
+  assert.deepEqual([r.issues.size, task.assigneeAgentId], [1, "ag-aria"]);
 });
 
 test("summons: an excluded chat files nothing, summon off passes everything to triage, a claim left by a restart is filed", async () => {
@@ -344,4 +439,40 @@ test("entry points: the owner's account and the bot in one channel are two conve
   r.tick(6000);
   await r.summon.pump();
   assert.deepEqual([...r.issues.values()].map((i) => i.assigneeAgentId), ["ag-aria", "ag-cos"]);
+});
+
+const WG = "Private" + "Key = " + "8Qh3Zt0m1pXk9rVw" + "2LJdYcFuB7nE4sA6oGtHiKxMq5w="; // split: the repo secret scan
+const ANT = "sk-" + "ant-api03-abcdefghijklmnopqrstuvwx";
+
+test("summons: a key in the chat is masked in the task, its comments, the follow-ups and the card", async () => {
+  const r = rig({ ctx: `[Interface]\n${WG}\nAddress = 10.0.0.2/32` });
+  r.owner("D1:10", `cc Aria, ${WG}`);
+  r.tick(6000);
+  await r.summon.pump();
+  r.other("D1:12", `also ${ANT}`);
+  await r.summon.pump();
+  const task = [...r.issues.values()][0];
+  const all = [task.description, ...r.comments.map((c) => c.body)].join("\n");
+  assert.doesNotMatch(all, /8Qh3Zt0m|sk-ant-api03/);
+  assert.match(task.description, /\[secret masked\][\s\S]*Address = 10\.0\.0\.2\/32/);
+  assert.match(task.description, /read it with the source's own read tools/);
+  assert.match(all, /cc Aria, \[secret masked\]/);
+  const job = { kind: "run" as const, agent: "ag-aria", key: "aria", name: "Aria", roles: [], task: task.id, job: "j1", tools: { conversation: ["conversation_reply"] } };
+  const rec = await r.writes.request(job as never, { kind: SUMMON_REPLY, args: { text: "Done." } });
+  assert.doesNotMatch(JSON.stringify(rec.card), /8Qh3Zt0m|sk-ant-api03/);
+  assert.match(rec.card.details, /\[secret masked\]/);
+});
+
+test("summons: a secret the source froze into its preview is masked before the reviewer reads it", async () => {
+  const r = rig();
+  r.reach("G1:1", "Can Aria find us a slot?", { resource: "thread-1", to_agent: "aria", entry: "gmail:me@x.com:aria@x.com" });
+  r.tick(6000);
+  await r.summon.pump();
+  const task = [...r.issues.values()][0];
+  // A Gmail subject carrying a key: the source echoes it in what it will send, and the card is what the reviewer reads.
+  r.onPrepare((b) => ({ status: 200, json: { preview: `From: aria@x.com\nSubject: re ${WG}\n\nsee you at noon`, payload: { account: "me@x.com", from: "aria@x.com", anchor: b.in_reply_to, to: ["bo@y.com"] } } }));
+  const job = { kind: "run" as const, agent: "ag-aria", key: "aria", name: "Aria", roles: [], task: task.id, job: "j1", tools: { conversation: ["conversation_reply"] } };
+  const rec = await r.writes.request(job as never, { kind: SUMMON_REPLY, args: { text: "Thursday 10 am?" } });
+  assert.doesNotMatch(JSON.stringify(rec.card), /8Qh3Zt0m/);
+  assert.match(rec.card.details, /Subject: re \[secret masked\][\s\S]*see you at noon/);
 });
