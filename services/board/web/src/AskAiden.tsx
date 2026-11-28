@@ -86,7 +86,7 @@ function AskPanel({ mobile, crew, faces, prefix, go, onSignIn, toast }: Props) {
       if (identifier.startsWith("lane:") && files.length) toast(`The fast lane takes text only: ${files.map((f) => f.name).join(", ")} wasn't sent`);
       for (const f of identifier.startsWith("lane:") ? [] : files) await api.attach(identifier, f).catch((e: Error) => toast(`Couldn't attach ${f.name}: ${e.message}`));
       store.text = "";
-      store.onChat?.(identifier);
+      if (!identifier.startsWith("lane:")) store.onChat?.(identifier); // a fast-lane chat has no task-chat to watch
       store.onChat = undefined;
       pick(identifier);
       void active.reload();

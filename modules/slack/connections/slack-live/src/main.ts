@@ -12,7 +12,7 @@ import { admit, bindings, binder, slashCommand } from "./bind.js";
 import { buildServer } from "./mcp.js";
 import { memoryWriter } from "./memory.js";
 import { BOT_ENTRY, type Route, type SourceEvent } from "./map.js";
-import { appIdOf, identity, namer, once, proveApp, readTokens, reach, slackWeb } from "./reach.js";
+import { ScopeUnproven, appIdOf, identity, namer, once, proveApp, readTokens, reach, slackWeb } from "./reach.js";
 import { poster } from "./post.js";
 import { startSocket, type Listener } from "./socket.js";
 import { createPairing, handlePairingDm } from "./pair.js";
@@ -137,6 +137,8 @@ const bot = Boolean(appToken && cfg.botToken);
 let socketState: "connected" | "disconnected" = "disconnected";
 // Why the socket was not started: the two tokens failed the app check (proveTokens).
 let listenError: string | undefined;
+// An app made before users:read cannot be matched to its token (ScopeUnproven): it listens anyway and says to update the app.
+let updateNote: string | undefined;
 
 /** The distinct facts a misconfigured or half-working Slack shows: a token, a live socket, a paired owner. Only `channels.slack` is
  * "it is set up" (the board and the kernel read that boolean); `socket` and `paired` say whether it can actually carry a DM. `ok`
@@ -155,6 +157,7 @@ const health = async () => {
   const missing = idle ? [] : [
     ...(bot ? [] : ["Bot not set up: Slack triage and 📌 tasks need it. Add it on the Slack setup page (Slack with Aiden's bot)."]),
     ...(socket === "connected" ? [] : [listenError ? `Socket not running: ${listenError}.` : socket === "off" ? "Socket not running: no app-level token (SLACK_APP_TOKEN)." : "Socket not connected: reconnecting to Slack."]),
+    ...(updateNote ? [`${updateNote[0]!.toUpperCase()}${updateNote.slice(1)}.`] : []),
     ...(paired ? [] : ["Not paired: DM the bot the code on the Slack setup page."]),
   ];
   const detail = missing.length ? missing.join(" ") : undefined;
@@ -379,9 +382,12 @@ const listen = async () => {
   try {
     await proveTokens();
   } catch (err) {
-    listenError = (err as Error).message;
-    log.warn({ err: listenError }, "not listening to Slack: the tokens aren't proven one app; retrying");
-    return;
+    if (err instanceof ScopeUnproven) updateNote = err.message;
+    else {
+      listenError = (err as Error).message;
+      log.warn({ err: listenError }, "not listening to Slack: the tokens aren't proven one app; retrying");
+      return;
+    }
   }
   listenError = undefined;
   clearInterval(listenRetry);

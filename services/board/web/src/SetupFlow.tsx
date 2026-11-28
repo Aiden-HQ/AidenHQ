@@ -2,7 +2,7 @@
 // the board's address and the sign-in's exact redirect, each copyable) and the vendor's console link, one paste field per
 // secret, then the sign-in's Connect button or a pairing code, as numbered stages. Nothing here knows which module it is.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { HttpStatusError, SignInRequired, api, type SetupChoice, type SetupFlowView } from "./api";
+import { HttpStatusError, SignInRequired, api, type SetupChoice, type SetupFlowView, type SetupWay } from "./api";
 import { OrganisationPicker } from "./Organisation";
 import { ConnectButton, QrCode } from "./Connect";
 import { forgetFlows } from "./SetupButton";
@@ -110,15 +110,21 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
   }, [flow.module, allWays]);
   // The step a repair link asks for (`?step=<id>`): shown by switching to the way whose instructions have it.
   const [want, setWant] = useState(requestedStep);
+  const [pending, setPending] = useState(requestedStep); // the request not yet shown: handled once, so a later pick of another way stands
   useEffect(() => {
-    const on = () => (setWant(requestedStep()), focusStep());
+    const on = () => (setWant(requestedStep()), setPending(requestedStep()), focusStep());
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
+  // The current (or email-suggested) way keeps the request when it has the step; only a way without it is switched away from.
   useEffect(() => {
-    const has = want && allWays?.find((w) => w.steps?.includes(`{#${want}}`));
-    if (has && (!has.organisation || orgListed)) setWayId(has.id);
-  }, [want, allWays, orgListed]);
+    const cur = wayId ?? suggested;
+    if (!pending || !allWays || !cur) return;
+    const hasStep = (w: SetupWay) => w.steps?.includes(`{#${pending}}`) && (!w.organisation || orgListed);
+    const to = allWays.find((w) => w.id === cur && hasStep(w)) ?? allWays.find(hasStep);
+    if (to) setWayId(to.id);
+    setPending(null);
+  }, [pending, allWays, orgListed, wayId, suggested]);
   const ways = allWays?.filter((w) => !w.organisation || orgListed);
   const way = ways?.find((w) => w.id === wayId);
   const viaOrg = org !== null && !ownApp && fields.length > 0 && secretsDone;
