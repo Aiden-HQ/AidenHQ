@@ -208,12 +208,17 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       return;
     }
     case "module": {
-      only(c, ["kind", "name", "on", "sha"]);
+      only(c, ["kind", "name", "on", "sha", "source"]);
       if (c.name === "kernel" || typeof c.on !== "boolean") refuse("a module is turned on or off");
       // An install from the Library: a third-party module on, pinned at the commit its plan read (the per-module pin).
       if (c.sha !== undefined && !(c.on && String(c.name).includes("@") && SHA.test(String(c.sha)))) refuse("sha pins a third-party module (name@marketplace) as it is turned on");
       const m = qualified(c.name, c.on);
       if (Boolean(m.chosen) === c.on) refuse(`${c.name} is already ${c.on ? "on" : "off"}`);
+      // With the pin, the folder it is installed from, exactly as the catalog lists it now (so installed code stays put).
+      if (c.source !== undefined) {
+        const at = isMap(m.at) ? m.at : {};
+        if (c.sha === undefined || !isMap(c.source) || Object.keys(c.source).sort().join() !== "path,url" || c.source.url !== at.url || c.source.path !== (at.path ?? "")) refuse(`source is where the catalog lists ${c.name}, with its sha`);
+      }
       return;
     }
     case "routine": {
@@ -432,7 +437,7 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         const bare = ch.name.split("@")[0]!;
         const s = seq("modules");
         const i = s.items.findIndex((x) => entryName(x) === bare);
-        if (ch.on && i < 0) s.items.push(doc.createNode(ch.sha ? { id: ch.name, sha: ch.sha } : ch.name));
+        if (ch.on && i < 0) s.items.push(doc.createNode(ch.sha ? { id: ch.name, sha: ch.sha, ...(ch.source ? { source: ch.source } : {}) } : ch.name));
         if (!ch.on && i >= 0) s.items.splice(i, 1);
         // modules_removed: a default module the owner turned off stays off across upgrades; turning it on takes it off the list.
         const removed = seq("modules_removed");
@@ -449,7 +454,9 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         if (i < 0) refuse(`${ch.name} isn't listed in instance.yaml modules: (turn it on first)`);
         if (YAML.isMap(s.items[i]) && (s.items[i] as YAML.YAMLMap).get("fork") != null) refuse(`${ch.name} runs a fork: drop the fork before pinning it`);
         const id = entryId(s.items[i]);
-        s.items[i] = doc.createNode(ch.sha ? { id, sha: ch.sha } : id);
+        // A pin keeps the source its install saved (sources.ts pinsOf); following the marketplace again drops both.
+        const source = YAML.isMap(s.items[i]) ? (s.items[i] as YAML.YAMLMap).toJSON().source : undefined;
+        s.items[i] = doc.createNode(ch.sha ? { id, sha: ch.sha, ...(source ? { source } : {}) } : id);
         yamlTouched = true;
         break;
       }
@@ -707,8 +714,9 @@ export function createSettingsChanges(d: SettingsDeps) {
       checkSettingValue(k, v, row.settings[k]);
     }
     // Its settings with no default, asked in the dialog; a required one the instance doesn't set yet must be given first.
-    const settingsNeeded = Object.entries<Dict>(row.settings ?? {}).filter(([k, x]) => !has(x, "default") && !/token|secret|password/i.test(k) && !src.catalog.some((m) => m !== row && has(m.settings, k))).map(([key, x]) => ({ key, title: String(x.title ?? key), help: String(x.doc ?? ""), required: x.required === true, type: x.type === "array" ? ("list" as const) : hasBounds(numberBounds(x)) ? ("number" as const) : ("text" as const) }));
-    const changes: Change[] = [{ kind: "module", name: String(entry), on: true, ...(listed ? { sha: listed } : {}) }];
+    const needed = Object.entries<Dict>(row.settings ?? {}).filter(([k, x]) => !has(x, "default") && !/token|secret|password/i.test(k) && !src.catalog.some((m) => m !== row && has(m.settings, k))).map(([key, x]) => ({ key, title: String(x.title ?? key), help: String(x.doc ?? ""), required: x.required === true, type: x.type === "array" ? ("list" as const) : hasBounds(numberBounds(x)) ? ("number" as const) : ("text" as const) }));
+    // A third-party install saves the tuple it installs (source and sha), so a later index change never moves or breaks it.
+    const changes: Change[] = [{ kind: "module", name: String(entry), on: true, ...(listed && isMap(row.at) ? { sha: listed, source: { url: String(row.at.url), path: String(row.at.path ?? "") } } : {}) }];
     checkTyped(changes[0], src);
     const typed: Change[] = [...changes, ...Object.entries(values).map(([key, value]) => ({ kind: "setting", key, value }))];
     const { base } = await d.main([]);
@@ -716,8 +724,11 @@ export function createSettingsChanges(d: SettingsDeps) {
     try {
       await d.tree(base, dir);
       const read = (p: string) => (existsSync(join(dir, p)) ? readFileSync(join(dir, p), "utf8") : undefined);
+      // A setting instance.yaml already gives a value counts as given: the dialog asks only for the rest.
       const set = (YAML.parse(read("instance.yaml") ?? "{}") ?? {}).settings ?? {};
-      if (settingsNeeded.some((x) => x.required && [values[x.key], set[x.key]].every((v) => v === undefined || v === "" || (Array.isArray(v) && v.length === 0)))) return { entry: String(entry), settingsNeeded, needsSettings: true as const };
+      const blank = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
+      const settingsNeeded = needed.filter((x) => blank(set[x.key]));
+      if (settingsNeeded.some((x) => x.required && blank(values[x.key]))) return { entry: String(entry), settingsNeeded, needsSettings: true as const };
       const files = planFiles(typed, { read, localOf: () => undefined, teamOf: () => undefined, moduleHandbook: () => undefined, bundle: bundle() });
       for (const [p, t] of files) if (t !== null) writeFileSync(join(dir, p), t);
       const head = (() => { try { return compileTree(d.product, dir); } catch (e) { return refuse(`${entry} doesn't install here: ${(e as Error).message}`); } })();

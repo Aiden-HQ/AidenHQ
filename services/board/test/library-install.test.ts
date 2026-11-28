@@ -20,6 +20,7 @@ function setup({ lost = false } = {}) {
     file: async (_c, onTask) => { filings++; onTask({ id: "t-9", identifier: "WOR-9" }); await gate; if (lost) throw Object.assign(new Error("timed out"), { status: 502 }); return { identifier: "WOR-9", task: "t-9", record: "k-1", tier: 2, state: "pending" }; },
     catalog: () => [{ name: "pr-digest", marketplace: "library", enabled: outcome === "applied", routines: ["pr-digest"] }, { name: "other", enabled: true, routines: ["other"] }],
     routineKeys: () => ({ "r-1": "pr-digest", "r-other": "other" }),
+    ready: async () => {},
     pc: { routine: async (id: string) => routines[id]!, request: (async (_m: string, path: string, body: { status?: string }) => { patched.push(path); const id = path.split("/").pop()!; if (body?.status && routines[id]) routines[id]!.status = body.status; }) as never },
     log: { info: () => {}, warn: () => {} },
   });
