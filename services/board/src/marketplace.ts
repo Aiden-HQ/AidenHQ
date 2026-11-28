@@ -73,7 +73,7 @@ export function browseModules(catalog: Entry[], q: string, kind: string, connect
         needs: (m.needs ?? []).map((n) => {
           const module = n.replace(/\?$/, "");
           const row = catalog.find((x) => x.name === module);
-          return { module, ...(row?.label ? { title: row.label } : {}), optional: n.endsWith("?"), installed: Boolean(row?.enabled), connected: connected(module) };
+          return { module, ...(row?.label ? { title: row.label } : {}), optional: n.endsWith("?"), installed: Boolean(row?.enabled), ...(row && !row.enabled ? { entry: moduleId(row) } : {}), connected: connected(module) };
         }),
         installed: Boolean(m.enabled),
         ...(installs[moduleId(m)] ? { install: installs[moduleId(m)] } : {}),

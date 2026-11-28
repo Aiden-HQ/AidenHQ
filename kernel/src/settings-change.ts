@@ -20,7 +20,7 @@ import YAML from "yaml";
 import { urlSettingProblem } from "../../services/shared/url-setting.ts";
 import { hasBounds, numberProblem } from "../../services/shared/number-setting.ts";
 import { teammateNameProblem } from "../../services/shared/teammate-name.ts";
-import { MEMORY_MAX, compile } from "../../scripts/modules.ts";
+import { MEMORY_MAX, compile, numberBounds } from "../../scripts/modules.ts";
 import { loadInputs } from "../../scripts/compiler/inputs.ts";
 import { hostFetch, LIBRARY as LIBRARY_MARKET, LIBRARY_PATH, LIBRARY_URL, remoteModules, withLibrary } from "../../scripts/compiler/sources.ts";
 import { libraryAuthority, planDigest, type LibraryAuthority, type Tuple } from "./library-plan.ts";
@@ -696,7 +696,7 @@ export function createSettingsChanges(d: SettingsDeps) {
       if (!([v].flat().every((x) => ["string", "number", "boolean"].includes(typeof x) && (typeof x !== "string" || (x.length <= 500 && plain(x)))) && (!Array.isArray(v) || v.length <= 50))) refuse(`${k}: plain values only`);
     }
     // Its settings with no default, asked in the dialog; a required one the instance doesn't set yet must be given first.
-    const settingsNeeded = Object.entries<Dict>(row.settings ?? {}).filter(([k, x]) => !has(x, "default") && !/token|secret|password/i.test(k) && !src.catalog.some((m) => m !== row && has(m.settings, k))).map(([key, x]) => ({ key, title: String(x.title ?? key), help: String(x.doc ?? ""), required: x.required === true, type: x.type === "array" ? ("list" as const) : typeof x.min === "number" || typeof x.max === "number" || x.whole === true ? ("number" as const) : ("text" as const) }));
+    const settingsNeeded = Object.entries<Dict>(row.settings ?? {}).filter(([k, x]) => !has(x, "default") && !/token|secret|password/i.test(k) && !src.catalog.some((m) => m !== row && has(m.settings, k))).map(([key, x]) => ({ key, title: String(x.title ?? key), help: String(x.doc ?? ""), required: x.required === true, type: x.type === "array" ? ("list" as const) : hasBounds(numberBounds(x)) ? ("number" as const) : ("text" as const) }));
     const changes: Change[] = [{ kind: "module", name: String(entry), on: true, ...(listed ? { sha: listed } : {}) }];
     checkTyped(changes[0], src);
     const typed: Change[] = [...changes, ...Object.entries(values).map(([key, value]) => ({ kind: "setting", key, value }))];
@@ -706,7 +706,7 @@ export function createSettingsChanges(d: SettingsDeps) {
       await d.tree(base, dir);
       const read = (p: string) => (existsSync(join(dir, p)) ? readFileSync(join(dir, p), "utf8") : undefined);
       const set = (YAML.parse(read("instance.yaml") ?? "{}") ?? {}).settings ?? {};
-      if (settingsNeeded.some((x) => x.required && [values[x.key], set[x.key]].every((v) => v === undefined || v === ""))) return { entry: String(entry), settingsNeeded, needsSettings: true as const };
+      if (settingsNeeded.some((x) => x.required && [values[x.key], set[x.key]].every((v) => v === undefined || v === "" || (Array.isArray(v) && v.length === 0)))) return { entry: String(entry), settingsNeeded, needsSettings: true as const };
       const files = planFiles(typed, { read, localOf: () => undefined, teamOf: () => undefined, moduleHandbook: () => undefined, bundle: bundle() });
       for (const [p, t] of files) if (t !== null) writeFileSync(join(dir, p), t);
       const head = (() => { try { return compileTree(d.product, dir); } catch (e) { return refuse(`${entry} doesn't install here: ${(e as Error).message}`); } })();

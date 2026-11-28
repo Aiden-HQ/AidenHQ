@@ -43,7 +43,7 @@ function useNeedTitle() {
 const isEntry = (m: BrowseModule, key: string) => m.id === key || `${m.name}@${m.marketplace}` === key;
 const unmet = (m: BrowseModule) => (m.needs ?? []).filter((n) => !n.optional && !n.connected);
 /** Where Connect sends the owner, and the way back to this entry's dialog: a need that is off is turned on from its own entry first. */
-const connectHref = (n: LibraryNeed, entry: string) => (n.installed === false ? `#/fleet/library?entry=${encodeURIComponent(n.module)}` : `#/setup/${n.module}?return=library:${encodeURIComponent(entry)}`);
+const connectHref = (n: LibraryNeed, entry: string) => (n.installed === false ? `#/fleet/library?entry=${encodeURIComponent(n.entry ?? n.module)}` : `#/setup/${n.module}?return=library:${encodeURIComponent(entry)}`);
 const connectWord = (n: LibraryNeed) => (n.installed === false ? "Install" : "Connect");
 /** The recipe's schedule as the owner reads it. */
 const whenOf = (m: BrowseModule) => (m.schedule ? cap(m.schedule.trim()) : "");
@@ -265,7 +265,7 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
   const needsBox = unchecked && Boolean(firstSerious);
   const missing = unmet(m);
   const settings = state.kind === "ready" ? state.plan.settingsNeeded : state.kind === "asked" ? state.settings : [];
-  const filled = settings.every((s) => !s.required || (values[s.key] ?? "").trim());
+  const filled = settings.every((s) => !s.required || [typed({ [s.key]: values[s.key] ?? "" })[s.key] ?? []].flat().length > 0);
   // Settings typed or changed since the plan was read: plan again before installing.
   const stale = state.kind === "asked" || (state.kind === "ready" && JSON.stringify(typed(values)) !== state.sent);
   const ready = (state.kind === "ready" || state.kind === "asked") && missing.length === 0 && filled && (stale || !needsBox || ticked) && !busy;
