@@ -355,16 +355,23 @@ export function ciRecover(o: { gh: Gh; log(msg: string, f?: Record<string, unkno
     // that is new, or one still there after the grace, is red after its one re-run.
     if (prior) return prior.asked && Date.now() - Date.parse(prior.at) < WEDGED_GRACE_MS && ids.every((i) => prior.ids.includes(i));
     const listed = await listRuns(o.gh, repo, pr);
-    if (!listed || listed === "permanent") return false;
-    let asked = false;
+    if (listed === "permanent") return false;
+    if (!listed) return true; // a read that failed for now is no verdict: the round waits and asks again next tick
+    // One request per workflow run, for all its failed jobs: re-running one job starts a new attempt, and GitHub refuses a
+    // sibling's own request while the run is going again.
+    const runIds = new Set<string>();
     for (const n of red) {
-      const run = runOf(listed.runs, n), job = run && run.app?.slug === "github-actions" ? jobIdOf(run) : undefined;
-      if (!job) continue;
+      const run = runOf(listed.runs, n);
+      const id = run?.app?.slug === "github-actions" ? String(run.details_url ?? "").match(/\/actions\/runs\/(\d+)\/job\//)?.[1] : undefined;
+      if (id) runIds.add(id);
+    }
+    let asked = false;
+    for (const id of runIds) {
       try {
-        const r = await o.gh("POST", `/repos/${repo}/actions/jobs/${job}/rerun`, {}, { deadline: Date.now() + RECOVERY_WRITE_DEADLINE_MS });
-        log(r.status < 300 ? "red job re-run" : "red job re-run refused", { pr: pr.url, head: pr.headRefOid, job, status: r.status });
+        const r = await o.gh("POST", `/repos/${repo}/actions/runs/${id}/rerun-failed-jobs`, {}, { deadline: Date.now() + RECOVERY_WRITE_DEADLINE_MS });
+        log(r.status < 300 ? "red jobs re-run" : "red jobs re-run refused", { pr: pr.url, head: pr.headRefOid, run: id, status: r.status });
         asked ||= r.status < 300;
-      } catch (e) { log("red job re-run failed to send", { pr: pr.url, head: pr.headRefOid, job, err: String((e as Error).message).slice(0, 200) }); }
+      } catch (e) { log("red jobs re-run failed to send", { pr: pr.url, head: pr.headRefOid, run: id, err: String((e as Error).message).slice(0, 200) }); }
     }
     // Once per head whatever GitHub answered: a refusal is not asked again, the fix is woken for.
     kept[key] = { at: new Date().toISOString(), ids, asked };

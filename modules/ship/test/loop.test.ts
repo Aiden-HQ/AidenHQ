@@ -182,10 +182,7 @@ async function rig(t, { taskStatus = "in_progress", behind = 0, steps = [{ name:
     }
     if (path.startsWith("/repos/acme/app/compare/")) return { status: 200, body: { behind_by: behind } };
     if (method === "POST" && /^\/repos\/acme\/app\/actions\/jobs\/\d+\/rerun$/.test(path)) {
-      // A red completed job's one re-run (ci-recover.ts rerunRed) is refused here unless the test is about it, so the round wakes at once.
-      const id = Number(path.split("/").at(-2));
-      const redJob = open.some((p) => (p.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? []).some((n) => n.databaseId === id && n.status === "COMPLETED" && n.conclusion === "FAILURE" && n.name !== "policy"));
-      const status = redJob && !redRerun ? 403 : jobRerun();
+      const status = jobRerun();
       if (status < 300) reran.add(Number(path.split("/").at(-2)));
       return { status, body: {} };
     }
@@ -209,6 +206,8 @@ async function rig(t, { taskStatus = "in_progress", behind = 0, steps = [{ name:
     }
     if (path.startsWith("/repos/acme/app/check-runs/")) return { status: 200, body: { output: { title: "1 test failed", summary: "expected 2, got `3`" } } };
     if (method === "POST" && path.endsWith("/rerun-failed-jobs")) {
+      // A red job that ran (steps) has its one re-run (ci-recover.ts rerunRed) refused here unless the test is about it, so the round wakes at once.
+      if (steps.length && !redRerun) return { status: 403, body: {} };
       const r = rerun();
       if (r?.throw) throw r.throw; // a POST that never gets an answer (a timeout, a quota refusal)
       return { status: r, body: {} };
@@ -467,8 +466,8 @@ test("a red required job is re-run once per head before its task is woken; still
   const c = await rig(t, { redRerun: true });
   c.set([c.agentPr(6, redPr(6))]);
   await c.watch.tick(); await c.watch.tick();
-  const asks = () => c.gh.filter((g) => g === "POST /repos/acme/app/actions/jobs/77/rerun").length;
-  assert.equal(asks(), 1, "the red job is re-run once at the head");
+  const asks = () => c.gh.filter((g) => g === "POST /repos/acme/app/actions/runs/500/rerun-failed-jobs").length;
+  assert.equal(asks(), 1, "the red job's run is re-run once at the head");
   assert.equal(c.woke.length, 0, "no wake while the re-run is being reposted");
   // GitHub reposted nothing within the grace: the job is red after its one re-run. Age the ask past the grace.
   const file = join(c.cacheDir, "loop.json");

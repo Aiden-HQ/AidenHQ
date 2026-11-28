@@ -334,7 +334,7 @@ export function adoptedPass(o: AdoptedOptions) {
       // Red checks whose jobs never started are being re-run (ci-recover.ts): no fix is asked for a failure CI never ran.
       if (v.do === "fix_ci" && recovery?.envRed) Object.assign(v, { do: "wait", why: "re-running required checks whose jobs never started" });
       // A required job red at this head is re-run once before the task is woken to fix it (ci-recover.ts rerunRed): a flake is no fix.
-      else if (v.do === "fix_ci" && recovery && await ctx.rerunRed?.()) Object.assign(v, { do: "wait", why: "re-running a red required check once before asking for a fix" });
+      else if (v.do === "fix_ci" && recovery && o.settings(repo)?.fix.includes("ci") && await ctx.rerunRed?.()) Object.assign(v, { do: "wait", why: "re-running a red required check once before asking for a fix" });
       // A check run still pending well after its job finished and was re-run: no push fixes it, so its owner is told once per head.
       if (recovery?.wedgedDue && v.do === "wait" && /still running on its head/.test(v.why ?? "") && a.wedgedTold !== view.head) {
         const how = recovery.wedgedDue === "accepted" ? "after its Actions job completed and the job had been re-run" : "after its Actions job completed, and the request to re-run the job was refused";
