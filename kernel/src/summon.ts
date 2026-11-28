@@ -51,7 +51,7 @@ export type SummonDecl = { connection: string; url: string; auth_secret: string 
 export type Teammate = { key: string; name: string };
 type SummonModules = { modules?: Record<string, { roles?: string[]; summon?: SummonDecl; label?: string }>; teammates?: Teammate[]; summon?: { on?: boolean; signature?: string } };
 type ReplyAs = "owner" | "agent";
-type Row = { id: number; connection: string; resource: string; thread: string | null; conv: string; message: string; agent: string; text: string; state: string; task: string | null; reacted: number; posted: number; events: string; at: number; due: number; entry: string | null; reply_as: ReplyAs; owner: number; author: string | null };
+type Row = { id: number; connection: string; resource: string; thread: string | null; conv: string; message: string; agent: string; text: string; state: string; task: string | null; reacted: number; posted: number; events: string; at: number; due: number; entry: string | null; reply_as: ReplyAs; owner: number; author: string | null; closed_at: number | null };
 type Line = { id: number; connection: string; conv: string; owner: number; author: string | null; text: string; event: string; at: number };
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 const refuse = (status: number, message: string) => Object.assign(new Error(message), { status });
@@ -152,6 +152,9 @@ export function createSummon(o: {
   if (!cols.has("reply_as")) db.exec("ALTER TABLE summons ADD COLUMN reply_as TEXT NOT NULL DEFAULT 'owner'");
   if (!cols.has("owner")) db.exec("ALTER TABLE summons ADD COLUMN owner INTEGER NOT NULL DEFAULT 1");
   if (!cols.has("author")) db.exec("ALTER TABLE summons ADD COLUMN author TEXT");
+  // When the row left 'filed' (closed, or superseded as done): retention counts from then, not from the opening, so a summons
+  // that stayed active for weeks still keeps its last-teammate and thread link for the full period after it closes.
+  if (!cols.has("closed_at")) db.exec("ALTER TABLE summons ADD COLUMN closed_at INTEGER");
   const settings = () => ({ on: o.modules().summon?.on !== false, signature: o.modules().summon?.signature || DEFAULT_SIGNATURE });
   const roster = () => o.modules().teammates ?? [];
   /** The module whose summon contract serves this connection, holding the attest role. */
@@ -176,7 +179,7 @@ export function createSummon(o: {
   const heldElsewhere = db.prepare("SELECT 1 FROM summons s, json_each(s.events) j WHERE s.id != ? AND s.connection = ? AND s.state IN ('claimed', 'filed') AND json_extract(j.value, '$.id') = ? LIMIT 1");
   const refuseRow = (r: Pick<Row, "id" | "connection" | "agent" | "events">, why: string) => {
     for (const ev of JSON.parse(r.events) as SourceEvent[]) if (!heldElsewhere.get(r.id, r.connection, ev.id)) o.route(ev);
-    db.prepare("UPDATE summons SET state = 'refused' WHERE id = ?").run(r.id);
+    db.prepare("UPDATE summons SET state = 'refused', closed_at = ? WHERE id = ?").run(now(), r.id);
     log("summon not filed: its messages went to triage", { connection: r.connection, agent: r.agent, why });
   };
 
@@ -238,7 +241,7 @@ export function createSummon(o: {
       db.prepare("UPDATE summons SET posted = 1 WHERE id = ?").run(r.id);
     }
     await openFor(o.owner, t.id, id);
-    db.prepare("UPDATE summons SET state = CASE WHEN id = ? THEN 'filed' ELSE 'done' END WHERE id = ? OR (conv = ? AND agent = ? AND state IN ('filed', 'closed'))").run(r.id, r.id, r.conv, r.agent);
+    db.prepare("UPDATE summons SET state = CASE WHEN id = ? THEN 'filed' ELSE 'done' END, closed_at = CASE WHEN id = ? THEN NULL ELSE ? END WHERE id = ? OR (conv = ? AND agent = ? AND state IN ('filed', 'closed'))").run(r.id, r.id, now(), r.id, r.conv, r.agent);
     o.first?.(t.id);
     log("summoned", { connection: r.connection, agent: r.agent, task: t.identifier || t.id, reopened: t.deduplicated, owner: Boolean(r.owner), entry: r.entry ?? "", ms: now() - r.at });
   }
@@ -265,7 +268,7 @@ export function createSummon(o: {
     for (const { task, agent } of tasks) {
       const i = await o.owner("GET", `/api/issues/${encodeURIComponent(task)}`);
       if (i.status >= 500) throw new Error(`reading task ${task}: the control plane answered ${i.status}`);
-      if (i.status !== 200 || ["done", "cancelled"].includes(String(i.json?.status))) { db.prepare("UPDATE summons SET state = 'closed' WHERE task = ? AND agent = ? AND state = 'filed'").run(task, agent); closed.push(agent); continue; }
+      if (i.status !== 200 || ["done", "cancelled"].includes(String(i.json?.status))) { db.prepare("UPDATE summons SET state = 'closed', closed_at = ? WHERE task = ? AND agent = ? AND state = 'filed'").run(now(), task, agent); closed.push(agent); continue; }
       // Someone else's words never resume blocked work (a comment would reopen it): only the owner's do.
       if (!l.owner && i.json?.status === "blocked") { blocked = true; continue; }
       const label = a?.module ?? l.connection;
@@ -282,7 +285,10 @@ export function createSummon(o: {
     const named = reach ? (reach === "*" ? matchSummons(ev.text ?? "", roster()) : [reach]).filter((k) => closed.includes(k)) : [];
     for (const k of named) open(ev, l.conv, k, l.text, l.at, true);
     if (delivered || named.length) return void done(named.length ? "reopened" : "done");
-    const agent = !blocked && reach && (reach === "*" ? closed[0] ?? lastIn(l.conv) ?? targetOf(reach) : targetOf(reach));
+    // The newest teammate, whether the sweep has closed the rows yet or not: `lastIn` reads every closed and superseded row of the
+    // conversation in the same order, so the recipient never depends on when the sweep ran. `closed` here is only the agents this
+    // pass found finished; the newest of them may not be first.
+    const agent = !blocked && reach && (reach === "*" ? lastIn(l.conv) ?? targetOf(reach) : targetOf(reach));
     if (agent) {
       open(ev, l.conv, agent, l.text, l.at, true);
       return void done("reopened");
@@ -370,19 +376,31 @@ export function createSummon(o: {
         for (const l of db.prepare("SELECT * FROM summon_lines WHERE state = 'pending' ORDER BY id").all() as Line[]) {
           await forward(l).catch((e: Error) => log("summon follow-up failed; tried again next pass", { err: String(e.message).slice(0, 300) }));
         }
-        // A finished task closes its summons rows (once a minute): otherwise a row stays `filed` until the conversation's next
-        // message, holding that message for a task that has ended, and retention never prunes it.
+        // Once a minute the rows follow their task (both ways): a finished task closes its summons rows, so a row does not stay
+        // `filed` until the conversation's next message and retention prunes it; a task reopened in Paperclip puts its row back to
+        // `filed`, so the conversation reaches the reopened task instead of opening a new summons over it (which would reset a
+        // blocked task to todo).
         if (now() - swept >= SWEEP_MS) {
           swept = now();
-          for (const { task } of db.prepare("SELECT DISTINCT task FROM summons WHERE state = 'filed' AND task IS NOT NULL").all() as { task: string }[]) {
-            const i = await o.owner("GET", `/api/issues/${encodeURIComponent(task)}`).catch(() => ({ status: 0, json: {} }));
-            if (i.status === 404 || (i.status === 200 && ["done", "cancelled"].includes(String(i.json?.status)))) db.prepare("UPDATE summons SET state = 'closed' WHERE task = ? AND state = 'filed'").run(task);
+          // A task read once per pass: any it has a `filed` row for, and any whose `closed` row still holds its conversation (no
+          // newer summons of that teammate there), which is the only closed row a reopen could bring back.
+          // The row that holds a conversation is its newest for that teammate; an older closed row a newer summons superseded stays
+          // closed, or the conversation would forward to two tasks.
+          const current = (row: string) => `NOT EXISTS (SELECT 1 FROM summons n WHERE n.conv = ${row}.conv AND n.agent = ${row}.agent AND n.id > ${row}.id AND n.state != 'refused')`;
+          for (const task of db.prepare(`SELECT DISTINCT s.task AS task FROM summons s WHERE s.task IS NOT NULL AND (s.state = 'filed' OR (s.state = 'closed' AND ${current("s")}))`).all() as { task: string }[]) {
+            const i = await o.owner("GET", `/api/issues/${encodeURIComponent(task.task)}`).catch(() => ({ status: 0, json: {} }));
+            const status = i.status === 200 ? (typeof i.json?.status === "string" ? String(i.json.status) : undefined) : i.status === 404 ? "gone" : undefined;
+            if (!status) continue; // no answer this pass (the control plane's error): leave the row as it is
+            if (["done", "cancelled", "gone"].includes(status)) db.prepare("UPDATE summons SET state = 'closed', closed_at = ? WHERE task = ? AND state = 'filed'").run(swept, task.task);
+            else db.prepare(`UPDATE summons AS s SET state = 'filed', closed_at = NULL WHERE s.task = ? AND s.state = 'closed' AND ${current("s")}`).run(task.task);
           }
         }
         const t = now();
         db.prepare("DELETE FROM summon_events WHERE at < ?").run(t - KEEP_MS);
         db.prepare("DELETE FROM summon_lines WHERE state != 'pending' AND at < ?").run(t - KEEP_MS);
-        db.prepare("DELETE FROM summons WHERE state IN ('done', 'refused', 'closed') AND at < ?").run(t - ROWS_KEEP_MS);
+        // Retention counts from when the row closed, not from when the summons opened: a summons active for weeks keeps its
+        // last-teammate and thread link for the full period after its task finishes.
+        db.prepare("DELETE FROM summons WHERE state IN ('done', 'refused', 'closed') AND COALESCE(closed_at, at) < ?").run(t - ROWS_KEEP_MS);
         db.prepare("DELETE FROM summon_sends WHERE at < ?").run(t - ROWS_KEEP_MS);
       } finally { pumping = false; }
     },
