@@ -112,7 +112,7 @@ settings:
 connections:
   github:
     setup: "Open its setup on the board (#/setup/github) and press Connect GitHub."
-    guide: "AidenHQ's GitHub tools: live issue and PR state, reviews, checks, a failed job's log, organization Projects (v2) boards (roadmaps, status, iterations: `github_project_read`). For code, commits, releases and search use github_official; Glean's `code_search` finds code across repos. Read GitHub through your `github_*` tools or `gh` (both authenticated); anonymous calls share a small per-server budget."
+    guide: "AidenHQ's GitHub tools: live issue and PR state, reviews, checks, a failed job's log, organization Projects (v2) boards (roadmaps, status, iterations: `github_project_read`). For code, commits, releases and search use github_official; Glean's `code_search` finds code across repos. Read GitHub through your `github_*` tools, or `gh` where your session has it (both authenticated); anonymous calls share a small per-server budget."
     url: http://github:8086/mcp
     auth: github_service_key
     tools:
