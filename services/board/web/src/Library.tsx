@@ -6,7 +6,7 @@ import { HttpStatusError, SignInRequired, api } from "./api";
 import { useFlows } from "./SetupButton";
 import { SkeletonLines } from "./Skeleton";
 import { titleOf } from "../../src/library";
-import type { AuthorityLine, BrowseModule, LibraryNeed, LibraryPlan, LibraryTier } from "./types";
+import type { AuthorityLine, BrowseModule, LibraryNeed, LibraryPlan, LibrarySetting, LibraryTier } from "./types";
 import { Banner, Dialog, EmptyState, Field, Input, PageHeader, Section, Segmented, Tag, hueClass, safeHref, type TagTone } from "./ui";
 import { Monogram } from "./ui/Tile";
 import { usePoll } from "./settings-ui";
@@ -42,8 +42,9 @@ function useNeedTitle() {
 /** The entry a link names: its id, or `name@marketplace`. */
 const isEntry = (m: BrowseModule, key: string) => m.id === key || `${m.name}@${m.marketplace}` === key;
 const unmet = (m: BrowseModule) => (m.needs ?? []).filter((n) => !n.optional && !n.connected);
-/** Where Connect sends the owner, and the way back to this entry's dialog. */
-const connectHref = (n: LibraryNeed, entry: string) => `#/setup/${n.module}?return=library:${encodeURIComponent(entry)}`;
+/** Where Connect sends the owner, and the way back to this entry's dialog: a need that is off is turned on from its own entry first. */
+const connectHref = (n: LibraryNeed, entry: string) => (n.installed === false ? `#/fleet/library?entry=${encodeURIComponent(n.module)}` : `#/setup/${n.module}?return=library:${encodeURIComponent(entry)}`);
+const connectWord = (n: LibraryNeed) => (n.installed === false ? "Install" : "Connect");
 /** The recipe's schedule as the owner reads it. */
 const whenOf = (m: BrowseModule) => (m.schedule ? cap(m.schedule.trim()) : "");
 
@@ -181,7 +182,7 @@ function LibraryCard({ m, stage, onOpen }: { m: BrowseModule; stage?: Install; o
   ) : m.installed ? (
     <a className="btn" href={m.kind === "recipe" ? "#/tasks/scheduled" : `#/team/modules/${m.id}`}>{m.kind === "recipe" ? "Scheduled" : "Open"}</a>
   ) : missing.length ? (
-    <a className="btn" href={connectHref(missing[0]!, m.id)}>Connect {title(missing[0]!)} first</a>
+    <a className="btn" href={connectHref(missing[0]!, m.id)}>{connectWord(missing[0]!)} {title(missing[0]!)} first</a>
   ) : (
     <button className="btn primary" onClick={onOpen}>Install</button>
   );
@@ -237,14 +238,21 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
   const [problem, setProblem] = useState("");
   const [moved, setMoved] = useState(false);
   const plan = useRef(0);
-  const typed = (v: Record<string, string>) => Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x.trim()]).filter(([, x]) => x));
+  // Each value as its setting declares it: a list from comma-separated text, a number, or the text.
+  const kinds = useRef<Record<string, LibrarySetting["type"]>>({});
+  const typed = (v: Record<string, string>): Record<string, string | number | string[]> =>
+    Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x.trim()] as const).filter(([, x]) => x).map(([k, x]) => [k, kinds.current[k] === "list" ? x.split(",").map((s) => s.trim()).filter(Boolean) : kinds.current[k] === "number" && Number.isFinite(Number(x)) ? Number(x) : x]));
   // The plan is read with the settings typed so far; the install sends exactly those (the kernel plans again with them).
   const read = useCallback((v: Record<string, string> = {}) => {
     const mine = ++plan.current;
     const sent = typed(v);
     setState({ kind: "loading" });
     api.libraryPlan(m.id, Object.keys(sent).length ? sent : undefined).then(
-      (p) => mine === plan.current && setState(p.needsSettings ? { kind: "asked", settings: p.settingsNeeded } : { kind: "ready", plan: p, sent: JSON.stringify(sent) }),
+      (p) => {
+        if (mine !== plan.current) return;
+        for (const s of p.settingsNeeded) kinds.current[s.key] = s.type;
+        setState(p.needsSettings ? { kind: "asked", settings: p.settingsNeeded } : { kind: "ready", plan: p, sent: JSON.stringify(sent) });
+      },
       (e) => (e instanceof SignInRequired ? onSignIn() : mine === plan.current && setState({ kind: "error", message: (e as Error).message })),
     );
   }, [m.id, onSignIn]);
@@ -268,7 +276,7 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
     setBusy(true);
     setProblem("");
     try {
-      const sent = JSON.parse(state.sent) as Record<string, string>;
+      const sent = JSON.parse(state.sent) as Record<string, unknown>;
       const { change } = await api.libraryInstall(m.id, state.plan.digest, Object.keys(sent).length ? sent : undefined);
       (onFiled(change.identifier), setRetrying(false));
     } catch (e) {
@@ -336,7 +344,7 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
                 ))}
               </section>
             )}
-            {missing.length > 0 && <Banner tone="warn">Connect {missing.map(title).join(" and ")} first: this reads from {missing.length > 1 ? "them" : "it"}.</Banner>}
+            {missing.length > 0 && <Banner tone="warn">{connectWord(missing[0]!)} {missing.map(title).join(" and ")} first: this reads from {missing.length > 1 ? "them" : "it"}.</Banner>}
             {needsBox && firstSerious && (
               <label className="lib-understand">
                 <input type="checkbox" checked={ticked} onChange={(e) => setTicked(e.target.checked)} />
@@ -356,7 +364,7 @@ function Footer({ m, stage, onRetry, busy, ready, stale, missing, title, onClose
   return (
     <>
       <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
-      {missing ? <a className="btn primary" href={connectHref(missing, m.id)}>Connect {title(missing)} first</a> : <button className="btn primary" disabled={!ready} onClick={() => void install()}>{busy ? "Installing…" : stale ? "Continue" : "Install"}</button>}
+      {missing ? <a className="btn primary" href={connectHref(missing, m.id)}>{connectWord(missing)} {title(missing)} first</a> : <button className="btn primary" disabled={!ready} onClick={() => void install()}>{busy ? "Installing…" : stale ? "Continue" : "Install"}</button>}
     </>
   );
 }

@@ -20,7 +20,7 @@ const rows = [
   recipe("inbox-zero", { needs: [{ module: "google", optional: false, connected: false }] }),
   recipe("topic-watch"),
 ];
-const TOPICS = { key: "topics", title: "Topics to watch", help: "", required: true };
+const TOPICS = { key: "topics", title: "Topics to watch", help: "", required: true, type: "list" };
 const plan = (digest: string) => ({
   entry: "competitor-watch@library", digest, tuple: { url: "https://github.com/marta-k/competitor-watch.git", path: "", sha: "0123456789abcdef0123456789abcdef01234567" },
   authority: { lines: [{ text: "Posts messages to a Slack channel as you.", class: "serious" }, { text: "Messages you in Telegram.", class: "plain" }], agents: [], services: [], secrets: [], writes: [], routines: [] },
@@ -106,7 +106,7 @@ describe("the Library", () => {
     expect(dialog().textContent).toContain("What it can do");
     await act(async () => installButton().click());
     await settle();
-    expect(sent.find((s) => s.path === "/api/library/install")?.body).toEqual({ entry: "topic-watch", digest: "t1", settings: { topics: "stablecoins" } });
+    expect(sent.find((s) => s.path === "/api/library/install")?.body).toEqual({ entry: "topic-watch", digest: "t1", settings: { topics: ["stablecoins"] } });
   });
 
   it("a recipe whose connection is missing offers Connect it first, with the way back to its dialog", async () => {

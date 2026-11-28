@@ -696,7 +696,7 @@ export function createSettingsChanges(d: SettingsDeps) {
       if (!([v].flat().every((x) => ["string", "number", "boolean"].includes(typeof x) && (typeof x !== "string" || (x.length <= 500 && plain(x)))) && (!Array.isArray(v) || v.length <= 50))) refuse(`${k}: plain values only`);
     }
     // Its settings with no default, asked in the dialog; a required one the instance doesn't set yet must be given first.
-    const settingsNeeded = Object.entries<Dict>(row.settings ?? {}).filter(([k, x]) => !has(x, "default") && !/token|secret|password/i.test(k) && !src.catalog.some((m) => m !== row && has(m.settings, k))).map(([key, x]) => ({ key, title: String(x.title ?? key), help: String(x.doc ?? ""), required: x.required === true }));
+    const settingsNeeded = Object.entries<Dict>(row.settings ?? {}).filter(([k, x]) => !has(x, "default") && !/token|secret|password/i.test(k) && !src.catalog.some((m) => m !== row && has(m.settings, k))).map(([key, x]) => ({ key, title: String(x.title ?? key), help: String(x.doc ?? ""), required: x.required === true, type: x.type === "array" ? ("list" as const) : typeof x.min === "number" || typeof x.max === "number" || x.whole === true ? ("number" as const) : ("text" as const) }));
     const changes: Change[] = [{ kind: "module", name: String(entry), on: true, ...(listed ? { sha: listed } : {}) }];
     checkTyped(changes[0], src);
     const typed: Change[] = [...changes, ...Object.entries(values).map(([key, value]) => ({ kind: "setting", key, value }))];

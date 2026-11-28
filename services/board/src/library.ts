@@ -13,6 +13,8 @@ export interface LibraryNeed {
   module: string;
   title?: string;
   optional: boolean;
+  /** Off on this instance: the owner turns it on (its Library entry) before connecting it. */
+  installed?: boolean;
   connected: boolean;
 }
 /** The library row the board serves (GET /api/modules/browse), as far as Scheduled and the suggestions read it. */

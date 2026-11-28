@@ -905,7 +905,7 @@ export interface AuthorityLine {
   class: "serious" | "notable" | "plain";
 }
 /** A setting with no default: asked in the install dialog. */
-export interface LibrarySetting { key: string; title: string; help: string; required: boolean }
+export interface LibrarySetting { key: string; title: string; help: string; required: boolean; /** How the typed text is sent: a list (comma-separated), a number, or the text. */ type: "list" | "number" | "text" }
 /** The kernel's install plan of a catalog entry (GET /api/library/plan): what it hands out, serious lines first. */
 export type LibraryPlan =
   | { entry: string; needsSettings: true; settingsNeeded: LibrarySetting[] }

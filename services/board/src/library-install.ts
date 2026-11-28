@@ -93,6 +93,8 @@ export function createLibrary(d: {
     for (const [key, value] of d.store.metaWithPrefix(KEY)) {
       let k: Kept;
       try { k = JSON.parse(value); } catch { continue; }
+      // An install that went live and was turned off since is over: the entry installs again from its plan.
+      if (k.resumed && !onNow(key.slice(KEY.length))) continue;
       const { stage: _s, ...s } = await stateOf(k);
       out[key.slice(KEY.length)] = { ...s, identifier: k.change?.identifier ?? k.identifier ?? "" };
     }

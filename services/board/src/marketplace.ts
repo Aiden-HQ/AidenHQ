@@ -72,8 +72,8 @@ export function browseModules(catalog: Entry[], q: string, kind: string, connect
         ...(recipe(m) ? { ...(m.group ? { group: m.group } : {}), ...(m.sample ? { sample: m.sample } : {}), ...(m.schedule ? { schedule: m.schedule } : {}) } : {}),
         needs: (m.needs ?? []).map((n) => {
           const module = n.replace(/\?$/, "");
-          const label = catalog.find((x) => x.name === module)?.label;
-          return { module, ...(label ? { title: label } : {}), optional: n.endsWith("?"), connected: connected(module) };
+          const row = catalog.find((x) => x.name === module);
+          return { module, ...(row?.label ? { title: row.label } : {}), optional: n.endsWith("?"), installed: Boolean(row?.enabled), connected: connected(module) };
         }),
         installed: Boolean(m.enabled),
         ...(installs[moduleId(m)] ? { install: installs[moduleId(m)] } : {}),

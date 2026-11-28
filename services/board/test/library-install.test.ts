@@ -23,7 +23,7 @@ function setup({ lost = false } = {}) {
     pc: { routine: async (id: string) => routines[id]!, request: (async (_m: string, path: string, body: { status?: string }) => { patched.push(path); const id = path.split("/").pop()!; if (body?.status && routines[id]) routines[id]!.status = body.status; }) as never },
     log: { info: () => {}, warn: () => {} },
   });
-  return { lib, store, routines, patched, filings: () => filings, release, applied: () => (outcome = "applied") };
+  return { lib, store, routines, patched, filings: () => filings, release, applied: () => (outcome = "applied"), off: () => (outcome = null) };
 }
 
 describe("library install", () => {
@@ -66,5 +66,8 @@ describe("library install", () => {
     t.routines["r-1"]!.status = "paused";
     await t.lib.reconcile();
     expect(t.routines["r-1"]!.status).toBe("paused");
+    // Turned off since: its finished install no longer shows, so the Library offers Install again.
+    t.off();
+    expect((await t.lib.states())["pr-digest@library"]).toBeUndefined();
   });
 });
