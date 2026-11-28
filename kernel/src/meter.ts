@@ -52,7 +52,8 @@ export function createMeter({ db, cfg, gateway, log, holdUsd = METERED_HOLD_USD 
     // The engine's budget is in whole cents: a hold below one would start the run without one. The rest of the limit is too little.
     if (h.usd < 0.01) {
       g.settleHold(h.key, { input: 0, cached: 0, output: 0, costUsd: 0, model });
-      throw new JobError(429, "over-cap", "less than a cent is left under the spend limits");
+      // A 503, as for calls in flight holding the rest: the job is tried again on a later tick (the cap itself refuses with a 402).
+      throw new JobError(503, "spend-held", "less than a cent is left under the spend limits for now");
     }
     const hold: Hold = { key: h.key, usd: h.usd, model, who, base };
     db.prepare("UPDATE jobs SET hold = ? WHERE id = ?").run(JSON.stringify(hold), id);

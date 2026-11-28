@@ -116,7 +116,8 @@ async function drive(p: Proc, content: Block[], o: { signal: AbortSignal; end: n
 export function askOf(body: Record<string, unknown>): { ask: Ask; shape: Shape } {
   const model = String(body.model ?? "");
   if (!MODELS.some((m) => m.id === model)) throw new ProviderError("unsupported", `Claude on a plan runs ${MODELS.map((m) => m.id).join(", ")}, not ${model}`, { param: "model" });
-  const tools = (Array.isArray(body.tools) ? body.tools : []) as Record<string, unknown>[];
+  // A hosted web search (Codex asks for one by default) has nothing behind it here: the call goes on without it.
+  const tools = ((Array.isArray(body.tools) ? body.tools : []) as Record<string, unknown>[]).filter((t) => !/^web_search/.test(String(t.type)));
   if (tools.some((t) => t.type !== "function" || typeof t.name !== "string")) throw new ProviderError("unsupported", "Claude on a plan takes function tools only", { param: "tools" });
   const fmt = ((body.text as { format?: Record<string, unknown> } | undefined)?.format ?? {}) as { type?: string; schema?: object };
   const ask: Ask = {
