@@ -34,7 +34,9 @@ export function checksFile(file: string): () => Record<string, Check> {
  * How long finishing waits for a write still in the AI review (or approved, about to run) to settle, before refusing: inside the
  * tasks module's 20 s call to the control plane, so the agent gets the answer, never a timeout it would retry.
  */
-const SETTLE_MS = 12_000;
+const SETTLE_MS = 10_000;
+/** A write record still on its way: in the AI review, approved and about to run, or running. */
+const IN_FLIGHT = ["review", "approved", "claimed"];
 
 export function createChecks({ db, registry, owner, secret, resolver, pending = () => [], state = () => undefined, settleMs = SETTLE_MS, localChanges = async () => [], log = () => {} }: {
   db: DatabaseSync; registry: () => Record<string, Check>; owner: Api; secret: (n: string) => string; resolver: Resolver;
@@ -56,20 +58,21 @@ export function createChecks({ db, registry, owner, secret, resolver, pending = 
 
   /** The finish gate for one task: returns when it may close, throws the refusal otherwise. */
   async function finish(ref: string): Promise<void> {
+    const until = Date.now() + settleMs;
     const i = await issue(ref);
     let undecided = pending(i.id);
-    // A write the AI is still reviewing (a reply just filed) settles in seconds: finishing waits for it rather than refusing, so
-    // the agent finishes once. One the owner must decide refuses at once.
+    // A write the AI is still reviewing (a reply just filed) settles in seconds: finishing waits for it to review and run rather
+    // than refusing, so the agent finishes once. One the owner must decide refuses at once.
     const waited = undecided.map((r) => r.id);
-    for (const until = Date.now() + settleMs; undecided.length && undecided.every((r) => r.state === "review" || r.state === "approved") && Date.now() < until;) {
-      await new Promise((ok) => setTimeout(ok, 1000));
-      undecided = pending(i.id);
-    }
-    const rejected = undecided.length ? [] : waited.filter((id) => ["rejected", "stale"].includes(state(id) ?? ""));
-    if (rejected.length) throw fail(409, "refused", `${rejected.join(", ")} on ${i.identifier ?? i.id} was rejected while finishing: its reason is on the task. Fix what it names and file it again, then finish once it has run.`);
-    // Only the AI review left (it outlasted the wait): its outcome comes as a comment on the task and wakes the agent.
-    if (undecided.length && undecided.every((r) => r.state === "review" || r.state === "approved")) {
-      throw fail(409, "refused", `${undecided.map((r) => `${r.id} (${r.kind})`).slice(0, 10).join(", ")} on ${i.identifier ?? i.id} is still in its AI review. End this turn: its outcome comes as a comment on the task and wakes you, and you finish then, once it has run.`);
+    const inFlight = () => waited.filter((id) => IN_FLIGHT.includes(state(id) ?? ""));
+    if (undecided.every((r) => r.state !== "owner")) while (inFlight().length && Date.now() < until) await new Promise((ok) => setTimeout(ok, 500));
+    undecided = pending(i.id);
+    const ended = waited.filter((id) => ["rejected", "stale", "failed"].includes(state(id) ?? ""));
+    if (ended.length) throw fail(409, "refused", `${ended.join(", ")} on ${i.identifier ?? i.id} was rejected or failed while finishing: its outcome is on the task. Fix what it names and file it again, then finish once it has run.`);
+    // Only the AI review or the run left (it outlasted the wait): its outcome comes as a comment on the task and wakes the agent.
+    const flying = inFlight();
+    if (flying.length && undecided.every((r) => r.state !== "owner")) {
+      throw fail(409, "refused", `${flying.slice(0, 10).join(", ")} on ${i.identifier ?? i.id} is still in its AI review or running. End this turn: its outcome comes as a comment on the task and wakes you, and you finish then, once it has run.`);
     }
     if (undecided.length) {
       const named = undecided.slice(0, 10).map((r) => `${r.id} (${r.kind})`).join(", ");

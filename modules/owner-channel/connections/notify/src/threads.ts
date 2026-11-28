@@ -27,6 +27,9 @@ export function taskForNotify(
  * nothing later does.
  */
 export function ownerVia(description: string | null | undefined, comments: { body: string; authorType?: string | null }[]): "board" | "telegram" | "slack" | undefined {
+  // A summoned task (the kernel's `summon:` source) answers in the owner's conversation it was summoned in, never in their
+  // channel with the agents: the owner's words on it are labelled by that conversation's module, not by where they talk to us.
+  if (/<!--\s*source:summon:\S+\s*-->/.test(description ?? "")) return undefined;
   const from = (t: string) => (/^\[telegram/.test(t) ? "telegram" : /^\[slack/.test(t) ? "slack" : "board");
   for (let i = comments.length - 1; i >= 0; i--) {
     const c = comments[i]!;

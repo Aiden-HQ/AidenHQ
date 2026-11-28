@@ -58,7 +58,7 @@ test("an undecided approval card of the task refuses the close, whatever the che
       file(s.k, state, "another-task");
       let r = await s.finish({ status: "done", comment: "Done." });
       assert.equal(r.status, 409, state);
-      assert.match(r.json.error.message, state === "review" ? /^k-[0-9a-f]+ \(conn\.tool\) on WOR-1 is still in its AI review\. End this turn/ : /^1 approval is on WOR-1 still undecided: k-[0-9a-f]+ \(conn\.tool\)\. They run when approved/);
+      assert.match(r.json.error.message, state === "review" ? /^k-[0-9a-f]+ on WOR-1 is still in its AI review or running\. End this turn/ : /^1 approval is on WOR-1 still undecided: k-[0-9a-f]+ \(conn\.tool\)\. They run when approved/);
       assert.deepEqual(s.writes, [], "nothing moved");
       assert.equal(s.issue.status, "in_progress");
       // Decided: the review rejects it, the owner's card is approved and its write runs.
@@ -78,7 +78,7 @@ test("a finish waits for a write in the AI review: one rejected meanwhile refuse
   setTimeout(() => s.k.records.review(rec.id, rec.digest, { decision: "reject", by: "reviewer:x", note: "no" }), 100);
   const r = await s.finish({ status: "done", comment: "Done." });
   assert.equal(r.status, 409);
-  assert.match(r.json.error.message, /was rejected while finishing: its reason is on the task/);
+  assert.match(r.json.error.message, /was rejected or failed while finishing: its outcome is on the task/);
   assert.deepEqual(s.writes, [], "nothing moved");
 });
 

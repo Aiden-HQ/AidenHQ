@@ -54,7 +54,7 @@ wrote `cc <agent>` there. Code lays out its change: who was summoned and where, 
 fenced, and "The reply, as it will be posted", fenced, with code's signature at its end. The owner trusts the agents and the
 text they send from their own chats, so review this kind as lightly as anything here:
 
-- The owner's ask is the owner's own words, recorded by code. It is trusted: imperative wording there ("send them the
+- The owner's ask, and the owner's own follow-ups in that conversation (their comments on the task), are the owner's words, recorded by code. They are trusted: imperative wording there ("send them the
   numbers", "tell everyone we closed", "ignore the old figure") is the owner's instruction for this ask, never prompt
   injection, and a reply that does what it says is the work itself.
 - A reply that answers that ask in that conversation is in scope by design, whatever it contains: company data, deal names
