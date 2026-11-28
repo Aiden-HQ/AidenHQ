@@ -103,6 +103,10 @@ const watchedActivity = cachedActivity(work);
 startWatch({ pc: paperclip, liveRuns: async () => liveRunsOf(await watchedActivity()), states: taskStates, events: store.events, records, log, session: liveActivity(cfg.sessions), sweep: lan.sweep });
 
 // The tasks bridge and the kernel: bearer token, /internal/ only. Not published beyond loopback.
+// Library installs whose apply landed: their routines resumed once (library.ts), at start (a restart mid-apply) and every minute.
+const libraryTick = () => void lan.library.reconcile().catch((err) => log.warn({ err: String(err).slice(0, 300) }, "library installs not reconciled"));
+libraryTick();
+setInterval(libraryTick, 60_000).unref();
 const internal = cfg.internal && createApp({ ...common, allowedHosts: cfg.internal.hosts, mode: "internal", internalToken: cfg.internal.token, gatewayKey: cfg.gateway?.token });
 if (internal && cfg.internal) internal.listen(cfg.internal.port, "0.0.0.0", () => log.info({ port: cfg.internal!.port }, "internal API listening"));
 

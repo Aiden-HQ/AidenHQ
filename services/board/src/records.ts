@@ -137,6 +137,10 @@ export type Records = {
   sharePreview(b: { module: string; repo: string; ref: string }): Promise<unknown>;
   /** The owner's board save of a share preview on his settings task, filed and decided as his account. Throws as settingsChange does. */
   share(task: string, change: Record<string, unknown>, credential?: SettingsCredential): Promise<{ record: string; tier: number; state: string }>;
+  /** A catalog entry's install plan (kernel settings-change.ts libraryPlan): what it hands out, its tuple and digest. Throws the kernel's reason (`refused` on a 4xx). */
+  libraryPlan(entry: string): Promise<unknown>;
+  /** The owner's install of a plan on his settings task, filed and decided as his account. Throws as settingsChange does; `status` 409 when the plan moved. */
+  install(task: string, change: Record<string, unknown>, credential?: SettingsCredential): Promise<{ record: string; tier: number; state: string }>;
   /** A module's own check of settings about to be filed (module.yaml `validate:`, kernel/src/module-validate.ts). Throws the kernel's reason. */
   validate(module: string, settings: Record<string, unknown>): Promise<Validation>;
   /** A card's "Explain" (explain.ts): the record whole and its task's request chain. Throws the kernel's answer (404 for no such record). */
@@ -246,8 +250,14 @@ export function kernelRecords(k: { url: string; token: string } | undefined, log
     const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     // The backplane's refusal is { error: { code, type, message } }.
     const err = j.error as { message?: unknown } | string | undefined;
-    if (!res.ok) throw Object.assign(new Error(String((typeof err === "object" ? err?.message : err) ?? j.message ?? `the kernel answered ${res.status}`)), { refused: res.status < 500 });
+    if (!res.ok) throw Object.assign(new Error(String((typeof err === "object" ? err?.message : err) ?? j.message ?? `the kernel answered ${res.status}`)), { refused: res.status < 500, status: res.status });
     return j;
+  };
+  const libraryPlan: Records["libraryPlan"] = (entry) => post("/v1/library/plan", { entry }, 180_000);
+  const install: Records["install"] = async (task, change, credential) => {
+    const { kind: _kind, ...rest } = change;
+    const j = await post("/v1/library/install", { task, ...rest, ...(credential ? { credential } : {}) }, 240_000);
+    return { record: String(j.record), tier: Number(j.tier), state: String(j.state) };
   };
   const sharePreview: Records["sharePreview"] = (b) => post("/v1/modules/share/preview", b, 120_000);
   const share: Records["share"] = async (task, change, credential) => {
@@ -279,5 +289,5 @@ export function kernelRecords(k: { url: string; token: string } | undefined, log
     const [r] = ((await res.json()) as { records: KernelRecord[] }).records;
     return r ? recordApproval(r) : undefined;
   };
-  return { list, live, allOf, one, connectionHealth, connectionOk, explain: explainOf, advisories, settingsChange, sharePreview, share, validate };
+  return { list, live, allOf, one, connectionHealth, connectionOk, explain: explainOf, advisories, settingsChange, sharePreview, share, libraryPlan, install, validate };
 }

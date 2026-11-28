@@ -21,6 +21,9 @@ const MODEL = z.string().regex(/^[A-Za-z0-9~][\w./~:@-]{0,119}$/);
 /** Handbook text: Markdown without control characters but tab and newlines. */
 const TEXT = (max: number) => z.string().max(max).regex(/^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/);
 const SCHEDULE = z.object({ cron: z.string().regex(/^[0-9*/,\- ]{9,100}$/), timezone: z.string().regex(/^[A-Za-z_]+(\/[A-Za-z0-9_+\-]+){0,2}$|^UTC$/).optional(), label: z.string().max(60).regex(/^[^\x00-\x1f\x7f$]*$/).optional() }).strict();
+// An install from the Library (kernel settings-change.ts install): the owner's save of one plan, bound to its digest; the kernel
+// plans it again and writes the module on (a third-party one pinned at its listed commit) with the settings asked in the dialog.
+export const InstallSchema = z.object({ kind: z.literal("install"), entry: z.string().regex(NAME_Q), digest: z.string().regex(/^[0-9a-f]{64}$/), settings: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,60}$/), z.union([z.string().max(500), z.number(), z.boolean(), z.array(z.string().max(500)).max(50)])).optional() }).strict();
 export const ChangeSchema = z.discriminatedUnion("kind", [
   // A setting a module declares `type: object` takes a whole map (settings.code_review); one it declares `entry:` takes a list whose entries may be maps (maintainer_repos). checkChange holds each to its declaration.
   z.object({ kind: z.literal("setting"), key: KEY, value: z.union([SCALAR, z.array(z.union([z.string().max(200), z.number().finite(), z.record(z.string(), z.unknown())])).max(50), z.record(z.string(), z.unknown())]) }).strict(),
@@ -46,11 +49,13 @@ export const ChangeSchema = z.discriminatedUnion("kind", [
   // A local module shared to a public repo (docs/design/sharing.md): the owner's save of one preview, bound to its digest,
   // source commit, repo, ref and base tip. The kernel exports it again and files it as his own github.publish_module.
   z.object({ kind: z.literal("share"), module: NAME, repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/), ref: z.string().regex(/^(?!-)(?!.*\.\.)[\w./-]{1,200}$/), source: SHA, base: SHA, digest: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
+  InstallSchema,
 ]);
 export const ChangesSchema = z.object({ changes: z.array(ChangeSchema).min(1).max(10) }).strict();
 /** A share's preview request: which local module, to which repo and branch. */
 export const SharePreviewSchema = z.object({ module: NAME, repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/), ref: z.string().regex(/^(?!-)(?!.*\.\.)[\w./-]{1,200}$/) }).strict();
 export type Change = z.infer<typeof ChangeSchema>;
+export type InstallChange = z.infer<typeof InstallSchema>;
 
 interface Catalog {
   name: string;
@@ -122,7 +127,7 @@ export function catalogModule(catalog: Catalog[], id: string, on = true): Catalo
 /** The change, checked; throws ChangeRefused with a reason the owner can act on. */
 export function checkChange(ch: Change, compiled: Compiled | null, catalog: Catalog[]): Change {
   // The kernel checks a share whole (the export again, at the previewed source).
-  if (ch.kind === "share") return ch;
+  if (ch.kind === "share" || ch.kind === "install") return ch;
   if (!compiled) throw new ChangeRefused("the board can't read the compiled config yet");
   if (ch.kind === "setting") {
     if (/token|secret|password/i.test(ch.key)) throw new ChangeRefused(`${ch.key} is a secret: secrets live in the vault, not in settings`);
@@ -253,6 +258,7 @@ export function describe(ch: Change, compiled: Compiled | null): string {
   if (ch.kind === "pin") return ch.sha ? `pin the ${ch.name} module at ${ch.sha.slice(0, 12)}` : `the ${ch.name} module follows its marketplace`;
   if (ch.kind === "marketplace") return `${ch.op} the ${ch.name} marketplace${ch.source ? ` (${ch.source.repo})` : ""}${ch.sha ? ` at ${ch.sha.slice(0, 12)}` : ""}`;
   if (ch.kind === "share") return `share the ${ch.module} module to ${ch.repo} (${ch.ref})`;
+  if (ch.kind === "install") return `install ${ch.entry} from the Library`;
   if (ch.kind === "routine") return `routine ${compiled?.routines?.[ch.routine]?.title ?? ch.routine}: ${ch.field} → ${ch.field === "schedules" ? ch.value.map((x) => x.label ?? x.cron).join(", ") || "none" : ch.value ?? "the agent's model"}`;
   const name = compiled?.agents?.[ch.agent]?.name ?? ch.agent;
   if (ch.kind === "rules") return `${name}'s rules${ch.text.trim() ? "" : " cleared"}`;
