@@ -51,8 +51,15 @@ const projects = new Map<string, { at: number; names: Map<string, string> }>();
 
 const db = new DatabaseSync(env("SEARCH_DB", "/data/search.db"));
 db.exec("PRAGMA journal_mode = WAL");
+/** Whether an embedding model is reachable, read from the gateway every minute (a failed read keeps the last answer). */
+let embeddings = false;
+const readEmbeddings = () => void fetch(`${env("GATEWAY_URL", "http://10.231.0.1:8201")}/api/v1/provider`, { headers: { authorization: `Bearer ${file("GATEWAY_KEY_FILE")}` }, signal: AbortSignal.timeout(10_000) })
+  .then(async (r) => { if (!r.ok) throw new Error(`the gateway answered ${r.status}`); embeddings = (await r.json() as { embeddings?: unknown }).embeddings === true; })
+  .catch((e: Error) => log("provider read failed", { err: String(e.message).slice(0, 200) }));
+readEmbeddings();
+setInterval(readEmbeddings, 60_000);
 const search = createSearch({
-  db, sql, log,
+  db, sql, log, embeddings: () => embeddings,
   migrate: async (ddl) => { sql(); await store!.migrate(ddl); },
   models: gatewayModels({ url: env("GATEWAY_URL", "http://10.231.0.1:8201"), token: () => file("GATEWAY_KEY_FILE"), model: SEARCH_MODEL, threshold: SEARCH_THRESHOLD, summaries: () => env("SEARCH_SUMMARIES") === "on" }),
   facts: (since) => kernel(`/v1/facts${since === undefined ? "" : `?since=${since}`}`),

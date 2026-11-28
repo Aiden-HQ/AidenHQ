@@ -95,13 +95,15 @@ export type Models = {
 /** The kernel's fact log after a seq (GET /v1/facts): without `since`, none and its tail. */
 export type FactLog = (since?: number) => Promise<{ facts: { seq: number; type: string; task: string | null }[]; tail: number }>;
 
-export function createSearch({ db, sql, migrate, facts, cp, local, agentName, projectName, models, log = () => {}, now = Date.now, reconcileTimeoutMs = RECONCILE_TIMEOUT_MS }: {
+export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, agentName, projectName, models, log = () => {}, now = Date.now, reconcileTimeoutMs = RECONCILE_TIMEOUT_MS }: {
   /** The service's own SQLite: the dirty queue and the cursors. */
   db: DatabaseSync;
   /** The warehouse as src_tasks; undefined while it can't be (no warehouse, no password): search is then unavailable. */
   sql: () => Sql | undefined;
   /** Runs the table's DDL once (SourceStore.migrate: under its advisory lock). */
   migrate: (ddl: string) => Promise<void>;
+  /** Whether an embedding model is reachable (the gateway's GET /api/v1/provider). False: no embed call, no vectors awaited, keyword search only. */
+  embeddings: () => boolean;
   facts: FactLog;
   /**
    * The control plane as the owner. `issue`: null when it answers 404 (gone); throws on any other failure. `recent`: the
@@ -222,7 +224,7 @@ export function createSearch({ db, sql, migrate, facts, cp, local, agentName, pr
     const ehash = embedHash(doc, m.model);
     const keep = Boolean(prev?.has && prev.embed_hash === ehash);
     let embedding: number[] | null = null;
-    if (!keep) embedding = await m.embed([embedText(doc)], 30_000).then((v) => v[0]!, (e: Error) => (log("search embed failed", { task, err: e.message.slice(0, 200) }), null));
+    if (!keep && embeddings()) embedding = await m.embed([embedText(doc)], 30_000).then((v) => v[0]!, (e: Error) => (log("search embed failed", { task, err: e.message.slice(0, 200) }), null));
     const closed = issue.status === "done" || issue.status === "cancelled";
     const wrote = await write(s, gen, {
       task_id: task, identifier: issue.identifier ?? null, title: issue.title ?? null, status: issue.status ?? null,
@@ -234,13 +236,24 @@ export function createSearch({ db, sql, migrate, facts, cp, local, agentName, pr
       embedding: vec(embedding), deleted: false,
     }, keep);
     if (!wrote) return stale(s, task);
-    return (keep || embedding) && !unsummarized ? "ok" : "retry";
+    // A row left without a vector because no model was reachable: the next poll requeues the vectors once one is.
+    if (!keep && !embedding && !embeddings()) setMeta("embeddings", "0");
+    return (keep || embedding || !embeddings()) && !unsummarized ? "ok" : "retry";
   }
   /** A write the stored row refused: the counter moves past its generation. */
   async function stale(s: Sql, task: string): Promise<"stale"> {
     const g = Number((await s.query("SELECT gen FROM src_tasks.task_search WHERE task_id = $1", [task])).rows[0]?.gen ?? 0);
     tx(() => { if (Number(getMeta("gen") ?? 0) < g) setMeta("gen", String(g)); });
     return "stale";
+  }
+
+  /** Rows written without a vector while no embedding model was reachable are rebuilt once when one is (behind live changes). */
+  async function requeueVectors(s: Sql) {
+    const on = embeddings();
+    if (!on) return void (getMeta("embeddings") === "1" && setMeta("embeddings", "0"));
+    if (getMeta("embeddings") === "1") return;
+    const ids = (await s.query("SELECT task_id FROM src_tasks.task_search WHERE embedding IS NULL AND NOT deleted")).rows as { task_id: string }[];
+    tx(() => { for (const r of ids) markIn(r.task_id, 0, true); setMeta("embeddings", "1"); });
   }
 
   let working = false, polling = false, unready = "";
@@ -261,6 +274,7 @@ export function createSearch({ db, sql, migrate, facts, cp, local, agentName, pr
         unready = err;
         return undefined;
       }
+      await requeueVectors(s);
       await edits(s);
       return s;
     } finally {
@@ -363,9 +377,11 @@ export function createSearch({ db, sql, migrate, facts, cp, local, agentName, pr
     if (!terms.length) return { hits: [], recent: [], done: [], next: null, semantic: true };
     const m = models();
     // A later page keeps its first page's mode (`keyword`: that one was keyword only), so a cursor never skips meaning hits:
-    // a later page whose embedding fails is refused (the board asks again) rather than answered by keywords alone.
-    const v = o.keyword ? null : await m.embed([q.slice(0, 2000)], QUERY_EMBED_MS).then((x) => x[0]!, (e: Error) => (log("search query embed failed", { err: String(e.message).slice(0, 200) }), null));
-    if (o.after && !o.keyword && !v) throw Object.assign(new Error("meaning search failed on a later page; ask again"), { status: 503 });
+    // a later page whose embedding fails is refused (the board asks again) rather than answered by keywords alone. Without an
+    // embedding model every page is keyword only and none is refused.
+    const emb = embeddings();
+    const v = o.keyword || !emb ? null : await m.embed([q.slice(0, 2000)], QUERY_EMBED_MS).then((x) => x[0]!, (e: Error) => (log("search query embed failed", { err: String(e.message).slice(0, 200) }), null));
+    if (o.after && !o.keyword && emb && !v) throw Object.assign(new Error("meaning search failed on a later page; ask again"), { status: 503 });
     const rows = (await s.query(`WITH q AS (
         SELECT (SELECT string_agg(phrase, ' & ' ORDER BY ord)::tsquery FROM (
                   SELECT ord, '(' || string_agg(w, ' <-> ' ORDER BY tok) FILTER (WHERE NOT compound) || ' | ' || string_agg(w, ' <-> ' ORDER BY tok) || ')' AS phrase
