@@ -483,6 +483,30 @@ test("a red required job is re-run once per head before its task is woken; still
   assert.match(c.woke[0].text, /pull\/6: required checks are red at head h6: `test`, `lint`/);
 });
 
+// The gate fails a head on every conclusion in github's FAILING set, not `FAILURE` alone: a timed-out job is the very transient
+// one re-run recovers, and `rerunRed` must ask for it as it does for a failure.
+test("a required job that timed out is re-run once like a failure, never woken for", async (t) => {
+  const c = await rig(t, { redRerun: true });
+  const timedOut = { state: "FAILURE", contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", databaseId: 77, name: "test", status: "COMPLETED", conclusion: "TIMED_OUT", checkSuite: { workflowRun: { databaseId: 500 } } }] } };
+  c.set([c.agentPr(20, { commits: { nodes: [{ commit: { statusCheckRollup: timedOut } }] } })]);
+  await c.watch.tick(); await c.watch.tick();
+  assert.equal(c.gh.filter((g) => g === "POST /repos/acme/app/actions/runs/500/rerun-failed-jobs").length, 1, "the timed-out job's run is re-run once");
+  assert.equal(c.woke.length, 0, "no fix wake while the re-run is reposted");
+});
+
+// A red commit status has no job behind it: a status red anywhere on the head must not turn a red job into "nothing to
+// re-run", which woke the task without the promised re-run. Only red check runs decide the re-run; the status stays the code's.
+test("a red status beside a red job does not prevent the job's re-run", async (t) => {
+  const c = await rig(t, { redRerun: true });
+  const job = { __typename: "CheckRun", databaseId: 77, name: "test", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { workflowRun: { databaseId: 500 } } };
+  const advisory = { __typename: "StatusContext", id: "st1", context: "ci/advisory", state: "FAILURE", createdAt: "2026-11-28T15:00:00Z" };
+  const rollup = { state: "FAILURE", contexts: { pageInfo: { hasNextPage: false }, nodes: [job, advisory] } };
+  c.set([c.agentPr(21, { commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } })]);
+  await c.watch.tick(); await c.watch.tick();
+  assert.equal(c.gh.filter((g) => g === "POST /repos/acme/app/actions/runs/500/rerun-failed-jobs").length, 1, "the job's run is re-run despite the red status");
+  assert.equal(c.woke.length, 0, "no fix wake while the re-run is reposted");
+});
+
 // A check run GitHub left in_progress while its Actions job finished: the job is re-run at its source, once per head, so
 // GitHub reposts the check run the merge gate reads. These use check run 77 (redChecks' databaseId) with its job completed.
 const stuckChecks = (databaseId = 77) => ({ state: "PENDING", contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", id: `CR_${databaseId}`, databaseId, name: "image-changes", status: "IN_PROGRESS", conclusion: null, checkSuite: { workflowRun: { databaseId: 500 } } }] } });

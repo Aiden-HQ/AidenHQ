@@ -10,6 +10,8 @@ type Json = any;
 /** GitHub through github's /internal/ship/gh; `deadline` bounds a rate-limit wait; `covers`: the check runs (node ids) a check-run
  * list must hold for the change feed's snapshot to answer it instead of GitHub (ship-routes.ts). */
 type Gh = (method: string, path: string, body?: unknown, o?: { deadline?: number; covers?: string[] }) => Promise<{ status: number; body: any }>;
+/** The conclusions the merge gate fails a head on (github's FAILING set): a re-run is the recovery for the transient ones. */
+const FAILED_CONCLUSIONS = new Set(["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
 /** A GitHub status the credential can never get past (no permission, the resource is gone): retrying cannot help. */
 const permanentRefusal = (status: number) => [401, 403, 404].includes(status);
 const rollupOf = (pr: Json) => pr.commits?.nodes?.[0]?.commit?.statusCheckRollup;
@@ -343,9 +345,15 @@ export function ciRecover(o: { gh: Gh; log(msg: string, f?: Record<string, unkno
     const rollup = rollupOf(pr);
     if (rollup?.contexts?.pageInfo?.hasNextPage) return false;
     const nodes: Json[] = rollup?.contexts?.nodes ?? [];
-    const failed = (n: Json) => n.__typename === "CheckRun" ? n.status === "COMPLETED" && n.conclusion === "FAILURE" : ["FAILURE", "ERROR"].includes(n.state) && n.context !== CODE_REVIEW_STATUS;
-    const red = nodes.filter((n) => failed(n) && (n.name ?? n.context) !== GATE_CHECK && (n.name ?? n.context) !== "policy");
-    // A red status (no job behind it) can't be re-run: the fix is the code's.
+    // A job's red is any conclusion the merge gate fails on (github's FAILING set), not `FAILURE` alone: a timed-out or
+    // startup-failed required job is red to the gate and is exactly the transient a re-run recovers.
+    const failed = (n: Json) => n.__typename === "CheckRun" ? n.status === "COMPLETED" && FAILED_CONCLUSIONS.has(String(n.conclusion ?? "")) : ["FAILURE", "ERROR"].includes(n.state) && n.context !== CODE_REVIEW_STATUS;
+    // A status (no job behind it) red anywhere on the head must not decide the re-run: including it in this set made the
+    // "any red is not a check run, so nothing to re-run" refusal fire and the fix be woken for without the promised re-run. The
+    // failures that are re-run are the red check runs; the optional non-required ones are re-run too (the PR body's judgement:
+    // a red advisory Actions job can be re-run like a required one, one request per run). The aggregate and `policy` are left to
+    // the round's own handling. A status is the code's to fix, not this rule's.
+    const red = nodes.filter((n) => n.__typename === "CheckRun" && failed(n) && (n.name ?? n.context) !== GATE_CHECK && (n.name ?? n.context) !== "policy");
     if (!red.length || red.some((n) => n.__typename !== "CheckRun")) return false;
     const ids = red.map((n) => String(n.id ?? n.databaseId));
     const key = `${repo.toLowerCase()}:${pr.headRefOid}`;
