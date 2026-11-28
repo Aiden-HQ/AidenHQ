@@ -137,6 +137,16 @@ describe("agent address details", () => {
 });
 
 describe("review details", () => {
+  it("a copy of our own send landing in the inbox is dropped by its token, a forged token is not", async () => {
+    const t = setup([]);
+    await t.poller.scan();
+    await t.ws.gmailSend({ to: [ARIA], subject: "hello", body: "from another agent" });
+    const token = [...(t.g.msgs[0]!.headers["X-AidenHQ-Token"] ? [t.g.msgs[0]!.headers["X-AidenHQ-Token"]] : [])][0]!;
+    t.g.msgs.push(mail("in1", "tx", FRESH + 50, { From: ME, To: ARIA, Subject: "hello", "X-AidenHQ-Token": token }));
+    await t.poller.scan();
+    expect(t.events).toHaveLength(0);
+  });
+
   it("an inbound message with the send header is ordinary mail; the owner's cc'd reply still marks the thread replied", async () => {
     const t = setup([]);
     await t.poller.scan();

@@ -56,6 +56,8 @@ export class ReachState {
   setStart(address: string, ms: number) { this.d.starts[address] = ms; this.save(); }
   seen(id: string): boolean { return id in this.d.seen; }
   markSeen(id: string, at: number) { this.d.seen[id] = at; this.save(); }
+  /** Whether `token` is one of our own sends' (any mailbox: an agent-to-agent copy lands in another inbox, not in Sent). */
+  ours(token: string): boolean { return Object.values(this.d.sends).some((x) => x.token === token); }
   send(key: string): Send | undefined { return this.d.sends[key]; }
   setSend(key: string, s: Send) { this.d.sends[key] = s; this.save(); }
   delSend(key: string) { delete this.d.sends[key]; this.save(); }
@@ -240,10 +242,11 @@ export const agentSend = (m: GmailMessage) => (m.labelIds ?? []).includes("SENT"
 export const fromOwner = (m: GmailMessage) => (m.labelIds ?? []).includes("SENT") && !(m.labelIds ?? []).includes("DRAFT") && !agentSend(m);
 
 const EVENT_TEXT = 2000;
-export function toEvent(m: GmailMessage, account: string, a: Address, link: (thread: string, account: string) => string): ReachEvent | "echo" | "noise" | "draft" {
+export function toEvent(m: GmailMessage, account: string, a: Address, link: (thread: string, account: string) => string, ours: (token: string) => boolean = () => false): ReachEvent | "echo" | "noise" | "draft" {
   const labels = m.labelIds ?? [];
   if (labels.includes("DRAFT")) return "draft";
-  if (agentSend(m)) return "echo";
+  const token = header(m, SEND_HEADER);
+  if (agentSend(m) || (token && ours(token))) return "echo";
   if (category(labels) || automated((n) => header(m, n), true)) return "noise";
   const who = personOf(header(m, "From"));
   // The owner's event carries only the owner's new words (a reply keeps the other person's subject, which must not read as the owner's);
@@ -317,7 +320,7 @@ export class Poller {
       if (done >= PER_SCAN) break;
       const m = await ws.gmailMessage(id, "full");
       if (!m) { this.o.state.markSeen(key, now); continue; }
-      const e = toEvent(m, own.account, a, this.o.link);
+      const e = toEvent(m, own.account, a, this.o.link, (t) => this.o.state.ours(t));
       const at = Number(m.internalDate ?? now);
       if (e === "draft") continue; // a draft's id is the sent message's later: not remembered
       if (at < from) { this.o.state.markSeen(key, now); continue; } // from before the address was switched on
