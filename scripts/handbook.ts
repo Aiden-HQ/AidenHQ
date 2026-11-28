@@ -115,6 +115,23 @@ export function handbookParts(cfg: Obj, key: string, a: Obj, { repo, instanceDir
   return parts.filter(([, text]) => text);
 }
 
+/** The kinds of run an agent has, and so the handbooks it gets (kernel/src/boxes.ts `runOf`): a task's, a routine's, a heartbeat's. */
+export const RUNS = ["task", "routine", "heartbeat"] as const;
+export type Run = (typeof RUNS)[number];
+const RUNS_MARK = /^<!-- runs: ([a-z ]+) -->\n/;
+
+/**
+ * A handbook for one kind of run. A `## ` section whose first line is `<!-- runs: task routine -->` is kept only in the
+ * handbooks of those runs (a chat's sections stay out of a heartbeat's, the heartbeat's out of a chat's); a section without
+ * the line is in every one. `run` undefined keeps every section (what Paperclip shows). The line itself never reaches an agent.
+ */
+export function forRun(text: string, run?: Run) {
+  return text.split(/^(?=## )/m).filter((block) => {
+    const runs = RUNS_MARK.exec(block.replace(/^## .*\n/, ""))?.[1]?.split(" ");
+    return !run || !runs || runs.includes(run);
+  }).join("").replace(/^(## .*\n)<!-- runs: [a-z ]+ -->\n/gm, "$1");
+}
+
 /** The fast chat lane's prompt: the agent's own handbook, how the owner works, the untrusted-text rule and the lane's sections. */
 export function laneHandbook(cfg: Obj, a: Obj, opts: { repo: string; instanceDir?: string; fleetIssues?: string }) {
   return readInstructions(cfg, a, opts) + profileSection(cfg) + UNTRUSTED_SECTION + promptParts(cfg, a, { ...opts, lane: true }).map(([, t]) => t).join("");

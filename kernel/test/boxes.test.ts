@@ -225,6 +225,30 @@ test("a job resumes only a session its engine ran in: never one from before the 
   assert.equal(session(second), undefined); // fresh, not s-1 again
 });
 
+/** The instructions file is written when a session starts and left alone while it is resumed; a task's 20th turn starts a fresh session. */
+test("a resumed session keeps its handbook as it was; a fresh one gets the current handbook", async (t) => {
+  const h = await host(t);
+  const session = (job) => JSON.parse(readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(job.id).dir, "job.json"), "utf8")).session;
+  const book = () => readFileSync(join(h.cfg.stateDir, "wait", "agent-1_task-1", "AGENTS.md"), "utf8");
+  const done = async (job) => { h.release(); await until("a job's end", () => h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id).state === "done"); };
+  const first = await h.admit("task-1");
+  await done(first);
+  assert.equal(book(), "# Acme crew handbook\n");
+  h.db.prepare("UPDATE jobs SET session = 's-1', offset = 900 WHERE id = ?").run(first.id);
+  writeFileSync(join(h.dir, "config/handbooks/agent-1.md"), "# Changed handbook\n");
+  const second = await h.admit("task-1");
+  assert.equal(session(second), "s-1");
+  assert.equal(book(), "# Acme crew handbook\n", "a resumed session's handbook does not change under it");
+  await done(second);
+  // The session has served 20 jobs: the next starts fresh, and its handbook is today's.
+  h.db.prepare("UPDATE jobs SET session = 's-1', offset = 900 WHERE id = ?").run(second.id);
+  for (let n = 0; n < 18; n++) h.db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, authority, session, offset, released, box) VALUES (?, 'acme-dispatch', 'agent-1', 'task-1', 'wait', 7, '', '', 1, '[]', 0, 0, 'done', '{}', 's-1', 900, 1, '{\"container\":\"c\"}')").run(`j-turn-${n}`);
+  const third = await h.admit("task-1");
+  assert.equal(session(third), undefined);
+  assert.equal(book(), "# Changed handbook\n");
+  await done(third);
+});
+
 /**
  * A launch that never ran the engine (an MCP preflight refusal here) must not become the session's newest word: the job after
  * it resumes the session the engine actually ran.
