@@ -357,31 +357,38 @@ export class Workspace {
     return normalizeEvent(await this.g.request<GEvent>("PATCH", this.eventUrl(id), {}, { attendees: [mine], attendeesOmitted: true }));
   }
 
-  /** One page of at most `max` files (100 at a time) matching `q`, with the token for the next page. */
-  async listFiles(q: string, max = 50, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string }> {
-    const res = await this.g.get<{ files?: DriveFile[]; nextPageToken?: string }>(`${DRIVE}/files`, {
+  /**
+   * One page of at most `max` files (100 at a time) matching `q`, with the token for the next page.
+   * `incompleteSearch` is Drive's own admission that an all-drives request could not cover every shared drive.
+   */
+  async listFiles(q: string, max = 50, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean }> {
+    const res = await this.g.get<{ files?: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean }>(`${DRIVE}/files`, {
       q,
       pageSize: Math.max(1, Math.min(100, max)),
       orderBy: "modifiedTime desc",
       pageToken,
-      fields: "nextPageToken,files(id,name,mimeType,modifiedTime,createdTime,version,webViewLink,size,owners(displayName,emailAddress))",
+      fields: "nextPageToken,incompleteSearch,files(id,name,mimeType,modifiedTime,createdTime,version,webViewLink,size,owners(displayName,emailAddress))",
       supportsAllDrives: true,
       includeItemsFromAllDrives: true,
       corpora: "allDrives",
     });
-    return { files: res.files ?? [], ...(res.nextPageToken ? { nextPageToken: res.nextPageToken } : {}) };
+    return { files: res.files ?? [], ...(res.nextPageToken ? { nextPageToken: res.nextPageToken } : {}), ...(res.incompleteSearch ? { incompleteSearch: true } : {}) };
   }
 
-  /** `max` rows matching `q`, fetched page by page: truncated only when the cap stopped it while a page was still to come. */
-  private async collectFiles(q: string, max: number, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string; truncated: boolean }> {
+  /**
+   * `max` rows matching `q`, fetched page by page: truncated only when the cap stopped it while a page was still to come,
+   * or when Drive said the all-drives search was itself incomplete (no token can fetch what it could not reach).
+   */
+  private async collectFiles(q: string, max: number, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string; truncated: boolean; incompleteSearch?: boolean }> {
     const files: DriveFile[] = [];
-    let token = pageToken;
+    let token = pageToken, incomplete = false;
     for (;;) {
       const page = await this.listFiles(q, Math.max(1, Math.min(100, max - files.length)), token);
       files.push(...page.files);
       token = page.nextPageToken;
-      if (files.length >= max) return { files: files.slice(0, max), ...(token ? { nextPageToken: token } : {}), truncated: !!token };
-      if (!token) return { files, truncated: false };
+      incomplete ||= !!page.incompleteSearch;
+      if (files.length >= max) return { files: files.slice(0, max), ...(token ? { nextPageToken: token } : {}), truncated: !!token || incomplete, ...(incomplete ? { incompleteSearch: true } : {}) };
+      if (!token) return { files, truncated: incomplete, ...(incomplete ? { incompleteSearch: true } : {}) };
     }
   }
 

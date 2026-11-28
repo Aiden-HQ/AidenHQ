@@ -254,6 +254,80 @@ describe("Drive search across accounts", () => {
     expect(asked.filter((t) => t === "page-1")).toHaveLength(1);
   });
 
+  it("an all-drives search Google reports as incomplete is truncated, not a complete list", async () => {
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      return Response.json({ files: [file("a")], incompleteSearch: true });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds({ "me@work.com": "r1" }), "primary", impl);
+
+    const page = await ws.searchFiles({ query: "plan", max_results: 100 });
+    expect(page.files.map((f) => f.id)).toEqual(["a"]);
+    // No page to resume, but the caller must not be told this is the whole list.
+    expect(page.next_page_token).toBeUndefined();
+    expect(page.truncated).toBe(true);
+    expect(page.incomplete_search).toBe(true);
+
+    // A complete search that simply ran out of rows is still not truncated.
+    const g = oneAccountDrive([{ files: [file("a")] }]);
+    const complete = await new Workspace(new GoogleClient({ client_id: "cid", refresh_token: "r1" }, g.impl), "primary").searchFiles("plan", 100);
+    expect(complete.truncated).toBe(false);
+    expect(complete.incompleteSearch).toBeUndefined();
+  });
+
+  it("a reply cut just before an account's first row resumes at that account, not past it", async () => {
+    const huge = { ...file("b1"), name: "B " + "y".repeat(9000) };
+    const g = drive({ "r1": [{ files: [file("a1")] }], "r2": [{ files: [huge] }] });
+    const ws = new MultiWorkspace(creds({ "me@work.com": "r1", "me@side.io": "r2" }), "primary", g.impl);
+
+    const first = await ws.searchFiles({ query: "plan", max_results: 1000 });
+    // The first account's row fits; the second account's row is too big to join it, so the reply stops at the boundary.
+    expect(first.files.map((f) => [f.id, f.account])).toEqual([["a1", "me@work.com"]]);
+    expect(first.truncated).toBe(true);
+
+    const second = await ws.searchFiles({ query: "plan", max_results: 1000, page_token: first.next_page_token });
+    expect(second.files.map((f) => [f.id, f.account])).toEqual([["b1", "me@side.io"]]);
+    expect(second.truncated).toBe(false);
+    expect(second.next_page_token).toBeUndefined();
+  });
+
+  it("the reply's budget accounts for the pretty-printed JSON the MCP handler actually sends", async () => {
+    // Ordinary short rows, the case where indent-only padding inflates the reply most (a row gains ~50 characters at
+    // two spaces a line): budgeting them as compact JSON fits far more than the pretty reply can carry.
+    const ordinary = (from: number) => file(`p${from}`);
+    const g = oneAccountDrive([{ files: Array.from({ length: 120 }, (_, i) => ordinary(i)) }]);
+    const ws = new MultiWorkspace(creds({ "me@work.com": "r1" }), "primary", g.impl);
+
+    const seen: string[] = [];
+    let token: string | undefined;
+    for (let n = 0; ; n++) {
+      if (n > 20) throw new Error("the cursor never ran out");
+      const page = await ws.searchFiles({ query: "plan", max_results: 1000, page_token: token });
+      // main.ts serializes with JSON.stringify(result, null, 2): that is the string the 8,000-character guidance bounds.
+      expect(JSON.stringify(page, null, 2).length).toBeLessThanOrEqual(8000);
+      seen.push(...page.files.map((f) => f.id));
+      token = page.next_page_token;
+      if (!token) break;
+    }
+    expect(seen).toEqual(Array.from({ length: 120 }, (_, i) => `p${i}`));
+  });
+
+  it("a continuation past a size cut returns its full max_results of new rows, not fewer", async () => {
+    const wide = (from: number) => file(`w${from}`, `Doc ${from} ${"x".repeat(200)}`);
+    const g = oneAccountDrive([{ files: Array.from({ length: 60 }, (_, i) => wide(i)) }]);
+    const ws = new MultiWorkspace(creds({ "me@work.com": "r1" }), "primary", g.impl);
+
+    const first = await ws.searchFiles({ query: "plan", max_results: 1000 });
+    expect(first.truncated).toBe(true);
+    const firstCount = first.files.length;
+    expect(firstCount).toBeGreaterThan(0);
+
+    // The cap applies to the rows the caller gets, on top of the rows the cursor already sent.
+    const next = await ws.searchFiles({ query: "plan", max_results: 5, page_token: first.next_page_token });
+    expect(next.files.map((f) => f.id)).toEqual(["w" + firstCount, "w" + (firstCount + 1), "w" + (firstCount + 2), "w" + (firstCount + 3), "w" + (firstCount + 4)]);
+  });
+
   it("a token from inside one account's pages goes back to that same account's next page", async () => {
     const g = drive({ "r1": [{ files: [file("a1")], nextPageToken: "page-1" }, { files: [file("a2")] }], "r2": [{ files: [file("b1")] }] });
     const ws = new MultiWorkspace(creds({ "me@work.com": "r1", "me@side.io": "r2" }), "primary", g.impl);
