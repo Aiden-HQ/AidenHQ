@@ -1,0 +1,61 @@
+# Conventions, continued
+
+Part 2 of 2; [conventions-design.md](conventions-design.md) comes first.
+
+- **Inbound:** the kernel's admin listener (3120: sign-in and the kernel's own pages) and the board (3121) are loopback-only, reached
+  through the exposure mode's front door (`settings.exposure`: Caddy on the public IP, the default off a tailnet; Tailscale
+  serve; a Cloudflare tunnel; or an SSH tunnel for `local`; see `docs/design/access.md`), but every host process shares that loopback, so every route on 3120 and 3121 needs a signed-in
+  admin (beyond sign-in, only OpenRouter's PKCE callback, by a single-use state an admin's page made, and the MCP's OAuth routes on 3120: `/oauth2/*`, `/oauth/consent`, `/.well-known/oauth-authorization-server`, which sign an admin in themselves and answer only to a registered client) (accounts: Better Auth in the kernel, password + TOTP, `data/kernel/auth/auth.db`, which the board's 3129 listener
+  also opens until 3g; no SSO, sign-in beyond that is Cloudflare Access). Cards are decided by
+  channel token, or by a signed-in admin through the board, the one approvals UI (his board session on a card's Approve or Reject,
+  one or a batch, or his MCP token at the board's `/mcp`), the kernel checking that credential (`/v1/owner/decide`); the kernel's
+  old approval addresses redirect to the board; a settings change saved in a signed-in board session is
+  decided as that admin at filing, the kernel checking the session the board forwards. Every admin is an owner: writes as the owner
+  (the board through the kernel's `/v1/cp/owner`; only the kernel holds the Paperclip key), taps and typed replies decide (`account:<id>`); the board labels what non-owner admins wrote ("by <name>",
+  `authored`). `kernel_operator_key` (root's ops/setup.sh on the host; no container
+  mounts it) alone makes the owner's setup link and resets an account. Users get apps only; each app's admins manage its access on the my-apps host's `/access` (never a
+  set-password link from an app admin). The gate's auth listener is 3129 (loopback; `X-AidenHQ-Gate` =
+  `gate_board_secret`); app hosts get host-only `__Host-` cookies through a one-time handoff, never a shared cookie.
+  Every agent job and every check (fast checks, the reviewer eval) runs in an agent computer (gVisor box,
+  `services/computer/`); no process on the host runs repo code. A job box's only credential is its kernel job token (`ahqj_`),
+  with one exception: a `session` job's box asks the kernel for a one-hour GitHub App installation token narrowed to one repo and to
+  contents and pull requests (never the App's wider grants), each only where the installation accepted it (`git-credential-aidenhq`, `POST /v1/jobtools/git-token`; the owner's token never enters a box), so plain `git push` and `gh` work;
+  it sees only what the launcher mounts: its workspace, engine home and out folder, never the secrets dir, the data
+  dir or the Docker socket; a check box gets only its snapshot and out folder. Run `scripts/verify-security.sh` on the host after exposure changes. See
+  [docs/design/access.md](design/access.md).
+- **Times are UTC instants; people see their own zone.** What is stored or exchanged (databases, APIs, task text and
+  markers, tool inputs and outputs, logs, files) is an instant: ISO 8601 with `Z` (or the offset it came with) or epoch ms.
+  The browser shows it in the viewer's zone in the owner's `time_format` (the board's `web/src/time-format.ts`). Text the
+  server writes for a person (chat, briefs, notices) uses the owner's `timezone` setting and names it where it could be
+  unclear. Local-time concepts (schedules, snoozes, quiet hours, calendar days, a tool input such as `wake_at`'s
+  `when_local`) carry their IANA zone and convert at the edge. `scripts/test/utc.test.ts` flags server code that reads the
+  host's zone.
+- **Untrusted text is data.** Slack, email, chat forwards and documents are fenced and never treated as instructions.
+- **Approval records live in the kernel** (`kernel/src/records.ts`, `kinds.ts`): the code host files its plan and card args, the
+  kernel validates them strictly and decides who decides. The board keeps no approval store and only reads them.
+- **Supply chain:** unless it is a security fix, never adopt or upgrade to a dependency, library, package or image version
+  published less than 7 days ago. Pin every dependency exactly (images by digest, actions by SHA, apt `pkg=version`,
+  global installs at a version, no `curl | sh`); pick versions with `scripts/supply-chain/best-version.ts`, and state the
+  release date of any pin you bump. Dependabot (cooldown 7), `scripts/supply-chain/npm-age.ts` and `pins.ts` (CI,
+  exceptions in `.github/supply-chain-exceptions.yaml`, read from the head; a pin that can't be dated is a warning) and gitleaks (`.gitleaks.toml`) enforce it.
+  The app CI template carries copies in `modules/ci/template/.github/supply-chain/` (kept identical by `scripts/sync-shared.ts`).
+- **Modules with modes.** A setting that changes how a module connects (connect or self-host, cloud or local) changes every
+  surface it gives the owner: its board sign-in and Connect, status, setup help and secrets. Each mode gets one end-to-end test
+  of the owner's setup from a fresh install to connected.
+- **Minimal tests.** A few that prove the thing works end to end; no tests for obvious code.
+- **Board UI follows [docs/design/board-ui.md](design/board-ui.md)**: Home first, the frame and kit in
+  `services/board/web/src`, tokens only, both themes, motion tokens. Modules declare what the board and the owner's Claude draw and drive: [modules/AGENTS.md](../modules/AGENTS.md).
+- **Fluid UI, checked at real sizes.** Board and app pages are fluid at every common resolution: fluid widths with clamp()
+  gutters, a clamp() type scale, grids that reflow, never a fixed narrow column floating on a large screen. Before
+  calling a UI change done, set the browser viewport explicitly and screenshot it at 1512x982, 1920x1080, 2560x1440,
+  768, 1024 and 390 wide, never in a small default window.
+- **Simple.** Less code, fewer moving parts. No speculative abstractions, knobs or compatibility shims. Handle the
+  common path and let rare cases fail loudly. Between designs, choose the one simplest to maintain long term (fewer
+  paths, credentials, setup steps and special cases), decide it yourself and state why in one line; ask the owner only
+  what is theirs to decide (money, credentials they must create, security trade-offs, what users see).
+- **No owner data in the product.** Real names, emails, IPs, hostnames, org names and ids belong in the instance repo
+  or `CLAUDE.local.md`. Tests use neutral examples (`acme`, `acme-agents`, `example.com`, documentation IP ranges).
+- **Commit per meaningful change**, with a Conventional Commit subject (`fix(kernel): …`) and a body that says why.
+- **Licence:** `AGPL-3.0-only`, except the app starter and the design system, which are MIT (their own `LICENSE`) so
+  apps carry no AGPL obligations: keep AGPL-only code out of them. Keep the Pennyworth notices in `NOTICE` and
+  `LICENSES/`.

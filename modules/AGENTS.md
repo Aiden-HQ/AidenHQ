@@ -1,20 +1,20 @@
 # Building a module
 
 The framework every official module follows, so all of them install, connect, look and behave alike. It is a short list on
-purpose: each line links the rule's home, and [CLAUDE.md](../CLAUDE.md) "Conventions" still applies in full.
+purpose: each line links the rule's home, and [conventions-design.md](../docs/conventions-design.md) and [conventions-safety-delivery.md](../docs/conventions-safety-delivery.md) still apply in full.
 
 ## The owner's experience
 
 - **Quiet until the owner turns it on.** A module installs with nothing scheduled and no spend. Unconnected, it is an empty
   state that says how to connect, never an error or a failing check
-  ([quiet-start.md](../docs/design/quiet-start.md), CLAUDE.md "Every owner, every new install").
+  ([quiet-start.md](../docs/design/quiet-start.md), conventions-design.md "Every owner, every new install").
 - **Fewest steps to connected.** One Connect (a `board.signins` entry), module defaults for every fixed or discoverable
-  value, and one inline field only for a genuinely per-install value (CLAUDE.md "A connection connects in one click").
+  value, and one inline field only for a genuinely per-install value (conventions-design.md "A connection connects in one click").
 - **A setup flow only when the owner must act elsewhere.** Use a `board.setup_flows` entry for something the owner makes
   first (an OAuth client, an app, a token, a bot), a channel to pair, or a mode to pick (`choose`, a setting with
   `values`) ([guided-setup.md](../docs/design/guided-setup.md), [configuration.md](../docs/configuration.md)).
 - **Every mode, every surface.** A mode changes the Connect, status, setup help and secrets alike, with one test per mode
-  from a fresh install to connected (CLAUDE.md "Modules with modes").
+  from a fresh install to connected (conventions-safety-delivery.md "Modules with modes").
 
 ## Declare, and the board and the owner's Claude both drive it
 
@@ -41,7 +41,7 @@ purpose: each line links the rule's home, and [CLAUDE.md](../CLAUDE.md) "Convent
 - **A module's user-facing features are configured from its own page (under Team); the module-settings screen is for advanced settings only.**
   Declare the page in `module.yaml` and ship it as a module view; the how-to is in
   [board-ui.md](../docs/design/board-ui.md) "Modules". One editor per setting: moving a feature setting to its page removes
-  it from the generic screens in the same change (CLAUDE.md "One way to do each thing"). Lay it out as "Settings pages" below says.
+  it from the generic screens in the same change (conventions-design.md "One way to do each thing"). Lay it out as "Settings pages" below says.
 - **Saves are validated against the module's declared settings on every path.** An owner's Fleet save goes through the
   board's `/api/pages/<id>/save`, limited to the page's declared settings, as the owner's own change; an agent's change goes
   through the kernel's tiered settings-change path (`/v1/settings/agent`, [settings-changes.md](../docs/design/settings-changes.md)).
@@ -73,19 +73,19 @@ The Maintainer page (`modules/maintainer/service/src/page.html`) is the referenc
 - **Not signed in still starts.** `/healthz` says whether it is connected, the tools it saw last stay listed, and every call
   says how to connect: never a crash loop, never a silently empty tool list. Health comes from the kernel, not board
   probes.
-- **Grants decide access.** Any agent a tool is granted may use it ([CLAUDE.md](../CLAUDE.md) "One shared tools
+- **Grants decide access.** Any agent a tool is granted may use it ([conventions-design.md](../docs/conventions-design.md) "One shared tools
   repository").
 
 ## Code
 
-- **TypeScript, one way, one owner.** These are CLAUDE.md's "TypeScript", "One way to do each thing" and "One authority per
+- **TypeScript, one way, one owner.** These are conventions-design.md's "TypeScript", "One way to do each thing" and "One authority per
   concern". Behaviour that varies lives in the module, never as a kernel branch.
-- **Agent behaviour is a module skill or prompt.** A handbook states the mission and links the skill (CLAUDE.md "Rules live
+- **Agent behaviour is a module skill or prompt.** A handbook states the mission and links the skill (conventions-design.md "Rules live
   in one place").
 - **Gates.** A new non-security gate ships in observe mode. A module never touches the host firewall
   ([minimal-core-install.md](../docs/design/minimal-core-install.md)).
 - **Times:** a module's services, connections and tool schemas keep and exchange UTC instants and take local time only where
-  the input says so (CLAUDE.md "Times are UTC instants").
+  the input says so (conventions-safety-delivery.md "Times are UTC instants").
 - **Apps a module owns** start from the app starter and the design system (`modules/apps-platform/`).
 
 ## Agent anatomy
