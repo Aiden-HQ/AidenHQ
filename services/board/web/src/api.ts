@@ -5,7 +5,7 @@ import type { TimelineEntry } from "../../src/timeline";
 import type { Explanation } from "../../src/explain";
 import type { CatalogModel } from "../../src/model-catalog";
 import type { ModelProviderView } from "../../src/settings-provider";
-import type { BrowseModule, GrantConnection, MarketplaceRow, NotifyTestResult, SavedView, TeammateQueue, TeammateReach, TeammateStart, TeammatesList, TrialView, ViewSpec, WorkCard } from "./types";
+import type { PushDevice, BrowseModule, GrantConnection, LibraryPlan, MarketplaceRow, NotifyTestResult, SavedView, ScheduledRow, TeammateQueue, TeammateReach, TeammateStart, TeammatesList, TrialView, ViewSpec, WorkCard } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown, answered?: Response): Promise<T> {
   const res = answered ?? await fetch(path, {
@@ -17,7 +17,7 @@ async function call<T>(method: string, path: string, body?: unknown, answered?: 
   const data = text ? JSON.parse(text) : {};
   // Not signed in, or no authenticator yet: the app shows the right screen.
   if ((res.status === 401 && data.error === "sign in") || (res.status === 403 && data.error === "totp")) throw new SignInRequired();
-  if (!res.ok) throw new HttpStatusError(res.status, data.error ?? `${res.status}`);
+  if (!res.ok) throw new HttpStatusError(res.status, data.error ?? `${res.status}`, data.redo);
   return data as T;
 }
 
@@ -51,11 +51,22 @@ export class SignInRequired extends Error {
 }
 
 /** A refused request, with its HTTP status: a page can tell a 409 (the service is still restarting) from a failure. */
+/** A setup step to redo (an id in the flow's steps) and the console page that does it: Google's errors name one. */
+export interface Redo {
+  step: string;
+  link: string;
+}
+
+/** A connection's live test: it works (`detail` says what answered), or what is wrong with the one thing to do. */
+export type TestResult = { ok: true; detail?: string } | { ok: false; message: string; fix?: string; redo?: Redo };
+
 export class HttpStatusError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly redo?: Redo;
+  constructor(status: number, message: string, redo?: Redo) {
     super(message);
     this.status = status;
+    this.redo = redo;
   }
 }
 
@@ -81,6 +92,8 @@ export interface SignInView {
   mode?: "redirect" | "device" | "qr";
   /** Its service can revoke the sign-in at the vendor (Disconnect). */
   disconnect?: true;
+  /** A qr sign-in that can also link by a code typed in the vendor's app for the person's phone number. */
+  phone?: true;
   /** What stops this sign-in before it starts, in words. */
   preflight?: string | null;
 }
@@ -139,6 +152,7 @@ export interface SetupWay {
   steps?: string;
   organisation?: boolean;
   paste?: boolean;
+  fallback?: boolean;
   domains?: string[];
 }
 
@@ -149,6 +163,7 @@ export interface SetupFlowView {
   why: string;
   effort: string;
   steps: string;
+  before_connect?: string;
   console_scopes?: string[];
   ways?: SetupWay[];
   secrets?: string[];
@@ -156,6 +171,7 @@ export interface SetupFlowView {
   signin?: string;
   connect_url?: string;
   pair_url?: string;
+  pair?: "status";
   console_url?: string;
   /** The exact redirect its sign-in sends (the steps' {redirect_url}): what a hand-made client must list. */
   redirect_url?: string;
@@ -331,6 +347,7 @@ export const api = {
   deviceProgress: (id: string) => call<DeviceProgress>("GET", `/api/sign-ins/${encodeURIComponent(id)}/device`),
   deviceSecret: (id: string, value: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/secret`, { value }),
   disconnect: (id: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/disconnect`, {}),
+  devicePhone: (id: string, phone: string) => call<{ code: string; expires_in: number }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/phone`, { phone }),
   deviceCancel: (id: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/cancel`, {}),
   googleFinish: (url: string) => call<{ ok: boolean }>("POST", "/api/google/finish", { url }),
   organisations: () => call<Organisations>("GET", "/api/organisations"),
@@ -341,8 +358,8 @@ export const api = {
   setupChoose: (module: string, value: string, inputs: Record<string, string>) => call<{ ok: boolean; identifier?: string }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/choose`, { value, inputs }),
   setupDismiss: (module: string) => call<{ ok: boolean }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/dismiss`, {}),
   setupApp: (module: string, token: string, part: "basic" | "advanced", appId?: string, own?: boolean) => call<{ status?: SetupAppStatus; saved: string[] }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/app`, { token, part, ...(appId ? { app_id: appId } : {}), ...(own ? { own: true } : {}) }),
-  setupPair: (module: string) => call<{ code: string; link?: string; minted_at: number; expires_in?: number }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/pair`, {}),
-  setupPaired: (module: string) => call<{ paired: boolean; paired_at?: string | number }>("GET", `/api/setup-flows/${encodeURIComponent(module)}/pair`),
+  setupPair: (module: string) => call<{ code: string; link?: string; link_label?: string; minted_at: number; expires_in?: number }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/pair`, {}),
+  setupPaired: (module: string) => call<{ paired: boolean; paired_at?: string | number; stalled?: { observed: string[]; check: string[] } }>("GET", `/api/setup-flows/${encodeURIComponent(module)}/pair`),
   welcome: () => call<WelcomeState>("GET", "/api/welcome"),
   welcomeFinish: () => call<{ ok: true }>("POST", "/api/welcome/finish", {}),
   /** Hiring and onboarding (src/teammates.ts): every catalog teammate, the one to offer first, and who builds new ones. */
@@ -353,6 +370,10 @@ export const api = {
   teammateReach: (key: string) => call<TeammateReach>("GET", `/api/teammates/${encodeURIComponent(key)}/reach`),
   teammateQueue: () => call<TeammateQueue>("GET", "/api/teammates/queue"),
   setTeammateQueue: (q: TeammateQueue) => call<TeammateQueue>("PUT", "/api/teammates/queue", q),
+  /** The phone app's push devices (channel-push, through the board). */
+  push: () => call<{ key: string; devices: PushDevice[] }>("GET", "/api/push"),
+  pushAdd: (subscription: unknown, label: string) => call<{ id: string }>("POST", "/api/push", { subscription, label }),
+  pushRemove: (id: string) => call<unknown>("DELETE", `/api/push/${encodeURIComponent(id)}`),
   /** One fixed test card through one transport only; its answer as the transport gave it. */
   notifyTest: (transport: string) => call<NotifyTestResult>("POST", "/api/notify/test", { transport }),
   modules: () => call<{ modules: ModuleRow[]; advisories: Advisory[] }>("GET", "/api/modules"),
@@ -371,8 +392,8 @@ export const api = {
   modelProvider: () => call<ModelProviderView>("GET", "/api/model-provider"),
   connections: (fresh = false) => call<ConnectionsData>("GET", `/api/settings/connections${fresh ? "?fresh" : ""}`),
   /** Files a settings change as the Engineer's task; its commit becomes an apply card. */
-  testGoogle: () => call<{ ok: true } | { ok: false; message: string; fix?: string }>("POST", "/api/google/check"),
-  testSignIn: (id: string) => call<{ ok: true } | { ok: false; message: string; fix?: string }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/check`),
+  testGoogle: () => call<TestResult>("POST", "/api/google/check"),
+  testSignIn: (id: string) => call<TestResult>("POST", `/api/sign-ins/${encodeURIComponent(id)}/check`),
   changeSettings: (changes: SettingChange[]) => call<{ identifier: string }>("POST", "/api/settings/change", { changes }),
   sharePreview: (b: { module: string; repo: string; ref: string }) => call<SharePreview>("POST", "/api/modules/share/preview", b),
   settingsChanges: () => call<{ changes: FiledChange[] }>("GET", "/api/settings/changes"),
@@ -408,7 +429,7 @@ export const api = {
   create: (title: string, bucket: Bucket, description = "") => call<{ id: string; identifier: string }>("POST", "/api/issues", { title, bucket, description }),
   schedule: (ref: string, body: { date: string; bucket?: Bucket; park?: Bucket } | { clear: true }) =>
     call<{ scheduled: IssueView["scheduled"]; movedNow: boolean }>("POST", `/api/issues/${encodeURIComponent(ref)}/schedule`, body),
-  recurring: (ref: string, body: { action: "set"; schedule: string; repos: string[] } | { action: "pause" | "resume" | "stop" | "run_now" }) =>
+  recurring: (ref: string, body: { action: "set"; schedule: string; repos?: string[] } | { action: "pause" | "resume" | "stop" | "run_now" }) =>
     call<{ recurring: RecurringView | null }>("POST", `/api/issues/${encodeURIComponent(ref)}/recurring`, body),
   addAgent: (ref: string, agent: string, instructions: string) => call<IssueView>("POST", `/api/issues/${encodeURIComponent(ref)}/agents`, { agent, instructions }),
   merge: (ref: string, into: string) => call<{ merged: string; into: string; files: number }>("POST", `/api/issues/${encodeURIComponent(ref)}/merge`, { into }),
@@ -420,7 +441,11 @@ export const api = {
   handbookHistory: (key: string) => call<import("./AgentHandbook").HandbookHistory>("GET", `/api/agents/by-key/${encodeURIComponent(key)}/handbook/history`),
   // Lane E: Browse, marketplaces, an agent's grants, and the setup flows other work adds (a 404 means none).
   browse: (q: string, kind: string) => call<{ modules: BrowseModule[] }>("GET", `/api/modules/browse?${new URLSearchParams({ q, kind })}`),
+  scheduled: () => call<{ scheduled: ScheduledRow[] }>("GET", "/api/scheduled"),
+  runRoutine: (id: string) => call<{ ok: true }>("POST", `/api/routines/${encodeURIComponent(id)}/run`, {}),
   resolveMarketplace: (repo: string) => call<{ sha: string; date: string }>("POST", "/api/marketplaces/resolve", { repo }),
   marketplaces: () => call<{ marketplaces: MarketplaceRow[] }>("GET", "/api/marketplaces"),
+  libraryInstall: (entry: string, digest: string, settings?: Record<string, unknown>) => call<{ change: { identifier: string; record: string } }>("POST", "/api/library/install", { entry, digest, ...(settings ? { settings } : {}) }),
+  libraryPlan: (entry: string, settings?: Record<string, unknown>) => call<LibraryPlan>("GET", `/api/library/plan?${new URLSearchParams({ entry, ...(settings ? { settings: JSON.stringify(settings) } : {}) })}`),
   agentGrants: (key: string) => call<{ connections: GrantConnection[] }>("GET", `/api/agents/by-key/${encodeURIComponent(key)}/grants`),
 };

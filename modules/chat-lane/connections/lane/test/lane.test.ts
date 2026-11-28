@@ -167,6 +167,30 @@ describe("fast chat lane", () => {
   });
 
 
+  it("a cut-off answer is interrupted with Resume, never settled as the reply", async () => {
+    let cut = true;
+    const gw = await serve((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        if (!cut) return say(res, "Done: lunch is booked.");
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: "Checking your cal" })}\n\n`);
+        res.end(`data: ${JSON.stringify({ type: "response.incomplete", response: { model: "m", incomplete_details: { reason: "max_output_tokens" }, usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`);
+      });
+    });
+    const m = memChat();
+    const store = openLaneStore(":memory:");
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.owner("book lunch");
+    await lane.poke("aria");
+    expect(store.owesContinue("aria")).toBe(false);
+    expect(m.texts()[1]).toBe('Checking your cal\n\nInterrupted: the answer was cut off (max_output_tokens). Reply "Resume" and I\'ll run it again.');
+    cut = false;
+    m.owner("Resume");
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe("Done: lunch is booked.");
+  });
+
   it("quota turn is interrupted with Resume: no retry, the partial text is posted marked interrupted, and Resume runs the ask again", async () => {
     let n = 0;
     let quota = true;
@@ -192,6 +216,60 @@ describe("fast chat lane", () => {
     m.owner("Resume");
     await lane.poke("aria");
     expect(m.texts().at(-1)).toBe("Done: lunch is booked.");
+  });
+
+  it("a continuation the plan stopped stays owed and keeps the ask, not settled as if finished", async () => {
+    let quota = true;
+    const gw = await serve((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        if (!quota) return say(res, "Done: lunch is booked.");
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(`data: ${JSON.stringify({ type: "error", error: { type: "quota", message: "the plan's usage limit is reached" } })}\n\n`);
+      });
+    });
+    const m = memChat();
+    let clock = Date.now();
+    const store = openLaneStore(":memory:");
+    // The lane promised on an earlier turn: a continuation is owed for the same ask.
+    const id = store.owe("aria", "continue", "book lunch", clock, clock);
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", now: () => clock, log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    await lane.poke("aria");
+    // Not settled: the continuation is still owed, and its ask is parked for Resume; the owner is told to reply Resume.
+    expect(store.owesContinue("aria")).toBe(true);
+    expect(store.getKv("interrupted:aria")).toBe("book lunch");
+    expect(m.texts().at(-1)).toMatch(/Interrupted: the plan's usage limit was reached\. Reply "Resume"/);
+    quota = false;
+    clock += 3_600_000; // the pause it set before it tries again
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe("Done: lunch is booked.");
+    expect(store.owesContinue("aria")).toBe(false);
+  });
+
+  it("a wake the plan stopped is kept for Resume too, never silently lost", async () => {
+    let quota = true;
+    const gw = await serve((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        if (!quota) return say(res, "Reminder: the offsite is on Monday.");
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(`data: ${JSON.stringify({ type: "error", error: { type: "quota", message: "the plan's usage limit is reached" } })}\n\n`);
+      });
+    });
+    const m = memChat();
+    const store = openLaneStore(":memory:");
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.owner("remind me about the offsite");
+    await lane.poke("aria").catch(() => {});
+    await lane.wake("aria", "the offsite is on Monday").catch(() => {});
+    // The wake's turn was stopped by the plan: the ask it carried is kept, and the owner is told Resume runs it.
+    expect(store.getKv("interrupted:aria")).toBe("the offsite is on Monday");
+    expect(m.texts().at(-1)).toBe('Interrupted: the plan\'s usage limit was reached. Reply "Resume" and I\'ll run it again.');
+    quota = false;
+    m.owner("Resume");
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe("Reminder: the offsite is on Monday.");
+    expect(store.getKv("interrupted:aria")).toBe("");
   });
 
 });

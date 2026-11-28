@@ -10,6 +10,11 @@
 #                                                      authenticator, the model key, channels and a GitHub bot token, and
 #                                                      shows the vault's recovery key once. A rerun reads OWNER_EMAIL from
 #                                                      the instance when it isn't given.
+#                                                      AIDENHQ_SETUP_TOKEN_HASH=<64 hex, sha256 of a token the installer chose>:
+#                                                      the kernel takes that hash as the first-run token instead of minting one,
+#                                                      and the last line is AIDENHQ_SETUP_PRESET=ok (no URL; --link still mints).
+#                                                      AIDENHQ_NO_FALLBACK=1: public HTTPS that doesn't work is an error, never a
+#                                                      fall back to local.
 #                                                      --kernel-token-file: a read token for a private kernel repo, used
 #                                                      only for setup's fetch of it, never written into the checkout.
 #   --exposure (or AIDENHQ_EXPOSURE; --no-tailscale = local): how the owner reaches the board (settings.exposure):
@@ -17,6 +22,11 @@
 #                scripts/front-door.ts; AIDENHQ_PUBLIC_IP, else the default route's), password and authenticator. No
 #                certificate within 3 minutes (443 blocked upstream) or no public IPv4: a loud fallback to local.
 #     tailscale  the board on this host's tailnet name (the host on a tailnet already, or TS_AUTHKEY in --config).
+#     cloudflare the board and its sign-in at their own hostnames on the instance's Cloudflare tunnel (the host opens nothing
+#                inbound), behind password and authenticator, no Cloudflare Access: BOARD_HOSTNAME and ADMIN_HOSTNAME (in
+#                the environment or --config; a rerun reads the instance's board_hostname and admin_hostname). The tunnel
+#                itself (settings.edge, docs/setup.md, Shared access) is made first. Setup writes the two settings and routes
+#                their DNS to the tunnel (or prints the two `cloudflared tunnel route dns` commands when it can't).
 #     local      the board on loopback, reached through the SSH tunnel it prints (AIDENHQ_SSH_TUNNEL=...).
 #     Unset: a rerun keeps the mode it has; a new install takes tailscale when this host is on a tailnet (or TS_AUTHKEY
 #     is given), else public, else (no public IPv4) local. Given on a rerun, it switches the instance to that mode.
@@ -64,7 +74,7 @@ while [ $# -gt 0 ]; do
     --restore) RESTORE="$2"; shift 2 ;;
     --link) LINK_ONLY=1; shift ;;
     --reset) RESET="${2:-}"; shift 2 ;;
-    *) echo "usage: ops/setup.sh (--config person.env | --unattended [--config person.env]) [--exposure public|tailscale|local] [--kernel-token-file <file>] [--dry-run] [--restore <backup.tar.gz>] [--link] [--reset <email>]" >&2; exit 2 ;;
+    *) echo "usage: ops/setup.sh (--config person.env | --unattended [--config person.env]) [--exposure public|tailscale|cloudflare|local] [--kernel-token-file <file>] [--dry-run] [--restore <backup.tar.gz>] [--link] [--reset <email>]" >&2; exit 2 ;;
   esac
 done
 REPO="${CHECKOUT:-$SRC}"   # the user's checkout: its .env, config and data, and everything that runs as the user
@@ -92,7 +102,7 @@ elif [ "$UNATTENDED" = 0 ]; then die "--config <file> is required, or --unattend
   printf -v "CFG_$k" '%s' "$v"
 done < "$CONFIG"
 # A setting from the file, else (only the ones that aren't secrets) from the environment, else the default.
-ENV_KEYS=" AIDENHQ_USER OWNER_NAME OWNER_EMAIL TIMEZONE COMPANY_NAME MODULES BOARD_HOST TIMEOUT_MINUTES CI_RUNNERS "
+ENV_KEYS=" AIDENHQ_USER OWNER_NAME OWNER_EMAIL TIMEZONE COMPANY_NAME MODULES BOARD_HOST BOARD_HOSTNAME ADMIN_HOSTNAME TIMEOUT_MINUTES CI_RUNNERS "
 cfg() {
   local n="CFG_$1"
   if [ -n "${!n:-}" ]; then printf '%s' "${!n}"
@@ -119,6 +129,9 @@ else
   OWNER_NAME="$(cfg OWNER_NAME)"; TIMEZONE="$(cfg TIMEZONE)"
   [ -n "$OWNER_NAME" ] && [ -n "$OWNER_EMAIL" ] && [ -n "$TIMEZONE" ] || die "OWNER_NAME, OWNER_EMAIL and TIMEZONE are required"
 fi
+SETUP_HASH="${AIDENHQ_SETUP_TOKEN_HASH:-}"; NO_FALLBACK="${AIDENHQ_NO_FALLBACK:-0}"
+[ "$LINK_ONLY" = 0 ] || SETUP_HASH=""   # --link mints a fresh token
+[ -z "$SETUP_HASH" ] || [ "$UNATTENDED" = 0 ] || [[ "$SETUP_HASH" =~ ^[0-9a-f]{64}$ ]] || die "AIDENHQ_SETUP_TOKEN_HASH must be 64 lowercase hex characters (the sha256 of the setup token)"
 [[ "$OWNER_EMAIL" =~ ^[^[:space:][:cntrl:]@]+@[^[:space:][:cntrl:]@]+\.[^[:space:][:cntrl:]@]+$ ]] || die "OWNER_EMAIL doesn't look like an email address"
 # Sizing (config/runner.yaml, CI runner units): whole numbers in a sane range, or unset (left as they are).
 TIMEOUT_MINUTES="$(cfg TIMEOUT_MINUTES)"; CI_RUNNERS="$(cfg CI_RUNNERS)"
@@ -202,7 +215,7 @@ fi
 # install takes the tailnet when this host is on one, else public HTTPS. Decided now: the machine step's firewall follows it.
 on_tailnet() { command -v tailscale >/dev/null && tailscale status >/dev/null 2>&1; }
 EXPLICIT="${EXPOSURE_ARG:-${AIDENHQ_EXPOSURE:-}}"; [ "$NO_TS" = 0 ] || EXPLICIT="${EXPLICIT:-local}"
-case "$EXPLICIT" in ""|public|tailscale|local) ;; *) die "--exposure is public, tailscale or local (not '$EXPLICIT')" ;; esac
+case "$EXPLICIT" in ""|public|tailscale|cloudflare|local) ;; *) die "--exposure is public, tailscale, cloudflare or local (not '$EXPLICIT')" ;; esac
 AUTO_PUBLIC=0   # public chosen by default, not asked for: no public IPv4 here means local, said plainly
 BOARD_HOST="$(cfg BOARD_HOST)"
 if [ -n "$EXPLICIT" ]; then EXPOSURE="$EXPLICIT"
@@ -214,7 +227,20 @@ elif [ -n "$RESTORE" ]; then die "this host isn't on a tailnet: name the restore
 else EXPOSURE=public AUTO_PUBLIC=1; fi
 unset AIDENHQ_EXPOSURE   # read: from here on the mode is $EXPOSURE, and .env holds it for compile (never this run's input)
 PUBLIC=0 PUBLIC_IP=""
-case "$EXPOSURE" in public) PUBLIC=1; NO_TS=1; BOARD_HOST="" ;; local) NO_TS=1; BOARD_HOST="" ;; *) NO_TS=0 ;; esac
+case "$EXPOSURE" in public) PUBLIC=1; NO_TS=1; BOARD_HOST="" ;; local|cloudflare) NO_TS=1; BOARD_HOST="" ;; *) NO_TS=0 ;; esac
+# Cloudflare: the board's and the sign-in listener's tunnel hostnames, the given ones or (a rerun) the instance's own.
+CF_BOARD="" CF_ADMIN="" CF_TUNNEL=""
+if [ "$EXPOSURE" = cloudflare ]; then
+  inst_setting() { sed -n "s/^  $1: *\"\{0,1\}\([^\" #]*\)\"\{0,1\} *\(#.*\)\{0,1\}\$/\1/p" "$INST/instance.yaml" 2>/dev/null | head -1 || true; }
+  CF_BOARD="$(cfg BOARD_HOSTNAME "$(inst_setting board_hostname)")"; CF_ADMIN="$(cfg ADMIN_HOSTNAME "$(inst_setting admin_hostname)")"
+  CF_TUNNEL="$(grep -v '^[[:space:]]*#' "$INST/instance.yaml" 2>/dev/null | grep 'tunnel_id:' | grep -oE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' | head -1 || true)"
+  # An apps-only instance (no portal hostnames) keeps working on a plain rerun; asking for cloudflare names both.
+  [ -n "$CF_BOARD$CF_ADMIN" ] || [ -z "$EXPLICIT" ] || die "exposure cloudflare needs both hostnames: BOARD_HOSTNAME and ADMIN_HOSTNAME (for example board.example.com and signin.example.com), in the environment or --config"
+  if { [ -z "$CF_BOARD" ] && [ -n "$CF_ADMIN" ]; } || { [ -n "$CF_BOARD" ] && [ -z "$CF_ADMIN" ]; }; then die "BOARD_HOSTNAME and ADMIN_HOSTNAME are set together"; fi
+  for h in "$CF_BOARD" "$CF_ADMIN"; do [ -z "$h" ] || [[ "$h" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || die "'$h' is not a lowercase DNS name"; done
+  [ -z "$CF_BOARD" ] || [ "$CF_BOARD" != "$CF_ADMIN" ] || die "BOARD_HOSTNAME and ADMIN_HOSTNAME must differ"
+  [ -z "$CF_BOARD" ] || [ "$DRY" = 1 ] || [ -n "$CF_TUNNEL" ] || die "exposure cloudflare needs the instance's tunnel first (settings.edge.tunnel_id in $INST/instance.yaml): docs/setup.md, Shared access, then run setup again"
+fi
 # The board's address on the tailnet: the link, Google's redirect and the apps all hang off it.
 if [ -z "$BOARD_HOST" ] && [ "$NO_TS" = 0 ] && on_tailnet; then
   BOARD_HOST="$(tailscale status --json | jq -r '.Self.DNSName' | sed 's/\.$//')"
@@ -276,20 +302,43 @@ link_tunnel() { # [URL]
   echo "  $(ssh_tunnel)"
 }
 
-# Unattended: the kernel's first-run page (/setup), its single-use link the last line of the output, exactly once, for the
-# installer to read: AIDENHQ_SETUP_URL=<url>. The vault's recovery key moves from root's home into the vault for that page,
+# Public: the origin the live kernel hands out must be the one this run set up (#1749: a service that never got .env says
+# loopback while the file is right). The kernel answers for itself; the board's container is read from Docker. Either one
+# stale stops setup before it reports success.
+check_admin_origin() { # KERNEL_ORIGIN
+  local expected="" ip stale="" board
+  if [ "$LINK_ONLY" = 1 ]; then
+    ip="$(sed -n 's/^AIDENHQ_PUBLIC_IP=//p' "$ENVF" 2>/dev/null | tail -1 || true)"
+    [ "$(sed -n 's/^AIDENHQ_EXPOSURE=//p' "$ENVF" 2>/dev/null | tail -1 || true)" = public ] && [ -n "$ip" ] && expected="https://$ip:8446"
+  elif [ "$PUBLIC" = 1 ]; then expected="https://$PUBLIC_IP:8446"; fi
+  [ -n "$expected" ] || return 0
+  board="$(as_user bash -c "cd '$REPO' && docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' \$(docker compose ps -q board)" 2>/dev/null | sed -n 's/^AIDENHQ_ADMIN_URL=//p' || true)"
+  [ "$1" = "$expected" ] || stale="the kernel says $1 (systemctl --user restart aidenhq-kernel)"
+  [ "$board" = "$expected" ] || stale="${stale:+$stale; }the board container says ${board:-nothing} (cd $REPO && docker compose up -d --force-recreate board)"
+  [ -z "$stale" ] || die "the running services don't have the address $expected that setup wrote to $ENVF: $stale. Setup didn't finish; fix that, then run: sudo ops/setup.sh --unattended --link"
+}
+# Unattended: the kernel's first-run page (/setup). The installer reads the last line: AIDENHQ_SETUP_URL=<url>, the page's
+# single-use link, or (a token the installer chose, AIDENHQ_SETUP_TOKEN_HASH) AIDENHQ_SETUP_PRESET=ok and no URL, the page
+# being <admin origin>/setup?token=<its token>. The vault's recovery key moves from root's home into the vault for that page,
 # which shows it once.
 setup_link() {
-  if [ "$DRY" = 1 ]; then [ "$LINK_ONLY" = 1 ] && link_tunnel; loopback_link_note; echo "  + kernel: the first-run page's one-time link, last: AIDENHQ_SETUP_URL=<url>"; return 0; fi
+  if [ "$DRY" = 1 ]; then [ "$LINK_ONLY" = 1 ] && link_tunnel; loopback_link_note; echo "  + kernel: the first-run page's $( [ -n "$SETUP_HASH" ] && echo 'preset token, last: AIDENHQ_SETUP_PRESET=ok' || echo 'one-time link, last: AIDENHQ_SETUP_URL=<url>')"; return 0; fi
   for _ in $(seq 60); do curl -fsS -o /dev/null "http://${AIDENHQ_KERNEL_BACKPLANE:-10.231.0.1:3130}/healthz" 2>/dev/null && break; sleep 2; done
-  local resp code url
-  resp="$(operator setup_token "" -w '\n%{http_code}' 2>/dev/null || true)"
+  local resp code url admin body=""
+  [ -z "$SETUP_HASH" ] || body="{\"hash\":\"$SETUP_HASH\"}"
+  resp="$(operator setup_token "$body" -w '\n%{http_code}' 2>/dev/null || true)"
   code="${resp##*$'\n'}"; url="$(printf '%s' "${resp%$'\n'*}" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')"
-  if [ "$code" = 200 ] && [[ "$url" =~ ^https?://[^[:space:]\"]+/setup\?token=[A-Za-z0-9_-]+$ ]]; then
+  admin="$(printf '%s' "${resp%$'\n'*}" | sed -n 's/.*"admin":"\([^"]*\)".*/\1/p')"
+  if [ -n "$SETUP_HASH" ] && [ "$code" = 200 ] && [[ "$admin" =~ ^https?://[^[:space:]\"/]+$ ]]; then url=""
+  elif [ -z "$SETUP_HASH" ] && [ "$code" = 200 ] && [[ "$url" =~ ^https?://[^[:space:]\"]+/setup\?token=[A-Za-z0-9_-]+$ ]]; then admin="${url%%/setup?*}"
+  else admin=""; fi
+  if [ -n "$admin" ]; then
+    check_admin_origin "$admin"
     if [ -e /root/aidenhq-vault-recovery.txt ]; then
       tr -d '[:space:]' < /root/aidenhq-vault-recovery.txt | write_user_file "$SECRETS/vault_recovery_key" 600
       shred -u /root/aidenhq-vault-recovery.txt
     fi
+    if [ -n "$SETUP_HASH" ]; then echo "The first-run page is ready at $admin/setup (its token is the one you chose; until an admin exists, a rerun can replace it)."; echo "AIDENHQ_SETUP_PRESET=ok"; return 0; fi
     echo "Open this page to finish: your account and authenticator, the model key, channels (one use; until an admin exists, a rerun prints a new one):"
     # A --link rerun prints no tunnel block above, so the tunnel the caveat names is printed here when the link is loopback.
     [ "$LINK_ONLY" = 1 ] && link_tunnel "$url"
@@ -368,14 +417,17 @@ if [ "$NO_TS" = 1 ] && [ "$DRY" = 0 ] && on_tailnet; then
 fi
 # The board's URL for links: its tailnet name over https, or (no Tailscale) loopback, reached through an SSH tunnel.
 if [ -n "$BOARD_HOST" ]; then BOARD_URL="https://$BOARD_HOST"; else BOARD_URL="http://localhost:3121"; fi
+[ -z "$CF_BOARD" ] || BOARD_URL="https://$CF_BOARD"
 # The kernel's admin listener (sign-in) on its own origin: a second tailnet port, or the second tunnel.
 if [ -n "$BOARD_HOST" ]; then ADMIN_URL="https://$BOARD_HOST:8446"; else ADMIN_URL="http://localhost:3120"; fi
+[ -z "$CF_ADMIN" ] || ADMIN_URL="https://$CF_ADMIN"
 say "Board address: $BOARD_URL (sign-in: $ADMIN_URL)"
 # The machine step installs node; everything after it needs it.
 [ "$DRY" = 1 ] || command -v node >/dev/null || die "node is missing after the machine step: ops/vm/setup.sh installs it (NodeSource); see its output above"
 # Public mode that can't work here falls back to local, loudly: the board on loopback through the SSH tunnel (printed at the
 # end), the instance's settings.exposure set to local, never a half-working public address.
 fall_back_local() { # WHY
+  [ "$NO_FALLBACK" = 0 ] || die "public HTTPS isn't working: $1 (AIDENHQ_NO_FALLBACK=1: nothing was switched to local)"
   echo; echo "!!! PUBLIC MODE IS NOT WORKING: $1"
   echo "!!! The board stays on this host's loopback instead, reached through the SSH tunnel printed at the end."
   echo "!!! To try public again once that is fixed: sudo ops/setup.sh --unattended --exposure public"; echo
@@ -385,12 +437,23 @@ fall_back_local() { # WHY
 }
 # settings.exposure in an existing instance (a new one is written with it, step 5): replaced, or added under `settings:`,
 # committed and pushed before the apply compiles it.
+SETTING_CHANGED=0
+set_instance_setting() { # KEY VALUE: one line under `settings:`, replaced or added (the value is a plain word or DNS name); VALUE empty removes it
+  if [ -z "$2" ]; then grep -q "^  $1:" "$INST/instance.yaml" || return 0; as_user sed -i "/^  $1:/d" "$INST/instance.yaml"; SETTING_CHANGED=1; return 0; fi
+  grep -qx "  $1: $2" "$INST/instance.yaml" && return 0
+  SETTING_CHANGED=1
+  if grep -q "^  $1:" "$INST/instance.yaml"; then as_user sed -i "s/^  $1:.*/  $1: $2/" "$INST/instance.yaml"
+  else as_user sed -i "0,/^settings:\$/s//settings:\n  $1: $2/" "$INST/instance.yaml"; fi
+  grep -qx "  $1: $2" "$INST/instance.yaml" || die "couldn't set $1: $2 in $INST/instance.yaml (no settings: block?)"
+}
 set_instance_exposure() { # MODE WHY
   [ "$DRY" = 0 ] && [ -f "$INST/instance.yaml" ] || return 0
-  grep -qx "  exposure: $1" "$INST/instance.yaml" && return 0
-  if grep -q '^  exposure:' "$INST/instance.yaml"; then as_user sed -i "s/^  exposure:.*/  exposure: $1/" "$INST/instance.yaml"
-  else as_user sed -i "0,/^settings:\$/s//settings:\n  exposure: $1/" "$INST/instance.yaml"; fi
-  grep -qx "  exposure: $1" "$INST/instance.yaml" || die "couldn't set exposure: $1 in $INST/instance.yaml (no settings: block?)"
+  SETTING_CHANGED=0
+  set_instance_setting exposure "$1"
+  # The board's and the sign-in listener's tunnel hostnames go with cloudflare, and leave with any other mode (compile refuses them there).
+  if [ "$1" = cloudflare ]; then set_instance_setting board_hostname "$CF_BOARD"; set_instance_setting admin_hostname "$CF_ADMIN"
+  else set_instance_setting board_hostname ""; set_instance_setting admin_hostname ""; fi
+  [ "$SETTING_CHANGED" = 1 ] || return 0
   as_user git -C "$INST" -c user.name=setup -c user.email=setup@aidenhq.invalid commit --quiet -m "exposure: $1 ($2)" -- instance.yaml
   as_user git -C "$INST" push --quiet origin main
 }
@@ -400,7 +463,7 @@ if [ "$PUBLIC" = 1 ]; then
   if [ -z "$PUBLIC_IP" ] && [ "$DRY" = 1 ]; then PUBLIC_IP="<this host's public IPv4>"
   elif [ -z "$PUBLIC_IP" ]; then PUBLIC_IP="$(node "$SRC/scripts/front-door.ts" detect)" || true; fi
 fi
-if [ "$PUBLIC" = 1 ] && [ -z "$PUBLIC_IP" ] && [ "$AUTO_PUBLIC" = 1 ]; then
+if [ "$PUBLIC" = 1 ] && [ -z "$PUBLIC_IP" ] && [ "$AUTO_PUBLIC" = 1 ] && [ "$NO_FALLBACK" = 0 ]; then
   # Not asked for: a host behind NAT (a home VM, a laptop VM) is a local install, nothing to fix.
   say "No public IPv4 here (behind NAT, or a private address only): the board stays on loopback, reached through the SSH tunnel printed at the end"
   PUBLIC=0 EXPOSURE=local
@@ -554,14 +617,14 @@ elif [ -n "$vault_folders" ] || { set_env_effective VAULT_FOLDERS Meetings; vaul
   as_user mkdir -p "${vault_paths[@]}" || say "couldn't create ${vault_paths[*]} (a disk that isn't mounted?); the Meetings health check reports it"
 fi
 # The board for this person's devices: signed-in admins only, behind `tailscale serve` (3121).
-set_env BOARD_LAN_HOSTS "${BOARD_HOST:-${PUBLIC_IP:+$PUBLIC_IP,}127.0.0.1:3121,localhost:3121}"
+set_env BOARD_LAN_HOSTS "${BOARD_HOST:-${PUBLIC_IP:+$PUBLIC_IP,}${CF_BOARD:+$CF_BOARD,}127.0.0.1:3121,localhost:3121}"
 # The kernel reads these at start: a running one restarts below when they change (its jobs keep running).
 kernel_urls="$(grep -E '^(BOARD_LAN_URL|AIDENHQ_ADMIN_URL|AIDENHQ_LINK_TTL_HOURS)=' "$ENVF" 2>/dev/null || true)"
 set_env BOARD_LAN_URL "$BOARD_URL"
 set_env AIDENHQ_ADMIN_URL "$ADMIN_URL"
 # Public: Caddy's address (compile writes config/Caddyfile for it), and one-time links last 24 hours (decision D9).
 [ "$PUBLIC" = 0 ] || set_env AIDENHQ_PUBLIC_IP "$PUBLIC_IP"
-set_env AIDENHQ_LINK_TTL_HOURS "$( [ "$PUBLIC" = 0 ] || echo 24)"
+set_env AIDENHQ_LINK_TTL_HOURS "$( { [ "$PUBLIC" = 0 ] && [ "$EXPOSURE" != cloudflare ]; } || echo 24)"
 [ "$DRY" = 1 ] || [ "$kernel_urls" = "$(grep -E '^(BOARD_LAN_URL|AIDENHQ_ADMIN_URL|AIDENHQ_LINK_TTL_HOURS)=' "$ENVF" 2>/dev/null || true)" ] || KERNEL_RESTART=1
 # Apps get their own tailnet node and name (compose.yaml apps-edge), never the board's: browsers send a name's cookies
 # to every port of it. Without Tailscale there is no apps node yet.
@@ -664,7 +727,16 @@ elif [ -n "$RELEASE_LINE" ] && [ "$DRY" = 0 ]; then
   case "$pinned" in *"now pins"*) PIN_COMMIT="$(ugit -C "$REMOTE" rev-parse main)" ;; esac
 fi
 # A mode asked for on a rerun (or a restore) is the instance's from now on.
-[ -z "$EXPLICIT" ] || set_instance_exposure "$EXPOSURE" "ops/setup.sh --exposure"
+{ [ -z "$EXPLICIT" ] && [ "$EXPOSURE" != cloudflare ]; } || set_instance_exposure "$EXPOSURE" "ops/setup.sh --exposure"
+# Cloudflare: each hostname's CNAME to the tunnel (what `cloudflared tunnel route dns` makes; the apps' own hosts are routed by hand,
+# docs/setup.md). It needs the owner's Cloudflare login (cert.pem from `cloudflared tunnel login`): without it the commands are printed.
+if [ -n "$CF_BOARD" ]; then
+  for h in "$CF_BOARD" "$CF_ADMIN"; do
+    if [ "$DRY" = 1 ]; then echo "  + cloudflared tunnel route dns ${CF_TUNNEL:-<tunnel>} $h"
+    elif command -v cloudflared >/dev/null && [ -s "$H/.cloudflared/cert.pem" ] && as_user cloudflared tunnel route dns "$CF_TUNNEL" "$h"; then :
+    else say "Route $h to the tunnel (it needs your Cloudflare login): cloudflared tunnel route dns $CF_TUNNEL $h"; fi
+  done
+fi
 
 # ---------------------------------------------------------------- 6. logins AidenHQ holds for this person
 if [ -z "$(read_secret openrouter_key)" ]; then

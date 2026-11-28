@@ -45,6 +45,25 @@ describe("notify", () => {
     expect(posted).toEqual([]);
   });
 
+  it("a final reply the kernel relays for a board chat goes to the phone app only (nothing re-posted), and nowhere without that transport", async () => {
+    const { d, sent, posted } = world({ "slack": "up", "channel-telegram": "up", "channel-push": "up" });
+    const relay = { via: "push" as const, agentName: "Aiden", issueId: "i-1" };
+    expect(await notify(d, { kind: "done", text: "All set.", task: "WOR-1", relay })).toMatchObject({ sent: false, reason: "error" });
+    expect(sent).toEqual([]);
+    d.transports = ["slack", "channel-telegram", "channel-push"];
+    expect(await notify(d, { kind: "done", text: "All set too.", task: "WOR-1", relay })).toEqual({ sent: true });
+    expect(sent.map((x) => x.to)).toEqual(["channel-push"]);
+    expect(posted).toEqual([]);
+  });
+  it("a reply on a chat the owner is having on the board goes only to the phone app, never queued", async () => {
+    const { d, sent, posted } = world({ "slack": "up", "channel-telegram": "up", "channel-push": "up" });
+    d.transports = ["slack", "channel-telegram", "channel-push"];
+    d.resolveTask = async () => ({ issueId: "i9", agentId: "a1", agentName: "Architect", ownerVia: "board" });
+    expect((await notify(d, { kind: "done", text: "Merged.", task: "WOR-9" }, agent("a1"))).sent).toBe(true);
+    expect(sent.map((s) => s.to)).toEqual(["channel-push"]);
+    expect(posted.length).toBe(1);
+  });
+
   it("every channel down: queued, retried, sent once; a channel that isn't set up is skipped", async () => {
     const { d, sent, up } = world({ "slack": "off", "channel-telegram": "down" });
     expect(await notify(d, { kind: "decision", text: "WOR-2 needs you" })).toEqual({ sent: false, queued: true, note: expect.any(String) });

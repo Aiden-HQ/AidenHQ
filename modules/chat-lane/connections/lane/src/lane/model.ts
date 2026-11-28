@@ -22,14 +22,14 @@ const asInput = (messages: ChatMsg[]) => ({
 });
 
 /** One streamed call (`body`: model, optional `reasoning` and the messages): the text it produced and any tool calls it asked for. `onText` sees each piece as it arrives. */
-export async function complete(o: { gatewayUrl: string; token: string; body: { model: string; reasoning?: { effort?: string; enabled?: boolean }; messages: ChatMsg[] }; signal?: AbortSignal; onText?: (piece: string) => void }): Promise<{ text: string; toolCalls: ToolCall[] }> {
+export async function complete(o: { gatewayUrl: string; token: string; body: { model: string; reasoning?: { effort?: string; enabled?: boolean }; messages: ChatMsg[] }; signal?: AbortSignal; onText?: (piece: string) => void }): Promise<{ text: string; toolCalls: ToolCall[]; incomplete?: string }> {
   const { instructions, input } = asInput(o.body.messages);
   const r = await respond({
     url: apiOf(o.gatewayUrl), headers: { authorization: `Bearer ${o.token}` }, model: o.body.model,
     effort: o.body.reasoning?.enabled === false ? "none" : o.body.reasoning?.effort,
     ...(instructions ? { instructions } : {}), input, ...(o.signal ? { signal: o.signal } : {}), ...(o.onText ? { onText: o.onText } : {}),
   });
-  return { text: r.text, toolCalls: r.calls.map((c) => ({ id: c.id, type: "function" as const, function: { name: c.name, arguments: c.arguments } })) };
+  return { text: r.text, toolCalls: r.calls.map((c) => ({ id: c.id, type: "function" as const, function: { name: c.name, arguments: c.arguments } })), ...(r.incomplete ? { incomplete: r.incomplete } : {}) };
 }
 
 /**
@@ -47,7 +47,7 @@ export async function runLoop(o: {
   maxSteps?: number;
   signal?: AbortSignal;
   onText?: (piece: string) => void;
-}): Promise<{ text: string; steps: number; tools: string[] }> {
+}): Promise<{ text: string; steps: number; tools: string[]; incomplete?: string }> {
   const used: string[] = [];
   const max = o.maxSteps ?? 6;
   const { instructions, input: first } = asInput(o.messages);
@@ -60,6 +60,7 @@ export async function runLoop(o: {
       ...(!last && o.tools.length ? { tools: o.tools.map((t) => ({ name: t.function.name, description: t.function.description ?? "", parameters: t.function.parameters as object, run: () => "" })) } : {}),
       ...(o.signal ? { signal: o.signal } : {}), ...(o.onText ? { onText: o.onText } : {}),
     });
+    if (r.incomplete) return { text: r.text.trim(), steps: step, tools: used, incomplete: r.incomplete };
     if (!r.calls.length || last) return { text: r.text.trim(), steps: step, tools: used };
     const results = await Promise.all(r.calls.map(async (c) => {
       o.signal?.throwIfAborted(); // an expired turn starts no more tools

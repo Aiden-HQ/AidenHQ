@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { type CredentialsFile, readCredentials } from "./accounts.js";
 import { SCOPES } from "./google.js";
-import { explainApi, explainGoogle } from "./google-errors.js";
+import { enableRedo, explainApi, explainGoogle, apiNotEnabled, redoFor, type Redo } from "./google-errors.js";
 
 /**
  * Connect a Google account, or reconnect one whose sign-in expired, started from the board. The same
@@ -29,6 +29,15 @@ export class Reconnect {
       return Boolean(this.creds().client_id);
     } catch {
       return true; // an unreadable file is its own error (the status carries it), not a missing client
+    }
+  }
+
+  /** The client's ID: its leading digits are the Cloud project the redo links open. */
+  clientId(): string | undefined {
+    try {
+      return this.creds().client_id;
+    } catch {
+      return undefined;
     }
   }
 
@@ -67,18 +76,21 @@ export class Reconnect {
     const p = this.pending.get(state);
     this.pending.delete(state);
     // Google sent the browser back with an error (the person refused, or the project doesn't allow them): say why in words.
-    if (error) throw new ReconnectError(explainGoogle(error));
+    if (error) throw new ReconnectError(explainGoogle(error), redoFor(error, this.clientId()));
     if (!p || p.expires < Date.now()) throw new ReconnectError("this sign-in link expired or was already used; start again from the board");
     const creds = this.creds();
     const body = new URLSearchParams({ code, client_id: creds.client_id!, code_verifier: p.verifier, grant_type: "authorization_code", redirect_uri: p.redirectUri });
     if (creds.client_secret) body.set("client_secret", creds.client_secret);
     const res = await this.fetchImpl("https://oauth2.googleapis.com/token", { method: "POST", body, signal: AbortSignal.timeout(15_000) });
     const tokens = (await res.json()) as { refresh_token?: string; access_token?: string; scope?: string; error?: string; error_description?: string };
-    if (!res.ok || !tokens.refresh_token || !tokens.access_token) throw new ReconnectError(explainGoogle(tokens.error ?? String(res.status), tokens.error_description));
+    if (!res.ok || !tokens.refresh_token || !tokens.access_token) {
+      const code = tokens.error ?? String(res.status);
+      throw new ReconnectError(explainGoogle(code, tokens.error_description), redoFor(code, creds.client_id));
+    }
     // Saved as granted: Google adds the scopes the client already holds (an older sign-in's readonly ones), and the owner may
     // untick one at consent. Tool tags and grants decide what agents do; a write checks its own scope (MultiWorkspace.write).
     const granted = (tokens.scope ?? "").split(" ").filter(Boolean);
-    const email = await this.emailFor(tokens.access_token);
+    const email = await this.emailFor(tokens.access_token, creds.client_id);
     // The chooser can sign in as someone else; that must not replace (or add) a different account.
     if (p.account && email.toLowerCase() !== p.account.toLowerCase()) throw new ReconnectError(`you signed in as ${email}, not ${p.account}; nothing changed`);
     const name = p.account ?? email;
@@ -90,12 +102,16 @@ export class Reconnect {
     return { email: name };
   }
 
-  private async emailFor(accessToken: string): Promise<string> {
+  private async emailFor(accessToken: string, clientId?: string): Promise<string> {
     const r = await this.fetchImpl("https://gmail.googleapis.com/gmail/v1/users/me/profile", { headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15_000) });
     const j = (await r.json()) as { emailAddress?: string; error?: { message?: string } };
-    if (!j.emailAddress) throw new ReconnectError(j.error ? explainApi(r.status, j) : "couldn't tell which account signed in");
+    if (!j.emailAddress) throw new ReconnectError(j.error ? explainApi(r.status, j) : "couldn't tell which account signed in", apiNotEnabled(j.error?.message ?? "") ? enableRedo(clientId) : undefined);
     return j.emailAddress;
   }
 }
 
-export class ReconnectError extends Error {}
+export class ReconnectError extends Error {
+  constructor(message: string, readonly redo?: Redo) {
+    super(message);
+  }
+}

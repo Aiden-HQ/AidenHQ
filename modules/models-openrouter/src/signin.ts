@@ -84,8 +84,10 @@ export function createSignin(deps: SigninDeps, o: { fetchImpl?: typeof fetch } =
     label: "OpenRouter",
     blurb: "Pay as you go through OpenRouter, with zero data retention. Paste a key you have, or make one at openrouter.ai/settings/keys. It goes into the vault, read only by the kernel's model gateway.",
     async begin(account, origin) {
-      // Connect needs a callback OpenRouter takes: https, or localhost on any port; elsewhere the paste field leads.
-      if (!origin.startsWith("https://") && new URL(origin).hostname !== "localhost") return { url: "", paste: "key" };
+      // Connect needs a callback OpenRouter takes: https, or localhost on any port; elsewhere the paste field leads. The origin is
+      // empty when the page's Host matched none this listener accepts: no callback, so the paste field leads rather than throwing.
+      const host = origin ? new URL(origin).hostname : "";
+      if (!origin.startsWith("https://") && host !== "localhost") return { url: "", paste: "key" };
       for (const [k, v] of pending) if (Date.now() - v.at > PENDING_MS) pending.delete(k);
       const id = randomBytes(16).toString("base64url");
       const { url, verifier } = startPkce(`${origin}/setup/callback/${id}`, { upstream, state: id });

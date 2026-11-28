@@ -31,6 +31,7 @@ const paths = {
   calendar: "M3 3.5h10v9.5H3zM3 6.5h10M5.5 2v3M10.5 2v3",
   send: "M14 2 7 9M14 2l-4.5 12L7 9 2 6.5z",
   check: "m3.5 8.5 3 3 6-7",
+  library: "M3 2.5h2.6v11H3zM7 2.5h2.6v11H7zM11.1 3.3l2.4.6-2.6 9.4-2.4-.6z",
   chevron: "m4 6 4 4 4-4",
 } as const;
 

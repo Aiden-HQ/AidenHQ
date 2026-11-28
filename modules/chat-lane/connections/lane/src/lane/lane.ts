@@ -128,6 +128,8 @@ export function makeLane(d: LaneDeps) {
         body: { model: agent.model, reasoning: { enabled: false }, messages: [{ role: "system", content: JUDGE }, { role: "user", content: `Ask: ${ask.slice(0, 2000)}\n\nReply: ${reply.slice(0, 2000)}` }] },
         signal: AbortSignal.timeout(8_000),
       });
+      // A cut-off verdict is no verdict: fall back to the phrase check, never read a partial answer for DEFERRED or FINAL.
+      if (r.incomplete) throw new Error(`the verdict was cut off (${r.incomplete})`);
       if (/\bDEFERRED\b/i.test(r.text)) return true;
       if (/\bFINAL\b/i.test(r.text)) return false;
       throw new Error(`unclear verdict: ${r.text.slice(0, 40)}`);
@@ -217,6 +219,19 @@ export function makeLane(d: LaneDeps) {
       });
       clearTimeout(ack);
       const done = (status: "ok" | "error", error?: string) => d.store.endTurn(turnId, { steps: r.steps, tools: r.tools, status, ...(error ? { error } : {}) }, now());
+      // A cut-off answer is partial: it is posted as interrupted and the ask stays for "Resume", never settled as the answer.
+      if (r.incomplete && !(wake !== undefined && /^skip\.?$/i.test(r.text))) {
+        done("error", `incomplete: ${r.incomplete}`);
+        // A continuation keeps its owed row: it retries once and then settles, like any other continuation that didn't finish.
+        if (c) return await failed(agent, c, `the answer was cut off (${r.incomplete})`);
+        // The ask is kept for "Resume" — a wake's too: its wake was taken when this turn began, so dropping it here would lose it.
+        d.store.setKv(`interrupted:${agent.key}`, ask);
+        if (!first) d.store.firstSent(turnId, now());
+        const why = `the answer was cut off (${r.incomplete})`;
+        await send(agent, `t${turnId}`, `${r.text ? `${r.text}\n\n` : ""}Interrupted: ${why}. Reply "Resume" and I\'ll run it again.`, telegram, answered);
+        d.log.warn({ agent: agent.key, incomplete: r.incomplete }, "lane turn cut off");
+        return;
+      }
       if (wake !== undefined && /^skip\.?$/i.test(r.text)) return done("ok");
       // A continuation's reply is checked before it is sent: another promise is a failure, not a message.
       const promise = !tasked && !woke && Boolean(r.text) && wake === undefined;
@@ -243,13 +258,16 @@ export function makeLane(d: LaneDeps) {
       const msg = (e as Error).message;
       d.store.endTurn(turnId, { steps: 0, tools: [], status: "error", error: msg }, now());
       if (e instanceof ModelError && (e.kind === "quota" || e.kind === "auth")) {
-        // The plan stopped the turn: no retry (the gateway has paused inference and told the owner once). The ask is kept, what the model had written is posted marked interrupted, and "Resume" runs it again.
-        if (c) d.store.settle(c.id, now());
-        if (wake === undefined) d.store.setKv(`interrupted:${agent.key}`, ask);
+        // The plan stopped the turn: no retry (the gateway has paused inference and told the owner once). It is not settled
+        // either — that would drop the work: what the model had written is posted marked interrupted, the ask is kept for
+        // "Resume", and a continuation stays owed so the lane runs it again when the plan is back.
+        if (c) d.store.retryAt(c.id, now() + RESUME_MS);
+        // Kept for "Resume" whether an owner message or a wake asked: a wake was taken when the turn began, so it is not lost.
+        d.store.setKv(`interrupted:${agent.key}`, ask);
         if (!first) d.store.firstSent(turnId, now());
         first = true;
         const why = e.kind === "quota" ? "the plan's usage limit was reached" : "the model sign-in needs to be reconnected";
-        await send(agent, `t${turnId}`, `${partial.trim() ? `${partial.trim()}\n\n` : ""}Interrupted: ${why}. ${wake === undefined ? 'Reply "Resume" and I\'ll run it again.' : ""}`.trim(), telegram, answered);
+        await send(agent, `t${turnId}`, `${partial.trim() ? `${partial.trim()}\n\n` : ""}Interrupted: ${why}. Reply "Resume" and I\'ll run it again.`, telegram, answered);
         d.log.warn({ agent: agent.key, kind: e.kind }, "lane turn interrupted by the plan");
         return;
       }

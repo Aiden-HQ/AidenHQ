@@ -2,7 +2,7 @@
 // the owner signs in on the admin listener and decides a card there; adversarial checks A6 and A7 (spec §8.9).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { openAccounts } from "../src/accounts.ts";
 import { createAdmin } from "../src/admin.ts";
 import { openRecords } from "../src/records.ts";
-import { authSecret, tailnetPeer } from "../src/auth-rules.ts";
+import { authSecret, cloudflarePeer, tailnetPeer } from "../src/auth-rules.ts";
 import { createChannels } from "../src/channels.ts";
 import { serve } from "./helpers.ts";
 
@@ -169,6 +169,12 @@ test("every kernel page refuses a frame (A7); unidentified guessing hits its cei
   assert.equal(tailnetPeer(req("198.51.100.4"), "admin"), "");
   assert.equal(tailnetPeer(req("127.0.0.1", { "x-aidenhq-edge": "forged" }), "admin"), "");
   assert.equal(tailnetPeer(req("127.0.0.1"), "signin"), "");
+  // cloudflared on loopback names the visitor in CF-Connecting-IP (exposure cloudflare): the admin listener only, from loopback only.
+  assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "198.51.100.4" }), "admin"), "198.51.100.4");
+  assert.equal(cloudflarePeer(req("198.51.100.9", { "cf-connecting-ip": "198.51.100.4" }), "admin"), "");
+  assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "198.51.100.4" }), "signin"), "");
+  assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "198.51.100.4", "x-aidenhq-edge": "x" }), "admin"), "198.51.100.4");
+  assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "not-an-ip" }), "admin"), "");
 
   // An unidentified stranger (a forged client address and a forged tailnet login, both beside the front door's header):
   // stepped holds, then after 10 failures in the hour no unidentified sign-in for that email, right password or not.
@@ -277,4 +283,17 @@ test("wrong codes back off per account, whatever the peer: 100 from the tailnet 
   assert.ok(checked >= 1 && checked <= 5, `${checked} codes checked`);
   assert.ok(codes.some((r) => r.status === 429 && r.headers["retry-after"] === "1"), "a code that arrived during a check was refused");
   assert.equal(codes.filter((r) => r.status === 429).length, 20 - checked);
+});
+
+test("a preset setup token opens first run for its own token only; a second preset replaces it; an admin ends it", async () => {
+  const accounts = await openAccounts({ dataDir: ":memory:", hosts: [HOST], adminUrl: "https://203.0.113.7:8446", edgeSecret: () => "", notify: () => {}, log: silent });
+  const hash = (t) => createHash("sha256").update(t).digest("hex");
+  assert.deepEqual(accounts.presetSetup(hash("first")), { admin: "https://203.0.113.7:8446" });
+  assert.equal(accounts.setupOpen("first"), true);
+  assert.equal(accounts.setupOpen("other"), false);
+  accounts.presetSetup(hash("second"));
+  assert.deepEqual([accounts.setupOpen("first"), accounts.setupOpen("second")], [false, true]);
+  assert.throws(() => accounts.presetSetup("not-a-hash"), /64 lowercase hex/);
+  await accounts.claimSetup("second", { email: "o@example.com", name: "O", password: "correct horse battery staple 42" });
+  assert.throws(() => accounts.presetSetup(hash("third")), (e) => e.status === 409);
 });

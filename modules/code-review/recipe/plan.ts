@@ -145,6 +145,8 @@ Answer only this JSON: {"areas": [{"name": "...", "include": ["src/api/", "READM
       url: String(process.env.OPENROUTER_BASE_URL ?? ""), headers: { authorization: `Bearer ${process.env.OPENROUTER_API_KEY ?? ""}` },
       model, effort: "low", input: [{ role: "user", content: prompt }], maxOutputTokens: 16_000, timeoutMs: 10 * 60_000,
     });
+    // A cut-off plan is not a plan: a partial area list would drop files from the review.
+    if (r.incomplete) return `the planner's answer was cut off (${r.incomplete})`;
     return answer(r.text) ?? "an answer that isn't JSON";
   } catch (e) {
     return `the planner's call failed (${String((e as Error).message).slice(0, 100)})`;

@@ -13,7 +13,10 @@
     "skipLibCheck": true,
     "types": [
       "node"
-    ]
+    ],
+    "paths": {
+      "yaml": ["./node_modules/yaml/dist/index.d.ts"]
+    }
   },
   "include": [
     "*.ts",

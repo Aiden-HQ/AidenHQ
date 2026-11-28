@@ -102,5 +102,7 @@ export async function askGateway(gateway: { url: string; token: string }, messag
   });
   const answer = r.text.trim();
   if (!answer) throw new Error("the model gave no answer");
+  // A cut-off answer is not the owner's answer: the board shows the failure, never a half sentence as the reply.
+  if (r.incomplete) throw new Error(`the model's answer was cut off (${r.incomplete})`);
   return answer;
 }

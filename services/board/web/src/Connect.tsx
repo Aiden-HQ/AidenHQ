@@ -6,7 +6,7 @@
 // choice of scopes the vendor offers. One click (back to the board's https address) stays as a link where it exists.
 import { useEffect, useMemo, useRef, useState } from "react";
 import qrcode from "qrcode-generator";
-import { SignInRequired, api, type DeviceCode, type DeviceProgress, type SignInView } from "./api";
+import { HttpStatusError, SignInRequired, api, type DeviceCode, type DeviceProgress, type Redo, type SignInView } from "./api";
 import { connectionStatus, displayName, type SignIn } from "./connections";
 import { useEvents } from "./events";
 import { changes, groupScopes } from "./scopes";
@@ -200,7 +200,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
 
   const label = view?.label ?? c.label;
   // A device sign-in: a code to type on the vendor's page, followed here until it lands (nothing opens, nothing to paste).
-  if ((view?.mode === "device" || view?.mode === "qr") && !(view.asks && fields.length)) return <DeviceSignIn c={c} label={label} onClose={onClose} />;
+  if ((view?.mode === "device" || view?.mode === "qr") && !(view.asks && fields.length)) return <DeviceSignIn c={c} label={label} phone={view.phone} onClose={onClose} />;
   return (
     <Dialog
       open
@@ -343,7 +343,7 @@ const minutes = (ms: number) => (ms < 60_000 ? "under a minute" : `${Math.ceil(m
  * (it refreshes while pending) and may stop on a secret step: one password the proxy asks for, passed on and never kept. The
  * code belongs to this session; closing cancels it.
  */
-export function DeviceSignIn({ c, label, onClose }: { c: Connectable; label: string; onClose: () => void }) {
+export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; label: string; phone?: boolean; onClose: () => void }) {
   const [code, setCode] = useState<(DeviceCode & { until: number }) | null>(null);
   const [link, setLink] = useState("");
   const [secret, setSecret] = useState<NonNullable<DeviceProgress["secret"]> | null>(null);
@@ -353,6 +353,11 @@ export function DeviceSignIn({ c, label, onClose }: { c: Connectable; label: str
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(Date.now());
+  // `phone`: the person may link by a code typed in the vendor's app for their number instead of scanning.
+  const [byPhone, setByPhone] = useState(false);
+  const [number, setNumber] = useState("");
+  const [numberWrong, setNumberWrong] = useState("");
+  const [typed, setTyped] = useState<{ code: string; until: number } | null>(null);
   const lastOk = useRef(Date.now());
   const say = (e: unknown) => setProblem(e instanceof SignInRequired ? "Your session ended. Sign in again, then press Connect." : (e as Error).message);
   const start = () => {
@@ -360,6 +365,8 @@ export function DeviceSignIn({ c, label, onClose }: { c: Connectable; label: str
     setProblem("");
     setSecret(null);
     setWrong("");
+    setTyped(null);
+    setByPhone(false);
     api.deviceStart(c.id).then((r) => {
       lastOk.current = Date.now();
       setLink("qr" in r ? r.qr : "");
@@ -380,12 +387,14 @@ export function DeviceSignIn({ c, label, onClose }: { c: Connectable; label: str
         if (p.state === "secret") return p.secret ? setSecret(p.secret) : undefined;
         setCode(null);
         setSecret(null);
+        setTyped(null);
         setProblem(p.state === "expired" ? (isQr ? "The sign-in expired. Get a new code." : "The code expired before it was entered. Get a new code.") : `${p.detail ?? "The sign-in stopped."} Get a new code to try again.`);
       }, (e) => {
         // A blip keeps polling while the code is good (a QR refreshes, so: while it answered lately); an ended session or an expired code stops.
         const ended = e instanceof SignInRequired;
         if (!ended && (isQr ? Date.now() - lastOk.current < 60_000 : Date.now() < code.until)) return;
         setCode(null);
+        setTyped(null);
         setProblem(ended ? "Your session ended. Sign in again, then press Connect." : "Couldn't check the sign-in before the code expired. Get a new code to try again.");
       });
     }, Math.max(2, code.interval) * 1000);
@@ -401,8 +410,15 @@ export function DeviceSignIn({ c, label, onClose }: { c: Connectable; label: str
     setWrong("");
     api.deviceSecret(c.id, value).then(() => undefined, (e) => (e instanceof SignInRequired ? say(e) : setWrong((e as Error).message))).finally(() => (setValue(""), setBusy(false)));
   };
+  const validNumber = /^\+[1-9][0-9]{6,14}$/.test(number.replace(/[\s-]/g, ""));
+  const getTyped = () => {
+    if (!validNumber || busy) return;
+    setBusy(true);
+    setNumberWrong("");
+    api.devicePhone(c.id, number.replace(/[\s-]/g, "")).then((r) => setTyped({ code: r.code, until: Date.now() + r.expires_in * 1000 }), (e) => (e instanceof SignInRequired ? say(e) : setNumberWrong((e as Error).message))).finally(() => setBusy(false));
+  };
   const qr = code && "qr" in code;
-  const copy = () => void navigator.clipboard?.writeText((code as { user_code: string }).user_code).then(() => (setCopied(true), setTimeout(() => setCopied(false), 1500)), () => {});
+  const copy = () => void navigator.clipboard?.writeText(typed ? typed.code : (code as { user_code: string }).user_code).then(() => (setCopied(true), setTimeout(() => setCopied(false), 1500)), () => {});
   return (
     <Dialog
       open
@@ -433,7 +449,33 @@ export function DeviceSignIn({ c, label, onClose }: { c: Connectable; label: str
           </label>
         </form>
       )}
-      {code && !secret && qr && link && (
+      {code && !secret && qr && byPhone && (
+        <form className="devsign" onSubmit={(e) => (e.preventDefault(), getTyped())}>
+          <p className="devsign-lead">Enter your phone number, then type the code it shows in {label} on your phone: linked devices, link with phone number.</p>
+          <label className="ui-field">
+            <span className="ui-field-label">Phone number</span>
+            <input className="ui-input" type="tel" inputMode="tel" autoComplete="tel" placeholder="+14155550123" autoFocus value={number} aria-invalid={Boolean(numberWrong)} onChange={(e) => setNumber(e.target.value)} />
+            {numberWrong ? <span className="ui-field-error">{numberWrong}</span> : <span className="ui-field-help">International format, starting with +.</span>}
+          </label>
+          {typed && (
+            <>
+              <div className="devsign-code">
+                <output aria-label="Your code">{typed.code}</output>
+                <Button size="sm" variant="quiet" onClick={copy}>{copied ? "Copied" : "Copy"}</Button>
+              </div>
+              <p className="devsign-wait">
+                <span className="devsign-pulse" aria-hidden />
+                {typed.until > now ? `Waiting for ${label}. The code works for ${minutes(typed.until - now)}.` : "The code expired. Get a new one."}
+              </p>
+            </>
+          )}
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <Button variant={typed ? "default" : "primary"} disabled={busy || !validNumber} onClick={getTyped}>{busy ? "Getting a code…" : typed ? "New code" : "Get a code"}</Button>
+            <Button size="sm" variant="quiet" onClick={() => (typed ? start() : setByPhone(false))}>Scan a QR code instead</Button>
+          </div>
+        </form>
+      )}
+      {code && !secret && qr && link && !byPhone && (
         <div className="devsign">
           <p className="devsign-lead">Open {label} on your phone and scan this code from its linked devices settings.</p>
           <QrCode text={link} label={`Scan to sign in to ${label}`} className="devsign-qr" />
@@ -441,6 +483,7 @@ export function DeviceSignIn({ c, label, onClose }: { c: Connectable; label: str
             <span className="devsign-pulse" aria-hidden />
             Waiting for {label}. The code refreshes by itself.
           </p>
+          {phone && <Button size="sm" variant="quiet" onClick={() => setByPhone(true)}>Link with phone number instead</Button>}
         </div>
       )}
       {code && !qr && (
@@ -465,8 +508,9 @@ export function DeviceSignIn({ c, label, onClose }: { c: Connectable; label: str
  * Google with a Desktop client: its sign-in ends on a loopback address that doesn't load (Google sends a Desktop client back
  * only there). The tab opens Google's consent; the person pastes the address it ended on.
  */
-export function GoogleConnect({ account, error, onClose }: { account?: string | null; error?: string | null; onClose: () => void }) {
+export function GoogleConnect({ account, error, redo: redoFrom, onClose }: { account?: string | null; error?: string | null; redo?: Redo | null; onClose: () => void }) {
   const [opened, setOpened] = useState(false);
+  const [redo, setRedo] = useState<Redo | null>(redoFrom ?? null);
   const [pasted, setPasted] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(error ? error.replace(/^Couldn't connect Google: /, "") : "");
@@ -479,10 +523,12 @@ export function GoogleConnect({ account, error, onClose }: { account?: string | 
   const finish = async () => {
     setBusy(true);
     setProblem("");
+    setRedo(null);
     try {
       await api.googleFinish(pasted.trim());
       onClose();
     } catch (e) {
+      if (e instanceof HttpStatusError) setRedo(e.redo ?? null);
       setProblem(e instanceof SignInRequired ? "Your session ended. Sign in again, then press Connect." : (e as Error).message.replace(/^Couldn't connect Google: (.)/, (_m, x: string) => x.toUpperCase()));
     } finally {
       setBusy(false);
@@ -504,19 +550,34 @@ export function GoogleConnect({ account, error, onClose }: { account?: string | 
         </>
       }
     >
-      {problem && <Banner tone="danger">{problem}</Banner>}
+      {problem && <Banner tone="danger">{problem}{redo && <RedoLinks redo={redo} onGo={onClose} />}</Banner>}
       <ol className="connect-steps">
-        <li>Sign in to Google in the tab that opens and allow access.</li>
-        <li>Google then sends you to a page that can't load. Copy its full address and paste it here.</li>
+        <li>Sign in to Google in the tab that opens and allow access. If Google says <strong>hasn't verified this app</strong>, press <strong>Advanced</strong>, then <strong>Go to AidenHQ (unsafe)</strong>.</li>
+        <li>Google then sends you to a page that can't load (your browser says it can't connect to 127.0.0.1 or localhost). That is expected: copy the page's full address and paste it below.</li>
       </ol>
-      {opened && (
-        <label className="ui-field">
-          <span className="ui-field-label">Address of that page</span>
-          <input className="ui-input" type="url" inputMode="url" spellCheck={false} autoComplete="off" autoFocus placeholder="http://localhost:3121/google/callback?…" value={pasted} onChange={(e) => setPasted(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void finish()} />
-          <span className="ui-field-help">It starts with http://localhost:3121/google/callback and holds a one-time code for this sign-in.</span>
-        </label>
-      )}
+      <label className="ui-field">
+        <span className="ui-field-label">Address of that page</span>
+        <input className="ui-input" type="url" inputMode="url" spellCheck={false} autoComplete="off" placeholder="http://localhost:3121/google/callback?…" value={pasted} onChange={(e) => setPasted(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void finish()} />
+        <span className="ui-field-help">It starts with http://localhost:3121/google/callback and holds a one-time code for this sign-in.</span>
+      </label>
     </Dialog>
+  );
+}
+
+/** The setup step an error says to redo, and the console page that does it (only a Google Cloud console link is opened). */
+export function RedoLinks({ redo, onGo }: { redo: Redo; onGo?: () => void }) {
+  const console = redo.link.startsWith("https://console.cloud.google.com/");
+  return (
+    <>
+      {" "}
+      <a href={`#/setup/google?step=${encodeURIComponent(redo.step)}`} onClick={onGo}>Show me the step</a>
+      {console && (
+        <>
+          {" · "}
+          <a href={redo.link} target="_blank" rel="noreferrer">Open it in Google ↗</a>
+        </>
+      )}
+    </>
   );
 }
 

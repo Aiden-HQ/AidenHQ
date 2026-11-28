@@ -101,13 +101,13 @@ function planStep() {
   const signin = { id: "plan", label: "Plan", blurb: "", privacy: { text: "Prompts go to the vendor.", links: [] }, begin: async () => ({ url: "", paste: "code" }), finish: async () => ((signed = true), { ok: true, account: "me@example.com" }), signedIn: () => signed };
   const gw = { provider: () => st, setProvider: (v) => { st = v; }, paused: () => paused, unpause: () => { paused = undefined; } };
   const step = createModelStep({ signins: () => [signin], adapters: () => [adapter], gw });
-  return { step, gw, state: () => st, pause: (p) => { paused = p; }, expire: () => { signed = false; } };
+  return { step, gw, state: () => st, pause: (p) => { paused = p; }, expire: () => { signed = false; }, get signed() { return signed; } };
 }
 
 test("model_state is separate: a quota pause and an auth pause leave ready true", async () => {
   const t = planStep();
   assert.deepEqual(t.step.status(), { ready: false, model_state: "ready" });
-  assert.deepEqual(await t.step.finish("plan", "a", "code"), { ok: true, done: false });
+  assert.deepEqual(await t.step.finish("plan", "a", "code", true), { ok: true, done: false });
   assert.equal((await t.step.complete("plan", {}, true)).ok, true);
   assert.deepEqual(t.step.status(), { ready: true, model_state: "ready" });
   t.pause({ kind: "quota", at: "2026-11-28T00:00:00Z" });
@@ -120,7 +120,12 @@ test("model_state is separate: a quota pause and an auth pause leave ready true"
 
 test("ack required: a plan with a privacy notice can't finish the step without the acknowledgement", async () => {
   const t = planStep();
-  assert.equal((await t.step.finish("plan", "a", "code")).done, false); // signed in, but the step isn't finished
+  // The acknowledgement comes before `finish`: its probe is the first inference the vendor sees.
+  const before = await t.step.finish("plan", "a", "code");
+  assert.equal(before.ok, false);
+  assert.match(String(before.why), /Acknowledge the privacy notice/);
+  assert.equal(t.signed, false, "no sign-in check was run before the acknowledgement");
+  assert.equal((await t.step.finish("plan", "a", "code", true)).done, false); // signed in, but the step isn't finished
   const refused = await t.step.complete("plan", {}, false);
   assert.equal(refused.ok, false);
   assert.deepEqual([t.state().provider, t.step.ready()], ["openrouter", false]); // nothing written: the gateway never routes to it

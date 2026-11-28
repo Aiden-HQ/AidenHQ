@@ -41,7 +41,11 @@ type Message = { role: string; content: unknown };
 // The first call with images (per gateway and model) runs alone, and the rest wait for its answer: a provider that refuses images sees one screenshot, not the whole batch.
 const noVision = new Set<string>(), probes = new Map<string, Promise<unknown>>();
 
-/** One streamed Responses call through the gateway. A transport failure (a reset, a timeout) is tried once more; a model error never is (a plan limit is the caller's). */
+/**
+ * One streamed Responses call through the gateway. The reader retries a transient failure once (a reset, a timeout, a 5xx, a
+ * plain 429): it used to be this file's own Transient loop, and a provider at capacity is the same case. A typed `quota`,
+ * `auth` or `unsupported` is never retried; nor is any other model answer.
+ */
 async function complete(o: AskOptions, input: Message[], withImages: boolean): Promise<string> {
   const base = o.base ?? process.env.OPENROUTER_BASE_URL;
   const key = o.key ?? process.env.OPENROUTER_API_KEY;
@@ -52,14 +56,16 @@ async function complete(o: AskOptions, input: Message[], withImages: boolean): P
       try {
         const r = await respond({
           url: base, headers: { authorization: `Bearer ${key}` }, model: o.model, effort: o.effort ?? "low", instructions: o.system, input, maxOutputTokens: 32000,
-          schema: { name: "answer", schema: o.schema }, timeoutMs: CALL_TIMEOUT_MS,
+          schema: { name: "answer", schema: o.schema }, timeoutMs: CALL_TIMEOUT_MS, retry: true,
         });
         spend.usd += r.usage.costUsd ?? 0;
         spend.calls++;
+        // A cut-off answer can still parse as JSON: it is not the verdict, so it fails here rather than pass as one.
+        if (r.incomplete) throw new Error(`ui-review: the model's answer was cut off (${r.incomplete})`);
         return r.text;
       } catch (e) {
         if (withImages && e instanceof ModelError && e.kind === "unsupported") { noVision.add(id); throw new VisionUnavailable(e.message); }
-        // Transient is transport only: a ModelError is the model's answer.
+        // The reader already retried a transient ModelError; a second one (or any other model answer) is final.
         if (e instanceof ModelError || n > 0 || o.over?.()) throw e;
       }
     }

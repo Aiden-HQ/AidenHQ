@@ -146,7 +146,7 @@ async function host(t, { metered = false } = {}) {
     wakes: { claimed: (_m, k) => wakes.get(k), bind: () => {}, endWaits: () => [], unclaim: () => {} },
     launch: (job) => boxes.launch(job), release: (id) => boxes.release(id),
   });
-  const admit = (task, { full } = {}) => { wakes.set(task, { task, agent: task.startsWith("session-") ? "agent-9" : task.startsWith("code-") ? "agent-8" : task.startsWith("eng-") ? "agent-7" : task.startsWith("cl-") ? "agent-6" : "agent-1" }); return admission.admit("acme-dispatch", { wake: task, prompt: "hello", ...(full ? { full_prompt: full } : {}) }); };
+  const admit = (task, { full, cause } = {}) => { wakes.set(task, { task, agent: task.startsWith("session-") ? "agent-9" : task.startsWith("code-") ? "agent-8" : task.startsWith("eng-") ? "agent-7" : task.startsWith("cl-") ? "agent-6" : "agent-1", ...(cause ? { cause } : {}) }); return admission.admit("acme-dispatch", { wake: task, prompt: "hello", ...(full ? { full_prompt: full } : {}) }); };
   const release = () => writeFileSync(join(cfg.logsDir, "release"), "");
   return { published, kernelSeen, attached, dir, cfg, db, grants, conns, declared, calls, whoami, admit, release, make, jobTools, cloned, codehostDown, launcher, draining, gw, jobs, paused };
 }
@@ -272,6 +272,25 @@ test("a check-profile job is exempt: its authority has no tools by design", asyn
     h.release();
     if (boxed) await until("the box released", () => h.db.prepare("SELECT released FROM jobs WHERE id = ?").get(job.id).released > 0);
   }
+});
+
+test("a recipe's run is held to its own frozen tools: it starts without its agent's other servers, and not without one of its own", async (t) => {
+  const h = await host(t);
+  h.grants["agent-1"].routines = { digest: { tools: { tasks: ["create"] } } };
+  h.declared["agent-1"] = ["slack", "tasks"];
+  const job = await h.admit("task-1", { cause: "routine:digest" });
+  const boxed = h.calls.some((c) => c.route === "/job");
+  try {
+    assert.equal(job.state, "running");
+    const mcp = h.calls.find((c) => c.route === "/job").body.mcp;
+    assert.match(mcp, /\[mcp_servers\.tasks\]/);
+    assert.doesNotMatch(mcp, /\[mcp_servers\.slack\]/);
+  } finally {
+    h.release();
+    if (boxed) await until("the box released", () => h.db.prepare("SELECT released FROM jobs WHERE id = ?").get(job.id).released > 0);
+  }
+  delete h.conns.tasks;
+  await assert.rejects(h.admit("task-2", { cause: "routine:digest" }), (e) => e.status === 500 && /tasks/.test(e.message));
 });
 
 test("a job resumes only a session its engine ran in: never one from before the kernel admitted jobs, never one whose resume died at start", async (t) => {

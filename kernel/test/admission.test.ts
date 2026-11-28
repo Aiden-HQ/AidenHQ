@@ -11,7 +11,7 @@ import { createPool } from "../src/pool.ts";
 import { createWakes } from "../src/wakes.ts";
 import { createJobTools } from "../src/jobtools.ts";
 
-function setup({ capacity = 12, spend = () => [], launch = async () => {}, grants: g, routineKey = undefined, provider = OPENROUTER_ACTIVE } = {}) {
+function setup({ capacity = 12, spend = () => [], launch = async () => {}, grants: g, routineKey = undefined, routineKnown = undefined, provider = OPENROUTER_ACTIVE } = {}) {
   const db = new DatabaseSync(":memory:");
   const facts = openFacts(db);
   const jobs = createJobs({ db, cfg: {}, cp: {}, mayDispatch: () => false, log: () => {}, boxWrap: "" });
@@ -45,6 +45,7 @@ function setup({ capacity = 12, spend = () => [], launch = async () => {}, grant
     launch: async (job) => { launched.push(job); await launch(job); queueFacts(db, (f) => facts.record(f), job.id, grants[job.agent]?.key ?? job.agent); },
     release: async (id) => void released.push(id),
     routineKey,
+    routineKnown,
     log: () => {},
   });
   return { db, facts, adm, jobs, grants, wake, wakes, inbox, launched, released, origins };
@@ -130,6 +131,21 @@ test("a later job on a routine run's task is still that routine's: its model and
   assert.equal(db.prepare("SELECT routine FROM jobs WHERE task = 'task-1'").get().routine, "digest");
 });
 
+test("a next-turn model the active plan doesn't list is ignored, not applied", async () => {
+  const chatgpt = { provider: "chatgpt", picks: { chatgpt: { default: { model: "gpt-6-luna", effort: "medium" }, checker: { model: "gpt-6-luna", effort: "" }, advisor: { model: "gpt-6.1-sol", effort: "" } } } };
+  const plan = { state: chatgpt, billing: "plan" as const, engine: "codex-openrouter", catalog: ["gpt-6-luna"] };
+  // agent-1's grant names an OpenRouter model, which the plan doesn't list: the job runs the plan's default.
+  const t = setup({ provider: plan, grants: { "agent-1": { key: "acme-crew", tools: {}, models: ["openrouter/moonshotai/kimi-k3"], model: "openrouter/moonshotai/kimi-k3" } } });
+  const first = await t.adm.admit("acme-dispatch", req(t.wake("w1", "task-1", "agent-1")));
+  assert.equal(first.authority.model, "gpt-6-luna");
+  // Its last job asked the next turn for the same unlisted model: the request is not applied.
+  t.db.prepare("INSERT INTO jobtools (job, fresh, engine, cleanup, at) VALUES (?, 0, ?, 0, ?)").run(first.id, JSON.stringify({ kind: "codex-openrouter", model: "openrouter/moonshotai/kimi-k3" }), Date.now());
+  t.db.prepare("UPDATE jobs SET state = 'done' WHERE id = ?").run(first.id);
+  const next = await t.adm.admit("acme-dispatch", req(t.wake("w2", "task-1", "agent-1")));
+  assert.equal(next.authority.model, "gpt-6-luna", "the plan default, not the unlisted request");
+  assert.equal(next.authority.engine, "codex-openrouter");
+});
+
 test("foreign override is dormant: on a plan an agent's model the catalog doesn't list runs the plan's default on the plan's engine", () => {
   const chatgpt = { provider: "chatgpt", picks: { chatgpt: { default: { model: "gpt-6-luna", effort: "medium" }, checker: { model: "gpt-6-luna", effort: "" }, advisor: { model: "gpt-6.1-sol", effort: "" } } } };
   const plan = { billing: "plan", engine: "codex-openrouter" };
@@ -148,4 +164,60 @@ test("with no provider file the authority is today's: the agent's own engine, mo
   const { state, catalog } = OPENROUTER_ACTIVE;
   assert.deepEqual(providerAuthority(state, catalog, OPENROUTER_ACTIVE, { engine: "opencode", model: "moonshotai/kimi-k3", effort: "high" }), { engine: "opencode", model: "moonshotai/kimi-k3", effort: "high" });
   assert.deepEqual(providerAuthority(state, catalog, OPENROUTER_ACTIVE, { engine: "codex-openrouter", model: "", effort: "high" }), { engine: "codex-openrouter", model: "~deepseek/deepseek-flash-latest", effort: "high" });
+});
+
+test("a recipe routine's run gets only its declared tools, through the proxy; the agent outside it keeps its grants; an unresolved later job gets none", async () => {
+  const { createIdentity } = await import("../src/identity.ts");
+  const { toolsFor } = await import("../src/proxy.ts");
+  const { mintToken } = await import("../src/gateway/token.ts");
+  const researcher = {
+    key: "assistant", roles: ["researcher"], jobcaps: ["gh-read"], max_parallel: 3,
+    tools: { github: ["github_issue_read", "github_issue_create"], google_workspace: ["gmail_search", "gmail_send"], owner_channel: ["notify"] },
+    // A recipe with no model of its own: its entry carries only its tools.
+    routines: { "pr-digest": { tools: { github: ["github_issue_read"], owner_channel: ["notify"] } } },
+  };
+  const { adm, wake, origins, db } = setup({ grants: { "agent-1": researcher }, routineKey: (id) => ({ "r-digest": "pr-digest", "r-other": "other" })[id], routineKnown: (key) => ["pr-digest", "other"].includes(key) });
+  const conns = { github: { tools: { read: ["github_issue_read"], write: ["github_issue_create"], destructive: [] } }, google_workspace: { tools: { read: ["gmail_search"], write: ["gmail_send"], destructive: [] } }, owner_channel: { tools: { read: [], write: ["notify"], destructive: [] } } };
+  const whoami = createIdentity({
+    grants: () => ({ "agent-1": researcher }), connections: () => ({}), jobcaps: () => ({ "gh-read": { connection: "github", tools: ["github_issue_create"] } }), secret: () => "s",
+    job: (id) => { const r = db.prepare("SELECT agent, task, state, identifier, authority FROM jobs WHERE id = ?").get(id); return r && { ...r, state: "running", authority: JSON.parse(r.authority) }; },
+  });
+  const allowed = async (job, conn) => [...toolsFor(await whoami(mintToken("s", { kind: "job", agentId: "agent-1", issueId: job.task, job: job.id })), conn, conns[conn]).allowed].sort();
+
+  // The recipe's run: GitHub reads and notify only; gmail_send, a GitHub write and the jobcap's write are refused.
+  origins["task-1"] = { originKind: "routine_execution", originId: "r-digest" };
+  const run = await adm.admit("acme-dispatch", req(wake("w1", "task-1", "agent-1", "routine:pr-digest")));
+  assert.deepEqual(run.authority.tools, { github: ["github_issue_read"], owner_channel: ["notify"] });
+  assert.deepEqual([run.authority.jobcaps, run.authority.scope], [[], "pr-digest"]);
+  assert.equal(run.authority.web, false, "no web search unless the recipe declares it");
+  assert.deepEqual(await allowed(run, "github"), ["github_issue_read"]);
+  assert.deepEqual(await allowed(run, "google_workspace"), []);
+  assert.deepEqual(run.authority.writes, [], "no write kind off a tool it doesn't hold");
+  assert.deepEqual(run.authority.roles, [], "no role: what one opens lies outside its tools");
+
+  // The same agent on its own task (and a routine without tools): its full grants.
+  const own = await adm.admit("acme-dispatch", req(wake("w2", "task-2", "agent-1", "assigned")));
+  assert.deepEqual(await allowed(own, "google_workspace"), ["gmail_search", "gmail_send"]);
+  assert.deepEqual(await allowed(own, "github"), ["github_issue_create", "github_issue_read"]);
+  assert.equal(own.authority.scope, undefined);
+  assert.equal(own.authority.web, true);
+
+  // A later job on the recipe run's task, its routine gone from the key map (the recipe removed): no tools, never full grants.
+  db.prepare("UPDATE jobs SET state = 'done' WHERE id = ?").run(run.id);
+  origins["task-1"] = { originKind: "routine_execution", originId: "r-gone" };
+  const later = await adm.admit("acme-dispatch", req(wake("w3", "task-1", "agent-1", "comment")));
+  assert.deepEqual([later.authority.tools, later.authority.jobcaps, later.authority.scope], [{}, [], "unresolved"]);
+  assert.deepEqual(await allowed(later, "github"), []);
+
+  // A run that fired before its recipe was removed (its wake names the key, setup no longer has it), with no earlier job: none.
+  db.prepare("UPDATE jobs SET state = 'done'").run();
+  origins["task-2"] = { originKind: "routine_execution", originId: "r-removed" };
+  const queued = await adm.admit("acme-dispatch", req(wake("w5", "task-2", "agent-1", "routine:old-digest")));
+  assert.deepEqual([queued.authority.tools, queued.authority.scope], [{}, "unresolved"]);
+
+  // A recipe on an Engineer (compile refuses it): refused, never an Engineer's profile powers beside the recipe's tools.
+  researcher.profile = "engineer";
+  origins["task-2"] = { originKind: "routine_execution", originId: "r-digest" };
+  db.prepare("UPDATE jobs SET state = 'done'").run();
+  await assert.rejects(adm.admit("acme-dispatch", req(wake("w4", "task-2", "agent-1", "routine:pr-digest"))), (e) => e.code === "scoped-profile");
 });

@@ -257,13 +257,18 @@ public_if="${AIDENHQ_PUBLIC_IF:-$(env_setting AIDENHQ_PUBLIC_IF)}"
 if [ -z "$public_if" ]; then
   echo "WARNING: no default route, so no public firewall installed; set AIDENHQ_PUBLIC_IF and rerun setup" >&2
 elif [ "$public_if" != none ]; then
-  PUBLIC_IF="$public_if" EXPOSURE="$fw_mode" bash "$src/public-fw.sh" --check
+  PUBLIC_IF="$public_if" EXPOSURE="$fw_mode" DOOR_FILE="$checkout/config/module-door" bash "$src/public-fw.sh" --check
   install -m 0755 "$src/public-fw.sh" /usr/local/sbin/aidenhq-public-fw
   install -m 0644 "$src/../units/aidenhq-public-fw.service" /etc/systemd/system/aidenhq-public-fw.service
-  printf 'PUBLIC_IF=%s\nEXPOSURE=%s\n' "$public_if" "$fw_mode" >/etc/default/aidenhq-public-fw
+  # Apply compiles 8447's flag as the service user; this path unit reruns the root-owned firewall when it changes.
+  door_file="$checkout/config/module-door"
+  install -m 0644 "$src/../units/aidenhq-public-fw-reload.service" /etc/systemd/system/aidenhq-public-fw-reload.service
+  sed "s|@DOOR_FILE@|$door_file|" "$src/../units/aidenhq-public-fw.path" >/etc/systemd/system/aidenhq-public-fw.path
+  printf 'PUBLIC_IF=%s\nEXPOSURE=%s\nDOOR_FILE=%s\n' "$public_if" "$fw_mode" "$door_file" >/etc/default/aidenhq-public-fw
   systemctl daemon-reload
-  systemctl enable aidenhq-public-fw
+  systemctl enable aidenhq-public-fw aidenhq-public-fw.path
   systemctl restart aidenhq-public-fw
+  systemctl restart aidenhq-public-fw.path
   echo "public interface $public_if: inbound limited to what exposure $fw_mode needs (aidenhq-public-fw)"
 else
   # `none` copied along with a LAN VM's .env onto a public host must not drop the rule: refuse it while the
@@ -276,8 +281,8 @@ else
     esac
   done
   if [ -e /etc/systemd/system/aidenhq-public-fw.service ]; then
-    systemctl disable --now aidenhq-public-fw
-    rm -f /etc/systemd/system/aidenhq-public-fw.service /etc/default/aidenhq-public-fw /usr/local/sbin/aidenhq-public-fw
+    systemctl disable --now aidenhq-public-fw aidenhq-public-fw.path
+    rm -f /etc/systemd/system/aidenhq-public-fw.service /etc/systemd/system/aidenhq-public-fw.path /etc/systemd/system/aidenhq-public-fw-reload.service /etc/default/aidenhq-public-fw /usr/local/sbin/aidenhq-public-fw
     systemctl daemon-reload
   fi
   echo "WARNING: AIDENHQ_PUBLIC_IF=none: no public firewall installed; only right on a host with no public address" >&2
@@ -297,6 +302,8 @@ if [ ! -d /etc/ssh/sshd_config.d ]; then
 elif ! grep -qE '(ssh|ecdsa|sk)-[a-z0-9@.-]+ AAAA' "$home_dir/.ssh/authorized_keys" 2>/dev/null; then
   echo "warning: $USER_NAME has no key in $home_dir/.ssh/authorized_keys; password logins stay on until one is added and setup reruns" >&2
 else
+  # Ubuntu 24.04 starts sshd on demand (ssh.socket), so /run/sshd, which sshd -t needs, exists only after a first login.
+  mkdir -p -m 0755 /run/sshd
   printf '%s\n' "# AidenHQ (ops/vm/setup.sh): keys only, no root login." "PasswordAuthentication no" \
     "KbdInteractiveAuthentication no" "PermitRootLogin no" >"$dropin"
   sshd -t || { rm -f "$dropin"; echo "sshd -t failed; SSH hardening not applied" >&2; exit 1; }

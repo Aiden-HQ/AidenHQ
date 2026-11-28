@@ -81,16 +81,17 @@ Agent/routine `model:` overrides stay, scoped to a provider: dormant (and shown 
 
 ### Claude
 
-- **Sign-in:** a standing **claude box** (agent computer) holds `CLAUDE_CONFIG_DIR` on a persistent volume; the model step
-  runs `claude auth login --claudeai` there and relays the URL and pasted code; `claude auth status` + a probe decide
-  readiness. Team/Enterprise need a Code-enabled seat; the probe tells. The binary is pinned in the images, auto-update off,
-  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+- **Sign-in:** a standing **claude box** (agent computer) holds `CLAUDE_CONFIG_DIR` on a persistent volume and is the only
+  place the login is mounted. The model step runs `claude auth login --claudeai` there and relays the URL and pasted code;
+  `claude auth status` + a probe decide readiness. Team/Enterprise need a Code-enabled seat; the probe tells. The binary is
+  pinned in the images, auto-update off, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
 - **Agent jobs:** `engine-claude` (engine@1, `box: true`): `claude -p` stream-json in the job's box, handbook as
   `--system-prompt-file`, connections as `--mcp-config` from `job.json` (incl. `X-Agent-Key`) with `--strict-mcp-config
   --setting-sources ''`, built-ins by profile (honours `spec.web`), `--resume` per task (session history in the task's
-  engine state, credentials linked read-only from the login volume), `--model`/`--effort` from settings. **Metered at
-  admission:** reserve before launch, pass the reservation as `--max-budget-usd` with headroom, settle once on result,
-  cancel or missing result.
+  engine state), `--model`/`--effort` from settings. The login never enters a job or check box: `claude` in the job box runs
+  with no credential and its model calls go through the gateway to the claude box, which adds the login and runs no
+  repository code. **Metered at admission:** reserve before launch, pass the reservation as `--max-budget-usd` with headroom,
+  settle once on result, cancel or missing result.
 - **HTTP callers (the Claude adapter):** each Responses request becomes one stream-json user message to a tool-free
   `claude` (`--tools '' --strict-mcp-config --setting-sources '' --no-session-persistence`). Requests with tools use a
   validated envelope (either tool calls with ids, or a final answer in the caller's own schema); the transcript keeps tool

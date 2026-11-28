@@ -12,7 +12,9 @@
 // ?term=up|down|flaky sets whether a session's terminal and web view answer; ?slowSessions=<ms> delays only the Sessions list.
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import YAML from "yaml";
 import { FRAME_CSP } from "../../src/module-views.ts";
+import { libraryFlags, libraryRoute } from "./library-mock.ts";
 
 const port = Number(process.env.PORT ?? 3120);
 const now = Date.now();
@@ -384,7 +386,7 @@ const modules = () => [
   moduleRow("github", "Your GitHub orgs and repos, for agents and the code host.", "on", { connections: ["github"] }),
   moduleRow("owner-channel", "How the fleet reaches you.", "on"),
   // Hiring's modules (below): off until a module change for them goes live; a third-party listing is a browse row.
-  ...HIRE.filter((h) => h.module !== "core").map((h) => ({ ...moduleRow(h.module, h.description, hired(h) ? "on" : "off", { agents: [h.key], requires: h.requires }), id: h.id, marketplace: h.marketplace, tier: h.browse ? "declared" : "official", browse: h.browse && !hired(h) })),
+  ...HIRE.filter((h) => h.module !== "core").map((h) => ({ ...moduleRow(h.module, h.description, hired(h) ? "on" : "off", { agents: [h.key], requires: h.requires }), id: h.id, marketplace: h.marketplace, tier: h.browse ? "unlisted" : "official", browse: h.browse && !hired(h) })),
 ];
 
 // Settings the owner saved from a Settings page: filed, applying, then live (the new value shows from the next read).
@@ -521,17 +523,10 @@ const slackFlow = () => {
     },
   };
 };
+// The Google flow as the module declares it (modules/google/module.yaml), so the mock never drifts from it.
+const googleDecl = YAML.parse(readFileSync(new URL("../../../../modules/google/module.yaml", import.meta.url), "utf8")).contributes["board.setup_flows"][0];
 const googleFlow = () => ({
-  module: "google", order: 40, title: "Google", why: "Aiden reads your calendar, Drive and Gmail (read-only) to brief you and follow up.", effort: "about 5 minutes, in the Google Cloud console",
-  secrets: ["google_client_id", "google_client_secret"], connect_url: "/google/connect",
-  console_scopes: ["https://www.googleapis.com/auth/calendar.events.readonly", "https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/gmail.readonly"],
-  steps: "AidenHQ needs **one Google app per Workspace**: the app is what Google shows when you approve access. Pick the way that fits you; only its steps show.",
-  ways: [
-    { id: "organisation", title: "Use your organisation's app", detail: "Your organisation already runs one. Pick it from the list and there is nothing to make.", effort: "about a minute", organisation: true },
-    { id: "colleague", title: "A colleague already made one", detail: "Ask them for the Client ID and Client secret, then enter them here.", effort: "about a minute", paste: true, steps: "1. Ask your colleague for the app's **Client ID** and **Client secret** (a **Desktop app** client).\n2. Enter both under **Paste the details**, then press **Connect**." },
-    { id: "create", title: "Create one", detail: "A Google Workspace address. About 5 minutes in the Google Cloud console.", paste: true, steps: "1. [Create a project](https://console.cloud.google.com/projectcreate) named `AidenHQ`.\n2. On [Data access](https://console.cloud.google.com/auth/scopes) add these scopes:\n   {scopes}\n3. Create a **Desktop app** client and enter its ID and secret under **Paste the details**." },
-    { id: "personal", title: "Personal Gmail", detail: "A gmail.com address. One extra step so sign-in does not expire every 7 days.", paste: true, domains: ["gmail.com", "googlemail.com"], steps: "1. As Create one, with audience **External**.\n2. On [Audience](https://console.cloud.google.com/auth/audience) press **Publish app**.\n3. Google then shows **Google hasn't verified this app**: press **Advanced**, then **Go to AidenHQ (unsafe)**." },
-  ],
+  module: "google", ...googleDecl,
   fields: [
     { secret: "google_client_id", label: "Google client ID", pattern: "^[0-9]+-[a-z0-9]+\\.apps\\.googleusercontent\\.com$", help: "Ends in .apps.googleusercontent.com." },
     { secret: "google_client_secret", label: "Google client secret", pattern: "^GOCSPX-[A-Za-z0-9_-]{20,60}$", help: "Starts with GOCSPX-." },
@@ -772,10 +767,14 @@ function route(method: string, url: URL): [number, unknown] {
   // The sample QR sign-in: start, then each poll walks pending (a fresh link) -> secret -> ok (after a secret other than "wrong").
   if (method === "POST" && p === "/api/sign-ins/chatapp/device") return (mock.qrStep = 0, [200, { qr: "chat://login?token=start", expires_in: 30, interval: 2 }]);
   if (method === "POST" && p === "/api/sign-ins/chatapp/device/secret") return lastBody.value === "wrong" ? [400, { error: "That password is not right. Try again." }] : (mock.qrStep = 99, [200, { ok: true }]);
+  if (method === "POST" && p === "/api/sign-ins/chatapp/device/phone") return /^\+[1-9][0-9]{6,14}$/.test(String(lastBody.phone)) ? [200, { code: "ABCD-EFGH", expires_in: 60 }] : [400, { error: "an international number is needed, like +14155550123" }];
   if (method === "POST" && p === "/api/sign-ins/chatapp/disconnect") return (mock.qr = "missing", [200, { ok: true }]);
   if (method === "GET" && p === "/api/sign-ins/chatapp/device") { const n = mock.qrStep++; return [200, n >= 99 ? (mock.qr = "ok", { state: "ok" }) : n < 3 ? { state: "pending", qr: `chat://login?token=poll${n}` } : { state: "secret", secret: { label: "Two-step verification password", hint: "your first pet" } }]; }
-  if (method === "GET" && p === "/api/sign-ins/chatapp") return [200, { label: "Chat app", connect: "/chatapp/connect", configured: true, asks: false, fields: [], scopes: null, state: mock.qr, redirect: null, oneClick: null, mode: "qr" }];
+  if (method === "GET" && p === "/api/sign-ins/chatapp") return [200, { label: "Chat app", connect: "/chatapp/connect", configured: true, asks: false, fields: [], scopes: null, state: mock.qr, redirect: null, oneClick: null, mode: "qr", phone: true }];
   if (method === "POST" && p === "/api/notify/test") return [200, { sent: true }];
+  if (p === "/api/push" && method === "GET") return [200, { key: "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U", devices: [{ id: "d1", label: "Safari on iPhone", created: ago(3000), last_ok: ago(20) }, { id: "d2", label: "Chrome on Mac", created: ago(9000), last_ok: null }] }];
+  if (p === "/api/push" && method === "POST") return [200, { id: "d3" }];
+  if (p.startsWith("/api/push/") && method === "DELETE") return [200, {}];
   if (method === "POST" && p === "/api/welcome/finish") return (mock.welcome = false, hireMock.finishedAt = Date.now(), [200, { ok: true }]);
   if (method === "POST" && /^\/api\/setup-flows\/[^/]+\/dismiss$/.test(p)) return (hireMock.dismissed.add(p.split("/")[3]!), [200, { ok: true }]);
   if (method === "POST" && p === "/api/settings/change") {
@@ -821,7 +820,6 @@ function route(method: string, url: URL): [number, unknown] {
     case "/api/apps": return [200, { apps: apps() }];
     case "/api/app-admins": return [200, { apps: [] }];
     case "/api/modules": return [200, { modules: modules(), advisories: [] }];
-    case "/api/modules/browse": return [200, { modules: [{ name: "hiring", id: "hiring", browse: false, description: "Screens candidates and schedules interviews.", marketplace: "aidenhq", tier: "official", adds: ["agent", "app"], installed: false }] }];
     case "/api/marketplaces": return [200, { marketplaces: [{ name: "aidenhq", source: "github:aidenhq/modules", sha: "a1b2c3d", modules: 14, newer: false }] }];
     case "/api/settings": return [200, settingsData()];
     case "/api/settings/changes": return [200, { changes: [...hireChanges(), ...notesChange(), ...settingChanges()] }];
@@ -906,6 +904,7 @@ createServer((req, res) => {
     if (url.searchParams.has("qr")) mock.qr = url.searchParams.get("qr") ?? "missing";
     if (url.searchParams.has("reach")) mock.reach = url.searchParams.get("reach") ?? "full";
     if (url.searchParams.has("slack")) mock.slack = url.searchParams.get("slack") ?? "none";
+    libraryFlags(url.searchParams);
     return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(mock));
   }
   if (url.pathname === "/api/events") {
@@ -932,7 +931,7 @@ createServer((req, res) => {
   req.on("data", (c) => (text += c));
   req.on("end", () => {
     lastBody = text ? JSON.parse(text) : {};
-    const [status, body] = pageRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? viewRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? route(req.method!, url);
+    const [status, body] = libraryRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? pageRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? viewRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? route(req.method!, url);
     setTimeout(() => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body)), url.pathname === "/api/sessions" ? mock.slowSessions || mock.slow : mock.slow);
   });
 }).listen(port, "127.0.0.1", () => console.log(`board mock API on :${port}`));

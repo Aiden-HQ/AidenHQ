@@ -20,7 +20,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { flushSync } from "react-dom";
 import { SignInRequired, api, type Session } from "./api";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { SignInScreen, RETURN_KEY } from "./Accounts";
+import { SignInScreen } from "./Accounts";
 import { SettingsView } from "./Settings";
 import { isCategory, type Category } from "./settings-layout";
 import { clearCache, load, peek, setAccount, subscribe as cacheSubscribe } from "./cache";
@@ -28,7 +28,6 @@ import { subscribe } from "./events";
 import type { AgentTab } from "./AgentPage";
 import type { ModuleTab } from "./ModulePage";
 import { QUERIES, VIEW_CHUNKS, hashPath, landsOnBoard, useQuery } from "./queries";
-import { watchNeedsYou } from "./notify";
 import { HomeView } from "./Home";
 import { AskAiden, closeAsk, openAsk, toggleAsk } from "./AskAiden";
 import { CardView, GoogleBanner, PlusIcon, PoweredBy, SignInBanners, SortableCard } from "./components";
@@ -55,6 +54,8 @@ const AppsView = lazy(() => VIEW_CHUNKS.apps().then((m) => ({ default: m.AppsVie
 const CostsView = lazy(() => VIEW_CHUNKS.costs().then((m) => ({ default: m.CostsView })));
 const FlowView = lazy(() => VIEW_CHUNKS.flow().then((m) => ({ default: m.FlowView })));
 const CrewView = lazy(() => VIEW_CHUNKS.agents().then((m) => ({ default: m.CrewView })));
+const LibraryView = lazy(() => VIEW_CHUNKS.library().then((m) => ({ default: m.LibraryView })));
+const ScheduledView = lazy(() => VIEW_CHUNKS.scheduled().then((m) => ({ default: m.ScheduledView })));
 const ModulesView = lazy(() => VIEW_CHUNKS.modules().then((m) => ({ default: m.ModulesView })));
 const AgentPage = lazy(() => VIEW_CHUNKS.agentPage().then((m) => ({ default: m.AgentPage })));
 const ModulePage = lazy(() => VIEW_CHUNKS.modulePage().then((m) => ({ default: m.ModulePage })));
@@ -84,6 +85,9 @@ export type Route =
   | { kind: "agents" }
   | { kind: "agent"; key: string; tab: AgentTab }
   | { kind: "modules" }
+  /** The Library (#/fleet/library); `entry` opens that entry's install dialog. */
+  | { kind: "library"; entry?: string }
+  | { kind: "scheduled" }
   | { kind: "module"; name: string; tab: ModuleTab }
   | { kind: "page"; id: string; sub?: string }
   | { kind: "insight"; tab: "costs" | "flow" | "decisions" }
@@ -93,7 +97,8 @@ export type Route =
   | { kind: "run"; id: string }
   | { kind: "brief" }
   | { kind: "help" }
-  | { kind: "setup"; module: string; change?: boolean };
+  /** `back`: where Done returns (#/setup/<module>?return=library:<entry> from the Library's "Connect first"). */
+  | { kind: "setup"; module: string; change?: boolean; back?: string };
 
 /** My day's Done column: cards shown before "Show more". */
 const DONE_PAGE = 10;
@@ -156,7 +161,7 @@ export function redirectOld(h: string): string | null {
   if (agent) return agent[2] === "chats" ? `team/${agent[1]}` : `team/agents/${agent[1]}${agent[2] ? `/${agent[2]}` : ""}`;
   if (path === "modules" || path === "settings/modules") return "team/modules";
   if (path.startsWith("modules/")) return `team/${path}`;
-  if (path.startsWith("fleet/")) return `team/m/${path.slice(6)}${q}`;
+  if (path.startsWith("fleet/") && path !== "fleet/library") return `team/m/${path.slice(6)}${q}`;
   if (path === "reviews" || path.startsWith("reviews/")) return `team/m/code-review${path.slice(7)}${q}`;
   if (path === "board") return `tasks${q}`;
   if (path === "sessions" || path.startsWith("sessions/")) return `tasks/${path}${q}`;
@@ -215,6 +220,11 @@ function parseRoute(): Route {
   const agent = new RegExp(`^team/agents/([a-z0-9-]+)(?:/(${AGENT_TABS}))?$`).exec(path);
   if (agent) return { kind: "agent", key: agent[1]!, tab: (agent[2] as AgentTab | undefined) ?? "overview" };
   if (path === "team/modules") return { kind: "modules" };
+  if (path === "fleet/library") {
+    const entry = new URLSearchParams(query).get("entry") ?? "";
+    return { kind: "library", ...(/^[a-z0-9][a-z0-9-]{0,62}(@[a-z0-9][a-z0-9-]{0,62})?$/.test(entry) ? { entry } : {}) };
+  }
+  if (path === "tasks/scheduled") return { kind: "scheduled" };
   const mod = /^team\/modules\/([a-z0-9-]+(?:@[a-z0-9-]+)?)(?:\/(overview|contents|settings|changes))?$/.exec(path);
   if (mod) return { kind: "module", name: mod[1]!, tab: (mod[2] as ModuleTab | undefined) ?? "overview" };
   // #/team/m/<id>[/<sub>] opens a module's page (board.pages, ModuleView.tsx).
@@ -237,7 +247,12 @@ function parseRoute(): Route {
   }
   if (path === "connections" || path === "accounts") return { kind: "settings", cat: path };
   const setup = /^setup\/([a-z0-9-]{1,63})$/.exec(path);
-  if (setup) return { kind: "setup", module: setup[1]!, ...(query === "change=1" ? { change: true } : {}) };
+  if (setup) {
+    const p = new URLSearchParams(query);
+    const ret = p.get("return") ?? "";
+    const back = ret === "scheduled" ? "#/tasks/scheduled" : /^library:[a-z0-9][a-z0-9@-]{0,126}$/.test(ret) ? `#/fleet/library?entry=${encodeURIComponent(ret.slice(8))}` : undefined;
+    return { kind: "setup", module: setup[1]!, ...(p.get("change") === "1" ? { change: true } : {}), ...(back ? { back } : {}) };
+  }
   if (path === "brief") return { kind: "brief" };
   if (path === "help") return { kind: "help" };
   if (path === "design") return { kind: "design" };
@@ -259,9 +274,9 @@ function useMedia(query: string) {
 }
 
 /** The page a route shows. A teammate's page is Team's ("team"); "design" (#/design, the kit's catalogue) has no section. */
-export type View = "home" | "tasks" | "sessions" | "apps" | "team" | "agents" | "modules" | "page" | "costs" | "flow" | "decisions" | "settings" | "design";
+export type View = "home" | "tasks" | "sessions" | "apps" | "team" | "agents" | "modules" | "library" | "scheduled" | "page" | "costs" | "flow" | "decisions" | "settings" | "design";
 /** The phone's top bar title for each page. */
-const TITLES: Record<View, string> = { home: "Home", tasks: "Tasks", sessions: "Sessions", apps: "Apps", team: "Team", agents: "All agents", modules: "Modules", page: "Team", costs: "Costs", flow: "Flow", decisions: "Decisions", settings: "Settings", design: "Design" };
+const TITLES: Record<View, string> = { home: "Home", tasks: "Tasks", sessions: "Sessions", apps: "Apps", team: "Team", agents: "All agents", modules: "Modules", library: "Library", scheduled: "Scheduled", page: "Team", costs: "Costs", flow: "Flow", decisions: "Decisions", settings: "Settings", design: "Design" };
 /** The page under a route; null for an overlay (a task, a run, the brief, help, a setup flow), which keeps the page under it. */
 export function viewOf(r: Route): View | null {
   switch (r.kind) {
@@ -272,6 +287,8 @@ export function viewOf(r: Route): View | null {
     case "team":
     case "agents":
     case "modules":
+    case "library":
+    case "scheduled":
     case "page":
     case "settings":
     case "design":
@@ -324,20 +341,16 @@ export function App() {
   const [needs, setNeeds] = useState<NeedRow[]>([]);
   const needsCount = needs.length;
   const signInNeeded = useCallback(() => setNeedsSignIn(true), []);
-  // Browser notifications and the badge: Home's needs, polled while the board is open (the same cache entry Home reads).
-  useEffect(
-    () =>
-      watchNeedsYou(
-        () =>
-          load(QUERIES.home.key, QUERIES.home.fetch, false, true).then((h) => {
-            setNeeds(h.needs);
-            return { items: h.needs.map((n) => ({ title: n.question, agent: n.teammate.name, key: `${n.id}:${n.since}`, href: n.kind === "approval" ? `#/approvals/${n.id}` : `#/t/${n.task.identifier}` })) };
-          }),
-        (href) => go(href),
-        (tick) => subscribe(["approvals", "chat", "tasks", "home"], tick),
-      ),
-    [],
-  );
+  // The tab's Needs-you count: Home's needs, read again when cards, chats, tasks or Home change (the same cache entry Home reads).
+  useEffect(() => {
+    const tick = () => void load(QUERIES.home.key, QUERIES.home.fetch, false, true).then((h) => setNeeds(h.needs), () => {});
+    tick();
+    const t = setInterval(tick, 30_000);
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    // Events come in bursts (an agent's every step): one read after they settle.
+    const off = subscribe(["approvals", "chat", "tasks", "home"], () => (clearTimeout(soon), (soon = setTimeout(tick, 2_000))));
+    return () => (clearInterval(t), clearTimeout(soon), off());
+  }, []);
   const [showDone, setShowDone] = useState(false);
   // My day's Done column pages its cards (a search can bring hundreds); a new query starts it over.
   const [doneShown, setDoneShown] = useState(DONE_PAGE);
@@ -474,11 +487,6 @@ export function App() {
 
   useEffect(() => {
     load("session", api.session, false).then((s) => {
-      // Back from signing in: open the page the link named (a card, a task) before the sign-in.
-      try {
-        const back = s.account ? sessionStorage.getItem(RETURN_KEY) : null;
-        if (back) (sessionStorage.removeItem(RETURN_KEY), location.hash.length <= 2 && (location.hash = back));
-      } catch {}
       setSession(s);
     }, () => {});
     // Tasks, or a first visit with nothing cached (the page waits for a board), needs the inventory now; any other landing paints the
@@ -1018,6 +1026,8 @@ export function App() {
       {view === "team" && page.kind === "teammate" && <Suspense fallback={<PageLoading />}><TeammateView key={page.key} agentKey={page.key} chat={page.chat} text={page.text} crew={mates} faces={board.assignees} prefix={board.prefix} go={go} onSignIn={signInNeeded} toast={toast} mobile={mobile} /></Suspense>}
       {view === "team" && page.kind === "hire" && <Suspense fallback={<PageLoading />}><HireView key={page.setup ?? page.install ?? ""} setup={page.setup} install={page.install} chat={page.chat} owner={session?.account?.owner === true} onSignIn={signInNeeded} /></Suspense>}
       {view === "team" && page.kind !== "teammate" && page.kind !== "hire" && <Suspense fallback={<PageLoading />}><TeamView go={go} onSignIn={signInNeeded} /></Suspense>}
+      {view === "library" && <Suspense fallback={<PageLoading />}><LibraryView onSignIn={signInNeeded} entry={page.kind === "library" ? page.entry : undefined} /></Suspense>}
+      {view === "scheduled" && <Suspense fallback={<PageLoading />}><ScheduledView onSignIn={signInNeeded} /></Suspense>}
       {view === "decisions" && <Suspense fallback={<PageLoading />}><DecisionsView onSignIn={signInNeeded} /></Suspense>}
       {view === "settings" && <SettingsView cat={page.kind === "settings" ? page.cat : null} mobile={mobile} session={session} go={go} onSignIn={signInNeeded} can={{ signIn: signInConnect }} />}
       {view === "modules" && page.kind !== "module" && <Suspense fallback={<PageLoading />}><ModulesView onSignIn={signInNeeded} can={{ signIn: signInConnect }} /></Suspense>}
@@ -1151,7 +1161,7 @@ export function App() {
       )}
       {route.kind === "run" && <Suspense fallback={null}><RunPage key={route.id} id={route.id} onClose={closeOverlay} onSignIn={signInNeeded} /></Suspense>}
       {route.kind === "help" && <Help onClose={closeOverlay} />}
-      {route.kind === "setup" && <SetupFlow key={route.module} module={route.module} change={route.change} onDone={closeOverlay} onSignIn={signInNeeded} />}
+      {route.kind === "setup" && <SetupFlow key={route.module} module={route.module} change={route.change} onDone={route.back ? () => go(route.back!) : closeOverlay} onSignIn={signInNeeded} />}
       {creating && (
         <NewTask
           board={board}

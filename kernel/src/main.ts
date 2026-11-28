@@ -769,7 +769,7 @@ const admission = createAdmission({
   pool, db: records.db, facts, grants: () => (grantsTable().agents ?? {}) as never, kinds: registry, capacity: () => Number(computers().max) || 0,
   spend: (agent, task) => gw.exhausted(agent, task), paused: () => gw.paused() ?? (providerSwitch.switching() ? { kind: "switch" as const, at: new Date().toISOString() } : undefined), mayDispatch,
   provider: async () => { const a = gw.adapter(); return { state: gw.provider(), billing: a.billing, engine: a.engine, catalog: a.billing === "plan" ? (await a.catalog()).map((m) => m.id) : [] }; }, wakes: wakeInbox(records.db), nextTurn: jobTools,
-  routineKey: (id) => (grantsTable().routine_keys as Record<string, string> | undefined)?.[id], launch: (job) => boxes!.launch(job), release: (id) => boxes!.release(id), log,
+  routineKey: (id) => (grantsTable().routine_keys as Record<string, string> | undefined)?.[id], routineKnown: (key) => Object.values((grantsTable().routine_keys as Record<string, string> | undefined) ?? {}).includes(key), launch: (job) => boxes!.launch(job), release: (id) => boxes!.release(id), log,
   // A task gone is none (a refusal dispatch drops); a read that fails otherwise is a 503, so the wake comes back.
   cp: { task: async (id) => {
     const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`);
@@ -866,9 +866,11 @@ const manifest = async (app: string): Promise<Manifest> => {
 // The board's origins: its front door (BOARD_LAN_URL) and its loopback addresses (the SSH tunnel, local mode).
 const boardOrigins = env("AIDENHQ_BOARD_ORIGINS", [boardUrl?.origin, "http://localhost:3121", "http://127.0.0.1:3121"].filter(Boolean).join(",")).split(",").map((o) => o.trim()).filter(Boolean);
 const ttl = Number(env("AIDENHQ_LINK_TTL_HOURS", ""));
+// compile's config/exposure (settings.exposure): cloudflare makes the admin listener believe CF-Connecting-IP from cloudflared on loopback.
+const exposureNow = () => { try { return readFileSync(path.join(configDir, "exposure"), "utf8").trim(); } catch { return ""; } };
 const accounts = await import("./accounts.ts").then((a) => a.openAccounts({
   dataDir, hosts: [...adminHosts, ...signinHosts], origins: adminUrl ? [adminUrl.origin] : [], ...(adminUrl ? { adminUrl: adminUrl.origin } : {}), boardUrl: boardOrigins[0],
-  edgeSecret: () => secret("edge_board_secret"), gateSecret: () => secret("gate_board_secret"), gate: gateInfo,
+  edgeSecret: () => secret("edge_board_secret"), cloudflare: exposureNow() === "cloudflare", gateSecret: () => secret("gate_board_secret"), gate: gateInfo,
   // The gate's account map (compile makes it with settings.edge); without shared apps (no config/gate.json) there's no gate to tell.
   gateAccountsFile: path.join(dataDir, "gate", "accounts.json"),
   ...(ttl > 0 ? { linkTtlHours: ttl } : {}), // settings.owner_email (compile writes it to config/kernel/modules.json): the only email setup makes the owner's account.

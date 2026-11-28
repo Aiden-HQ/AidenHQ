@@ -257,6 +257,8 @@ export const ROUTES = [
   { method: "GET", path: "/v1/connections/down", auth: "module" },
   { method: "GET", path: "/v1/connections/needs", auth: "module" },
   { method: "POST", path: "/v1/settings/change", auth: "board" },
+  { method: "POST", path: "/v1/library/plan", auth: "board" },
+  { method: "POST", path: "/v1/library/install", auth: "board" },
   { method: "POST", path: "/v1/modules/share/preview", auth: "board" },
   { method: "POST", path: "/v1/modules/share", auth: "board" },
   { method: "POST", path: "/v1/validate", auth: "board" },
@@ -447,7 +449,9 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
   /** The owner's typed settings change on their settings task (settings-change.ts). */
   /** A module's own check of settings the board is about to file (module-validate.ts). */
   validate?: (module: string, input: { settings?: Record<string, unknown> }) => Promise<unknown>;
-  settingsChange?: ((task: unknown, changes: unknown, session?: unknown) => Promise<unknown>) & { asAgent?: (requester: Requester, task: string, changes: unknown, module: string, o?: { tool?: string; why?: unknown }) => Promise<unknown> };
+  settingsChange?: ((task: unknown, changes: unknown, session?: unknown) => Promise<unknown>) & { asAgent?: (requester: Requester, task: string, changes: unknown, module: string, o?: { tool?: string; why?: unknown }) => Promise<unknown>;
+    /** The Library (settings-change.ts): an entry's install plan, and the owner's install bound to it. */
+    libraryPlan?: (entry: unknown, settings?: unknown) => Promise<unknown>; install?: (task: unknown, b: Record<string, unknown>, credential?: unknown) => Promise<unknown> };
   /** The release train's compile preflight (compile-check.ts): a product commit compiled against the instance's main. */
   compileCheck?: (b: { product?: unknown; instance?: unknown; pin?: unknown }) => Promise<{ ok: boolean; error?: string }>;
   /** The routing learning loop (routing-tune.ts). */
@@ -810,6 +814,14 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           // The owner reads why: a refusal of the change itself, or the code host's or the planner's answer. `credential`: the
           // owner's board session or MCP sign-in it was made in (the kernel checks it; its account decides the record).
           try { return send(res, 200, await settingsChange(b.task, b.changes, b.credential)); } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
+        }
+        case "POST /v1/library/plan":
+        case "POST /v1/library/install": {
+          if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
+          if (!settingsChange?.libraryPlan || !settingsChange.install) throw fail(503, "unavailable", "settings changes are off");
+          const b = await json(req, 100_000);
+          // The owner reads why: the plan's refusal, a moved plan (409), the code host's or the filing's answer.
+          try { return send(res, 200, await (hit!.path === "/v1/library/install" ? settingsChange.install(b.task, b, b.credential) : settingsChange.libraryPlan(b.entry, b.settings))); } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
         }
         case "POST /v1/modules/share/preview":
         case "POST /v1/modules/share": {

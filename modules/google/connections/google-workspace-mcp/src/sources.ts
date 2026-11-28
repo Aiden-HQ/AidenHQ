@@ -162,7 +162,9 @@ export function gatewaySummarise(key: string, fetchFn: typeof fetch = fetch): Su
       input: [{ role: "user", content: `Title: ${title.slice(0, 300)}\n<document>\n${text.slice(0, MODEL_INPUT_CHARS).replaceAll("</document>", "</ document>")}\n</document>` }],
       timeoutMs: 120_000, fetchFn,
     });
-    // A failed call throws (the pass stops, retried next time); an empty or refused answer resolves "".
+    // A failed call throws (the pass stops, retried next time); an empty or refused answer resolves "". A cut-off one is
+    // stored nowhere: a partial summary would read as the document's.
+    if (r.incomplete) throw new Error(`the summary was cut off (${r.incomplete})`);
     return r.text;
   };
 }

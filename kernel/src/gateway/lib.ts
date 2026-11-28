@@ -666,6 +666,9 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     if (waited) {
       const gone = new AbortController();
       const hangUp = () => gone.abort();
+      // The caller may have hung up already (during the async price lookup, before this listener was registered): `close` has
+      // already fired and never fires again, so check now, and once more after a slot frees.
+      if (res.destroyed || res.writableEnded) gone.abort();
       res.once("close", hangUp);
       const signal = AbortSignal.any([gone.signal, stopping.signal]);
       live++;
@@ -678,6 +681,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
             signal.addEventListener("abort", wake, { once: true });
           });
         }
+        // A slot freed, but the caller may have hung up while it waited: never hold one, or call the vendor, for a gone caller.
+        if (signal.aborted) throw fail(503, "unavailable", stopping.signal.aborted ? "the gateway is restarting; try again" : "the caller hung up");
       } finally {
         live--;
         res.off("close", hangUp);

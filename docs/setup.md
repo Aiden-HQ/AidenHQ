@@ -58,7 +58,7 @@ the vault still works, but its password is sealed with a key stored on the same 
 folder but not a stolen disk.
 
 Tailscale is optional. A new install without a tailnet serves the board over HTTPS on
-the server's public IP (tcp 443, 8446 and 8447 open, password and authenticator), or on loopback through an SSH tunnel
+the server's public IP (tcp 443 and 8446 open, and 8447 only while a module door exists; password and authenticator), or on loopback through an SSH tunnel
 behind NAT: `--exposure public|tailscale|local` picks one, and running setup again with another switches
 ([design/access.md](design/access.md#exposure-modes)).
 
@@ -197,6 +197,10 @@ shell doesn't have it yet (setup restarts your systemd user manager itself, so t
 | Containers | `cd ~/aidenhq && docker compose ps --format '{{.Service}} {{.State}}'` | every service `running` |
 | Kernel (model gateway) and agent computers | `systemctl --user is-active aidenhq-kernel aidenhq-computers` | `active` twice |
 
+The `curl` checks run on the server's own shell. Container images carry no `curl`: inside one, use Node's `fetch`, for example
+`docker compose exec slack-live node -e "fetch('http://127.0.0.1:8089/healthz').then(r=>r.text()).then(console.log)"` (the
+module's own port; the images' `HEALTHCHECK` is the same call).
+
 ## 4. Finish the secrets
 
 1. **Vault recovery key** [human] (an unattended install shows it once on `/recovery-key` after the owner signs in instead, and keeps no copy): copy `/root/aidenhq-vault-recovery.txt` (64 hex characters) into your password
@@ -322,7 +326,8 @@ app, never shared):
 `scripts/healthcheck.sh | grep slack` shows `ok  slack read (own profile)`.
 
 To check pairing without the board, `GET /pair` on the module's local listener with the pair token answers
-`{"paired": false}` or `{"paired": true, "paired_at": "…"}`:
+`{"paired": false}` or `{"paired": true, "paired_at": "…"}`. `POST /pair` mints the code the setup page shows: the board
+makes that call (a `GET` never returns a code), so the check below only reads the state:
 
 ```sh
 docker compose exec slack-live node -e 'const t=require("fs").readFileSync("/run/secrets/slack_pair_token","utf8").trim();fetch("http://127.0.0.1:8089/pair",{headers:{authorization:`Bearer ${t}`}}).then((r)=>r.text()).then(console.log)'
@@ -563,7 +568,7 @@ pause the account on the gate's sign-in only, never on the board.
 Optional. Colleagues open a shared app at `https://<app>.<domain>` in a browser, signed in through the organisation's
 Cloudflare Access and identity provider (design: [design/access.md](design/access.md)). The VM keeps
 zero inbound ports: `cloudflared` dials out, and the gate (`modules/apps-platform/gate`, reached by `cloudflared` on its unix socket, and on `127.0.0.1:3130`) verifies every request
-before it reaches the app. The board and Paperclip are never reachable this way.
+before it reaches the app. Paperclip is never reachable this way. The board is, only in [exposure `cloudflare`](#the-board-through-the-tunnel-exposure-cloudflare).
 
 ### What the organisation's Cloudflare admins create
 
@@ -608,6 +613,16 @@ and `cloudflared` services; apply refuses any ingress rule that targets anything
 `tailscale serve` route: the owner opens it through Access like everyone else. No app may `connects` to a shared app.
 Adding `share` to an app that is already running doesn't redeploy it (only a new commit does): run `app_deploy <app>`
 once after the apply, so it stops taking anonymous tailnet callers (`AIDENHQ_ANONYMOUS`) before people reach it. A changed ingress recreates `cloudflared` on apply (a hash label on the service).
+
+### The board through the tunnel (exposure cloudflare)
+
+With the tunnel above made and `settings.edge` set, `sudo ops/setup.sh --unattended --exposure cloudflare` with
+`BOARD_HOSTNAME=board.<domain>` and `ADMIN_HOSTNAME=signin.<domain>` (environment or `--config`; a rerun reads the instance's
+`board_hostname` and `admin_hostname`) puts the board and its sign-in on the tunnel, behind password and authenticator, with no
+Cloudflare Access in front ([design/access.md](design/access.md#cloudflare-the-board-through-the-tunnel)). Setup writes both
+settings, `BOARD_LAN_HOSTS`, `BOARD_LAN_URL` and `AIDENHQ_ADMIN_URL`, and routes the two names to the tunnel; without your
+Cloudflare login on this host (`cloudflared tunnel login`) it prints the two `cloudflared tunnel route dns <UUID> <hostname>`
+commands to run yourself. Apply, then open `https://board.<domain>`. Switching back is a rerun with another `--exposure`.
 
 ### Accounts and sign-in mode
 

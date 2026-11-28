@@ -436,6 +436,12 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
 }
 export type Search = ReturnType<typeof createSearch>;
 
+/**
+ * Whether `/api/v1/provider` says an embedding model is reachable now: it has one, and the provider is ready. A paused provider
+ * (`state` quota or auth) serves no call at all, so search stays keyword only rather than asking for a vector that is refused.
+ */
+export const embeddingsReady = (j: { embeddings?: unknown; state?: unknown }): boolean => j.embeddings === true && (j.state === undefined || j.state === "ready");
+
 /** The gateway calls task search makes, as a source writer: an embedding, and the summary (Responses, role:default, JSON). */
 export function gatewayModels({ url, token, model, threshold, summaries, summaryModel = "role:default" }: { url: string; token: () => string; model: string; threshold: number; summaries: () => boolean; summaryModel?: string }): () => Models {
   const post = async (path: string, body: unknown, timeoutMs: number) => {
@@ -458,6 +464,8 @@ export function gatewayModels({ url, token, model, threshold, summaries, summary
       input: [{ role: "user", content: fence(text.slice(0, 12_000), "task") }],
       schema: { name: "task_summary", schema: { type: "object", additionalProperties: false, required: ["summary", "tags"], properties: { summary: { type: "string" }, tags: { type: "array", items: { type: "string" } } } } },
     });
+    // A cut-off summary can still be valid JSON: it is not the task's summary, so it is stored nowhere.
+    if (r.incomplete) throw new Error(`the summary answer was cut off (${r.incomplete})`);
     let out: { summary?: unknown; tags?: unknown };
     try { out = JSON.parse(r.text.replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { throw new Error("the summary answer wasn't JSON (cut off?)"); }
     if (typeof out.summary !== "string" || !out.summary.trim()) throw new Error("the summary answer had no summary");
