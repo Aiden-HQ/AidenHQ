@@ -154,6 +154,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     identity: (app) => identityCheck(app),
     expose: () => syncEdge().catch((err) => log.warn({ err: String(err) }, "apps node sync failed")),
     provisionDb: (app) => provisionDatabase(app, { secretsDir: cfg.secretsDir, sql: superSql }),
+    log,
     // One event per deploy row: the kernel's log dedupes on (connection, id), so a retry is one event and a redeploy another.
     deployed: (app, e) => (cfg.event?.({ connection: "apps", kind: "app.deployed", resource: app.name, id: `deploy:${e.id}`, data: { sha: e.sha } }) ?? Promise.resolve())
       .catch((err) => log.warn({ app: app.name, err: String(err) }, "app.deployed event not sent")),

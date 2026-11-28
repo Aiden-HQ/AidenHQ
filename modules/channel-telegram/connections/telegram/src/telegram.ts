@@ -47,7 +47,7 @@ export function toTelegramHtml(text: string, taskUrl?: string, boardUrl?: string
           return board ? out.replace(ROUTE_LINK, (_, label: string, route: string) => `<a href="${board}/#/${route}">${label}</a>`) : out;
         })
         .join("");
-      if (taskUrl) s = s.replace(/(?<![\w/-])([A-Z][A-Z0-9]*-\d+)\b(?![^<]*<\/code>)/g, (id) => `<a href="${escape(taskUrl.replace("{id}", id))}">${id}</a>`);
+      if (taskUrl) s = s.replace(/(?<![\w/-])([A-Z][A-Z0-9]*-\d+)\b(?![^<]*<\/(?:code|a)>)/g, (id) => `<a href="${escape(taskUrl.replace("{id}", id))}">${id}</a>`);
       return s;
     })
     .join("")

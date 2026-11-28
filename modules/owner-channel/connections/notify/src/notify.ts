@@ -9,10 +9,11 @@ import { clip, TOLD_MAX, type Store, type Told } from "./store.js";
 
 /**
  * decision: needs the owner (never held back by the limit); done: a finished result (never muted); fyi: news (the owner may
- * mute these); alert: something is wrong now (no brake, no digest; one per dedupe key an hour); digest: a routine's summary.
+ * mute these); alert: something is wrong now (no brake, no digest; one per dedupe key an hour); digest: a routine's summary;
+ * report: a report the owner scheduled to receive at this time (always delivered at once, never digested or muted).
  */
-export type Kind = "decision" | "done" | "fyi" | "alert" | "digest";
-export const KINDS: Kind[] = ["decision", "done", "fyi", "alert", "digest"];
+export type Kind = "decision" | "done" | "fyi" | "alert" | "digest" | "report";
+export const KINDS: Kind[] = ["decision", "done", "fyi", "alert", "digest", "report"];
 /** A multiple-choice question: the recommended option first; the owner may always answer in their own words instead. */
 export type Question = { question: string; options: string[]; multi?: boolean | undefined };
 /** Where the owner's words came from: a channel's id (its module name minus `channel-`), or the board. */
@@ -143,8 +144,16 @@ export const order = (transports: string[], via: Via | undefined, kind: Kind, si
   return kind === "decision" || kind === "alert" ? [...to.filter((t) => !silent.has(t)), ...to.filter((t) => silent.has(t))] : to;
 };
 
+/**
+ * A task identifier (WOR-123) as the board route link every channel resolves against the board's own address, so each one is a
+ * link without the writer knowing a URL. Code spans and existing links stay as written.
+ */
+export const linkTasks = (text: string) =>
+  text.split(/(`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\))/).map((seg, i) => (i % 2 ? seg : seg.replace(/(?<![\w/#-])([A-Z][A-Z0-9]*-\d+)\b/g, "[$1](#/t/$1)"))).join("");
+
 /** Tries each channel in turn: sent by one; down when one that is set up failed (try again later); off when none is set up. */
 async function deliver(d: Pick<Deps, "send">, m: Message, to: string[]): Promise<"sent" | "down" | "off"> {
+  if (!m.card) m = { ...m, text: linkTasks(m.text) }; // a card's sentence sits beside the buttons that act on exactly what it names
   let down = false;
   for (const t of to) {
     const r = await d.send(t, m).catch(() => ({ sent: false, off: false }));
@@ -186,7 +195,7 @@ export async function notify(d: Deps, a: NotifyArgs, caller?: Caller, now = Date
     // name heads the message, the reply lands there and goes where the owner wrote. (The kernel's, the board's and the runner's messages carry the task in their text.)
     const resolved = a.task && caller && d.resolveTask ? await d.resolveTask(a.task).catch(() => undefined) : undefined;
     const found: Found | undefined = a.relay ? { issueId: a.relay.issueId, agentId: "", agentName: a.relay.agentName, ownerVia: a.relay.via } : a.head && !caller ? { issueId: a.head.issueId, agentId: "", agentName: a.head.agentName } : resolved?.agentId === caller?.id ? resolved : undefined;
-    // Attention: a crew agent's routine done/fyi goes to the digest (and its chat).
+    // Attention: a crew agent's routine done/fyi goes to the digest (and its chat). A report is not listed: it always passes.
     const att = who && d.attention && ["decision", "done", "fyi"].includes(kind) ? attend({ roles: who.roles ?? [] }, kind, { conversing: Boolean(found?.ownerVia), buttons: Boolean(a.actions?.length) }) : ({ do: "pass" } as const);
     // When the wait this question opens began: what a one-tap answer is bound to.
     let since: string | undefined;

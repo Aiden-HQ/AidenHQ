@@ -29,4 +29,4 @@ routines:
 
       Message shape: the headline first in **bold** (how many stories), then one line per story (at most 4): the topic, what happened in one sentence, the outlet and its link. At most 5 lines on a phone.
       When nothing new turned up, send nothing. A failed read is named in one line.
-      Finish with one `notify` call (kind `done`, no `task`, `actions`: ["Change Topic watch time", "Pause Topic watch"]), then `task_finish` with a one-line summary.
+      Finish with one `notify` call (kind `report`, no `task`, `actions`: ["Change Topic watch time", "Pause Topic watch"]), then `task_finish` with a one-line summary.

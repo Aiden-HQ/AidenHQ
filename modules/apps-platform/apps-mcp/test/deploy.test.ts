@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "bun:test";
 import { createEngine, type Deps, STOPPED_OPEN, STOPPED_UNCONFIRMED, TEARDOWN_FAILED } from "../src/deploy.js";
@@ -10,7 +10,7 @@ import { openStore } from "../src/store.js";
 const app = (o: object = {}) => parseApp({ name: "demo", repo: "example-org/x", owner: "a", description: "d", ...o });
 
 // Fake docker: `config` returns a minimal compose file, `up` marks the checked-out sha as running. Health is true for "good" shas.
-function setup(good: string[], check?: Deps["check"], identity?: Deps["identity"]) {
+function setup(good: string[], check?: Deps["check"], identity?: Deps["identity"], o: { secretsDir?: string; log?: Deps["log"] } = {}) {
   const st = { out: "", running: "", downFails: false, broken: new Set<string>(), exposed: 0, deployed: [] as { app: string; id: number; sha: string }[] };
   const t = { now: 0 };
   const src = mkdtempSync(`${tmpdir()}/src-`);
@@ -19,7 +19,7 @@ function setup(good: string[], check?: Deps["check"], identity?: Deps["identity"
   const engine = createEngine({
     store,
     appsData: mkdtempSync(`${tmpdir()}/apps-`),
-    secretsDir: "/none",
+    secretsDir: o.secretsDir ?? "/none",
     hostSecretsDir: "/none",
     identityKeysHostFile: "/none/keys.json", tailnetNode: () => true,
     exec: async (args) => {
@@ -35,6 +35,7 @@ function setup(good: string[], check?: Deps["check"], identity?: Deps["identity"
     identity,
     expose: async () => void st.exposed++,
     deployed: async (a, e) => void st.deployed.push({ app: a.name, ...e }),
+    log: o.log,
     now: () => t.now,
     sleep: async (ms) => void (t.now += ms),
   });
@@ -297,6 +298,41 @@ describe("deploy engine", () => {
   it("refuses a stateful app without approval", async () => {
     const { engine } = setup(["v1"]);
     await expect(engine.deploy(app({ stateful: true }), { sha: "v1", by: "t" })).rejects.toThrow(/stateful/);
+  });
+
+  it("a module app's missing declared secrets are generated in the vault, and a later deploy keeps the same values", async () => {
+    const secretsDir = mkdtempSync(`${tmpdir()}/vault-`);
+    const lines: { o: object; m: string }[] = [];
+    const { engine } = setup(["v1", "v2"], undefined, undefined, { secretsDir, log: { info: (o, m) => void lines.push({ o, m }) } });
+    const a = app({ name: "demo", module: "warehouse", owner: "app-maintainer", secrets: ["POSTGRES_PASSWORD", "READONLY_PASSWORD"] });
+    expect(await engine.deploy(a, { sha: "v1", by: "t" })).toMatchObject({ sha: "v1", status: "healthy" });
+    const file = (k: string) => `${secretsDir}/demo/${k}`;
+    expect(readFileSync(file("POSTGRES_PASSWORD"), "utf8")).toMatch(/^[0-9a-f]{48}$/);
+    const before = ["POSTGRES_PASSWORD", "READONLY_PASSWORD"].map((k) => readFileSync(file(k), "utf8"));
+    // The one info line names the app and the keys, never a value.
+    expect(lines).toEqual([{ o: { app: "demo", keys: ["POSTGRES_PASSWORD", "READONLY_PASSWORD"] }, m: "generated 2 declared secret(s) for demo" }]);
+    expect(JSON.stringify(lines)).not.toContain(before[0]);
+    await engine.deploy(a, { sha: "v2", by: "t" });
+    expect(["POSTGRES_PASSWORD", "READONLY_PASSWORD"].map((k) => readFileSync(file(k), "utf8"))).toEqual(before);
+    expect(lines).toHaveLength(1); // nothing generated: no second line
+  });
+
+  it("an instance app with a missing declared secret is still refused, and nothing is written", async () => {
+    const secretsDir = mkdtempSync(`${tmpdir()}/vault-`);
+    const { engine } = setup(["v1"], undefined, undefined, { secretsDir });
+    const a = app({ secrets: ["API_TOKEN"] });
+    await expect(engine.deploy(a, { sha: "v1", by: "t" })).rejects.toThrow(/missing secrets for demo in the vault \(apps\/demo\/<KEY>\): API_TOKEN/);
+    expect(existsSync(`${secretsDir}/demo`)).toBe(false);
+  });
+
+  it("a module app deployed before whose secret file was lost is refused, not rotated against the data it already holds", async () => {
+    const secretsDir = mkdtempSync(`${tmpdir()}/vault-`);
+    const { engine } = setup(["v1", "v2"], undefined, undefined, { secretsDir });
+    const a = app({ module: "warehouse", owner: "app-maintainer", stateful: true, secrets: ["POSTGRES_PASSWORD"] });
+    await engine.deploy(a, { sha: "v1", by: "t", allowStateful: true });
+    rmSync(`${secretsDir}/demo/POSTGRES_PASSWORD`);
+    await expect(engine.deploy(a, { sha: "v2", by: "t", allowStateful: true })).rejects.toThrow(/it was deployed before, so its data still holds the old values/);
+    expect(existsSync(`${secretsDir}/demo/POSTGRES_PASSWORD`)).toBe(false);
   });
 });
 

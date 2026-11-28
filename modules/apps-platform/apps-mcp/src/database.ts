@@ -29,6 +29,18 @@ export function put(dir: string, key: string, value: string): void {
   renameSync(tmp, `${dir}/${key}`);
 }
 
+/**
+ * A random placeholder for each of the app's declared secrets that has no file in the vault yet: never one of the
+ * `*_DATABASE_URL` secrets (provisionDatabase writes those with the app's own login). An existing file is left as it is,
+ * never rotated. Returns the keys it wrote, so a caller can say what it generated.
+ */
+export function placeholders(secretsDir: string, app: App): string[] {
+  const dir = `${secretsDir}/${app.name}`;
+  const wrote = app.secrets.filter((k) => !k.endsWith("DATABASE_URL") && !existsSync(`${dir}/${k}`));
+  for (const k of wrote) put(dir, k, randomBytes(24).toString("hex"));
+  return wrote;
+}
+
 export async function provisionDatabase(app: App, d: DbDeps): Promise<void> {
   const role = dbName(app.name);
   const dir = `${d.secretsDir}/${app.name}`;

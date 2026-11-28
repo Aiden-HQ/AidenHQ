@@ -60,6 +60,9 @@ describe("Aiden's recipe suggestions", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]!.match(/\[Install\]\(https:\/\/board\.example\/#\/fleet\/library\?entry=[a-z-]+\)/g)).toHaveLength(3);
     expect(sent[0]).toContain("GitHub is connected.");
+    // The sample is labelled an example and carries no bold; the link names the entry by its id.
+    expect(sent[0]).toContain('pr-digest description. Example: "pr-digest sample" [Install]');
+    expect(sent[0]).not.toContain("**pr-digest sample");
   });
   it("reconnecting posts nothing, and a restart's catch-up posts nothing for what was already offered", async () => {
     const { sent, deps } = harness();
