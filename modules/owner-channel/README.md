@@ -4,11 +4,13 @@
 
 The one way a message reaches you: agents' `notify`, and everything the kernel, board and runner have for you. Each
 lands once on its chat on the board and on the first channel that delivers it. Duplicates drop, routine messages wait for
-the board or the digest, and a message waits while every channel is down.
+the board or the digest, and a message waits while every channel is down. Each approval card newly waiting for you is
+one of these messages (a `decision` carrying the card), so it reaches one channel; that channel fetches the card's
+decision tokens (`GET /v1/channel/cards?card=<id>`) and shows its buttons.
 
 ## Connect
 
-Nothing to set up. Slack and Telegram are its channels, each with its own setup.
+Nothing to set up. Slack, Telegram, the phone app (`channel-push`) and WhatsApp are its channels, each with its own setup.
 
 ## What agents get
 
@@ -16,7 +18,9 @@ The `owner_channel` connection: write `notify`, and the named read tool `notify_
 already told (delivered, 14 days, plus the lines waiting in the next digest; granted by name, today to the chief of staff and the Fleet
 Steward) so news reaches them once, not once per task. Settings:
 
-- `notify_transports` (default `slack`, `channel-telegram`): channels tried in order.
+- `notify_transports` (default `slack`, `channel-telegram`, `channel-push`, `whatsapp`): channels tried in order. A silent
+  channel (`providers.channel.silent`, e.g. WhatsApp, which never rings you for your own account's messages) goes last for
+  decisions, cards and alerts, even when you last wrote from it.
 - `notify_fyi` (`send` or `mute`): FYI messages; decisions, results and alerts are never muted.
 
 Routine crew messages (done, fyi) go out as one digest at 9:00, 13:00 and 18:00 owner-local.

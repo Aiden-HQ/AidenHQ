@@ -271,7 +271,8 @@ const boardApi = asApi((p, init) => fetch(new URL(p, env("BOARD_INTERNAL_URL", "
 const channels = createChannels({ db: records.db, records, writes, board: boardApi, owner: ownerApi, ownerTyped: asApi((p, init) => cpApi(p, init, true)), modules: modulesFile, facts, log, stopJobs: async (task, by) => { const stopped = jobs.stopRunning({ task }, by); for (const j of stopped) await outcomes.post(j, { kind: "notice", body: STOPPED_NOTE }).catch((e: Error) => log("stop note failed", { job: j.id, err: e.message })); return stopped.length; } });
 // The owner's messages: the kernel's own (alerts, the approvals digest) and the board's and the runner's, queued for
 // owner-channel's notify (notify.ts).
-const notify = createNotify({ db: records.db, modules: modulesFile, secret, resolver, log, extra: () => [channels.digest()].filter((t): t is string => t !== null).map((text) => ({ kind: "digest" as const, text })) });
+// What the kernel has for the owner at take time: each card newly waiting for them (routed once, like any decision) and the approvals digest.
+const notify = createNotify({ db: records.db, modules: modulesFile, secret, resolver, log, pending: channels.pending, extra: () => [...channels.notices((id) => `${boardOrigins[0] ?? ""}/#/approvals/${id}`), ...[channels.digest()].filter((t): t is string => t !== null).map((text) => ({ kind: "digest" as const, text }))] });
 // alert: something is wrong now (a page); done: a plain notice, never muted.
 const toOwner = (kind: "alert" | "done") => (text: string) => notify.queue({ kind, text });
 // The runner's state root can't be made (a reclaim removed it, or another user owns it): one alert per episode, naming the

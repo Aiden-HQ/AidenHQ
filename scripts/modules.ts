@@ -1784,8 +1784,10 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<s
     const token = tokens.find((t) => (def.generated_secrets ?? []).includes(t)) ?? tokens[0];
     const ch = def.providers?.channel;
     if (ch != null) {
-      if (typeof ch !== "object" || Array.isArray(ch)) fail(`module ${name}: providers.channel is a map ({} or {transport})`);
-      for (const k of Object.keys(ch)) if (k !== "transport") fail(`module ${name}: providers.channel.${k} is not allowed (transport)`);
+      if (typeof ch !== "object" || Array.isArray(ch)) fail(`module ${name}: providers.channel is a map ({} or {transport, silent})`);
+      for (const k of Object.keys(ch)) if (k !== "transport" && k !== "silent") fail(`module ${name}: providers.channel.${k} is not allowed (transport, silent)`);
+      // silent: the channel never rings the owner (WhatsApp, their own account): the owner's router tries it last for decisions and alerts.
+      if (ch.silent != null && typeof ch.silent !== "boolean") fail(`module ${name}: providers.channel.silent is true or false`);
       // transport: where the owner's router (role kernel.notify) has the kernel send this channel's owner messages, with its own token.
       // A compose service only (never an address or localhost): the kernel sends the channel's token there.
       if (ch.transport != null && (!/^http:\/\/[a-z][a-z0-9-]*:\d+\/[\w/.-]*$/.test(String(ch.transport)) || /^http:\/\/localhost:/.test(String(ch.transport)))) fail(`module ${name}: providers.channel.transport must be http://<service>:<port>/<path>, a compose service`);
@@ -1851,7 +1853,7 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<s
       ...(bd != null ? { board: { url: String(bd.url), auth_secret: String(bd.auth) } } : {}),
       ...(jt != null ? { jobtools: { url: String(jt.url), auth_secret: String(jt.auth), ops: [...jt.ops] } } : {}),
       ...(sm != null ? { summon: { connection: String(sm.connection), url: String(sm.url), auth_secret: String(sm.auth) } } : {}),
-      ...(ch != null ? { channel: { ...(ch.stamp ? { stamp: String(ch.stamp) } : {}), ...(ch.stale === true ? { stale: true } : {}), ...(ch.transport ? { transport: String(ch.transport) } : {}) }, settings: Object.fromEntries(Object.keys(def.settings ?? {}).map((k) => [k, settings[k]])) } : {}),
+      ...(ch != null ? { channel: { ...(ch.stamp ? { stamp: String(ch.stamp) } : {}), ...(ch.stale === true ? { stale: true } : {}), ...(ch.transport ? { transport: String(ch.transport) } : {}), ...(ch.silent === true ? { silent: true } : {}) }, settings: Object.fromEntries(Object.keys(def.settings ?? {}).map((k) => [k, settings[k]])) } : {}),
     };
     if (Object.keys(e).length) out[name] = e;
   }

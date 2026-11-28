@@ -356,7 +356,7 @@ export const api = {
   teammateQueue: () => call<TeammateQueue>("GET", "/api/teammates/queue"),
   setTeammateQueue: (q: TeammateQueue) => call<TeammateQueue>("PUT", "/api/teammates/queue", q),
   /** One fixed test card through one transport only; its answer as the transport gave it. */
-  notifyTest: (transport: "channel-telegram" | "slack") => call<NotifyTestResult>("POST", "/api/notify/test", { transport }),
+  notifyTest: (transport: string) => call<NotifyTestResult>("POST", "/api/notify/test", { transport }),
   modules: () => call<{ modules: ModuleRow[]; advisories: Advisory[] }>("GET", "/api/modules"),
   pages: () => call<{ pages: PageRow[] }>("GET", "/api/pages"),
   /** A module view's tool call (ModuleView.tsx): the module's JSON-RPC answer, `result` or `error`. */

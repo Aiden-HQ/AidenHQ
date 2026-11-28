@@ -12,15 +12,21 @@ import type { ModulesFile } from "./channels.ts";
 import type { Target } from "./net.ts";
 import { fail } from "./proxy.ts";
 import { silentReply } from "../sdk/src/model-text.ts";
+import type { Via } from "./relay.ts";
 
 export const KINDS = ["decision", "done", "fyi", "alert", "digest"] as const;
 /**
  * `reply`: a job's reply relayed to the channel the owner wrote from (relay.ts), headed by its agent and task. `head`: the
  * kernel's question for the owner from an agent waiting on `task` (escalate.ts), headed by that agent so their reply lands there.
  */
-export type Notice = { kind: (typeof KINDS)[number]; text: string; task?: string; dedupe_key?: string; reply?: { via: "telegram" | "slack"; agent: string; issue: string }; head?: { agent: string; issue: string };
+export type Notice = { kind: (typeof KINDS)[number]; text: string; task?: string; dedupe_key?: string; reply?: { via: Exclude<Via, "board">; agent: string; issue: string }; head?: { agent: string; issue: string };
   /** The agent whose question `head` carries: the owner channel applies its mutes and the task's loop brake. */
-  asker?: { id: string; key: string; roles: string[] } };
+  asker?: { id: string; key: string; roles: string[] };
+  /**
+   * A card newly waiting for the owner (channels.ts `notices`): routed once like any decision; the transport that takes it
+   * fetches its tokens (GET /v1/channel/cards?card=<id>) and renders its buttons. `text` stands alone for one that doesn't.
+   */
+  card?: { id: string; identifier: string; sentence: string; url: string } };
 type Resolver = { resolve: (url: string) => Promise<Target>; forget: (url: string) => void };
 
 /** A notice from a producer's body: kind, text, and optionally the task it is about and its dedupe key. */
@@ -44,8 +50,10 @@ export const TEST_MESSAGE = { kind: "decision", text: "Test from AidenHQ: this i
 /** An owner message nobody acknowledged in a week (no router installed): dropped, and logged. */
 const KEEP_MS = 7 * 86_400_000;
 
-export function createNotify({ db, modules, secret, resolver, extra = () => [], log = () => {}, testHosts = false, now = Date.now }: {
+export function createNotify({ db, modules, secret, resolver, extra = () => [], pending = () => true, log = () => {}, testHosts = false, now = Date.now }: {
   db: DatabaseSync; modules: () => ModulesFile; secret: (name: string) => string; resolver: Resolver;
+  /** Whether a card still waits for the owner: a card message decided meanwhile (the router's retry) never goes. */
+  pending?: (card: string) => boolean;
   /** What the kernel has for the owner at take time (the approvals digest): queued then, so it is leased and acknowledged like any other. */
   extra?: () => Notice[];
   log?: (msg: string, f?: Record<string, unknown>) => void;
@@ -62,6 +70,8 @@ export function createNotify({ db, modules, secret, resolver, extra = () => [], 
       log("owner message with no words not sent", { to });
       return { sent: true, reason: "no words: not sent" };
     }
+    const card = (message as { card?: { id?: unknown } }).card?.id;
+    if (typeof card === "string" && !pending(card)) return { sent: true, reason: "the card no longer waits: not sent" };
     const m = modules().modules?.[to];
     const url = m?.channel?.transport;
     if (!url || !m?.token) throw fail(404, "not_found", `${to} isn't an installed channel with a transport`);
@@ -99,12 +109,18 @@ export function createNotify({ db, modules, secret, resolver, extra = () => [], 
   };
   return {
     queue,
-    /** Up to 50 messages, oldest first, each with its `id` to acknowledge; a taken one comes back after TAKE_LEASE_MS unacknowledged. */
-    take(roles: string[]): { messages: (Notice & { id: number })[] } {
+    /**
+     * Up to 50 messages, oldest first, each with its `id` to acknowledge; a taken one comes back after TAKE_LEASE_MS unacknowledged.
+     * `silent`: the channel modules that never ring the owner (`providers.channel.silent`), tried last for decisions and alerts.
+     */
+    take(roles: string[]): { messages: (Notice & { id: number })[]; silent: string[] } {
       router(roles);
-      for (const n of extra()) queue(n);
+      // One transaction: what extra() marks as announced (a card's notice) is queued with it, or neither is.
+      db.exec("BEGIN IMMEDIATE");
+      try { for (const n of extra()) queue(n); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
       const rows = db.prepare("UPDATE owner_notify SET taken = ? WHERE id IN (SELECT id FROM owner_notify WHERE taken IS NULL OR taken < ? ORDER BY id LIMIT 50) RETURNING id, msg").all(now(), now() - TAKE_LEASE_MS) as { id: number; msg: string }[];
-      return { messages: rows.sort((x, y) => x.id - y.id).map((r) => ({ ...(JSON.parse(r.msg) as Notice), id: r.id })) };
+      const silent = Object.entries(modules().modules ?? {}).filter(([, m]) => m.channel?.silent === true).map(([name]) => name);
+      return { messages: rows.sort((x, y) => x.id - y.id).map((r) => ({ ...(JSON.parse(r.msg) as Notice), id: r.id })), silent };
     },
     /** The router has the messages it took (routed, or kept by it for its own retry): they go. */
     ack(roles: string[], b: { ids?: unknown }) {
