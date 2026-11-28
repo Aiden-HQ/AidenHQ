@@ -15,7 +15,7 @@
 //   POST /v1/writes/:id/wait (the kind's executor module) {reason}: why its claimed record is still running
 //   GET  /v1/writes            (the board's key) records by state or task (`tier0=1`: Tier 0 runs too; `after=<id>`: the next page)
 //   GET  /v1/writes/:id/chain  (the board's key) what the record's task asks, as the AI reviewer reads it (review-loop.ts requestChain)
-//   GET  /v1/channel/cards, POST /v1/channel/{decide,owner-message,stop,thread}  (a speaks-as-owner channel's token) cards
+//   GET  /v1/channel/cards, POST /v1/channel/{decide,owner-message,stop}  (a speaks-as-owner channel's token) cards
 //                              with decision tokens, a token spent, the owner's words (channels.ts)
 //   POST /v1/answers/{claim,release}  (the board's key, or a channel's own token) {task, wait_since}: the owner's answer to that
 //                              open wait is claimed once (200 ok, 409 stale|taken) before it is posted; a failed post releases it (answers.ts)
@@ -117,6 +117,7 @@
 //                              GET /v1/events/sources?connection= the resources its connection's routines subscribe to.
 //                              GET /v1/events/batch/:batch (role kernel.events, serving a job's routine_events call in flight) the
 //                              batch the job's own run was fired with, or {pending, retry_after_s} while its binding is stored
+//   GET  /v1/conversations?task= (a summon module) -> {connection, resource, thread, entry}: the conversation a task was filed for
 //   POST /v1/conversation/context (the conversation connection's module, serving a job's conversation_context call in flight) {n?}
 //                              -> {conversation, messages}: the conversation the job's own task was summoned in (summon.ts)
 //   POST /v1/health/probe      (the host's health_probe_key, x-health-key) {probe}: one of the modules' declared health probes (health.ts), called as the
@@ -196,7 +197,6 @@ export const ROUTES = [
   { method: "POST", path: "/v1/channel/decide", auth: "module" },
   { method: "POST", path: "/v1/channel/owner-message", auth: "module" },
   { method: "POST", path: "/v1/channel/stop", auth: "module" },
-  { method: "POST", path: "/v1/channel/thread", auth: "module" },
   { method: "POST", path: "/v1/channel/exchange", auth: "module" },
   { method: "POST", path: "/v1/answers/claim", auth: "module|board" },
   { method: "POST", path: "/v1/answers/release", auth: "module|board" },
@@ -272,6 +272,7 @@ export const ROUTES = [
   { method: "GET", path: "/v1/events/readers", auth: "module" },
   { method: "GET", path: "/v1/events/batch/:batch", auth: "module+assertion" },
   { method: "POST", path: "/v1/conversation/context", auth: "module+assertion" },
+  { method: "GET", path: "/v1/conversations", auth: "module" },
   { method: "ANY", path: "/v1/board-api/:module/*", auth: "board" },
   { method: "POST", path: "/v1/views/:module/mcp", auth: "board" },
   { method: "POST", path: "/v1/auth/:op", auth: "board" },
@@ -941,6 +942,15 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           return send(res, 200, await events.batch({ task: job.task, agent: job.agent!, routine: row?.routine }, m[0]!));
         } catch (e) { if (e instanceof EventsError) throw fail(e.status, "refused", e.message); throw e; }
       }
+      if (hit?.path === "/v1/conversations") {
+        // The module serving a summoned conversation's connection: which conversation a task was filed for (slack's channel memory).
+        const w = await moduleOf(req);
+        if (!summon) throw fail(503, "unavailable", "summons are off");
+        const task = String(new URLSearchParams(q ?? "").get("task") ?? "");
+        const c = task ? summon.conversationOf(w.module!, task) : undefined;
+        if (!c) throw fail(404, "not_found", "no conversation of yours was summoned into that task");
+        return send(res, 200, c);
+      }
       if (hit?.path === "/v1/conversation/context") {
         // The conversation connection's module, serving a kernel job's conversation_context call in flight: the job, its task and
         // agent from its own token, never the body's say-so; the conversation is the one its task was summoned in.
@@ -1089,10 +1099,6 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           case "GET /v1/channel/cards": return send(res, 200, await channels.cards(mod, new URLSearchParams(q ?? "").get("resync") === "1"));
           case "POST /v1/channel/decide": return send(res, 200, await channels.decide(mod, await json(req)));
           case "POST /v1/channel/owner-message": return send(res, 200, await channels.ownerMessage(mod, await json(req), cos));
-          case "POST /v1/channel/thread": {
-            const b = await json(req);
-            return send(res, 200, await channels.thread(mod, b, (key) => { const e = Object.entries(grantsFile().agents ?? {}).find(([, g]) => key && g.key === key); return e && { id: e[0] }; }));
-          }
           case "POST /v1/channel/stop": return send(res, 200, await channels.stop(mod, await json(req)));
           case "POST /v1/channel/exchange": {
             if (!w.roles.includes("kernel.lane")) throw fail(403, "forbidden", `${mod} may not write lane exchanges (role kernel.lane)`);

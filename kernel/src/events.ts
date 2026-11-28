@@ -23,10 +23,13 @@ import type { Connection, Grant } from "./identity.ts";
 
 /** `thread`: the conversation an event replies in (a Slack reply's thread root ts), when it is a reply. */
 /** `data`: a small flat object of what a consumer keys on (head, number, state…); never a stranger's words (those are `text`). */
-/** `from_owner`: the owner wrote it, as the source module decided in code from the authenticated identity (summon.ts); kept only
- * from a module the summon path says attests its connection (role kernel.attest-owner), silently dropped from any other. */
+/** `from_owner`: the owner wrote it, as the source module decided in code from the authenticated identity (summon.ts). `to_agent`:
+ * the message was sent to an agent's entry point (an agent key, or "*": route by name, else the chief of staff), and `entry`
+ * names that entry point as the source owns it (`slack:bot`, `gmail:<account>:<address>`). All three are kept only from a module
+ * the summon path says attests its connection (role kernel.attest-owner), silently dropped from any other. `author_name`: the
+ * sender's display name. */
 export type EventData = Record<string, string | number | boolean | null | (string | number)[]>;
-export type SourceEvent = { connection: string; resource: string; id: string; kind: string; author?: string; text?: string; labels?: string[]; bot?: boolean; url?: string; thread?: string; truncated?: boolean; data?: EventData; from_owner?: boolean };
+export type SourceEvent = { connection: string; resource: string; id: string; kind: string; author?: string; author_name?: string; text?: string; labels?: string[]; bot?: boolean; url?: string; thread?: string; truncated?: boolean; data?: EventData; from_owner?: boolean; to_agent?: string; entry?: string };
 /** A module's subscription to one connection's events (compiled): the kinds it reads and its resources ("*": all). */
 export type ModuleSubscription = { kinds: string[]; resources: string[] | "*" };
 export type LoggedEvent = Omit<SourceEvent, "connection"> & { seq: number; at: string };
@@ -71,14 +74,16 @@ function envelope(e: unknown): SourceEvent | string {
   const o = (e && typeof e === "object" && !Array.isArray(e) ? e : {}) as Record<string, unknown>;
   if (!str(o.connection, 100) || !str(o.resource, 200) || !str(o.id, 200) || !str(o.kind, 100)) return "connection, resource, id and kind are short strings";
   if (!opt(o.author, 200) || !opt(o.url, 500) || !opt(o.thread, 200) || (o.text !== undefined && typeof o.text !== "string")) return "author, url, thread and text are strings";
+  if (!opt(o.author_name, 200) || !opt(o.to_agent, 100) || !opt(o.entry, 300)) return "author_name, to_agent and entry are short strings";
   if ((o.bot !== undefined && typeof o.bot !== "boolean") || (o.truncated !== undefined && typeof o.truncated !== "boolean") || (o.from_owner !== undefined && typeof o.from_owner !== "boolean")) return "bot, truncated and from_owner are true or false";
   if (o.labels !== undefined && (!Array.isArray(o.labels) || o.labels.length > LABELS_MAX || o.labels.some((l) => !str(l, 100)))) return `labels are at most ${LABELS_MAX} short strings`;
   if (!dataOk(o.data)) return `data is a flat object of at most ${DATA_KEYS} short values (${DATA_BYTES} bytes)`;
   return {
     connection: o.connection as string, resource: o.resource as string, id: o.id as string, kind: o.kind as string,
-    ...(o.author !== undefined ? { author: o.author as string } : {}), ...(o.text !== undefined ? { text: (o.text as string).slice(0, TEXT_MAX) } : {}),
+    ...(o.author !== undefined ? { author: o.author as string } : {}), ...(o.author_name !== undefined ? { author_name: o.author_name as string } : {}), ...(o.text !== undefined ? { text: (o.text as string).slice(0, TEXT_MAX) } : {}),
     ...(o.labels !== undefined ? { labels: o.labels as string[] } : {}), ...(o.bot !== undefined ? { bot: o.bot as boolean } : {}), ...(o.url !== undefined ? { url: o.url as string } : {}), ...(o.thread !== undefined ? { thread: o.thread as string } : {}), ...(o.text !== undefined && (o.truncated === true || (o.text as string).length > TEXT_MAX) ? { truncated: true } : {}),
     ...(o.data !== undefined ? { data: o.data as EventData } : {}), ...(o.from_owner !== undefined ? { from_owner: o.from_owner as boolean } : {}),
+    ...(o.to_agent !== undefined ? { to_agent: o.to_agent as string } : {}), ...(o.entry !== undefined ? { entry: o.entry as string } : {}),
   };
 }
 
@@ -146,6 +151,8 @@ export function createEvents(o: {
   };
   /** The routines an event matches, queued (inside ingest's transaction). Over the pending cap, routines drop it (logged). */
   function route(ev: SourceEvent, body: Omit<SourceEvent, "connection">, t: number): { queued: number; dropped?: { n: number; reason: "overflow" } } {
+    // A message to an agent's entry point is that agent's (summon.ts): never a routine's, even when no summons takes it.
+    if (ev.to_agent !== undefined) return { queued: 0 };
     const targets = Object.entries(subs()).filter(([, s]) => s.connection === ev.connection && (s.resource === "*" || same(s.resource, ev.resource)) && reads(s.agent, s.connection) && matches(s.filter ?? {}, ev));
     if (!targets.length) return { queued: 0 };
     const pending = (db.prepare("SELECT count(*) AS n FROM event_queue q JOIN event_batches b ON b.id = q.batch WHERE b.state IN ('open', 'sealed', 'firing')").get() as { n: number }).n;
@@ -178,7 +185,7 @@ export function createEvents(o: {
       ownerOf(module, String((e as { connection?: unknown } | null)?.connection ?? ""));
       const ev = envelope(e);
       if (typeof ev === "string") { log("events: refused an invalid event", { module, why: ev }); throw new EventsError(422, ev); }
-      if (ev.from_owner !== undefined && !o.summon?.attests(module, ev.connection)) delete ev.from_owner;
+      if (!o.summon?.attests(module, ev.connection)) { delete ev.from_owner; delete ev.to_agent; delete ev.entry; }
       const { connection: _c, ...body } = ev;
       const t = now();
       db.exec("BEGIN IMMEDIATE");
