@@ -32,6 +32,9 @@ work in #2075). Design every agent so each run stays well under that.
 
 ## Schedules and settings
 
-- Scheduled work is a declared routine, and a schedule the owner switches on starts `status: paused`, which the instance
-  honours: modules/AGENTS.md "Agent anatomy", Routines.
-- Give it a setting only when most owners need one, each with a `title:` (modules/AGENTS.md "Settings pages").
+- Scheduled work is a declared routine (modules/AGENTS.md "Agent anatomy", Routines). An official module's routine that
+  declares `status: paused` starts paused, and a schedule the owner switches on starts paused under quiet start; a local
+  module's routines always start active, so a design that must start off belongs in an official module.
+- Give it a setting only when most owners need one, each with a `title:`. Official modules declare settings in
+  `module.yaml`; a local one takes only name, description, agents and routines, so its knobs go in the routine's prompt
+  (modules/AGENTS.md "Settings pages", "Local modules").

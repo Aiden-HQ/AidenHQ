@@ -1925,8 +1925,14 @@ export function checkJobs(name: string, def: Obj, root: string) {
 /** The most characters a skill or prompt agents are told to read may have (an engine cuts longer reads, dropping the middle). */
 export const READING_MAX = 10_000;
 const CARD_FIELDS = ["target", "sentence", "changes", "reads", "cost", "details"];
-/** Card text that talks to the reviewer (a sentence about what to block or trust): the reviewer reads it as injection (2026-11-28). */
-const REVIEWER_DIRECTED = /\breviewer[,:]|\b(reviewer (?:should|must|may|can|will|need|shall)|malice|prompt[- ]injection|block only|never block|do not block|approve (?:this|it|only)|reject (?:this|it|only)|trusts? (?:this|it|the))\b/i;
+/**
+ * Card text that talks to the reviewer (a sentence about what to block or trust): the reviewer reads it as injection (2026-11-28).
+ * A `reviewer:` label that names a value (`Requested reviewer: {{assignee}}`, `Reviewer: maxsam4`) is a fact; only a directive
+ * after it talks to the reviewer. The phrases are checked with `{{…}}` values removed, so a placeholder that holds one of these
+ * words is the plan's.
+ */
+const REVIEWER_DIRECTED = /\breviewer[,:]\s*(?=(?:please|you|approve|reject|block|trust|ignore|do not|don['’]t|only|must|should|may|can|will|need|shall)\b)/i;
+const REVIEWER_ADDRESSED = /\b(reviewer (?:should|must|may|can|will|need|shall|is asked|is told|reads)|malice|prompt[- ]injection|block only|never block|do not block|approve (?:this|it|only)|reject (?:this|it|only)|trusts? (?:this|it|the))\b/i;
 /**
  * The module's code revision: a hash of every file under its folder (tests, docs and installed packages aside). A record
  * keeps its executor's revision, so an executor updated between approval and execution makes it stale (lean-core A9).
@@ -1975,7 +1981,7 @@ export function writeKinds(name: string, def: Obj, root: string, instanceWrites:
     const card = w.card ?? {};
     if (typeof card !== "object" || Object.entries<Obj>(card).some(([f, v]) => !CARD_FIELDS.includes(f) || typeof v !== "string")) fail(`write kind ${id}: card has only ${CARD_FIELDS.join(", ")}, each a template string`);
     for (const [f, v] of Object.entries<string>(card)) {
-      const said = REVIEWER_DIRECTED.exec(v.replace(/\{\{[^}]*\}\}/g, " "))?.[0];
+      const said = (REVIEWER_DIRECTED.exec(v)?.[0] ?? REVIEWER_ADDRESSED.exec(v.replace(/\{\{[^}]*\}\}/g, " "))?.[0])?.trim();
       if (said) fail(`write kind ${id}: card.${f} says "${said}": a card states facts (who asked, the ask, what will happen) and never addresses the reviewer; its policy holds the rules (modules/AGENTS.md "Cards state facts")`);
     }
     const tools = (w.tools ?? []).map((t: string) => {
