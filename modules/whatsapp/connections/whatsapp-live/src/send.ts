@@ -31,6 +31,8 @@ export type SendArgs = {
   source_text?: string;
 };
 
+/** WhatsApp's own text limit: a forward's fixed text (schemas/forward.json source_text) may be this long, checked when planning and again when executing. */
+export const SOURCE_TEXT_MAX = 65_536;
 const JID = /^[0-9A-Za-z._-]{1,64}@(s\.whatsapp\.net|lid|g\.us)$/;
 const MID = /^[0-9A-Za-z]{1,64}$/;
 const UNKNOWN = "Outcome unknown: AidenHQ restarted while sending. Check the chat in WhatsApp before asking again.";
@@ -65,7 +67,9 @@ function infer(a: any, agent: string): SendArgs {
   const base = { chat_id, agent };
   if (from) {
     if (!message_id) throw new Error("forward needs message_id");
-    return { ...base, action: "forward", from_chat_id: from, message_id, ...(str(a?.source_text) ? { source_text: String(a.source_text).slice(0, 4096) } : {}) };
+    const source = str(a?.source_text);
+    if (source && source.length > SOURCE_TEXT_MAX) throw new Error(`source_text is over ${SOURCE_TEXT_MAX} characters`);
+    return { ...base, action: "forward", from_chat_id: from, message_id, ...(source ? { source_text: source } : {}) };
   }
   if (emoji) {
     if (!message_id) throw new Error("react needs message_id");
@@ -128,6 +132,7 @@ export function sender(d: {
         refuseExcluded(from);
         const m = bodyOf(from, a.message_id!);
         if (!m) throw new Error("that message isn't in the store (it is older than 30 days, or its chat is excluded)");
+        if (m.text.length > SOURCE_TEXT_MAX) throw new Error(`that message is over ${SOURCE_TEXT_MAX} characters and can't be forwarded`);
         details = `Forwards from ${fence(titleOf(from), `whatsapp:${from}`)}: ${fence(m.text, `whatsapp:${from}`)}`;
       } else if (a.action === "react") details = a.emoji ?? "";
       const title = titleOf(chat);

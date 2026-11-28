@@ -29,6 +29,17 @@ export interface Aliases {
 export function aliases(store: Pick<Store, "db">): Aliases {
   const get = store.db.prepare(`SELECT phone FROM alias WHERE lid = ?`);
   const put = store.db.prepare(`INSERT OR REPLACE INTO alias (lid, phone) VALUES (?, ?)`);
+  // Rows written under the LID before the pair was known: reads canonicalise to the phone JID, so they move to it (a row that would
+  // collide with one already under the phone JID stays behind, unread).
+  const keyed = [["ingested", "chat"], ["message", "chat"], ["message", "sender"], ["chat", "jid"], ["contact", "jid"], ["agent_sent", "chat"], ["writes", "chat"], ["send_log", "chat"], ["summoned_chats", "chat"]];
+  const rekey = keyed.map(([t, c]) => store.db.prepare(`UPDATE OR IGNORE ${t} SET ${c} = ? WHERE ${c} = ?`));
+  const learnPair = (lid: string, phone: string) => {
+    if ((get.get(lid) as { phone: string } | undefined)?.phone === phone) return;
+    store.db.transaction(() => {
+      put.run(lid, phone);
+      for (const u of rekey) u.run(phone, lid);
+    })();
+  };
   const canon = (jid: string): string => {
     const j = stripDevice(jid);
     return isLid(j) ? ((get.get(j) as { phone: string } | undefined)?.phone ?? j) : j;
@@ -39,8 +50,8 @@ export function aliases(store: Pick<Store, "db">): Aliases {
       if (!a || !b) return;
       const x = stripDevice(a);
       const y = stripDevice(b);
-      if (isLid(x) && isPhone(y)) put.run(x, y);
-      else if (isLid(y) && isPhone(x)) put.run(y, x);
+      if (isLid(x) && isPhone(y)) learnPair(x, y);
+      else if (isLid(y) && isPhone(x)) learnPair(y, x);
     },
   };
 }
@@ -95,6 +106,6 @@ export function classify(m: Msg, ctx: FilterCtx): Verdict {
   // Fixed rule (no setting): a muted group wakes triage only when it tags or replies to the owner. DMs, the owner's own words
   // and chats a summons touched always do. A message with no text or caption is stored, never an event.
   const event = !ctx.history && !ctx.agentSent && text && (ctx.chat.kind === "dm" || m.from_me || !ctx.chat.muted || mentions_me || replies_to_me || ctx.summoned === true);
-  const labels = [ctx.chat.kind, ...(ctx.chat.muted ? ["muted"] : []), ...(mentions_me ? ["mentions_me"] : []), ...(replies_to_me ? ["replies_to_me"] : []), ...(m.from_me ? ["outgoing"] : [])];
+  const labels = [ctx.chat.kind, ...(ctx.chat.muted ? ["muted"] : []), ...(mentions_me ? ["mentions_me"] : []), ...(replies_to_me ? ["replies_to_me"] : []), ...(m.forwarded ? ["forwarded"] : m.from_me ? ["outgoing"] : [])];
   return { store: true, event, labels, mentions_me, replies_to_me };
 }

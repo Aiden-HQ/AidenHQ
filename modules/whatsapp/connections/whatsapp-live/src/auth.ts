@@ -85,6 +85,7 @@ export function createAuth(o: {
     }
   })();
   let ours = false;
+  let purging: Promise<void> = Promise.resolve();
   let progress: () => string | undefined = () => undefined;
   const waiters = new Set<() => void>();
   const haltReason = () => store.getKv("halt") || undefined;
@@ -134,7 +135,6 @@ export function createAuth(o: {
           store.setKv("halt", "");
           store.setKv("halt_notified", "");
         }
-        setState("connected");
         const who = await client?.call<{ jid: string; lid?: string; phone?: string; push_name?: string }>("me").catch(() => undefined);
         if (who?.jid) {
           // Another account than the one this store holds: nothing of the old one stays readable or sendable.
@@ -142,11 +142,19 @@ export function createAuth(o: {
             store.tx(() => {
               for (const t of ACCOUNT_TABLES) store.db.exec(`DELETE FROM ${t}`);
             });
-            void o.purgeWarehouse?.().catch((err) => log.warn({ err: String(err).slice(0, 200) }, "warehouse copy of the old account not cleared"));
+            // The new account's events wait (default branch below) until the old copy is gone, so the two never share the tables.
+            purging = (o.purgeWarehouse?.() ?? Promise.resolve()).catch((err) => {
+              log.warn({ err: String(err).slice(0, 200) }, "warehouse copy of the old account not cleared");
+              void kernel.notify("The warehouse copy of the previous WhatsApp account could not be deleted. Disconnect WhatsApp and connect again to clear it.", "whatsapp:purge-failed").catch(() => undefined);
+            });
+            await purging;
           }
           me = who;
           store.setKv("me", JSON.stringify(who));
         }
+        // Nothing private reaches the Aiden chat until ensureChat has confirmed the group holds only the owner.
+        if (store.getKv("aiden_chat")) store.setKv("aiden_suspended", "1");
+        setState("connected");
         // The Aiden chat is created once (a failure is retried at the next connect, never twice).
         await o.onPaired().catch((err) => log.warn({ err: String(err).slice(0, 200) }, "the Aiden chat could not be set up; retrying at the next connect"));
         return;
@@ -160,6 +168,7 @@ export function createAuth(o: {
         await halt(e.event);
         return;
       default:
+        await purging;
         await o.dispatch(e);
     }
   }
@@ -275,7 +284,11 @@ export function createAuth(o: {
         await c.close();
       }
       rmSync(`${o.dataDir}/wa`, { recursive: true, force: true });
-      await o.purgeWarehouse?.().catch((err) => log.warn({ err: String(err).slice(0, 200) }, "warehouse copy not cleared"));
+      // A failed purge leaves the local rows and answers the board, so Disconnect can be pressed again (it re-runs the purge).
+      await o.purgeWarehouse?.().catch((err) => {
+        log.warn({ err: String(err).slice(0, 200) }, "warehouse copy not cleared");
+        throw new AuthInputError("Couldn't delete the warehouse copy; try Disconnect again.");
+      });
       store.tx(() => {
         for (const t of ACCOUNT_TABLES) store.db.exec(`DELETE FROM ${t}`);
       });

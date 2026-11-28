@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.28@sha256:bb22d9815c728170f72750f4e5b0d672e06176142e1d602c7e66c050100b7e5b
 # `wa`, the whatsmeow child (wa/, Go, JSON lines over stdio): one static binary, built here and copied into the Node runtime below.
-FROM golang:1.26-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS wa
+FROM golang:1.26.10-bookworm@sha256:5de7c99eb78ca5e515a4c340235d0955ec5964a5071c492c15503d7c267da473 AS wa
 WORKDIR /src
 COPY wa/go.mod wa/go.sum ./
 RUN go mod download

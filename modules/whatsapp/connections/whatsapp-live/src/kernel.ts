@@ -25,7 +25,8 @@ export type Card = {
   reason?: string; review?: string | null; tokens?: { approve: string; reject: string };
 };
 export type Decided = { ok: true; id: string; identifier: string; sentence: string; state: string } | { ok: false; reason: string };
-export type OwnerMessage = { sender: "owner"; text: string; task?: string };
+/** `forward`: the message is someone else's words the owner passed along; the kernel fences it as information (as for channel-telegram). */
+export type OwnerMessage = { sender: "owner"; text: string; task?: string; forward?: { from: string; date: string } };
 
 export interface Kernel {
   /** Throws on a 429 or 5xx (the drain retries); any other refusal is logged and dropped. */

@@ -41,3 +41,14 @@ test("status updates, channels and history never wake triage", async () => {
   expect(s.events).toHaveLength(0);
   expect(stored(s, "5551@s.whatsapp.net")).toBe(1);
 });
+
+test("learning that a LID is a phone JID moves the messages stored under the LID", async () => {
+  const s = setup();
+  await s.ingest.handle(message("abc999@lid", { id: "L1", sender: "abc999@lid", text: "before the pair" }));
+  expect(stored(s, "abc999@lid")).toBe(1);
+  await s.ingest.handle(message("abc999@lid", { id: "L2", sender: "abc999@lid", sender_alt: "4915550002@s.whatsapp.net", text: "after" }));
+  expect(stored(s, "abc999@lid")).toBe(0);
+  expect(stored(s, "4915550002@s.whatsapp.net")).toBe(2);
+  const sender = s.store.db.prepare(`SELECT sender FROM message WHERE id = 'L1'`).get() as { sender: string };
+  expect(sender.sender).toBe("4915550002@s.whatsapp.net");
+});
