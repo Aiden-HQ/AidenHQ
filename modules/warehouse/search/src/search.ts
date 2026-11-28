@@ -236,6 +236,8 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
       embedding: vec(embedding), deleted: false,
     }, keep);
     if (!wrote) return stale(s, task);
+    // A row left without a vector because no model was reachable: the next poll requeues the vectors once one is.
+    if (!keep && !embedding && !embeddings()) setMeta("embeddings", "0");
     return (keep || embedding || !embeddings()) && !unsummarized ? "ok" : "retry";
   }
   /** A write the stored row refused: the counter moves past its generation. */
