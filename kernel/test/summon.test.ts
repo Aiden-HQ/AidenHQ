@@ -177,6 +177,26 @@ test("a summons: one task within the debounce, 👀, the owner's words as his ow
   assert.match(last[1]!.body, /^\[slack\] one more thing cc Aria\n\n<!-- summon-ask:\d+ -->$/);
 });
 
+test("summons: a finished task's rows close within a minute, and the person's next message to the bot goes back to that teammate", async () => {
+  const r = rig();
+  r.reach("DBOT:1", "@Aria lunch Friday?");
+  r.tick(6000);
+  await r.summon.pump();
+  r.reach("DBOT:2", "@Aria and the venue?"); // a second summons of the same teammate in the conversation, appended to its task
+  r.tick(6000);
+  await r.summon.pump();
+  const task = [...r.issues.values()][0];
+  task.status = "done";
+  r.tick(60_000);
+  await r.summon.pump();
+  const rows = r.records.db.prepare("SELECT state FROM summons ORDER BY id").all() as { state: string }[];
+  assert.ok(rows.length >= 1 && rows.every((x) => x.state !== "filed"), JSON.stringify(rows));
+  r.reach("DBOT:3", "thanks, one more question");
+  r.tick(6000);
+  await r.summon.pump();
+  assert.deepEqual([r.issues.size, task.status, task.assigneeAgentId], [1, "todo", "ag-aria"]);
+});
+
 test("summons: an excluded chat files nothing, summon off passes everything to triage, a claim left by a restart is filed", async () => {
   const off = rig({ on: false });
   assert.deepEqual(off.owner("D1:1", "cc Aria"), { accepted: true, queued: 1 });

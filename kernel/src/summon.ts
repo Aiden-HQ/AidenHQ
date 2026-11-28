@@ -41,6 +41,8 @@ export const DEBOUNCE_MS = 5_000;
 export const ATTEST = "kernel.attest-owner";
 /** How long a summons waits for its source to answer the 👀 (which is where it says a chat is excluded) before it goes to triage. */
 const REACT_WAIT_MS = 10 * 60_000, ECHO_MS = 10 * 60_000;
+/** How often the pump looks at the tasks of filed summons, to close the rows of the ones that finished. */
+const SWEEP_MS = 60_000;
 const CONTEXT_N = 10, CONTEXT_MAX = 50, REPLY_MAX = 3500, KEEP_MS = 7 * 24 * 3600_000, ROWS_KEEP_MS = 30 * 24 * 3600_000, CALL_MS = 15_000;
 
 /** A source module's summon contract (module.yaml `summon:`, compiled into config/kernel/modules.json). */
@@ -290,7 +292,7 @@ export function createSummon(o: {
     done("routed");
   }
 
-  let pumping = false;
+  let pumping = false, swept = 0;
   return {
     /** Whether `module` may say who wrote its events on `connection` (role kernel.attest-owner, and the connection its summon block names). */
     attests: (module: string, connection: string) => {
@@ -330,7 +332,9 @@ export function createSummon(o: {
       for (const r of open_) db.prepare("UPDATE summons SET text = text || char(10) || ?, events = json_insert(events, '$[#]', json(?)) WHERE id = ?").run(line, JSON.stringify(ev), r.id);
       let opens = keys;
       // A message to an entry point that names nobody: its agent's, unless that agent already holds the conversation ("*": any).
-      if (!keys.length && reach && !active(reach === "*" ? undefined : reach)) { const k = targetOf(reach); if (k) opens = [k]; }
+      // For "*", the teammate who last held this conversation before the chief of staff: the next turn of a chat stays with it.
+      const last = () => (db.prepare("SELECT agent FROM summons WHERE conv = ? AND state IN ('closed', 'done') ORDER BY id DESC LIMIT 1").get(conv) as { agent: string } | undefined)?.agent;
+      if (!keys.length && reach && !active(reach === "*" ? undefined : reach)) { const k = reach === "*" ? [last()].find((x) => x && roster().some((t) => t.key === x)) ?? targetOf(reach) : targetOf(reach); if (k) opens = [k]; }
       // Someone else naming a teammate already in the conversation is a follow-up (never a new summons that would resume its
       // blocked work); the owner's new `cc` summons again.
       opens = opens.filter((k) => !open_.some((r) => r.agent === k) && (owner || !active(k)));
@@ -359,6 +363,15 @@ export function createSummon(o: {
         for (const r of db.prepare("SELECT * FROM summons WHERE state = 'claimed' AND reacted = 0 AND at < ?").all(now() - REACT_WAIT_MS) as Row[]) refuseRow(r, "its source never answered the reaction");
         for (const r of db.prepare("SELECT * FROM summons WHERE state = 'claimed' AND reacted = 1 AND due <= ? ORDER BY id").all(now()) as Row[]) {
           await file(r).catch((e: Error) => log("summon filing failed; tried again next pass", { agent: r.agent, err: String(e.message).slice(0, 300) }));
+        }
+        // A finished task closes its summons rows (once a minute): otherwise a row stays `filed` until the conversation's next
+        // message, holding that message for a task that has ended, and retention never prunes it.
+        if (now() - swept >= SWEEP_MS) {
+          swept = now();
+          for (const { task } of db.prepare("SELECT DISTINCT task FROM summons WHERE state = 'filed' AND task IS NOT NULL").all() as { task: string }[]) {
+            const i = await o.owner("GET", `/api/issues/${encodeURIComponent(task)}`).catch(() => ({ status: 0, json: {} }));
+            if (i.status === 404 || (i.status === 200 && ["done", "cancelled"].includes(String(i.json?.status)))) db.prepare("UPDATE summons SET state = 'closed' WHERE task = ? AND state = 'filed'").run(task);
+          }
         }
         for (const l of db.prepare("SELECT * FROM summon_lines WHERE state = 'pending' ORDER BY id").all() as Line[]) {
           await forward(l).catch((e: Error) => log("summon follow-up failed; tried again next pass", { err: String(e.message).slice(0, 300) }));
