@@ -965,8 +965,9 @@ export interface DriveSearch {
 export function driveSearchQ(search: string | DriveSearch): string {
   const s: DriveSearch = typeof search === "string" ? { text: search } : search;
   const parts: string[] = [];
-  // A raw expression is the caller's own Drive query: never escaped, never wrapped.
-  if (s.q?.trim()) parts.push(s.q);
+  // A raw expression is the caller's own Drive query: never escaped. Grouped, so a filter joined with `and` applies to the
+  // whole expression rather than only its last alternative (`a or b` and `c` must not become `a or (b and c)`).
+  if (s.q?.trim()) parts.push(`(${s.q.trim()})`);
   if (s.text?.trim()) {
     const t = escapeQ(s.text.trim());
     parts.push(`(name contains '${t}' or fullText contains '${t}')`);

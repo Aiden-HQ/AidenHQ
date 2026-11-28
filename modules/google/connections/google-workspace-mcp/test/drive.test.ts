@@ -101,6 +101,13 @@ describe("Drive paging", () => {
     await ws.searchFiles({ q: raw }, 10);
     expect(g.calls[0]!.url.searchParams.get("q")).toContain(raw);
 
+    // A filter joined with `and` applies to the whole raw expression, so an `or` in it cannot swallow the filter.
+    g.calls.length = 0;
+    await ws.searchFiles({ q: "mimeType = 'application/pdf' or mimeType = 'image/png'", modifiedAfter: "2026-11-01T00:00:00Z" }, 10);
+    const combined = g.calls[0]!.url.searchParams.get("q")!;
+    expect(combined.startsWith("(mimeType = 'application/pdf' or mimeType = 'image/png')")).toBe(true);
+    expect(combined).toContain("and modifiedTime > '2026-11-01T00:00:00.000Z'");
+
     g.calls.length = 0;
     await ws.searchFiles({ modifiedAfter: "2026-11-01T00:00:00Z", parentId: "folder-1" }, 10);
     const filtered = g.calls[0]!.url.searchParams.get("q")!;
@@ -197,6 +204,27 @@ describe("Drive search across accounts", () => {
     expect(rest.next_page_token).toBeUndefined();
   });
 
+  it("a reply cut by its size budget keeps a token that resumes mid-page with no row dropped or repeated", async () => {
+    // Rows whose JSON is ~250 characters each, so 60 of them overrun the ~6.8k reply budget.
+    const wide = (from: number) => file(`w${from}`, `Doc ${from} ${"x".repeat(200)}`);
+    const g = oneAccountDrive([{ files: Array.from({ length: 60 }, (_, i) => wide(i)) }]);
+    const ws = new MultiWorkspace(creds({ "me@work.com": "r1" }), "primary", g.impl);
+
+    const seen: string[] = [];
+    let token: string | undefined, calls = 0;
+    for (;;) {
+      const page = await ws.searchFiles({ query: "plan", max_results: 1000, page_token: token });
+      expect(JSON.stringify(page.files).length).toBeLessThanOrEqual(6800);
+      seen.push(...page.files.map((f) => f.id));
+      token = page.next_page_token;
+      if (!token) break;
+      expect(page.truncated).toBe(true);
+      if (++calls > 10) throw new Error("the cursor never ran out");
+    }
+    expect(seen).toEqual(Array.from({ length: 60 }, (_, i) => `w${i}`));
+    expect(calls).toBeGreaterThan(0);
+  });
+
   it("a token from inside one account's pages goes back to that same account's next page", async () => {
     const g = drive({ "r1": [{ files: [file("a1")], nextPageToken: "page-1" }, { files: [file("a2")] }], "r2": [{ files: [file("b1")] }] });
     const ws = new MultiWorkspace(creds({ "me@work.com": "r1", "me@side.io": "r2" }), "primary", g.impl);
@@ -239,16 +267,21 @@ describe("the Drive read tools over MCP", () => {
       return { isError: r.isError, text, body: text.startsWith("{") ? JSON.parse(text) : undefined };
     };
 
-    // 90 rows over three pages, well above the old hard-coded 25.
-    const all = await call("drive_search_files", { query: "plan", max_results: 60 });
-    expect(all.isError).toBeFalsy();
-    expect(all.body.files).toHaveLength(60);
-    expect(all.body.truncated).toBe(true);
-    expect(all.body.next_page_token).toBeString();
-
-    const rest = await call("drive_search_files", { query: "plan", max_results: 60, page_token: all.body.next_page_token });
-    expect(rest.body.files).toHaveLength(30);
-    expect(rest.body.truncated).toBe(false);
+    // 90 rows over two Google pages, well above the old hard-coded 25: the cursor walks all of them once.
+    const seen: string[] = [];
+    let token: string | undefined;
+    for (;;) {
+      const page = await call("drive_search_files", { query: "plan", max_results: 1000, ...(token ? { page_token: token } : {}) });
+      expect(page.isError).toBeFalsy();
+      seen.push(...page.body.files.map((f: { id: string }) => f.id));
+      token = page.body.next_page_token;
+      if (!token) {
+        expect(page.body.truncated).toBe(false);
+        break;
+      }
+      expect(page.body.truncated).toBe(true);
+    }
+    expect(seen).toEqual(many(0, 90).map((f) => f.id));
 
     const filtered = await call("drive_search_files", { modified_after: "2026-11-01T00:00:00Z", parent_id: "folder-1", max_results: 5 });
     expect(filtered.isError).toBeFalsy();
@@ -260,15 +293,16 @@ describe("the Drive read tools over MCP", () => {
     expect(refused.text).toContain("give a text query, a raw q, or a filter");
   });
 
-  it("drive_list_recent_files takes a page_token and returns the next one, past 100", async () => {
+  it("drive_list_recent_files takes a page_token and returns the next one, walking past 100", async () => {
     const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
     const { registerDriveReads } = await import("../src/drive-tools.js");
     const { z } = await import("zod");
 
+    // 250 rows of three pages: the reply budget cuts each page, and the cursor still walks every row exactly once.
     const many = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => file(`r${from + i}`));
-    const g = oneAccountDrive([{ files: many(0, 100) }, { files: many(100, 130) }]);
+    const g = oneAccountDrive([{ files: many(0, 100) }, { files: many(100, 200) }, { files: many(200, 250) }]);
     const ws = new MultiWorkspace(creds({ "me@work.com": "r1" }), "primary", g.impl);
     const server = new McpServer({ name: "t", version: "0" });
     const run = <A,>(_name: string, fn: (w: MultiWorkspace, a: A) => Promise<unknown>) => async (a: A) => ({ content: [{ type: "text" as const, text: JSON.stringify(await fn(ws, a)) }] });
@@ -279,15 +313,22 @@ describe("the Drive read tools over MCP", () => {
     await client.connect(ct);
     const call = async (args: Record<string, unknown>) => JSON.parse((((await client.callTool({ name: "drive_list_recent_files", arguments: args })).content as { text: string }[])[0]!).text);
 
-    const first = await call({ since: "2026-11-01T00:00:00Z", max_results: 100 });
-    expect(first.files).toHaveLength(100);
-    expect(first.truncated).toBe(true);
-    expect(first.next_page_token).toBeString();
-
-    const second = await call({ since: "2026-11-01T00:00:00Z", max_results: 100, page_token: first.next_page_token });
-    expect(second.files).toHaveLength(30);
-    expect(second.files[0].id).toBe("r100");
-    expect(second.truncated).toBe(false);
-    expect(g.calls.at(-1)!.url.searchParams.get("pageToken")).toBe("page-1");
+    const seen: string[] = [];
+    let token: string | undefined, calls = 0, sawMoreThanOnePage = false;
+    for (;;) {
+      const page = await call({ since: "2026-11-01T00:00:00Z", max_results: 1000, ...(token ? { page_token: token } : {}) });
+      // The reply itself, as the engine sees it, stays under the tool's own size budget.
+      expect(JSON.stringify(page).length).toBeLessThanOrEqual(7000);
+      seen.push(...page.files.map((f: { id: string }) => f.id));
+      token = page.next_page_token;
+      if (!token) break;
+      expect(page.truncated).toBe(true);
+      if (++calls > 10) throw new Error("the cursor never ran out");
+    }
+    expect(seen).toEqual(Array.from({ length: 250 }, (_, i) => `r${i}`));
+    // Google was asked for a second page of its own, not just the reply split.
+    expect(g.calls.some((c) => c.url.searchParams.get("pageToken") === "page-1")).toBe(true);
+    sawMoreThanOnePage = calls > 0;
+    expect(sawMoreThanOnePage).toBe(true);
   });
 });

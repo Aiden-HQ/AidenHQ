@@ -19,7 +19,7 @@ export function registerDriveReads<W extends DriveReader>(server: McpServer, run
     "drive_list_recent_files",
     {
       description:
-        "List Drive files modified since an ISO-8601 time, newest first, across accounts unless one is given. Returns `files` with each row's `account`, plus `next_page_token` when there are more than `max_results` (pass it back as `page_token` to continue) and `truncated` (true only when `max_results` stopped a sweep with more to fetch); `truncated: false` with no token means that is the whole list.",
+        "List Drive files modified since an ISO-8601 time, newest first, across accounts unless one is given. Returns `files` with each row's `account`, plus `next_page_token` when more remain (the reply's own size limit can cut it before `max_results`; pass the token back as `page_token` to continue) and `truncated` (true while a token remains, false when that is the whole list).",
       inputSchema: { since: z.string(), max_results: z.number().int().min(1).max(1000).default(50), page_token: pageToken, account },
       annotations: ro,
     },
@@ -29,7 +29,7 @@ export function registerDriveReads<W extends DriveReader>(server: McpServer, run
     "drive_search_files",
     {
       description:
-        "Search Drive files across accounts unless one is given, with a plain-text `query` (name or full text), a raw Drive `q` used verbatim, and/or the `modified_after`/`parent_id` filters (combined with and). Give at least one of query, q, modified_after or parent_id. Rows carry their `account`; `next_page_token` continues a longer result (pass it back as `page_token`), and `truncated` is true only when `max_results` stopped a sweep with more to fetch.",
+        "Search Drive files across accounts unless one is given, with a plain-text `query` (name or full text), a raw Drive `q` used verbatim, and/or the `modified_after`/`parent_id` filters (combined with and). Give at least one of query, q, modified_after or parent_id. Rows carry their `account`; pass `next_page_token` back as `page_token` to walk a longer result (the reply's own size limit can cut it before `max_results`), and `truncated` is true while a token remains, false when that is all.",
       inputSchema: {
         query: z.string().min(1).max(200).optional().describe("Plain text: matches a file's name or full text (a Drive expression here is treated as text; use q for one)"),
         q: z.string().min(1).max(1000).optional().describe("A raw Drive q expression, used verbatim, e.g. `mimeType = 'application/pdf'`"),

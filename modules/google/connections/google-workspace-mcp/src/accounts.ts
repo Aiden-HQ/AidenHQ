@@ -168,23 +168,33 @@ export interface DriveSearchArgs {
 
 /**
  * drive_search_files' and drive_list_recent_files' page token: this tool's own, so it resumes the right account of a
- * sweep. `{ account, index?, token? }`: `token` continues a cut page on that account, its absence resumes the account after it.
+ * sweep. `{ account, index, token?, skip? }`: `token` continues a page on that account, `skip` drops the rows already
+ * returned from it (a reply cut by its size budget, mid-page), and no token resumes the account after `index`.
  */
-function encodePageToken(t: { account?: string; index?: number; token?: string }): string {
+function encodePageToken(t: { account?: string; index: number; token?: string; skip?: number }): string {
   return `v1.${Buffer.from(JSON.stringify(t), "utf8").toString("base64url")}`;
 }
 
-function decodePageToken(pageToken: string): { account?: string; index: number; token?: string } {
+function decodePageToken(pageToken: string): { account?: string; index: number; token?: string; skip: number } {
   const [version, body] = pageToken.split(".", 2);
   if (version !== "v1" || !body) throw new Error("page_token is not one this tool issued (pass back next_page_token unchanged)");
   try {
-    const t = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as { account?: unknown; index?: unknown; token?: unknown };
-    if (typeof t.account !== "string" && typeof t.index !== "number") throw new Error("empty token");
-    return { ...(typeof t.account === "string" ? { account: t.account } : {}), index: typeof t.index === "number" ? t.index : -1, ...(typeof t.token === "string" ? { token: t.token } : {}) };
+    const t = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as { account?: unknown; index?: unknown; token?: unknown; skip?: unknown };
+    const index = typeof t.index === "number" ? t.index : -1;
+    if (typeof t.account !== "string" && index < 0) throw new Error("empty token");
+    return {
+      ...(typeof t.account === "string" ? { account: t.account } : {}),
+      index,
+      ...(typeof t.token === "string" ? { token: t.token } : {}),
+      skip: typeof t.skip === "number" && t.skip >= 0 ? t.skip : 0,
+    };
   } catch {
     throw new Error("page_token is not one this tool issued (pass back next_page_token unchanged)");
   }
 }
+
+/** The reply's own size limit (modules/AGENTS.md: under about 8,000 characters, paged by a cursor), leaving room for the wrapper. */
+const DRIVE_REPLY_BUDGET = 6800;
 
 const notFound = (err: unknown) => /\b(404|403)\b|not found|notFound|insufficient/i.test(String(err));
 
@@ -446,8 +456,9 @@ export class MultiWorkspace {
   }
 
   /**
-   * `max` rows over the accounts in order, each walked page by page. The token names the account position to resume at,
-   * plus that account's Google page token when a page was cut, so the caller's next call continues the same sweep.
+   * `max` rows over the accounts in order, each walked page by page, and never more than a reply can carry: the token
+   * names the account to resume at, its Google page token, and (for a reply cut mid-page) how many of that page's rows
+   * already went out, so the caller's next call continues exactly where it stopped.
    */
   private async pagedSweep<T extends object>(
     account: string | undefined,
@@ -457,16 +468,19 @@ export class MultiWorkspace {
   ): Promise<{ files: (T & { account: string })[]; next_page_token?: string; truncated: boolean; served: string[] }> {
     const names = account ? [this.one(account)[0]] : this.accounts();
     const out: (T & { account: string })[] = [], served: string[] = [];
-    let start = 0, token: string | undefined;
+    let start = 0, token: string | undefined, skip = 0;
     if (pageToken) {
       const from = decodePageToken(pageToken);
       const at = from.account ? names.indexOf(from.account) : -1;
       const index = at >= 0 ? at : from.index;
       if (index >= 0 && index < names.length) {
-        start = from.token ? index : index + 1;
+        const samePage = from.token !== undefined || from.skip > 0;
+        start = samePage ? index : index + 1;
         token = from.token;
+        skip = from.skip;
       }
     }
+    let chars = 0;
     for (let i = start; i < names.length; i++) {
       const name = names[i]!;
       const left = max - out.length;
@@ -480,10 +494,24 @@ export class MultiWorkspace {
         if (err instanceof ScopeMissing || (err instanceof GoogleAuthError && err.expired)) throw err;
         out.push({ account: name, error: String((err as Error).message).slice(0, 200) } as unknown as T & { account: string });
         token = undefined;
+        skip = 0;
         continue;
       }
-      out.push(...page.files.map((x) => ({ ...x, account: name })));
+      let taken = 0;
+      for (const row of page.files.slice(skip)) {
+        const tagged = { ...row, account: name } as T & { account: string };
+        const size = JSON.stringify(tagged).length + 2;
+        // A reply that would outgrow its budget stops here; the token resumes at this same page, past the rows already sent.
+        // One row always goes out, so a single huge row can't leave a caller with an empty reply and the same token.
+        if (out.length > 0 && chars + size > DRIVE_REPLY_BUDGET) {
+          return { files: out, next_page_token: encodePageToken({ account: name, index: i, token, skip: skip + taken }), truncated: true, served };
+        }
+        out.push(tagged);
+        chars += size;
+        taken++;
+      }
       token = undefined;
+      skip = 0;
       if (page.truncated) return { files: out, next_page_token: encodePageToken({ account: name, index: i, token: page.nextPageToken }), truncated: true, served };
       if (out.length >= max && i + 1 < names.length) return { files: out, next_page_token: encodePageToken({ account: name, index: i }), truncated: true, served };
     }
