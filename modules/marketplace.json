@@ -126,6 +126,10 @@
       "source": "./model-tools"
     },
     {
+      "name": "models-chatgpt",
+      "source": "./models-chatgpt"
+    },
+    {
       "name": "models-openrouter",
       "source": "./models-openrouter"
     },
@@ -212,6 +216,7 @@
     "meetings",
     "memory",
     "model-tools",
+    "models-chatgpt",
     "models-openrouter",
     "owner-channel",
     "platform",
