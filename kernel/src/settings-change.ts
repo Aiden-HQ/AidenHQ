@@ -101,7 +101,7 @@ export function withDecision(profile: string, decision: string, replaces?: strin
 }
 const only = (ch: Dict, keys: string[]) => Object.keys(ch).every((k) => keys.includes(k)) || refuse(`${ch.kind}: unknown fields (${Object.keys(ch).filter((k) => !keys.includes(k)).join(", ")})`);
 /** Handbook texts: Markdown, no NUL or other control characters but tab and newlines. */
-const text = (t: unknown, max: number) => (typeof t === "string" && t.length <= max && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(t)) || refuse(`text must be at most ${max} characters, without control characters`);
+const text = (t: unknown, max: number) => (typeof t === "string" && t.length <= max && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(t)) || refuse(`text must be at most ${max.toLocaleString("en-US")} characters, without control characters`);
 const HANDBOOK_MAX = 120_000;
 /** A structured setting's value: at most 8 levels (code_review: the object, repos, a repo, by_tier, a tier, on_open, a reviewer, its fields) and 2000 values, keys of letters, digits, _ . - / or *, plain strings (no $). */
 function boundedValue(key: string, v: unknown): void {
@@ -127,6 +127,8 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
   const c = ch as Change;
   // A self kind names only its filer; the board files none but `rules`.
   const me = (key: unknown) => self && key !== self.key && refuse(`${self.key} changes only itself`);
+  // A self kind names its filer: a missing or empty `agent` is a bad field, not a cross-agent change.
+  const ownAgent = () => (typeof c.agent !== "string" || !c.agent.trim()) && refuse(`${c.kind}: \`agent\` is your own key`);
   const agentsOwn = () => self || refuse(`${c.kind} is an agent's change to itself`);
   const agentOf = (key: unknown, { module = false } = {}) => {
     if (!AGENT.test(String(key))) refuse(`${key} isn't an agent key`);
@@ -212,6 +214,7 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
     }
     case "rules": {
       only(c, ["kind", "agent", "text"]);
+      ownAgent();
       me(c.agent);
       const a = agentOf(c.agent);
       text(c.text, a.tier === "local" ? HANDBOOK_MAX : RULES_MAX);
@@ -237,6 +240,7 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
     case "skills": {
       agentsOwn();
       only(c, ["kind", "agent", "add", "remove"]);
+      ownAgent();
       me(c.agent);
       agentOf(c.agent);
       const ids = (v: unknown) => v == null || (Array.isArray(v) && v.length <= 50 && v.every((id) => typeof id === "string" && SKILL_ID.test(id))) || refuse("add and remove are lists of skill ids (<module>.<name>)");

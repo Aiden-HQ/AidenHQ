@@ -133,6 +133,25 @@ test("a teammate is renamed by the owner only, by the one name rule, into overri
   assert.equal(out.overrides.agents["open-loops"].name, "Nova");
 });
 
+test("a self change names its own agent as a field: missing or empty is refused before the ownership check, another agent still is", () => {
+  const src = { compiled: { agents: { me: {}, other: {} } }, catalog: [], self: { key: "me", roles: [] } };
+  const own = (kind, e) => e.message === `${kind}: \`agent\` is your own key`;
+  const rules = (agent) => ({ kind: "rules", ...(agent === undefined ? {} : { agent }), text: "my rules" });
+  const skills = (agent) => ({ kind: "skills", ...(agent === undefined ? {} : { agent }), add: ["library.one"] });
+  for (const kind of ["rules", "skills"]) {
+    const change = kind === "rules" ? rules : skills;
+    assert.throws(() => checkTyped(change(undefined), src), (e) => own(kind, e), `${kind} without agent names the field`);
+    assert.throws(() => checkTyped(change(""), src), (e) => own(kind, e), `${kind} with an empty agent names the field`);
+    assert.throws(() => checkTyped(change("other"), src), /me changes only itself/, `${kind} naming another agent keeps the ownership refusal`);
+  }
+});
+
+test("a module agent's rules are at most 20,000 characters, and the refusal names the limit", () => {
+  const src = { compiled: { agents: { me: {} } }, catalog: [], self: { key: "me", roles: [] } };
+  checkTyped({ kind: "rules", agent: "me", text: "x".repeat(20_000) }, src);
+  assert.throws(() => checkTyped({ kind: "rules", agent: "me", text: "x".repeat(20_001) }, src), /text must be at most 20,000 characters, without control characters/);
+});
+
 test("a setting its module declares `entry:` takes a list of names or maps carrying that field, bounded; other lists stay plain", () => {
   const src = { compiled: { settings: {} }, catalog: [{ name: "github", enabled: true, settings: { maintainer_repos: { entry: "repo" }, ignore: {} } }] };
   checkTyped({ kind: "setting", key: "maintainer_repos", value: ["a/b", { repo: "c/d", issues: false }] }, src);
