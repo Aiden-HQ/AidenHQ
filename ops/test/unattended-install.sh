@@ -234,8 +234,10 @@ const key = /Key: <code>([A-Z2-7 ]+)<\/code>/.exec(shown.text)?.[1]?.replace(/ /
 want(shown.status === 200 && key, "the authenticator key is shown");
 const fin = await call("POST", "/auth/enrol", { csrf: csrfOf(shown.text), code: totp(key) });
 want(fin.status === 303 && fin.location === "/setup/model", "the TOTP code finishes enrolment and leads to the model step");
-const step = await call("GET", "/setup/model");
-want(step.status === 200 && step.text.includes('name="paste"') && step.text.includes('value="openrouter"') && !step.text.includes(">Connect OpenRouter</a>"), "with one provider the model step is its page, and on plain-http 127.0.0.1 the key field stands alone (OpenRouter calls back only to https or localhost)");
+const first = await call("GET", "/setup/model");
+want(first.status === 200 && first.text.includes('value="begin"') && !first.text.includes('name="paste"'), "a GET of the model step only renders: Connect is a POST");
+const step = await call("POST", "/setup/model", { csrf: csrfOf(first.text), provider: "openrouter", action: "begin" });
+want(step.status === 200 && step.text.includes('name="paste"') && step.text.includes('value="openrouter"') && !step.text.includes(">Connect OpenRouter</a>"), "Connect shows the key field, and on plain-http 127.0.0.1 it stands alone (OpenRouter calls back only to https or localhost)");
 const bad = await call("POST", "/setup/model", { csrf: csrfOf(step.text), provider: "openrouter", action: "finish", paste: "not-a-key" });
 want(bad.status === 400 && /valid OpenRouter API key/.test(bad.text), "a malformed model key is refused");
 const credit = await call("POST", "/setup/model", { csrf: csrfOf(step.text), provider: "openrouter", action: "finish", paste: modelKey });
