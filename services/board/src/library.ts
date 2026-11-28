@@ -130,7 +130,11 @@ export async function suggest(d: SuggestDeps, module?: string): Promise<string[]
   const fresh = fitting(rows, module).filter((r) => d.claim(`library_suggested:${r.name}`));
   if (!fresh.length) return [];
   const listed = fresh.slice(0, MOST);
-  const lines = listed.map((r) => `- **${titleOf(r.name)}**: ${oneLine(r.sample ?? r.description)} [Install](${d.link(r.id)})`);
+  // What the recipe does, then its sample labelled as an example (the sample's bold would read as a real finding).
+  const lines = listed.map((r) => {
+    const what = oneLine(r.description).replace(/[^.!?]$/, "$&.");
+    return `- **${titleOf(r.name)}**: ${what}${r.sample ? ` Example: "${oneLine(r.sample).replaceAll("**", "")}"` : ""} [Install](${d.link(r.id)})`;
+  });
   const head = module ? `${needTitle(rows.flatMap((r) => r.needs).find((n) => n.module === module) ?? { module })} is connected.` : "Your connections are ready for more.";
   d.send(`${head} ${listed.length === 1 ? "This recipe fits" : `${listed.length} recipes fit`}:\n${lines.join("\n")}`);
   return listed.map((r) => r.name);

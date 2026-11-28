@@ -18,7 +18,7 @@ connections:
       read: [ notify_recent ]
       # notify_recent: what the owner was already told (a ledger, 14 days). Named: granted explicitly, not by `read`.
       named: [ notify_recent ]
-      # notify: a message to the owner (decision, done, fyi, alert, digest); with `task`, the agent's reply on that chat.
+      # notify: a message to the owner (decision, done, fyi, alert, digest, report); with `task`, the agent's reply on that chat.
       write: [ notify ]
 prompts:
   # One rule for every message an agent sends the owner on its own (the Steward's daily interruption pass checks it).

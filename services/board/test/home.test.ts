@@ -62,6 +62,7 @@ const records = fakeRecords([
 const told = [
   { source: "open-loops", task: "WOR-5", kind: "done", state: "delivered", at: ago(H), cursor: `${ago(H)}#2`, text: "```\nChased the vendor, they replied\n```" },
   { source: "inbox-agent", task: null, kind: "fyi", state: "delivered", at: ago(2 * H), cursor: `${ago(2 * H)}#1`, text: "```\n**Triaged** 4 emails\n```" },
+  { source: "open-loops", task: "WOR-7", kind: "report", state: "delivered", at: ago(3 * H), cursor: `${ago(3 * H)}#1`, text: "```\nRelease notes are ready to review\n```" },
 ];
 const views = {
   read: async (id: string) => {
@@ -103,9 +104,11 @@ describe("home", () => {
   });
 
   it("since: one item per task (the ledger's done and the closed task are one), a hidden agent's under its teammate", async () => {
-    expect(first.since.items.map((x: { task: string | null; kind: string }) => [x.task, x.kind])).toEqual([["WOR-5", "closed"], [null, "fyi"]]);
+    // A scheduled report reaches Home too: its text is the record of what the owner was told.
+    expect(first.since.items.map((x: { task: string | null; kind: string }) => [x.task, x.kind])).toEqual([["WOR-5", "closed"], [null, "fyi"], ["WOR-7", "report"]]);
     expect(first.since.items[1]).toMatchObject({ text: "Triaged 4 emails", teammate: { key: "chief-of-staff", name: "Aiden" } });
-    expect(first.since.groups.map((g: { teammate: { key: string }; count: number }) => [g.teammate.key, g.count])).toEqual([["open-loops", 1], ["chief-of-staff", 1]]);
+    expect(first.since.groups.map((g: { teammate: { key: string }; count: number }) => [g.teammate.key, g.count])).toEqual([["open-loops", 2], ["chief-of-staff", 1]]);
+    expect(first.since.items[2]).toMatchObject({ text: "Release notes are ready to review", teammate: { key: "open-loops" } });
     expect(first.team.map((t: { line: string }) => t.line)).toEqual(["Done: Chase the vendor", "Triaged 4 emails"]);
   });
 
@@ -136,7 +139,7 @@ describe("home", () => {
   it("seen moves the since window forward only; a pinned `from` keeps this visit's items", async () => {
     expect((await call("POST", "/api/home/seen", { as_of: first.as_of })).seen).toBe(first.as_of);
     expect((await call("GET", "/api/home")).since).toBeNull();
-    expect((await call("GET", `/api/home?from=${encodeURIComponent(first.since_from)}`)).since.total).toBe(2);
+    expect((await call("GET", `/api/home?from=${encodeURIComponent(first.since_from)}`)).since.total).toBe(3);
     expect((await call("POST", "/api/home/seen", { as_of: ago(10 * H) })).seen).toBe(first.as_of);
     expect((await call("GET", "/api/home")).since).toBeNull();
   });

@@ -13,7 +13,7 @@ export type Payload = {
 };
 
 export const MAX_BYTES = 3993;
-const SILENT = new Set(["done", "fyi", "digest"]);
+const SILENT = new Set(["done", "fyi", "digest", "report"]);
 const TITLES: Record<string, string> = { alert: "Needs you now", decision: "Needs you", done: "Done", fyi: "FYI", digest: "Digest" };
 const size = (p: Payload) => Buffer.byteLength(JSON.stringify(p), "utf8");
 /** Markdown as plain notification text: links keep their words, emphasis marks go, runs of space collapse. */

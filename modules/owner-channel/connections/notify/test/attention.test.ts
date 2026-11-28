@@ -32,6 +32,24 @@ it("notify attention: digest; decisions and the chief of staff pass", async () =
   expect(await flushDigest(store, attention, send2, Date.UTC(2026, 10, 17, 11))).toBe(false);
 });
 
+// A scheduled report (a recipe's or a recurring job's) is what the owner asked to get at this time: it goes straight out from a crew
+// agent without buttons, where the same text as done would wait for the digest.
+it("a report from a crew agent passes at once, with no buttons", async () => {
+  const store = openStore(":memory:");
+  const dms: { text: string; actions?: string[] }[] = [];
+  const cfg: Deps = { store, transports: ["slack"], attention: { timezone: "UTC" }, send: async (_to, m) => (dms.push({ text: m.text, actions: m.actions }), { sent: true }), postReply: async () => true, resolveTask: async () => ({ issueId: "i1", agentId: "w", agentName: "Worker" }), wait: async () => ({ to: "owner" }) };
+  const crew = { id: "w", name: "Worker", key: "worker", assertion: "j", roles: [] as string[] };
+  const at = Date.UTC(2026, 10, 17, 10);
+  await notify(cfg, { kind: "done", text: "held" }, crew, at);
+  expect(dms).toEqual([]);
+  expect(await notify(cfg, { kind: "report", text: "3 PRs need you; WOR-12 is late, `WOR-13` and [WOR-14](#/t/WOR-14) stay as written" }, crew, at)).toMatchObject({ sent: true });
+  expect(dms).toHaveLength(1);
+  // A task identifier reaches every channel as the board route link it resolves itself.
+  expect(dms[0]!.text).toBe("3 PRs need you; [WOR-12](#/t/WOR-12) is late, `WOR-13` and [WOR-14](#/t/WOR-14) stay as written");
+  expect(dms[0]!.actions ?? []).toEqual([]);
+  expect(JSON.parse(store.getKv("digest:queue") || "[]")).toHaveLength(1); // only the done one waits
+});
+
 it("digest items stay one line, so text can't forge another agent's item", async () => {
   const store = openStore(":memory:");
   const cfg = { timezone: "UTC" };

@@ -72,7 +72,7 @@ describe("notify", () => {
     up["channel-telegram"] = "up";
     expect(await retry(d)).toBe(1);
     expect(await retry(d)).toBe(0);
-    expect(sent).toEqual([{ to: "channel-telegram", m: { kind: "decision", text: "WOR-2 needs you" } }]);
+    expect(sent).toEqual([{ to: "channel-telegram", m: { kind: "decision", text: "[WOR-2](#/t/WOR-2) needs you" } }]);
   });
 
   it("an agent's question reaches the owner only where they talk to it (the kernel says so); otherwise the Fleet Steward gets it and nothing is sent", async () => {
