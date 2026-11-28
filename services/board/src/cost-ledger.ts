@@ -1,12 +1,12 @@
 // The Costs tab's ledger views: what the model gateway's ledger says was billed, from the kernel's cost reports (its rollup of
 // the ledger per 15-minute bucket, grouped there) so the browser gets groups, never rows. Every range snaps to those buckets.
-//  - summary: the overview (today / 7 / 30 days against the period before, the OpenRouter key's limit, the install's day and
+//  - summary: the overview (today / 7 / 30 days against the period before, the install's day and
 //    month against its spend limits, from the kernel's spend summary) and,
 //    over the chosen range, spend by model, by kind of call (lane), by agent and over time by model: one report (summary).
 //  - top: one agent's or model's most expensive runs and tasks in the range, for the drill-down.
 import { BadRequest } from "./board.js";
 import { departmentOf } from "./activity.js";
-import type { CostReport, KeyUsage, SpendSummary } from "./costs.js";
+import type { CostReport, SpendSummary } from "./costs.js";
 import type { Agent } from "./paperclip.js";
 import { addDays, dayStart, ownerDay } from "./aidenhq-sdk/owner-day.js";
 import type { CatalogModel } from "./model-catalog.js";
@@ -79,7 +79,7 @@ export interface LedgerRange {
   from: string;
   to: string;
   bucket: Bucket;
-  /** The viewer's offset from UTC in minutes (east positive): the time chart buckets by their clock. The overview's "today" is the owner's day (the limits' day); the OpenRouter coverage stays on UTC days. */
+  /** The viewer's offset from UTC in minutes (east positive): the time chart buckets by their clock. The overview's "today" is the owner's day (the limits' day);  */
   offset: number;
 }
 
@@ -112,7 +112,6 @@ export interface LedgerDeps {
   /** The owner's timezone: the overview's "today" and "yesterday" are their days, as the install's day limit counts. */
   timezone?: string;
   agents: () => Promise<Agent[]>;
-  key: () => Promise<KeyUsage | string>;
   /** The kernel's spend summary (the install's day and month against its limits); without it no limit shows. */
   spend: () => Promise<SpendSummary | null>;
   /** Tasks' identifiers, titles and statuses by id, in one read (the kernel's issue mirror); without it the task figures are left out. */
@@ -137,9 +136,8 @@ export async function ledgerSummary(d: LedgerDeps, r: LedgerRange, now = Date.no
   const tz = d.timezone ?? "UTC", ownerMidnight = dayStart(ownerDay(now, tz), tz), ownerYesterday = dayStart(addDays(ownerDay(now, tz), -1), tz);
   const W = { today: [midnight, end], yesterday: [midnight - DAY, end - DAY], ownerToday: [ownerMidnight, end], ownerYesterday: [ownerYesterday, Math.min(floor(end - (ownerMidnight - ownerYesterday)), ownerMidnight)], week: [week, end], prevWeek: [2 * week - end, week], month: [month, end], prevMonth: [2 * month - end, month], prev: [2 * from - to, from], monthStart: [monthStart, end], monday: [monday, end] } satisfies Record<string, [number, number]>;
   const names = Object.keys(W) as (keyof typeof W)[];
-  const [agents, key, spend, s] = await Promise.all([
+  const [agents, spend, s] = await Promise.all([
     d.agents().catch(() => [] as Agent[]),
-    d.key(),
     d.spend().catch(() => null),
     d.report<Summary>("summary", { from: r.from, to: r.to, bucket: r.bucket, offset: r.offset, windows: names.map((n) => W[n].map(iso)), order: [iso(month), iso(end)], top: d.issues ? TASK_SAMPLE : 0, loop: LOOP_CALLS }),
   ]);
@@ -172,8 +170,8 @@ export async function ledgerSummary(d: LedgerDeps, r: LedgerRange, now = Date.no
       today: period("ownerToday", "ownerYesterday"),
       week: period("week", "prevWeek"),
       month: period("month", "prevMonth"),
-      // OpenRouter's own figures for the key (every caller of it), and its limit when one is set.
-      key: typeof key === "string" ? { error: key } : { today: key.usage_daily, month: key.usage_monthly, limit: key.limit, remaining: key.limit_remaining, reset: key.limit_reset },
+      // How the provider bills: on a plan every figure is an estimate the plan pays.
+      billing: spend?.billing ?? null,
       // The install's day and month against its spend limits (the kernel's sums), and what each agent spent today, most first.
       limits: spend?.install ?? null,
       todayByAgent: (spend?.agents ?? []).filter((a) => a.spent > 0).map((a) => ({ agentId: a.agent_id, name: nameOf(a.agent_id), usd: a.spent })),
@@ -184,7 +182,7 @@ export async function ledgerSummary(d: LedgerDeps, r: LedgerRange, now = Date.no
     models: rollup(cube, (c) => c.model, all).map(([model, m]) => ({ model, ...metrics(m) })),
     lanes: rollup(cube, (c) => c.lane, all).map(([lane, m]) => ({ lane, ...metrics(m) })),
     agents: rollup(cube.filter((c) => c.agentId), (c) => c.agentId!, all).map(([agentId, m]) => ({ agentId, name: nameOf(agentId), model: mainModel.get(agentId) ?? null, ...metrics(m), today: today.get(agentId)?.spent ?? 0 })),
-    insights: await ledgerInsights(d, s, win, W, agents, key, now),
+    insights: await ledgerInsights(d, s, win, W, agents, now),
     series: s.series.sort((a, b) => a.t.localeCompare(b.t) || b.usd - a.usd || b.calls - a.calls),
   };
 }
@@ -196,9 +194,6 @@ export const LOOP_CALLS = 150;
 const TASK_SAMPLE = 80;
 /** A forecast needs at least this much ledger history behind its run-rate. */
 const MIN_RATE_MS = 6 * 36e5;
-/** The ledger and OpenRouter agree when within this much of OpenRouter's figure (the board pulls the ledger every 60 s). */
-const AGREE = { usd: 0.1, share: 0.03 };
-
 /**
  * End-of-month forecast: spend so far this month plus the run-rate over the last 7 days (or since the ledger began, when that is
  * shorter; at least 6 hours of it) times the days left. null when there is too little history.
@@ -209,22 +204,6 @@ export function forecast(a: { monthToDate: number; windowUsd: number; windowMs: 
   if (a.windowMs < MIN_RATE_MS) return { projected: null, perDay: null, daysLeft };
   const perDay = a.windowUsd / (a.windowMs / DAY);
   return { projected: a.monthToDate + perDay * daysLeft, perDay, daysLeft };
-}
-
-/**
- * The ledger against OpenRouter's own figure for each calendar period (UTC): "accurate" within AGREE of it, "gap" beyond. A period
- * the ledger doesn't fully cover (it starts at `earliest`) is "partial" and not judged. gap = OpenRouter minus ledger: positive is
- * spend that bypassed the gateway (or isn't itemised), negative a ledger ahead of OpenRouter's counter.
- */
-export function coverage(periods: { name: string; from: number; real: number; ledger: number }[], earliest: string | null) {
-  const rows = periods.map((p) => {
-    const covered = earliest !== null && Date.parse(earliest) <= p.from;
-    const gap = p.real - p.ledger;
-    const state = !covered ? ("partial" as const) : Math.abs(gap) <= Math.max(AGREE.usd, AGREE.share * p.real) ? ("accurate" as const) : ("gap" as const);
-    return { name: p.name, from: new Date(p.from).toISOString(), real: p.real, ledger: p.ledger, gap, share: p.real > 0 ? gap / p.real : 0, state };
-  });
-  const judged = rows.filter((x) => x.state !== "partial");
-  return { state: !judged.length ? ("unverified" as const) : judged.some((x) => x.state === "gap") ? ("gap" as const) : ("accurate" as const), periods: rows };
 }
 
 /**
@@ -244,7 +223,7 @@ export function cacheSavings(models: { model: string; cached: number }[], catalo
 
 const median = (xs: number[]) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]! : null);
 
-async function ledgerInsights(d: LedgerDeps, s: Summary, win: Record<"today" | "week" | "monthStart" | "monday", { usd: number }>, W: Record<"today" | "week" | "monthStart" | "monday", [number, number]>, agents: Agent[], key: KeyUsage | string, now: number) {
+async function ledgerInsights(d: LedgerDeps, s: Summary, win: Record<"today" | "week" | "monthStart" | "monday", { usd: number }>, W: Record<"today" | "week" | "monthStart" | "monday", [number, number]>, agents: Agent[], now: number) {
   const { groups: cube, earliest } = s;
   const nameOf = (id: string | null) => (id ? (agents.find((a) => a.id === id)?.name ?? `Agent ${id.slice(0, 8)}`) : "System calls");
   const all = (c: LedgerMetrics) => c;
@@ -254,22 +233,6 @@ async function ledgerInsights(d: LedgerDeps, s: Summary, win: Record<"today" | "
   const rateFrom = Math.max(W.week[0], earliest ? Date.parse(earliest) : now);
   const monthToDate = win.monthStart.usd;
   const fc = { ...forecast({ monthToDate, windowUsd: win.week.usd, windowMs: now - rateFrom, now }), monthToDate, partialMonth: earliest !== null && Date.parse(earliest) > monthStart };
-
-  // Coverage: today, this week (since Monday), this month, each against OpenRouter's counter for the key.
-  const cov =
-    typeof key === "string"
-      ? { state: "unavailable" as const, error: key, periods: [] }
-      : {
-          ...coverage(
-            [
-              { name: "Today", from: W.today[0], real: key.usage_daily, ledger: win.today.usd },
-              { name: "This week", from: W.monday[0], real: key.usage_weekly, ledger: win.monday.usd },
-              { name: "This month", from: monthStart, real: key.usage_monthly, ledger: monthToDate },
-            ],
-            earliest,
-          ),
-          error: null,
-        };
 
   // Cache: hit rate over the range and what it saved at list prices.
   const total = rollup(cube, () => "", all)[0]?.[1] ?? ZERO;
@@ -322,7 +285,7 @@ async function ledgerInsights(d: LedgerDeps, s: Summary, win: Record<"today" | "
     looping: { threshold: LOOP_CALLS, usd: sum(long), count: long.length, list: long.slice(0, 8).map((x) => ({ runId: x.runId, agent: nameOf(x.agentId), calls: x.calls, usd: x.usd, first: x.first })) },
   };
 
-  return { forecast: fc, coverage: cov, cache, departments, tasks, wasted };
+  return { forecast: fc, cache, departments, tasks, wasted };
 }
 
 const TOP = 15;

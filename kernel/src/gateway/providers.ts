@@ -47,6 +47,35 @@ export type AdapterDeps = {
   /** A process in a standing box (`docker exec -i`). */
   boxSpawn(box: string, argv: string[], env?: Record<string, string>): ChildProcessWithoutNullStreams;
 };
+/**
+ * A provider's sign-in on the model step (/setup/model): its module's `src/signin.ts` exports createSignin(deps). The kernel
+ * renders what it says and calls it; the credential itself stays in the vault, read only by the provider's adapter.
+ */
+export type SigninResult = { ok: true; account?: string } | { ok: false; why: string; retry?: true; link?: { label: string; href: string } };
+export interface Signin {
+  id: string;
+  label: string;
+  /** A line or two on the provider's page: what it is, what it costs, where the credential goes. */
+  blurb: string;
+  /** Declared by a provider that sends prompts under the user's own consumer terms: the model step needs it acknowledged before it finishes. */
+  privacy?: { text: string; links: { label: string; href: string }[] };
+  /** The way in: `url` (empty when there is none here) and what the owner pastes back (the address they land on, a code, a key; null: nothing). `origin` is this admin listener's, for a callback. */
+  begin(account: string, origin: string): Promise<{ url: string; paste: "address" | "code" | "key" | null }>;
+  /** What the owner pasted (empty: check the credential already saved) → signed in with the provider's probe passed, or why not. `retry`: the same credential can be checked again once `why` is dealt with. */
+  finish(account: string, pasted: string): Promise<SigninResult>;
+  /** A return from the vendor's site to /setup/callback/<state> (no session): finish's answer, or "" when the state is not this provider's. */
+  callback?(state: string, q: URLSearchParams): Promise<SigninResult | "">;
+  /** A credential is saved and its last check passed. */
+  signedIn(): boolean;
+}
+export type SigninDeps = AdapterDeps & {
+  exists(n: string): boolean;
+  /** Whether a value fits a secret's declared setup pattern (its module.yaml `setup.pattern`). */
+  fits(secret: string, value: string): boolean;
+  /** This provider's adapter probes its suggested default model. */
+  probe(): Promise<true | ProviderError>;
+};
+
 /** config/providers.json: by id, each provider's module, its folder (from the product root) and its adapter and sign-in files. */
 export type ProviderEntry = { id: string; module: string; dir: string; adapter: string; signin?: string; label?: string; default?: boolean };
 
@@ -65,6 +94,22 @@ export async function loadAdapters(file: string, productDir: string, deps: Adapt
     const a = mod.createAdapter(deps);
     if (a.id !== e.id) throw new Error(`provider ${e.id}: its adapter says it is ${a.id}`);
     out.push(a);
+  }
+  return out;
+}
+
+/** Every provider module's sign-in, the default one first; a module with no `signin:` has none (its provider can't be chosen on the model step). */
+export async function loadSignins(file: string, productDir: string, deps: (e: ProviderEntry) => SigninDeps): Promise<Signin[]> {
+  let text: string;
+  try { text = readFileSync(file, "utf8"); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return []; throw e; }
+  const entries = Object.values(JSON.parse(text) as Record<string, ProviderEntry>).filter((e) => e.signin).sort((a, b) => Number(Boolean(b.default)) - Number(Boolean(a.default)));
+  const out: Signin[] = [];
+  for (const e of entries) {
+    const mod = (await import(pathToFileURL(join(productDir, e.dir, e.signin!)).href)) as { createSignin?: (d: SigninDeps) => Signin };
+    if (typeof mod.createSignin !== "function") throw new Error(`provider ${e.id}: ${e.signin} exports no createSignin`);
+    const x = mod.createSignin(deps(e));
+    if (x.id !== e.id) throw new Error(`provider ${e.id}: its sign-in says it is ${x.id}`);
+    out.push(x);
   }
   return out;
 }

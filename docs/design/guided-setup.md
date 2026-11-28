@@ -103,17 +103,23 @@ everything works (Aiden runs through Paperclip from the first message).
 One short page, in this order:
 1. **Name, email, password.**
 2. **Authenticator.** The existing enrolment, unchanged.
-3. **Model.** Primary: a **Connect OpenRouter** button using OpenRouter's OAuth PKCE flow:
-   - The kernel builds the auth URL with a `callback_url` back to `/setup/openrouter/<state>` (no session: the return is
-     cross-site, so the Strict cookie isn't sent; the state names a single-use pending entry), then exchanges the code for a
-     user-owned key and writes it to the vault.
-   - Fallback: a "paste a key instead" link revealing the existing key field.
-   - The help line says how much a typical month costs and that they set the spend limit in OpenRouter.
-   - **Model ready means a real reply.** After the key arrives, the kernel makes one tiny call to Aiden's model. If the
-     account has no credit, the page shows "Add credit in OpenRouter" with a link and a Retry button, never a broken
-     chat later.
-   - The account and authenticator steps already done are kept across the OpenRouter redirect and any failure; a
-     retry never starts over.
+3. **Model** (`/setup/model`). One card per provider module's sign-in (`providers.models` `signin:`; ChatGPT plan, Claude
+   plan, OpenRouter key), each with its suggested default and checker. With one provider enabled, the page is that
+   provider's. A provider's own way in follows (Connect, a pasted key, address or code):
+   - OpenRouter: Connect is OpenRouter's OAuth PKCE. The auth URL carries a `callback_url` back to `/setup/callback/<state>`
+     (no session: the return is cross-site, so the Strict cookie isn't sent; the state names a single-use pending entry),
+     and the code becomes a user-owned key in the vault. A pasted key is the other way.
+   - **Model ready means a real reply.** Before anything is saved, one small Responses call to the default model proves
+     the sign-in. If an OpenRouter account has no credit, the page shows "Add credit in OpenRouter" with a link and a
+     Retry button, never a broken chat later.
+   - A plan (billing `plan`) then confirms its default and checker models, pre-filled from the account's own catalog, and
+     acknowledges its privacy notice (prompts, code and screenshots go to the vendor under the user's consumer terms; links
+     to the vendor's training opt-out). Nothing is written until both are done.
+   - Finishing writes the kernel's `data/kernel/provider.json` once: the provider, its picks, the acknowledgement, and that
+     the step finished. `model_ready` reads `{ready, model_state}`: `ready` latches (a plan limit or an expired sign-in
+     never clears it); `model_state` (`ready`, `quota`, `auth`) says what is paused. The link to the step stays
+     `/setup/model` for every provider; once finished it reconnects the chosen provider only (switching is in Settings).
+   - The account and authenticator steps already done are kept across a redirect and any failure; a retry never starts over.
 
 The authenticator step explains itself in one line ("an app on your phone, like Google Authenticator, that shows a
 6-digit code"). It shows the QR code and the manual key.

@@ -37,6 +37,8 @@ export type ProviderState = {
   account?: string;
   picks: Record<string, Picks>;
   privacy_ack?: string;
+  /** When the model step finished: the provider was signed in and its probe passed. Latched: a quota stop or an expired sign-in never clears it. */
+  ready?: string;
   paused?: { kind: "quota" | "auth" | "switch"; until?: string; at: string };
 };
 

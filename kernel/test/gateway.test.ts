@@ -227,7 +227,7 @@ test("gateway: the install's day and month limits count every call, every caller
   // Under both limits calls go ahead: a kernel job of ag1, then the reviewer, spend 0.06 of the day's 0.05.
   assert.equal((await call(job())).status, 200);
   assert.equal((await call(reviewer())).status, 200);
-  assert.deepEqual(await spend(), { day: "2026-11-18", month: "2026-11", install: { day: { spent: 0.06, cap: 0.05 }, month: { spent: 0.06, cap: 0.2 } }, agents: [{ agent_id: "ag1", spent: 0.03 }] });
+  assert.deepEqual(await spend(), { day: "2026-11-18", month: "2026-11", model_state: "ready", billing: "metered", install: { day: { spent: 0.06, cap: 0.05 }, month: { spent: 0.06, cap: 0.2 } }, agents: [{ agent_id: "ag1", spent: 0.03 }] });
   // A kernel job's calls name the job as their run: the run page's join (the calls report, the board's key only).
   const runCalls = (key) => fetch(`${front.url}/v1/costs/calls`, { method: "POST", headers: { authorization: `Bearer ${key}` }, body: JSON.stringify({ run: "j-0123456789abcdef" }) });
   assert.equal((await runCalls("nope")).status, 401);

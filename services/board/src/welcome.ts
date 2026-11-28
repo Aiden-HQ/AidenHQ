@@ -24,11 +24,11 @@ export function welcomeRoutes(d: WelcomeDeps): SetupRoute[] {
       method: "GET",
       path: /^\/api\/welcome$/,
       handle: async (_m, _b, who) => {
-        const ready = (await d.accounts.call<{ ready: boolean }>("model_ready", who)).ready;
+        const model = await d.accounts.call<{ ready: boolean; model_state: "ready" | "quota" | "auth" }>("model_ready", who);
         // Only the owner is walked through setup (saving a secret and pairing are the owner's).
         const owner = who.account.owner;
         const waiting = owner && !finished() ? (await d.accounts.call<{ waiting: boolean }>("recovery_key_waiting", who).catch(() => ({ waiting: false }))).waiting : false;
-        return { finished: !owner || finished(), modelReady: ready, recoveryKeyWaiting: waiting };
+        return { finished: !owner || finished(), modelReady: model.ready, modelState: model.model_state, recoveryKeyWaiting: waiting };
       },
     },
     {

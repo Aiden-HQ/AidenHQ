@@ -5,7 +5,7 @@ import type { FeatureCost, CostLedger, CostTop, LedgerMetrics, LedgerPeriod } fr
 import { clockOpts } from "./util";
 
 // The Costs tab: billed spend from the model gateway's ledger (src/cost-ledger.ts), aggregated on the board.
-//  1. Overview: today / 7 / 30 days against the period before, the OpenRouter key's limit, the install's spend limits.
+//  1. Overview: today / 7 / 30 days against the period before, the install's spend limits.
 //  2. Spend over time by model (stacked bars) and the by-model table.
 //  3. By agent and by kind of call; 4. a drill-down into one agent or model (top runs and tasks).
 // The view lives in the URL (#/insight/costs?range=7d&bucket=day&agent=…), so it can be linked.
@@ -162,7 +162,7 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
       <header className="page-head cost-head-bar">
         <div className="cost-title">
           <h1>Costs</h1>
-          <p className="page-sub">What OpenRouter billed for each model call through the gateway.</p>
+          <p className="page-sub">{d?.overview.billing === "plan" ? "An estimate, paid by your plan: what each model call through the gateway would cost at API prices." : "What the provider billed for each model call through the gateway."}</p>
         </div>
         <div className="cost-controls">
           <div className="seg-tabs" role="tablist" aria-label="Range">
@@ -235,7 +235,6 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
 /* ----------------------------------------------------------------------------- overview */
 function Overview({ d }: { d: CostLedger }) {
   const o = d.overview;
-  const key = "error" in o.key ? null : o.key;
   const tiles: [string, LedgerPeriod, string][] = [
     ["Today so far", o.today, "yesterday by now"],
     ["Last 7 days", o.week, "the 7 before"],
@@ -248,16 +247,10 @@ function Overview({ d }: { d: CostLedger }) {
           <span className="cost-tile-label" title={label.startsWith("Today") ? "The owner's day so far: the day the install's day limit counts (midnight in the owner's timezone)" : undefined}>{label}</span>
           <span className="cost-tile-value">{usd(p.usd)}</span>
           <Delta cur={p.usd} prev={p.prev} vs={vs} />
-          {label.startsWith("Today") && key && <span className="cost-tile-note" title="OpenRouter's own figure for the key: every caller of it, itemised here or not">OpenRouter shows {usd(key.today)} today</span>}
         </div>
       ))}
       <div className="cost-tile cost-limits">
         <span className="cost-tile-label">Limits</span>
-        {key?.limit ? (
-          <Meter label={`OpenRouter key, ${key.reset ?? "total"}`} used={key.limit - (key.remaining ?? 0)} cap={key.limit} />
-        ) : (
-          <span className="cost-tile-note">{key ? "The OpenRouter key has no spend limit." : `OpenRouter key: ${"error" in o.key ? o.key.error : ""}`}</span>
-        )}
         {o.limits ? (
           <>
             <Meter label="Install, today" used={o.limits.day.spent} cap={o.limits.day.cap} />
@@ -487,7 +480,7 @@ function ModelTable({ d, focus, onOpen }: { d: CostLedger; focus: string | null;
     { key: "hit", label: "Cache hit", value: (r) => cacheHit(r) ?? -1, render: (r) => (cacheHit(r) == null ? "—" : pct(cacheHit(r)!)), title: "Cached input over all input" },
     { key: "ms", label: "Avg latency", cls: "ct-wide", value: (r) => r.ms ?? -1, render: (r) => secs(r.ms), title: "Mean time per successful call (calls that recorded one)" },
     { key: "errors", label: "Errors", value: (r) => r.errors, render: (r) => (r.errors ? <span className="ct-bad">{r.errors}</span> : "0"), title: "Calls that ended in a refusal or an upstream failure" },
-    { key: "interrupted", label: "Interrupted", value: (r) => r.interrupted, render: (r) => compact(r.interrupted), title: "Calls cut off before their final usage (a kernel restart, a cut or usage-less stream); their spend is what OpenRouter billed for them" },
+    { key: "interrupted", label: "Interrupted", value: (r) => r.interrupted, render: (r) => compact(r.interrupted), title: "Calls cut off before their final usage (a kernel restart, a cut or usage-less stream); their spend is what the provider billed for them, or an estimate on a plan" },
   ];
   const { head, sorted } = useSort(cols, "usd");
   return (
@@ -658,12 +651,10 @@ function Drill({ top, loading, error, label, onClose }: { top: CostTop | null; l
 
 /* ----------------------------------------------------------------------------- insights */
 const thisMonth = () => new Date().toLocaleDateString(undefined, { month: "long", timeZone: "UTC" });
-const signed = (n: number) => `${n < 0 ? "−" : "+"}${usd(Math.abs(n))}`;
-const COVERAGE_WORDS = { accurate: "Accurate", gap: "Gap", unverified: "Not yet checkable", unavailable: "Unavailable" } as const;
 
-/** Four answers above the charts: where the month is heading, what caching saves, what was wasted, and whether the ledger is complete. */
+/** Three answers above the charts: where the month is heading, what caching saves, and what was wasted. */
 function InsightStrip({ d }: { d: CostLedger }) {
-  const { forecast: f, cache, wasted: w, coverage: c } = d.insights;
+  const { forecast: f, cache, wasted: w } = d.insights;
   const waste = w.failed.usd + w.cancelled.usd + w.looping.usd;
   return (
     <section className="cost-insights" aria-label="Insights">
@@ -686,29 +677,6 @@ function InsightStrip({ d }: { d: CostLedger }) {
           {usd(w.failed.usd)} failed · {usd(w.cancelled.usd)} cancelled · {usd(w.looping.usd)} looping
         </span>
         <span className="cost-tile-note">At most, as a looping run on a cancelled task counts twice. Lists below.</span>
-      </div>
-      <div className={`cost-insight cost-cover ${c.state}`}>
-        <span className="cost-tile-label">Is every call counted?</span>
-        <span className="cost-cover-state">
-          <span className="cost-cover-dot" aria-hidden />
-          {COVERAGE_WORDS[c.state]}
-        </span>
-        {c.error && <span className="cost-tile-note">OpenRouter's own figure is missing: {c.error}</span>}
-        <ul className="cost-cover-rows">
-          {c.periods.map((p) => (
-            <li key={p.name} className={p.state} title={p.state === "partial" ? `The ledger starts ${when(d.earliest)}, after this period began, so it can't be compared` : `OpenRouter ${usd(p.real)} against ${usd(p.ledger)} itemised`}>
-              <span>{p.name}</span>
-              {p.state === "partial" ? (
-                <span className="muted">ledger starts {when(d.earliest)}</span>
-              ) : (
-                <span>
-                  {p.state === "accurate" ? "matches" : `${signed(p.gap)} (${pct(Math.abs(p.share))})`} <span className="muted">of {usd(p.real)}</span>
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
-        <span className="cost-tile-note">Gateway ledger against OpenRouter's counter for the key. A gap means calls that skip the gateway.</span>
       </div>
     </section>
   );
