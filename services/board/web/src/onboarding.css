@@ -18,6 +18,11 @@
 .wl-bad { font-size: var(--text-sm); color: var(--bad-text); }
 .wl-quote { margin: 0; padding: 10px 12px; border-radius: var(--radius-md); background: var(--surface-2); border: 1px solid var(--border); font-size: var(--text-base); line-height: 1.5; color: var(--text); }
 
+/* Ask Aiden, the first thing onboarding offers. */
+.ui-card.wl-ask { gap: 12px; max-width: 44rem; margin-top: 10px; }
+.wl-ask-reply { max-height: 18rem; overflow: auto; font-size: var(--text-body); line-height: 1.55; }
+.wl-skip { justify-self: start; }
+
 /* The recommended teammate: face, who and what, then the first result and Set up on the right. */
 .ui-card.wl-rec { padding: clamp(16px, 1.6vw, 26px); gap: 16px; border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); }
 .wl-rec-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px 22px; align-items: start; }

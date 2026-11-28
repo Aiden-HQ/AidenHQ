@@ -4,11 +4,13 @@
 // can bring in, where the team reaches you (with a real test message), and Home on day one.
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { SignInRequired, admin, api, type Session, type SetupFlowView, type WelcomeState } from "./api";
+import { openAsk } from "./AskAiden";
+import { Markdown } from "./markdown";
 import { OrganisationPicker } from "./Organisation";
 import { Page as SetupPage } from "./settings-ui";
 import { SetupFlow } from "./SetupFlow";
 import { RowFace, TeammateSetup, holdName, moduleTitle, pendingName, quoted } from "./TeammateSetup";
-import type { HireRow, SettingRow, TeammateQueue, TrialView } from "./types";
+import type { ChatMessage, HireRow, SettingRow, TeammateQueue, TrialView } from "./types";
 import { Button, Card, Disclosure, Face, Input, OptionCard, Page, Stepper, Tag, faceProps } from "./ui";
 import { teammateNameProblem } from "../../src/teammate-name";
 import "./settings.css";
@@ -109,6 +111,8 @@ function Gates({ state, children }: { state: WelcomeState & { orgs: boolean }; c
 export function Onboarding({ session, onSignIn }: { session: Session | null; onSignIn: () => void }) {
   const [screen, setScreen] = useState<"first" | "reach">(() => (read(STEP) === "reach" ? "reach" : "first"));
   useEffect(() => write(STEP, screen), [screen]);
+  // Google, Slack and teammates come after Aiden's first reply (or the owner skipping it).
+  const [asked, setAsked] = useState(() => read(STEP) === "reach" || read(ASKED) === "done");
   const [rows, setRows] = useState<HireRow[] | null>(null);
   const [first, setFirst] = useState<string | null>(null);
   const [queue, setQueue] = useState<TeammateQueue | null>(null);
@@ -172,12 +176,81 @@ export function Onboarding({ session, onSignIn }: { session: Session | null; onS
     <Page className="wl" label="Getting started">
       {top(screen === "first" ? 0 : 1)}
       {error && <p className="tms-error" role="alert">{error}</p>}
-      {screen === "first" ? (
+      {screen === "first" && !asked ? (
+        <AskFirst hello={session?.account?.name?.split(/\s+/)[0]} onDone={() => (write(ASKED, "done"), setAsked(true))} fail={fail} />
+      ) : screen === "first" ? (
         <FirstScreen rows={rows} row={row} queue={queue} save={save} hello={session?.account?.name?.split(/\s+/)[0]} onNext={() => setScreen("reach")} onSignIn={onSignIn} />
       ) : (
         <ReachScreen row={row} settings={settings} onFinish={finish} onSignIn={onSignIn} fail={fail} />
       )}
     </Page>
+  );
+}
+
+const ASKED = "aidenhq.welcome.asked";
+const ASKED_CHAT = "aidenhq.welcome.askedChat";
+const STARTER = "What can you help me with before I connect anything?";
+
+/** Where onboarding leads: Aiden answers one question before anything is connected. The chat is the board's own (Ask Aiden). */
+function AskFirst({ hello, onDone, fail }: { hello?: string; onDone: () => void; fail: (e: unknown) => void }) {
+  const [chat, setChat] = useState(() => read(ASKED_CHAT));
+  const [reply, setReply] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!chat || reply !== null) return;
+    let live = true;
+    const look = () =>
+      api.chat(chat, true).then(
+        (c) => {
+          const r = c.messages.find((m): m is Extract<ChatMessage, { kind: "reply" }> => m.kind === "reply");
+          if (live && r) setReply(r.text);
+        },
+        () => undefined,
+      );
+    void look();
+    const t = setInterval(() => void look(), 2500);
+    return () => (live = false, clearInterval(t));
+  }, [chat, reply]);
+  const send = async () => {
+    setBusy(true);
+    try {
+      const { identifier } = await api.newChat(STARTER);
+      write(ASKED_CHAT, identifier);
+      setChat(identifier);
+    } catch (e) {
+      fail(e);
+    }
+    setBusy(false);
+  };
+  return (
+    <header className="wl-head enter">
+      <p className="wl-eyebrow">{hello ? `Welcome, ${hello}` : "Welcome"}</p>
+      <h1>Ask Aiden.</h1>
+      <p className="wl-sub">Aiden is your chief of staff and has a model now. Ask one thing before you connect anything: you'll see it answer.</p>
+      <Card className="wl-ask enter">
+        {!chat ? (
+          <>
+            <blockquote className="wl-quote">{STARTER}</blockquote>
+            <div className="wl-actions">
+              <Button variant="primary" className="press" disabled={busy} onClick={() => void send()}>{busy ? "Sending…" : "Send it to Aiden"}</Button>
+              <Button variant="quiet" className="press" onClick={() => openAsk({ text: STARTER })}>Write my own</Button>
+            </div>
+          </>
+        ) : reply === null ? (
+          <p className="wl-empty" role="status">Aiden is reading your question…</p>
+        ) : (
+          <>
+            <span className="wl-label">Aiden</span>
+            <Markdown text={reply} prefix="" className="md wl-ask-reply" />
+            <div className="wl-actions">
+              <Button variant="primary" className="press" onClick={onDone}>Continue</Button>
+              <Button variant="quiet" className="press" onClick={() => openAsk({ chat })}>Keep talking</Button>
+            </div>
+          </>
+        )}
+      </Card>
+      {!reply && <Button variant="quiet" size="sm" className="press wl-skip" onClick={onDone}>Skip, set up a teammate</Button>}
+    </header>
   );
 }
 
