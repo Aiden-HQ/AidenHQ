@@ -109,17 +109,17 @@ the landing; only a merge card's outcome is evidence):
   such a card.
 - `live` only at an earlier head: it cannot land this head and the watcher treats the PR as merging. End the run with a
   bounded `task_wait` on that card, then check this head again and file its merge if nothing did.
-- No card at this head: check the PR's real state first (a maintainer may have merged by hand, and the watcher scans only
+- A Dependabot PR, a notice asking you to merge by hand, or a task whose PR is not its only open one on GitHub (the
+  watcher files a merge only for the sole open PR, and otherwise wakes the run to merge explicitly; a repository on this
+  server files each change on its own): file it with `aidenhq merge <PR link> <head sha>`, wherever it is.
+- Any other PR with no card at this head: check the PR's real state first (a maintainer may have merged by hand, and the watcher scans only
   open PRs). Merged: done. Open in the product repo or this instance's agents org: the watcher files it once checks are
   green at the head you published, so end with `task_wait` for its **Done** notice (with an `until` fallback) and file
   nothing. Open on a repository on this server: the kernel files it once checks are green, as the task's Tier 1
   `local-merge` card, so end with `task_wait` on that card (with an `until` fallback) and file nothing. Open anywhere else
   the fleet merges (a listed repo): call `aidenhq merge <PR link> <head sha>`, then wait.
-- A Dependabot PR, a notice asking you to merge by hand, or a task whose PR is not its only open one on GitHub (the
-  watcher files a merge only for the sole open PR, and otherwise wakes the run to merge explicitly; a repository on this
-  server files each change on its own): file it with `aidenhq merge <PR link> <head sha>`, wherever it is.
 
-A merge the run files itself at Tier 0 wakes nobody and sends no Done notice, so follow it up until the run ends: read
-its state with `task_approvals`, wait, read again (a failure after the run ends goes unhandled). A GitHub repo
+A merge the run files itself at Tier 0 wakes nobody and sends no Done notice, so follow it up until the card reaches a
+terminal outcome: read its state with `task_approvals`, wait, read again (a failure after the run ends goes unhandled). A GitHub repo
 outside the product repo, this instance's agents org and the listed repos (the Maintainer's and Ship's) cannot be merged
 by the fleet: report its PR open and wait for nothing.
