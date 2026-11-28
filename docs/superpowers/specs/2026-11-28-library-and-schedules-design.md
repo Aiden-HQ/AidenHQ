@@ -202,11 +202,14 @@ installed routine that fails every run). `tasks` and web search are always prese
 **Output.** A recipe run is a routine run on the Researcher (a Paperclip issue per run, as today). Its instructions end
 with one `notify_owner` message in the owner's channel; the run's issue is closed by the run. No owner task is created.
 
-**One click means on.**
-- A `kind: recipe` routine starts **active** when its module is installed, whatever its tier and whatever `quiet_start`
-  says. Installing it is the owner's explicit consent.
-- This is the one exception to `scripts/modules.ts:1394`, written there with this reason.
-- Turning the module off pauses it, as today.
+**One click means on (per Codex round 2: no manifest exception).** Compile's status rules stay as they are. When the
+owner-confirmed install applies, the board resumes exactly that module's routines through the existing live resume
+(Paperclip owns a routine's status once it exists), and the dialog shows **Active** only once Paperclip confirms it.
+Turning the module off pauses it, as today.
+
+**Installed code stays put.** Install writes a per-module pin (`{ id: name@library, sha }`, the existing pin form), so a
+later index bump or takedown never moves or breaks an installed module; an update goes through the same preview dialog.
+Trust and advisories key on the canonical index URL and path, not the marketplace name (owner-configurable).
 - Spend: recipe runs count against the install-wide AI cap like every run. The install dialog shows runs per day from the
   parser, so the owner sees the cost shape before installing.
 
@@ -220,7 +223,7 @@ connections).**
 
 | Recipe | Needs | Default schedule |
 |---|---|---|
-| Morning brief: today's calendar, what needs you, overnight mentions | google, slack? | every weekday at 7:30 |
+| Standup draft: what you did yesterday (commits, PRs, tickets, threads), ready to paste | github, jira?, slack? | every weekday at 8:45 |
 | PR digest: waiting on you, failing, stale | github | every weekday at 8:30 |
 | Follow-up chaser: what others owe you, with drafted nudges | open-loops (google/slack) | every weekday at 10:00 |
 | Inbox zero: triage unread mail into reply / delegate / archive suggestions | google | every weekday at 9:00 and 16:00 |
@@ -249,14 +252,21 @@ connections).**
 
 This is the owner's "highlight every permission, especially the serious ones".
 
-**What the card shows (per Codex: preview the real install).**
-- Opening the dialog asks the board for a preview: a compile of the instance with the entry (and its `requires` closure)
-  added, diffed against the current compile with the compiler's own authority data (`scripts/compiler/authority.ts`, the
-  same lines the apply card shows). It lists new agents, services and images, secrets, write kinds, grants, routines, and
+**What the card shows (per Codex: one plan, from the kernel).**
+- Opening the dialog asks the kernel's settings-change planner (`kernel/src/settings-change.ts`) for the plan of the
+  install change, extended to return structured authority changes (`scripts/compiler/authority.ts`, the same lines the
+  apply card shows). The board renders it; it computes nothing itself. It lists new agents, services and images, secrets, write kinds, grants, routines, and
   **for each routine the resulting grants of the agent it runs as**, so a recipe on the Researcher shows what the
   Researcher can read and send. `addsOf` is deleted; this is the one permission source.
-- The install change carries the previewed tuple and a digest of the preview; the apply refuses if either changed, and the
-  dialog re-previews.
+- The install change carries the previewed tuple and a digest of the plan; the apply refuses if either changed, and the
+  dialog re-previews. The install goes through the existing settings-change review as every module change does; no new
+  review stage.
+- The dialog says in plain words what it reads, what it can send, where results arrive ("a message from Aiden in
+  Telegram") and when it first runs; Community reads "AI-audited, not checked by a person".
+- A recipe setting with no sensible default (Topic watch's topics) is asked in the dialog; every other setting has a
+  default.
+- **Connect, then back:** "Connect GitHub first" opens the setup flow with a return to the same recipe's dialog.
+- Progress (In review → Applying → Active) and an actionable error stay on the Library card if the dialog is closed.
 - Every line is classed:
   - **serious:** sends or posts as you, write/destructive tools, a service container image, secrets, code-host writes,
     money;
@@ -278,6 +288,10 @@ change. Then:
 - the dialog's state follows the existing "In review → Applying → Installed" chip.
 
 **Library page.**
+- Leads with **Ready to use** (recipes whose needs are connected), then outcome groups ("Start your day", "Stay on top
+  of code", "Never drop a follow-up", "Prepare for meetings"). Each card shows the outcome, a **sample of what you'll
+  receive** (`sample:` in the recipe's module.yaml, a few lines, required for official recipes), the apps it needs,
+  the publisher and tier, and the default schedule in words.
 - A new top-level entry in the Fleet section, **Library**, replaces Fleet → Modules → Browse.
 - Browse moves here, so there's one list.
 - Fleet → Modules keeps installed modules.
@@ -286,14 +300,28 @@ change. Then:
 - Settings → Modules (#1306) is out of scope beyond linking to the Library. Installing from the Library is the
   one-click part of #1306's intent.
 
+### 3b. Scheduled: one place for everything that runs on its own
+
+A **Scheduled** page (in the Tasks section) lists every installed recipe and every repeating task the owner made, in one
+list: name, schedule in words and time zone, next run, **last result** ("Sent you 4 PRs to review", "Nothing needed your
+attention", or the failure), and **Run now** (doesn't shift the schedule), **Change time** (the one English field) and
+**Pause**. A failed run shows what happened and the next action (Reconnect Google, Retry). It is a projection of existing
+Paperclip routine runs and kernel outcomes; no new store. The chat confirmation and each recipe message carry
+**Change time** and **Pause** actions that land on the same controls. Agent and module pages keep their routine rows for
+the fleet view.
+
+**First run.** The empty Aiden chat shows two example asks ("Every weekday at 9, list my overdue tasks", "What can you
+do?"), and Overdue tasks nudge works with no connection at all.
+
 ### 4. Plain-English schedules
 
 **`services/shared/schedule.ts`** (call: hand-written, no dependency, about 200 lines):
 - `parseSchedule(text, tz) → { crons: string[], words: string, perDay: number } | { error, examples }`;
 - `describeCron(cron) → words`. `cronText` moves here from `web/src/settings-format.ts`, so there's one describer.
 
-**Accepted input** (the 15-minute floor is checked on the union of all of a routine's cron lines, as the smallest gap
-between consecutive runs over a week, midnight included), case-insensitive, `at`, `on` and `,` optional:
+**Accepted input** (the 15-minute floor is checked on the union of all of a routine's cron lines by expanding them over a
+full leap-year cycle of minutes in UTC-agnostic local time, i.e. analytically per field rather than by sampling a week;
+the parser matches Paperclip's pinned scheduler semantics, and its tests assert that against the scheduler's matcher), case-insensitive, `at`, `on` and `,` optional:
 - `every day | weekday | weekend | <weekday list> [at <times>]`;
 - `every <N> minutes|hours [on weekdays] [between <h> and <h>]`;
 - `every hour`, `hourly`, `daily`, `weekly on <day>`;
@@ -358,9 +386,10 @@ between consecutive runs over a week, midnight included), case-insensitive, `at`
   lists catalog entries (recipes first) with tier, summary, needs and whether each is connected, and whether it's
   installed. The board's Library page and Aiden read the same projection.
 - **Trigger: the existing "connection set up" state** (per aiden-f6, the connect flows only mark the setup flow done).
-  - A board-server observer evaluates `flowDone` for each connection module on a timer and at startup, and records each
-    newly done one under a durable key (`library_suggested:<module>`, board store), so it fires once per connection,
-    survives restarts and works with the board closed.
+  - The board's existing `connected(module)` hook (`services/board/src/app.ts:329`) fires the suggestion at once; a
+    startup reconciliation over the one readiness predicate catches completions missed while the board was down. Each is
+    recorded under a durable key per recipe (`library_suggested:<recipe>`), so a recipe is suggested once, ever, across
+    connections.
   - For a new one with 2-3 fitting, not-installed recipes, it posts one message to Aiden's owner chat (as Aiden, not as
     the owner) listing them, each with a structured **Install** action that opens the Library's install dialog for that
     entry (`#/fleet/library?entry=<name>@<marketplace>`), plus "Not now". Nothing fits: no message.
@@ -408,6 +437,18 @@ between consecutive runs over a week, midnight included), case-insensitive, `at`
 2. **aidenhq-distro:** `/library` page generator, header link, `/modules` redirect. It merges after (1) graduates, since
    the page reads the official recipes from the graduated release. (0) and (2) may be one PR if (1) lands first; the
    order is index → product → site.
+
+## Review outcomes, round 2 (Codex: simplest architecture, mass-market UX)
+
+Taken: one kernel plan for permissions (board computes nothing); no `kind: recipe` auto-start exception, resume the exact
+routines on install; install pins the exact sha; reuse `connected()` plus a startup reconciliation; dedupe suggestions
+per recipe; a Scheduled page with last result, Run now, Change time, Pause and failure next steps; outcome-first Library
+with samples; connect-and-return; first-run example asks; Morning brief dropped (the existing daily brief covers it),
+Standup draft in its place; Topic watch asks its topics at install; parser checked analytically against the scheduler.
+
+Not taken: a CI-published catalog snapshot for the board (the board already reads the catalog compile builds; the site
+reads the index plus the graduated release, which is the snapshot). Dropping the AI review of install changes (the
+owner's standing rule: every module change goes through AI review).
 
 ## Review outcomes (builder check + Codex, 2026-11-28)
 
