@@ -25,3 +25,50 @@ test("task_recurring sends the schedule as written, and a refusal carries its ex
   assert.match(bad.error ?? "", /Try "every 15 minutes" or "every 30 minutes on weekdays/);
   assert.match(parse(await call("task_recurring", { issue: "WOR-1", action: "set" })).error ?? "", /set needs `schedule`/);
 });
+
+test("task_create with recurring.owner_words refuses before creating anything, and a retry finds the same task", async () => {
+  const COMMENT = "11111111-2222-4333-8444-555555555555";
+  const posts: string[] = [];
+  let boardCalls: { url: string; body: unknown }[] = [];
+  let refuse = false;
+  const existing = { id: "old", identifier: "WOR-7", title: "GitHub digest", status: "todo", description: `Summarise.\n\n<!-- source:owner-words:${COMMENT} -->`, assigneeUserId: "owner" };
+  const handler = (req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      const url = req.url ?? "";
+      const send = (x) => (res.setHeader("content-type", "application/json"), res.end(JSON.stringify(x)));
+      if (req.method === "POST") posts.push(url);
+      if (url === "/api/agents/me") return send({ id: "me", name: "Aiden" });
+      if (url.endsWith("/agents")) return send([]);
+      if (req.method === "GET" && url.includes("/issues?")) return send(url.includes(COMMENT) ? [existing] : []);
+      send({});
+    });
+  };
+  const board = async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c);
+    boardCalls.push({ url: req.url, body: JSON.parse(Buffer.concat(chunks).toString() || "{}") });
+    if (refuse && req.url === "/internal/recurring/chat") return res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: "no schedule in the owner's message" }));
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(req.url === "/internal/recurring/chat" ? { schedule: { words: "Mon–Fri at 8:00 AM" } } : { identifier: "WOR-7", schedule: { words: "Mon–Fri at 8:00 AM", nextRunAt: "2026-12-01T04:00:00Z" } }));
+  };
+  const ask = { title: "GitHub digest", description: "Summarise my open PRs.", marker: "ignored:marker", recurring: { owner_words: COMMENT } };
+  const { call } = bridge({ handler, board, agents: { me: { key: "chief-of-staff", roles: ["board-writer"] } } });
+
+  refuse = true;
+  assert.match(parse(await call("task_create", ask)).error ?? "", /no schedule in the owner's message/);
+  assert.deepEqual(posts, [], "nothing was created");
+
+  refuse = false;
+  boardCalls = [];
+  const res = parse(await call("task_create", ask));
+  assert.ok(res.out, JSON.stringify(res));
+  const out = res.out;
+  assert.equal(out.identifier, "WOR-7");
+  assert.equal(out.deduplicated, true, "the message id is the marker: a retry returns the same task");
+  assert.deepEqual(out.schedule, { words: "Mon–Fri at 8:00 AM", nextRunAt: "2026-12-01T04:00:00Z" });
+  assert.deepEqual(out.actions, ["Change time", "Pause"]);
+  assert.deepEqual(boardCalls.map((c) => c.url), ["/internal/recurring/chat", "/internal/issues/WOR-7/recurring-chat"]);
+  assert.deepEqual(boardCalls[1]!.body, { comment_id: COMMENT });
+  assert.match(parse(await bridge({ handler, board, agents: { me: { key: "scout", roles: [] } } }).call("task_create", ask)).error ?? "", /board-writer role/);
+});

@@ -29,6 +29,9 @@ export const RecurringSchema = z.discriminatedUnion("action", [
   z.object({ action: z.enum(["pause", "resume", "stop", "run_now"]) }).strict(),
 ]);
 
+/** The owner's chat message a schedule is read from (Aiden's `task_create` `recurring.owner_words`): its comment id. */
+export const OwnerWordsSchema = z.object({ comment_id: z.string().min(1).max(100) }).strict();
+
 // ------------------------------------------------------------------ schedule
 
 /** A schedule's text as cron lines and words, or a 400 that names the reason and gives two examples that work. */

@@ -19,7 +19,8 @@ import { liveActivity, type SessionSources } from "./live-activity.js";
 import { cachedActivity, lastRunsOf, liveRunsOf, makeRuns, pastRunsOf, type LiveRun, type Work } from "./runs.js";
 import { agentsView, roster, runTasks, workingOn, type RunContext, type TaskRef, type Working } from "./activity.js";
 import { type TimeFormat, timeFormatOf } from "./clock.js";
-import { ROUTINE_PREFIX, RecurringSchema, changeRecurring, recurringView } from "./recurring.js";
+import { OwnerWordsSchema, ROUTINE_PREFIX, RecurringSchema, changeRecurring, recurringView } from "./recurring.js";
+import { findSchedule } from "./schedule.js";
 import { ScheduleSchema, scheduleMove } from "./scheduled-moves.js";
 import { moveStale, staleTasks } from "./stale.js";
 import { AddAgentSchema, BadRequest, BRIEF_LABEL, CreateSchema, HandOverSchema, PassSchema, isSystemNote, UpdateSchema, assignees, buildBoard, inColumns, closedAt, commentView, displayText, executorOf, isWork, onMyDay, openrouterEngine, paperclipUpdate, replyTarget, toCard, workCard, type Assignee, type WorkCard } from "./board.js";
@@ -1257,6 +1258,32 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     return { identifier: issue.identifier, recurring };
   }
 
+  /**
+   * Aiden's `task_create` with `recurring.owner_words`: the schedule comes only from the owner's own chat message (the one the
+   * original-message check accepts), read by the parser here, never from what the agent says it was.
+   */
+  async function ownerSchedule(req: IncomingMessage, body: unknown) {
+    const cos = await requireAgentTool(req, "task_create", "board-writer");
+    const { comment_id } = parse(OwnerWordsSchema, body);
+    const { me } = await context();
+    try {
+      const { comment } = await chiefChatMessage(cos.id, comment_id, me);
+      const found = findSchedule(relayableWords(comment, me), timeFormat());
+      if (!found) throw new HttpError(400, "no schedule in the owner's message: ask them when it should run, e.g. \"every weekday at 8am\"");
+      return found;
+    } catch (err) {
+      throw err instanceof Refused ? new HttpError(403, err.message) : err;
+    }
+  }
+  async function recurringFromChat(ref: string, req: IncomingMessage, body: unknown) {
+    const { text, parsed } = await ownerSchedule(req, body);
+    const { ctx, issue } = await editableIssue(ref);
+    const have = store.recurring(issue.id);
+    // The comment's id is the idempotency key: a retry finds the repeat already made.
+    const recurring = have?.schedule === text ? recurringView(have, await pc.routine(have.routineId).catch(() => undefined), timeFormat()) : await changeRecurring(pc, store, { me: ctx.me, labels: ctx.labels, assistant: ctx.assignees.find((a) => a.kind === "assistant")?.key }, issue, { action: "set", schedule: text, repos: [] }, opts.timezone, timeFormat(), log);
+    return { identifier: issue.identifier, schedule: { words: parsed.words, nextRunAt: recurring?.nextRunAt ?? null }, recurring };
+  }
+
   // The tasks bridge (agents' tools, with the agent's own credential) and the runner (its key), behind the internal token.
   const internal: typeof routes = [
     // Fleet tools of the Chief of Staff: the kernel's caller assertion names the caller, who must be the CoS.
@@ -1451,6 +1478,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     // Board changes are the Researcher's (board-writer), through the tasks bridge with its own credential.
     { method: "POST", path: /^\/internal\/issues\/([^/]+)\/schedule$/, handle: async (m, body, _u, req) => agentSchedule(dec(m[1]!), body, req) },
     { method: "POST", path: /^\/internal\/stale$/, handle: async (_m, _b, _u, req) => staleForBrief(req) },
+    // Aiden's recurring chat requests: the schedule is checked before the task exists, then set on it (task_create's `recurring.owner_words`).
+    { method: "POST", path: /^\/internal\/recurring\/chat$/, handle: async (_m, body, _u, req) => { const { parsed } = await ownerSchedule(req, body); return { schedule: { words: parsed.words } }; } },
+    { method: "POST", path: /^\/internal\/issues\/([^/]+)\/recurring-chat$/, handle: async (m, body, _u, req) => recurringFromChat(dec(m[1]!), req, body) },
     { method: "POST", path: /^\/internal\/issues\/([^/]+)\/recurring$/, handle: async (m, body, _u, req) => (await requireAgentTool(req, "task_recurring", "board-writer"), recurringChange(dec(m[1]!), body)) },
     { method: "POST", path: /^\/internal\/issues\/([^/]+)\/merge$/, handle: async (m, body, _u, req) => (await requireAgentTool(req, "task_merge", "board-writer"), merge(dec(m[1]!), body)) },
     {

@@ -808,6 +808,23 @@ const keyOf = (a: Json) => (a.metadata?.setupKey ?? "").replace(/^aidenhq:/, "")
 // An Engineer (setup marks it runnerEngine in its metadata): code work goes to it with a brief.
 const isRunner = (a: Json) => a.metadata?.runnerEngine === true;
 
+/**
+ * `recurring: { owner_words: <the owner's chat message id> }` on task_create: the board reads the schedule out of that message itself
+ * (never from what the agent says it said) and refuses before anything is created when there is none; `set` makes the task repeat.
+ * The message id is the task's marker, so a retry finds the same task and the same repeat.
+ */
+async function chatSchedule(recurring: Json, assignee: unknown) {
+  await requireRole("board-writer", "make a task recurring");
+  if (assignee) throw new Error("a recurring chat request is the owner's own task: leave `assignee` out");
+  const id = String(recurring?.owner_words ?? "").trim();
+  if (!/^[A-Za-z0-9._-]{8,100}$/.test(id)) throw new Error("recurring.owner_words is the id of the owner's chat message");
+  await boardApi("/internal/recurring/chat", { comment_id: id });
+  return {
+    marker: `owner-words:${id}`,
+    set: async (identifier: string) => ({ ...(await boardApi(`/internal/issues/${issueRef(identifier)}/recurring-chat`, { comment_id: id })), actions: ["Change time", "Pause"] }),
+  };
+}
+
 const issueRef = (v: Json) => {
   const s = String(v ?? "").trim();
   if (!/^[A-Za-z0-9-]{1,64}$/.test(s)) throw new Error("invalid issue id or identifier");
@@ -1388,13 +1405,14 @@ const TOOLS: Record<string, Tool> = {
   },
   task_create: {
     description:
-      "Create a Paperclip task, idempotent per `marker` (the same marker returns the same task, `deduplicated: true`). Put the source and reason in the description. Without `assignee` it goes to the owner's board: only for what the owner must read. A step to take (a command, a click, a sign-in) goes to the agent that can take it, or to the Fleet Steward. Work for an agent (a fix, a follow-up, your own log) names its `assignee`, yourself included; `status: backlog` parks it. Work for a graded agent names its `deliverable` (kind none for a log or a question).",
+      "Create a Paperclip task, idempotent per `marker` (the same marker returns the same task, `deduplicated: true`). Put the source and reason in the description. Without `assignee` it goes to the owner's board: only for what the owner must read. A step to take (a command, a click, a sign-in) goes to the agent that can take it, or to the Fleet Steward. Work for an agent (a fix, a follow-up, your own log) names its `assignee`, yourself included; `status: backlog` parks it. Work for a graded agent names its `deliverable` (kind none for a log or a question). A recurring job the owner asked for in chat: `recurring.owner_words` with their message's id (the board reads the schedule from their own words, checks it before the task exists, and the same message always gives the same task); it returns `schedule` (in words and the next run) to confirm to them.",
     inputSchema: {
       type: "object",
       properties: {
         title: { type: "string" },
         description: { type: "string", description: "markdown" },
-        marker: { type: "string", description: "stable dedup key, e.g. brief:2026-10-05" },
+        recurring: { type: "object", description: "make it a repeating task from the owner's chat message", properties: { owner_words: { type: "string", description: "the id of the owner's message that names the schedule (the comment id in your chat)" } }, required: ["owner_words"], additionalProperties: false },
+        marker: { type: "string", description: "stable dedup key, e.g. brief:2026-10-05 (a recurring request uses its message id instead)" },
         labels: { type: "array", items: { type: "string" } },
         priority: { type: "string", enum: PRIORITIES },
         assignee: { type: "string", description: "an agent's key or name (fleet_catalog, task_team) instead of the owner; wakes it" },
@@ -1409,9 +1427,12 @@ const TOOLS: Record<string, Tool> = {
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    run: async ({ title, description, marker, labels, priority, assignee, project, status, dedupe_closed, related_markers, deliverable, rubric }: Args) => {
+    run: async ({ title, description, marker, labels, priority, assignee, project, status, dedupe_closed, related_markers, deliverable, rubric, recurring }: Args) => {
       if (!COMPANY()) throw new Error("no company for this agent");
-      const m = String(marker).trim().replace(/^(source:)+/, ""); // agents sometimes include the prefix
+      // A recurring request: its schedule is checked first, so a refusal creates nothing, and its message id is the marker.
+      const chat = recurring ? await chatSchedule(recurring, assignee) : undefined;
+      const done = async (task: Json) => (chat ? { ...task, ...(await chat.set(task.identifier)) } : task);
+      const m = chat?.marker ?? String(marker).trim().replace(/^(source:)+/, ""); // agents sometimes include the prefix
       if (!/^[A-Za-z0-9:._\/-]{3,200}$/.test(m)) throw new Error("invalid marker");
       let assigneeAgent, target, origin = "", warning;
       const g = grant();
@@ -1450,7 +1471,7 @@ const TOOLS: Record<string, Tool> = {
               warning = [warning, `source ${m} was not recorded on ${existing.identifier ?? existing.id}: ${who} filed it, so ask ${who} to record it (task_update) before this thread's answer needs it`].filter(Boolean).join(" ");
             }
           }
-          return { ...(await brief(existing)), deduplicated: true, ...(warning ? { warning } : {}), ...(grade && k === m && OPEN_STATUSES.split(",").includes(existing.status) ? await fileGrade(existing.id, grade) : {}) };
+          return done({ ...(await brief(existing)), deduplicated: true, ...(warning ? { warning } : {}), ...(grade && k === m && OPEN_STATUSES.split(",").includes(existing.status) ? await fileGrade(existing.id, grade) : {}) });
         }
       }
       // A new filing only: an existing task returned above is a retry, not a new PR, so the instance-repo refusal never blocks it.
@@ -1474,9 +1495,9 @@ const TOOLS: Record<string, Tool> = {
         body.assigneeUserId = owner;
       }
       const i = await api("POST", `/api/companies/${encodeURIComponent(COMPANY())}/issues`, body);
-      if (i.deduplicated) return { ...(await brief(i)), deduplicated: true, ...(warning ? { warning } : {}) };
+      if (i.deduplicated) return done({ ...(await brief(i)), deduplicated: true, ...(warning ? { warning } : {}) });
       const graded = await fileGrade(i.id, grade);
-      return { ...(await brief(i)), deduplicated: false, ...graded, ...(warning ? { warning } : {}) };
+      return done({ ...(await brief(i)), deduplicated: false, ...graded, ...(warning ? { warning } : {}) });
     },
   },
   task_team: {
