@@ -59,7 +59,7 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
   }
 
   /** The recipients of a reply-all to `m`, nobody twice, never the sender's own addresses: its sender (or Reply-To) and everyone it
-   *  went to; when the anchor is our own mail, the people it went to. */
+   *  went to; when the anchor is our own mail, the people it went to (prepare adds the owner when that leaves nobody). */
   function recipients(m: GmailMessage, mine: Set<string>): { to: string[]; cc: string[] } {
     const sent = (m.labelIds ?? []).includes("SENT");
     const first = new Set(sent ? mailboxesIn(header(m, "To")) : mailboxesIn(header(m, "Reply-To") || header(m, "From")));
@@ -88,6 +88,8 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
     const subject = /^re:/i.test(subject0) ? subject0 : `Re: ${subject0 || "(no subject)"}`;
     const msgId = header(m, "Message-ID") ?? "";
     const { to, cc } = recipients(m, new Set([address, account.toLowerCase(), from.toLowerCase()]));
+    // The owner's own mail to the agent alone (nobody else on it): the agent answers the owner.
+    if (!to.length && as === "agent" && fromOwner(m)) to.push(account.toLowerCase());
     if (!to.length) throw new SummonError(422, "nobody to reply to");
     if (to.length + cc.length > MAX_RECIPIENTS) throw new SummonError(422, `more than ${MAX_RECIPIENTS} recipients`);
     const name = (as === "agent" ? who.name ?? str((b.agent as Json | undefined)?.name, 200) : who.name) ?? undefined;
