@@ -319,9 +319,11 @@ do?"), and Overdue tasks nudge works with no connection at all.
 - `parseSchedule(text, tz) → { crons: string[], words: string, perDay: number } | { error, examples }`;
 - `describeCron(cron) → words`. `cronText` moves here from `web/src/settings-format.ts`, so there's one describer.
 
-**Accepted input** (the 15-minute floor is checked on the union of all of a routine's cron lines by expanding them over a
-full leap-year cycle of minutes in UTC-agnostic local time, i.e. analytically per field rather than by sampling a week;
-the parser matches Paperclip's pinned scheduler semantics, and its tests assert that against the scheduler's matcher), case-insensitive, `at`, `on` and `,` optional:
+**Accepted input** (the 15-minute floor is checked exactly, not by sampling: the times of day a routine's cron lines can
+fire are the union of their minute × hour fields, at most 1,440 values, and the smallest gap between consecutive ones,
+wrapping past midnight, must be at least 15 minutes; day fields never bring two runs closer within a day. The parser
+emits only cron Paperclip's pinned scheduler reads the same way, and its tests check the acceptance cases against that
+matcher), case-insensitive, `at`, `on` and `,` optional:
 - `every day | weekday | weekend | <weekday list> [at <times>]`;
 - `every <N> minutes|hours [on weekdays] [between <h> and <h>]`;
 - `every hour`, `hourly`, `daily`, `weekly on <day>`;
