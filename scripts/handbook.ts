@@ -137,11 +137,12 @@ export function laneHandbook(cfg: Obj, a: Obj, opts: { repo: string; instanceDir
   return readInstructions(cfg, a, opts) + profileSection(cfg) + UNTRUSTED_SECTION + promptParts(cfg, a, { ...opts, lane: true }).map(([, t]) => t).join("");
 }
 
-/** `compile --sizes`: bytes per handbook part per crew agent, largest handbook first. A local report. */
+/** `compile --sizes`: bytes per handbook part per crew agent, largest handbook first, and its size for each kind of run. A local report. */
 export function sizesReport(cfg: Obj, opts: { repo: string; instanceDir?: string; engines?: unknown }) {
   const rows = Object.entries<Obj>(cfg.agents ?? {}).filter(([, a]) => a.profile === "crew").map(([key, a]) => {
     const parts = handbookParts(cfg, key, a, { ...opts, fleetIssues: "WOR-0" });
-    return { key, total: parts.reduce((n, [, t]) => n + Buffer.byteLength(t), 0), parts };
+    const text = parts.map(([, t]) => t).join("");
+    return { key, total: Buffer.byteLength(text), runs: RUNS.map((r) => `${r} ${Buffer.byteLength(forRun(text, r))}`).join(", "), parts };
   }).sort((x, y) => y.total - x.total);
-  return rows.map(({ key, total, parts }) => `${key} ${total}\n${parts.map(([id, t]) => `  ${String(Buffer.byteLength(t)).padStart(6)}  ${id}`).join("\n")}`).join("\n");
+  return rows.map(({ key, total, runs, parts }) => `${key} ${total} (${runs})\n${parts.map(([id, t]) => `  ${String(Buffer.byteLength(t)).padStart(6)}  ${id}`).join("\n")}`).join("\n");
 }

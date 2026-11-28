@@ -62,6 +62,8 @@ export type Clones = {
   may: (module: string, repo: string) => boolean;
 };
 const MAX_CLONES = 5;
+/** The handbook a session started with, in its engine home (not in the engine's reset list). */
+const FROZEN_HANDBOOK = ".handbook-frozen.md";
 /** Jobs one Codex session serves on a task before the next starts fresh (its handbook is frozen for the session). */
 const MAX_SESSION_JOBS = 20;
 /** The in-box `aidenhq`'s exit code when the kernel or the code host can't answer now (a 5xx, or unreachable). */
@@ -121,17 +123,20 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     const workspace = join(root, job.identifier);
     const state = engineState(cfg, a.engine, `${job.agent}/${job.task}`, a.skills, stateNeed);
     if (!state) throw new JobError(400, "no-engine-home", `the ${a.engine} engine keeps no state folder, so the job can't have its own home`);
-    // The session to resume, or none: the handbook is written only when a session starts, so Codex never sees it change under a
-    // running session (a changed instructions file is appended to its history again, whole). Memory, rules and deploys take
-    // effect at the next session, which MAX_SESSION_JOBS bounds.
+    // The session to resume, or none. A session's handbook is frozen: the text its first job placed is kept beside the engine home's
+    // (the reset clears AGENTS.md every launch) and placed again, byte for byte, for each resumed job, because Codex appends a
+    // changed instructions file to the session's history again, whole. Memory, rules and deploys take effect at the next session,
+    // which MAX_SESSION_JOBS bounds.
     const resumed = job.fresh ? undefined : lastSession(job.agent, job.task, a.engine);
-    const file = join(state, "AGENTS.md");
-    if (!resumed || !existsSync(file)) {
+    const frozen = join(state, FROZEN_HANDBOOK);
+    let book = resumed && existsSync(frozen) ? readFileSync(frozen, "utf8") : undefined;
+    if (book === undefined) {
       // The agent's compiled handbook for this kind of run is the engine's instructions file (what Paperclip delivered to crew runs).
-      const book = handbook(job.agent, runOf(db, job.id));
+      book = handbook(job.agent, runOf(db, job.id));
       if (!book) throw new JobError(500, "no-handbook", `agent ${job.agent} has no compiled handbook (config/handbooks; apply writes it)`);
-      writeFileSync(file, book, { mode: 0o600 });
+      writeFileSync(frozen, book, { mode: 0o600 });
     }
+    writeFileSync(join(state, "AGENTS.md"), book, { mode: 0o600 });
     const token = mintToken(secret("gateway_job_secret"), { kind: "job", job: job.id, agentId: job.agent, issueId: job.task, ttlMs: session ? SESSION_TOKEN_TTL_MS : (cfg.timeout_minutes + 60) * 60_000 }, now());
     // The box's connections: exactly what this job's token resolves to (its frozen authority), never the grants table.
     const tools = (await whoami(token)).tools;

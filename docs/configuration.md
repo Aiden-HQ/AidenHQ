@@ -143,8 +143,11 @@ outcomes:
   (`connection.tool` granted), `roles`, `modules` (enabled) and `fields` (an agent field: `true` means set and not false,
   anything else equal): every `when` test holds and no `unless` test. Ordered first, normal, last, then by module, then id.
   `lane: true` adds it to the fast chat lane's prompt too. A section that serves only some agents says so in `when`.
-  A section is always in the handbook; what an agent needs only for some work is a skill (below), which its engine
-  reads natively from the job's engine home.
+  A section is in the handbook of every kind of run unless its first line (after the `## ` heading) is `<!-- runs: task routine -->`:
+  then only those runs get it (`task`: a chat, a delegation or any other task; `routine`: a routine's run; `heartbeat`: a
+  heartbeat routine's). Any `## ` section of a handbook or prompt file takes the line (the chief of staff's Chat, Delegating,
+  Daily brief and Heartbeats do); setup writes `config/handbooks/<agent id>.<run>.md` for each, and Paperclip shows the whole
+  text. What an agent needs only for some work is a skill (below), which its engine reads natively from the job's engine home.
 - `skills/<name>/SKILL.md` in a module: a skill in Codex's format (`name`, which is its folder's name, and a one-line
   `description`), with id `<module>.<name>`. An agent gets exactly the skills it lists: its effective list is
   `(skills ∪ overrides.agents.<key>.skills.add) − overrides.agents.<key>.skills.remove`, the one override shape for every
@@ -155,8 +158,8 @@ outcomes:
   home; at every apply, setup imports crew agents' skills into Paperclip (copied into its managed skills root under
   `<data>/paperclip/instances/default/skills/<company id>/`) and sets each crew agent's to exactly its list. Two crew
   skills of one name fail the apply.
-  `node scripts/compile.ts --sizes` prints each crew agent's handbook bytes per section (`scripts/handbook.ts`) and
-  writes nothing.
+  `node scripts/compile.ts --sizes` prints each crew agent's handbook bytes per section and per kind of run
+  (`scripts/handbook.ts`) and writes nothing.
 - Disabling a module pauses its agents and routines; nothing is deleted.
 - **`teammate:`** marks an agent the owner sees by name (a product agent in its `AGENTS.md` frontmatter, a local agent in its
   `module.yaml` entry); an agent without one is hidden staff. `{ job, sample, staff?, controls?, face?, first? }`:

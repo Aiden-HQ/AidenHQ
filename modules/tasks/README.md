@@ -16,6 +16,11 @@ The `paperclip_tasks` connection (22 read, 23 write).
 - Read: `task_current`, `task_get`, `task_search`, `task_list`, `task_team`, `task_comments`, `task_files`,
   `task_approvals`, `fleet_status`, `fleet_costs`, `fleet_catalog`, `handbook_read`, `advisor_ask`, `fanout_map`,
   `memory_note` and more.
+- Reads keep a run's prompt small. `task_get`, `task_comments`, `fleet_status` (and the Fleet Steward's `fleet_generation_status`)
+  answer a repeat read in the same job whose result has not changed with "unchanged since <time>"; `full: true` reads it
+  again, and `task_comments` takes `since` for the comments after the last one read. `task_list`, `fleet_status`,
+  `notify_recent` and apps-mcp's `warehouse_query` answer about 4k characters of whole rows or entries, with a `more` note
+  naming the `cursor` (`before` for `notify_recent`) of the next page; `fleet_status` takes `full: true` for the whole reply.
 - Write: `task_create`, `task_delegate`, `task_comment`, `task_update`, `task_finish`, `task_wait`, `task_block`,
   `task_cancel`, `task_schedule`, `task_recurring`, `fleet_control` and more.
 - By default crew agents hold `task_wait`, `advisor_ask` (with `model-tools`) and `memory_note` (with `memory`).
