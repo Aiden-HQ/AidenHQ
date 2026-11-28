@@ -1447,7 +1447,9 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   function hold(w: { runKey: string; agentId: string | null; runId: string | null; issueId: string | null; perpetual: boolean; kind?: string; component?: string }, usd: number, model: string): { key: string; usd: number } {
     const who = { rev: null, kind: "agent", component: "agent", ...w } as unknown as Caller;
     const key = `hold:${randomUUID()}`;
-    const r = reserve(who, now(), key, model, usd, 0, 0);
+    // Bounded by the room the tightest limit has left (room(): `usd` as output at a micro-dollar each), so the engine's budget never
+    // exceeds what the limits allow.
+    const r = reserve(who, now(), key, model, 0, 1e-6, Math.round(usd * 1e6));
     if ("over" in r) { void tell(who, r.over); throw fail(402, "cap_reached", `spend cap reached (${r.over.scope})`, { scope: r.over.scope }); }
     if ("busy" in r) throw fail(503, "spend_held", "the rest of the spend limit is held by calls in flight; try again shortly", { scope: r.busy.scope });
     return { key, usd: r.usd };

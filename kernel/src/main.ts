@@ -511,7 +511,7 @@ let meterGateway: MeterGateway | undefined;
 const meter = createMeter({ db: records.db, cfg: sandbox, gateway: () => meterGateway, log });
 const jobs = createJobs({
   db: records.db, cfg: sandbox, log, facts, agentKey, boxWrap: BOX_EXEC_WRAP, onEnd: (id) => boxes?.ended(id), mayDispatch, stateNeed: (e, episode) => warnStateNeed(e, episode),
-  budget: (id) => meter.budget(id), onTurn: (id) => meter.turn(id),
+  budget: (id) => meter.budget(id), onTurn: (id) => meter.turn(id), beforeEnd: (id) => meter.end(id),
   cp: {
     task: async (id) => { const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`); return r.ok ? ((await r.json()) as never) : undefined; },
   },

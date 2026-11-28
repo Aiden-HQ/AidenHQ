@@ -443,9 +443,9 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     launch,
     /** admission.ts recover: an abandoned launch's box goes (a launcher that can't answer throws). */
     release,
-    /** jobs.ts onEnd: the job is over, its hold settles and its box goes. */
+    /** jobs.ts onEnd: the job is over, its box goes (its hold settled at its end, jobs.ts beforeEnd; a lost one's here). */
     ended: (id: string) => {
-      try { meter?.end(id); } catch (e) { log("couldn't settle a job's hold", { job: id, err: (e as Error).message }); }
+      try { meter?.sweep(); } catch (e) { log("couldn't settle a job's hold", { job: id, err: (e as Error).message }); }
       void release(id).catch((e: Error) => log("couldn't release a job's computer", { job: id, err: e.message }));
     },
     tend,

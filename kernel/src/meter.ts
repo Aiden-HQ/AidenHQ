@@ -14,7 +14,7 @@ import { readEngines, type SandboxConfig } from "./sandbox.ts";
 
 /** What a job may spend before it settles (an API-equivalent estimate on a plan). */
 export const METERED_HOLD_USD = 10;
-/** The budget the engine gets over its hold: its own accounting can trail the result's by a little. */
+/** The headroom over the expected spend the engine's budget gets (its own accounting can trail the result's): the hold covers it. */
 export const HEADROOM = 1.2;
 /** Metered jobs at once (sessions apart: their own max_parallel bounds them), so plan calls through the gateway (an advisor) still go. */
 export const METERED_JOBS_MAX = 2;
@@ -45,7 +45,7 @@ export function createMeter({ db, cfg, gateway, log, holdUsd = METERED_HOLD_USD 
     const g = gateway();
     if (!g) throw new JobError(503, "meter-unavailable", "the model gateway isn't up yet; the job starts on the next tick");
     let h;
-    try { h = g.hold(who, holdUsd, model); } catch (e) {
+    try { h = g.hold(who, holdUsd * HEADROOM, model); } catch (e) {
       const err = e as { status?: number; type?: string; message: string };
       throw new JobError(err.status === 402 ? 429 : 503, err.status === 402 ? "over-cap" : "spend-held", err.message);
     }
@@ -64,9 +64,10 @@ export function createMeter({ db, cfg, gateway, log, holdUsd = METERED_HOLD_USD 
     if (!r?.hold || !g) return false;
     const h = JSON.parse(r.hold) as Hold;
     const u = at(h, r);
-    if (db.prepare("UPDATE jobs SET hold = NULL WHERE id = ? AND hold = ?").run(id, r.hold).changes !== 1) return false;
+    // The ledger first, then the row's reference: a crash between them leaves the hold findable, and a second settle of a row the
+    // ledger already closed `ok` is a no-op there (all of this runs without an await, so nothing interleaves in this process).
     g.settleHold(h.key, u === "zero" ? { input: 0, cached: 0, output: 0, costUsd: 0, model: h.model } : u && { input: u.input, cached: u.cached, output: u.output, costUsd: u.cost ?? 0, model: h.model });
-    return true;
+    return db.prepare("UPDATE jobs SET hold = NULL WHERE id = ? AND hold = ?").run(id, r.hold).changes === 1;
   }
   /** What the run used since the hold was taken, when it reported a result since; else undefined (the hold stands). */
   const since = (h: Hold, r: Record<string, string | null>): Usage | undefined => {
@@ -87,10 +88,10 @@ export function createMeter({ db, cfg, gateway, log, holdUsd = METERED_HOLD_USD 
     hold(job: { id: string; agent: string; task: string; perpetual: boolean; model: string }) {
       return take(job.id, { runKey: `job:${job.id}`, agentId: job.agent, runId: job.id, issueId: job.task, perpetual: job.perpetual }, job.model, usageOf({})).usd;
     },
-    /** The budget a started run gets: its hold with headroom (none: not metered). */
+    /** The budget a started run gets: its whole hold, headroom included, which the spend limits' room bounded (none: not metered). */
     budget(id: string): number | undefined {
       const h = row(id)?.hold;
-      return h ? Math.round((JSON.parse(h) as Hold).usd * HEADROOM * 100) / 100 : undefined;
+      return h ? Math.floor((JSON.parse(h) as Hold).usd * 100) / 100 : undefined;
     },
     /** A launch that never started its run: its hold goes back whole. */
     release(id: string) {
@@ -119,15 +120,17 @@ export function createMeter({ db, cfg, gateway, log, holdUsd = METERED_HOLD_USD 
       }
     },
     /**
-     * A job ended (boxes.ts ended, and the start-up pass for jobs that ended while no kernel followed them): its hold settled at
+     * A job ended (jobs.ts, before its job.ended fact reads the ledger; and the start-up pass for jobs that ended while no kernel
+     * followed them): its hold settled at
      * the cost since it was taken, at the hold without a result, at nothing when it never started. A run whose vendor error (its
      * CLI's own error result, kept apart from the agent's final words, which any input can shape) is the provider's plan limit or a
      * lost sign-in pauses the provider (once: the gateway's pause is idempotent). Free text is never classified.
      */
     end(id: string) {
       const r = row(id);
-      if (!r?.hold || r.state === "admitted" || r.state === "running") return;
-      if (!settle(id, (h, rr) => (rr.log ? since(h, rr) : "zero"))) return;
+      if (!r) return;
+      if (r.hold) settle(id, (h, rr) => (rr.log ? since(h, rr) : "zero"));
+      // Whether or not a hold was left (a session's failed turn settled at its result), the vendor's own error decides a pause.
       if (!r.vendor_error) return;
       try {
         const k = gateway()?.classify(r.vendor_error);
@@ -138,7 +141,7 @@ export function createMeter({ db, cfg, gateway, log, holdUsd = METERED_HOLD_USD 
     },
     /** Every ended job whose hold is still on its row (it ended while no kernel, or no gateway, could settle it). */
     sweep() {
-      for (const { id } of db.prepare("SELECT id FROM jobs WHERE hold IS NOT NULL AND state NOT IN ('admitted', 'running')").all() as { id: string }[]) this.end(id);
+      for (const { id } of db.prepare("SELECT id FROM jobs WHERE hold IS NOT NULL AND state NOT IN ('admitted', 'running')").all() as { id: string }[]) settle(id, (h, rr) => (rr.log ? since(h, rr) : "zero"));
     },
   };
 }

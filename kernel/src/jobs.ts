@@ -199,7 +199,9 @@ const DDL = `CREATE TABLE IF NOT EXISTS jobs (
   box TEXT, session TEXT, offset INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, exit INTEGER, final TEXT NOT NULL DEFAULT '',
   why TEXT NOT NULL DEFAULT '{}', usage TEXT, progress TEXT NOT NULL DEFAULT '{}', ended INTEGER, full_prompt TEXT, resumed INTEGER)`;
 
-export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => true }: {
+export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => true, beforeEnd = () => {} }: {
+  /** A run is over, before its job.ended fact reads the ledger: a metered job's hold settles (meter.ts end). */
+  beforeEnd?: (id: string) => void;
   /** A metered job's budget (meter.ts: its hold with headroom), passed on to its engine; undefined for any other job. */
   budget?: (id: string) => number | undefined;
   /** A run reported a result's cost (an engine that calls its vendor itself): a session's turn settles (meter.ts turn). False: no
@@ -367,7 +369,6 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       }
       if (got.offset === offset) return;
       offset = got.offset;
-      let costed = false;
       for (const e of got.events) {
         if (e.t === "session" && typeof e.id === "string" && SESSION.test(e.id)) session = e.id;
         if (e.t === "final" && typeof e.text === "string") final = e.text;
@@ -380,8 +381,14 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         }
         if (e.t === "usage") {
           for (const k of ["input", "cached", "output"] as const) usage[k] += Number.isFinite(e[k]) && e[k] > 0 ? e[k] : 0;
-          if (Number.isFinite(e.cost_usd) && e.cost_usd >= 0) (usage.cost += e.cost_usd), (usage.n += 1), (costed = true);
           usage.seen = true;
+          // Each result's cost settles a session's turn on its own (a paid turn and the idle marker read together stay two turns);
+          // no room for the next one stops the job.
+          if (Number.isFinite(e.cost_usd) && e.cost_usd >= 0) {
+            (usage.cost += e.cost_usd), (usage.n += 1);
+            save();
+            if (!onTurn(id) && !cancelled) (cancelled = true), kill();
+          }
         }
         if (e.t === "progress") {
           const steps = STEPS(e.steps);
@@ -396,8 +403,6 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         }
       }
       save();
-      // A result's cost settles a session's turn; no room for the next one stops the job.
-      if (costed && !onTurn(id) && !cancelled) (cancelled = true), kill();
       bump(id);
     };
     const kill = () => {
@@ -439,6 +444,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         }
       }
       ending ??= end();
+      // A metered job's hold settles first, so its job.ended fact counts what it spent.
+      try { beforeEnd(id); } catch (e) { log("couldn't settle a job's hold at its end", { job: id, err: (e as Error).message }); }
       const { state, exit, lastMessage } = ending;
       // The end and its fact in one transaction: if the fact can't be written the run stays running and the next tick tries again.
       try {

@@ -109,7 +109,7 @@ async function host(t, { metered = false } = {}) {
   // Its classify calls everything a plan limit: only a vendor error may ever reach it.
   const paused = [];
   const meter = gw ? createMeter({ db, cfg, gateway: () => ({ hold: gw.hold, settleHold: gw.settleHold, classify: (text) => ({ kind: "quota", text }), pause: (kind) => void paused.push(kind) }), log: () => {} }) : undefined;
-  const jobs = createJobs({ db, cfg, cp: {}, mayDispatch: () => false, log: () => {}, boxWrap: 'exec "$@"', onEnd: (id) => boxes.ended(id), ...(meter ? { budget: (id) => meter.budget(id), onTurn: (id) => meter.turn(id) } : {}) });
+  const jobs = createJobs({ db, cfg, cp: {}, mayDispatch: () => false, log: () => {}, boxWrap: 'exec "$@"', onEnd: (id) => boxes.ended(id), ...(meter ? { budget: (id) => meter.budget(id), onTurn: (id) => meter.turn(id), beforeEnd: (id) => meter.end(id) } : {}) });
   const jobTools = createJobTools({ db, secret: () => secret("gateway_job_secret"), engines: () => ["wait", "wait2"] });
   // The task's text and a grant on acme/*; the box, faked: its `aidenhq clone` lands, finds a clone there already (the
   // in-box test skips it), is refused, or finds the code host down until it comes back.
@@ -161,7 +161,7 @@ test("engine-claude settles once: a run whose claude reports total_cost_usd 0.42
   assert.equal(job.state, "running");
   const acquire = h.calls.find((c) => c.route === "/job");
   assert.equal(acquire.body.claudeLogin, true); // the plan login mounted into its box
-  // The budget it ran with: its hold (10) with headroom.
+  // The budget it ran with: its hold (10 with headroom), within the limits' room.
   const spec = JSON.parse(readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(job.id).dir, "job.json"), "utf8"));
   assert.equal(spec.budget_usd, 12);
   await until("the job ended", () => h.db.prepare("SELECT state FROM jobs WHERE id = ? AND state = 'done'").get(job.id));
@@ -187,13 +187,16 @@ test("only claude's own error result pauses the provider, never the agent's word
 test("killed run settles at the hold", async (t) => {
   process.env.PATH = `${join(import.meta.dirname, "../../modules/engine-claude/test/bin")}:${process.env.PATH}`;
   const h = await host(t, { metered: true });
+  // The task has $3 of room left: the hold, and the budget claude gets, are that, never the full 12.
+  writeFileSync(join(h.dir, "gateway.json"), JSON.stringify({ task_usd: 3 }));
   const job = await h.admit("cl-2", { full: "hang" }); // the stand-in claude never answers this prompt
   await until("the run started", () => h.db.prepare("SELECT 1 FROM jobs WHERE id = ? AND state = 'running'").get(job.id));
-  assert.deepEqual(ledger(h, job.id), [{ status: "reserved", cost_usd: 10 }]);
+  assert.deepEqual(ledger(h, job.id), [{ status: "reserved", cost_usd: 3 }]);
+  assert.equal(JSON.parse(readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(job.id).dir, "job.json"), "utf8")).budget_usd, 3);
   h.jobs.stopRunning({ job: job.id }, "owner");
   await until("the job ended", () => h.db.prepare("SELECT state FROM jobs WHERE id = ? AND state = 'cancelled'").get(job.id));
   await until("its hold settled", () => ledger(h, job.id)[0]?.status !== "reserved");
-  assert.deepEqual(ledger(h, job.id), [{ status: "unsettled", cost_usd: 10 }]);
+  assert.deepEqual(ledger(h, job.id), [{ status: "unsettled", cost_usd: 3 }]);
 });
 
 test("admit → box → run: the kernel's key, the job token as the box's credential, the frozen tools in its config, the handbook home", async (t) => {
