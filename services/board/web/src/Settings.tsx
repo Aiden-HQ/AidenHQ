@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AccountsView } from "./Accounts";
+import { ModelProviderPage } from "./ModelProvider";
 import { SignInRequired, admin, api, type Session } from "./api";
 import { PoweredBy } from "./components";
 import { needsAttention, type ConnectionsData } from "./connections";
@@ -165,6 +166,7 @@ export function SettingsView({ cat, mobile, session, go, onSignIn, can }: Props)
 
 function Pane({ cat, data, conns, session, onSignIn, can, checking, check }: { cat: Category; data: SettingsData | null; conns: ConnectionsData | null; session: Session | null; onSignIn: () => void; can: Props["can"]; checking: boolean; check: () => void }) {
   if (cat === "accounts") return session ? <div className="st-embedded"><AccountsView session={session} onSignIn={onSignIn} /></div> : null;
+  if (cat === "model") return <ModelProviderPage session={session} onSignIn={onSignIn} />;
   if (cat === "connections") return <ConnectionsPage conns={conns} can={can} refresh={checking} onRefresh={check} />;
   const title = CATEGORIES.find((c) => c.key === cat)!.name;
   if (!data)

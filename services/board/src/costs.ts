@@ -44,7 +44,7 @@ export async function spendSummary(gateway: { url: string; token: string } | und
 }
 
 /** The gateway's catalog as the board last read it, and when (a read must never wait on the gateway's own cold refresh). */
-let catalogCache: { at: number; models: CatalogModel[] } | undefined;
+let catalogCache: { at: number; models: CatalogModel[]; provider?: string } | undefined;
 /** A catalog read under way, shared by every caller that asks for one meanwhile. */
 let catalogPending: Promise<CatalogModel[] | null> | undefined;
 /** A good catalog is reused this long; a read that found nothing is retried after MISS_CATALOG_MS. */
@@ -62,8 +62,9 @@ function readCatalog(gateway: { url: string; token: string }): Promise<CatalogMo
   return (catalogPending ??= (async () => {
     try {
       const res = await fetch(`${gateway.url}/v1/models/catalog`, { headers: { authorization: `Bearer ${gateway.token}` }, signal: AbortSignal.timeout(25_000) });
-      const models = res.ok ? ((await res.json()) as { models: CatalogModel[] }).models : null;
-      if (models?.length) catalogCache = { at: Date.now(), models };
+      const body = res.ok ? ((await res.json()) as { models: CatalogModel[]; provider?: string }) : undefined;
+      const models = body?.models ?? null;
+      if (models?.length) catalogCache = { at: Date.now(), models, ...(body?.provider ? { provider: body.provider } : {}) };
       return models?.length ? models : null;
     } catch {
       return null;
@@ -84,6 +85,9 @@ export function modelCatalogCached(gateway: { url: string; token: string } | und
   if (stale && !catalogPending) void readCatalog(gateway);
   return catalogCache?.models ?? null;
 }
+
+/** The id of the provider whose list that was (the picker labels another provider's saved ids dormant on it). */
+export const modelCatalogProvider = () => catalogCache?.provider;
 
 /** OpenRouter's text models, waiting for a read (the model picker's route needs the list before it can draw). null when it can't be read. */
 export async function modelCatalog(gateway: { url: string; token: string } | undefined): Promise<CatalogModel[] | null> {

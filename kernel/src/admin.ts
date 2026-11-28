@@ -227,46 +227,60 @@ export function createAdmin(d: Deps) {
     address: { h: "Paste the address you land on", label: "Address", help: "After you sign in the page may not load: copy its address from the browser's bar and paste it here.", type: "text" },
     code: { h: "Paste the code", label: "Code", help: "After you sign in it shows a code: copy it and paste it here.", type: "text" },
   };
-  const modelHome = async (s: AdminSession, msg = "") => {
+  const modelHome = async (s: AdminSession, msg = "", all = false) => {
     const m = d.model!, ready = m.ready();
-    const cards = await Promise.all(m.signins().map(async (x) => {
+    const cards = await Promise.all(m.signins(all).map(async (x) => {
       const sug = await m.suggest(x.id).then((v) => v.picks, () => undefined);
-      return `<div class="card"><h2>${esc(x.label)}</h2><p class="muted">${esc(x.blurb)}</p>${sug ? `<p class="sug">Agents and chat <b>${esc(sug.default.model)}</b><br>Reviews <b>${esc(sug.checker.model)}</b></p>` : ""}<a class="b" href="/setup/model?provider=${encodeURIComponent(x.id)}">${ready ? "Reconnect" : "Choose"} ${esc(x.label)}</a></div>`;
+      return `<div class="card"><h2>${esc(x.label)}</h2><p class="muted">${esc(x.blurb)}</p>${sug ? `<p class="sug">Agents and chat <b>${esc(sug.default.model)}</b><br>Reviews <b>${esc(sug.checker.model)}</b></p>` : ""}<a class="b" href="/setup/model?provider=${encodeURIComponent(x.id)}${all ? "&switch=1" : ""}">${m.switching(x.id) ? "Switch to" : ready ? "Reconnect" : "Choose"} ${esc(x.label)}</a></div>`;
     }));
-    return modelDoc(`<p>Your agents think with an AI model. Pick where it comes from: your plan, or a key.</p>${msg}${ready ? `<p class="muted">A model is already set up. <a href="${esc(welcome())}">Continue</a></p>` : ""}<div class="pick">${cards.join("")}</div>`, s);
+    return modelDoc(`<p>${all ? `Your agents think with ${esc(m.signin(m.current())?.label ?? m.current())} today. Switching moves everything to the provider you pick: running work finishes first, files, task and chat history and schedules stay, and each agent's conversation starts fresh from its task.` : "Your agents think with an AI model. Pick where it comes from: your plan, or a key."}</p>${msg}${ready ? `<p class="muted">A model is already set up. <a href="${esc(welcome())}">${all ? "Keep it" : "Continue"}</a></p>` : ""}<div class="pick">${cards.join("")}</div>`, s);
   };
   /** One provider's page: its sign-in (Connect, a paste), or once signed in a plan's models and privacy notice. `fail`: what the last try came to. */
-  const modelProvider = async (req: IncomingMessage, s: AdminSession, id: string, fail?: Extract<SigninResult, { ok: false }>, again = false, via?: Awaited<ReturnType<NonNullable<typeof d.model>["begin"]>>) => {
+  const modelProvider = async (req: IncomingMessage, s: AdminSession, id: string, fail?: Extract<SigninResult, { ok: false }>, again = false, all = false, via?: Awaited<ReturnType<NonNullable<typeof d.model>["begin"]>>) => {
     const m = d.model!, x = m.signin(id)!;
-    const back = m.signins().length > 1 ? `<p class="muted"><a href="/setup/model">Choose another way in</a></p>` : "";
+    const swIn = all ? `<input type="hidden" name="switch" value="1">` : "", swQ = all ? "&switch=1" : "";
+    const back = m.signins(all).length > 1 ? `<p class="muted"><a href="/setup/model${all ? "?switch=1" : ""}">Choose another way in</a></p>` : "";
     const blurb = `<p>${esc(x.blurb)}</p>`;
-    const retry = fail?.retry ? `<div class="card"><p>${esc(fail.why)}</p>${fail.link ? `<p><a href="${esc(fail.link.href)}" target="_blank" rel="noopener">${esc(fail.link.label)}</a>, then retry.</p>` : ""}${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="retry"><button class="b">Retry</button>`, s)}</div>` : "";
+    const retry = fail?.retry ? `<div class="card"><p>${esc(fail.why)}</p>${fail.link ? `<p><a href="${esc(fail.link.href)}" target="_blank" rel="noopener">${esc(fail.link.label)}</a>, then retry.</p>` : ""}${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="retry">${swIn}<button class="b">Retry</button>`, s)}</div>` : "";
     const msg = fail && !fail.retry ? err(fail.why) : "";
     if (fail?.retry) return modelDoc(`${blurb}${retry}${back}`, s);
     if (x.signedIn() && m.confirms(x) && !again) {
       const { picks, models } = await m.suggest(id);
       const list = `<datalist id="models">${models.slice(0, 1000).map((n) => `<option value="${esc(n)}">`).join("")}</datalist>`;
       const priv = x.privacy ? `<div class="priv"><p>${esc(x.privacy.text)}</p><ul>${x.privacy.links.map((l) => `<li><a href="${esc(l.href)}" target="_blank" rel="noopener">${esc(l.label)}</a></li>`).join("")}</ul></div><label><input type="checkbox" name="ack" value="1" required>I understand, and want to continue</label>` : "";
+      const swaps = m.switching(id) ? await m.swaps(id) : [];
+      const note = m.switching(id) ? `<div class="priv"><p>Switching to <b>${esc(x.label)}</b>. New work waits while running work finishes; then everything runs on it. Files, task and chat history and schedules stay; each agent's conversation starts fresh from its task.</p>${swaps.length ? `<p>Saved review recipes ${esc(x.label)} can't run are replaced by its default; nothing is deleted, and switching back restores them:</p><ul>${swaps.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}</div>` : "";
       const cap = m.billing(id) === "plan" ? `<p class="muted">Your plan pays for this. AidenHQ keeps an estimate of the usage and stops at its own spend limit${m.dayCap() ? ` ($${m.dayCap()}/day, change it in Settings)` : ""}.</p>` : "";
-      return modelDoc(`${blurb}${msg}<div class="card"><h2>Models</h2><p class="muted">The suggestion is already filled in; change it to any model your account lists.</p>${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="complete">
+      return modelDoc(`${blurb}${msg}<div class="card"><h2>Models</h2><p class="muted">The suggestion is already filled in; change it to any model your account lists.</p>${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="complete">${swIn}
 <label>Agents and chat<input name="default" list="models" maxlength="200" value="${esc(picks.default.model)}"></label>
 <label>Reviews and grading<input name="checker" list="models" maxlength="200" value="${esc(picks.checker.model)}"></label>${list}
-<p class="muted">The advisor, for the hardest questions: <b>${esc(picks.advisor.model)}</b>.</p>${priv}${cap}<button class="b">Finish</button>`, s)}</div><p class="muted links"><a href="/setup/model?provider=${encodeURIComponent(id)}&again=1">Sign in again</a>${m.signins().length > 1 ? `<a href="/setup/model">Choose another way in</a>` : ""}</p>`, s);
+<p class="muted">The advisor, for the hardest questions: <b>${esc(picks.advisor.model)}</b>.</p>${note}${priv}${cap}<button class="b">${m.switching(id) ? `Switch to ${esc(x.label)}` : "Finish"}</button>`, s)}</div><p class="muted links"><a href="/setup/model?provider=${encodeURIComponent(id)}&again=1${swQ}">Sign in again</a>${m.signins(all).length > 1 ? `<a href="/setup/model${all ? "?switch=1" : ""}">Choose another way in</a>` : ""}</p>`, s);
     }
     // A GET only renders: a sign-in starts on the owner's POST (a link or an image can't start one).
-    if (!via) return modelDoc(`${blurb}${msg}${x.signedIn() ? `<p class="muted">Already signed in to ${esc(x.label)}; signing in again replaces it. <a href="${esc(welcome())}">Continue</a></p>` : ""}<div class="pick"><div class="card"><h2>Connect your account</h2>${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="begin"><button class="b">Connect ${esc(x.label)}</button>`, s)}</div></div>${back}`, s);
+    if (!via) return modelDoc(`${blurb}${msg}${x.signedIn() ? `<p class="muted">Already signed in to ${esc(x.label)}; signing in again replaces it. <a href="${esc(welcome())}">Continue</a></p>` : ""}<div class="pick"><div class="card"><h2>Connect your account</h2>${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="begin">${swIn}<button class="b">Connect ${esc(x.label)}</button>`, s)}</div></div>${back}`, s);
     const way = PASTE[via.paste ?? ""];
     const connect = via.url ? `<div class="card"><h2>Connect your account</h2><p class="muted">${via.paste === "key" ? `Sign in to ${esc(x.label)} (or make an account) and approve; you come straight back here.` : `Open the sign-in page, sign in, then come back here.`}</p><a class="b" href="${esc(via.url)}">Connect ${esc(x.label)}</a></div>` : "";
     const cap = m.billing(id) === "metered" && m.dayCap() ? `<p class="muted">The key's own limit applies; AidenHQ also stops at $${m.dayCap()}/day (change it in Settings).</p>` : "";
-    const paste = way ? `<div class="card"><h2>${esc(way.h)}</h2><p class="muted">${esc(way.help)}</p>${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="finish"><label>${esc(way.label)}<input name="paste" type="${way.type}" autocomplete="off" maxlength="2000" required></label><button class="b">Save</button>`, s)}${cap}</div>` : "";
+    const paste = way ? `<div class="card"><h2>${esc(way.h)}</h2><p class="muted">${esc(way.help)}</p>${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="finish">${swIn}<label>${esc(way.label)}<input name="paste" type="${way.type}" autocomplete="off" maxlength="2000" required></label><button class="b">Save</button>`, s)}${cap}</div>` : "";
     const has = x.signedIn() ? `<p class="muted">Already signed in to ${esc(x.label)}; signing in again replaces it. <a href="${esc(welcome())}">Continue</a></p>` : "";
     return modelDoc(`${blurb}${msg}${has}<div class="pick">${connect}${paste}</div>${back}`, s);
   };
   /** The model step's page for a request: the chosen provider's, the cards, or (one provider) its page straight away. */
-  const modelPage = async (req: IncomingMessage, s: AdminSession, id: string | null, fail?: Extract<SigninResult, { ok: false }>, again = false) => {
-    const m = d.model!, list = m.signins();
+  const modelPage = async (req: IncomingMessage, s: AdminSession, id: string | null, fail?: Extract<SigninResult, { ok: false }>, again = false, all = false) => {
+    const m = d.model!, list = m.signins(all);
     const only = id && list.some((x) => x.id === id) ? id : list.length === 1 ? list[0]!.id : null;
-    return only ? modelProvider(req, s, only, fail, again) : modelHome(s, fail ? err(fail.why) : "");
+    return only ? modelProvider(req, s, only, fail, again, all) : modelHome(s, fail ? err(fail.why) : "", all);
+  };
+  /** The switch in progress: this page refreshes until it is done (the kernel then restarts: the page waits through it). */
+  const switchPage = (s: AdminSession, target: string) => {
+    // A kernel that restarted after the commit starts with no switch in memory: the persisted provider says it went through.
+    const live = d.model!.switchStatus(), st = live.state === "idle" && target && d.model!.current() === target ? { state: "done" as const, to: target } : live, x = st.to ? d.model!.signin(st.to) : undefined;
+    const head = `<meta http-equiv="refresh" content="${st.state === "done" ? 6 : 3}">`;
+    const body = st.state === "failed" || st.state === "idle"
+      ? `${err((st.blocked ?? ["The switch isn't running."]).join(" "))}<p><a class="b" href="/setup/model?switch=1">Back</a></p>`
+      : st.state === "done" ? `<p>Switched to <b>${esc(x?.label ?? st.to ?? "")}</b>. The kernel is restarting; this page continues on its own.</p><p class="muted"><a href="${esc(welcome())}">Continue</a></p>`
+      : `<p>Switching to <b>${esc(x?.label ?? st.to ?? "")}</b>. New work waits while running work finishes; this can take a few minutes.</p>`;
+    return modelDoc(`${head}${body}`, s);
   };
   async function admin(req: IncomingMessage): Promise<AdminSession> {
     const s = await d.accounts.sessionOf(req);
@@ -470,26 +484,27 @@ export function createAdmin(d: Deps) {
           const m = d.model;
           if (req.method === "GET") {
             // `connect`: the state a vendor's callback came back with (only which message shows; the vault says what's true).
+            if (url.searchParams.get("switching") === "1") return send(res, 200, switchPage(s, url.searchParams.get("to") ?? ""));
             const n = m.notice(url.searchParams.get("connect") ?? "");
-            if (n?.outcome.ok && m.ready()) return redirect(res, welcome());
+            if (n?.outcome.ok && m.ready() && !m.switching(n.id)) return redirect(res, welcome());
             const fail = n && !n.outcome.ok ? n.outcome : undefined;
-            return send(res, fail && !fail.retry ? 400 : 200, await modelPage(req, s, n?.id ?? url.searchParams.get("provider"), fail, url.searchParams.get("again") === "1"));
+            return send(res, fail && !fail.retry ? 400 : 200, await modelPage(req, s, n?.id ?? url.searchParams.get("provider"), fail, url.searchParams.get("again") === "1", url.searchParams.get("switch") === "1" || Boolean(n && m.switching(n.id))));
           }
-          const action = f.get("action"), id = f.get("provider") ?? "";
+          const action = f.get("action"), id = f.get("provider") ?? "", all = f.get("switch") === "1";
           if (!m.signin(id)) throw new Refusal(400, "choose a provider");
           if (action === "begin") {
             const host = String(req.headers.host ?? "").toLowerCase();
             const origin = d.origins().find((o) => new URL(o).host === host || new URL(o).hostname === host) ?? "";
-            return send(res, 200, await modelProvider(req, s, id, undefined, true, await m.begin(id, s.account.id, origin)));
+            return send(res, 200, await modelProvider(req, s, id, undefined, true, all, await m.begin(id, s.account.id, origin)));
           }
           if (action === "finish" || action === "retry") {
             const r = await m.finish(id, s.account.id, action === "retry" ? "" : (f.get("paste") ?? "").trim());
-            if (!r.ok) return send(res, r.retry ? 200 : 400, await modelPage(req, s, id, r));
-            return redirect(res, r.done ? welcome() : `/setup/model?provider=${encodeURIComponent(id)}`);
+            if (!r.ok) return send(res, r.retry ? 200 : 400, await modelPage(req, s, id, r, false, all));
+            return redirect(res, r.done ? welcome() : `/setup/model?provider=${encodeURIComponent(id)}${all ? "&switch=1" : ""}`);
           }
           if (action !== "complete") throw new Refusal(400, "begin, finish, retry or complete");
           const r = await m.complete(id, { default: (f.get("default") ?? "").trim(), checker: (f.get("checker") ?? "").trim() }, f.get("ack") === "1");
-          return r.ok ? redirect(res, welcome()) : send(res, 400, await modelPage(req, s, id, r));
+          return r.ok ? redirect(res, r.switching ? `/setup/model?switching=1&to=${encodeURIComponent(id)}` : welcome()) : send(res, 400, await modelPage(req, s, id, r, false, all));
         }
         case "GET /recovery-key": {
           if (!s.account.owner) throw new Refusal(403, "only the owner sees the recovery key");

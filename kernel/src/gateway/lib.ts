@@ -466,7 +466,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   /** The provider modules' adapters, the default one first (providers.ts loadAdapters). */
   adapters: Adapter[];
   /** A paused provider's probe passed: parked work may go again. */
-  onUnpause?: () => void;
+  onUnpause?: (was: NonNullable<ProviderState["paused"]>) => void;
   /** Whether a kernel job (a job token's id) is still admitted or running: an ended job's token buys nothing. */
   jobLive?: (id: string) => boolean;
   /** A job's profile as frozen at its admission (its row's), never its agent's current grants. */
@@ -728,7 +728,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     states.write(rest);
     nextProbe = 0;
     log("provider unpaused", { provider: s.provider });
-    onUnpause();
+    onUnpause(s.paused);
   }
   /** A paused provider (a plan limit or a lost sign-in) is probed every 5 minutes, or first at the vendor's reset time. */
   async function probePaused() {
@@ -1393,7 +1393,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       }
       if (req.method === "GET" && path === "/v1/models/catalog") {
         boardKeyed(req);
-        return send(res, 200, { models: await active().catalog() });
+        return send(res, 200, { provider: active().id, models: await active().catalog() });
       }
       send(res, 404, { error: { code: 404, type: "not_found", message: "no such route" } });
     } catch (err) {
