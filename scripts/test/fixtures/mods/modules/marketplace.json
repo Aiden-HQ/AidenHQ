@@ -133,6 +133,10 @@
       "source": "./pausedrt"
     },
     {
+      "name": "reachok",
+      "source": "./reachok"
+    },
+    {
       "name": "roleopt",
       "source": "./roleopt"
     },

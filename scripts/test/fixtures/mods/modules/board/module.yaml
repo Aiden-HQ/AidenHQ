@@ -5,3 +5,4 @@ points:
   signins: { schema: schemas/signins.json }
   pages: { schema: schemas/pages.json }
   reads: { schema: schemas/reads.json }
+  reach: { schema: schemas/reach.json }

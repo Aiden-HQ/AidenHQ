@@ -1410,6 +1410,11 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   const ownSecret = (module: string, name: string) => [all.get(module)?.def.secrets?.provided ?? []].flat().some((x: Obj) => x?.name === name && x.setup != null);
   modulePages(points.board?.pages ?? [], connections, writes, declaresSetting, { setting: ownSetting, secret: ownSecret });
   moduleReads(points.board?.reads ?? [], connections, writes);
+  // board.reach (the teammate page's How to reach card): each row reads one of its module's own settings, and edits one of its own setup secrets.
+  for (const x of points.board?.reach ?? []) {
+    if (!ownSetting(String(x.module), String(x.setting))) fail(`module ${x.module}: board.reach ${x.id}: setting ${x.setting} isn't one of its own settings`);
+    if (x.secret_map != null && !ownSecret(String(x.module), String(x.secret_map))) fail(`module ${x.module}: board.reach ${x.id}: secret_map ${x.secret_map} isn't a \`setup:\` secret of ${x.module}`);
+  }
 
   // Prompt contributions (spec §3.1 `prompts`): each crew agent's handbook gets the sections whose `when` holds and
   // whose `unless` doesn't, after the kernel's own, in order first, normal, last, then module, then id. An Engineer gets

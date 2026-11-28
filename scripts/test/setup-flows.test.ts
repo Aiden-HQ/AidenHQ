@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,4 +80,26 @@ test("board.reads: a read compiles onto its connection's views as read:<id>; a w
   assert.deepEqual(c.pageok_mcp.views, { "read:x": ["pageok_notes"] });
   assert.throws(() => moduleReads([{ id: "x", module: "pageok", connection: "pageok_mcp", tool: "pageok_configure" }], conns()), /board.reads x: pageok_configure isn't a read tool/);
   assert.throws(() => moduleReads([{ id: "x", module: "other", connection: "pageok_mcp", tool: "pageok_notes" }], conns()), /isn't one of its own/);
+});
+
+test("board.reach: a module's ways to reach an agent compile from its own settings ({agent} lists) and its own setup secret", () => {
+  const dir = inst(["reachok"]);
+  const y = YAML.parse(readFileSync(join(dir, "instance.yaml"), "utf8"));
+  y.settings.reachok_agent_apps = [{ agent: "aria" }];
+  y.settings.reachok_agent_addresses = [{ agent: "aria", address: "abotley@example.com" }];
+  writeFileSync(join(dir, "instance.yaml"), YAML.stringify(y));
+  const out = compile(mods, dir);
+  assert.deepEqual(out.points.board.reach.map((x: { id: string; module: string }) => [x.id, x.module]), [["reachok-app", "reachok"], ["reachok-email", "reachok"]]);
+  // The {agent} lists pass their pattern by their `entry` field: nothing is dropped for the default.
+  assert.deepEqual(out.warnings.filter((w: string) => w.includes("reachok")), []);
+  // A row names one of its module's own settings and setup secrets.
+  const text = readFileSync(join(mods, "modules/reachok/module.yaml"), "utf8");
+  const bad = (row: object) => {
+    const m = mkdtempSync(join(tmpdir(), "mods-"));
+    cpSync(mods, m, { recursive: true });
+    writeFileSync(join(m, "modules/reachok/module.yaml"), `${text.slice(0, text.indexOf("contributes:"))}contributes:\n  board.reach:\n    - ${JSON.stringify({ id: "x", label: "X", kind: "app", setting: "reachok_agent_apps", ...row })}\n`);
+    return () => compile(m, inst(["reachok"]));
+  };
+  assert.throws(bad({ setting: "nope" }), /board\.reach x: setting nope isn't one of its own settings/);
+  assert.throws(bad({ secret_map: "nope" }), /board\.reach x: secret_map nope isn't a `setup:` secret of reachok/);
 });

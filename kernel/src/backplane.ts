@@ -15,7 +15,7 @@
 //   POST /v1/writes/:id/wait (the kind's executor module) {reason}: why its claimed record is still running
 //   GET  /v1/writes            (the board's key) records by state or task (`tier0=1`: Tier 0 runs too; `after=<id>`: the next page)
 //   GET  /v1/writes/:id/chain  (the board's key) what the record's task asks, as the AI reviewer reads it (review-loop.ts requestChain)
-//   GET  /v1/channel/cards, POST /v1/channel/{decide,owner-message,stop,thread}  (a speaks-as-owner channel's token) cards
+//   GET  /v1/channel/cards, POST /v1/channel/{decide,owner-message,stop}  (a speaks-as-owner channel's token) cards
 //                              with decision tokens, a token spent, the owner's words (channels.ts)
 //   POST /v1/answers/{claim,release}  (the board's key, or a channel's own token) {task, wait_since}: the owner's answer to that
 //                              open wait is claimed once (200 ok, 409 stale|taken) before it is posted; a failed post releases it (answers.ts)
@@ -196,7 +196,6 @@ export const ROUTES = [
   { method: "POST", path: "/v1/channel/decide", auth: "module" },
   { method: "POST", path: "/v1/channel/owner-message", auth: "module" },
   { method: "POST", path: "/v1/channel/stop", auth: "module" },
-  { method: "POST", path: "/v1/channel/thread", auth: "module" },
   { method: "POST", path: "/v1/channel/exchange", auth: "module" },
   { method: "POST", path: "/v1/answers/claim", auth: "module|board" },
   { method: "POST", path: "/v1/answers/release", auth: "module|board" },
@@ -1089,10 +1088,6 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           case "GET /v1/channel/cards": return send(res, 200, await channels.cards(mod, new URLSearchParams(q ?? "").get("resync") === "1"));
           case "POST /v1/channel/decide": return send(res, 200, await channels.decide(mod, await json(req)));
           case "POST /v1/channel/owner-message": return send(res, 200, await channels.ownerMessage(mod, await json(req), cos));
-          case "POST /v1/channel/thread": {
-            const b = await json(req);
-            return send(res, 200, await channels.thread(mod, b, (key) => { const e = Object.entries(grantsFile().agents ?? {}).find(([, g]) => key && g.key === key); return e && { id: e[0] }; }));
-          }
           case "POST /v1/channel/stop": return send(res, 200, await channels.stop(mod, await json(req)));
           case "POST /v1/channel/exchange": {
             if (!w.roles.includes("kernel.lane")) throw fail(403, "forbidden", `${mod} may not write lane exchanges (role kernel.lane)`);

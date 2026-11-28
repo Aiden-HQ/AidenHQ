@@ -133,7 +133,6 @@
     "route POST /v1/channel/exchange": {"state":"experimental","fp":"auth=module"},
     "route POST /v1/channel/owner-message": {"state":"experimental","fp":"auth=module"},
     "route POST /v1/channel/stop": {"state":"experimental","fp":"auth=module"},
-    "route POST /v1/channel/thread": {"state":"experimental","fp":"auth=module"},
     "route POST /v1/checkout": {"state":"experimental","fp":"auth=job"},
     "route POST /v1/checks": {"state":"experimental","fp":"auth=module"},
     "route POST /v1/checks/inputs": {"state":"experimental","fp":"auth=module"},
