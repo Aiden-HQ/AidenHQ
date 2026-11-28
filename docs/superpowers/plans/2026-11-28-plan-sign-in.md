@@ -56,7 +56,7 @@
 - **Before each push:**
   - `node scripts/sync-shared.ts` after editing any file it lists.
   - `node scripts/ci-local.ts`.
-  - `codex exec review --base origin/main -m gpt-6.2-sol -c model_reasoning_effort=medium -o <scratchpad>/review.md < /dev/null` in the background. Fix every important finding.
+  - The change's own review findings, fixed every time.
 - **Docs in the same PR:**
   - `docs/design/guided-setup.md`, `docs/configuration.md`, `README.md` (models).
   - The owner MCP's tools.
@@ -376,7 +376,7 @@ export interface Signin {
   id: string; label: string; blurb: string;
   privacy?: { text: string; links: { label: string; href: string }[] };   // must be acknowledged before the first inference
   begin(account: string, origin: string): Promise<{ url: string; paste: "address" | "code" | "key" | null }>;
-  finish(account: string, pasted: string): Promise<{ ok: true; account?: string } | { ok: false; why: string }>;
+  finish(account: string, pasted: string, ack?: boolean): Promise<{ ok: true; account?: string } | { ok: false; why: string }>; // `ack`: the privacy notice was accepted; refused without it when `privacy` is declared
   callback?(state: string, q: URLSearchParams): Promise<"ok" | "failed" | "">;   // OpenRouter's PKCE return
   signedIn(): boolean;
 }
@@ -384,11 +384,12 @@ export interface Signin {
 
 **The model step:**
 1. Pick a provider.
-2. Sign in.
+2. Sign in, and acknowledge its privacy notice in the same form when it declares one: `finish` refuses to run its check
+   without the acknowledgement. The check (`finish`'s probe) is the first request the vendor sees, so the notice comes
+   first.
 3. The probe passes.
 4. Confirm the default and checker picks (suggestions pre-selected).
-5. Acknowledge the privacy notice, when the provider declares one.
-6. The kernel writes `provider.json` and records that the probe passed.
+5. The kernel writes `provider.json` and records that the probe passed.
 
 **Readiness:**
 - `model_ready` returns `{ready, model_state}`. `ready` latches as described in Global Constraints.
@@ -401,7 +402,8 @@ export interface Signin {
 
 **Tests** (`kernel/test/account-flows.test.ts`):
 - `model_state is separate`: a quota pause and an auth pause each leave `ready: true` with `model_state` set to `quota` and `auth` in turn.
-- `ack required`: a fake plan sign-in with `privacy` can't finish the step without the acknowledgement.
+- `ack required`: a fake plan sign-in with `privacy` can't finish the step without the acknowledgement, and `finish` runs no
+  check (no inference) until it is given.
 
 Commit: `feat(setup): provider picker on /setup/model, model_state, Costs from the ledger`.
 
@@ -501,20 +503,31 @@ Commit: `feat(models-chatgpt): sign in with ChatGPT`.
 - Modify `services/computer/{launcher,standing,lib}.ts`:
   - A second standing box, `aidenhq-claude`, with `data/claude-login` mounted read-write at `CLAUDE_CONFIG_DIR=/claude`.
   - The launcher reads the active provider from `GET /api/v1/provider` (its gateway token) at start and every minute. It runs the box only while the provider is `claude`, and the model step starts it on demand (`POST /claude/start`).
-  - Job and check boxes take a new option, `claudeLogin: true`, which mounts `data/claude-login/.credentials.json` read-only.
+
+**The credential boundary:** the login never enters a job or a check box. `data/claude-login` is mounted only in the
+standing `aidenhq-claude` box, whose process holds the credential; that box mounts no task workspace and runs no repository
+code. A job's or check's Claude call goes to the kernel's gateway on the box's own job token (exactly as an OpenRouter call
+does today), and the gateway hands it to the claude box over a private socket as one tool-free `claude -p` request. The
+engine's file and shell tools run in the job box through the kernel's MCP tool proxy, so `claude` in the claude box needs no
+built-in tools and no workspace. Read-only protects a file from modification, not from disclosure: a reusable credential in a
+box that runs repository code would let that code use the plan outside AidenHQ's spend and access controls, which
+`docs/conventions-safety-delivery.md` forbids for job and check boxes.
 
 **Produces:**
-- `CLAUDE_BOX = "aidenhq-claude"`, the launcher's `claudeLogin` option and `POST /claude/start`.
+- `CLAUDE_BOX = "aidenhq-claude"`, `POST /claude/start`, and the gateway's claude route (a job's own token in, one tool-free
+  request to the claude box).
 - The `Signin`:
   - `begin` runs `claude auth login --claudeai` through `deps.boxSpawn` and relays the URL (`paste: "code"`);
   - `finish` writes the pasted code to that process, then checks `claude auth status` and runs a probe;
   - a Team or Enterprise seat without Claude Code fails with the spec's explanation;
   - `privacy` links claude.ai's privacy controls and recommends turning "Help improve Claude" off.
+  - nothing outside the claude box reads, copies or forwards `.credentials.json`; the vault holds no Claude token.
 
 **Test:** `fresh install to connected (claude)`:
 - a fake `boxSpawn` plays the login transcript;
 - `begin`, then `finish("CODE")`, gives `signedIn()`;
-- a grep test checks that no kernel or module code reads `.credentials.json`.
+- a grep test checks that no kernel or module code reads `.credentials.json`, and that no job or check box's run line mounts
+  `claude-login`.
 
 Commit: `feat(models-claude): the claude box and sign-in`.
 
@@ -560,18 +573,20 @@ Commit: `feat(models-claude): Responses adapter over claude stream-json`.
 **Files:**
 - Create `modules/engine-claude/{module.yaml,bin/engine,src/claude.ts,README.md,test/}`. `module.yaml` declares `kernel: {engine: 1}` and `providers.engine: [{kind: claude, box: true, state: task}]`, modelled on `engine-codex/module.yaml`.
 - Modify:
-  - `kernel/src/jobs.ts:549-612`: pass `claudeLogin`, and store `sessionKey` on the job row;
+  - `kernel/src/jobs.ts:549-612`: store `sessionKey` on the job row;
   - `kernel/src/sandbox.ts` `buildJob`: an `--mcp-config` file from `job.json`'s servers, with `X-Agent-Key`;
   - `kernel/src/admission.ts`: `gw.hold` before launch;
   - `kernel/src/boxes.ts`: `CLAUDE_JOBS_MAX = 2`, its own admission limit, so nested advisor calls still go ahead.
+- No job-box option mounts the login: the job box runs `claude` with no credential and its model calls reach the claude box
+  through the gateway (`kernel/src/gateway/claude.ts`), which adds the login and nothing of the job's.
 
-**Command:**
+**Command (in the job box):**
 - `claude -p --output-format stream-json --system-prompt-file AGENTS.md --mcp-config <file> --strict-mcp-config --setting-sources ''`;
 - `--tools` by profile, with web tools only when `spec.web`;
 - `--resume <session>`, `--model` and `--effort`;
 - `--max-budget-usd <hold × 1.2>`.
 
-**Per-task state:** a `CLAUDE_CONFIG_DIR` holding the session history, with `.credentials.json` linked from the read-only mount.
+**Per-task state:** a `CLAUDE_CONFIG_DIR` holding the session history only; no credentials file.
 
 **Settlement:** exactly once. On `result`, it uses `total_cost_usd`. On a cancel, or when no result arrives, it settles at the hold.
 
@@ -579,13 +594,15 @@ Commit: `feat(models-claude): Responses adapter over claude stream-json`.
 - `engine-claude settles once`: a fake `claude` emitting `total_cost_usd: 0.42` leaves one ledger row of 0.42.
 - `killed run settles at the hold`.
 
-**Then:** a security review of the login mount (read-only; a check box gets it only with `claudeLogin`) and of the MCP config (the job token only).
+**Then:** a security review of the gateway's claude route (a job's token buys only tool-free inference; the login stays in the claude box) and of the MCP config (the job token only).
 
 Commit: `feat(engine-claude): Claude Code as an agent engine on the plan`.
 
 ### Task C.2: Code review's Claude Code harness on the plan
 
-**Files:** `modules/code-review/recipe/engines.ts`, the `claude-code` harness, synced to its copy. On the `claude` provider it runs with `claudeLogin` and `CLAUDE_CONFIG_DIR`, with no `ANTHROPIC_BASE_URL`.
+**Files:** `modules/code-review/recipe/engines.ts`, the `claude-code` harness, synced to its copy. On the `claude` provider it runs
+with `CLAUDE_CONFIG_DIR` and no `ANTHROPIC_BASE_URL`, and its model calls go through the gateway to the claude box like a
+job's: the check box holds no login.
 
 **Test:** `claude-code on plan uses the login, not the gateway`.
 

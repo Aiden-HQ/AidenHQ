@@ -27,6 +27,38 @@ test("respondLoop carries reasoning items", async () => {
   assert.equal(bodies[1]!.previous_response_id, undefined);
 });
 
+test("a cut-off answer is marked incomplete, never returned as one", async () => {
+  const incomplete = (output: object[]) => ({ type: "response.incomplete", response: { model: "m-1", output, usage: { input_tokens: 4, output_tokens: 2 }, incomplete_details: { reason: "max_output_tokens" } } });
+  const fetchFn = (async () => sse({ type: "response.output_text.delta", delta: "half an ans" }, incomplete([{ type: "message", content: [{ type: "output_text", text: "half an ans" }] }]))) as unknown as typeof fetch;
+  const r = await respond({ url: "http://gw/api/v1", headers: {}, model: "m", input: [], fetchFn });
+  assert.equal(r.text, "half an ans");
+  assert.equal(r.incomplete, "max_output_tokens", "callers can label or retry the partial text");
+  // A `completed` event whose response reports `status: "incomplete"` is cut off too.
+  const mislabelled = (async () => sse({ type: "response.output_text.delta", delta: "half" }, { type: "response.completed", response: { model: "m-1", status: "incomplete", incomplete_details: { reason: "content_filter" }, output: [], usage: { input_tokens: 1, output_tokens: 1 } } })) as unknown as typeof fetch;
+  assert.equal((await respond({ url: "http://gw/api/v1", headers: {}, model: "m", input: [], fetchFn: mislabelled })).incomplete, "content_filter");
+  // A completed answer carries no incomplete flag.
+  const done = (async () => sse(completed([{ type: "message", content: [{ type: "output_text", text: "all of it" }] }]))) as unknown as typeof fetch;
+  assert.equal((await respond({ url: "http://gw/api/v1", headers: {}, model: "m", input: [], fetchFn: done })).incomplete, undefined);
+  // The loop ends on it: no tool round is run on a truncated call list.
+  const withCall = (async () => sse({ type: "response.output_item.done", item: { type: "function_call", call_id: "c1", name: "lookup", arguments: "{}" } }, incomplete([{ type: "function_call", call_id: "c1", name: "lookup", arguments: "{}" }]))) as unknown as typeof fetch;
+  const loop = await respondLoop({ url: "http://gw/api/v1", headers: {}, model: "m", input: [], tools: [{ name: "lookup", description: "d", parameters: { type: "object" }, run: () => "ran" }], fetchFn: withCall, maxTurns: 3 });
+  assert.equal(loop.incomplete, "max_output_tokens");
+  assert.equal(loop.turns, 1);
+});
+
+test("a streamed transient failure is retried when retry is set, a definite error is not", async () => {
+  let n = 0;
+  const fetchFn = (async () => { n++; return n === 1 ? sse({ type: "error", error: { type: "server_error", message: "overloaded" } }) : sse({ type: "response.output_text.delta", delta: "ok" }, completed([{ type: "message", content: [{ type: "output_text", text: "ok" }] }])); }) as unknown as typeof fetch;
+  const r = await respond({ url: "http://gw/api/v1", headers: {}, model: "m", input: [], fetchFn, retry: true });
+  assert.equal(r.text, "ok");
+  assert.equal(n, 2, "a 200 stream carrying server_error is tried again");
+  // A definite streamed error (a bad request) is the model's answer: no retry.
+  let m = 0;
+  const bad = (async () => { m++; return sse({ type: "error", error: { code: "invalid_request_error", message: "bad image" } }); }) as unknown as typeof fetch;
+  await assert.rejects(respond({ url: "http://gw/api/v1", headers: {}, model: "m", input: [], fetchFn: bad, retry: true }), (e: unknown) => e instanceof ModelError && e.kind === "other");
+  assert.equal(m, 1);
+});
+
 test("quota error is typed", async () => {
   let n = 0;
   const fetchFn = (async () => { n++; return sse({ type: "error", code: "subscription_sharing_usage_limit_exceeded", message: "limit reached" }); }) as unknown as typeof fetch;

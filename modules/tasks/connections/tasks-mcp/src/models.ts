@@ -60,6 +60,8 @@ export function modelTools({ gatewayUrl, headers = undefined, key = undefined, f
     }).catch((e) => { throw e instanceof ModelError ? new ModelError(e.kind, e.status, `model gateway ${e.status}: ${e.message}`) : e; });
     const content = r.text.trim();
     if (!content) throw new Error("the model returned no answer");
+    // A cut-off answer is partial: the fan-out would count it as covered, and the advisor's advice would be missing its end.
+    if (r.incomplete) throw new Error(`the model's answer was cut off (${r.incomplete})`);
     return { content, model: r.model };
   }
 

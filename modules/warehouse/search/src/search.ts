@@ -458,6 +458,8 @@ export function gatewayModels({ url, token, model, threshold, summaries, summary
       input: [{ role: "user", content: fence(text.slice(0, 12_000), "task") }],
       schema: { name: "task_summary", schema: { type: "object", additionalProperties: false, required: ["summary", "tags"], properties: { summary: { type: "string" }, tags: { type: "array", items: { type: "string" } } } } },
     });
+    // A cut-off summary can still be valid JSON: it is not the task's summary, so it is stored nowhere.
+    if (r.incomplete) throw new Error(`the summary answer was cut off (${r.incomplete})`);
     let out: { summary?: unknown; tags?: unknown };
     try { out = JSON.parse(r.text.replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { throw new Error("the summary answer wasn't JSON (cut off?)"); }
     if (typeof out.summary !== "string" || !out.summary.trim()) throw new Error("the summary answer had no summary");

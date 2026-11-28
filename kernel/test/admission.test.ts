@@ -130,6 +130,21 @@ test("a later job on a routine run's task is still that routine's: its model and
   assert.equal(db.prepare("SELECT routine FROM jobs WHERE task = 'task-1'").get().routine, "digest");
 });
 
+test("a next-turn model the active plan doesn't list is ignored, not applied", async () => {
+  const chatgpt = { provider: "chatgpt", picks: { chatgpt: { default: { model: "gpt-6-luna", effort: "medium" }, checker: { model: "gpt-6-luna", effort: "" }, advisor: { model: "gpt-6.1-sol", effort: "" } } } };
+  const plan = { state: chatgpt, billing: "plan" as const, engine: "codex-openrouter", catalog: ["gpt-6-luna"] };
+  // agent-1's grant names an OpenRouter model, which the plan doesn't list: the job runs the plan's default.
+  const t = setup({ provider: plan, grants: { "agent-1": { key: "acme-crew", tools: {}, models: ["openrouter/moonshotai/kimi-k3"], model: "openrouter/moonshotai/kimi-k3" } } });
+  const first = await t.adm.admit("acme-dispatch", req(t.wake("w1", "task-1", "agent-1")));
+  assert.equal(first.authority.model, "gpt-6-luna");
+  // Its last job asked the next turn for the same unlisted model: the request is not applied.
+  t.db.prepare("INSERT INTO jobtools (job, fresh, engine, cleanup, at) VALUES (?, 0, ?, 0, ?)").run(first.id, JSON.stringify({ kind: "codex-openrouter", model: "openrouter/moonshotai/kimi-k3" }), Date.now());
+  t.db.prepare("UPDATE jobs SET state = 'done' WHERE id = ?").run(first.id);
+  const next = await t.adm.admit("acme-dispatch", req(t.wake("w2", "task-1", "agent-1")));
+  assert.equal(next.authority.model, "gpt-6-luna", "the plan default, not the unlisted request");
+  assert.equal(next.authority.engine, "codex-openrouter");
+});
+
 test("foreign override is dormant: on a plan an agent's model the catalog doesn't list runs the plan's default on the plan's engine", () => {
   const chatgpt = { provider: "chatgpt", picks: { chatgpt: { default: { model: "gpt-6-luna", effort: "medium" }, checker: { model: "gpt-6-luna", effort: "" }, advisor: { model: "gpt-6.1-sol", effort: "" } } } };
   const plan = { billing: "plan", engine: "codex-openrouter" };

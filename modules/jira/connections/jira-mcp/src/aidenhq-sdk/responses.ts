@@ -35,7 +35,9 @@ export type RespondOpts = {
   retry?: boolean;
   onText?(text: string): void;
 };
-export type RespondResult = { text: string; calls: { id: string; name: string; arguments: string }[]; output: Item[]; usage: Usage; model: string };
+export type RespondResult = { text: string; calls: { id: string; name: string; arguments: string }[]; output: Item[]; usage: Usage; model: string;
+  /** Why the provider cut the answer off (its output limit, a content filter): the text is partial, never a finished answer. */
+  incomplete?: string };
 
 export class ModelError extends Error {
   kind: ErrorKind | "cap" | "other";
@@ -52,7 +54,11 @@ const RETRY_MS = [1000, 3000, 9000];
 /** A gateway or vendor error body (`{error: {type, code, message}}`), or an SSE error event → its ModelError. */
 function errorOf(status: number, j: unknown, fallback: string): ModelError {
   const e = (j && typeof j === "object" ? ((j as { error?: unknown; response?: { error?: unknown } }).error ?? (j as { response?: { error?: unknown } }).response?.error ?? j) : {}) as { type?: unknown; code?: unknown; message?: unknown };
+  // A streamed failure arrives on an HTTP 200: its own error code (or type) names an overload, rate limit or vendor fault,
+  // which is `unavailable`, so `retry` tries it like a 5xx. A definite answer (a refusal, a bad request) stays `other`.
+  const TRANSIENT = new Set(["server_error", "api_error", "overloaded_error", "rate_limit_error", "rate_limit_exceeded", "timeout"]);
   const codes = [e.type, e.code].map((c) => String(c ?? ""));
+  if (status < 400 && codes.some((c) => TRANSIENT.has(c))) return new ModelError("unavailable", status, String(e.message ?? fallback).slice(0, 500));
   const kind = codes.map(errorKind).find(Boolean) ?? (codes.includes("cap_reached") ? "cap" : status >= 500 ? "unavailable" : "other");
   return new ModelError(kind, status, String(e.message ?? fallback).slice(0, 500));
 }
@@ -80,7 +86,7 @@ async function once(o: RespondOpts): Promise<RespondResult> {
     throw errorOf(res.status, j, `the model call answered ${res.status}`);
   }
   if (!res.body) throw new ModelError("unavailable", res.status, "the model call answered without a body");
-  let text = "", model = o.model, done = false, buf = "";
+  let text = "", model = o.model, done = false, incomplete: string | undefined, buf = "";
   const output: Item[] = [];
   const usage: Usage = { input: 0, cached: 0, output: 0, model };
   const event = (data: string) => {
@@ -91,8 +97,14 @@ async function once(o: RespondOpts): Promise<RespondResult> {
     if (j.type === "response.output_item.done" && j.item) { output.push(j.item); return; }
     if (j.type === "error" || j.type === "response.failed" || (j.error && !j.type)) throw errorOf(res.status, j, "the model call failed");
     if (j.type === "response.completed" || j.type === "response.incomplete") {
-      const r = j.response ?? {};
+      const r = (j.response ?? {}) as { model?: unknown; output?: unknown; usage?: Record<string, unknown>; status?: unknown; incomplete_details?: { reason?: unknown } };
       if (typeof r.model === "string") model = r.model;
+      // `response.incomplete` (or a `completed` event whose response says `status: "incomplete"`): the provider stopped short of
+      // an answer (an output limit, a filter). The text is partial, so callers must label or retry it, never report it as the answer.
+      if (j.type === "response.incomplete" || r.status === "incomplete") {
+        const why = r.incomplete_details?.reason;
+        incomplete = typeof why === "string" && why ? why : "the answer was cut off";
+      }
       // A stream that never sent output_item.done events still carries the whole output here.
       if (!output.length && Array.isArray(r.output)) output.push(...(r.output as Item[]));
       const u = r.usage ?? {};
@@ -117,7 +129,7 @@ async function once(o: RespondOpts): Promise<RespondResult> {
   if (!done) throw new ModelError("unavailable", res.status, "the model's stream ended before the response completed");
   if (!text) text = output.flatMap((i) => (i.type === "message" && Array.isArray(i.content) ? (i.content as { type?: string; text?: string }[]).filter((c) => c.type === "output_text").map((c) => c.text ?? "") : [])).join("");
   const calls = output.filter((i) => i.type === "function_call").map((i) => ({ id: String(i.call_id ?? i.id ?? ""), name: String(i.name ?? ""), arguments: String(i.arguments ?? "{}") }));
-  return { text, calls, output, usage, model };
+  return { text, calls, output, usage, model, ...(incomplete ? { incomplete } : {}) };
 }
 
 /** One model call: streamed, `store: false`, the whole history in `input`. */
@@ -143,6 +155,8 @@ export async function respondLoop(o: RespondOpts & { maxTurns: number }): Promis
     const r = await respond({ ...o, input });
     Object.assign(total, { input: total.input + r.usage.input, cached: total.cached + r.usage.cached, output: total.output + r.usage.output, model: r.model });
     if (r.usage.costUsd !== undefined) total.costUsd = (total.costUsd ?? 0) + r.usage.costUsd;
+    // A cut-off answer ends the loop: its tool calls may be truncated too, and more turns can't un-cut it.
+    if (r.incomplete) return { ...r, usage: total, turns: turn };
     if (!r.calls.length || !o.tools?.length) return { ...r, usage: total, turns: turn };
     if (turn >= o.maxTurns) throw new ModelError("other", 200, `max_turns: the model asked for more than ${o.maxTurns} rounds of tool calls`);
     const results: Item[] = [];

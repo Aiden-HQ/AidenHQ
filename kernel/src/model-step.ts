@@ -90,10 +90,15 @@ export function createModelStep(o: {
     billing: (id: string) => adapter(id)?.billing,
     dayCap: () => o.dayCap?.(),
     begin: (id: string, account: string, origin: string) => signin(id)!.begin(account, origin),
-    /** The owner's paste (empty: check what is saved) → signed in; `done`: nothing more to confirm, the step is finished. */
-    async finish(id: string, account: string, pasted: string): Promise<Outcome & { done?: boolean }> {
+    /**
+     * The owner's paste (empty: check what is saved) → signed in; `done`: nothing more to confirm, the step is finished.
+     * `ack`: the privacy notice was accepted. A provider that declares one is refused before `finish`, whose probe is the
+     * first inference the vendor sees: the notice comes before that, never after.
+     */
+    async finish(id: string, account: string, pasted: string, ack = false): Promise<Outcome & { done?: boolean }> {
       const x = signin(id);
       if (!x || !allowed(id)) return fail("That provider can't be set up here. Switching providers is done in Settings.");
+      if (x.privacy && !ack) return fail("Acknowledge the privacy notice before connecting: the check after sign-in is the first request your provider sees.");
       const r = await x.finish(account, pasted);
       if (!r.ok) return r;
       if (r.account) accounts.set(id, r.account);

@@ -229,7 +229,9 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
       // wedge the task: the request would stand at every retry). Never widens `models`.
       const asked = nextTurn.pending(task);
       if (asked?.engine) {
-        const why = nextTurn.refusal(asked.engine, authority);
+        // On a plan, the model must also be one the plan lists: the agent's grant may name a model only another provider serves.
+        const unlisted = active.billing === "plan" && asked.engine.model && !ROLE_ID.test(asked.engine.model) && !active.catalog.includes(asked.engine.model);
+        const why = nextTurn.refusal(asked.engine, authority) ?? (unlisted ? `model ${asked.engine.model} isn't one the active plan lists` : undefined);
         if (why) log("a job's next-turn engine request is ignored", { job: asked.job, task, why });
         else Object.assign(authority, { engine: asked.engine.kind }, asked.engine.model ? { model: asked.engine.model } : {});
       }

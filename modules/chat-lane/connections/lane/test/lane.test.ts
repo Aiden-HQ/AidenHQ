@@ -167,6 +167,30 @@ describe("fast chat lane", () => {
   });
 
 
+  it("a cut-off answer is interrupted with Resume, never settled as the reply", async () => {
+    let cut = true;
+    const gw = await serve((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        if (!cut) return say(res, "Done: lunch is booked.");
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: "Checking your cal" })}\n\n`);
+        res.end(`data: ${JSON.stringify({ type: "response.incomplete", response: { model: "m", incomplete_details: { reason: "max_output_tokens" }, usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`);
+      });
+    });
+    const m = memChat();
+    const store = openLaneStore(":memory:");
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.owner("book lunch");
+    await lane.poke("aria");
+    expect(store.owesContinue("aria")).toBe(false);
+    expect(m.texts()[1]).toBe('Checking your cal\n\nInterrupted: the answer was cut off (max_output_tokens). Reply "Resume" and I\'ll run it again.');
+    cut = false;
+    m.owner("Resume");
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe("Done: lunch is booked.");
+  });
+
   it("quota turn is interrupted with Resume: no retry, the partial text is posted marked interrupted, and Resume runs the ask again", async () => {
     let n = 0;
     let quota = true;

@@ -240,13 +240,15 @@ export function createAdmin(d: Deps) {
     const m = d.model!, x = m.signin(id)!;
     const back = m.signins().length > 1 ? `<p class="muted"><a href="/setup/model">Choose another way in</a></p>` : "";
     const blurb = `<p>${esc(x.blurb)}</p>`;
-    const retry = fail?.retry ? `<div class="card"><p>${esc(fail.why)}</p>${fail.link ? `<p><a href="${esc(fail.link.href)}" target="_blank" rel="noopener">${esc(fail.link.label)}</a>, then retry.</p>` : ""}${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="retry"><button class="b">Retry</button>`, s)}</div>` : "";
+    // A plan's privacy notice comes with the form that runs the check: that check is the first inference the vendor sees, so
+    // the notice is accepted before it, on the paste, retry and models pages alike.
+    const priv = x.privacy ? `<div class="priv"><p>${esc(x.privacy.text)}</p><ul>${x.privacy.links.map((l) => `<li><a href="${esc(l.href)}" target="_blank" rel="noopener">${esc(l.label)}</a></li>`).join("")}</ul></div><label><input type="checkbox" name="ack" value="1" required>I understand, and want to continue</label>` : "";
+    const retry = fail?.retry ? `<div class="card"><p>${esc(fail.why)}</p>${fail.link ? `<p><a href="${esc(fail.link.href)}" target="_blank" rel="noopener">${esc(fail.link.label)}</a>, then retry.</p>` : ""}${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="retry">${priv}<button class="b">Retry</button>`, s)}</div>` : "";
     const msg = fail && !fail.retry ? err(fail.why) : "";
     if (fail?.retry) return modelDoc(`${blurb}${retry}${back}`, s);
     if (x.signedIn() && m.confirms(x) && !again) {
       const { picks, models } = await m.suggest(id);
       const list = `<datalist id="models">${models.slice(0, 1000).map((n) => `<option value="${esc(n)}">`).join("")}</datalist>`;
-      const priv = x.privacy ? `<div class="priv"><p>${esc(x.privacy.text)}</p><ul>${x.privacy.links.map((l) => `<li><a href="${esc(l.href)}" target="_blank" rel="noopener">${esc(l.label)}</a></li>`).join("")}</ul></div><label><input type="checkbox" name="ack" value="1" required>I understand, and want to continue</label>` : "";
       const cap = m.billing(id) === "plan" ? `<p class="muted">Your plan pays for this. AidenHQ keeps an estimate of the usage and stops at its own spend limit${m.dayCap() ? ` ($${m.dayCap()}/day, change it in Settings)` : ""}.</p>` : "";
       return modelDoc(`${blurb}${msg}<div class="card"><h2>Models</h2><p class="muted">The suggestion is already filled in; change it to any model your account lists.</p>${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="complete">
 <label>Agents and chat<input name="default" list="models" maxlength="200" value="${esc(picks.default.model)}"></label>
@@ -258,7 +260,7 @@ export function createAdmin(d: Deps) {
     const way = PASTE[via.paste ?? ""];
     const connect = via.url ? `<div class="card"><h2>Connect your account</h2><p class="muted">${via.paste === "key" ? `Sign in to ${esc(x.label)} (or make an account) and approve; you come straight back here.` : `Open the sign-in page, sign in, then come back here.`}</p><a class="b" href="${esc(via.url)}">Connect ${esc(x.label)}</a></div>` : "";
     const cap = m.billing(id) === "metered" && m.dayCap() ? `<p class="muted">The key's own limit applies; AidenHQ also stops at $${m.dayCap()}/day (change it in Settings).</p>` : "";
-    const paste = way ? `<div class="card"><h2>${esc(way.h)}</h2><p class="muted">${esc(way.help)}</p>${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="finish"><label>${esc(way.label)}<input name="paste" type="${way.type}" autocomplete="off" maxlength="2000" required></label><button class="b">Save</button>`, s)}${cap}</div>` : "";
+    const paste = way ? `<div class="card"><h2>${esc(way.h)}</h2><p class="muted">${esc(way.help)}</p>${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="finish"><label>${esc(way.label)}<input name="paste" type="${way.type}" autocomplete="off" maxlength="2000" required></label>${priv}<button class="b">Save</button>`, s)}${cap}</div>` : "";
     const has = x.signedIn() ? `<p class="muted">Already signed in to ${esc(x.label)}; signing in again replaces it. <a href="${esc(welcome())}">Continue</a></p>` : "";
     return modelDoc(`${blurb}${msg}${has}<div class="pick">${connect}${paste}</div>${back}`, s);
   };
@@ -483,7 +485,7 @@ export function createAdmin(d: Deps) {
             return send(res, 200, await modelProvider(req, s, id, undefined, true, await m.begin(id, s.account.id, origin)));
           }
           if (action === "finish" || action === "retry") {
-            const r = await m.finish(id, s.account.id, action === "retry" ? "" : (f.get("paste") ?? "").trim());
+            const r = await m.finish(id, s.account.id, action === "retry" ? "" : (f.get("paste") ?? "").trim(), f.get("ack") === "1");
             if (!r.ok) return send(res, r.retry ? 200 : 400, await modelPage(req, s, id, r));
             return redirect(res, r.done ? welcome() : `/setup/model?provider=${encodeURIComponent(id)}`);
           }

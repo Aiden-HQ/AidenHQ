@@ -4,7 +4,7 @@
 //
 // Canonical copy: kernel/sdk/src/judge.ts. The reviewer and grading services hold byte-identical copies at
 // src/aidenhq-sdk/judge.ts: edit this one, then run `node scripts/sync-shared.ts`.
-import { respondLoop, type FnTool } from "./responses.ts";
+import { ModelError, respondLoop, type FnTool } from "./responses.ts";
 import type { Usage } from "./provider.ts";
 
 /** Output cap, reasoning included: room for high-effort reasoning; Luna allows 128,000. */
@@ -78,6 +78,8 @@ export function judgeAsk(cred: string, { url, schema, effort = "high", timeoutMs
       fetchFn: (u, init) => { onProgress(); return send(u, init); },
     });
     onProgress();
+    // A cut-off verdict is not a verdict: it fails loudly so the caller escalates rather than grading a partial answer.
+    if (r.incomplete) throw new ModelError("other", 200, `the model's answer was cut off (${r.incomplete})`);
     const refusal = r.output.flatMap((i) => (i.type === "message" && Array.isArray(i.content) ? (i.content as { type?: string; refusal?: string }[]).filter((c) => c.type === "refusal").map((c) => c.refusal ?? "") : [])).join("") || null;
     return { content: r.text, refusal, usage: r.usage, turns: r.turns - 1 };
   };

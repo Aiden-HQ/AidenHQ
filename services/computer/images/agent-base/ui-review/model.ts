@@ -56,6 +56,8 @@ async function complete(o: AskOptions, input: Message[], withImages: boolean): P
         });
         spend.usd += r.usage.costUsd ?? 0;
         spend.calls++;
+        // A cut-off answer can still parse as JSON: it is not the verdict, so it fails here rather than pass as one.
+        if (r.incomplete) throw new Error(`ui-review: the model's answer was cut off (${r.incomplete})`);
         return r.text;
       } catch (e) {
         if (withImages && e instanceof ModelError && e.kind === "unsupported") { noVision.add(id); throw new VisionUnavailable(e.message); }
