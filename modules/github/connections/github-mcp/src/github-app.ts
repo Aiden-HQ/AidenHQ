@@ -59,23 +59,56 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
   const track = async <T>(go: () => Promise<T>): Promise<T> => {
     try { return await go(); } catch (e) { fail((e as Error).message); throw e; }
   };
-  /** After GitHub rate-limited the App's own requests: none goes before this (epoch ms). */
-  let blockedUntil = 0;
+  /**
+   * After GitHub rate-limited the App's own requests (its JWT's): none goes before this (epoch ms). An anonymous request
+   * (the bot lookup) is counted against this server's shared IP (60 an hour, spent by every agent curl on the box), so its
+   * refusal holds back only the anonymous lookup (`anonBlockedUntil`), never the App.
+   */
+  let blockedUntil = 0, anonBlockedUntil = 0;
+  /** The installation whose token reads the bot user while the anonymous lookup is spent (one listing finds it), per App. */
+  let botAs: { for: string; id: number } | undefined;
 
   async function api(method: string, path: string, auth: string, body?: unknown): Promise<{ status: number; body: any }> {
-    if (blockedUntil > now()) throw new AppError(`the GitHub App is rate limited until ${new Date(blockedUntil).toISOString()}`);
+    const held = auth ? blockedUntil : anonBlockedUntil;
+    if (held > now()) throw new AppError(`${auth ? "the GitHub App is" : "the GitHub App: this server's anonymous GitHub requests are"} rate limited until ${new Date(held).toISOString()}`);
     const r = await fetchImpl(`${API}${path}`, { method, headers: { ...(auth ? { authorization: `Bearer ${auth}` } : {}), accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq", ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(20_000) })
       .catch((e: Error) => { throw new AppError(`the GitHub App: GitHub didn't answer (${String(e.message).slice(0, 120)})`); });
     const retry = Number(r.headers.get("retry-after"));
     if (r.status === 429 || (r.status === 403 && ((Number.isFinite(retry) && retry > 0) || r.headers.get("x-ratelimit-remaining") === "0"))) {
-      blockedUntil = Number.isFinite(retry) && retry > 0 ? now() + retry * 1000 : Number(r.headers.get("x-ratelimit-reset")) * 1000 || now() + 60_000;
+      const until = Number.isFinite(retry) && retry > 0 ? now() + retry * 1000 : Number(r.headers.get("x-ratelimit-reset")) * 1000 || now() + 60_000;
+      if (auth) blockedUntil = until; else anonBlockedUntil = until;
     }
     return { status: r.status, body: await r.json().catch(() => ({})) };
   }
   const jwt = (c: { id: string; key: string }) => appJwt(c.id, c.key, now());
+  /** An installation token, reused until 5 minutes before it expires; `fresh` drops the cached one (GitHub refused it). */
+  const installationToken = async (installation: number, fresh = false): Promise<string> => {
+    const c = creds();
+    if (!c) throw new AppError("the GitHub App isn't set up");
+    const hit = tokens.get(installation);
+    if (!fresh && hit && hit.expires - now() > 5 * 60_000) return hit.token;
+    const r = await api("POST", `/app/installations/${installation}/access_tokens`, jwt(c));
+    if (r.status === 404) throw new AppGone(`the GitHub App's installation ${installation} is gone (GitHub said 404)`);
+    if (r.status !== 201 || typeof r.body?.token !== "string") throw refused("couldn't get an installation token", r);
+    tokens.set(installation, { token: r.body.token, expires: Date.parse(r.body.expires_at) || now() + 3_600_000 });
+    return r.body.token;
+  };
   const refused = (what: string, r: { status: number; body: any }): AppError => new AppError(`the GitHub App: ${what} (GitHub said ${r.status} ${String(r.body?.message ?? "").slice(0, 150)})`.trim());
   const perms = (p: unknown) => (p && typeof p === "object" ? Object.fromEntries(Object.entries(p).map(([k, v]) => [k, String(v)])) : {});
 
+  /** Every installation of the App, paged (`GET /app/installations`): the card's rows, and the bot lookup's fallback. */
+  const installationsList = async (): Promise<any[]> => {
+    const c = creds();
+    if (!c) return [];
+    const out: any[] = [];
+    for (let page = 1; page <= 10; page++) {
+      const r = await api("GET", `/app/installations?per_page=100&page=${page}`, jwt(c));
+      if (r.status !== 200 || !Array.isArray(r.body)) throw refused("couldn't list its installations", r);
+      out.push(...r.body);
+      if (r.body.length < 100) break;
+    }
+    return out;
+  };
   /** One installation lookup (cached by the App's id and the target): null on GitHub's 404, an AppError on anything else. */
   const lookup = (key: string, paths: string[]): Promise<Installation | null> => track(async () => {
     const c = creds();
@@ -121,17 +154,7 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
       for (const k of lookups.keys()) if (k.endsWith(`:repo:${t}`) || k.endsWith(`:org:${t}`) || (!t.includes("/") && k.includes(`:repo:${t}/`))) lookups.delete(k);
     },
     /** An installation token, reused until 5 minutes before it expires; `fresh` drops the cached one (GitHub refused it). */
-    token: (installation: number, fresh = false): Promise<string> => track(async () => {
-      const c = creds();
-      if (!c) throw new AppError("the GitHub App isn't set up");
-      const hit = tokens.get(installation);
-      if (!fresh && hit && hit.expires - now() > 5 * 60_000) return hit.token;
-      const r = await api("POST", `/app/installations/${installation}/access_tokens`, jwt(c));
-      if (r.status === 404) throw new AppGone(`the GitHub App's installation ${installation} is gone (GitHub said 404)`);
-      if (r.status !== 201 || typeof r.body?.token !== "string") throw refused("couldn't get an installation token", r);
-      tokens.set(installation, { token: r.body.token, expires: Date.parse(r.body.expires_at) || now() + 3_600_000 });
-      return r.body.token;
-    }),
+    token: (installation: number, fresh = false): Promise<string> => track(() => installationToken(installation, fresh)),
     /**
      * A fresh installation token narrowed to `repositories` (names in the installation's account) and `permissions`, never cached:
      * what a session box's git credential helper gets (ops.ts app_token). GitHub caps its life at one hour.
@@ -151,9 +174,37 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
       const app = await api("GET", "/app", jwt(c));
       if (app.status !== 200 || typeof app.body?.slug !== "string") throw refused("couldn't read the App", app);
       const login = `${app.body.slug}[bot]`;
-      // The bot user is public: GitHub's user lookup takes no App JWT, so it is read without credentials.
-      const bot = await api("GET", `/users/${encodeURIComponent(login)}`, "");
-      if (bot.status !== 200 || !Number.isInteger(bot.body?.id)) throw refused(`couldn't read its bot ${login}`, bot);
+      // The bot user is public: GitHub's user lookup takes no App JWT, so it is read without credentials. That spends this
+      // server's shared (60 an hour, every agent curl on the box) anonymous budget, so while that is spent it is read as one
+      // of the App's installations instead: the App's own budget, so a spent anonymous budget never stops App writes.
+      const read = (auth: string) => api("GET", `/users/${encodeURIComponent(login)}`, auth);
+      let bot = anonBlockedUntil > now() ? undefined : await read("");
+      if (bot?.status !== 200 || !Number.isInteger(bot.body?.id)) {
+        // Any one installation is enough (the bot is the App's own user): the one found before for this App, else the ones
+        // GitHub lists. A replaced App, or an installation removed or suspended since, is skipped rather than kept failing.
+        const readAs = async (ids: number[]): Promise<{ status: number; body: any } | undefined> => {
+          for (const id of ids) {
+            try {
+              const r = await read(await installationToken(id));
+              botAs = { for: c.id, id };
+              return r;
+            } catch (e) {
+              // It no longer mints a token (gone, suspended, or refused): the next listed installation is tried instead.
+              if (!(e instanceof AppError)) throw e;
+              botAs = undefined;
+            }
+          }
+          return undefined;
+        };
+        bot = botAs?.for === c.id ? await readAs([botAs.id]) : undefined;
+        if (bot?.status !== 200) {
+          const list = await installationsList();
+          const ids = list.map((i: any) => Number(i?.id));
+          if (!ids.length || ids.some((id: number) => !Number.isInteger(id))) throw refused(`couldn't read its bot ${login}`, { status: 200, body: list });
+          bot = (await readAs(ids)) ?? bot;
+        }
+      }
+      if (bot === undefined || bot.status !== 200 || !Number.isInteger(bot.body?.id)) throw refused(`couldn't read its bot ${login}`, bot ?? { status: 0, body: {} });
       const identity = { id: Number(app.body.id), slug: String(app.body.slug), login, botId: Number(bot.body.id) };
       who = { for: c.id, identity, at: now() };
       return identity;
@@ -169,14 +220,9 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
       if (app.status !== 200) throw refused("couldn't read the App", app);
       const wanted = perms(app.body?.permissions);
       const out: { account: string; html_url: string; repos: "all" | "selected"; lagging: string[] }[] = [];
-      for (let page = 1; page <= 10; page++) {
-        const r = await api("GET", `/app/installations?per_page=100&page=${page}`, jwt(c));
-        if (r.status !== 200 || !Array.isArray(r.body)) throw refused("couldn't list its installations", r);
-        for (const i of r.body) {
-          const has = perms(i?.permissions);
-          out.push({ account: String(i?.account?.login ?? ""), html_url: String(i?.html_url ?? ""), repos: i?.repository_selection === "all" ? "all" : "selected", lagging: Object.entries(wanted).filter(([p, level]) => !covers(has[p], level)).map(([p]) => p).sort() });
-        }
-        if (r.body.length < 100) break;
+      for (const i of await installationsList()) {
+        const has = perms(i?.permissions);
+        out.push({ account: String(i?.account?.login ?? ""), html_url: String(i?.html_url ?? ""), repos: i?.repository_selection === "all" ? "all" : "selected", lagging: Object.entries(wanted).filter(([p, level]) => !covers(has[p], level)).map(([p]) => p).sort() });
       }
       return out;
     }),
