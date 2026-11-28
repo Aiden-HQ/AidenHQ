@@ -17,6 +17,13 @@ A fresh session gets the Engineer's rules, the task and its parent, and the thre
 labelled by author. A resumed session gets what is new since its last reply. The thread is capped at about 40,000
 characters (6,000 per comment); past the cap the oldest comments become a one-line note.
 
+A session ends at a landed publish (`kernel/src/boxes.ts`): the round after it (review findings, a red check, a comment
+on the PR) starts a fresh session whose prompt leads with a handoff the kernel builds from what it holds: each published
+branch with the sha pushed and the code host's outcome (the PR and its head) and the reply the publishing job wrote,
+which the `publish` skill ends with its decisions and why. The wake's notices and the thread follow; any later fresh
+session on the task gets the same handoff. A wake before any publish resumes, and so does one in a round that has not
+published again. Each round gets the whole context window instead of compacting.
+
 ## Writes are gated in code
 
 No write is the Engineer's call. Pushes, PRs, merges, closes, repo creation and applies are approval records the kernel
