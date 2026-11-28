@@ -54,6 +54,33 @@ export interface Thread {
   /** Replies, oldest first, as data (untrusted text). */
   replies: { id: number; author: string; body: string }[];
 }
+/**
+ * What github_pr_threads returns: unresolved threads (all with `include_resolved`), each compact: where, who started it (and its opening text once it has replies), the last
+ * comment, and the ids a reply or resolve names. Held to `budget` characters from `offset`; the rest is named, never cut.
+ */
+export function compactThreads(threads: Thread[], opts: { include_resolved?: boolean; offset?: number } = {}, budget = 8_000): Record<string, unknown> {
+  const wanted = opts.include_resolved ? threads : threads.filter((t) => !t.resolved);
+  const offset = opts.offset ?? 0;
+  const shown: unknown[] = [];
+  let used = 0;
+  for (const t of wanted.slice(offset)) {
+    const last = t.replies.at(-1) ?? { author: t.author, body: t.body };
+    const item = {
+      id: t.id, comment: t.comment, at: `${t.path}:${t.line ?? "?"}`, ...(t.resolved ? { resolved: true } : {}), ...(t.outdated ? { outdated: true } : {}),
+      ...(t.finding ? { finding: t.finding } : {}), author: t.author, ...(t.replies.length ? { first: t.body.slice(0, 300) } : {}), last: { author: last.author, body: last.body.slice(0, 500), ...(last.body.length > 500 ? { clipped: `500 of ${last.body.length} characters` } : {}) }, replies: t.replies.length,
+    };
+    const size = JSON.stringify(item).length;
+    if (shown.length > 0 && used + size > budget) break;
+    shown.push(item);
+    used += size;
+  }
+  const left = wanted.length - offset - shown.length;
+  return {
+    threads: shown,
+    ...(opts.include_resolved ? {} : { resolved_hidden: threads.length - wanted.length }),
+    ...(left > 0 ? { more: `${left} more threads: call with offset: ${offset + shown.length}` } : {}),
+  };
+}
 /** A review comment, with its 64-bit id in `fullDatabaseId` (a JSON string; `databaseId` is 32-bit and deprecated). */
 type RawComment = { fullDatabaseId?: string | null; url: string; body: string; author: { __typename: string; login: string } | null };
 type RawThread = { id: string; isResolved: boolean; isOutdated: boolean; viewerCanResolve: boolean; path: string; line: number | null; comments: { nodes: RawComment[] } };

@@ -42,7 +42,7 @@ description: "Sets how code is changed in any repository: starting the branch, P
     notes said, what you would change and what the change must do. Your final reply repeats the ids and question.
   - Publish again once a reply says what the change must do; meet any other reply with the same question.
 - **Code-review findings:** the merge waits on each important one (the wait reason, `code_review_findings`, or
-  `github_pr_threads`). Answer each with `code_review_resolve` (`repo`, `number`, `id`, `word`, `reason`): `fixed` with
+  `github_pr_threads`, which lists the unresolved threads). Answer each with `code_review_resolve` (`repo`, `number`, `id`, `word`, `reason`): `fixed` with
   `<what changed, commit>` after publishing the fix, or `disputed` with `<reason, file:line>`. Each answer closes the
   finding at once. Code review posts the reply.
   - After the opening review, decide first: if the findings point at a design problem, change the architecture and

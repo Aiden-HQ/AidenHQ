@@ -48,7 +48,7 @@ export const ROUTES: { method: Method; path: RegExp }[] = [
   { method: "GET", path: /^\/search\/issues$/ },
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/actions/runs$`) },
   { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/actions/runs/${RUN}$`) },
-  { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/actions/jobs/${RUN}/logs$`) },
+  { method: "GET", path: new RegExp(`^/repos/${NAME}/${NAME}/actions/jobs/${RUN}(?:/logs)?$`) },
   // The writes, in the user's allowed organizations: a comment, a new issue, and GraphQL,
   // which `guard` limits to the documents in GRAPHQL.
   { method: "POST", path: new RegExp(`^/repos/${NAME}/${NAME}/issues/${NUM}/comments$`) },
@@ -209,8 +209,31 @@ async function tailOf(res: Response): Promise<{ tail: string; total: number; cap
   }
   return { tail, total, capped };
 }
+/** What one github_issue_read reply holds, in characters (the MCP output cap is ~13k; nothing may reach it and be cut silently). */
+const READ_BUDGET = 8_000;
+const BODY_MAX = 6_000;
+const REVIEW_BODY_MAX = 600;
+const MAX_REVIEWS = 6;
+type Cursor = { at: string; id: number };
+/** A cursor is an ISO time, optionally "#<comment id>" to resume inside one second. */
+function parseCursor(s: string): Cursor | undefined {
+  const m = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)(?:#(\d+))?$/.exec(s.trim());
+  const t = m ? Date.parse(m[1]!) : NaN;
+  return m && !Number.isNaN(t) ? { at: iso(m[1]!), id: Number(m[2] ?? 0) } : undefined;
+}
+/** A GitHub time as one comparable string (UTC, with milliseconds). */
+const iso = (t: string): string => new Date(t).toISOString();
+const fmtCursor = (c: Cursor): string => (c.id ? `${c.at}#${c.id}` : c.at);
+const afterCursor = (x: Cursor, since: Cursor): boolean => x.at > since.at || (x.at === since.at && x.id > since.id);
+/** A text held to `max` characters; a cut says so (`<field>_clipped`), never silently. */
+function clip(text: string, max: number, field: string): Record<string, unknown> {
+  const m = Math.max(500, max);
+  return text.length > m ? { [field]: text.slice(0, m), [`${field}_clipped`]: `${m} of ${text.length} characters` } : { [field]: text };
+}
+const FILES_BUDGET = 12_000;
+const LOG_STEP = 6_000;
+const LOG_PAGE = 10_000;
 const PATCH_FILE = 4_000;
-const PATCH_TOTAL = 60_000;
 
 function splitRepo(repo: string): { owner: string; name: string } {
   const m = repo.match(new RegExp(`^(${NAME})/(${NAME})$`));
@@ -297,19 +320,28 @@ export class GitHub {
     return { login: u.login };
   }
 
-  /** An issue or pull request with its conversation (the latest `limit` comments, oldest first). */
-  async read(ref: Ref, limit = 50): Promise<unknown> {
+  /**
+   * An issue or pull request with its conversation, only what is new: comments (and reviews) after the `since` cursor, oldest first,
+   * the reply held to READ_BUDGET characters. A reply that can't hold them all says so and names the cursor to continue from;
+   * `next_since` is the cursor for the next read ("<time>#<id>", or a bare time).
+   */
+  async read(ref: Ref, opts: { since?: string; full_body?: boolean; body_offset?: number } = {}): Promise<unknown> {
     const base = `/repos/${ref.owner}/${ref.repo}`;
     const issue = await this.request<GhIssue>("GET", `${base}/issues/${ref.number}`);
     const isPr = Boolean(issue.pull_request);
-    // Comments come oldest first; fetch the last page(s) so long threads keep their newest.
-    const pages = Math.max(1, Math.ceil(issue.comments / 100));
-    const comments: GhComment[] = [];
-    for (let p = pages; p >= 1 && comments.length < limit; p--) {
-      const page = await this.request<GhComment[]>("GET", `${base}/issues/${ref.number}/comments`, { query: { per_page: 100, page: p } });
-      comments.unshift(...page);
+    const since = opts.since ? parseCursor(opts.since) : undefined;
+    if (opts.since && !since) throw new GitHubRefused(`since must be a time or the next_since of an earlier read, not "${opts.since.slice(0, 60)}"`);
+    const fresh: GhComment[] = [];
+    if (issue.comments > 0) {
+      for (let p = 1; p <= 10; p++) {
+        const page = await this.request<GhComment[]>("GET", `${base}/issues/${ref.number}/comments`, { query: { per_page: 100, page: p, ...(since ? { since: iso(new Date(Date.parse(since.at) - 1000).toISOString()) } : {}) } });
+        fresh.push(...page);
+        if (page.length < 100) break;
+      }
     }
-    const shown = comments.slice(-limit);
+    const newer = fresh.map((c) => ({ c, at: iso(c.updated_at ?? c.created_at), id: c.id })).filter((x) => !since || afterCursor(x, since)).sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : x.id - y.id));
+    let latest = undefined as Cursor | undefined;
+    let reviewLatest = undefined as Cursor | undefined;
     const out: Record<string, unknown> = {
       repo: `${ref.owner}/${ref.repo}`,
       number: issue.number,
@@ -325,11 +357,25 @@ export class GitHub {
       created_at: issue.created_at,
       updated_at: issue.updated_at,
       closed_at: issue.closed_at ?? undefined,
-      body: issue.body ?? "",
       comments_total: issue.comments,
-      comments_shown: shown.length,
-      comments: shown.map((c) => ({ id: c.id, author: c.user?.login, created_at: c.created_at, url: c.html_url, body: c.body ?? "" })),
     };
+    if (!since) {
+      const body = issue.body ?? "";
+      // A long body comes a BODY_MAX page at a time from `body_offset`, each page's cursor in the reply: a client whose output
+      // cap is ~13k can read all of it. `full_body` still returns it whole, for a client that can hold it.
+      const page = opts.full_body ? 1 : Math.max(1, Math.floor((opts.body_offset ?? 0) / BODY_MAX) + 1);
+      const from = (page - 1) * BODY_MAX;
+      const to = opts.full_body ? body.length : from + BODY_MAX;
+      out.body = body.slice(from, to);
+      if (body.length > BODY_MAX) {
+        if (opts.full_body) out.body_note = `the whole ${body.length}-character body, over the ~13k reply cap: a capped client may cut it; body_offset pages it ${BODY_MAX} characters at a time`;
+        else {
+          out.body_note = `characters ${from}–${Math.min(to, body.length)} of ${body.length}`;
+          if (from > 0) out.body_prev = `call with body_offset: ${from - BODY_MAX} for the previous part`;
+          if (to < body.length) out.body_more = `call with body_offset: ${to} for the next part`;
+        }
+      }
+    } else out.body_note = "the body is left out on a read with since: read without since for it";
     if (!isPr && issue.state === "closed") {
       const c = await this.optional(() => this.graphql<{ repository?: { issue?: Parameters<typeof closedBy>[0] } | null }>("issueCloser", { owner: ref.owner, name: ref.repo, number: ref.number }));
       const by = closedBy(c.value?.repository?.issue);
@@ -339,8 +385,6 @@ export class GitHub {
     if (isPr) {
       const pr = await this.request<GhPull>("GET", `${base}/pulls/${ref.number}`);
       const reviews = await this.request<GhReview[]>("GET", `${base}/pulls/${ref.number}/reviews`, { query: { per_page: 100 } });
-      // The changed files' names (first 100), e.g. for the UI Reviewer to find the screens a PR touches.
-      const files = await this.request<{ filename: string }[]>("GET", `${base}/pulls/${ref.number}/files`, { query: { per_page: 100 } }).catch(() => []);
       // Commit statuses on the head (e.g. `aidenhq/review`) and the Actions check runs (CI) are separate lists:
       // a name missing from `statuses` may still be a check run, so both are read. A read that fails is reported
       // rather than flattened to [] (which reads as "no checks").
@@ -358,40 +402,128 @@ export class GitHub {
         additions: pr.additions,
         deletions: pr.deletions,
         changed_files: pr.changed_files,
-        files: files.map((f) => f.filename),
+        files_note: "the changed files are listed by github_pr_files",
         statuses: (statuses.value?.statuses ?? []).map((s) => ({ context: s.context, state: s.state, description: s.description ?? "" })),
         check_runs: (checks.value?.check_runs ?? []).map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion, run_id: runIdOf(c), job_id: c.id, url: c.html_url })),
         ...(statuses.error ? { statuses_error: statuses.error } : {}),
         ...(checks.error ? { check_runs_error: checks.error } : {}),
-        reviews: reviews.map((r) => ({ author: r.user?.login, state: r.state, submitted_at: r.submitted_at, body: r.body ?? "" })),
+        reviews: reviews
+          .filter((r) => !since || (r.submitted_at ? iso(r.submitted_at) : "") > since.at)
+          .slice(-MAX_REVIEWS)
+          .map((r) => ({ author: r.user?.login, state: r.state, submitted_at: r.submitted_at, ...clip(r.body ?? "", REVIEW_BODY_MAX, "body") })),
+        ...(reviews.length > MAX_REVIEWS ? { reviews_note: `the newest ${MAX_REVIEWS} reviews are shown` } : {}),
       };
+      for (const r of reviews) {
+        const at = r.submitted_at ? iso(r.submitted_at) : "";
+        if (at && (!since || at > since.at)) reviewLatest = !reviewLatest || at > reviewLatest.at ? { at, id: 0 } : reviewLatest;
+      }
     }
+    // Comments fill what the reply has left of READ_BUDGET; the first one always goes in (clipped, and said so, when alone it is too big).
+    const shown: unknown[] = [];
+    let used = JSON.stringify(out).length;
+    let taken = 0;
+    for (const x of newer) {
+      const item = { id: x.id, author: x.c.user?.login, created_at: x.c.created_at, ...(x.at !== x.c.created_at ? { edited_at: x.at } : {}), url: x.c.html_url, ...clip(x.c.body ?? "", taken === 0 ? READ_BUDGET - used - 300 : Infinity, "body") };
+      const size = JSON.stringify(item).length + 1;
+      if (taken > 0 && used + size > READ_BUDGET) break;
+      shown.push(item);
+      used += size;
+      taken++;
+      latest = { at: x.at, id: x.id };
+    }
+    // The cursor is the later of the last comment shown and the newest review shown (reviews only move it when no comment is held back).
+    const left = newer.length - taken;
+    if (left === 0 && reviewLatest && (!latest || afterCursor(reviewLatest, latest))) latest = reviewLatest;
+    out.comments = shown;
+    out.comments_shown = taken;
+    if (left > 0) out.more = `${left} more comments: call github_issue_read again with since=${fmtCursor(latest!)}`;
+    else if (taken === 0) out.note = since ? `no new comments since ${opts.since}` : "no comments yet";
+    out.next_since = latest ? fmtCursor(latest) : since ? opts.since : issue.updated_at;
     return out;
   }
 
-  /** The tail of a failed (or any finished) job's log, at most LOG_BYTES characters. */
-  async jobLog(repo: string, jobId: number): Promise<unknown> {
+  /**
+   * A finished job's log. By default the tail of the failing step (its name, and the part of the log from its start, last LOG_STEP
+   * characters); `full` pages the whole log (the last LOG_BYTES of it) from the end, LOG_PAGE characters a page, `page` 1 being the end.
+   */
+  async jobLog(repo: string, jobId: number, opts: { full?: boolean; page?: number } = {}): Promise<unknown> {
     const { owner, name } = splitRepo(repo);
-    const { tail, total, capped } = await (await this.on({ repo: `${owner}/${name}` }, "actions_read")).request<{ tail: string; total: number; capped: boolean }>("GET", `/repos/${owner}/${name}/actions/jobs/${jobId}/logs`, { text: true });
+    const gh = await this.on({ repo: `${owner}/${name}` }, "actions_read");
+    const { tail, total, capped } = await gh.request<{ tail: string; total: number; capped: boolean }>("GET", `/repos/${owner}/${name}/actions/jobs/${jobId}/logs`, { text: true });
     const clipped = capped || total > LOG_BYTES;
-    return { repo: `${owner}/${name}`, job_id: jobId, clipped, ...(clipped ? { note: capped ? `the log is over ${LOG_READ_MAX} bytes: ${total ? "the tail of its first part" : "not read"}` : `only the last ${LOG_BYTES} of ${total} bytes` } : {}), log: tail };
+    const held = clipped ? { held: capped ? `the log is over ${LOG_READ_MAX} bytes: ${total ? "the tail of its first part" : "not read"}` : `only the last ${LOG_BYTES} of ${total} bytes are read` } : {};
+    const head = { repo: `${owner}/${name}`, job_id: jobId };
+    if (opts.full) {
+      const page = opts.page ?? 1;
+      const end = tail.length - LOG_PAGE * (page - 1);
+      const text = tail.slice(Math.max(0, end - LOG_PAGE), Math.max(0, end));
+      return { ...head, ...held, page, log: text, ...(end - LOG_PAGE > 0 ? { more: `${end - LOG_PAGE} earlier characters: call with full: true, page: ${page + 1}` } : {}) };
+    }
+    const job = await this.optional(() => gh.request<{ steps?: { name: string; conclusion: string | null }[] }>("GET", `/repos/${owner}/${name}/actions/jobs/${jobId}`));
+    const steps = job.value?.steps ?? [];
+    const failedAt = steps.findIndex((s) => s.conclusion === "failure");
+    const step = failedAt >= 0 ? steps[failedAt]!.name : undefined;
+    const own = step ? tail.indexOf(`##[group]${step}`) : -1;
+    const err = own >= 0 ? own : tail.indexOf("##[error]");
+    const from = own >= 0 ? own : err < 0 ? 0 : Math.max(0, tail.lastIndexOf("##[group]", err));
+    // The slice ends at the next step's own header, not the next group: a step's output can hold groups of its own (run-suites.sh
+    // does), and ending at those would drop the failing step's details.
+    const nextStep = failedAt >= 0 ? steps[failedAt + 1]?.name : undefined;
+    const next = nextStep ? tail.indexOf(`##[group]${nextStep}`, own >= 0 ? own + 1 : Math.max(0, from)) : -1;
+    const section = tail.slice(from, next < 0 ? undefined : next);
+    const text = section.slice(-LOG_STEP);
+    return {
+      ...head,
+      ...held,
+      ...(step ? { failing_step: step } : {}),
+      scope: own >= 0 ? "the failing step" : err < 0 ? "the end of the log (no error line found)" : "the log from its first error line (the failing step's own start was not found)",
+      log: text,
+      ...(text.length < section.length || section.length < tail.length ? { more: `showing the last ${text.length} of ${section.length} characters of ${err < 0 ? "the log" : "the step"}; full: true pages the whole log from the end` } : {}),
+    };
   }
 
-  /** A pull request's changed files with their patches: each patch clipped, the whole capped (first 100 files). */
-  async prFiles(ref: Ref): Promise<unknown> {
-    const files = await this.request<{ filename: string; status: string; additions: number; deletions: number; patch?: string }[]>("GET", `/repos/${ref.owner}/${ref.repo}/pulls/${ref.number}/files`, { query: { per_page: 100 } });
-    let budget = PATCH_TOTAL;
-    return {
+  /**
+   * A pull request's changed files: by default each with its stats (no patches), from `offset`; with `patches` also each patch (clipped,
+   * and said so), as many files as FILES_BUDGET holds, naming the offset to continue from.
+   */
+  async prFiles(ref: Ref, opts: { patches?: boolean; offset?: number } = {}): Promise<unknown> {
+    const offset = opts.offset ?? 0;
+    type F = { filename: string; status: string; additions: number; deletions: number; patch?: string };
+    const pageOf = (p: number) => this.request<F[]>("GET", `/repos/${ref.owner}/${ref.repo}/pulls/${ref.number}/files`, { query: { per_page: 100, page: p } });
+    const p0 = Math.floor(offset / 100) + 1;
+    let files = await pageOf(p0);
+    let maybeMore = files.length === 100;
+    if (offset % 100 > 0 && maybeMore) {
+      const n = await pageOf(p0 + 1);
+      files = files.concat(n);
+      maybeMore = n.length === 100;
+    }
+    const rest = files.slice(offset % 100);
+    const shown: unknown[] = [];
+    // The reply is emitted as indented JSON (main.ts), so the budget is measured on that whole rendering, `more` included:
+    // each file is added only while the response it makes still fits, so the continuation lands inside the client's cap.
+    const build = (list: unknown[]) => ({
       repo: `${ref.owner}/${ref.repo}`,
       number: ref.number,
-      files: files.map((f) => {
+      offset,
+      files: list,
+      ...(list.length < rest.length || maybeMore ? { more: `call with offset: ${offset + list.length} for the next files` } : {}),
+      ...(opts.patches ? {} : { note: "stats only: patches: true returns the patches, paged" }),
+    });
+    const fits = (list: unknown[]) => JSON.stringify(build(list), null, 2).length <= FILES_BUDGET;
+    for (const f of rest) {
+      const item: Record<string, unknown> = { filename: f.filename, status: f.status, additions: f.additions, deletions: f.deletions };
+      if (opts.patches) {
         const patch = f.patch ?? "";
-        const shown = patch.slice(0, Math.min(PATCH_FILE, budget));
-        budget -= shown.length;
-        return { filename: f.filename, status: f.status, additions: f.additions, deletions: f.deletions, patch: shown, ...(shown.length < patch.length ? { patch_clipped: true } : {}) };
-      }),
-      ...(files.length === 100 ? { note: "the first 100 files; more may exist" } : {}),
-    };
+        const room = Math.max(500, FILES_BUDGET - JSON.stringify(build([...shown, item]), null, 2).length - 300);
+        const take = Math.min(PATCH_FILE, room);
+        item.patch = patch.slice(0, take);
+        if (take < patch.length) item.patch_clipped = `${take} of ${patch.length} characters`;
+      }
+      if (shown.length > 0 && !fits([...shown, item])) break;
+      shown.push(item);
+    }
+    return build(shown);
   }
 
   async search(query: string, limit = 20): Promise<unknown> {
@@ -701,6 +833,7 @@ interface GhComment {
   html_url: string;
   user?: GhUser;
   created_at: string;
+  updated_at?: string;
   body?: string | null;
 }
 interface GhPull {
