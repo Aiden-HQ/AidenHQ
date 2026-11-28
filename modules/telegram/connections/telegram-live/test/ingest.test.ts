@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import type * as Td from "../src/tdlib-types.js";
 import { READ_STATE_METHODS } from "../src/td.js";
 import { NOW_MS, chat, ingestOn, msg, newMessage, openStore, outbox, scriptedTd, tmpDb, fakeKernel, fakeWarehouse } from "./helpers.js";
 
@@ -67,6 +68,24 @@ describe("ingest", () => {
     expect(items[2].row.edited_at).toBe(new Date(1_800_000_100_000).toISOString());
     expect(items[3].row.reactions).toEqual([{ reaction: "👍", count: 1, mine: false }]);
     expect(items[4].row).toMatchObject({ chat_id: "7", message_id: "1", deleted: true, text: null });
+    ingest.stop();
+  });
+
+  it("an incomplete rich message is fetched in full before it is stored", async () => {
+    const store = openStore(tmpDb());
+    const { td } = scriptedTd([chat(7, "dm")], {});
+    const rich = (blocks: unknown[], isFull: boolean) => ({ _: "messageRichMessage", message: { _: "richMessage", is_rtl: false, is_full: isFull, blocks } });
+    const preview = rich([{ _: "pageBlockParagraph", text: { _: "richTexts", texts: [{ _: "richTextPlain", text: "Start of a long" }] } }], false);
+    const full = rich([{ _: "pageBlockParagraph", text: { _: "richTexts", texts: [{ _: "richTextPlain", text: "Start of a long message" }] } }], true);
+    td.on("getFullRichMessage", (full as { message: unknown }).message);
+    const ingest = ingestOn(store, td);
+    const m = { ...msg(7, 1), content: preview } as unknown as Td.message;
+    td.emit(newMessage(m));
+    await ingest.idle();
+    expect(td.calls.filter((c) => c._ === "getFullRichMessage")).toEqual([{ _: "getFullRichMessage", chat_id: 7, message_id: 1 }]);
+    const events = outbox(store, "kernel");
+    expect(events[0]).toMatchObject({ text: "Start of a long message" });
+    expect(outbox(store, "warehouse").find((i) => i.t === "message")!.row).toMatchObject({ text: "Start of a long message" });
     ingest.stop();
   });
 

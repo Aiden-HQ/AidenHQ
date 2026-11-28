@@ -4,8 +4,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { fence } from "./aidenhq-sdk/fence.js";
-import { chatKind, isMuted, SCOPE_TD, scopeOf, type Scope } from "./filter.js";
+import { chatKind, formatted, isMuted, SCOPE_TD, scopeOf, type Scope } from "./filter.js";
 import { renderTelegram } from "./format.js";
+import { fullContent } from "./rich.js";
 import type { Store } from "./store.js";
 import type { Me, TdClient } from "./td.js";
 
@@ -21,9 +22,11 @@ const msgId = z.string().regex(/^[0-9]{1,20}$/);
 const text4096 = z.string().min(1).max(4096);
 
 const iso = (s: number) => new Date(s * 1000).toISOString();
-const contentText = (c: any): string => c?.text?.text ?? c?.caption?.text ?? "";
+const contentText = (c: any): string => (c?._ === "messageRichMessage" ? formatted(c)?.text ?? "" : c?.text?.text ?? c?.caption?.text ?? "");
 
-function fmtMsg(m: Msg) {
+async function fmtMsg(td: TdClient, message: Msg) {
+  const content = await fullContent(td, message, message.content);
+  const m = content === message.content ? message : { ...message, content };
   const sender = m.sender_id?.user_id ?? m.sender_id?.chat_id ?? null;
   const replyTo = m.reply_to?._ === "messageReplyToMessage" ? m.reply_to.message_id : undefined;
   return {
@@ -34,7 +37,7 @@ function fmtMsg(m: Msg) {
     outgoing: !!m.is_outgoing,
     kind: String(m.content?._ ?? "").replace(/^message/, "").toLowerCase(),
     ...(replyTo ? { reply_to_message_id: replyTo } : {}),
-    text: fence(contentText(m.content), `telegram:${m.chat_id}`),
+    text: fence(contentText(content), `telegram:${m.chat_id}`),
   };
 }
 
@@ -123,7 +126,7 @@ export function buildServer(d: { td: TdClient | undefined; store: Store; me: () 
       const before = a.before_message_id ? Number(a.before_message_id) : 0;
       const limit = a.limit ?? 30;
       const r = await td.invoke<{ messages: Msg[] | null }>({ _: "getChatHistory", chat_id: Number(a.chat_id), from_message_id: before, offset: 0, limit: before ? Math.min(limit + 1, 100) : limit, only_local: false });
-      return { messages: (r.messages ?? []).filter((m: Msg) => !before || m.id < before).slice(0, limit).map(fmtMsg) };
+      return { messages: await Promise.all((r.messages ?? []).filter((m: Msg) => !before || m.id < before).slice(0, limit).map((m: Msg) => fmtMsg(td, m))) };
     },
   );
 
@@ -136,7 +139,7 @@ export function buildServer(d: { td: TdClient | undefined; store: Store; me: () 
       const r = a.chat_id
         ? await td.invoke<{ messages: Msg[] }>({ _: "searchChatMessages", chat_id: Number(a.chat_id), query: a.query, from_message_id: 0, offset: 0, limit })
         : await td.invoke<{ messages: Msg[] }>({ _: "searchMessages", query: a.query, offset: "", limit });
-      return { messages: (r.messages ?? []).map(fmtMsg) };
+      return { messages: await Promise.all((r.messages ?? []).map((m: Msg) => fmtMsg(td, m))) };
     },
   );
 
@@ -147,7 +150,7 @@ export function buildServer(d: { td: TdClient | undefined; store: Store; me: () 
     async (td, a) => {
       const m = await td.invoke<Msg>({ _: "getMessage", chat_id: Number(a.chat_id), message_id: Number(a.message_id) });
       const replied = m.reply_to?._ === "messageReplyToMessage" ? await td.invoke<Msg>({ _: "getRepliedMessage", chat_id: m.chat_id, message_id: m.id }).catch(() => undefined) : undefined;
-      return { message: fmtMsg(m), ...(replied ? { replied_to: fmtMsg(replied) } : {}) };
+      return { message: await fmtMsg(td, m), ...(replied ? { replied_to: await fmtMsg(td, replied) } : {}) };
     },
   );
 

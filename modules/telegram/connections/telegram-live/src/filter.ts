@@ -1,6 +1,7 @@
 // The filter runs first (Aria's rule): before any other work it decides whether a message is stored and whether it wakes
 // triage. Pure and synchronous: the caller resolves everything it needs (the chat, the reply target) beforehand.
 import type * as Td from "./tdlib-types.js";
+import { richFormatted } from "./rich.js";
 import type { Me } from "./td.js";
 
 export type ChatKind = "dm" | "group" | "channel" | "secret";
@@ -57,8 +58,9 @@ export function storesChat(chat: { id: number; type: ChatKind; muted: boolean },
   return !(chat.type === "channel" && chat.muted && setting === "tagged");
 }
 
-/** The message's text and its entities: a text message's, or a media caption's. */
+/** The message's text and its entities: a text message's, a rich message's blocks flattened (rich.ts), or a media caption's. */
 export function formatted(content: Td.MessageContent): Td.formattedText | undefined {
+  if (content._ === "messageRichMessage") return richFormatted(content.message);
   const c = content as { text?: Td.formattedText; caption?: Td.formattedText };
   return content._ === "messageText" ? c.text : c.caption;
 }

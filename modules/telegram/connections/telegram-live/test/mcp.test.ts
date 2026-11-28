@@ -79,3 +79,21 @@ test("list_chats filters before the page is cut and reports the scope default's 
   expect((await list({ muted: true })).map((c) => c.id)).toEqual([-100300]);
   expect((await list({})).find((c) => c.id === -100200)?.muted).toBe(false);
 });
+
+test("a read completes an incomplete rich message before its text", async () => {
+  const rich = { _: "messageRichMessage", message: { _: "richMessage", is_rtl: false, is_full: false, blocks: [{ _: "pageBlockParagraph", text: { _: "richTexts", texts: [{ _: "richTextPlain", text: "preview" }] } }] } };
+  const full = { _: "richMessage", is_rtl: false, is_full: true, blocks: [{ _: "pageBlockParagraph", text: { _: "richTexts", texts: [{ _: "richTextPlain", text: "the whole rich message" }] } }] };
+  const m = { id: 5, chat_id: -100123, date: 1_700_000_000, is_outgoing: false, sender_id: { _: "messageSenderUser", user_id: 7 }, content: rich };
+  const fake = new FakeTd()
+    .on("getChatHistory", { messages: [m] })
+    .on("getFullRichMessage", full);
+  const server = buildServer({ td: fake, store: openStore(join(mkdtempSync(join(tmpdir(), "tg-")), "s.sqlite")), me: () => undefined });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "t", version: "0" });
+  await Promise.all([server.connect(a), client.connect(b)]);
+  const r = (await client.callTool({ name: "telegram_read_chat", arguments: { chat_id: "-100123" } })) as { isError?: boolean; content: { text: string }[] };
+  expect(r.isError).toBeFalsy();
+  expect(r.content[0]!.text).toContain("the whole rich message");
+  expect(r.content[0]!.text).not.toContain("preview");
+  expect(fake.calls.find((c) => c._ === "getFullRichMessage")).toMatchObject({ chat_id: -100123, message_id: 5 });
+});

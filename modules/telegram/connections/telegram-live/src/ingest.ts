@@ -6,6 +6,7 @@
 import type { Logger } from "pino";
 import { chatKind, classify, formatted, isMuted, ownerAuthored, SCOPE_TD, scopeOf, storesChat, type ChatKind, type Scope, type ScopeSettings } from "./filter.js";
 import type { Kernel, SourceEvent } from "./kernel.js";
+import { fullContent } from "./rich.js";
 import { contentRow, DDL, editedRow, messageRow, reactionRow, senderId, tombstone, userRow, writeRow, type WarehouseItem } from "./sources.js";
 import { SourceStore, type Row } from "./source-store.js";
 import type { Store } from "./store.js";
@@ -174,8 +175,11 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
   }
 
   /** One message through the filter and, when kept, into the outbox, exactly once. Lookups first; the transaction is sync. */
-  async function ingestOne(m: Td.message, mode: Mode, agentSent = false): Promise<boolean> {
-    if (m.sending_state || m.scheduling_state) return false; // a temporary id waits for its success update
+  async function ingestOne(message: Td.message, mode: Mode, agentSent = false): Promise<boolean> {
+    if (message.sending_state || message.scheduling_state) return false; // a temporary id waits for its success update
+    // A rich message's blocks can be a preview (is_full false) until fetched in full; everything below reads this content.
+    const content = await fullContent(td, message, message.content);
+    const m = content === message.content ? message : ({ ...message, content } as Td.message);
     const c = await chatOf(m.chat_id);
     const v = await view(c);
     if (!storesChat(v, settings.muted, settings.exclude)) return false;
@@ -251,7 +255,8 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       }
       case "updateMessageContent": {
         const x = u as unknown as Td.updateMessageContent;
-        return changeRow(x.chat_id, x.message_id, { t: "message", row: contentRow(x.chat_id, x.message_id, x.new_content) });
+        const content = await fullContent(td, { chat_id: x.chat_id, id: x.message_id }, x.new_content);
+        return changeRow(x.chat_id, x.message_id, { t: "message", row: contentRow(x.chat_id, x.message_id, content) });
       }
       case "updateMessageEdited": {
         const x = u as unknown as Td.updateMessageEdited;
