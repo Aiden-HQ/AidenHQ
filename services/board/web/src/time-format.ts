@@ -3,6 +3,8 @@
 import { clockWords, timeFormatOf } from "../../src/clock.js";
 
 let hour12 = true;
+/** The owner's format as the shared schedule words take it. */
+export const clockFormat = () => (hour12 ? "12h" : "24h") as "12h" | "24h";
 export const setTimeFormat = (f: string | undefined) => void (hour12 = timeFormatOf(f) === "12h");
 /** A time of day as words ("8:00 AM" or "08:00"): for an hour and minute with no date, such as a schedule. */
 export const clockText = (hour: number, minute = 0) => clockWords(hour, minute, hour12 ? "12h" : "24h");
