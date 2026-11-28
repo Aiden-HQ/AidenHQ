@@ -44,6 +44,23 @@ describe("github_issue_read", () => {
     expect(page.more).toContain(`since=${page.next_since}`);
     expect(page.next_since).toBe("2026-01-02T00:00:00.000Z#2");
   });
+
+  it("pages a long body by body_offset, so a capped client can read all of it", async () => {
+    const body = Array.from({ length: 3 }, (_, i) => `${i}`.repeat(6_000)).join("");
+    const g = gh((path) => (path.endsWith("/comments") ? ok([]) : ok({ number: 5, state: "open", html_url: "u", title: "t", body, comments: 0, labels: [], updated_at: "2026-01-06T00:00:00Z" })));
+    const first = (await g.read(REF)) as any;
+    expect(first.body).toBe(body.slice(0, 6_000));
+    expect(first.body_note).toBe("characters 0–6000 of 18000");
+    expect(first.body_more).toBe("call with body_offset: 6000 for the next part");
+    expect(first.body_prev).toBeUndefined();
+    const second = (await g.read(REF, { body_offset: 6_000 })) as any;
+    expect(second.body).toBe(body.slice(6_000, 12_000));
+    expect(second.body_prev).toBe("call with body_offset: 0 for the previous part");
+    const last = (await g.read(REF, { body_offset: 12_000 })) as any;
+    expect(last.body).toBe(body.slice(12_000));
+    expect(last.body_more).toBeUndefined();
+    expect((await g.read(REF, { full_body: true }) as any).body).toBe(body);
+  });
 });
 
 describe("github_pr_threads", () => {
@@ -75,6 +92,23 @@ describe("github_job_log", () => {
     expect(full.log.length).toBeLessThanOrEqual(10_000);
     expect(full.more).toContain("page: 2");
   });
+
+  it("keeps the failing step's own nested groups, ending at the next step's header", async () => {
+    const log = `##[group]Run setup\nok\n##[endgroup]\n##[group]Run tests\n##[group]suite one\nassert failed at x\n##[endgroup]\n##[group]suite two\nmore\n##[endgroup]\n##[error]boom\n##[endgroup]\n##[group]Post\ndone\n`;
+    const impl = (async (input: URL | string) => {
+      const url = new URL(String(input));
+      if (url.hostname === "pipelines.actions.githubusercontent.com") return new Response(log, { status: 200 });
+      if (url.pathname.endsWith("/logs")) return new Response(null, { status: 302, headers: { location: "https://pipelines.actions.githubusercontent.com/x" } });
+      return ok({ steps: [{ name: "Run setup", conclusion: "success" }, { name: "Run tests", conclusion: "failure" }, { name: "Post", conclusion: "success" }] });
+    }) as typeof fetch;
+    const g = new GitHub(accessFor((u, i) => impl(u, i), "gho_test"), impl);
+    const out = (await g.jobLog("a/b", 9)) as any;
+    expect(out.log).toContain("assert failed at x");
+    expect(out.log).toContain("##[error]boom");
+    expect(out.log).toContain("suite two");
+    expect(out.log).not.toContain("done");
+    expect(out.log).not.toContain("Run setup");
+  });
 });
 
 describe("github_pr_files", () => {
@@ -89,5 +123,14 @@ describe("github_pr_files", () => {
     expect(withPatches.more).toBe(`call with offset: ${withPatches.files.length} for the next files`);
     const next = (await g().prFiles(REF, { patches: true, offset: withPatches.files.length })) as any;
     expect(next.files[0].filename).toBe(`f${withPatches.files.length}.ts`);
+  });
+
+  it("sizes a stats page by the indented JSON it is emitted as, keeping `more` inside the cap", async () => {
+    const many = Array.from({ length: 100 }, (_, i) => ({ filename: `${"d".repeat(55)}/${i}.ts`, status: "modified", additions: 1, deletions: 0 }));
+    const g = gh((path) => (path.endsWith("/files") ? ok(many) : undefined));
+    const page = (await g.prFiles(REF)) as any;
+    expect(JSON.stringify(page, null, 2).length).toBeLessThanOrEqual(12_000);
+    expect(page.files.length).toBeLessThan(100);
+    expect(page.more).toBe(`call with offset: ${page.files.length} for the next files`);
   });
 });

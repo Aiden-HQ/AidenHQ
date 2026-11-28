@@ -325,7 +325,7 @@ export class GitHub {
    * the reply held to READ_BUDGET characters. A reply that can't hold them all says so and names the cursor to continue from;
    * `next_since` is the cursor for the next read ("<time>#<id>", or a bare time).
    */
-  async read(ref: Ref, opts: { since?: string; full_body?: boolean } = {}): Promise<unknown> {
+  async read(ref: Ref, opts: { since?: string; full_body?: boolean; body_offset?: number } = {}): Promise<unknown> {
     const base = `/repos/${ref.owner}/${ref.repo}`;
     const issue = await this.request<GhIssue>("GET", `${base}/issues/${ref.number}`);
     const isPr = Boolean(issue.pull_request);
@@ -361,9 +361,20 @@ export class GitHub {
     };
     if (!since) {
       const body = issue.body ?? "";
-      const cut = !opts.full_body && body.length > BODY_MAX;
-      out.body = cut ? body.slice(0, BODY_MAX) : body;
-      if (cut) out.body_clipped = `the first ${BODY_MAX} of ${body.length} characters; full_body: true returns it all`;
+      // A long body comes a BODY_MAX page at a time from `body_offset`, each page's cursor in the reply: a client whose output
+      // cap is ~13k can read all of it. `full_body` still returns it whole, for a client that can hold it.
+      const page = opts.full_body ? 1 : Math.max(1, Math.floor((opts.body_offset ?? 0) / BODY_MAX) + 1);
+      const from = (page - 1) * BODY_MAX;
+      const to = opts.full_body ? body.length : from + BODY_MAX;
+      out.body = body.slice(from, to);
+      if (body.length > BODY_MAX) {
+        if (opts.full_body) out.body_note = `the whole ${body.length}-character body, over the ~13k reply cap: a capped client may cut it; body_offset pages it ${BODY_MAX} characters at a time`;
+        else {
+          out.body_note = `characters ${from}–${Math.min(to, body.length)} of ${body.length}`;
+          if (from > 0) out.body_prev = `call with body_offset: ${from - BODY_MAX} for the previous part`;
+          if (to < body.length) out.body_more = `call with body_offset: ${to} for the next part`;
+        }
+      }
     } else out.body_note = "the body is left out on a read with since: read without since for it";
     if (!isPr && issue.state === "closed") {
       const c = await this.optional(() => this.graphql<{ repository?: { issue?: Parameters<typeof closedBy>[0] } | null }>("issueCloser", { owner: ref.owner, name: ref.repo, number: ref.number }));
@@ -449,11 +460,16 @@ export class GitHub {
       return { ...head, ...held, page, log: text, ...(end - LOG_PAGE > 0 ? { more: `${end - LOG_PAGE} earlier characters: call with full: true, page: ${page + 1}` } : {}) };
     }
     const job = await this.optional(() => gh.request<{ steps?: { name: string; conclusion: string | null }[] }>("GET", `/repos/${owner}/${name}/actions/jobs/${jobId}`));
-    const step = job.value?.steps?.find((s) => s.conclusion === "failure")?.name;
+    const steps = job.value?.steps ?? [];
+    const failedAt = steps.findIndex((s) => s.conclusion === "failure");
+    const step = failedAt >= 0 ? steps[failedAt]!.name : undefined;
     const own = step ? tail.indexOf(`##[group]${step}`) : -1;
     const err = own >= 0 ? own : tail.indexOf("##[error]");
     const from = own >= 0 ? own : err < 0 ? 0 : Math.max(0, tail.lastIndexOf("##[group]", err));
-    const next = err < 0 ? -1 : tail.indexOf("##[group]", own >= 0 ? own + 1 : err);
+    // The slice ends at the next step's own header, not the next group: a step's output can hold groups of its own (run-suites.sh
+    // does), and ending at those would drop the failing step's details.
+    const nextStep = failedAt >= 0 ? steps[failedAt + 1]?.name : undefined;
+    const next = nextStep ? tail.indexOf(`##[group]${nextStep}`, own >= 0 ? own + 1 : Math.max(0, from)) : -1;
     const section = tail.slice(from, next < 0 ? undefined : next);
     const text = section.slice(-LOG_STEP);
     return {
@@ -484,29 +500,30 @@ export class GitHub {
     }
     const rest = files.slice(offset % 100);
     const shown: unknown[] = [];
-    let used = 0;
+    // The reply is emitted as indented JSON (main.ts), so the budget is measured on that whole rendering, `more` included:
+    // each file is added only while the response it makes still fits, so the continuation lands inside the client's cap.
+    const build = (list: unknown[]) => ({
+      repo: `${ref.owner}/${ref.repo}`,
+      number: ref.number,
+      offset,
+      files: list,
+      ...(list.length < rest.length || maybeMore ? { more: `call with offset: ${offset + list.length} for the next files` } : {}),
+      ...(opts.patches ? {} : { note: "stats only: patches: true returns the patches, paged" }),
+    });
+    const fits = (list: unknown[]) => JSON.stringify(build(list), null, 2).length <= FILES_BUDGET;
     for (const f of rest) {
       const item: Record<string, unknown> = { filename: f.filename, status: f.status, additions: f.additions, deletions: f.deletions };
       if (opts.patches) {
         const patch = f.patch ?? "";
-        const take = Math.min(PATCH_FILE, Math.max(500, FILES_BUDGET - used));
+        const room = Math.max(500, FILES_BUDGET - JSON.stringify(build([...shown, item]), null, 2).length - 300);
+        const take = Math.min(PATCH_FILE, room);
         item.patch = patch.slice(0, take);
         if (take < patch.length) item.patch_clipped = `${take} of ${patch.length} characters`;
       }
-      const size = JSON.stringify(item).length;
-      if (shown.length > 0 && used + size > FILES_BUDGET) break;
+      if (shown.length > 0 && !fits([...shown, item])) break;
       shown.push(item);
-      used += size;
     }
-    const more = rest.length - shown.length;
-    return {
-      repo: `${ref.owner}/${ref.repo}`,
-      number: ref.number,
-      offset,
-      files: shown,
-      ...(more > 0 || maybeMore ? { more: `call with offset: ${offset + shown.length} for the next files` } : {}),
-      ...(opts.patches ? {} : { note: "stats only: patches: true returns the patches, paged" }),
-    };
+    return build(shown);
   }
 
   async search(query: string, limit = 20): Promise<unknown> {
