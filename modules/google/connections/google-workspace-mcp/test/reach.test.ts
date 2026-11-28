@@ -208,6 +208,12 @@ describe("summon calls", () => {
     anchor.headers.Cc = "Pat <pat@acme.com>";
   });
 
+  it("the owner writing only to the agent's address gets the agent's reply", async () => {
+    const t = setup([mail("o1", "t9", FRESH, { From: `Me <${ME}>`, To: ARIA, Subject: "Test", "Message-ID": "<o1@x>" }, ["SENT", "INBOX"])]);
+    const { payload } = (await t.calls.prepare({ ...conv, thread: "t9", in_reply_to: `${ME}:o1:${ARIA}`, text: "Your first meeting is at 9.", reply_as: "agent" })) as { payload: Record<string, unknown> };
+    expect(payload).toMatchObject({ to: [ME], cc: [], as: "agent", subject: "Re: Test" });
+  });
+
   it("refuses a reply without the frozen payload, an unverified sender and another agent's address", async () => {
     const t = setup([anchor]);
     await expect(t.calls.reply({ ...conv, in_reply_to: `${ME}:a1:${ARIA}`, text: "hi", key: "k", reply_as: "agent" })).rejects.toBeInstanceOf(SummonError);
