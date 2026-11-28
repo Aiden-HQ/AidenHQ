@@ -135,8 +135,15 @@ test("a qualifier the grammar can't say refuses the whole match, never a broader
     "every weekday at 8am, once the report is ready",
     "every weekday at 8am, when I get in",
   ]) assert.equal(findSchedule(m)?.text, "every weekday at 8am", m);
-  // A conditional that narrows the schedule itself still refuses the whole match.
-  for (const m of ["every weekday at 8am, when it's a holiday", "every day at 8 while it's winter", "every Monday at 9 if it's the last Monday"]) assert.equal(findSchedule(m), null, m);
+  // A conditional that narrows the schedule itself still refuses the whole match, with or without "only".
+  for (const m of [
+    "every weekday at 8am, when it's a holiday",
+    "every day at 8 while it's winter",
+    "every Monday at 9 if it's the last Monday",
+    "every weekday at 8am, only when it's a holiday",
+    "every weekday at 8am, only if it's a holiday",
+  ]) assert.equal(findSchedule(m), null, m);
+  assert.equal(findSchedule("every weekday at 8am, only when I get in")?.text, "every weekday at 8am", "an instruction that only starts with \"only when\" is not a qualifier");
 });
 
 test("'8am or 9am' is ambiguous and refused; a weekday list with a repeat is not every day", () => {

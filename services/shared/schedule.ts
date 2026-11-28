@@ -425,10 +425,11 @@ const QUALIFIER = new RegExp(
     "|(?:america|europe|asia|africa|australia|pacific|atlantic|indian)/[a-z_]+)",
 );
 /**
- * A conditional opening ("while keeping the report brief", "if anything changed") is an instruction for the run unless what follows
- * narrows the schedule ("while it's a holiday", "if the first Monday is busy"): only then is the match refused.
+ * A conditional opening ("while keeping the report brief", "if anything changed", "only when it's a holiday") is an instruction for
+ * the run unless what follows narrows the schedule ("while it's a holiday", "if the first Monday is busy"): then the match is
+ * refused. `only` is read with the conditional, not as a qualifier on its own ("only include open PRs" is an instruction).
  */
-const CONDITIONAL = /^(?:when|whenever|while|if|once|provided|as\s+long\s+as)\b/;
+const CONDITIONAL = /^(?:only\s+)?(?:when|whenever|while|if|once|provided|as\s+long\s+as)\b/;
 const TIME_SCOPE = new RegExp(
   `\\b(?:${DAY}|${MONTH_WORD}|weekdays?|weekends?|business\\s+days?|holidays?|time|hour|noon|midnight|morning|afternoon|evening|night|summer|winter|spring|fall|autumn|${ZONE_ABBR}|${ZONE_WORD})\\b|\\d`,
   "i",
