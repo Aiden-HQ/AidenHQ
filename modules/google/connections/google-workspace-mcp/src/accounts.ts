@@ -502,9 +502,11 @@ export class MultiWorkspace {
         const tagged = { ...row, account: name } as T & { account: string };
         const size = JSON.stringify(tagged).length + 2;
         // A reply that would outgrow its budget stops here; the token resumes at this same page, past the rows already sent.
+        // `page.nextPageToken` is only for the rows of that page that didn't come back: the rows still buffered here would
+        // be skipped by it, so the continuation keeps this page's own token (`token`) and the count of rows already sent.
         // One row always goes out, so a single huge row can't leave a caller with an empty reply and the same token.
         if (out.length > 0 && chars + size > DRIVE_REPLY_BUDGET) {
-          return { files: out, next_page_token: encodePageToken({ account: name, index: i, token, skip: skip + taken }), truncated: true, served };
+          return { files: out, next_page_token: encodePageToken({ account: name, index: i, ...(token ? { token } : {}), skip: skip + taken }), truncated: true, served };
         }
         out.push(tagged);
         chars += size;

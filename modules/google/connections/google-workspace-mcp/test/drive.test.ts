@@ -225,6 +225,35 @@ describe("Drive search across accounts", () => {
     expect(calls).toBeGreaterThan(0);
   });
 
+  it("a size cut on a capped page that also has a next token loses no buffered row", async () => {
+    // Google answers 20 wide rows and a token for page two. max_results=20 makes collectFiles stop at its cap with that
+    // token (truncated), while the reply's ~6.8k budget cuts inside the same 20 rows: the continuation must resume this
+    // page past the rows already sent, not jump to page two (which would drop the rows after the cut).
+    const wide = (id: string) => file(id, `Doc ${id} ${"z".repeat(300)}`);
+    let asked: (string | null)[] = [];
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      const token = url.searchParams.get("pageToken");
+      asked.push(token);
+      return Response.json(token ? { files: [wide("p2-0")] } : { files: Array.from({ length: 20 }, (_, i) => wide(`p1-${i}`)), nextPageToken: "page-1" });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds({ "me@work.com": "r1" }), "primary", impl);
+
+    const seen: string[] = [];
+    let token: string | undefined;
+    for (let n = 0; ; n++) {
+      if (n > 10) throw new Error("the cursor never ran out");
+      const page = await ws.searchFiles({ query: "plan", max_results: 20, page_token: token });
+      seen.push(...page.files.map((f) => f.id));
+      token = page.next_page_token;
+      if (!token) break;
+    }
+    // Every row of page one, once, then page two: nothing dropped by the size cut and nothing repeated.
+    expect(seen).toEqual([...Array.from({ length: 20 }, (_, i) => `p1-${i}`), "p2-0"]);
+    expect(asked.filter((t) => t === "page-1")).toHaveLength(1);
+  });
+
   it("a token from inside one account's pages goes back to that same account's next page", async () => {
     const g = drive({ "r1": [{ files: [file("a1")], nextPageToken: "page-1" }, { files: [file("a2")] }], "r2": [{ files: [file("b1")] }] });
     const ws = new MultiWorkspace(creds({ "me@work.com": "r1", "me@side.io": "r2" }), "primary", g.impl);
