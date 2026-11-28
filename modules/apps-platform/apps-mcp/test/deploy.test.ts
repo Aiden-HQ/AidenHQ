@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "bun:test";
 import { createEngine, type Deps, STOPPED_OPEN, STOPPED_UNCONFIRMED, TEARDOWN_FAILED } from "../src/deploy.js";
@@ -323,6 +323,16 @@ describe("deploy engine", () => {
     const a = app({ secrets: ["API_TOKEN"] });
     await expect(engine.deploy(a, { sha: "v1", by: "t" })).rejects.toThrow(/missing secrets for demo in the vault \(apps\/demo\/<KEY>\): API_TOKEN/);
     expect(existsSync(`${secretsDir}/demo`)).toBe(false);
+  });
+
+  it("a module app deployed before whose secret file was lost is refused, not rotated against the data it already holds", async () => {
+    const secretsDir = mkdtempSync(`${tmpdir()}/vault-`);
+    const { engine } = setup(["v1", "v2"], undefined, undefined, { secretsDir });
+    const a = app({ module: "warehouse", owner: "app-maintainer", stateful: true, secrets: ["POSTGRES_PASSWORD"] });
+    await engine.deploy(a, { sha: "v1", by: "t", allowStateful: true });
+    rmSync(`${secretsDir}/demo/POSTGRES_PASSWORD`);
+    await expect(engine.deploy(a, { sha: "v2", by: "t", allowStateful: true })).rejects.toThrow(/it was deployed before, so its data still holds the old values/);
+    expect(existsSync(`${secretsDir}/demo/POSTGRES_PASSWORD`)).toBe(false);
   });
 });
 

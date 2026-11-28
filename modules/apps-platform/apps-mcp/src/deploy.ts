@@ -103,8 +103,12 @@ export function createEngine(d: Deps) {
     if (app.database) await d.provisionDb?.(app);
     // A module app's declared secrets ship in the product (its compose and the names are the platform's), so a fresh install
     // gets a random value for each one the vault lacks. An instance app's secrets are the owner's real credentials: missing
-    // ones are refused below, never invented.
+    // ones are refused below, never invented. A module app deployed before is not fresh: its data (a warehouse's pgdata)
+    // still holds the old password, so a file lost from the vault is restored, never replaced by a new random one.
     if (app.module) {
+      const lost = app.secrets.filter((k) => !k.endsWith("DATABASE_URL") && !existsSync(`${d.secretsDir}/${app.name}/${k}`));
+      if (lost.length && app.stateful && d.store.recentDeploys(app.name, 1).length)
+        throw new Error(`declared secrets for ${app.name} are missing from the vault (apps/${app.name}/<KEY>): ${lost.join(", ")}; it was deployed before, so its data still holds the old values: restore the files, don't generate new ones`);
       const wrote = placeholders(d.secretsDir, app);
       if (wrote.length) d.log?.info({ app: app.name, keys: wrote }, `generated ${wrote.length} declared secret(s) for ${app.name}`);
     }
