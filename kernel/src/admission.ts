@@ -77,10 +77,12 @@ export type Admitted = { id: string; module: string; agent: string; task: string
 const LIVE = "state IN ('admitted', 'running')";
 const ID = /^[\w.:-]{1,200}$/;
 
-export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayDispatch, cp, wakes, nextTurn, launch, release, facts, routineKey = () => undefined, log }: {
+export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayDispatch, cp, wakes, nextTurn, launch, release, facts, routineKey = () => undefined, routineKnown = () => true, log }: {
   /** A Paperclip routine's compiled key (grants.json routine_keys): a routine run's task names its routine (originId), so a
    * later job on it (a retry, a reopen) is still that routine's. */
   routineKey?: (id: string) => string | undefined;
+  /** Whether a compiled routine key is still one setup made (a value of grants.json routine_keys). */
+  routineKnown?: (key: string) => boolean;
   /** Flow's fact log (facts.ts): job.queued and wake.bound with a job's first start (jobs.ts queueFacts) or its couldn't-start end, job.held when it is refused or deferred. */
   facts?: Facts;
   /** What the task's last job asked of this turn (jobtools.ts): read in the transaction, spent once the job has started. */
@@ -141,12 +143,14 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayD
 
   /**
    * A routine run's scope (owner, 2026-11-28: "Scope each run"): a recipe routine's run gets only the tools its recipe declares.
-   * Fails closed: a later job on a task an earlier scoped job ran on, whose routine no longer resolves to a scoped one (the
-   * recipe was removed, its key lost), gets no tools rather than its agent's full grants.
+   * Fails closed: a run whose routine was removed after it fired (its wake names a key setup no longer has), and a later job
+   * on a task an earlier scoped job ran on whose routine no longer resolves to a scoped one, get no tools rather than their
+   * agent's full grants.
    */
   function scopeOf(g: AgentGrant, key: string | undefined, task: string): { scope: string; tools: Record<string, string[]> } | undefined {
     const declared = key && Object.hasOwn(g.routines ?? {}, key) ? g.routines![key]!.tools : undefined;
     if (declared) return { scope: key!, tools: Object.fromEntries(Object.entries(g.tools ?? {}).flatMap(([c, t]) => { const keep = t.filter((x) => declared[c]?.includes(x)); return keep.length ? [[c, keep]] : []; })) };
+    if (key && !routineKnown(key)) return { scope: "unresolved", tools: {} };
     if (db.prepare("SELECT 1 FROM jobs WHERE task = ? AND json_extract(authority, '$.scope') IS NOT NULL LIMIT 1").get(task)) return { scope: "unresolved", tools: {} };
     return undefined;
   }

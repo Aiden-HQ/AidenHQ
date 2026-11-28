@@ -10,7 +10,7 @@ import { createPool } from "../src/pool.ts";
 import { createWakes } from "../src/wakes.ts";
 import { createJobTools } from "../src/jobtools.ts";
 
-function setup({ capacity = 12, spend = () => [], launch = async () => {}, grants: g, routineKey = undefined } = {}) {
+function setup({ capacity = 12, spend = () => [], launch = async () => {}, grants: g, routineKey = undefined, routineKnown = undefined } = {}) {
   const db = new DatabaseSync(":memory:");
   const facts = openFacts(db);
   const jobs = createJobs({ db, cfg: {}, cp: {}, mayDispatch: () => false, log: () => {}, boxWrap: "" });
@@ -44,6 +44,7 @@ function setup({ capacity = 12, spend = () => [], launch = async () => {}, grant
     launch: async (job) => { launched.push(job); await launch(job); queueFacts(db, (f) => facts.record(f), job.id, grants[job.agent]?.key ?? job.agent); },
     release: async (id) => void released.push(id),
     routineKey,
+    routineKnown,
     log: () => {},
   });
   return { db, facts, adm, jobs, grants, wake, wakes, inbox, launched, released, origins };
@@ -139,7 +140,7 @@ test("a recipe routine's run gets only its declared tools, through the proxy; th
     // A recipe with no model of its own: its entry carries only its tools.
     routines: { "pr-digest": { tools: { github: ["github_issue_read"], owner_channel: ["notify"] } } },
   };
-  const { adm, wake, origins, db } = setup({ grants: { "agent-1": researcher }, routineKey: (id) => ({ "r-digest": "pr-digest", "r-other": "other" })[id] });
+  const { adm, wake, origins, db } = setup({ grants: { "agent-1": researcher }, routineKey: (id) => ({ "r-digest": "pr-digest", "r-other": "other" })[id], routineKnown: (key) => ["pr-digest", "other"].includes(key) });
   const conns = { github: { tools: { read: ["github_issue_read"], write: ["github_issue_create"], destructive: [] } }, google_workspace: { tools: { read: ["gmail_search"], write: ["gmail_send"], destructive: [] } }, owner_channel: { tools: { read: [], write: ["notify"], destructive: [] } } };
   const whoami = createIdentity({
     grants: () => ({ "agent-1": researcher }), connections: () => ({}), jobcaps: () => ({ "gh-read": { connection: "github", tools: ["github_issue_create"] } }), secret: () => "s",
@@ -169,6 +170,12 @@ test("a recipe routine's run gets only its declared tools, through the proxy; th
   const later = await adm.admit("acme-dispatch", req(wake("w3", "task-1", "agent-1", "comment")));
   assert.deepEqual([later.authority.tools, later.authority.jobcaps, later.authority.scope], [{}, [], "unresolved"]);
   assert.deepEqual(await allowed(later, "github"), []);
+
+  // A run that fired before its recipe was removed (its wake names the key, setup no longer has it), with no earlier job: none.
+  db.prepare("UPDATE jobs SET state = 'done'").run();
+  origins["task-2"] = { originKind: "routine_execution", originId: "r-removed" };
+  const queued = await adm.admit("acme-dispatch", req(wake("w5", "task-2", "agent-1", "routine:old-digest")));
+  assert.deepEqual([queued.authority.tools, queued.authority.scope], [{}, "unresolved"]);
 
   // A recipe on an Engineer (compile refuses it): refused, never an Engineer's profile powers beside the recipe's tools.
   researcher.profile = "engineer";

@@ -729,7 +729,7 @@ const pool = createPool({ capacity: () => Number(computers().max) || 0, checkCap
 const admission = createAdmission({
   pool, db: records.db, facts, grants: () => (grantsTable().agents ?? {}) as never, kinds: registry, capacity: () => Number(computers().max) || 0,
   spend: (agent, task) => gw.exhausted(agent, task), mayDispatch, wakes: wakeInbox(records.db), nextTurn: jobTools,
-  routineKey: (id) => (grantsTable().routine_keys as Record<string, string> | undefined)?.[id], launch: (job) => boxes!.launch(job), release: (id) => boxes!.release(id), log,
+  routineKey: (id) => (grantsTable().routine_keys as Record<string, string> | undefined)?.[id], routineKnown: (key) => Object.values((grantsTable().routine_keys as Record<string, string> | undefined) ?? {}).includes(key), launch: (job) => boxes!.launch(job), release: (id) => boxes!.release(id), log,
   // A task gone is none (a refusal dispatch drops); a read that fails otherwise is a 503, so the wake comes back.
   cp: { task: async (id) => {
     const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`);
