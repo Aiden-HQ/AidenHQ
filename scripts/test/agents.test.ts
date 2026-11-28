@@ -74,12 +74,22 @@ test("a local agent compiles like today's instance agent, with no trial", () => 
   assert.equal(compile(product, hb).paperclip.routines["heartbeat-chief-of-staff"].status, "active");
   assert.throws(() => compile(product, withAgents({ x: { yaml: { trial: true } } })), /agent x: unknown field trial/);
   const sweep = (schedules) => ({ "x-sweep": { title: "Sweep", agent: "x", description: "Sweep, then close this task.", schedules } });
-  assert.throws(() => compile(product, withAgents({ x: { routines: sweep([{ cron: "*/5 * * * *", label: "often" }]) } })), /routine x-sweep: a local routine runs at most hourly: its cron minute is one number 0-59 \(got \*\/5\)/);
-  assert.throws(() => compile(product, withAgents({ x: { routines: sweep([{ cron: "0 9 * * *", label: "a" }, { cron: "0 13 * * *", label: "b" }]) } })), /routine x-sweep: a local routine has at most one schedule/);
-  // Two schedules added by an override fail too: the check runs on the final routine.
+  // A routine's schedules are plain English: every cron line the parser makes is one trigger, and together they run at most every 15 minutes.
+  assert.throws(() => compile(product, withAgents({ x: { routines: sweep([{ schedule: "every 10 minutes", label: "often" }]) } })), /routine x-sweep: schedule 1: a schedule runs at most every 15 minutes, not every 10/);
+  assert.throws(() => compile(product, withAgents({ x: { routines: sweep([{ schedule: "at 9:00", label: "a" }, { schedule: "at 9:10", label: "b" }]) } })), /routine x-sweep: its schedules together run every 10 minutes; a routine runs at most every 15 minutes/);
+  // Two zones are compared on real instants: 09:00 UTC and 18:05 Asia/Tokyo fire 5 minutes apart.
+  assert.throws(() => compile(product, withAgents({ x: { routines: sweep([{ schedule: "at 9:00", timezone: "UTC", label: "a" }, { schedule: "at 18:05", timezone: "Asia/Tokyo", label: "b" }]) } })), /x-sweep: its schedules together run every 5 minutes/);
+  const at = (routines) => compile(product, withAgents({ x: { routines } })).paperclip.routines["x-sweep"].schedules;
+  assert.deepEqual(at(sweep([{ schedule: "every 15 minutes", label: "q" }])).map((t) => t.cron), ["*/15 * * * *"], "every 15 minutes is allowed");
+  assert.deepEqual(at(sweep([{ schedule: "every 30 minutes on weekdays between 5:30 and 18:00", label: "w" }])).map((t) => [t.cron, t.label]), [["30 5 * * 1-5", "w#1"], ["*/30 6-17 * * 1-5", "w#2"]], "one schedule, two labelled triggers");
+  assert.deepEqual(at(sweep([{ schedule: "every Monday at 9" }, { schedule: "every Friday at 9" }])).map((t) => t.label), ["schedule-1", "schedule-2"], "unlabeled schedules get distinct trigger labels");
+  const legacy = compile(product, withAgents({ x: { routines: sweep([{ cron: "0 9 * * 1", label: "m" }]) } }));
+  assert.equal(legacy.paperclip.routines["x-sweep"].schedules[0].cron, "0 9 * * 1");
+  assert.ok(legacy.warnings.some((w) => /routine x-sweep: schedule 1: `cron:` is now `schedule:`/.test(w)), "a legacy cron key carries over with a warning");
+  // An override sets a plain-English schedule on a module's routine.
   const dir = withAgents({ x: {} });
-  writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ ...YAML.parse(readFileSync(join(dir, "instance.yaml"), "utf8")), overrides: { routines: { "x-sweep": { schedules: [{ cron: "0 9 * * *", label: "a" }, { cron: "5 13 * * *", label: "b" }] } } } }));
-  assert.throws(() => compile(product, dir), /routine x-sweep: a local routine has at most one schedule/);
+  writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ ...YAML.parse(readFileSync(join(dir, "instance.yaml"), "utf8")), overrides: { routines: { "x-sweep": { schedules: [{ schedule: "every weekday at 8am", label: "a" }] } } } }));
+  assert.equal(compile(product, dir).paperclip.routines["x-sweep"].schedules[0].cron, "0 8 * * 1-5");
   // A routine names the agent it runs as, which may be any compiled agent (a routine carries no grants).
   assert.equal(compile(product, withAgents({ x: { routines: { "x-brief": { title: "Brief", agent: "chief-of-staff", description: "Brief, then close this task.", schedules: [{ cron: "15 8 * * *", label: "m" }] } } } })).paperclip.routines["x-brief"].agent, "chief-of-staff");
   assert.throws(() => compile(product, withAgents({ x: { routines: { "x-brief": { title: "Brief", schedules: [] } } } })), /routine x-brief: agent is required/);
@@ -123,13 +133,13 @@ test("event routines compile and the lints hold", () => {
   refuses(ev(slack, { webhook: true }), /routine x-watch: webhook isn't allowed/);
   refuses(ev({ ...slack, resource: "*" }), /event\.resource: \* is for product modules/);
   refuses(ev(slack, { tools: ["x"] }), /routine x-watch: tools isn't allowed/);
-  refuses(ev(slack, { schedules: [{ cron: "*/5 * * * *", label: "often" }] }), /cron minute is one number|never on a schedule/);
+  refuses(ev(slack, { schedules: [{ cron: "*/5 * * * *", label: "often" }] }), /never on a schedule/);
   refuses(ev(slack, { schedules: [{ cron: "5 * * * *", label: "hourly" }] }), /an event routine runs on its events, never on a schedule/);
   refuses(ev({ ...slack, filter: { contains: "acme" } }), /event\.filter\.contains is a list of words/);
   refuses(ev({ ...slack, filter: { bot: "no" } }), /event\.filter\.bot is true or false/);
   refuses(ev({ ...slack, connection: ["slack"] }), /event\.connection is a connection's name/);
-  refuses({ "x-r": { title: "R", agent: "x", description: "Go.", schedules: [{ cron: "0 9 * *", label: "x" }] } }, /a cron of five fields/);
-  refuses({ "x-r": { title: "R", agent: "x", description: "Go.", schedules: [{ cron: "0 99 * * *", label: "x" }] } }, /a cron of five fields/);
+  refuses({ "x-r": { title: "R", agent: "x", description: "Go.", schedules: [{ cron: "0 9 * *", label: "x" }] } }, /didn't understand|isn't a valid cron line/);
+  refuses({ "x-r": { title: "R", agent: "x", description: "Go.", schedules: [{ cron: "0 99 * * *", label: "x" }] } }, /didn't understand|isn't a valid cron line/);
   refuses({ "x-r": { title: "Repeats: DEMO-1", agent: "x", description: "Go.", schedules: [{ cron: "0 9 * * *", label: "x" }] } }, /"Repeats: " is the board's/);
   refuses(ev(slack), /doesn't hold paperclip_tasks\.routine_events/, { connections: { slack: "read", paperclip_tasks: ["task_current"] }, profile: "engineer" });
   refuses(Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`x-w${i}`, { title: `W${i}`, agent: "x", description: "Go.", event: slack }])), /an agent has at most 20 local routines/);

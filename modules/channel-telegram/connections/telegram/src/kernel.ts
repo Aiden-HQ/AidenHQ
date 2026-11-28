@@ -38,10 +38,17 @@ export function kernelClient(url: string, token: string, f: Fetch = fetch) {
   const { call, raw, read } = baseClient(url, token, { fetcher: f });
   const ok = (method: string, path: string, body?: unknown) => call(method, path, body);
   return {
-    /** Pending cards (tokens on the ones new to this channel; resync: fresh tokens for every card) and recent outcomes. */
-    cards: async (resync = false): Promise<{ cards: Card[]; finished: Finished[]; ended: Ended[] }> => {
-      const j = await ok("GET", `/v1/channel/cards${resync ? "?resync=1" : ""}`);
+    /** Pending cards (no tokens) and recent outcomes. */
+    cards: async (): Promise<{ cards: Card[]; finished: Finished[]; ended: Ended[] }> => {
+      const j = await ok("GET", "/v1/channel/cards");
       return { cards: Array.isArray(j.cards) ? j.cards : [], finished: Array.isArray(j.finished) ? j.finished : [], ended: Array.isArray(j.ended) ? j.ended : [] };
+    },
+    /** One pending card with fresh tokens for this channel (none when its decide setting keeps it for the board); null once it no longer waits. */
+    card: async (id: string): Promise<Card | null> => {
+      const r = await raw("GET", `/v1/channel/cards?card=${encodeURIComponent(id)}`);
+      if (r.status === 404) return null;
+      if (r.status !== 200) throw new Error(`GET /v1/channel/cards?card= -> ${r.status}`);
+      return (r.json?.cards?.[0] as Card | undefined) ?? null;
     },
     decide: async (body: { token: string; sender: string; reply?: true; stale?: true }): Promise<Decided> => {
       const r = await raw("POST", "/v1/channel/decide", body);

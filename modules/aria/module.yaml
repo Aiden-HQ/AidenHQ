@@ -126,7 +126,7 @@ routines:
     description: |
       Today is {{date}}. Follow your skill optimize-calendar. The owner's tidy-up prompt: ${settings.aria_optimizer_prompt}
     schedules:
-      - { cron: "0 2 * * *", timezone: "${settings.timezone}", label: "nightly" }
+      - { schedule: "0 2 * * *", timezone: "${settings.timezone}", label: "nightly" }
 # The Aria page's connection: the owner's reads and proposed changes to Aria's settings (service/src/config-tool.ts), and the
 # tool Aria herself calls to save a proposal (aria_suggest).
 connections:

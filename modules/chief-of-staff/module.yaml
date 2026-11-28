@@ -45,7 +45,9 @@ agents:
     heartbeat: true
     # fleet-admin: the board's fleet tools and relaying the owner's words (services/board/src/fleet.ts).
     # product-issues: product bugs upstream as the owner (github-mcp).
-    roles: [ fleet-admin, product-issues, ship-admin? ]
+    # board-writer: a recurring job the owner asks for in chat (task_create `recurring.owner_words`: the board reads the schedule
+    # from their own message); the board moves and the Researcher's other board tools stay the Researcher's grants.
+    roles: [ fleet-admin, product-issues, board-writer, ship-admin? ]
   assistant:
     skills: [ chief-of-staff.recurring-reports, chief-of-staff.research-tasks, chief-of-staff.research-tools, chief-of-staff.task-replies, google.calendar-changes, google.gmail-writes, primer.primer-docs, tasks.delegate-work ]
     department: leadership
@@ -89,7 +91,7 @@ routines:
       then close this task with a one-line summary.
     concurrency: skip_if_active
     schedules:
-      - { cron: "30 8 * * 1-5", timezone: "${settings.timezone}", label: "weekday morning" }
+      - { schedule: "30 8 * * 1-5", timezone: "${settings.timezone}", label: "weekday morning" }
   task-replies:
     title: Process task replies
     agent: assistant

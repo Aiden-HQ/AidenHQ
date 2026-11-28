@@ -26,4 +26,4 @@ routines:
       Today is {{date}}. Follow "Each run" in your instructions for the feed named in your handbook.
     concurrency: skip_if_active
     schedules:
-      - { cron: "0 9,15 * * 1-5", timezone: "${settings.timezone}", label: "twice a weekday" }
+      - { schedule: "0 9,15 * * 1-5", timezone: "${settings.timezone}", label: "twice a weekday" }

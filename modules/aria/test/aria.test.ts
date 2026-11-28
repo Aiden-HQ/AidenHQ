@@ -83,7 +83,7 @@ test("the nightly tidy-up is a declared, paused routine with the owner's prompt 
   const def = YAML.parse(readFileSync(join(root, "module.yaml"), "utf8"));
   const r = def.routines["optimize-calendar"];
   assert.equal(r.status, "paused");
-  assert.deepEqual(r.schedules.map((x: any) => x.cron), ["0 2 * * *"]);
+  assert.deepEqual(r.schedules.map((x: any) => x.schedule), ["0 2 * * *"]);
   assert.match(r.description, /\$\{settings\.aria_optimizer_prompt\}/);
   assert.deepEqual(def.roles.requests, ["kernel.settings"]);
   assert.ok(!JSON.stringify(def.connections).includes("move_budget"));

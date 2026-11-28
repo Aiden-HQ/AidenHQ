@@ -1,52 +1,12 @@
 // Settings in the owner's words: a schedule's cron as "weekdays 8:45 AM", a model id as its short name, a change as the exact
 // instance.yaml lines it asks for. Pure, so it is tested without a browser (test/settings-format.test.ts).
 import { hasBounds } from "../../src/number-setting";
-import { clockText } from "./time-format.js";
+import { describeCron } from "../../src/schedule";
+import { clockFormat } from "./time-format.js";
 import type { AgentSettings, SettingChange, SettingRow } from "./types.js";
 
-const DAY = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
-const SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const num = (s: string) => (/^\d+$/.test(s) ? Number(s) : NaN);
-
-function days(dow: string): string | null {
-  if (dow === "*") return "daily";
-  if (dow === "1-5") return "weekdays";
-  if (dow === "0,6" || dow === "6,0" || dow === "6-7" || dow === "6,7") return "weekends";
-  const list = dow.split(",").map((d) => num(d) % 7);
-  if (list.some(Number.isNaN)) return null;
-  return list.length === 1 ? DAY[list[0]!]! : list.map((d) => SHORT[d]).join(", ");
-}
-
-/** A cron line in plain words ("weekdays 8:45 AM", "every 4h", "every 30 min, 8:00 to 20:59"); the cron itself when it's unusual. */
-export function cronText(cron: string): string {
-  const f = cron.trim().split(/\s+/);
-  if (f.length !== 5) return cron;
-  const [m, h, dom, mon, dow] = f as [string, string, string, string, string];
-  if (mon !== "*") return cron;
-  const on = days(dow);
-  if (!on) return cron;
-  const tail = on === "daily" ? "" : `, ${on}`;
-  let every;
-  if ((every = /^\*\/(\d+)$/.exec(m)) && dom === "*") {
-    const range = /^(\d+)-(\d+)$/.exec(h);
-    if (h === "*") return `every ${every[1]} min${tail}`;
-    if (range) return `every ${every[1]} min, ${clockText(Number(range[1]))} to ${clockText(Number(range[2]), 59)}${tail}`;
-    return cron;
-  }
-  if (!/^\d+$/.test(m)) return cron;
-  if ((every = /^\*\/(\d+)$/.exec(h)) && dom === "*") return `${every[1] === "1" ? "hourly" : `every ${every[1]}h`}${tail}`;
-  if (h === "*" && dom === "*") return `hourly${tail}`;
-  const hours = h.split(",").map(num);
-  if (hours.some(Number.isNaN)) return cron;
-  const times = hours.map((x) => clockText(x, Number(m))).join(" and ");
-  if (dom !== "*") {
-    const d = num(dom);
-    if (Number.isNaN(d) || dow !== "*") return cron;
-    const nth = d === 1 || d === 21 || d === 31 ? "st" : d === 2 || d === 22 ? "nd" : d === 3 || d === 23 ? "rd" : "th";
-    return `monthly on the ${d}${nth}, ${times}`;
-  }
-  return `${on} ${times}`;
-}
+/** A cron line in plain words, in the owner's clock format (describeCron). */
+export const cronText = (cron: string) => describeCron(cron, clockFormat());
 
 /** "openrouter/~deepseek/deepseek-flash-latest" → "deepseek-flash": the part a person recognizes. */
 export const modelShort = (id: string) => (id ? id.split("/").at(-1)!.replace(/^~/, "").replace(/-latest$/, "") : "");

@@ -65,7 +65,7 @@ routines:
       Close this task with one verdict line per issue you considered.
     concurrency: skip_if_active
     schedules:
-      - { cron: "30 7 * * *", timezone: "${settings.timezone}", label: "daily" }
+      - { schedule: "30 7 * * *", timezone: "${settings.timezone}", label: "daily" }
   maintainer-improve:
     title: "Improve Maintainer"
     agent: maintainer
@@ -74,7 +74,7 @@ routines:
       this handbook or its checks (task_create; you edit nothing yourself). Then close this task with one line.
     concurrency: skip_if_active
     schedules:
-      - { cron: "0 8 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
+      - { schedule: "0 8 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
 # The Fleet page's connection: the owner's reads and proposed changes to maintainer_repos (each repo's duties and rules)
 # (service/src/config-tool.ts). No agent holds it; the board's save files the change.
 connections:

@@ -29,6 +29,6 @@ routines:
       this task with a count summary.
     concurrency: skip_if_active
     schedules:
-      - { cron: "0 9-19/2 * * 1-5", timezone: "${settings.timezone}", label: "work hours" }
+      - { schedule: "0 9-19/2 * * 1-5", timezone: "${settings.timezone}", label: "work hours" }
 labels:
   - { name: chase-draft, color: "#be185d" }

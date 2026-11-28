@@ -3,4 +3,4 @@ description: "declares a scheduled routine paused, which stays paused whether or
 agents:
   p: { }
 routines:
-  nightly: { title: Nightly, agent: p, status: paused, description: "Today is {{date}}", schedules: [ { cron: "0 2 * * *", timezone: "${settings.timezone}", label: n } ] }
+  nightly: { title: Nightly, agent: p, status: paused, description: "Today is {{date}}", schedules: [ { schedule: "0 2 * * *", timezone: "${settings.timezone}", label: n } ] }

@@ -38,6 +38,8 @@ export interface SettingDef {
 interface CatalogEntry {
   name: string;
   enabled: boolean;
+  /** A channel module (`providers.channel`): what the Message channels picker offers. */
+  channel?: { transport?: boolean; silent?: boolean };
   chosen?: boolean;
   connections?: string[];
   revision?: string;
@@ -47,6 +49,8 @@ interface CatalogEntry {
   defaults?: { agents?: Record<string, Record<string, unknown>>; routines?: Record<string, Record<string, unknown>> };
 }
 interface Schedule {
+  /** A module's own entry as written (the schedule's text); the compiled trigger has `cron`. */
+  schedule?: string;
   cron?: string;
   timezone?: string;
   label?: string;
@@ -227,7 +231,7 @@ export function settingsView(s: Sources) {
   /** The module's own value (module.yaml as written) for each field it sets on one agent or routine: what Reset goes back to. */
   const defaultsOf = (kind: "agents" | "routines", key: string, fields: string[]) => {
     const own = s.catalog.find((m) => m.defaults?.[kind]?.[key])?.defaults?.[kind]?.[key] ?? {};
-    return Object.fromEntries(fields.filter((f) => own[f] !== undefined).map((f) => [f, f === "schedules" ? ((own[f] as Schedule[]) ?? []).map((x) => ({ cron: x.cron ?? "", ...(x.timezone ? { timezone: x.timezone } : {}), ...(x.label ? { label: x.label } : {}) })) : own[f]]));
+    return Object.fromEntries(fields.filter((f) => own[f] !== undefined).map((f) => [f, f === "schedules" ? ((own[f] as Schedule[]) ?? []).map((x) => ({ schedule: x.schedule ?? x.cron ?? "", ...(x.timezone ? { timezone: x.timezone } : {}), ...(x.label ? { label: x.label } : {}) })) : own[f]]));
   };
   const agents = Object.entries(c.agents ?? {}).map(([key, a]) => {
     const g = grantsByKey.get(key);
@@ -271,6 +275,9 @@ export function settingsView(s: Sources) {
     choices: { heartbeatHours: HEARTBEAT_HOURS, models: [...new Set([...Object.values(c.agents ?? {}).flatMap((a) => [a.model, ...(a.models ?? [])]), ...Object.values(c.routines ?? {}).map((r) => r.model)].filter((m): m is string => Boolean(m)))].sort() },
     approvals: { pending: s.pendingApprovals },
     updates: s.updates ?? null,
+    // The owner's Message channels can list any installed channel module by its module id; the default order is a starting
+    // point, not a catalog, so a channel saved off the order (an installed `channel-sms`) is still offered.
+    channels: s.catalog.filter((m) => m.enabled && m.channel?.transport).map((m) => m.name),
   };
 }
 

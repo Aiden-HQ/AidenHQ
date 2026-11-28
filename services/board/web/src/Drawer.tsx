@@ -6,8 +6,9 @@ import { QUERIES, useQuery } from "./queries";
 import { Avatar, Chips, CloseIcon, CrewAvatar, MergeMenu, MoveMenu, Plan, SnoozeMenu, memberIssue } from "./components";
 import { Markdown } from "./markdown";
 import { SkeletonLines } from "./Skeleton";
-import { BUCKETS, BUCKET_NAMES, WEEKDAYS, type Assignee, type Board, type Bucket, type Cadence, type CommentView, type CrewState, type IssueView, type Label, type Milestone, type Models, type Update, type Weekday } from "./types";
+import { BUCKETS, BUCKET_NAMES, type Assignee, type Board, type Bucket, type CommentView, type CrewState, type IssueView, type Label, type Milestone, type Models, type Update } from "./types";
 import { MAX_FILE, PRIORITIES, PRIORITY_NAMES, ago, dayDate, elapsed, fileSize, runTime, handleOf, shortName, todayIn, when, stampOpts } from "./util";
+import { ScheduleField } from "./ScheduleField";
 import { ModelPicker, StatusDot, type StatusTone } from "./ui";
 import { bare, prefixOf, shortId } from "../../src/model-catalog";
 import { useModelCatalog } from "./useModelCatalog";
@@ -1195,7 +1196,6 @@ function Composer({ issue, reload, toast, to, crew = [], moved }: { issue: Issue
 
 // ---------------------------------------------------------------- scheduled moves and recurring tasks
 
-const cap = (w: string) => w.charAt(0).toUpperCase() + w.slice(1);
 
 interface AutoProps {
   issue: IssueView;
@@ -1253,26 +1253,16 @@ function BringBack({ issue, board, done, toast }: AutoProps) {
   );
 }
 
-const NTH: [number | "last", string][] = [
-  [1, "first"],
-  [2, "second"],
-  [3, "third"],
-  [4, "fourth"],
-  ["last", "last"],
-];
-
 /** Run the task's instructions on a schedule; each run lands on top of Today as its own task. */
 function Repeats({ issue, board, done, toast }: AutoProps) {
   const r = issue.recurring;
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [cadence, setCadence] = useState<Cadence>(r?.cadence ?? { kind: "weekly", weekday: "monday", interval: 1 });
-  const [time, setTime] = useState(r?.time ?? "07:00");
+  const [schedule, setSchedule] = useState(r?.schedule ?? "");
   const [repos, setRepos] = useState((r?.repos ?? []).join(", "));
   useEffect(() => {
     if (editing || !r) return;
-    setCadence(r.cadence);
-    setTime(r.time);
+    setSchedule(r.schedule);
     setRepos(r.repos.join(", "));
   }, [r, editing]);
 
@@ -1290,7 +1280,7 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
     }
   }
   const save = () =>
-    act({ action: "set", cadence, time, repos: repos.split(/[\s,]+/).filter(Boolean) }, (v) => `${v?.summary}. Next: ${v?.upcoming[0] ? runTime(v.upcoming[0], board.timezone) : "—"}`);
+    act({ action: "set", schedule: schedule.trim(), repos: repos.split(/[\s,]+/).filter(Boolean) }, (v) => `${v?.summary}. Next: ${v?.nextRunAt ? runTime(v.nextRunAt, board.timezone) : "—"}`);
 
   if (!r && !editing)
     return (
@@ -1307,7 +1297,7 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
             <b>{r.summary}</b>
             {r.paused && <span className="muted"> · paused</span>}
           </div>
-          {!r.paused && r.upcoming.length > 0 && <div className="muted small">Next: {r.upcoming.map((t) => runTime(t, board.timezone)).join(" · ")}</div>}
+          {!r.paused && r.nextRunAt && <div className="muted small">Next: {runTime(r.nextRunAt, board.timezone)}</div>}
           {r.repos.length > 0 && <div className="muted small">GitHub: {r.repos.join(", ")}</div>}
         </div>
         <div className="auto-row">
@@ -1327,56 +1317,12 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
       </div>
     );
 
-  const weekday = "weekday" in cadence ? cadence.weekday : "monday";
-  const setKind = (kind: Cadence["kind"]) =>
-    setCadence(kind === "weekly" ? { kind, weekday, interval: 1 } : kind === "monthly_day" ? { kind, day: 1, interval: 1 } : { kind, nth: 1, weekday, interval: 1 });
   return (
     <div className="auto-block">
-      <div className="auto-row">
-        <select value={cadence.kind} onChange={(e) => setKind(e.target.value as Cadence["kind"])} aria-label="Repeats">
-          <option value="weekly">Weekly</option>
-          <option value="monthly_day">Monthly on a date</option>
-          <option value="monthly_weekday">Monthly on a weekday</option>
-        </select>
-        <label className="muted small">
-          every{" "}
-          <input className="narrow" type="number" min={1} max={12} value={cadence.interval} onChange={(e) => setCadence({ ...cadence, interval: Math.max(1, Math.min(12, Number(e.target.value) || 1)) })} />{" "}
-          {cadence.kind === "weekly" ? "week(s)" : "month(s)"}
-        </label>
-      </div>
-      <div className="auto-row">
-        {cadence.kind === "monthly_weekday" && (
-          <select value={String(cadence.nth)} onChange={(e) => setCadence({ ...cadence, nth: e.target.value === "last" ? "last" : Number(e.target.value) })} aria-label="Which">
-            {NTH.map(([v, l]) => (
-              <option key={l} value={String(v)}>
-                {l}
-              </option>
-            ))}
-          </select>
-        )}
-        {cadence.kind === "monthly_day" ? (
-          <select value={String(cadence.day)} onChange={(e) => setCadence({ ...cadence, day: e.target.value === "last" ? "last" : Number(e.target.value) })} aria-label="Day">
-            {Array.from({ length: 31 }, (_, i) => (
-              <option key={i + 1} value={String(i + 1)}>
-                day {i + 1}
-              </option>
-            ))}
-            <option value="last">last day</option>
-          </select>
-        ) : (
-          <select value={weekday} onChange={(e) => setCadence({ ...cadence, weekday: e.target.value as Weekday } as Cadence)} aria-label="Weekday">
-            {WEEKDAYS.map((w) => (
-              <option key={w} value={w}>
-                {cap(w)}
-              </option>
-            ))}
-          </select>
-        )}
-        <input type="time" value={time} onChange={(e) => setTime(e.target.value)} aria-label="Time" />
-      </div>
+      <ScheduleField value={schedule} onChange={setSchedule} zone={board.timezone} />
       <input placeholder="GitHub repos (owner/name, comma-separated)" value={repos} onChange={(e) => setRepos(e.target.value)} aria-label="GitHub repositories" />
       <div className="auto-row">
-        <button className="btn primary" disabled={busy || !time} onClick={() => void save()}>
+        <button className="btn primary" disabled={busy || !schedule.trim()} onClick={() => void save()}>
           Save
         </button>
         <button className="btn" disabled={busy} onClick={() => setEditing(false)}>
