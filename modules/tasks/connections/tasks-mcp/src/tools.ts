@@ -1455,11 +1455,12 @@ const TOOLS: Record<string, Tool> = {
       // Idempotency keys expire after 7 days in Paperclip, so also look for an open task
       // (or, with dedupe_closed, a closed one) that already carries one of these markers.
       // A recurring chat request also finds a closed task from the same owner message: a retry never makes a second repeat.
-      const statuses = dedupe_closed || chat ? `${OPEN_STATUSES},done,cancelled` : OPEN_STATUSES;
+      const withClosed = `${OPEN_STATUSES},done,cancelled`;
+      const statuses = dedupe_closed ? withClosed : OPEN_STATUSES;
       // Work handed to an agent that ships something carries a rubric as a delegation does (refused here, before it is created, without a deliverable).
       const grade = target ? gradeFor(target, rubric, deliverable, description) : undefined;
       for (const k of new Set(markers)) {
-        const existing = await findByMarker(k, statuses);
+        const existing = await findByMarker(k, chat && k === m ? withClosed : statuses);
         // A retry of this filing (its own marker) files the rubric again on the open task (the module ignores an identical replay).
         if (existing) {
           // A related marker is an incoming source. The caller's own survivor records it directly; another agent's

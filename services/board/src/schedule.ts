@@ -418,8 +418,8 @@ const ZONE_ABBR = "(?:utc|gmt|[ecmp][sd]t|ist|cet|cest|bst|jst|gst|sgt|hkt|aest|
  */
 const ZONE_WORD = "(?:pacific|eastern|central|mountain|atlantic|alaska|hawaii|local|standard|daylight|british|greenwich|gulf|india|indian|japan|singapore|dubai|london|paris|berlin|tokyo|sydney|new\\s+york|los\\s+angeles)";
 const QUALIFIER = new RegExp(
-  "^(?:only|except|excluding|unless|until|till|during|when|whenever|while|if|once|provided|as\\s+long" +
-    "|for\\s+(?:the\\s+)?(?:next|first|rest|coming)\\b|for\\s+(?:an?|one|two|three|\\d+)\\s+(?:days?|weeks?|months?|years?|hours?)\\b" +
+  `^(?:only\\s+(?:in|on|during|when|if|for|every|each|from|between|until|weekdays?|weekends?|${DAY}|${MONTH_WORD})\\b|except|excluding|unless|until|till|during|when|whenever|while|if|once|provided|as\\s+long` +
+    `|for\\s+(?:the\\s+)?(?:next|first|rest|coming)\\b|for\\s+(?:an?|one|two|three|\\d+)\\s+(?:days?|weeks?|months?|years?|hours?)\\b` +
     `|in\\s+(?:the\\s+)?(?:morning|afternoon|evening|night|summer|winter|spring|fall|autumn|${MONTH_WORD}\\b)` +
     `|(?:in\\s+|at\\s+)?${ZONE_ABBR}\\b|(?:in\\s+|my\\s+|your\\s+|our\\s+)?${ZONE_WORD}(?:\\s+(?:standard|daylight))?\\s+(?:time\\b|zone\\b)|time\\s?zone\\b` +
     "|(?:america|europe|asia|africa|australia|pacific|atlantic|indian)/[a-z_]+)",
@@ -481,7 +481,7 @@ export function findSchedule(message: string, fmt: ClockFormat = "12h"): { text:
       // What follows in the same sentence may narrow it past what the grammar says: refused whole, never cut off.
       const tail = body.slice(tokens[j - 1]!.at + tokens[j - 1]!.word.length).split(/[.;!?\n]/)[0]!.replace(/^[\s,:()\-–—]+/, "").toLowerCase();
       if (!/[.;!?]$/.test(tokens[j - 1]!.word) && QUALIFIER.test(tail)) return null;
-      if (goesOn || tokens.slice(Math.max(0, i - 2), i).some((t) => /^(?:other|alternate|alternating|last)$/.test(word(t)))) return null;
+      if (goesOn || tokens.slice(Math.max(0, i - 2), i).some((t) => /^(?:other|alternate|alternating|last)$/.test(word(t))) || (i > 0 && /^or$/.test(word(tokens[i - 1])))) return null;
       const before = body.slice(0, tokens[i]!.at);
       const clause = before.split(/[.;!?\n]|\bbut\b/i).at(-1) ?? "";
       if (NEGATION.test(clause)) return null;

@@ -132,6 +132,8 @@ test("a qualifier the grammar can't say refuses the whole match, never a broader
 test("'8am or 9am' is ambiguous and refused; a weekday list with a repeat is not every day", () => {
   assert.ok(isRefusal(parseSchedule("every day at 8am or 9am")));
   assert.equal(findSchedule("every day at 8am or 9am"), null);
+  assert.equal(findSchedule("Send me a report on Monday or Friday at 9am"), null, "the second alternative alone is not the owner's choice");
+  assert.equal(findSchedule("every weekday at 8am, only include open PRs")?.text, "every weekday at 8am", "an instruction for the run is not a qualifier");
   assert.deepEqual(crons("Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Monday at 9"), ["0 9 * * 1-6"]);
   assert.deepEqual(crons("every Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Sunday at 9"), ["0 9 * * *"]);
 });
