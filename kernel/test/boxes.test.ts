@@ -248,15 +248,16 @@ test("a round after a publish starts a fresh session from a handoff; a wake befo
   assert.equal(job(second).session, "s-1");
   assert.equal(job(second).prompt, "hello");
   // The second job publishes (its record lands), then ends with its reply.
-  h.published["eng-1"] = [{ kind: "github.pr", args: { only: [{ repo: "acme/widget", branch: "agent/PEN-1/fix", sha: "a".repeat(40) }] }, outcome: { text: `PRs: https://github.com/acme/widget/pull/7 at \`${"b".repeat(40)}\`` }, created_at: new Date(Date.now() + 10).toISOString() }];
+  const at = new Date(Date.now() + 10).toISOString();
+  h.published["eng-1"] = [{ agent: "agent-7", branches: [{ repo: "acme/widget", branch: "agent/PEN-1/fix", sha: "a".repeat(40) }], outcome: `PRs: https://github.com/acme/widget/pull/7 at \`${"b".repeat(40)}\``, filed: at, landed: at }];
   await wait(20);
   await done(second, "s-1", "Published #7. Decided: kept the cache per task, because a shared one raced.");
   // The round after the publish (a review finding's wake): a fresh session, led by the handoff, then the full prompt.
   const third = await h.admit("eng-1", { full: "FULL PROMPT" });
   const p = job(third).prompt;
   assert.equal(job(third).session, undefined);
-  assert.match(p, /^## Handoff: a new round on your published work/);
-  assert.match(p, /`acme\/widget` branch `agent\/PEN-1\/fix`/);
+  assert.match(p, /^## Handoff: your published work on this task/);
+  assert.match(p, /`acme\/widget` branch `agent\/PEN-1\/fix` pushed at `a{40}`/);
   assert.match(p, /pull\/7 at `b{40}`/);
   assert.match(p, /Decided: kept the cache per task, because a shared one raced\./);
   assert.match(p, /FULL PROMPT$/);

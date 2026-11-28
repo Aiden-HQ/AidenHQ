@@ -24,8 +24,8 @@ description: "Publishes a branch with `aidenhq publish`: self-review, PR title a
 2. **Title:** a Conventional Commit (`fix(scope): …`): the branch's first commit, or `--title` on every publish when the
    PR's title differs from it.
 3. **Body:** facts about the change, starting with why. `--body-file` replaces the description with that file whole, so pass
-   all of it every time (on GitHub, `gh pr view <url> --json title,body` prints the current one). A publish without it
-   keeps the existing description: use that only for a title-only republish. `--fixes <owner>/<repo>#<n>` puts each
+   all of it every time (on GitHub, `gh pr view <url> --json title,body` prints the current one). Without it a publish
+   keeps the description: only for a title-only republish. `--fixes <owner>/<repo>#<n>` puts each
    closing line in the body and needs `--body-file`. The body ends with `## Evidence`:
    - every `self-review:` line, for each branch;
    - the commands you ran and their results;
@@ -41,8 +41,8 @@ description: "Publishes a branch with `aidenhq publish`: self-review, PR title a
    A `publish-refused:` answer (a repository rule) ends the wake: post its reason on the task in one line.
 6. **Your reply** is context for the AI reviewer, never part of the request: it states the change, its evidence, what
    you left out and why, and any "Non-blocking code-review findings". The task alone sets the change's scope and
-   approval, and the reviewer gives the verdict. End it with **Decisions**: 5 to 10 lines, the choices you made and why.
-   The next round (findings, a red check, a comment) starts a fresh session from the PR, this reply and the thread.
+   approval, and the reviewer gives the verdict. End it with **Decisions**: 5 to 10 lines, the choices you made and why:
+   the next round (findings, a red check, a comment) starts afresh from the PR, this reply and the thread.
 
 ## Closing a duplicate PR
 
@@ -93,7 +93,7 @@ filed on the task (`codehost-local.merge` on a repository on this server), and i
 is a `merged-prs` line naming the PR at its head. A card merges only the head it names.
 Before a run ends waiting on a merge, check this run's cards with `task_approvals` (no `issue`) and decide on the newest
 card for this PR at this head (an older card's outcome is history, though any merge card's `merged-prs` still proves
-the landing):
+the landing; no other card's outcome does):
 
 - Outcome names this PR at this head (`merged-prs`): landed, nothing to wait for.
 - `live`, `wakes` true: its outcome is posted to the task. End with `task_wait` on that card, with an `until` (a card

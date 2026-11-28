@@ -105,8 +105,8 @@ function writeFrozen(stateRoot: string, name: string, book: string) {
   if (!lstatSync(dir).isDirectory()) throw new JobError(400, "frozen-handbook-refused", `${dir} is not a directory, so the session's handbook can't be kept`);
   writeWhole(join(dir, name), book);
 }
-/** A code host's `pr` write on a task that landed (`done`), as the records list reads it: what a handoff names. */
-export type Published = { kind: string; args: { only?: { repo?: string; branch?: string; sha?: string }[] } | null; outcome: { text?: string } | null; created_at: string };
+/** A code host's `pr` write on a task that landed (`done`): what a handoff names. `filed`: when its job filed it; `landed`: when it was done (ISO). */
+export type Published = { agent: string; branches: { repo: string; branch: string; sha: string }[]; outcome: string; filed: string; landed: string };
 /** Branches a handoff names at most, newest first. */
 const HANDOFF_BRANCHES = 5;
 /** Jobs one Codex session serves on a task before the next starts fresh (its handbook is frozen for the session). */
@@ -146,7 +146,7 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
   boxExec?: BoxExec;
   /** Whether a job asked for its workspace to go when it ends (jobtools.ts). */
   cleanup: (job: string) => boolean;
-  /** The task's landed PR publishes (each code host's `pr` writes in state done), newest first (main.ts: the records). */
+  /** The task's landed PR publishes (each code host's `pr` writes in state done), newest landed first (main.ts: the records). */
   published: (task: string) => Published[];
   /** config/computers.json `connections`: each connection's tool timeout, for the box's Codex config. */
   connections: () => Record<string, { tool_timeout_sec?: number }>;
@@ -179,9 +179,9 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     const frozenName = `${a.engine}/${job.agent}/${job.task}`.replace(/[^\w.-]/g, "_");
     let resumed = job.fresh ? undefined : lastSession(job.agent, job.task, a.engine);
     // An Engineer's session ends at a landed publish: the round after it (review findings, a red check, a comment on its PR)
-    // starts a fresh session led by a handoff, so each round has the whole context window. Before a publish it resumes as ever.
-    const since = a.profile === "engineer" && resumed ? published(job.task).filter((p) => Date.parse(p.created_at) >= sessionStart(job.agent, job.task, a.engine, resumed!)) : [];
-    if (since.length) resumed = undefined;
+    // starts a fresh session, so each round has the whole context window. Before a publish it resumes as ever.
+    const pubs = a.profile === "engineer" ? published(job.task) : [];
+    if (resumed && pubs.some((p) => Date.parse(p.landed) >= sessionStart(job.agent, job.task, a.engine, resumed!))) resumed = undefined;
     let book = resumed ? readFrozen(stateRoot, frozenName) : undefined;
     // The text is gone (a swept state root, a host upgraded from the older frozen file beside the home): the session is not
     // resumed onto today's handbook, it starts fresh with it, as a task's 20th job does.
@@ -242,7 +242,8 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
       const notes = a.profile === "engineer" ? await cloneNamed(job, box) : [];
       const session = resumed;
       const withNotes = (text: string) => (notes.length ? `(Kernel note: ${notes.join(" ")})\n\n${text}` : text);
-      const full = since.length ? `${handoff(job.task, published(job.task))}\n\n${job.fullPrompt ?? job.prompt}` : job.fullPrompt ?? job.prompt;
+      // Any fresh Engineer session on a task with a landed publish (after one, the 20th turn, a reset) leads with the handoff.
+      const full = !session && pubs.length ? `${handoff(job.task, pubs)}\n\n${job.fullPrompt ?? job.prompt}` : job.fullPrompt ?? job.prompt;
       const prompt = withNotes(session ? job.prompt : full);
       jobs.runAdmitted(job.id, { box: spec as Box, worktree: workspace, prompt, session, fullPrompt: withNotes(full), label: job.identifier });
     } catch (e) {
@@ -296,31 +297,34 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     (db.prepare("SELECT MIN(at) AS at FROM jobs WHERE agent = ? AND task = ? AND engine = ? AND session = ?").get(agent, task, engine, session) as { at: number }).at;
 
   /**
-   * The handoff a round after a publish starts from, all of it facts the kernel holds: each published branch's newest landed
-   * publish (the code host's outcome names the PR and the head it landed at), and the reply the publishing job wrote (the
-   * publish skill asks it for the decisions made and why). Review findings, checks and comments since reach the job as its
-   * wake's notices and the task's thread, which follow.
+   * The handoff a fresh session after a publish starts from, all of it facts the kernel holds: each published branch's newest
+   * landed publish (the sha pushed, and the code host's outcome, which names the PR and, on GitHub, the head it landed at),
+   * and the reply the publishing job wrote (the publish skill ends it with the decisions made and why). Review findings,
+   * checks and comments since reach the job as its wake's notices and the task's thread, which follow.
    */
   function handoff(task: string, pubs: Published[]): string {
     const seen = new Set<string>(), lines: string[] = [];
     for (const p of pubs) {
-      const mine = (p.args?.only ?? []).filter((o) => !seen.has(`${o.repo} ${o.branch}`));
+      const mine = p.branches.filter((b) => !seen.has(`${b.repo} ${b.branch}`)).slice(0, HANDOFF_BRANCHES - seen.size);
       if (!mine.length) continue;
-      for (const o of mine) seen.add(`${o.repo} ${o.branch}`);
-      lines.push(`- ${mine.map((o) => `\`${o.repo}\` branch \`${o.branch}\``).join(", ")} (published ${p.created_at}): ${String(p.outcome?.text ?? "").replace(/\s+/g, " ").slice(0, 500)}`);
+      for (const b of mine) seen.add(`${b.repo} ${b.branch}`);
+      lines.push(`- ${mine.map((b) => `\`${b.repo}\` branch \`${b.branch}\` pushed at \`${b.sha}\``).join("; ")} (landed ${p.landed}). The code host said: ${p.outcome.replace(/\s+/g, " ").slice(0, 1000)}`);
       if (seen.size >= HANDOFF_BRANCHES) break;
     }
-    // The job that filed the newest publish: the task's job running when it was filed (one job runs on a task at a time).
-    const reply = String((db.prepare("SELECT final FROM jobs WHERE task = ? AND at <= ? ORDER BY at DESC LIMIT 1").get(task, Date.parse(pubs[0]!.created_at)) as { final?: string } | undefined)?.final ?? "").trim().slice(0, 4000);
+    // The newest publish's job: the agent's job on the task running when it was filed (one job runs on a task at a time).
+    const last = pubs[0]!;
+    const text = String((db.prepare("SELECT final FROM jobs WHERE task = ? AND agent = ? AND at <= ? ORDER BY at DESC LIMIT 1").get(task, last.agent, Date.parse(last.filed)) as { final?: string } | undefined)?.final ?? "").trim();
+    // Its decisions come last: a long reply keeps its start and its end.
+    const reply = text.length > 4000 ? `${text.slice(0, 1000)}\n…\n${text.slice(-3000)}` : text;
     return [
-      "## Handoff: a new round on your published work",
-      "You published on this task in an earlier session. This round starts a fresh session from this handoff, so it has the whole context window. The workspace and its clones are as you left them: carry on on the same branch, and update its PR rather than opening another.",
+      "## Handoff: your published work on this task",
+      "You published on this task in an earlier session; this session starts fresh with what the kernel recorded. Read the PR's live state (open or merged, its head, open findings, checks) and your workspace before you change anything.",
       "",
-      "What landed:",
+      "Published:",
       ...lines,
       ...(reply ? ["", "Your reply when you published (your own words, kept as data):", fenced(reply)] : []),
       "",
-      "What woke you (review findings, checks, comments) follows, with the task's conversation. Read the PR's live state (its head, open findings, checks) before you change anything.",
+      "What woke you follows, with the task's conversation.",
     ].join("\n");
   }
 

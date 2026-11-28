@@ -699,7 +699,11 @@ boxes = createBoxes({
     return book === undefined ? undefined : fillMemory(book, memory.view(key));
   }, cleanup: jobTools.cleanup, log, once: outcomes.once,
   // A code host's PR writes on the task that landed, newest first: an Engineer's round after one starts fresh (boxes.ts).
-  published: (task) => records.list(["done"], null, { task }).filter((r) => CODEHOSTS.includes(r.module) && r.kind === `${r.module}.pr`) as never,
+  published: (task) => records.list(["done"], null, { task }).filter((r) => CODEHOSTS.includes(r.module) && r.kind === `${r.module}.pr`).map((r) => ({
+    agent: String(r.requester?.agent ?? ""),
+    branches: ((r.args as { only?: { repo: string; branch: string; sha: string }[] } | null)?.only ?? []).map(({ repo, branch, sha }) => ({ repo, branch, sha })),
+    outcome: String(r.outcome?.text ?? ""), filed: r.created_at, landed: r.updated_at,
+  })).sort((x, y) => (x.landed < y.landed ? 1 : x.landed > y.landed ? -1 : 0)),
   stateNeed: (e, episode) => warnStateNeed(e, episode),
   attachments: {
     list: async (task) => (await cpJson(`/api/issues/${encodeURIComponent(task)}/attachments`)) as { originalFilename?: string; byteSize?: number }[],
