@@ -256,7 +256,7 @@ test("a round after a publish starts a fresh session from a handoff; a wake befo
   const third = await h.admit("eng-1", { full: "FULL PROMPT" });
   const p = job(third).prompt;
   assert.equal(job(third).session, undefined);
-  assert.match(p, /^## Handoff: your published work on this task/);
+  assert.match(p, /^## Handoff: the published work on this task/);
   assert.match(p, /`acme\/widget` branch `agent\/PEN-1\/fix` pushed at `a{40}`/);
   assert.match(p, /pull\/7 at `b{40}`/);
   assert.match(p, /Decided: kept the cache per task, because a shared one raced\./);

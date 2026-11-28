@@ -19,9 +19,10 @@ characters (6,000 per comment); past the cap the oldest comments become a one-li
 
 A session ends at a landed publish (`kernel/src/boxes.ts`): the round after it (review findings, a red check, a comment
 on the PR) starts a fresh session whose prompt leads with a handoff the kernel builds from what it holds: each published
-branch with the code host's outcome (the PR and its head) and the reply the publishing job wrote, which the `publish`
-skill ends with its decisions and why. The wake's notices and the thread follow. A wake before any publish resumes, and
-so does one in a round that has not published again. Each round gets the whole context window instead of compacting.
+branch with the sha pushed and the code host's outcome (the PR and its head) and the reply the publishing job wrote,
+which the `publish` skill ends with its decisions and why. The wake's notices and the thread follow; any later fresh
+session on the task gets the same handoff. A wake before any publish resumes, and so does one in a round that has not
+published again. Each round gets the whole context window instead of compacting.
 
 ## Writes are gated in code
 

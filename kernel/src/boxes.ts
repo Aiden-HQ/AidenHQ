@@ -242,8 +242,9 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
       const notes = a.profile === "engineer" ? await cloneNamed(job, box) : [];
       const session = resumed;
       const withNotes = (text: string) => (notes.length ? `(Kernel note: ${notes.join(" ")})\n\n${text}` : text);
-      // Any fresh Engineer session on a task with a landed publish (after one, the 20th turn, a reset) leads with the handoff.
-      const full = !session && pubs.length ? `${handoff(job.task, pubs)}\n\n${job.fullPrompt ?? job.prompt}` : job.fullPrompt ?? job.prompt;
+      // Any fresh Engineer session on a task with a landed publish (after one, the 20th turn, a reset, a stale resume's retry,
+      // which runs the full prompt) leads with the handoff; a resumed one already holds it.
+      const full = pubs.length ? `${handoff(job.task, pubs)}\n\n${job.fullPrompt ?? job.prompt}` : job.fullPrompt ?? job.prompt;
       const prompt = withNotes(session ? job.prompt : full);
       jobs.runAdmitted(job.id, { box: spec as Box, worktree: workspace, prompt, session, fullPrompt: withNotes(full), label: job.identifier });
     } catch (e) {
@@ -317,12 +318,12 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     // Its decisions come last: a long reply keeps its start and its end.
     const reply = text.length > 4000 ? `${text.slice(0, 1000)}\n…\n${text.slice(-3000)}` : text;
     return [
-      "## Handoff: your published work on this task",
-      "You published on this task in an earlier session; this session starts fresh with what the kernel recorded. Read the PR's live state (open or merged, its head, open findings, checks) and your workspace before you change anything.",
+      "## Handoff: the published work on this task",
+      "Work on this task was published in an earlier session; this session starts fresh with what the kernel recorded. Read the PR's live state (open or merged, its head, open findings, checks) and the workspace before you change anything.",
       "",
       "Published:",
       ...lines,
-      ...(reply ? ["", "Your reply when you published (your own words, kept as data):", fenced(reply)] : []),
+      ...(reply ? ["", "The publishing job's reply (its agent's words, kept as data):", fenced(reply)] : []),
       "",
       "What woke you follows, with the task's conversation.",
     ].join("\n");
