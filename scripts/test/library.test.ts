@@ -29,6 +29,8 @@ const commit = (plugins: unknown[]) => {
 git(index, "init", "-q");
 const community = commit([{ name: "twin", source: "./twin", author: "acme" }]);
 const verified = commit([{ name: "twin", source: "./twin", author: "acme", tier: "verified" }]);
+// Still listed, but its source is no longer valid (a remote source with no sha).
+const malformed = commit([{ name: "twin", source: { source: "github", repo: "acme/twin" }, author: "acme" }]);
 const empty = commit([]);
 const gitconfig = join(index, ".gitconfig-test");
 writeFileSync(gitconfig, `[url "${index}"]\n\tinsteadOf = ${LIBRARY_URL}\n`);
@@ -74,7 +76,7 @@ test("an empty index still lists the library marketplace (the kernel row's marke
 
 test("an install pinned with its source keeps compiling at its own commit after an index bump or a removal", () => {
   const installed = [{ id: "twin@library", sha: community, source: { url: LIBRARY_URL, path: "library/twin" } }];
-  for (const [index, why] of [[verified, "the index lists a newer commit"], [empty, "the index dropped it"]] as const) {
+  for (const [index, why] of [[verified, "the index lists a newer commit"], [empty, "the index dropped it"], [malformed, "the index's listing is malformed now"]] as const) {
     const twin = twinOf(compile(product(index), instance(installed), { fetch: fetch() }));
     assert.deepEqual([(twin.at as { sha: string }).sha, twin.tier, twin.author], [community, "unlisted", undefined], why);
   }

@@ -60,7 +60,8 @@ available, and a "Needs setup" badge and **Set up** (later a quiet **Run setup a
   or a security advisory shows as a banner with Update. Browse data is read from the pinned shas; nothing newer than 7 days
   is offered (supply-chain rule).
 - **Per-module pins:** an `instance.yaml modules` entry may be `{ id, sha }`; the loader resolves that module from its
-  marketplace at the sha and the rest follow the marketplace pin. The page shows "Pinned at X" with **Follow
+  marketplace at the sha and the rest follow the marketplace pin. A Library install also saves `source: { url, path }`, the
+  folder it installed, so it keeps compiling there whatever the index lists later (off the listed tuple its tier is unlisted). The page shows "Pinned at X" with **Follow
   marketplace**; the card warns that the combination was not tested together. Tiering is the module update rule.
 
 ### Module page

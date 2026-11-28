@@ -1597,6 +1597,15 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   const library = createLibrary({
     store, records, catalog: () => readSources(settingsFiles()).catalog as never, routineKeys, pc: pc as never, log,
     file: async (change, onTask) => { const f = await fileSettingsChange([change], onTask); return { identifier: f.identifier, task: f.task, record: f.record, tier: f.tier, state: f.state }; },
+    // Every required need connected (the Library's one readiness rule), checked here as well as in the dialog: never an
+    // installed routine that fails every run.
+    ready: async (entry) => {
+      const [name, mkt = "aidenhq"] = entry.split("@") as [string, string?];
+      const row = browseModules(readSources(settingsFiles()).catalog, "", "", await connectedOf()).modules.find((r) => r.name === name && r.marketplace === mkt);
+      if (!row) throw new HttpError(422, `there is no ${entry} in the Library`);
+      const missing = row.needs.filter((n) => !n.optional && !n.connected).map((n) => n.title ?? n.module);
+      if (missing.length) throw new HttpError(422, `Connect ${missing.join(" and ")} first: ${entry} reads from ${missing.length > 1 ? "them" : "it"}.`);
+    },
   });
   /**
    * The one readiness rule the Library, chat and suggestions use: a module is connected when it is on and every setup flow it
@@ -2510,11 +2519,6 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/api\/library\/install$/,
       handle: async (_m, body) => {
         const b = parse(InstallSchema.omit({ kind: true }), body);
-        // Every required need connected (the Library's one readiness rule), checked here as well as in the dialog: never an
-        // installed routine that fails every run.
-        const row = browseModules(readSources(settingsFiles()).catalog, "", "", await connectedOf()).modules.find((r) => r.id === b.entry);
-        const missing = (row?.needs ?? []).filter((n) => !n.optional && !n.connected).map((n) => n.title ?? n.module);
-        if (missing.length) throw new HttpError(422, `Connect ${missing.join(" and ")} first: ${b.entry} reads from ${missing.length > 1 ? "them" : "it"}.`);
         return library.install(b.entry, b.digest, b.settings).catch((e) => { throw e instanceof InstallBusy ? new HttpError(429, e.message) : e; });
       },
     },

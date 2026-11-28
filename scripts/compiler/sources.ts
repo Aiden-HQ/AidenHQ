@@ -408,7 +408,9 @@ export function remoteModules(instance: Dict, f: Fetch & { parse: (s: string) =>
       const pin = pins.find((x) => x.name === name && x.marketplace === mkt);
       // An install's own tuple (a pin with its source) stays put: the listing only decides its tier, and may have dropped it.
       if (!e && !pin?.source) throw new Error(`marketplace ${mkt} lists no module ${name}`);
-      const source = e ? sourceOf(e.source, `marketplace ${mkt}: ${name}`, at) : undefined;
+      // A listing a saved pin no longer matches may even be malformed now: then it only loses the tier.
+      const listing = () => sourceOf(e!.source, `marketplace ${mkt}: ${name}`, at);
+      const source = !e ? undefined : pin?.source ? (() => { try { return listing(); } catch { return undefined; } })() : listing();
       const listed = pin?.source ? pinnedAt(pin as Required<Pin>, at, `instance.yaml modules: ${name}`) : { ...source!, ...(pin ? { sha: pin.sha } : {}) };
       const w = fork ? onFork(listed, fork, f) : listed;
       // The index's tier holds only for exactly the tuple it lists (no fork, no pin elsewhere); anything else is unlisted.

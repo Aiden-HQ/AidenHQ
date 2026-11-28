@@ -2100,13 +2100,14 @@ function hireable(st: Json): { teammates: Json[]; modules: Json[] } {
  */
 function libraryOf(rows: Json[], query = ""): Json[] {
   const foreign = (r: Json) => r.tier !== "official";
-  const text = (r: Json, v: unknown) => (foreign(r) ? fence(String(v ?? ""), `library:${r.marketplace ?? "library"}`) : String(v ?? ""));
+  // Each field bounded, so one row stays well inside a page (pageRows always serves at least one).
+  const text = (r: Json, v: unknown, max = 400) => (foreign(r) ? fence(String(v ?? "").slice(0, max), `library:${r.marketplace ?? "library"}`) : String(v ?? "").slice(0, max));
   const q = query.trim().toLowerCase();
   const listed = rows
     .map((r) => ({
       id: r.id, name: r.name, kind: r.kind, tier: r.tier, installed: Boolean(r.installed),
-      summary: text(r, r.description), ...(r.sample ? { sample: text(r, r.sample) } : {}), ...(r.author ? { author: text(r, r.author) } : {}),
-      needs: (Array.isArray(r.needs) ? r.needs : []).map((n: Json) => ({ module: n.module, ...(typeof n.title === "string" ? { title: n.title } : {}), optional: Boolean(n.optional), connected: Boolean(n.connected) })),
+      summary: text(r, r.description), ...(r.sample ? { sample: text(r, r.sample) } : {}), ...(r.author ? { author: text(r, r.author, 60) } : {}),
+      needs: (Array.isArray(r.needs) ? r.needs : []).slice(0, 10).map((n: Json) => ({ module: String(n.module).slice(0, 40), ...(typeof n.title === "string" ? { title: n.title.slice(0, 40) } : {}), optional: Boolean(n.optional), connected: Boolean(n.connected) })),
       ...(foreign(r) ? { untrusted: true } : {}),
     }))
     .filter((r) => !q || JSON.stringify(r).toLowerCase().includes(q))

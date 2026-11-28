@@ -27,6 +27,8 @@ export function createLibrary(d: {
   records: Pick<Records, "list">;
   /** The board's settings-change filing (app.ts fileSettingsChange) of one install change. */
   file: (change: InstallChange, onTask: (task: { id: string; identifier: string }) => void) => Promise<Filed>;
+  /** Refuses (throws) an entry that can't be installed now, e.g. a required need not connected: asked only before a new filing. */
+  ready: (entry: string) => Promise<void>;
   catalog: () => Row[];
   routineKeys: () => Record<string, string>;
   pc: { routine(id: string): Promise<Routine>; request: Parameters<typeof setRoutinePaused>[0]["request"] };
@@ -68,6 +70,8 @@ export function createLibrary(d: {
       if (was.task) return { change: { identifier: was.identifier ?? "", task: was.task, record: "", tier: 0, state: "unknown" } };
       throw new InstallBusy(`${entry} is already being installed`);
     }
+    if (inflight.get(entry)) return { change: await inflight.get(entry)! };
+    await d.ready(entry);
     if (inflight.get(entry)) return { change: await inflight.get(entry)! };
     const at = now();
     keep(entry, { at });
