@@ -1380,7 +1380,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
           monthSpent: spend.days(`${m}-01`, `${m}-31`, "").spent,
         }));
         const agents = [...new Set([...Object.keys(grants()), ...byAgent.keys()])].map((agent_id) => ({ agent_id, spent: r4(byAgent.get(agent_id) ?? 0) })).sort((a, b) => b.spent - a.spent);
-        return send(res, 200, { day: today, month: m, install: { day: { spent: r4(daySpent), cap: set.day }, month: { spent: r4(monthSpent), cap: set.month } }, agents });
+        return send(res, 200, { day: today, month: m, billing: (() => { try { return active().billing; } catch { return undefined; } })(), install: { day: { spent: r4(daySpent), cap: set.day }, month: { spent: r4(monthSpent), cap: set.month } }, agents });
       }
       if (req.method === "GET" && path === "/v1/models/catalog") {
         boardKeyed(req);
@@ -1456,5 +1456,5 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     q.settle.run(key, new Date(now()).toISOString(), u?.model ?? "unknown", u?.input ?? 0, u?.cached ?? 0, u?.output ?? 0, u?.costUsd ?? held, null, u ? "ok" : "unsettled", null, key);
   }
 
-  return { handle, hold, settleHold, pause, unpause, paused: () => state().paused, provider: () => state(), adapter: () => active(), catalog: () => active().catalog(), providerView, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };
+  return { handle, hold, settleHold, pause, unpause, paused: () => state().paused, provider: () => state(), setProvider: (s: ProviderState) => states.write(s), adapter: () => active(), catalog: () => active().catalog(), providerView, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };
 }

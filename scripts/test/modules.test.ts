@@ -285,7 +285,7 @@ test("optional secrets are created only where the secrets dir is really there (n
 test("an install with no model key: an optional mounted secret starts empty, a missing auth secret fails loudly", () => {
   const r = compile(product, pinst([], owner));
   const mounts = composeSecretFiles(YAML.parse(readFileSync(join(product, "compose.yaml"), "utf8")), r.compose);
-  assert.ok(mounts.openrouter_key.includes("board"), "the board mounts the model key");
+  assert.equal(mounts.openrouter_key, undefined, "no container mounts the model key: only the kernel's gateway reads it");
   const dir = mkdtempSync(join(tmpdir(), "sec-"));
   writeFileSync(join(dir, "paperclip_auth_secret"), "x");
   writeFileSync(join(dir, "telegram_service_key"), ""); // made empty earlier: still generated
@@ -293,8 +293,7 @@ test("an install with no model key: an optional mounted secret starts empty, a m
   assert.match(readFileSync(join(dir, "telegram_service_key"), "utf8"), /^[0-9a-f]{64}$/);
   const optional = [...r.optionalSecrets, ...r.askedSecrets];
   const { created, missing } = ensureMountedSecrets(dir, mounts, optional, "paperclip_auth_secret");
-  assert.ok(created.includes("openrouter_key"));
-  assert.equal(readFileSync(join(dir, "openrouter_key"), "utf8"), "");
+  assert.ok(!created.includes("openrouter_key"));
   // A missing auth secret is never made empty: it is named, with what mounts it.
   const jwt = missing.find((m) => m.secret === "paperclip_agent_jwt_secret");
   assert.ok(jwt && jwt.services.includes("paperclip"), JSON.stringify(missing));

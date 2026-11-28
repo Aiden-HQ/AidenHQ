@@ -15,8 +15,10 @@ its key is set.
 
 ## Connect
 
-Paste your OpenRouter API key (`openrouter_key`, `sk-or-...`) in the board's setup. It goes into the vault and only the
-kernel's model gateway reads it. Agents can't run without it. Set a spend limit on the key itself.
+Choose OpenRouter on the model step (`/setup/model`) and either Connect (OpenRouter's OAuth sign-in, where the address can
+be called back) or paste a key (`openrouter_key`, `sk-or-...`). One small call to the default model checks it before it is
+saved; an account without credit is told so, with Retry. It goes into the vault and only the kernel's model gateway reads it.
+Set a spend limit on the key itself. The sign-in is `src/signin.ts`.
 
 ## What agents get
 

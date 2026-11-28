@@ -192,17 +192,18 @@ export function createMcp(d: McpDeps) {
       "status",
       "What needs the owner now: tasks waiting on them, pending approval cards, failing apps, connections that are down or still to set up and the running generation. The place to start.",
       {},
-      { needs_you: row, approvals_pending: z.number(), approvals: rows, apps_failing: rows, setup_todo: rows, instance: row.nullable(), unavailable: z.array(z.string()) },
+      { needs_you: row, approvals_pending: z.number(), approvals: rows, apps_failing: rows, setup_todo: rows, instance: row.nullable(), model_state: z.string().nullable(), unavailable: z.array(z.string()) },
       "read",
       async () => {
         const unavailable: string[] = [];
-        const [needs, approvals, apps, conns, settings, setup] = await Promise.all([
+        const [needs, approvals, apps, conns, settings, setup, welcome] = await Promise.all([
           safe("needs-you", unavailable, () => call("GET", "/api/needs-you")),
           safe("approvals", unavailable, () => call("GET", "/api/approvals")),
           safe("apps", unavailable, () => call("GET", "/api/apps")),
           safe("connections", unavailable, () => call("GET", "/api/settings/connections")),
           safe("settings", unavailable, () => call("GET", "/api/settings")),
           safe("setup", unavailable, async () => (await d.setupStates()).filter((f) => !f.done && !f.dismissed)),
+          safe("model", unavailable, () => call("GET", "/api/welcome")),
         ]);
         const pending = ((approvals?.approvals ?? []) as any[]).filter((a) => a.state === "pending");
         const failing = ((apps?.apps ?? []) as any[]).filter((a) => !a.healthy && ["unhealthy", "failed"].includes(a.state));
@@ -210,8 +211,11 @@ export function createMcp(d: McpDeps) {
         const down = rowsOf.filter((r) => r.probe && !r.probe.ok).map((r) => ({ connection: r.name, module: r.module, problem: r.probe.detail ?? r.probe.state ?? "not answering" }));
         // The setup page's own verdict (not done, not dismissed), so a connected module is never listed.
         const todo = [...down, ...(setup ?? []).map((f) => ({ module: f.module, problem: f.title, link: `${ctx.origin}/#/setup/${f.module}` }))];
-        const text = `${needs?.counts?.needs_you ?? 0} waiting on you, ${pending.length} pending cards, ${failing.length} apps failing, ${todo.length} to set up or fix.`;
-        return out(text, { needs_you: needs ?? {}, approvals_pending: pending.length, approvals: (pending.slice(0, 10).map(cardRow(ctx.origin))) as object[], apps_failing: failing, setup_todo: todo, instance: settings?.instance ?? null, unavailable });
+        // The model provider's own state: "quota" (a plan limit, inference paused until it resets) or "auth" (a lost sign-in: reconnect on the model step in Settings).
+        const modelState: string | null = welcome?.modelState ?? null;
+        const modelLine = modelState === "quota" ? " The model plan's usage limit is reached: model calls are paused until it resets." : modelState === "auth" ? " The model sign-in expired or was revoked: reconnect it in Settings." : "";
+        const text = `${needs?.counts?.needs_you ?? 0} waiting on you, ${pending.length} pending cards, ${failing.length} apps failing, ${todo.length} to set up or fix.${modelLine}`;
+        return out(text, { needs_you: needs ?? {}, approvals_pending: pending.length, approvals: (pending.slice(0, 10).map(cardRow(ctx.origin))) as object[], apps_failing: failing, setup_todo: todo, instance: settings?.instance ?? null, model_state: modelState, unavailable });
       },
     );
 
@@ -442,7 +446,7 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "change_settings",
-      "The board's typed settings change: module on or off, an agent's model, effort, heartbeat or pause, routines, rules, handbook, grants, pins, marketplaces (`modules` shows what each accepts). It returns at once with the record id, its tier and state (applied, in review, or waiting for a decision); follow with `approvals` or `status`.",
+      "The board's typed settings change: module on or off, an agent's model, effort, heartbeat or pause, routines, rules, handbook, grants, pins, marketplaces (`modules` shows what each accepts). Switching the model provider (ChatGPT, Claude, OpenRouter) is not a typed change: the owner does it in Settings. It returns at once with the record id, its tier and state (applied, in review, or waiting for a decision); follow with `approvals` or `status`.",
       { changes: z.array(ChangeSchema).min(1).max(10) },
       { task: z.string(), record: z.string().optional(), tier: z.number().optional(), state: z.string().optional(), unchecked: z.array(z.string()).optional() },
       "destructive",

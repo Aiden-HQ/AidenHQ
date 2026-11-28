@@ -9,7 +9,7 @@
 //   POST /v1/owner/update    (the board's key + an MCP client's bearer) {to: "main" | sha}: the release updater moves this
 //              release install to that main commit once it verified it (updates.ts requestMain), as the bearer's account.
 //   POST /v1/accounts/<op>   (the board's key + {token}: a live module UI session's admin acts) account admin: list, sessions,
-//              revoke_session, invite, role, disable, enable, link, app_admins, app_admin_set, recovery_key_waiting, model_ready (a model key is in the vault), save_secret (with `key`: one key of a JSON-map secret), secret_keys
+//              revoke_session, invite, role, disable, enable, link, app_admins, app_admin_set, recovery_key_waiting, model_ready ({ready, model_state}: the chosen provider was signed in and its probe passed, and apart from it "ready", "quota" or "auth"), save_secret (with `key`: one key of a JSON-map secret), secret_keys
 //              (the owner's) and setup_status (a module's declared `setup:` secrets: module-secrets.ts); `names` and `owner_request` (the
 //              owner's chat words Aiden relays as his in-app request) with the key alone.
 //   POST /v1/apps/<op>       (the apps-platform module's own token) in-app requests and roles for agents: requests, reply,
@@ -44,7 +44,7 @@ type McpCard = { id: string; digest: string; decision: "approve" | "reject"; rea
 type Decide = (id: string, digest: string, decision: "approve" | "reject", by: string, via: string, reason?: string) => Promise<{ identifier: string; state: string }>;
 type Update = (to: string, by: string) => Promise<string>;
 
-export function createAuthApi({ accounts, whoami, boardKey, operatorKey, recoveryKeyWaiting = () => false, modelReady = () => true, secrets, decide, update, validate }: { accounts: () => Accounts | undefined; whoami: Whoami; boardKey: () => string; operatorKey: () => string; recoveryKeyWaiting?: () => boolean; modelReady?: () => boolean; secrets?: ModuleSecrets; decide?: Decide; update?: Update; validate?: ModuleValidate }) {
+export function createAuthApi({ accounts, whoami, boardKey, operatorKey, recoveryKeyWaiting = () => false, modelReady = () => ({ ready: true, model_state: "ready" }), secrets, decide, update, validate }: { accounts: () => Accounts | undefined; whoami: Whoami; boardKey: () => string; operatorKey: () => string; recoveryKeyWaiting?: () => boolean; modelReady?: () => { ready: boolean; model_state: "ready" | "quota" | "auth" }; secrets?: ModuleSecrets; decide?: Decide; update?: Update; validate?: ModuleValidate }) {
   const bearer = (req: IncomingMessage) => String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim();
   const is = (given: string, key: string) => { const a = Buffer.from(given), b = Buffer.from(key); return b.length > 0 && a.length === b.length && timingSafeEqual(a, b); };
   const send = (res: ServerResponse, status: number, body: unknown): void => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
@@ -173,7 +173,7 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, recover
           case "disable": case "enable": return send(res, 200, await a.setDisabled(by, need(b, "id", ID), op === "disable"));
           case "link": return send(res, 200, await a.newLink(by, need(b, "id", ID)));
           case "recovery_key_waiting": if (!by.owner) throw fail(403, "forbidden", "only the owner"); return send(res, 200, { waiting: recoveryKeyWaiting() });
-          case "model_ready": return send(res, 200, { ready: modelReady() });
+          case "model_ready": return send(res, 200, modelReady());
           case "app_admins": return send(res, 200, { apps: a.apps.adminsByApp() });
           case "app_admin_set": return send(res, 200, await a.apps.assign(by.email, need(b, "app", APP), need(b, "email", EMAIL), need(b, "admin", (v) => typeof v === "boolean") ? "admin" : null));
           // A module's declared secrets: any ready admin sees which are set; only the owner replaces one (a channel's token

@@ -1,7 +1,7 @@
 // K4 kernel pages on the admin listener (127.0.0.1:3120; spec §2.3, §2.5; lean 3a): sign-in, the approval list and card
 // pages' old addresses (they redirect to the board, the one approvals UI), the owner's confirmation page and the owner message
 // frame. Server-rendered, no script.
-// - Every request names an allowed Host (DNS rebinding); every route but /healthz, sign-in, OpenRouter's callback and GitHub's
+// - Every request names an allowed Host (DNS rebinding); every route but /healthz, sign-in, a model provider's callback and GitHub's
 //   App manifest return (each by a single-use state an admin's page made) needs a ready admin's session (TOTP enrolled), stamped `account:<id>` from the session, never from the request.
 // - The OAuth authorization server for the owner's MCP clients (Better Auth's oauthProvider, auth-rules.ts): its metadata,
 //   token, register and revoke need no session (a client's own credentials; no Origin check, they aren't browser forms);
@@ -13,16 +13,18 @@
 //   (its Approve and Reject, through /v1/owner/decide with the admin's board session: auth-api.ts), never on a page here.
 // - /setup (spec §6.10, A42): the first-run page, only with the single-use token ops/setup.sh --unattended prints and only
 //   while no admin exists. A GET changes nothing; the submit is checked in full, then spends the token, makes the owner's
-//   account and hands over to /auth/enrol for the authenticator. The owner then picks the model on /setup/model: Connect
-//   OpenRouter (PKCE) or a pasted key, then one 1-token call; on success the key goes into the vault and the owner on to the
-//   board's welcome. The flow is the models-openrouter module's (modules/models-openrouter/src/model-step.ts); its pages and
-//   routes are served here. OpenRouter's return is a cross-site navigation, so the SameSite=Strict session cookie isn't sent:
-//   the callback /setup/openrouter/<state> needs no session. The random state in its path names a pending entry the owner's
-//   model page made (verifier, account), spent on first use and gone after 10 minutes. It answers with a page that moves on
-//   to /setup/model itself (a same-site navigation, so the cookie comes back) with the outcome.
+//   account and hands over to /auth/enrol for the authenticator. The owner then picks the model on /setup/model: one card per
+//   provider module's sign-in (modules/*/src/signin.ts; model-step.ts holds the logic), then that provider's own way in
+//   (Connect, a pasted key, address or code) and a probe; a plan also confirms its models and acknowledges its privacy notice.
+//   On success the choice goes into the kernel's provider.json and the owner on to the board's welcome. A vendor's return is a
+//   cross-site navigation, so the SameSite=Strict session cookie isn't sent: the callback /setup/callback/<state> needs no
+//   session. The random state in its path names a pending entry the owner's model page made (verifier, account), spent on first
+//   use and gone after 10 minutes. It answers with a page that moves on to /setup/model itself (a same-site navigation, so the
+//   cookie comes back) with the outcome.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { MODEL_KEY, type ModelStep } from "../../modules/models-openrouter/src/model-step.ts";
+import type { SigninResult } from "./gateway/providers.ts";
+import type { ModelStep } from "./model-step.ts";
 import type { AdminSession, Step } from "./accounts.ts";
 import { ORG, manifest, type MadeApp } from "./github-app.ts";
 import type { Api } from "./channels.ts";
@@ -52,7 +54,7 @@ type Deps = {
   frameOrigins: () => string[];
   /** Module UI origins a session may be handed to (/auth/handoff), each with its module: the board's origins. */
   uiOrigins?: () => Record<string, string>;
-  /** The model step (models-openrouter): Connect's pending states and exchange, the 1-token check and the vault's key. */
+  /** The model step (model-step.ts): the provider modules' sign-ins, their probe, and finishing the step. */
   model?: ModelStep;
   /** The app doors' origins as one CSP source (`http://*.localhost:3130`), when there is a door: sign-in ends on a door host. */
   doorSource?: () => string | undefined;
@@ -84,7 +86,7 @@ export const ROUTES = [
   { method: "GET", path: "/auth/handoff", auth: "admin" },
   { method: "GET", path: "/setup/model", auth: "admin" },
   { method: "POST", path: "/setup/model", auth: "admin+csrf" },
-  { method: "GET", path: "/setup/openrouter/:state", auth: "pkce-state" },
+  { method: "GET", path: "/setup/callback/:state", auth: "pkce-state" },
   { method: "GET", path: "/setup/github-app", auth: "admin" },
   { method: "POST", path: "/setup/github-app", auth: "admin+csrf" },
   { method: "GET", path: "/setup/github-app/:state", auth: "manifest-state" },
@@ -118,7 +120,6 @@ export type SetupField = {
   /** For a JSON-map secret a module page declares (board.pages secret_maps): each field's kind and own cap (300 when it declares none). */
   fields?: { name: string; kind: string; maxLength?: number }[];
 };
-const CREDITS = "https://openrouter.ai/settings/credits";
 const esc = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 class Refusal extends Error {
   status: number;
@@ -206,7 +207,6 @@ export function createAdmin(d: Deps) {
 <p class="muted">Next: an authenticator app (admins sign in with a code from it), then the AI model your agents use.</p>
 <button class="b">Create account</button>`)}`);
   };
-  // The model step. Connect needs a callback OpenRouter takes: https, or localhost on any port; elsewhere the paste field leads.
   // Pending GitHub App manifests, by their state: the account or org it is for and the admin who started it.
   const appPending = new Map<string, { org: string; account: string; at: number; gen: number; code?: string }>();
   // Each save or removal of the App moves this on: a flow started before one (another tab) is refused, never saved over it.
@@ -218,32 +218,57 @@ export function createAdmin(d: Deps) {
   // The owner goes on to the model step, or (a model key given at install) straight to the board's welcome, which shows the
   // recovery key and the modules' flows until it is finished.
   const afterEnrol = (s: AdminSession) => (d.model && s.account.owner ? (d.model.ready() ? welcome() : "/setup/model") : welcome());
-  const NOT_CONNECTED = "OpenRouter didn't connect (cancelled, expired or from another page). Try again.";
-  const modelPage = (req: IncomingMessage, s: AdminSession, msg = "", credit = false) => {
-    const host = String(req.headers.host ?? "").toLowerCase();
-    const origin = d.origins().find((o) => new URL(o).host === host || new URL(o).hostname === host); // proxies differ in the Host they pass on
-    const callable = origin && (origin.startsWith("https://") || new URL(origin).hostname === "localhost");
-    // Two equal ways: a key the owner already has, and (where OpenRouter can call back) Connect.
-    let connect = "";
-    if (callable) {
-      const url = d.model!.connect((state) => `${origin}/setup/openrouter/${state}`, s.account.id);
-      connect = `<div class="card"><h2>Connect your account</h2><p class="muted">Sign in to OpenRouter (or make an account) and approve; you come straight back here.</p><a class="b" href="${esc(url)}">Connect OpenRouter</a></div>`;
-    }
-    const field = d.firstRun?.fields().find((f) => f.secret === MODEL_KEY);
-    // A pasted key keeps whatever limit it has; the install's daily spend limit stops spend first.
-    const cap = d.model?.dayCap();
-    const capLine = cap ? `<p class="muted">This key's own limit applies; AidenHQ also stops at $${cap}/day (change it in Settings).</p>` : "";
-    const paste = `<div class="card"><h2>Use your API key</h2><p class="muted">Paste a key you have, or make one at <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener">openrouter.ai/settings/keys</a>.</p>${form("/setup/model", `<input type="hidden" name="action" value="paste"><label>${esc(field?.label ?? "OpenRouter API key")}<input name="${MODEL_KEY}" type="password" autocomplete="off" maxlength="300" placeholder="sk-or-…" required></label><button class="b">Save</button>`, s)}${capLine}</div>`;
-    const retry = credit ? `<div class="card"><p>Your OpenRouter account needs credit before agents can run.</p><p><a href="${CREDITS}" target="_blank" rel="noopener">Add credit in OpenRouter</a>, then retry.</p>${form("/setup/model", `<input type="hidden" name="action" value="retry"><button class="b">Retry</button>`, s)}</div>` : "";
-    const has = d.model?.ready() && !credit ? `<p class="muted">A working key is already in the vault; saving or connecting replaces it. <a href="${esc(welcome())}">Continue</a></p>` : "";
-    return doc("Connect a model", `<h1>Connect a model</h1><p>Your agents think with AI models on OpenRouter. The key goes into the vault, read only by the kernel's model gateway.</p>${msg}${retry}${has}${credit ? "" : `<div class="pick">${paste}${connect}</div>`}`, s);
+  // The model step (/setup/model): a card per provider module's sign-in, then the chosen provider's own way in and, for a plan,
+  // its models and privacy notice. A page needs the two-column grid here, so the model pages are wider than the rest.
+  const WIDE = `<style>body main{max-width:1040px}.card h2{margin:0 0 4px}.pick .card{display:flex;flex-direction:column;gap:6px}.pick .card .b{margin-top:auto;align-self:flex-start}.card p{margin:0 0 6px}.pick .card p{margin:0}.pick .sug{font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:8px;margin-top:4px}.pick .sug b{color:var(--text);font-weight:500;overflow-wrap:anywhere}.priv{background:var(--surface-2);border-radius:6px;padding:10px 12px;margin:10px 0}.priv p{margin:0 0 6px}.priv ul{margin:0;padding-left:18px}input[type=checkbox]{width:auto}.links a+a{margin-left:16px}</style>`;
+  const modelDoc = (body: string, s: AdminSession) => doc("Connect a model", `<h1>Connect a model</h1>${body}`, s, WIDE);
+  const PASTE: Record<string, { h: string; label: string; help: string; type: string }> = {
+    key: { h: "Use your API key", label: "API key", help: "Paste a key you have.", type: "password" },
+    address: { h: "Paste the address you land on", label: "Address", help: "After you sign in the page may not load: copy its address from the browser's bar and paste it here.", type: "text" },
+    code: { h: "Paste the code", label: "Code", help: "After you sign in it shows a code: copy it and paste it here.", type: "text" },
   };
-  async function useKey(req: IncomingMessage, res: ServerResponse, s: AdminSession, key: string) {
-    const r = await d.model!.take(key, `account:${s.account.id}`);
-    if (r === "error") return send(res, 400, modelPage(req, s, err("OpenRouter didn't accept a call with that key. Try again, or paste another key.")));
-    if (r === "no_credit") return send(res, 200, modelPage(req, s, "", true));
-    return redirect(res, welcome());
-  }
+  const modelHome = async (s: AdminSession, msg = "") => {
+    const m = d.model!, ready = m.ready();
+    const cards = await Promise.all(m.signins().map(async (x) => {
+      const sug = await m.suggest(x.id).then((v) => v.picks, () => undefined);
+      return `<div class="card"><h2>${esc(x.label)}</h2><p class="muted">${esc(x.blurb)}</p>${sug ? `<p class="sug">Agents and chat <b>${esc(sug.default.model)}</b><br>Reviews <b>${esc(sug.checker.model)}</b></p>` : ""}<a class="b" href="/setup/model?provider=${encodeURIComponent(x.id)}">${ready ? "Reconnect" : "Choose"} ${esc(x.label)}</a></div>`;
+    }));
+    return modelDoc(`<p>Your agents think with an AI model. Pick where it comes from: your plan, or a key.</p>${msg}${ready ? `<p class="muted">A model is already set up. <a href="${esc(welcome())}">Continue</a></p>` : ""}<div class="pick">${cards.join("")}</div>`, s);
+  };
+  /** One provider's page: its sign-in (Connect, a paste), or once signed in a plan's models and privacy notice. `fail`: what the last try came to. */
+  const modelProvider = async (req: IncomingMessage, s: AdminSession, id: string, fail?: Extract<SigninResult, { ok: false }>, again = false) => {
+    const m = d.model!, x = m.signin(id)!;
+    const host = String(req.headers.host ?? "").toLowerCase();
+    const origin = d.origins().find((o) => new URL(o).host === host || new URL(o).hostname === host) ?? ""; // proxies differ in the Host they pass on
+    const back = m.signins().length > 1 ? `<p class="muted"><a href="/setup/model">Choose another way in</a></p>` : "";
+    const blurb = `<p>${esc(x.blurb)}</p>`;
+    const retry = fail?.retry ? `<div class="card"><p>${esc(fail.why)}</p>${fail.link ? `<p><a href="${esc(fail.link.href)}" target="_blank" rel="noopener">${esc(fail.link.label)}</a>, then retry.</p>` : ""}${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="retry"><button class="b">Retry</button>`, s)}</div>` : "";
+    const msg = fail && !fail.retry ? err(fail.why) : "";
+    if (fail?.retry) return modelDoc(`${blurb}${retry}${back}`, s);
+    if (x.signedIn() && m.confirms(x) && !again) {
+      const { picks, models } = await m.suggest(id);
+      const list = `<datalist id="models">${models.slice(0, 1000).map((n) => `<option value="${esc(n)}">`).join("")}</datalist>`;
+      const priv = x.privacy ? `<div class="priv"><p>${esc(x.privacy.text)}</p><ul>${x.privacy.links.map((l) => `<li><a href="${esc(l.href)}" target="_blank" rel="noopener">${esc(l.label)}</a></li>`).join("")}</ul></div><label><input type="checkbox" name="ack" value="1" required>I understand, and want to continue</label>` : "";
+      const cap = m.billing(id) === "plan" ? `<p class="muted">Your plan pays for this. AidenHQ keeps an estimate of the usage and stops at its own spend limit${m.dayCap() ? ` ($${m.dayCap()}/day, change it in Settings)` : ""}.</p>` : "";
+      return modelDoc(`${blurb}${msg}<div class="card"><h2>Models</h2><p class="muted">The suggestion is already filled in; change it to any model your account lists.</p>${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="complete">
+<label>Agents and chat<input name="default" list="models" maxlength="200" value="${esc(picks.default.model)}"></label>
+<label>Reviews and grading<input name="checker" list="models" maxlength="200" value="${esc(picks.checker.model)}"></label>${list}
+<p class="muted">The advisor, for the hardest questions: <b>${esc(picks.advisor.model)}</b>.</p>${priv}${cap}<button class="b">Finish</button>`, s)}</div><p class="muted links"><a href="/setup/model?provider=${encodeURIComponent(id)}&again=1">Sign in again</a>${m.signins().length > 1 ? `<a href="/setup/model">Choose another way in</a>` : ""}</p>`, s);
+    }
+    const via = await x.begin(s.account.id, origin);
+    const way = PASTE[via.paste ?? ""];
+    const connect = via.url ? `<div class="card"><h2>Connect your account</h2><p class="muted">${via.paste === "key" ? `Sign in to ${esc(x.label)} (or make an account) and approve; you come straight back here.` : `Open the sign-in page, sign in, then come back here.`}</p><a class="b" href="${esc(via.url)}">Connect ${esc(x.label)}</a></div>` : "";
+    const cap = m.billing(id) === "metered" && m.dayCap() ? `<p class="muted">The key's own limit applies; AidenHQ also stops at $${m.dayCap()}/day (change it in Settings).</p>` : "";
+    const paste = way ? `<div class="card"><h2>${esc(way.h)}</h2><p class="muted">${esc(way.help)}</p>${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="finish"><label>${esc(way.label)}<input name="paste" type="${way.type}" autocomplete="off" maxlength="2000" required></label><button class="b">Save</button>`, s)}${cap}</div>` : "";
+    const has = x.signedIn() ? `<p class="muted">Already signed in to ${esc(x.label)}; signing in again replaces it. <a href="${esc(welcome())}">Continue</a></p>` : "";
+    return modelDoc(`${blurb}${msg}${has}<div class="pick">${connect}${paste}</div>${back}`, s);
+  };
+  /** The model step's page for a request: the chosen provider's, the cards, or (one provider) its page straight away. */
+  const modelPage = async (req: IncomingMessage, s: AdminSession, id: string | null, fail?: Extract<SigninResult, { ok: false }>, again = false) => {
+    const m = d.model!, list = m.signins();
+    const only = id && list.some((x) => x.id === id) ? id : list.length === 1 ? list[0]!.id : null;
+    return only ? modelProvider(req, s, only, fail, again) : modelHome(s, fail ? err(fail.why) : "");
+  };
   async function admin(req: IncomingMessage): Promise<AdminSession> {
     const s = await d.accounts.sessionOf(req);
     if (!s?.ready) throw new Refusal(s ? 403 : 401, s ? "this account can't decide here: an admin with an authenticator" : "sign in");
@@ -351,13 +376,13 @@ export function createAdmin(d: Deps) {
           const r = await step(req, "/sign-out", {});
           return redirect(res, "/auth/sign-in", r.cookies);
         }
-        case "GET /setup/openrouter/:state": {
-          // OpenRouter's callback (header): no session; the state's pending entry, single-use and fresh; a denial carries no code.
+        case "GET /setup/callback/:state": {
+          // A vendor's callback (header): no session; the state's pending entry, single-use and fresh; a denial carries no code.
           if (!d.model || !d.firstRun) throw new Refusal(404, "not found");
           // No entry (a reload, an old or made-up state): no outcome, so this unauthenticated page says nothing of the vault.
-          const outcome = await d.model.callback(id, url.searchParams.get("code") ?? "");
-          const to = `/setup/model${outcome ? `?connect=${outcome}` : ""}`;
-          return send(res, 200, doc("Connecting", `<p>Back from OpenRouter. <a href="${to}">Continue</a></p>`, null, `<meta http-equiv="refresh" content="0;url=${to}">`));
+          const took = await d.model.callback(id, url.searchParams);
+          const to = `/setup/model${took ? `?connect=${encodeURIComponent(id)}` : ""}`;
+          return send(res, 200, doc("Connecting", `<p>Back from the sign-in. <a href="${to}">Continue</a></p>`, null, `<meta http-equiv="refresh" content="0;url=${to}">`));
         }
         case "GET /setup/github-app/:state": {
           // GitHub's return from the App manifest flow is a cross-site navigation, so no session cookie: it only keeps GitHub's
@@ -443,19 +468,24 @@ export function createAdmin(d: Deps) {
         case "GET /setup/model": case "POST /setup/model": {
           if (!d.model || !d.firstRun) throw new Refusal(404, "not found");
           if (!s.account.owner) throw new Refusal(403, "only the owner picks the model");
+          const m = d.model;
           if (req.method === "GET") {
-            // `connect`: the outcome OpenRouter's callback came back with (only which message shows; the vault says what's true).
-            const connect = url.searchParams.get("connect");
-            if (connect === "ok" && d.model.ready()) return redirect(res, welcome());
-            if (connect === "credit") return send(res, 200, modelPage(req, s, "", true));
-            return send(res, connect === "failed" ? 400 : 200, modelPage(req, s, connect === "failed" ? err(NOT_CONNECTED) : ""));
+            // `connect`: the state a vendor's callback came back with (only which message shows; the vault says what's true).
+            const n = m.notice(url.searchParams.get("connect") ?? "");
+            if (n?.outcome.ok && m.ready()) return redirect(res, welcome());
+            const fail = n && !n.outcome.ok ? n.outcome : undefined;
+            return send(res, fail && !fail.retry ? 400 : 200, await modelPage(req, s, n?.id ?? url.searchParams.get("provider"), fail, url.searchParams.get("again") === "1"));
           }
-          const action = f.get("action");
-          if (action === "retry") return useKey(req, res, s, d.model.saved());
-          if (action !== "paste") throw new Refusal(400, "paste or retry");
-          const key = (f.get(MODEL_KEY) ?? "").trim(), field = d.firstRun.fields().find((x) => x.secret === MODEL_KEY);
-          if (!key || key.length > 300 || /\s/.test(key) || !d.model.fits(key)) return send(res, 400, modelPage(req, s, err(`That isn't a valid ${field?.label ?? "OpenRouter API key"}.`)));
-          return useKey(req, res, s, key);
+          const action = f.get("action"), id = f.get("provider") ?? "";
+          if (!m.signin(id)) throw new Refusal(400, "choose a provider");
+          if (action === "finish" || action === "retry") {
+            const r = await m.finish(id, s.account.id, action === "retry" ? "" : (f.get("paste") ?? "").trim());
+            if (!r.ok) return send(res, r.retry ? 200 : 400, await modelPage(req, s, id, r));
+            return redirect(res, r.done ? welcome() : `/setup/model?provider=${encodeURIComponent(id)}`);
+          }
+          if (action !== "complete") throw new Refusal(400, "finish, retry or complete");
+          const r = await m.complete(id, { default: (f.get("default") ?? "").trim(), checker: (f.get("checker") ?? "").trim() }, f.get("ack") === "1");
+          return r.ok ? redirect(res, welcome()) : send(res, 400, await modelPage(req, s, id, r));
         }
         case "GET /recovery-key": {
           if (!s.account.owner) throw new Refusal(403, "only the owner sees the recovery key");
