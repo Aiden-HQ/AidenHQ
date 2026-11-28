@@ -5,7 +5,8 @@ description: "Covers working in the AidenHQ product repository (modules/, servic
 
 # Working in the AidenHQ product repo
 
-Read the repo's `CLAUDE.md` first (layout, conventions, deploy flow).
+Read `docs/conventions-design.md` and `docs/conventions-safety-delivery.md` whole with `cat` (each fits one output). Read `CLAUDE.md` by section
+(layout, deploy flow; "Build and test" with `sed -n` on its line range): it is longer than one output shows.
 
 - **One way, generic core.** New behaviour is an agent definition, handbook text, a module `prompts:` entry (cross-agent) or a
   module skill (`modules/<m>/skills/<name>/SKILL.md`), never a special case. Extend the existing path (grep the concern

@@ -16,15 +16,15 @@ integrated and checked once at the end:
 - One task has one open PR at a time (a newer one supersedes it), so publish its slices one after another, each once the
   one before has merged; slices meant to land side by side go to separate Engineer tasks.
 
-Work that spans several tasks splits the same way: several Engineer tasks side by side, integrated and checked once.
+A task is one PR, under about 1,500 changed lines. A brief that needs more than one PR (the CI code review gate refuses a diff
+much over ~2,000 lines) goes back to the delegator with `task_wait` (`for: delegator`) and a `question` proposing the split at file
+seams: one task per slice, each delegated once the one before has merged.
 
-## Stacked PRs
-
-The CI code review gate refuses a diff much over ~2,000 lines. A change bigger than that is planned as stacked PRs from
-the start: split at file seams, each branch made from the one before and each diff under that size. Every PR opens
-against the default branch, so publish each slice (`aidenhq publish <org/repo> <branch>`) once the one before it has
-merged, after moving only its own commits onto the squash merge. Note the commit each slice was cut from when you create it,
-and use that: refresh with `aidenhq clone <org/repo>`, then `git rebase --onto origin/<default> <cut-from commit> <branch>`.
+The original task is the delegator's to settle before it files the first slice, or the slice files are refused as duplicates of
+it (`delegate-work` files each slice under the same parent, and a similar title to an open sibling is a duplicate). Once the
+delegator agrees, it cancels the original (`task_cancel`, with why: split into slices), then delegates the slices in order; a
+task narrowed to the first slice instead needs its brief rewritten to that slice, not only a new title. Doing nothing leaves the
+original open and no slice can start.
 
 ## Large rewrites hold the files they replace
 

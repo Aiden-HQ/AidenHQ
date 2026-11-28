@@ -24,7 +24,7 @@ const RISKY = ["auth", "secur", "token", "session", "permission"].flatMap((w) =>
 /** Prose: the docs folder's documents (plans, specs, designs). A change that is only these is judged by what it says, not by a keyword in a path. */
 export const PROSE = ["docs/**/*.md", "docs/**/*.rst"]; // not mdx: it can run code
 /** The files that steer an agent (a reviewer reads them as guidance): prose, but never demoted. */
-export const INSTRUCTIONS = ["**/AGENTS.md", "**/AGENTS.override.md", "**/CLAUDE.md", "**/REVIEW.md"];
+export const INSTRUCTIONS = ["**/AGENTS.md", "**/AGENTS.override.md", "**/CLAUDE.md", "**/REVIEW.md", "docs/conventions-*.md"];
 /** The default sensitive paths: what CI's critical-path regex and ship's safe.deny meant, in one list. */
 export const SENSITIVE = [
   ".github/**", "**/Dockerfile*", "**/package.json", ...INSTRUCTIONS, "**/.codex/**", "**/codex.toml", ...RISKY,
