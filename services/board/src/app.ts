@@ -70,7 +70,7 @@ import { AsideSchema, askGateway, asideMessages, lineageTotal, modelOf, stillSet
 /** One module sign-in (board.signins), with its proxy client. */
 /** The board's record of a chat's opening message (store meta key prefix + the chat's id). */
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-export interface SignIn { id: string; label: string; connect: string; callback: string; mode?: "redirect" | "device" | "qr"; disconnect?: boolean; httpsOnly?: boolean; missing: string; stopped: string; fields: SetupField[]; auth: McpAuth }
+export interface SignIn { id: string; label: string; connect: string; callback: string; mode?: "redirect" | "device" | "qr"; disconnect?: boolean; phone?: boolean; httpsOnly?: boolean; missing: string; stopped: string; fields: SetupField[]; auth: McpAuth }
 
 export interface AppOptions {
   /** Paperclip through the kernel, as the owner: every read and every write (all admins write as the owner, 2026-11-12). */
@@ -1645,6 +1645,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
           state: status?.state ?? "unknown",
           mode: s.mode ?? "redirect",
           ...(s.disconnect ? { disconnect: true } : {}),
+          ...(s.phone ? { phone: true } : {}),
           // What stops this sign-in before it starts, in words (checked here, so the vendor's page never shows a bare refusal).
           // The same rule the Connect path applies (vendorOrigin): from here, can the vendor send the browser back?
           preflight: s.mode !== "device" && s.mode !== "qr" && s.httpsOnly && !vendorOrigin(String(req.headers.host ?? ""))

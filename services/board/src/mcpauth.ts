@@ -128,6 +128,11 @@ export class McpAuth {
     await this.call<{ ok: true }>("POST", "/auth/device/secret", { value });
   }
 
+  /** A qr sign-in's phone-number alternative (signins `phone`): the 8-character code to type in the vendor's app. */
+  devicePhone(phone: string) {
+    return this.call<{ code: string; expires_in: number }>("POST", "/auth/phone", { phone });
+  }
+
   /** Revokes the sign-in at the vendor (signins `disconnect`). */
   async disconnect(): Promise<void> {
     await this.call<{ ok: true }>("POST", "/auth/disconnect", {});
