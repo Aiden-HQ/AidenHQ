@@ -7,7 +7,7 @@ import { Explain } from "./Explain";
 import { HttpStatusError, SignInRequired, api, type Session } from "./api";
 import { ApprovalCard, BatchBar, Decide, TIER_WORDS } from "./ApprovalCard";
 import { useLive } from "./events";
-import { askForNotifications, notificationsSupported } from "./notify";
+import { clearDelivered, hereId, pushSupported } from "./phone";
 import { doneAction, formOnly, useNeedsKeys } from "./needs";
 import { QUERIES, homeFrom, useQuery } from "./queries";
 import { MoreTeam, NextUp, WelcomeStepper } from "./GettingStarted";
@@ -15,7 +15,7 @@ import { Bone } from "./Skeleton";
 import { chipOf } from "./own-tasks";
 import type { About, Approval, Board, Card, FaceRef, Home, NeedRow, SinceItem, Waiting } from "./types";
 import { Markdown } from "./markdown";
-import { Banner, Button, DigestList, DigestRow, Face, Facts, Kbd, Monogram, Page, RowDrawer, SectionCard, Tag, Tags, TeammateChip, Tile, faceProps, safeHref } from "./ui";
+import { Banner, Button, DigestList, DigestRow, Face, Facts, Kbd, LinkButton, Monogram, Page, RowDrawer, SectionCard, Tag, Tags, TeammateChip, Tile, faceProps, safeHref } from "./ui";
 import { ago, clockOpts, clockText, sourceDate, when } from "./util";
 import "./home.css";
 
@@ -66,6 +66,14 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
   useLive(["home", "approvals"], reload, 15_000);
   // The visit's since window: the first answer's start, sent back by every refetch while Home is open.
   useEffect(() => () => void (homeFrom.value = undefined), []);
+  // Home is open (or comes back to the front): what the phone showed is read, so its notifications and badge clear.
+  useEffect(() => {
+    if (!front) return;
+    const clear = () => document.visibilityState === "visible" && void clearDelivered();
+    clear();
+    document.addEventListener("visibilitychange", clear);
+    return () => document.removeEventListener("visibilitychange", clear);
+  }, [front]);
   // A snapshot loaded before this visit (an earlier one's, pinned to its window) shows while this visit's own read runs; only
   // a read of this visit is pinned or marked seen.
   const fresh = !!data && !q.stale;
@@ -195,9 +203,9 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
 
   const [notify, setNotify] = useState(() => {
     try {
-      return notificationsSupported() && Notification.permission === "default" && localStorage.getItem(NOTIFY_KEY) !== "no";
+      return session?.account?.owner === true && pushSupported() && !hereId() && localStorage.getItem(NOTIFY_KEY) !== "no";
     } catch {
-      return notificationsSupported() && Notification.permission === "default";
+      return session?.account?.owner === true && pushSupported() && !hereId();
     }
   });
   const dismissNotify = () => {
@@ -249,8 +257,8 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
         <h1>{`${hello}${needsLine(n)}`.trim()}</h1>
       </header>
       {notify && (
-        <Banner action={<span className="home-banner-actions"><Button size="sm" variant="primary" onClick={() => void askForNotifications().then(() => setNotify(false))}>Notify me</Button><Button size="sm" variant="quiet" onClick={dismissNotify}>Not now</Button></span>}>
-          Get a browser notification when something needs you.
+        <Banner action={<span className="home-banner-actions"><LinkButton size="sm" variant="primary" href="#/settings/notifications">Set up</LinkButton><Button size="sm" variant="quiet" onClick={dismissNotify}>Not now</Button></span>}>
+          Get a notification on this device when something needs you.
         </Banner>
       )}
       {unbatched.length > 0 && (

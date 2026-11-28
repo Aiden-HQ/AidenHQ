@@ -336,7 +336,7 @@ Filtering runs first, as in Telegram's filter: chat type, mute, exclude list, ta
 **Board: the service worker** (`/sw.js`, plain JS, no build step and no cache).
 - `push` always shows a visible notification (Safari drops subscriptions that receive silent pushes). It uses the decrypted
   payload `{title, body, url, tag, silent, actions?, tokens?, badge}`.
-  - It sets `navigator.setAppBadge(badge)` where that exists (it doesn't on Chrome Android).
+  - It sets `navigator.setAppBadge()` (a plain dot; Home clears it) where that exists (it doesn't on Chrome Android).
   - Actions appear only where `Notification.maxActions` allows them.
 - The payload is capped at 3,993 bytes of JSON, tokens included. A card whose sentence doesn't fit intact is sent as a
   link-only notification ("A request needs you"), never truncated next to Approve.

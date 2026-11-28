@@ -1,7 +1,8 @@
 // The board's sign-in (lean 3g; docs/design/access.md): the board opens no accounts file. Admins sign in on the kernel's admin
 // listener; the board, on its own origin, gets its own session through a one-time handoff:
 //   GET /auth/start      sets a state nonce in this origin's cookie and sends the browser to the kernel's
-//                        /auth/handoff?to=<this origin>&state=<nonce> (a ready admin there, an allowed module origin);
+//                        /auth/handoff?to=<this origin>&state=<nonce> (a ready admin there, an allowed module origin); a page the
+//                        sign-in should come back to (`?to=#/approvals/<id>`) rides in a second short cookie;
 //   GET /auth/handoff    ?code&state from the kernel: only in the browser that started it (its state cookie), the code is
 //                        exchanged on the backplane (POST /v1/auth/exchange, the board's key) for the board's session token,
 //                        kept in this origin's own host-only cookie;
@@ -31,6 +32,9 @@ export class AccountError extends Error {
 
 const COOKIE = "aidenhq-board";
 const STATE = "aidenhq-board-state";
+const RETURN = "aidenhq-board-return";
+/** A board page to land on after sign-in: a hash route only, so it can never name another site. */
+const PAGE = /^#\/[\w./%?&=:@~+,-]{0,400}$/;
 /** How long a checked session is believed without asking the kernel again. */
 const CHECK_MS = 5_000;
 
@@ -111,21 +115,25 @@ export function createKernelAuth(o: KernelAuthOptions) {
     /** GET /auth/start: a fresh state nonce in this origin's cookie, then the kernel's handoff for this origin. */
     start(req: IncomingMessage, res: ServerResponse): void {
       const state = randomBytes(24).toString("base64url");
-      redirect(res, `${o.adminUrl}/auth/handoff?${new URLSearchParams({ to: origin(req), state })}`, [setCookie(req, STATE, state, 300)]);
+      const page = new URL(req.url ?? "/", "http://board").searchParams.get("to") ?? "";
+      redirect(res, `${o.adminUrl}/auth/handoff?${new URLSearchParams({ to: origin(req), state })}`, [setCookie(req, STATE, state, 300), setCookie(req, RETURN, PAGE.test(page) ? page : "", PAGE.test(page) ? 300 : 0)]);
     },
 
     /** GET /auth/handoff?code&state: in the browser that started it, the code → the board's session cookie; then the board. */
     async finish(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
       const state = url.searchParams.get("state") ?? "", code = url.searchParams.get("code") ?? "";
       const mine = cookie(req, STATE);
+      const page = cookie(req, RETURN) ?? "";
       const clear = setCookie(req, STATE, "", 0);
-      if (!mine || !state || !same(mine, state) || !code) return redirect(res, "/", [clear]);
+      const back = `/${PAGE.test(page) ? page : ""}`;
+      const cleared = [clear, setCookie(req, RETURN, "", 0)];
+      if (!mine || !state || !same(mine, state) || !code) return redirect(res, "/", cleared);
       let r: { token: string; expires: string };
       try {
         r = await post<{ token: string; expires: string }>("/v1/auth/exchange", { code, origin: origin(req), state });
       } catch (e) {
         // A code the kernel rejected as spent, expired or foreign (400) still goes quietly back to the sign-in screen.
-        if (e instanceof AccountError && e.status === 400) return redirect(res, "/", [clear]);
+        if (e instanceof AccountError && e.status === 400) return redirect(res, "/", cleared);
         // Anything else leaves sign-in unfinished, so say so instead of looping. A kernel that answered with an error
         // (a 401 on the board's key, a 5xx) is a different failure from one that couldn't be reached at all.
         const err = String((e as Error)?.message ?? e).slice(0, 300);
@@ -147,7 +155,7 @@ export function createKernelAuth(o: KernelAuthOptions) {
         return unreachable(res, [clear]);
       }
       const maxAge = Math.max(0, Math.floor((new Date(r.expires).getTime() - now()) / 1000));
-      redirect(res, "/", [clear, setCookie(req, COOKIE, r.token, maxAge)]);
+      redirect(res, back, [...cleared, setCookie(req, COOKIE, r.token, maxAge)]);
     },
 
     /** POST /api/sign-out: the board's session ends (the kernel's own stays: sign out there for that). */
