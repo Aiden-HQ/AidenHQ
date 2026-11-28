@@ -236,10 +236,8 @@ export function createAdmin(d: Deps) {
     return modelDoc(`<p>Your agents think with an AI model. Pick where it comes from: your plan, or a key.</p>${msg}${ready ? `<p class="muted">A model is already set up. <a href="${esc(welcome())}">Continue</a></p>` : ""}<div class="pick">${cards.join("")}</div>`, s);
   };
   /** One provider's page: its sign-in (Connect, a paste), or once signed in a plan's models and privacy notice. `fail`: what the last try came to. */
-  const modelProvider = async (req: IncomingMessage, s: AdminSession, id: string, fail?: Extract<SigninResult, { ok: false }>, again = false) => {
+  const modelProvider = async (req: IncomingMessage, s: AdminSession, id: string, fail?: Extract<SigninResult, { ok: false }>, again = false, via?: Awaited<ReturnType<NonNullable<typeof d.model>["begin"]>>) => {
     const m = d.model!, x = m.signin(id)!;
-    const host = String(req.headers.host ?? "").toLowerCase();
-    const origin = d.origins().find((o) => new URL(o).host === host || new URL(o).hostname === host) ?? ""; // proxies differ in the Host they pass on
     const back = m.signins().length > 1 ? `<p class="muted"><a href="/setup/model">Choose another way in</a></p>` : "";
     const blurb = `<p>${esc(x.blurb)}</p>`;
     const retry = fail?.retry ? `<div class="card"><p>${esc(fail.why)}</p>${fail.link ? `<p><a href="${esc(fail.link.href)}" target="_blank" rel="noopener">${esc(fail.link.label)}</a>, then retry.</p>` : ""}${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="retry"><button class="b">Retry</button>`, s)}</div>` : "";
@@ -255,7 +253,8 @@ export function createAdmin(d: Deps) {
 <label>Reviews and grading<input name="checker" list="models" maxlength="200" value="${esc(picks.checker.model)}"></label>${list}
 <p class="muted">The advisor, for the hardest questions: <b>${esc(picks.advisor.model)}</b>.</p>${priv}${cap}<button class="b">Finish</button>`, s)}</div><p class="muted links"><a href="/setup/model?provider=${encodeURIComponent(id)}&again=1">Sign in again</a>${m.signins().length > 1 ? `<a href="/setup/model">Choose another way in</a>` : ""}</p>`, s);
     }
-    const via = await x.begin(s.account.id, origin);
+    // A GET only renders: a sign-in starts on the owner's POST (a link or an image can't start one).
+    if (!via) return modelDoc(`${blurb}${msg}${x.signedIn() ? `<p class="muted">Already signed in to ${esc(x.label)}; signing in again replaces it. <a href="${esc(welcome())}">Continue</a></p>` : ""}<div class="pick"><div class="card"><h2>Connect your account</h2>${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="begin"><button class="b">Connect ${esc(x.label)}</button>`, s)}</div></div>${back}`, s);
     const way = PASTE[via.paste ?? ""];
     const connect = via.url ? `<div class="card"><h2>Connect your account</h2><p class="muted">${via.paste === "key" ? `Sign in to ${esc(x.label)} (or make an account) and approve; you come straight back here.` : `Open the sign-in page, sign in, then come back here.`}</p><a class="b" href="${esc(via.url)}">Connect ${esc(x.label)}</a></div>` : "";
     const cap = m.billing(id) === "metered" && m.dayCap() ? `<p class="muted">The key's own limit applies; AidenHQ also stops at $${m.dayCap()}/day (change it in Settings).</p>` : "";
@@ -478,12 +477,17 @@ export function createAdmin(d: Deps) {
           }
           const action = f.get("action"), id = f.get("provider") ?? "";
           if (!m.signin(id)) throw new Refusal(400, "choose a provider");
+          if (action === "begin") {
+            const host = String(req.headers.host ?? "").toLowerCase();
+            const origin = d.origins().find((o) => new URL(o).host === host || new URL(o).hostname === host) ?? "";
+            return send(res, 200, await modelProvider(req, s, id, undefined, true, await m.begin(id, s.account.id, origin)));
+          }
           if (action === "finish" || action === "retry") {
             const r = await m.finish(id, s.account.id, action === "retry" ? "" : (f.get("paste") ?? "").trim());
             if (!r.ok) return send(res, r.retry ? 200 : 400, await modelPage(req, s, id, r));
             return redirect(res, r.done ? welcome() : `/setup/model?provider=${encodeURIComponent(id)}`);
           }
-          if (action !== "complete") throw new Refusal(400, "finish, retry or complete");
+          if (action !== "complete") throw new Refusal(400, "begin, finish, retry or complete");
           const r = await m.complete(id, { default: (f.get("default") ?? "").trim(), checker: (f.get("checker") ?? "").trim() }, f.get("ack") === "1");
           return r.ok ? redirect(res, welcome()) : send(res, 400, await modelPage(req, s, id, r));
         }
