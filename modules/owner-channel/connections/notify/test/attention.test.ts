@@ -42,8 +42,10 @@ it("a report from a crew agent passes at once, with no buttons", async () => {
   const at = Date.UTC(2026, 10, 17, 10);
   await notify(cfg, { kind: "done", text: "held" }, crew, at);
   expect(dms).toEqual([]);
-  expect(await notify(cfg, { kind: "report", text: "3 PRs need you" }, crew, at)).toMatchObject({ sent: true });
+  expect(await notify(cfg, { kind: "report", text: "3 PRs need you; WOR-12 is late, `WOR-13` and [WOR-14](#/t/WOR-14) stay as written" }, crew, at)).toMatchObject({ sent: true });
   expect(dms).toHaveLength(1);
+  // A task identifier reaches every channel as the board route link it resolves itself.
+  expect(dms[0]!.text).toBe("3 PRs need you; [WOR-12](#/t/WOR-12) is late, `WOR-13` and [WOR-14](#/t/WOR-14) stay as written");
   expect(dms[0]!.actions ?? []).toEqual([]);
   expect(JSON.parse(store.getKv("digest:queue") || "[]")).toHaveLength(1); // only the done one waits
 });

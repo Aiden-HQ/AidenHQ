@@ -144,8 +144,16 @@ export const order = (transports: string[], via: Via | undefined, kind: Kind, si
   return kind === "decision" || kind === "alert" ? [...to.filter((t) => !silent.has(t)), ...to.filter((t) => silent.has(t))] : to;
 };
 
+/**
+ * A task identifier (WOR-123) as the board route link every channel resolves against the board's own address, so each one is a
+ * link without the writer knowing a URL. Code spans and existing links stay as written.
+ */
+export const linkTasks = (text: string) =>
+  text.split(/(`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\))/).map((seg, i) => (i % 2 ? seg : seg.replace(/(?<![\w/#-])([A-Z][A-Z0-9]*-\d+)\b/g, "[$1](#/t/$1)"))).join("");
+
 /** Tries each channel in turn: sent by one; down when one that is set up failed (try again later); off when none is set up. */
 async function deliver(d: Pick<Deps, "send">, m: Message, to: string[]): Promise<"sent" | "down" | "off"> {
+  if (!m.card) m = { ...m, text: linkTasks(m.text) }; // a card's sentence sits beside the buttons that act on exactly what it names
   let down = false;
   for (const t of to) {
     const r = await d.send(t, m).catch(() => ({ sent: false, off: false }));

@@ -61,7 +61,7 @@ const records = fakeRecords([
 // owner-channel's ledger (fenced texts, newest first) and a calendar read that fails.
 const told = [
   { source: "open-loops", task: "WOR-5", kind: "done", state: "delivered", at: ago(H), cursor: `${ago(H)}#2`, text: "```\nChased the vendor, they replied\n```" },
-  { source: "inbox-agent", task: null, kind: "fyi", state: "delivered", at: ago(2 * H), cursor: `${ago(2 * H)}#1`, text: "```\n**Triaged** 4 emails\n```" },
+  { source: "inbox-agent", task: null, kind: "report", state: "delivered", at: ago(2 * H), cursor: `${ago(2 * H)}#1`, text: "```\n**Triaged** 4 emails\n```" },
 ];
 const views = {
   read: async (id: string) => {
@@ -103,7 +103,7 @@ describe("home", () => {
   });
 
   it("since: one item per task (the ledger's done and the closed task are one), a hidden agent's under its teammate", async () => {
-    expect(first.since.items.map((x: { task: string | null; kind: string }) => [x.task, x.kind])).toEqual([["WOR-5", "closed"], [null, "fyi"]]);
+    expect(first.since.items.map((x: { task: string | null; kind: string }) => [x.task, x.kind])).toEqual([["WOR-5", "closed"], [null, "report"]]);
     expect(first.since.items[1]).toMatchObject({ text: "Triaged 4 emails", teammate: { key: "chief-of-staff", name: "Aiden" } });
     expect(first.since.groups.map((g: { teammate: { key: string }; count: number }) => [g.teammate.key, g.count])).toEqual([["open-loops", 1], ["chief-of-staff", 1]]);
     expect(first.team.map((t: { line: string }) => t.line)).toEqual(["Done: Chase the vendor", "Triaged 4 emails"]);
