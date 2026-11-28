@@ -55,6 +55,7 @@ const auth = createAuth({
   open: () => openWa({ bin: process.env.WA_BIN ?? "/usr/local/bin/wa", dataDir: `${dataDir}/wa`, onFatal: (why) => { log.error({ why }, "wa is gone; exiting for a restart"); process.exit(1); } }),
   hasSession: () => sessionExists(dataDir),
   dispatch: (e) => ingest.handle(e),
+  quiesce: () => ingest.stop(),
   onPaired: () => channel.ensureChat(),
   purgeWarehouse: async () => {
     const wh = SourceStore.fromEnv("whatsapp");

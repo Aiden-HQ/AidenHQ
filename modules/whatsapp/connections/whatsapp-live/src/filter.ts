@@ -75,6 +75,8 @@ export type Msg = {
   chat: string; chat_alt?: string; id: string; sender: string; sender_alt?: string; from_me: boolean; ts: number; text?: string | null; quoted_id?: string | null;
   mentions?: string[]; media_kind?: string | null; is_edit?: boolean; edit_target?: string | null; is_revoke?: boolean; revoke_target?: string | null;
   reaction?: { target: string; emoji: string } | null;
+  /** WhatsApp marks it forwarded: the words are someone else's, never the owner's instruction. */
+  forwarded?: boolean;
 };
 
 export type Verdict = { store: boolean; event: boolean; labels: string[]; mentions_me: boolean; replies_to_me: boolean };

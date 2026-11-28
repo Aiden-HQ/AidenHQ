@@ -58,6 +58,8 @@ export function createAuth(o: {
   dispatch: (e: WaEvent) => Promise<void>;
   /** Deletes the warehouse copy (src_whatsapp) on Disconnect or when another account links. */
   purgeWarehouse?: () => Promise<void>;
+  /** Stops the outbox drains (Disconnect: nothing of the old account may land after the purge). */
+  quiesce?: () => void;
   /** The Aiden chat, once, after pairing. */
   onPaired: () => Promise<void>;
   store: Store;
@@ -190,6 +192,8 @@ export function createAuth(o: {
   /** Connect is the owner's: it clears a halt and pairs afresh. */
   function begin(): WaClient {
     if (state === "connected" && !haltReason()) throw new AuthInputError("WhatsApp is signed in already.");
+    // A halted link (ban, outdated client) keeps its session, and wa refuses to pair over one: Connect pairs afresh.
+    if (haltReason()) for (const f of ["session.db", "session.db-wal", "session.db-shm"]) rmSync(`${o.dataDir}/wa/${f}`, { force: true });
     store.setKv("halt", "");
     attempt = { started: now() };
     qr = undefined;
@@ -229,6 +233,7 @@ export function createAuth(o: {
       const digits = number.replace(/^\+/, "");
       if (!/^[1-9][0-9]{6,14}$/.test(digits)) throw new AuthInputError("Enter your number in international format, digits only (for example 447700900123).");
       // wa makes a code only on a client that has not started a QR channel: a QR already shown is dropped for a fresh client.
+      const prior = attempt;
       if (state === "pairing" && client) {
         const old = client;
         client = undefined;
@@ -236,6 +241,7 @@ export function createAuth(o: {
         ours = true;
         await old.close();
         ours = false;
+        if (prior?.cancelled) throw new AuthInputError("The sign-in was cancelled.");
       }
       const c = begin();
       try {
@@ -260,6 +266,7 @@ export function createAuth(o: {
     },
 
     async disconnect() {
+      o.quiesce?.();
       ours = true;
       const c = client;
       client = undefined;

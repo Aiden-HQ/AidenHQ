@@ -471,7 +471,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
           )}
           <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
             <Button variant={typed ? "default" : "primary"} disabled={busy || !validNumber} onClick={getTyped}>{busy ? "Getting a code…" : typed ? "New code" : "Get a code"}</Button>
-            <Button size="sm" variant="quiet" onClick={() => setByPhone(false)}>Scan a QR code instead</Button>
+            <Button size="sm" variant="quiet" onClick={() => (typed ? start() : setByPhone(false))}>Scan a QR code instead</Button>
           </div>
         </form>
       )}

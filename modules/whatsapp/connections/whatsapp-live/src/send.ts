@@ -27,6 +27,8 @@ export type SendArgs = {
   from_chat_id?: string;
   emoji?: string;
   chat_title?: string;
+  /** A forward's exact text, fixed by plan: what the reviewer and the owner read is what is sent, even if the source is edited since. */
+  source_text?: string;
 };
 
 const JID = /^[0-9A-Za-z._-]{1,64}@(s\.whatsapp\.net|lid|g\.us)$/;
@@ -63,7 +65,7 @@ function infer(a: any, agent: string): SendArgs {
   const base = { chat_id, agent };
   if (from) {
     if (!message_id) throw new Error("forward needs message_id");
-    return { ...base, action: "forward", from_chat_id: from, message_id };
+    return { ...base, action: "forward", from_chat_id: from, message_id, ...(str(a?.source_text) ? { source_text: String(a.source_text).slice(0, 4096) } : {}) };
   }
   if (emoji) {
     if (!message_id) throw new Error("react needs message_id");
@@ -132,7 +134,7 @@ export function sender(d: {
       const what = { send: "send a message", reply: "reply to a message", react: `react ${a.emoji ?? ""} to a message`, forward: "forward a message", edit: "edit your message", delete: "delete your message" }[a.action];
       const who = chat.endsWith("@g.us") ? `Everyone in ${title} sees it` : `${title} sees it`;
       return {
-        args: { ...a, chat_title: title },
+        args: { ...a, chat_title: title, ...(a.action === "forward" ? { source_text: bodyOf(canon(a.from_chat_id!), a.message_id!)?.text ?? "" } : {}) },
         targets: { chat_id: chat },
         card: { what, chat: fence(title, `whatsapp:${chat}`), changes: `${who}, from your own WhatsApp account.`, details },
       };
@@ -185,7 +187,7 @@ export function sender(d: {
         await wa.call("revoke", { chat, target: a.message_id }); // our own message: wa's default sender
         return finish(rec.id, "done", `Deleted message ${a.message_id} in ${title}.`, a.message_id);
       }
-      if (a.action === "forward") await wa.call("forward", { chat, id, from_chat: canon(a.from_chat_id!), target: a.message_id, text: bodyOf(canon(a.from_chat_id!), a.message_id!)?.text ?? "" }); // wa keeps no store: the text goes with it
+      if (a.action === "forward") await wa.call("forward", { chat, id, from_chat: canon(a.from_chat_id!), target: a.message_id, text: a.source_text ?? bodyOf(canon(a.from_chat_id!), a.message_id!)?.text ?? "" }); // wa keeps no store: the text goes with it
       else {
         const quoted = a.action === "reply" ? a.reply_to_message_id : undefined;
         const quotedSender = quoted ? (msg.get(chat, quoted) as { sender?: string } | undefined)?.sender : undefined;

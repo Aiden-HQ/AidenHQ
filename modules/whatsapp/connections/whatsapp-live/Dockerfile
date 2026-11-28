@@ -34,6 +34,8 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
 RUN mkdir -p /data && chown 1000:1000 /data
+# wa verifies WhatsApp's TLS with the system trust store (Node ships its own roots); this base has none, so it comes from the pinned Go stage.
+COPY --from=wa /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=wa /out/wa /usr/local/bin/wa
 USER 1000:1000
 EXPOSE 8090

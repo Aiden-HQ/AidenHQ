@@ -37,6 +37,7 @@ type messageData struct {
 	IsRevoke     bool          `json:"is_revoke"`
 	RevokeTarget string        `json:"revoke_target,omitempty"`
 	Reaction     *reactionData `json:"reaction,omitempty"`
+	Forwarded    bool          `json:"forwarded,omitempty"` // WhatsApp marks it as forwarded: someone else's words
 }
 
 func jidStr(j types.JID) string {
@@ -99,6 +100,7 @@ func toMessage(info types.MessageInfo, m *waE2E.Message, isEdit bool) *messageDa
 	var ctx *waE2E.ContextInfo
 	d.Text, ctx, d.MediaKind = content(m)
 	d.QuotedID = ctx.GetStanzaID()
+	d.Forwarded = ctx.GetIsForwarded()
 	if ctx != nil {
 		d.Mentions = append(d.Mentions, ctx.GetMentionedJID()...)
 	}
@@ -180,6 +182,8 @@ func (h *handler) handle(raw any) {
 		h.s.Emit("group_members", map[string]any{"jid": e.JID.String(), "members": members(e.Participants)}, false)
 	case *events.GroupInfo:
 		if len(e.Join) > 0 || len(e.Leave) > 0 {
+			// Told at once so the service stops delivering to the group; the full member list follows when it has been read.
+			h.s.Emit("group_changed", map[string]string{"jid": e.JID.String()}, false)
 			go func() {
 				if gi, err := h.wa.cli.GetGroupInfo(context.Background(), e.JID); err == nil {
 					h.s.Emit("group_members", map[string]any{"jid": e.JID.String(), "members": members(gi.Participants)}, false)

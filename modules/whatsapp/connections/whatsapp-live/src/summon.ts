@@ -36,7 +36,7 @@ export function createSummon(d: { wa: () => WaClient | undefined; store: Store; 
   const written = db.prepare(`SELECT state, message_id FROM writes WHERE id = ?`);
   const agentSent = db.prepare(`SELECT 1 FROM agent_sent WHERE chat = ? AND id = ?`);
   const msgTs = db.prepare(`SELECT ts FROM message WHERE chat = ? AND id = ?`);
-  const page = db.prepare(`SELECT id, sender, from_me, ts, text, media_kind FROM message WHERE chat = ? AND ts < ? AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT ?`);
+  const page = db.prepare(`SELECT id, sender, from_me, ts, text, media_kind FROM message WHERE chat = ? AND (ts < ? OR (ts = ? AND id < ?)) AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT ?`);
   const contact = db.prepare(`SELECT name, push_name FROM contact WHERE jid = ?`);
 
   /** The chat of a call, or the refusal: bad id 400, an excluded chat 403, WhatsApp not connected 503. */
@@ -56,13 +56,15 @@ export function createSummon(d: { wa: () => WaClient | undefined; store: Store; 
     if ("status" in c) return c;
     const n = Number.isInteger(b?.n) && b.n > 0 ? Math.min(b.n, 100) : 20;
     let before = Number.MAX_SAFE_INTEGER;
+    let beforeId = "";
     if (b?.before !== undefined) {
       const id = messageId(b.before, c.chat, canon);
       const ts = id ? (msgTs.get(c.chat, id) as { ts: number } | undefined)?.ts : undefined;
       if (ts === undefined) return reply(400, { error: "before must be a message id this chat holds" });
       before = ts;
+      beforeId = id!;
     }
-    const rows = page.all(c.chat, before, n) as { id: string; sender: string | null; from_me: number; ts: number; text: string | null; media_kind: string | null }[];
+    const rows = page.all(c.chat, before, before, beforeId, n) as { id: string; sender: string | null; from_me: number; ts: number; text: string | null; media_kind: string | null }[];
     const name = (j: string | null) => {
       const k = j ? (contact.get(j) as { name?: string; push_name?: string } | undefined) : undefined;
       return k?.name ?? k?.push_name ?? j ?? "";

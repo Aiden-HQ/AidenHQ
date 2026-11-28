@@ -196,7 +196,7 @@ export function createIngest(o: {
         const e: SourceEvent = {
           connection: "whatsapp_account", resource: chat, id: `${chat}:${d.id}`, kind: "message", author: sender,
           text: shown.slice(0, 2000), ...(shown.length > 2000 ? { truncated: true } : {}),
-          from_owner: d.from_me, labels: verdict.labels,
+          from_owner: d.from_me && !d.forwarded, labels: verdict.labels,
           data: { chat_type: kind, mentions_me: verdict.mentions_me, replies_to_me: verdict.replies_to_me, outgoing: d.from_me, ...(thread ? { thread } : {}) },
         };
         push("kernel", e);
@@ -241,7 +241,7 @@ export function createIngest(o: {
       case "contact":
       case "push_name": {
         const jid = canon(String(d.jid));
-        if (dropped(jid) || typeof d.name !== "string") return;
+        if (dropped(jid) || !storesChat(jid, settings.exclude, canon) || typeof d.name !== "string") return;
         store.tx(() => {
           q.upContact.run(jid, e.event === "contact" ? d.name : null, e.event === "push_name" ? d.name : null);
           const k = q.contact.get(jid) as { name: string | null; push_name: string | null };
@@ -250,8 +250,14 @@ export function createIngest(o: {
         });
         return;
       }
+      case "group_changed": {
+        // Membership moved: private delivery to the Aiden chat stops until group_members shows the owner alone again.
+        if (canon(String(d.jid)) === store.getKv("aiden_chat")) store.setKv("aiden_suspended", "1");
+        return;
+      }
       case "group_members": {
         const chat = canon(String(d.jid));
+        if (chat !== store.getKv("aiden_chat") && (dropped(chat) || !storesChat(chat, settings.exclude, canon))) return;
         const members: unknown[] = Array.isArray(d.members) ? d.members : [];
         store.tx(() => {
           q.setMembers.run(chat, members.length);
@@ -269,6 +275,7 @@ export function createIngest(o: {
       const rows = q.next.all(target) as { seq: number; payload: string }[];
       if (!rows.length || stopped) return n;
       for (const r of rows) {
+        if (stopped) return n;
         try {
           await deliver(JSON.parse(r.payload));
         } catch (err) {

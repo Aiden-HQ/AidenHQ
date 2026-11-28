@@ -69,8 +69,10 @@ export function buildServer(d: { store: Store; aliases: Aliases; me: () => Me | 
     z.strictObject({ chat_id: jid, before_message_id: msgId.optional(), limit: z.number().int().min(1).max(100).optional() }),
     (a) => {
       const chat = canon(a.chat_id);
-      const before = a.before_message_id ? ((db.prepare(`SELECT ts FROM message WHERE chat = ? AND id = ?`).get(chat, a.before_message_id) as { ts: number } | undefined)?.ts ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
-      const rows = db.prepare(`SELECT * FROM message WHERE chat = ? AND ts < ? AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT ?`).all(chat, before, a.limit ?? 30) as Row[];
+      const at = a.before_message_id ? (db.prepare(`SELECT ts, id FROM message WHERE chat = ? AND id = ?`).get(chat, a.before_message_id) as { ts: number; id: string } | undefined) : undefined;
+      const [ts, id] = a.before_message_id ? [at?.ts ?? Number.MAX_SAFE_INTEGER, at?.id ?? ""] : [Number.MAX_SAFE_INTEGER, ""];
+      // The page key is (ts, id), the sort order: a page ending mid-second continues with that second's remaining messages.
+      const rows = db.prepare(`SELECT * FROM message WHERE chat = ? AND (ts < ? OR (ts = ? AND id < ?)) AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT ?`).all(chat, ts, ts, id, a.limit ?? 30) as Row[];
       return { messages: rows.map(fmt) };
     },
   );
