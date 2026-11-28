@@ -27,8 +27,9 @@ side of generated paths and regenerating them. Its wake says what it left.
 **Red required checks.** Read each failed job's failing step with `github_job_log` (`full: true` pages the whole log).
 - Ship marks which checks also fail on the base. If a failure is the same there, it is pre-existing. Post on the task the run
   you compared, and change nothing for it.
-- When a required check fails on a test the PR didn't touch, first look at that test's recent runs on the base branch and merge
-  current `origin/<base>`: a base fix or a known flake shows there in a minute, with no need to reproduce it under load.
+- When a required check fails on a test the PR didn't touch and ship doesn't mark it failing on the base, first merge current
+  `origin/<base>` (a base fix may already be there) and, where you can read it, the test's recent base runs: a minute's look
+  before reproducing the failure under load.
 - If the wake says the only red check is the PR's Conventional Commit title (the `policy` job's title step, alone or with
   `ci-required`), no commit can fix it: give the PR a title in that form with the wake's `aidenhq ship title …` line. A title
   edit re-runs `policy` in place. Change nothing in the code for it.
