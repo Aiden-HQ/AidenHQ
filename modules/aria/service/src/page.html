@@ -59,6 +59,8 @@
   const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const DAYS = [["mon", "Monday"], ["tue", "Tuesday"], ["wed", "Wednesday"], ["thu", "Thursday"], ["fri", "Friday"], ["sat", "Saturday"], ["sun", "Sunday"]];
   let cfg = null, draft = null, lastGood = null, sentRev = 0, offered = [], boardOrigin = "";
+  // A board route as a link (plain text until the host has told us its address).
+  const boardLink = (route, text) => (boardOrigin ? link(`${boardOrigin}/#/${route}`, text) : h("span", { textContent: text }));
   const srow = (title, desc, ctl) => h("div", { className: "srow" }, h("div", { className: "st", textContent: title }), h("div", { className: "sd" }, ...desc.map((d) => (typeof d === "string" ? h("span", { textContent: d }) : d))), h("div", { className: "ctl" }, ctl));
   const section = (n, title, summary, ...kids) => h("div", { className: `card sc h${n}` }, h("div", { className: "top" }, h("div", { className: "who" }, h("div", { className: "name", textContent: title }), summary ? h("div", { className: "sum", textContent: summary }) : null)), ...kids);
 
@@ -108,11 +110,11 @@
   // ---- sections
   function status() {
     const s = cfg.suggestion;
-    const fact = (l, v, sub) => h("div", { className: "fact" }, h("small", { textContent: l }), h("b", { textContent: v }), sub ? h("span", { textContent: sub }) : null);
+    const fact = (l, v, sub) => h("div", { className: "fact" }, h("small", { textContent: l }), h("b", { textContent: v }), sub ? (typeof sub === "string" ? h("span", { textContent: sub }) : sub) : null);
     return section(1, "Status", "What Aria knows and does for you.",
       h("div", { className: "facts" },
         fact("Calendar", "Through Google", "Aria uses the Google connection under Settings, Connections. If she says she needs Google, connect it there."),
-        fact("Your time zone", cfg.timezone, "Set under Settings, General. Hours below are on this clock."),
+        fact("Your time zone", cfg.timezone, h("span", {}, "Set in ", boardLink("settings/profile", "You, Profile"), ". Hours below are on this clock.")),
         fact("Nightly tidy-up", "At 2:00 AM, once resumed", "Off until you resume it. It runs on your clock."),
         fact("Reading your calendar", s ? "Suggestion ready" : "Not yet", s ? `Worked out from ${s.based_on.meetings} meetings.` : "Aria reads your last four weeks to propose your hours.")),
       ...offered.map((o) => h("div", { className: "banner" }, h("p", { textContent: o.text }), (() => { const b = h("button", { type: "button", className: "primary", textContent: "Use these" }); b.addEventListener("click", () => use(o)); return b; })())),
@@ -142,7 +144,7 @@
   function tidy() {
     const reset = h("button", { type: "button", className: "sm", textContent: "Reset to default" });
     reset.addEventListener("click", () => set("aria_optimizer_prompt", cfg.defaults.aria_optimizer_prompt));
-    const where = boardOrigin ? link(`${boardOrigin}/#/team/modules/aria`, "Settings, Modules, Aria") : h("span", { textContent: "Settings, Modules, Aria" });
+    const where = boardLink("team/modules/aria", "Settings, Modules, Aria");
     return section(5, "Nightly tidy-up", "A routine that runs at 2:00 AM on your clock. It stays off until you resume it.",
       h("div", { className: "body" },
         srow("Turn it on", [h("span", {}, "Aria moves meetings you organise to a better window or to close gaps, one occurrence at a time, each move reviewed first. It is off, and nothing runs or is spent, until you resume it in ", where, ". The time is fixed at 2:00 AM.")], h("span", { className: "soft", textContent: "Resume it there" })),
@@ -152,7 +154,7 @@
 
   function signature() {
     return section(6, "Signature", "How people know Aria is writing.",
-      h("div", { className: "body" }, srow("Summons signature", ["When you bring Aria into a chat, her replies carry the signature set for summoning. It belongs to all your teammates, not to Aria, so it is set under Settings, General."], h("span", { className: "soft", textContent: "Set in Settings" }))));
+      h("div", { className: "body" }, srow("Summons signature", [h("span", {}, "When you bring Aria into a chat, her replies carry the signature set for summoning. It belongs to all your teammates, not to Aria, so it is set in ", boardLink("settings/notifications", "You, Notifications"), ".")], h("span", { className: "soft", textContent: "Set in Notifications" }))));
   }
 
   function draw() {
