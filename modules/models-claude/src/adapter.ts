@@ -44,18 +44,18 @@ export function kindOf(text: string): ErrorKind {
 type Done = { text: string; structured?: unknown; model: string; input: number; cached: number; output: number; cost: number };
 /** An answer that stayed invalid after its repair (or had no room for one): what it used is still billed. */
 export class Invalid extends Error { done: Done; constructor(why: string, done: Done) { super(why); this.done = done; } }
-/** A process that says nothing (no stream line) for this long is cut; no call runs longer than CALL_MS. */
+/** A process that says nothing (no stream line) for this long is cut; no call (its repair included) runs longer than CALL_MS. */
 export const STALL_MS = 180_000, CALL_MS = 20 * 60_000;
 
 /** One request to one process: its message written, its stream read to the result. Throws a ProviderError on failure. */
-async function drive(p: Proc, content: Block[], o: { signal: AbortSignal; onText?(t: string): void; onJson?(f: string): void; stallMs?: number }): Promise<Done> {
+async function drive(p: Proc, content: Block[], o: { signal: AbortSignal; end: number; onText?(t: string): void; onJson?(f: string): void; stallMs?: number }): Promise<Done> {
   let why = "";
   const kill = () => { if (!p.exited) p.child.kill("SIGKILL"); };
   const cut = (w: string) => () => { why ||= w; kill(); };
   o.signal.addEventListener("abort", kill, { once: true });
   // The gateway's own idle cut starts only once the answer opens: until then these bound it.
   let stall = setTimeout(cut("Claude went quiet"), o.stallMs ?? STALL_MS);
-  const whole = setTimeout(cut("Claude ran past its time limit"), CALL_MS);
+  const whole = setTimeout(cut("Claude ran past its time limit"), Math.max(0, o.end - Date.now()));
   try {
     p.child.stdin.end(JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n");
     let model = "", resetAt: string | undefined;
@@ -133,9 +133,10 @@ export function createRunner(deps: Pick<AdapterDeps, "boxSpawn" | "now" | "log">
     const live = !ask.tools.length && !ask.schema;
     let streamed = false;
     const text = (t: string) => { if (t) { streamed = true; onText(t); } };
+    const end = Date.now() + CALL_MS;
     const once = (content: Block[], p: Proc) => {
       const fin = ask.tools.length && !ask.schema ? finalStreamer() : undefined;
-      return drive(p, content, { signal, ...(o.stallMs ? { stallMs: o.stallMs } : {}), ...(live ? { onText: text } : {}), ...(fin ? { onJson: (f: string) => text(fin(f)) } : {}) });
+      return drive(p, content, { signal, end, ...(o.stallMs ? { stallMs: o.stallMs } : {}), ...(live ? { onText: text } : {}), ...(fin ? { onJson: (f: string) => text(fin(f)) } : {}) });
     };
     const taken = warm?.take(shape);
     // The warm process is this request's now: the slot is filled again at once.
@@ -230,11 +231,15 @@ export function createAdapter(deps: AdapterDeps): Adapter {
         push({ type: "response.completed", response: { id, object: "response", model: done.model, status: "completed", output, usage: { input_tokens: done.input + done.cached, input_tokens_details: { cached_tokens: done.cached }, output_tokens: done.output, cost: done.cost } } });
         try { ctl.close(); } catch {}
       }, (e: unknown) => {
-        // An answer that stayed invalid: billed as an incomplete response (never retried), with no output.
+        // An answer that stayed invalid: billed and never retried, and a failure to the caller. Its output opens the answer
+        // (so the gateway reads it through, not as a refusal before output), the error fails the SDK reader, and the
+        // incomplete response after it carries the usage the gateway settles.
         if (e instanceof Invalid) {
           deps.log("claude: invalid answer", { why: e.message.slice(0, 200) });
           start();
           const u = e.done;
+          push({ type: "response.output_item.added", output_index: 0, item: { type: "message", id: `msg_${randomUUID()}`, role: "assistant", status: "incomplete", content: [] } });
+          push({ type: "error", code: "invalid_answer", message: e.message.slice(0, 500) });
           push({ type: "response.incomplete", response: { id, object: "response", model: u.model || model, status: "incomplete", incomplete_details: { reason: "invalid_answer" }, output: [], usage: { input_tokens: u.input + u.cached, input_tokens_details: { cached_tokens: u.cached }, output_tokens: u.output, cost: u.cost } } });
           try { ctl.close(); } catch {}
           return;

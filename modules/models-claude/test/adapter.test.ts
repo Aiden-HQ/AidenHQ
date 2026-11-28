@@ -132,6 +132,7 @@ test("bad envelope repaired once, then billed and never retried", async () => {
   const runs = d.spawns.slice(before).filter((s) => s.argv[1] === "-p");
   assert.ok(runs.length >= 2, "the first try and one repair");
   assert.equal(runs.at(-1)!.env?.CLAUDE_CODE_MAX_OUTPUT_TOKENS, String(5000 - 7), "the repair fits in what is left of the reservation");
+  await assert.rejects(respond({ url: "http://gw/api/v1", headers: {}, model: "sonnet", input: [{ role: "user", content: "ALWAYSBAD" }], tools: [{ name: "tasks_list", description: "", parameters: {}, run: () => "" }], fetchFn: fetchVia(a) }), (e: { kind?: string }) => e.kind === "other", "a failure to the caller, never retried");
   a.close?.();
 });
 
