@@ -28,6 +28,8 @@ import { createAdmin, type SetupField } from "./admin.ts";
 import { createAuthApi, OPERATOR_KEY } from "./auth-api.ts";
 import { createModuleValidate } from "./module-validate.ts";
 import { createModelStep } from "./model-step.ts";
+import { createProviderSwitch } from "./provider-switch.ts";
+import { wakeParked } from "./parked.ts";
 import { composeRecreate, createModuleSecrets, secretFits, vaultWriter } from "./module-secrets.ts";
 import { doorSource, readGate } from "./accounts.ts";
 import { routineWake, webhookWake, type Manifest } from "../../modules/apps-platform/src/app-access.ts";
@@ -670,7 +672,26 @@ const signins = await loadSignins(path.join(configDir, "providers.json"), repo, 
   fits: (name, value) => { const f = firstRun.fields().find((x) => x.secret === name); return !f || secretFits(f, value); },
   probe: async () => { const a = adapters.find((x) => x.id === e.id)!; return a.probe(a.suggest(await a.catalog().catch(() => [])).default.model); },
 }));
+// Switching the provider from Settings (provider-switch.ts): the model step hands it a finished choice of another provider. Its
+// swaps: the saved code review recipes the target can't run (the module's own reading of its setting, as the board's dialog lists them).
+const wakeCutOff = (sinceMs: number) => wakeParked(records.db, (b) => wakes.open({ ...b, author: "kernel" }), sinceMs);
+const providerSwitch = createProviderSwitch({
+  db: records.db, adapters: () => adapters,
+  gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: () => gw.unpause(), inflight: () => gw.inflight() },
+  stop: (job) => void jobs.stopRunning({ job }, "provider-switch"),
+  busy: () => checkJobs.inflight(),
+  parked: wakeCutOff,
+  restart: () => process.kill(process.pid, "SIGUSR2"),
+  log,
+});
+const recipeSwaps = async (to: string): Promise<string[]> => {
+  const raw = modulesFile().modules?.["code-review"]?.settings?.code_review;
+  if (!raw) return [];
+  const { readConfig } = await import("../../modules/code-review/service/src/config.ts");
+  return readConfig(JSON.stringify(raw), to).swaps.map((w) => `${w.at}: ${w.from} becomes ${w.to}`);
+};
 const model = createModelStep({
+  switch: providerSwitch, swaps: recipeSwaps,
   signins: () => signins,
   adapters: () => adapters,
   gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: () => gw.unpause() },
@@ -737,7 +758,7 @@ boxes = createBoxes({
 const pool = createPool({ capacity: () => Number(computers().max) || 0, checkCapacity: () => Number(computers().checks) || 0, agentLive: () => agentJobsLive(records.db) });
 const admission = createAdmission({
   pool, db: records.db, facts, grants: () => (grantsTable().agents ?? {}) as never, kinds: registry, capacity: () => Number(computers().max) || 0,
-  spend: (agent, task) => gw.exhausted(agent, task), paused: () => gw.paused(), mayDispatch,
+  spend: (agent, task) => gw.exhausted(agent, task), paused: () => gw.paused() ?? (providerSwitch.switching() ? { kind: "switch" as const, at: new Date().toISOString() } : undefined), mayDispatch,
   provider: async () => { const a = gw.adapter(); return { state: gw.provider(), billing: a.billing, engine: a.engine, catalog: a.billing === "plan" ? (await a.catalog()).map((m) => m.id) : [] }; }, wakes: wakeInbox(records.db), nextTurn: jobTools,
   routineKey: (id) => (grantsTable().routine_keys as Record<string, string> | undefined)?.[id], launch: (job) => boxes!.launch(job), release: (id) => boxes!.release(id), log,
   // A task gone is none (a refusal dispatch drops); a read that fails otherwise is a 503, so the wake comes back.
@@ -902,7 +923,8 @@ const gw = createGateway({
   dbFile: path.join(dataDir, "kernel", "kernel.db"),
   stateFile: path.join(dataDir, "kernel", "provider.json"),
   adapters,
-  onUnpause: () => log("model provider unpaused: parked work goes again at dispatch's next tick"),
+  // A plan limit that cleared, or a sign-in that came back: parked tasks go again (wakes for the jobs the pause cut off).
+  onUnpause: (was) => { log("model provider unpaused: parked work goes again at dispatch's next tick"); if (was.kind !== "switch") wakeCutOff(Date.parse(was.at)); },
   legacyDbFile: path.join(dataDir, "gateway", "usage.db"), // the old ledger: merged in at every start while it is there
   grantsFile,
   settingsFile: path.join(configDir, "gateway.json"),
@@ -923,6 +945,7 @@ const gw = createGateway({
   jobProfile: (id) => admittedJob(records.db, id)?.authority?.profile,
   log,
 });
+providerSwitch.recover(); // a switch that died with its kernel left a pause nothing probes
 // The previous kernel's check runs are its own until it has exited (it hands their box runs on as it drains); then this one
 // follows those again to their end, and what never reached its box is lost. Asked only after the gateway exists: with no
 // previous kernel alive afterPrevious runs at once, and a lost run's cost is read from the gateway (spent).
