@@ -420,6 +420,6 @@ export const api = {
   browse: (q: string, kind: string) => call<{ modules: BrowseModule[] }>("GET", `/api/modules/browse?${new URLSearchParams({ q, kind })}`),
   resolveMarketplace: (repo: string) => call<{ sha: string; date: string }>("POST", "/api/marketplaces/resolve", { repo }),
   marketplaces: () => call<{ marketplaces: MarketplaceRow[] }>("GET", "/api/marketplaces"),
-  libraryPlan: (entry: string) => call<LibraryPlan>("GET", `/api/library/plan?${new URLSearchParams({ entry })}`),
+  libraryPlan: (entry: string, settings?: Record<string, unknown>) => call<LibraryPlan>("GET", `/api/library/plan?${new URLSearchParams({ entry, ...(settings ? { settings: JSON.stringify(settings) } : {}) })}`),
   agentGrants: (key: string) => call<{ connections: GrantConnection[] }>("GET", `/api/agents/by-key/${encodeURIComponent(key)}/grants`),
 };

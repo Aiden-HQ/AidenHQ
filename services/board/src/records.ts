@@ -138,7 +138,7 @@ export type Records = {
   /** The owner's board save of a share preview on his settings task, filed and decided as his account. Throws as settingsChange does. */
   share(task: string, change: Record<string, unknown>, credential?: SettingsCredential): Promise<{ record: string; tier: number; state: string }>;
   /** A catalog entry's install plan (kernel settings-change.ts libraryPlan): what it hands out, its tuple and digest. Throws the kernel's reason (`refused` on a 4xx). */
-  libraryPlan(entry: string): Promise<unknown>;
+  libraryPlan(entry: string, settings?: Record<string, unknown>): Promise<unknown>;
   /** The owner's install of a plan on his settings task, filed and decided as his account. Throws as settingsChange does; `status` 409 when the plan moved. */
   install(task: string, change: Record<string, unknown>, credential?: SettingsCredential): Promise<{ record: string; tier: number; state: string }>;
   /** A module's own check of settings about to be filed (module.yaml `validate:`, kernel/src/module-validate.ts). Throws the kernel's reason. */
@@ -253,7 +253,7 @@ export function kernelRecords(k: { url: string; token: string } | undefined, log
     if (!res.ok) throw Object.assign(new Error(String((typeof err === "object" ? err?.message : err) ?? j.message ?? `the kernel answered ${res.status}`)), { refused: res.status < 500, status: res.status });
     return j;
   };
-  const libraryPlan: Records["libraryPlan"] = (entry) => post("/v1/library/plan", { entry }, 180_000);
+  const libraryPlan: Records["libraryPlan"] = (entry, settings) => post("/v1/library/plan", { entry, ...(settings ? { settings } : {}) }, 180_000);
   const install: Records["install"] = async (task, change, credential) => {
     const { kind: _kind, ...rest } = change;
     const j = await post("/v1/library/install", { task, ...rest, ...(credential ? { credential } : {}) }, 240_000);

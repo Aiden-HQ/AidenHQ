@@ -2376,7 +2376,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     {
       method: "GET",
       path: /^\/api\/library\/plan$/,
-      handle: async (_m, _b, url) => records.libraryPlan(parse(z.string().regex(NAME_Q), url.searchParams.get("entry") ?? "")).catch((e: Error & { refused?: boolean }) => { throw new HttpError(e.refused ? 422 : 502, e.message); }),
+      // `settings`: JSON of the values the dialog asked for (a plan with settings it still needs says so instead of planning).
+      handle: async (_m, _b, url) => records.libraryPlan(parse(z.string().regex(NAME_Q), url.searchParams.get("entry") ?? ""), parse(InstallSchema.shape.settings, (() => { try { return JSON.parse(url.searchParams.get("settings") ?? "null") ?? undefined; } catch { return null; } })())).catch((e: Error & { refused?: boolean }) => { throw new HttpError(e.refused ? 422 : 502, e.message); }),
     },
     {
       method: "POST",
