@@ -237,7 +237,7 @@ test("entry points: a stranger's DM to the bot naming Aria is one task for aria,
   const rec = await r.writes.request(job as never, { kind: SUMMON_REPLY, args: { text: "Tuesday 3 pm works." } });
   assert.equal((rec.args as { text: string }).text, "Tuesday 3 pm works.");
   assert.deepEqual(rec.targets.conversation, { connection: "slack", entry: "slack:bot", resource: "DBOT", in_reply_to: "DBOT:1", reply_as: "agent", agent: { key: "aria", name: "Aria" } });
-  assert.match(rec.card.details, /Bo \(U-BO\), not the owner[\s\S]*no owner authority[\s\S]*Bo \(U-BO\): hi @Aria[\s\S]*Bo \(U-BO\): ideally Tuesday/);
+  assert.match(rec.card.details, /^Opened by Bo \(U-BO\), not the owner[\s\S]*Bo \(U-BO\): hi @Aria[\s\S]*Bo \(U-BO\): ideally Tuesday/);
   assert.doesNotMatch(rec.card.details, /The owner summoned|the owner: /);
   assert.match(rec.card.changes, /^Posts this as Aria, through Slack \(slack:bot\)/);
 });
