@@ -117,7 +117,8 @@ ${directory ? `			dir ${directory}\n` : ""}			profile shortlived
 	header {
 		Strict-Transport-Security "max-age=86400"
 		X-Content-Type-Options nosniff
-		Referrer-Policy no-referrer
+		# ? = a default: the admin listener sends its own (same-origin; under no-referrer a browser posts its forms with Origin: null).
+		?Referrer-Policy no-referrer
 		-Server
 		-Via
 	}
