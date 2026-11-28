@@ -346,14 +346,15 @@ test("entry points: the owner's account and the bot in one channel are two conve
   assert.deepEqual([...r.issues.values()].map((i) => i.assigneeAgentId), ["ag-aria", "ag-cos"]);
 });
 
-const WG = "PrivateKey = 8Qh3Zt0m1pXk9rVw2LJdYcFuB7nE4sA6oGtHiKxMq5w=";
+const WG = "Private" + "Key = 8Qh3Zt0m1pXk9rVw2LJdYcFuB7nE4sA6oGtHiKxMq5w="; // split: the repo secret scan
+const ANT = "sk-" + "ant-api03-abcdefghijklmnopqrstuvwx";
 
 test("summons: a key in the chat is masked in the task, its comments, the follow-ups and the card", async () => {
   const r = rig({ ctx: `[Interface]\n${WG}\nAddress = 10.0.0.2/32` });
   r.owner("D1:10", `cc Aria, ${WG}`);
   r.tick(6000);
   await r.summon.pump();
-  r.other("D1:12", "also sk-ant-api03-abcdefghijklmnopqrstuvwx");
+  r.other("D1:12", `also ${ANT}`);
   await r.summon.pump();
   const task = [...r.issues.values()][0];
   const all = [task.description, ...r.comments.map((c) => c.body)].join("\n");

@@ -14,16 +14,21 @@ const PATTERNS: RegExp[] = [
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
   /\bxapp-[A-Za-z0-9-]{10,}/g,
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
-  /\bAIza[A-Za-z0-9_-]{35}\b/g,
+  /\bAIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g,
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, // JWT
-  /\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b/g, // Telegram bot token
+  /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/g, // Telegram bot token
 ];
 
-// `password=…`, `secret: …`, `api_key = "…"`: the value (16+ chars, no spaces) is masked, the name stays.
-const ASSIGNMENT = /\b((?:[A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key))["']?\s*[:=]\s*["']?)([^\s"'`,;]{16,})/gi;
+// `password=…`, `secret: …`, `api_key = "…"`: the value (16+ chars; quoted values may hold anything but their quote) is
+// masked, the name and the delimiters stay.
+const ASSIGNMENT = /\b([A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key)["'`]?\s*[:=]\s*)("[^"\n]{16,}"|'[^'\n]{16,}'|`[^`\n]{16,}`|[^\s"'`,;]{16,})/gi;
 
 export function maskSecrets(text: string): string {
   let out = text;
   for (const p of PATTERNS) out = out.replace(p, MASK);
-  return out.replace(ASSIGNMENT, (m, name: string, value: string) => (value === MASK || value.startsWith("[secret") ? m : `${name}${MASK}`));
+  return out.replace(ASSIGNMENT, (m, name: string, value: string) => {
+    if (value.includes(MASK)) return m;
+    const q = /^["'`]/.test(value) ? value[0]! : "";
+    return `${name}${q}${MASK}${q}`;
+  });
 }
