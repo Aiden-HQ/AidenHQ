@@ -184,8 +184,11 @@ const proveTokens = async () => {
     proof = { at: Date.now(), ok: true, value };
     return value;
   } catch (err) {
-    proof = { at: Date.now(), ok: false, value: err as Error };
-    throw err;
+    // An app made before users:read: its app-level token still names its app, so a pair from another app is still refused.
+    const made = slackApps.status().app_id;
+    const e = err instanceof ScopeUnproven && made && made !== err.known.app_id ? new Error(`the app-level token is from app ${err.known.app_id}, but the app made here is ${made}: paste the two tokens of that app`) : err;
+    proof = { at: Date.now(), ok: false, value: e as Error };
+    throw e;
   }
 };
 // What reached the bot since the code was shown (counts only, from the socket's ingress lines).
@@ -217,11 +220,15 @@ const http = createServer(async (req, res) => {
     const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
     if (req.method === "POST") {
       // The two tokens are proven one app before a code is made: a pair from different apps never receives a DM, so say so now.
-      const proven = bot ? await proveTokens().catch((err: Error) => err) : undefined;
-      if (proven instanceof Error) return json(400, { error: proven.message });
+      // An app made before users:read can't be matched (ScopeUnproven): it listens, so it pairs too (health says to update it).
+      const result = bot ? await proveTokens().catch((err: Error) => err) : undefined;
+      if (result instanceof Error && !(result instanceof ScopeUnproven)) return json(400, { error: result.message });
+      // Legacy: the link opens the app-level token's app (the one listening); its bot's handle is unproven, so the label names none.
+      const legacy = result instanceof ScopeUnproven;
+      const proven = legacy ? result.known : result instanceof Error ? undefined : result;
       const code = pairing.mint();
       pairWatch = { at: Date.now(), events: 0, dms: 0, rejected: 0 };
-      return json(200, { code, ...(proven ? { link: `https://slack.com/app_redirect?app=${proven.app_id}&team=${proven.team_id}&tab=messages`, link_label: `Open the DM with @${proven.handle}` } : {}) });
+      return json(200, { code, ...(proven ? { link: `https://slack.com/app_redirect?app=${proven.app_id}&team=${proven.team_id}&tab=messages`, link_label: legacy ? "Open the bot's DM" : `Open the DM with @${proven.handle}` } : {}) });
     }
     if (req.method === "GET") return json(200, { paired: pairing.paired(), ...(pairing.pairedAt() ? { paired_at: pairing.pairedAt() } : {}), ...(await stalled()) });
     return void res.writeHead(405).end();

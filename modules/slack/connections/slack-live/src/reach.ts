@@ -84,7 +84,10 @@ export function once(store: Pick<Store, "getKv" | "setKv">) {
 }
 
 /** bots.info refused for lack of the bot scope users:read: the two tokens are neither proven one app nor shown to differ. */
-export class ScopeUnproven extends Error {}
+/** An app made before users:read: its app id (from the app-level token) and its bot (auth.test) are known, the match isn't. */
+export class ScopeUnproven extends Error {
+  constructor(message: string, readonly known: { app_id: string; team_id: string; bot_user: string; handle: string }) { super(message); }
+}
 
 /** What a bot token and an app-level token prove: they are one app (bots.info names the bot's app, which needs the bot scope
  * users:read that the app's manifest adds: an app made before needs "Update your bot app" and a reinstall), in the workspace
@@ -97,10 +100,11 @@ export async function proveApp(slack: Slack, p: { app_token: string; bot_token: 
   // The app-level token's own proof, with itself: a revoked or wrongly scoped one is refused here, before a code is made.
   await slack("apps.connections.open", p.app_token).catch((e: Error) => { throw new Error(`Slack didn't accept the app-level token (${e.message}): make a new one on the app's Basic Information page, App-Level Tokens, with the scope connections:write`); });
   const auth = await slack("auth.test", p.bot_token).catch((e: Error) => { throw new Error(`Slack didn't accept the bot token (${e.message})`); });
-  const bot = await slack("bots.info", p.bot_token, { bot: String(auth.bot_id ?? "") }).then((r) => r.bot as { app_id?: string } | undefined, (e: Error) => { throw /missing_scope/.test(e.message) ? new ScopeUnproven("can't tell whether the two tokens are one app: update and reinstall your Slack app (Update my app on the Slack setup page adds the bot scope users:read)") : new Error( `Slack didn't name the bot's app (${e.message})`); });
+  const known = { app_id, team_id: String(auth.team_id ?? ""), bot_user: String(auth.user_id ?? ""), handle: String(auth.user ?? "") };
+  const bot = await slack("bots.info", p.bot_token, { bot: String(auth.bot_id ?? "") }).then((r) => r.bot as { app_id?: string } | undefined, (e: Error) => { throw /missing_scope/.test(e.message) ? new ScopeUnproven("can't tell whether the two tokens are one app: update and reinstall your Slack app (Update my app on the Slack setup page adds the bot scope users:read)", known) : new Error( `Slack didn't name the bot's app (${e.message})`); });
   if (!bot?.app_id) throw new Error("Slack didn't name the bot's app, so the two tokens can't be matched");
   if (bot.app_id !== app_id) throw new Error(`the bot token and the app-level token are from different apps: the bot token is from app ${bot.app_id} (workspace ${String(auth.team_id ?? "?")}), the app-level token from app ${app_id}`);
-  return { app_id, team_id: String(auth.team_id ?? ""), bot_user: String(auth.user_id ?? ""), handle: String(auth.user ?? "") };
+  return known;
 }
 
 interface Worker { agent: string; app_id: string; fp: string; bot_token: string; bot_user: string; listener: Listener; state: "connected" | "disconnected" }

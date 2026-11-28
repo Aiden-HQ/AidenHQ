@@ -2,7 +2,7 @@
 // own app), the dedicated apps run one worker each, and a reply as the agent is posted by the entry's bot under the agent's name.
 import { describe, expect, it } from "bun:test";
 import { toSourceEvent, type Route } from "../src/map.js";
-import { appIdOf, identity, once, proveApp, reach, type Slack } from "../src/reach.js";
+import { appIdOf, identity, once, proveApp, ScopeUnproven, reach, type Slack } from "../src/reach.js";
 import { summon } from "../src/summon.js";
 import { openStore } from "../src/store.js";
 
@@ -227,6 +227,12 @@ describe("the instance's two tokens", () => {
   };
   it("one app: the bot's handle and workspace come back for the DM link", async () => {
     expect(await proveApp(slack("A0THISAP"), pair)).toEqual({ app_id: "A0THISAP", team_id: "T0TEAM01", bot_user: BOT, handle: "aiden-acme" });
+  });
+  it("an app made before users:read: not proven one app, but its app id and bot are known for the pairing link", async () => {
+    const legacy: Slack = async (method) => { if (method === "bots.info") throw new Error("missing_scope"); return { user_id: BOT, user: "aiden-acme", team_id: "T0TEAM01", bot_id: "B0BOT" }; };
+    const err = await proveApp(legacy, pair).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ScopeUnproven);
+    expect((err as ScopeUnproven).known).toEqual({ app_id: "A0THISAP", team_id: "T0TEAM01", bot_user: BOT, handle: "aiden-acme" });
   });
   it("a bot token from another app names which token is from which app and workspace", async () => {
     await expect(proveApp(slack("A0OTHERA"), pair)).rejects.toThrow(/bot token is from app A0OTHERA \(workspace T0TEAM01\), the app-level token from app A0THISAP/);
