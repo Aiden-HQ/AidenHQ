@@ -65,7 +65,7 @@ The rules every change to this repository follows. Part 1 of 2; [conventions-saf
   own filing, tag on the distro's main, newer than the current one, tested stamp) with no owner approval; turning
   auto-update on is the owner's decision to accept that risk. Any other release move is the owner's below full autonomy.
 - **Cross-agent behaviour goes in a module, not in each handbook.** Before changing an agent, skill, routine or memory, read
-  `modules/AGENTS.md` "Agent anatomy" and `docs/superpowers/specs/2026-11-22-agent-anatomy-design.md`. A skill (`modules/<m>/skills/<name>/SKILL.md`) is the
+  `modules/agent-anatomy.md` and `docs/superpowers/specs/2026-11-22-agent-anatomy-design.md`. A skill (`modules/<m>/skills/<name>/SKILL.md`) is the
   on-demand mechanism: an agent gets exactly the skills its `skills:` lists (plus `overrides.agents.<key>.skills`), each
   one-line description is in its handbook's index and the agent reads the text when it needs it. A
   module `prompts:` entry (`modules/<module>/prompts/<id>.md`) is for always-on text (replying in chief-of-staff,

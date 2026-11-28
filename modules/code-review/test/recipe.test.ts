@@ -35,7 +35,7 @@ test("guidePaths keeps the root's rules and conventions before the scoped handbo
   const got = guidePaths(paths);
   assert.deepEqual(got.slice(0, 5), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
   // Then the scoped guides, a folder's parents before it, in sorted order, nothing dropped or repeated.
-  assert.deepEqual(got.slice(5), ["modules/REVIEW.md", "modules/AGENTS.md", "modules/CLAUDE.md", "modules/a/REVIEW.md", "modules/a/AGENTS.md", "modules/a/CLAUDE.md", "modules/b/REVIEW.md", "modules/b/AGENTS.md", "modules/b/CLAUDE.md", "modules/c/REVIEW.md", "modules/c/AGENTS.md", "modules/c/CLAUDE.md", "modules/c/probes/REVIEW.md", "modules/c/probes/AGENTS.md", "modules/c/probes/CLAUDE.md", "modules/c/probes/deep/REVIEW.md", "modules/c/probes/deep/AGENTS.md", "modules/c/probes/deep/CLAUDE.md"]);
+  assert.deepEqual(got.slice(5), ["modules/REVIEW.md", "modules/AGENTS.md", "modules/CLAUDE.md", "modules/agent-anatomy.md", "modules/teammates.md", "modules/a/REVIEW.md", "modules/a/AGENTS.md", "modules/a/CLAUDE.md", "modules/b/REVIEW.md", "modules/b/AGENTS.md", "modules/b/CLAUDE.md", "modules/c/REVIEW.md", "modules/c/AGENTS.md", "modules/c/CLAUDE.md", "modules/c/probes/REVIEW.md", "modules/c/probes/AGENTS.md", "modules/c/probes/CLAUDE.md", "modules/c/probes/deep/REVIEW.md", "modules/c/probes/deep/AGENTS.md", "modules/c/probes/deep/CLAUDE.md"]);
   assert.equal(new Set(got).size, got.length);
   assert.deepEqual(guidePaths(["README.md"]), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
 });

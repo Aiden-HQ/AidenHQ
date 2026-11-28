@@ -1477,10 +1477,10 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   if (enabledSkills.length) paperclip.skills = Object.fromEntries(enabledSkills.map((s) => [s.id, { dir: dirname(s.file), description: s.summary }]));
   const skillCatalog = Object.fromEntries(skills.map((s) => [s.id, s.enabled]));
   // Required reading fits under the engine's cut: a long SKILL.md or prompt is read in part and its middle dropped (2026-11-28).
-  // Warn for now (four product skills are over); detail moves to a reference file the agent opens when it needs it.
+  // Detail moves to a reference file the agent opens when it needs it.
   for (const { id, file } of [...enabledSkills, ...prompts]) {
     const n = readFileSync(file, "utf8").length;
-    if (n > READING_MAX) warnings.push(`${id} (${basename(dirname(file))}/${basename(file)}): ${n} characters; required reading stays under ${READING_MAX} (modules/AGENTS.md "Required reading"): move detail to a reference file`);
+    if (n > READING_MAX) fail(`${id} (${basename(dirname(file))}/${basename(file)}): ${n} characters; required reading stays under ${READING_MAX} (modules/agent-anatomy.md "Required reading"): move detail to a reference file`);
   }
   const skillTools: Record<string, string[]> = Object.fromEntries(enabledSkills.map((s) => [s.id, s.tools]));
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {

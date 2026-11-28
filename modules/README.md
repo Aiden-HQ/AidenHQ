@@ -10,7 +10,7 @@ those modules, tested and released with the kernel in one commit.
 `marketplace.json` lists every module and the default `bundle` a new install gets. Each top-level folder is one module
 with a `module.yaml` and a `README.md` (what it does, how to connect it, what agents get, what a new install sees), plus
 (as needed) `agents/<key>/AGENTS.md` handbooks, `skills/`, `prompts/`, `connections/<name>/` MCP servers, `apps/` and
-services. An instance's own modules are local modules in its instance repo (`modules/<name>/`, [AGENTS.md](AGENTS.md)
+services. An instance's own modules are local modules in its instance repo (`modules/<name>/`, [teammates.md](teammates.md)
 "Local modules").
 
 | Folder | What it is |

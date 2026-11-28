@@ -10,7 +10,9 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 
 const skills = new URL("../skills/", import.meta.url);
-const fleetCheck = readFileSync(new URL("fleet-check/SKILL.md", skills), "utf8");
+// The skill and the reference files it points at (its detail moved there to keep the skill under the read cap).
+const fleetCheckDir = new URL("fleet-check/", skills);
+const fleetCheck = [readFileSync(new URL("SKILL.md", fleetCheckDir), "utf8"), ...readdirSync(new URL("references/", fleetCheckDir)).map((f) => readFileSync(new URL(`references/${f}`, fleetCheckDir), "utf8"))].join("\n");
 const stewardHandbook = readFileSync(new URL("../agents/fleet-steward/AGENTS.md", import.meta.url), "utf8");
 
 /** A skill split into sections: a top-level bullet or a heading starts one; its continuation lines belong to it. */
