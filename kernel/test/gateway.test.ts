@@ -8,7 +8,7 @@ import http from "node:http";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createGateway, usageTap } from "../src/gateway/lib.ts";
+import { createGateway, marksCache, usageTap } from "../src/gateway/lib.ts";
 import { mintToken } from "../src/gateway/token.ts";
 import { modelsList } from "./models-list.ts";
 
@@ -348,6 +348,13 @@ test("gateway: an Anthropic model gets a cache breakpoint on every route unless 
   assert.equal(rig.bodies.at(-1).cache_control, undefined);
   ok(); await rig.call("responses", { model: "~deepseek/deepseek-flash-latest", stream: true, input: "hi" });
   assert.equal(rig.bodies.at(-1).cache_control, undefined);
+});
+test("gateway: marksCache walks a body nested too deeply for recursion without throwing (it runs between the reservation and its settlement)", () => {
+  // JSON.parse accepts this depth; a recursive walk over it would throw a RangeError, which the handler's catch turns into a
+  // 500 with the call's `reserved` row left unsettled (its hold never freed). Walked with an explicit stack, it answers instead.
+  const deep = (n: number, leaf: unknown) => JSON.parse("[".repeat(n) + JSON.stringify(leaf) + "]".repeat(n)) as unknown;
+  assert.equal(marksCache(deep(200_000, "x")), false);
+  assert.equal(marksCache(deep(200_000, { system: [{ type: "text", text: "s", cache_control: { type: "ephemeral" } }] })), true);
 });
 // An in-stream failure as OpenRouter sends it (seen live on 2026-11-22): HTTP 200 and a generation, the answer opened, then failed.
 const sse = (events) => events.map((e) => `data:${JSON.stringify(e)}\n\n`).join(""); // no space after the colon: valid SSE
