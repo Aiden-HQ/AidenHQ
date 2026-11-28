@@ -55,7 +55,7 @@ export interface Thread {
   replies: { id: number; author: string; body: string }[];
 }
 /**
- * What github_pr_threads returns: unresolved threads (all with `include_resolved`), each compact: where, who started it, the last
+ * What github_pr_threads returns: unresolved threads (all with `include_resolved`), each compact: where, who started it (and its opening text once it has replies), the last
  * comment, and the ids a reply or resolve names. Held to `budget` characters from `offset`; the rest is named, never cut.
  */
 export function compactThreads(threads: Thread[], opts: { include_resolved?: boolean; offset?: number } = {}, budget = 8_000): Record<string, unknown> {
@@ -67,7 +67,7 @@ export function compactThreads(threads: Thread[], opts: { include_resolved?: boo
     const last = t.replies.at(-1) ?? { author: t.author, body: t.body };
     const item = {
       id: t.id, comment: t.comment, at: `${t.path}:${t.line ?? "?"}`, ...(t.resolved ? { resolved: true } : {}), ...(t.outdated ? { outdated: true } : {}),
-      ...(t.finding ? { finding: t.finding } : {}), author: t.author, last: { author: last.author, body: last.body.slice(0, 500), ...(last.body.length > 500 ? { clipped: `500 of ${last.body.length} characters` } : {}) }, replies: t.replies.length,
+      ...(t.finding ? { finding: t.finding } : {}), author: t.author, ...(t.replies.length ? { first: t.body.slice(0, 300) } : {}), last: { author: last.author, body: last.body.slice(0, 500), ...(last.body.length > 500 ? { clipped: `500 of ${last.body.length} characters` } : {}) }, replies: t.replies.length,
     };
     const size = JSON.stringify(item).length;
     if (shown.length > 0 && used + size > budget) break;

@@ -212,13 +212,17 @@ async function tailOf(res: Response): Promise<{ tail: string; total: number; cap
 /** What one github_issue_read reply holds, in characters (the MCP output cap is ~13k; nothing may reach it and be cut silently). */
 const READ_BUDGET = 8_000;
 const BODY_MAX = 6_000;
-const REVIEW_BODY_MAX = 1_500;
+const REVIEW_BODY_MAX = 600;
+const MAX_REVIEWS = 6;
 type Cursor = { at: string; id: number };
 /** A cursor is an ISO time, optionally "#<comment id>" to resume inside one second. */
 function parseCursor(s: string): Cursor | undefined {
   const m = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)(?:#(\d+))?$/.exec(s.trim());
-  return m ? { at: m[1]!, id: Number(m[2] ?? 0) } : undefined;
+  const t = m ? Date.parse(m[1]!) : NaN;
+  return m && !Number.isNaN(t) ? { at: iso(m[1]!), id: Number(m[2] ?? 0) } : undefined;
 }
+/** A GitHub time as one comparable string (UTC, with milliseconds). */
+const iso = (t: string): string => new Date(t).toISOString();
 const fmtCursor = (c: Cursor): string => (c.id ? `${c.at}#${c.id}` : c.at);
 const afterCursor = (x: Cursor, since: Cursor): boolean => x.at > since.at || (x.at === since.at && x.id > since.id);
 /** A text held to `max` characters; a cut says so (`<field>_clipped`), never silently. */
@@ -228,7 +232,7 @@ function clip(text: string, max: number, field: string): Record<string, unknown>
 }
 const FILES_BUDGET = 12_000;
 const LOG_STEP = 6_000;
-const LOG_PAGE = 16_000;
+const LOG_PAGE = 10_000;
 const PATCH_FILE = 4_000;
 
 function splitRepo(repo: string): { owner: string; name: string } {
@@ -330,13 +334,14 @@ export class GitHub {
     const fresh: GhComment[] = [];
     if (issue.comments > 0) {
       for (let p = 1; p <= 10; p++) {
-        const page = await this.request<GhComment[]>("GET", `${base}/issues/${ref.number}/comments`, { query: { per_page: 100, page: p, ...(since ? { since: since.at } : {}) } });
+        const page = await this.request<GhComment[]>("GET", `${base}/issues/${ref.number}/comments`, { query: { per_page: 100, page: p, ...(since ? { since: iso(new Date(Date.parse(since.at) - 1000).toISOString()) } : {}) } });
         fresh.push(...page);
         if (page.length < 100) break;
       }
     }
-    const newer = fresh.map((c) => ({ c, at: c.updated_at ?? c.created_at ?? "", id: c.id })).filter((x) => !since || afterCursor(x, since)).sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : x.id - y.id));
-    let latest: Cursor | undefined = undefined;
+    const newer = fresh.map((c) => ({ c, at: iso(c.updated_at ?? c.created_at), id: c.id })).filter((x) => !since || afterCursor(x, since)).sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : x.id - y.id));
+    let latest = undefined as Cursor | undefined;
+    let reviewLatest = undefined as Cursor | undefined;
     const out: Record<string, unknown> = {
       repo: `${ref.owner}/${ref.repo}`,
       number: issue.number,
@@ -392,10 +397,15 @@ export class GitHub {
         ...(statuses.error ? { statuses_error: statuses.error } : {}),
         ...(checks.error ? { check_runs_error: checks.error } : {}),
         reviews: reviews
-          .filter((r) => !since || (r.submitted_at ?? "") > since.at)
+          .filter((r) => !since || (r.submitted_at ? iso(r.submitted_at) : "") > since.at)
+          .slice(-MAX_REVIEWS)
           .map((r) => ({ author: r.user?.login, state: r.state, submitted_at: r.submitted_at, ...clip(r.body ?? "", REVIEW_BODY_MAX, "body") })),
+        ...(reviews.length > MAX_REVIEWS ? { reviews_note: `the newest ${MAX_REVIEWS} reviews are shown` } : {}),
       };
-      for (const r of reviews) if (r.submitted_at && (!latest || r.submitted_at > latest.at) && (!since || r.submitted_at > since.at)) latest = { at: r.submitted_at, id: 0 };
+      for (const r of reviews) {
+        const at = r.submitted_at ? iso(r.submitted_at) : "";
+        if (at && (!since || at > since.at)) reviewLatest = !reviewLatest || at > reviewLatest.at ? { at, id: 0 } : reviewLatest;
+      }
     }
     // Comments fill what the reply has left of READ_BUDGET; the first one always goes in (clipped, and said so, when alone it is too big).
     const shown: unknown[] = [];
@@ -410,9 +420,11 @@ export class GitHub {
       taken++;
       latest = { at: x.at, id: x.id };
     }
+    // The cursor is the later of the last comment shown and the newest review shown (reviews only move it when no comment is held back).
+    const left = newer.length - taken;
+    if (left === 0 && reviewLatest && (!latest || afterCursor(reviewLatest, latest))) latest = reviewLatest;
     out.comments = shown;
     out.comments_shown = taken;
-    const left = newer.length - taken;
     if (left > 0) out.more = `${left} more comments: call github_issue_read again with since=${fmtCursor(latest!)}`;
     else if (taken === 0) out.note = since ? `no new comments since ${opts.since}` : "no comments yet";
     out.next_since = latest ? fmtCursor(latest) : since ? opts.since : issue.updated_at;
@@ -438,16 +450,17 @@ export class GitHub {
     }
     const job = await this.optional(() => gh.request<{ steps?: { name: string; conclusion: string | null }[] }>("GET", `/repos/${owner}/${name}/actions/jobs/${jobId}`));
     const step = job.value?.steps?.find((s) => s.conclusion === "failure")?.name;
-    const err = tail.indexOf("##[error]");
-    const from = err < 0 ? 0 : Math.max(0, tail.lastIndexOf("##[group]", err));
-    const next = err < 0 ? -1 : tail.indexOf("##[group]", err);
+    const own = step ? tail.indexOf(`##[group]${step}`) : -1;
+    const err = own >= 0 ? own : tail.indexOf("##[error]");
+    const from = own >= 0 ? own : err < 0 ? 0 : Math.max(0, tail.lastIndexOf("##[group]", err));
+    const next = err < 0 ? -1 : tail.indexOf("##[group]", own >= 0 ? own + 1 : err);
     const section = tail.slice(from, next < 0 ? undefined : next);
     const text = section.slice(-LOG_STEP);
     return {
       ...head,
       ...held,
       ...(step ? { failing_step: step } : {}),
-      scope: err < 0 ? "the end of the log (no error line found)" : "the failing step",
+      scope: own >= 0 ? "the failing step" : err < 0 ? "the end of the log (no error line found)" : "the log from its first error line (the failing step's own start was not found)",
       log: text,
       ...(text.length < section.length || section.length < tail.length ? { more: `showing the last ${text.length} of ${section.length} characters of ${err < 0 ? "the log" : "the step"}; full: true pages the whole log from the end` } : {}),
     };

@@ -42,7 +42,7 @@ describe("github_issue_read", () => {
     expect(JSON.stringify(page).length).toBeLessThan(9_000);
     expect(page.comments.length).toBe(2);
     expect(page.more).toContain(`since=${page.next_since}`);
-    expect(page.next_since).toBe("2026-01-02T00:00:00Z#2");
+    expect(page.next_since).toBe("2026-01-02T00:00:00.000Z#2");
   });
 });
 
@@ -51,7 +51,7 @@ describe("github_pr_threads", () => {
   it("lists unresolved threads compactly (last comment, path:line); include_resolved adds the rest", () => {
     const all = [t("T1", false, [{ id: 2, author: "bob", body: "later" }]), t("T2", true)];
     const out = compactThreads(all) as any;
-    expect(out.threads).toEqual([{ id: "T1", comment: 1, at: "src/a.ts:3", author: "alice", last: { author: "bob", body: "later" }, replies: 1 }]);
+    expect(out.threads).toEqual([{ id: "T1", comment: 1, at: "src/a.ts:3", author: "alice", first: "first", last: { author: "bob", body: "later" }, replies: 1 }]);
     expect(out.resolved_hidden).toBe(1);
     expect((compactThreads(all, { include_resolved: true }) as any).threads).toHaveLength(2);
   });
@@ -72,7 +72,7 @@ describe("github_job_log", () => {
     expect(out.log).toContain("##[error]boom");
     expect(out.log).not.toContain("Run setup");
     const full = (await g.jobLog("a/b", 9, { full: true })) as any;
-    expect(full.log.length).toBeLessThanOrEqual(16_000);
+    expect(full.log.length).toBeLessThanOrEqual(10_000);
     expect(full.more).toContain("page: 2");
   });
 });
