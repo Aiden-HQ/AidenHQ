@@ -315,8 +315,8 @@ function NotificationsPage({ rows, all, conns, installed }: { rows: SettingRow[]
   // Every channel offered: each installed channel module (the catalog's, never the default order as a catalog) and the
   // saved order, so a channel the owner saved before removing its module stays visible to remove. A compile from before the
   // catalog carried channels has none: the default order stands in, as the picker offered before.
-  const offered = installed.length ? installed : [...[transports?.default].flat()].filter((x): x is string => typeof x === "string");
-  const candidates = [...new Set([...offered, ...[transports?.value].flat()].filter((x): x is string => typeof x === "string"))];
+  const offered = installed.length ? installed : ([transports?.default] as unknown[]).flat().filter((x): x is string => typeof x === "string");
+  const candidates = [...new Set([...offered, ...([transports?.value] as unknown[]).flat()].filter((x): x is string => typeof x === "string"))];
   const opts: Record<string, RowOpts> = {
     notify_transports: { sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={(v as string[]) ?? []} set={set} candidates={candidates} ready={ready} /> },
     notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },
