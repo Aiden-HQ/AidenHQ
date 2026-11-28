@@ -11,7 +11,9 @@ export interface SlackConfig {
 /** What owner-channel sends (its Message): the text as the agent wrote it, and the chat it belongs to. */
 export type Message = { kind: string; text: string; head?: { agent: string; task: string; issue: string };
   /** The push test's buttons (the kernel's /v1/notify/test): shown, and a press is acknowledged and nothing else (socket.ts). */
-  inert?: string[] };
+  inert?: string[];
+  /** An approval card (owner-channel's routed card): never rendered here. */
+  card?: { id: string } };
 
 // & < > start link/mention syntax; *_~` are neutralised with a zero-width space so senders can't restyle the DM.
 export function escapeMrkdwn(s: string): string {
@@ -44,13 +46,19 @@ export async function postMessage(cfg: SlackConfig, payload: Record<string, unkn
   return false;
 }
 
+/** What the push test says of Slack: it takes messages and questions, never approval cards (those go to another channel, else the board). */
+export const TEST_NOTE = "Slack delivers messages and questions here; approval cards go to your next channel, else the board.";
+
 /** One owner message as a Slack DM: off when no bot or no paired owner (owner-channel tries its next channel). */
-export async function transportSend(cfg: SlackConfig, m: Message): Promise<{ sent: boolean; off?: true }> {
-  if (!cfg.botToken || !cfg.ownerId) return { sent: false, off: true };
+export async function transportSend(cfg: SlackConfig, m: Message): Promise<{ sent: boolean; off?: true; note?: string }> {
+  // Slack doesn't render approval cards: off, so the owner's router tries the next channel (else the card stays on the board).
+  if (m.card || !cfg.botToken || !cfg.ownerId) return { sent: false, off: true };
   const head = m.head ? `*${escapeMrkdwn(m.head.agent)}* · ${m.head.task}\n` : "";
   const text = head + toSlackMrkdwn(m.text, { boardUrl: cfg.boardUrl });
   const payload = m.kind === "alert" ? { text: escapeMrkdwn(m.text), blocks: alertBlocks(m.text) }
     : m.inert?.length ? { text, blocks: [{ type: "section", text: { type: "mrkdwn", text } }, { type: "actions", elements: m.inert.slice(0, 3).map((t, i) => ({ type: "button", action_id: `inert:${i}`, text: { type: "plain_text", text: String(t).slice(0, 40) } })) }] }
     : { text };
-  return { sent: await postMessage(cfg, payload).catch(() => false) };
+  const sent = await postMessage(cfg, payload).catch(() => false);
+  // The test's own answer says what Slack doesn't carry: its words alone would read as approval delivery too.
+  return { sent, ...(sent && m.inert?.length ? { note: TEST_NOTE } : {}) };
 }

@@ -2931,7 +2931,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/api\/notify\/test$/,
       handle: async (_m, body, who) => {
         if (!who.account.owner) throw new HttpError(403, "only the owner sends a push test");
-        const { transport } = parse(z.object({ transport: z.enum(["channel-telegram", "slack"]) }).strict(), body);
+        // Any channel module: the kernel answers 404 (not set up) for one that isn't an installed channel with a transport.
+        const { transport } = parse(z.object({ transport: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/) }).strict(), body);
         if (!opts.notifyTest) throw new HttpError(503, "the board can't reach the kernel's notify");
         return opts.notifyTest(transport);
       },
