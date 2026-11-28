@@ -36,7 +36,9 @@ const fake = Bun.serve({
     if (u.pathname === "/v1/models") return Response.json({ models: [{ slug: "gpt-6-luna", display_name: "GPT-6 Luna", visibility: "list" }, { slug: "gpt-6.1-sol", display_name: "Sol", visibility: "list" }, { slug: "gpt-6.2-sol", visibility: "list" }, { slug: "hidden", visibility: "hide" }]});
     if (u.pathname === "/v1/responses") {
       const auth = req.headers.get("authorization") ?? "";
-      responses.push({ body: (await req.json()) as Record<string, unknown>, auth });
+      const body = (await req.json()) as Record<string, unknown>;
+      responses.push({ body, auth });
+      if (!Array.isArray(body.input)) return Response.json({ error: { code: "subscription_sharing_unsupported_capability", param: "input" } }, { status: 400 });
       if (auth !== `Bearer ${current}`) return Response.json({ detail: "expired" }, { status: 401 });
       return new Response('data: {"type":"response.completed","response":{}}\n\n', { headers: { "content-type": "text/event-stream" } });
     }
@@ -116,5 +118,6 @@ describe("models-chatgpt", () => {
     expect(c(503, "subscription_sharing_usage_unavailable")?.kind).toBe("unavailable");
     expect(c(401, "subscription_sharing_invalid_user")?.kind).toBe("auth");
     expect(a.classify(500, "oops")).toBeUndefined();
+    expect(a.classify(200, JSON.stringify({ type: "error", code: "subscription_sharing_usage_limit_exceeded" }))).toMatchObject({ kind: "quota", status: 429 });
   });
 });

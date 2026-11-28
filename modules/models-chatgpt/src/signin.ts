@@ -75,11 +75,11 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
       }).catch(() => undefined);
       const j = (await r?.json().catch(() => ({}))) as Record<string, unknown> | undefined;
       if (!r || !r.ok || typeof j?.access_token !== "string" || typeof j.refresh_token !== "string" || typeof j.id_token !== "string") return { ok: false, why: r ? "OpenAI didn't accept the sign-in code. Start again." : "OpenAI couldn't be reached. Try again." };
-      const scopes = String(j.scope ?? q.get("scope") ?? "").split(/[\s+]+/).filter(Boolean);
+      const scopes = String(j.scope ?? "").split(/[\s+]+/).filter(Boolean);
       if (!scopes.includes(DIRECT)) return { ok: false, why: INELIGIBLE };
       const c = claims(j.id_token);
       const aud = [c.aud].flat();
-      if ((c.iss && c.iss !== AUTH) || !aud.includes(client) || Number(c.exp) * 1000 < s.now() || c.nonce !== p.nonce || typeof c.sub !== "string") return { ok: false, why: "OpenAI's answer didn't check out. Start again." };
+      if (c.iss !== AUTH || !aud.includes(client) || !(Number(c.exp) * 1000 > s.now()) || c.nonce !== p.nonce || typeof c.sub !== "string") return { ok: false, why: "OpenAI's answer didn't check out. Start again." };
       const t: TokenSet = {
         client_id: client, ext_agent_host_id: hostId(), access_token: j.access_token, refresh_token: j.refresh_token, id_token: j.id_token,
         expires_at: s.now() + (Number(j.expires_in) || 3600) * 1000, scopes, sub: c.sub,

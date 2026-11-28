@@ -23,7 +23,7 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
   const s: Store = deps;
   const api = o.apiBase ?? RESOURCE;
   const f = o.fetch ?? fetch;
-  let cached: { at: number; list: CatalogModel[] } | undefined;
+  let cached: { at: number; sub: string; list: CatalogModel[] } | undefined;
 
   /** A live access token: refreshed before it expires. */
   async function access(): Promise<string> {
@@ -55,7 +55,8 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
     manageUrl: "https://chatgpt.com/#settings/Usage",
     unready: () => (usable(read(s)) ? undefined : "ChatGPT isn't signed in"),
     async catalog() {
-      if (cached && deps.now() - cached.at < CATALOG_MS) return cached.list;
+      const sub = read(s)?.sub ?? "";
+      if (cached?.sub === sub && deps.now() - cached.at < CATALOG_MS) return cached.list;
       try {
         const res = await send("GET", "/models", undefined, AbortSignal.timeout(20_000));
         if (!res.ok) throw new Error(`the models list answered ${res.status}`);
@@ -65,11 +66,11 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
           const context = Number(m.context_window ?? m.max_context_window) || 272_000;
           return { id, name: typeof m.display_name === "string" && m.display_name ? m.display_name : id, provider: "openai", created: 0, context, output: p.max_output, in: p.in, cached_in: p.cached_in, out: p.out, tools: true, reasoning: true };
         });
-        cached = { at: deps.now(), list };
+        cached = { at: deps.now(), sub, list };
         return list;
       } catch (e) {
         deps.log("chatgpt catalog failed", { err: String((e as Error).message).slice(0, 200) });
-        return cached?.list ?? [];
+        return cached?.sub === sub ? cached.list : []; // never another account's list
       }
     },
     async price(_route: Route, ids) { return { prices: ids.map(priceOf) }; },
@@ -85,32 +86,47 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
       const b: Record<string, unknown> = { ...body };
       for (const k of STRIP) delete b[k];
       // An explicit system message is rejected; a developer message says the same.
+      if (typeof b.input === "string") b.input = [{ role: "user", content: b.input }]; // the preview takes an input array only
       if (Array.isArray(b.input)) b.input = b.input.map((i) => (i && typeof i === "object" && (i as { role?: unknown }).role === "system" ? { ...i, role: "developer" } : i));
       b.store = false;
       b.stream = true;
       return send("POST", "/responses", JSON.stringify(b), signal);
     },
     classify(status, text) {
-      let j: { error?: { code?: unknown; message?: unknown; param?: unknown }; response?: { error?: { code?: unknown; message?: unknown; param?: unknown } } } = {};
+      type E = { code?: unknown; message?: unknown; param?: unknown };
+      let j: E & { error?: E; response?: { error?: E } } = {};
       try { j = JSON.parse(text); } catch {}
-      const e = j.error ?? j.response?.error ?? {};
+      const e = j.error ?? j.response?.error ?? j; // a body, a response.failed event, or an error event with its code on top
+      const at = status >= 400 ? status : undefined; // an in-band failure rides a 200: the kind's own status then
       const kind = errorKind(String(e.code ?? ""));
       const message = String(e.message ?? (text.slice(0, 200) || `ChatGPT answered ${status}`)).slice(0, 500);
-      if (kind) return new ProviderError(kind, message, { status, ...(typeof e.param === "string" ? { param: e.param } : {}) });
+      if (kind) return new ProviderError(kind, message, { ...(at ? { status: at } : {}), ...(typeof e.param === "string" ? { param: e.param } : {}) });
       if (status === 401) return new ProviderError("auth", message, { status });
       if (status === 403) return new ProviderError("ineligible", message, { status });
       if (status === 503) return new ProviderError("unavailable", message, { status });
       return undefined;
     },
     async probe(model) {
-      // The preview rejects max_output_tokens, so the probe is a short prompt read to response.completed.
+      // The preview rejects max_output_tokens, so the probe is a short prompt read to the response.completed event.
       try {
-        const res = await a.invoke("responses", { model, input: "Say OK." }, { signal: AbortSignal.timeout(60_000), headers: {} });
-        const text = await res.text();
-        if (!res.ok) return a.classify(res.status, text) ?? new ProviderError("unavailable", `ChatGPT answered ${res.status}`, { status: res.status });
-        if (/"type"\s*:\s*"response\.completed"/.test(text)) return true;
-        const failed = /data:\s*(\{[^\n]*"type"\s*:\s*"(?:response\.failed|error)"[^\n]*\})/.exec(text)?.[1];
-        return (failed && a.classify(res.status, failed)) || new ProviderError("unavailable", "ChatGPT's answer ended before response.completed");
+        const res = await a.invoke("responses", { model, input: [{ role: "user", content: "Say OK." }] }, { signal: AbortSignal.timeout(60_000), headers: {} });
+        if (!res.ok) return a.classify(res.status, await res.text()) ?? new ProviderError("unavailable", `ChatGPT answered ${res.status}`, { status: res.status });
+        const rd = res.body!.getReader(), dec = new TextDecoder();
+        let buf = "";
+        for (;;) {
+          const { done, value } = await rd.read();
+          if (done) return new ProviderError("unavailable", "ChatGPT's answer ended before response.completed");
+          buf += dec.decode(value, { stream: true });
+          const events = buf.split(/\r?\n\r?\n/);
+          buf = events.pop()!;
+          for (const ev of events) {
+            const data = ev.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
+            let j: { type?: string } = {};
+            try { j = JSON.parse(data); } catch { continue; }
+            if (j.type === "response.completed") { void rd.cancel().catch(() => {}); return true; }
+            if (j.type === "response.failed" || j.type === "error") { void rd.cancel().catch(() => {}); return a.classify(res.status, data) ?? new ProviderError("unavailable", "ChatGPT's answer failed"); }
+          }
+        }
       } catch (e) {
         return new ProviderError("unavailable", `ChatGPT unreachable (${(e as Error).message})`);
       }
