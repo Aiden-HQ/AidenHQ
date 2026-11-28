@@ -31,7 +31,7 @@ Commit, run `aidenhq apply <instance repo> <branch>` (the diff becomes a tiered 
 line: what changes and what it affects. Nothing is live until the card is approved; asked for changes, edit, commit and
 apply again (the new diff replaces the card). On approval the kernel lands that commit on `origin/main` and posts the
 setup output on the task: report it in a line, quoting any failing line. On a conflict, `aidenhq clone <instance repo>`,
-rebase on `origin/main`, apply again. Rollback is a revert commit applied the same way.
+merge `origin/main` in, apply again. Rollback is a revert commit applied the same way.
 
 ## The product repo
 
@@ -41,7 +41,7 @@ handbook fix, dependency or image bump) goes on its own branch, then publish onc
 after a later `product:` bump.
 
 - A rejection returns with its reason: fix what it names and publish again (`write-code` holds the second-rejection stop).
-- Woken on a conflict or a red check behind `main`: `aidenhq clone <product repo>`, rebase on `origin/main`, rerun tests,
+- Woken on a conflict or a red check behind `main`: `aidenhq clone <product repo>`, merge `origin/main` in, rerun tests,
   publish once as skill `publish` says. A merge stopped on a red check: fix and publish again.
 - One task owns each PR branch: work only branches your task made.
 - Image or CVE changes are proven by the PR's `image-scan` check (`gh pr checks`, `gh run view`; no Docker here). It covers lockfiles and pinned base images, not packages a `RUN` step installs: the deployed image's security scan is their evidence.

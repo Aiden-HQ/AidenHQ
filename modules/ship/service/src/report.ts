@@ -6,11 +6,15 @@
 export const MARKER = "<!-- aidenhq-ship -->";
 
 /** The line that acknowledges a member's explicit hand-off (the `ship` label or a `/ship` comment). */
-export const ACK = "Ship has this PR: it will rebase, fix CI and review comments, and merge when ready.";
+export const ACK = "Ship has this PR: it will merge the base branch in when needed, fix CI and review comments, and merge when ready.";
 
 const FIXED = {
   /** Ship is working, or waiting on something that needs no one. */
   active: ACK,
+  /** A conflict with the base branch: Ship's repair, or the Engineer it hands what that leaves, is on it. */
+  conflict: "Resolving a conflict with the base branch.",
+  /** A required check is red: Ship's task is fixing it. */
+  fixing_ci: "Fixing a failing required check.",
   /** Code review's findings are open: Ship's task fixes or answers them. */
   findings: "Waiting for review findings to be fixed or answered.",
   review: "Waiting for a required review.",
@@ -42,7 +46,7 @@ export function say(f: Facts): { text: string; act: boolean } {
 export const HOLD = {
   cap: "Ship stopped: it reached its limit of tries on this PR. A new commit lets it continue; otherwise a person takes it from here.",
   settings: (what: string) => `Ship can't ${what} here: this repo's Ship settings don't allow it. A person does it, or changes the repo's Ship settings.`,
-  noEdits: "Ship can't push to this fork's branch. The contributor can allow edits by maintainers, or rebase and fix it themselves.",
+  noEdits: "Ship can't push to this fork's branch. The contributor can allow edits by maintainers, or merge the base branch in and fix it themselves.",
   github: "GitHub refused to update this branch. A person updates or fixes it.",
   pushPartial: "Only part of Ship's fix for this PR went through, so the branch holds only part of it. A person finishes or reverts it.",
   pushRefused: (why: string) => `Ship's fix for this PR didn't go through (${why.replace(/[\r\n]+/g, " ")}). A person pushes the fix, or changes the rule that refused it.`,
