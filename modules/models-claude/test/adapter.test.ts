@@ -146,6 +146,9 @@ test("limit prefix is quota", async () => {
   assert.equal(kindOf("You've hit your weekly limit"), "quota");
   assert.equal(kindOf("You've hit your Opus limit"), "quota");
   assert.equal(kindOf("Request rejected (429) · overloaded"), "unavailable");
+  assert.equal(kindOf("You're out of extra usage · resets 3am"), "quota");
+  assert.equal(kindOf("Server is temporarily limiting requests"), "unavailable");
+  assert.notEqual(kindOf("The weekly limit on uploads was raised; your session limit applies"), "quota", "prose that mentions a limit is no plan limit");
   assert.equal(kindOf("Not logged in · Please run /login"), "auth");
   assert.equal((await call(a, { model: "haiku", input: "x" })).status, 400, "haiku is not offered");
   assert.equal(await a.price("responses", ["haiku"]).then((p) => "missing" in p), true);

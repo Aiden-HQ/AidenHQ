@@ -410,8 +410,9 @@ const jobControl = {
    * none). Its lease is its time limit: a kernel that dies mid-run leaves nothing behind. The kernel runs the command itself
    * (docker exec) and ends it with /job/release.
    */
-  async "/check"({ check, image: imageName, workspace, out, readOnly, token, timeoutMs }: { check: string; image: unknown; workspace: string; out: string; readOnly?: boolean; token?: string | null; timeoutMs: unknown }, { kernel = false }: { kernel?: boolean } = {}) {
+  async "/check"({ check, image: imageName, workspace, out, readOnly, token, timeoutMs, claudeLogin }: { check: string; image: unknown; workspace: string; out: string; readOnly?: boolean; token?: string | null; timeoutMs: unknown; claudeLogin?: unknown }, { kernel = false }: { kernel?: boolean } = {}) {
     if (!kernel) throw fail(403, "check boxes are the kernel's");
+    if (claudeLogin !== undefined) throw fail(400, "a check box never gets the Claude login (it runs on a change's snapshot): its Claude calls go through the gateway");
     if (typeof check !== "string" || !/^c-[0-9a-f]{16}$/.test(check)) throw fail(400, "check is the kernel's check id");
     if (token != null && (typeof token !== "string" || !token.startsWith("ahqj_") || /\s/.test(token))) throw fail(400, "a check's token is the kernel's (ahqj_)");
     const ms = Number(timeoutMs);

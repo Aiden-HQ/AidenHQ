@@ -32,10 +32,14 @@ export const PICKS: Picks = {
 const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 const effortOf = (e: unknown) => (e === "minimal" || e === "none" ? "low" : typeof e === "string" && EFFORTS.has(e) ? e : undefined);
 
-/** claude's own words for a failure → its kind (documented message prefixes; anything else passes and is tried again). */
+/**
+ * Claude Code's own error or result text for a failed call (never model output) → its kind, by its documented prefixes at
+ * the start of the text; anything else passes and is tried again.
+ */
 export function kindOf(text: string): ErrorKind {
-  if (/You've hit your\b|\b(session|weekly|Opus|usage) limit\b/i.test(text)) return "quota";
-  if (/Request rejected \(429\)|overloaded|rate.?limit/i.test(text)) return "unavailable";
+  const t = text.trim();
+  if (/^You've hit your (session|weekly|Opus|Sonnet) limit|^You've hit your limit|^You're out of extra usage/.test(t)) return "quota";
+  if (/^Request rejected \(429\)|^Server is temporarily limiting requests/.test(t)) return "unavailable";
   if (/Not logged in|Invalid API key|\/login\b|OAuth token (has )?(expired|revoked)|invalid_grant|authentication_error/i.test(text)) return "auth";
   if (/\bmodel\b.{0,60}\b(not (available|found|supported)|isn't available|invalid)|invalid model/i.test(text)) return "unsupported";
   return "unavailable";
@@ -79,7 +83,8 @@ async function drive(p: Proc, content: Block[], o: { signal: AbortSignal; end: n
     if (why) throw new ProviderError("unavailable", why);
     if (!p.exited) await new Promise((ok) => { p.child.once("exit", ok); setTimeout(ok, 5000).unref(); });
     if (!result || result.is_error || result.subtype !== "success") {
-      const said = typeof result?.result === "string" && result.result ? result.result : Array.isArray(result?.errors) ? (result!.errors as unknown[]).join("; ") : "";
+      // Only Claude Code's own error text: an error result's, its errors list, or stderr (a success result's text is the model's).
+      const said = result?.is_error && typeof result.result === "string" && result.result ? result.result : Array.isArray(result?.errors) ? (result!.errors as unknown[]).join("; ") : "";
       const why = (said || p.stderr.trim() || `claude exited with ${p.child.exitCode ?? "a signal"}`).slice(0, 1000);
       const kind = kindOf(why);
       throw new ProviderError(kind, `Claude: ${why}`, kind === "quota" && resetAt ? { resetAt } : {});
