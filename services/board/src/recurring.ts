@@ -8,7 +8,7 @@ import type { Issue, Label, Paperclip, Routine } from "./paperclip.js";
 import type { Recurring, Store } from "./store.js";
 import type { TimeFormat } from "./clock.js";
 import { legacyCron } from "./legacy-cadence.js";
-import { describeCron, isRefusal, parseSchedule, refusalText } from "./schedule.js";
+import { DEFAULT_TIME, describeCron, isRefusal, parseSchedule, refusalText } from "./schedule.js";
 
 export const RECURRING_LABEL = "recurring";
 /** Title prefix of a board-made routine: setup (scripts/retire-agents.ts) leaves routines with it alone. */
@@ -33,9 +33,6 @@ export const RecurringSchema = z.discriminatedUnion("action", [
 export const OwnerWordsSchema = z.object({ comment_id: z.string().min(1).max(100) }).strict();
 
 // ------------------------------------------------------------------ schedule
-
-/** The time a repeat runs at when the owner names none (the task tools' `schedule` promises 07:00). */
-export const DEFAULT_TIME = 7 * 60;
 
 /** A schedule's text as cron lines and words, or a 400 that names the reason and gives two examples that work. */
 export function scheduleOf(text: string, fmt: TimeFormat): { crons: string[]; words: string } {

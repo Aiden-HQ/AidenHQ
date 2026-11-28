@@ -2,7 +2,7 @@
 // found inside a chat message.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, minGapInstant, nextRuns, parseSchedule } from "../../services/shared/schedule.ts";
+import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, minGapOf, nextRuns, parseSchedule } from "../../services/shared/schedule.ts";
 
 const crons = (text: string) => {
   const p = parseSchedule(text);
@@ -124,10 +124,46 @@ test("a quote, a typographic apostrophe and a dotted meridiem in a chat message"
   assert.equal(findSchedule("I'll send 'em a digest every weekday at 8")?.text, "every weekday at 8");
 });
 
-test("the gap between schedules is measured on instants across zones", () => {
-  // 09:00 UTC and 18:05 Asia/Tokyo fire 5 minutes apart, though their clock times are 9 hours apart.
-  const gap = minGapInstant(["0 9 * * *", "5 18 * * *"], ["UTC", "Asia/Tokyo"], new Date("2026-11-01T00:00:00Z"));
-  assert.equal(gap, 5);
-  // One zone keeps the cheap clock comparison.
-  assert.equal(minGapInstant(["0 9 * * *", "0 18 * * *"], ["UTC", "UTC"], new Date("2026-11-01T00:00:00Z")), 540);
+test("a qualifier the grammar can't say refuses the whole match, never a broader schedule", () => {
+  for (const m of ["every weekday at 8am Pacific time, summarise my PRs", "summarise my PRs every Monday at 9, only in December", "every day at 8 unless it's a holiday", "every day at 9 in the evening"]) assert.equal(findSchedule(m), null, m);
+  assert.equal(findSchedule("summarise my PRs every weekday at 8am and send me the list")?.text, "every weekday at 8am");
+  // An instruction for the run is not a qualifier, even one opening with a conditional word: only a narrowed time scope refuses.
+  for (const m of [
+    "every weekday at 8am, while keeping the report brief",
+    "every weekday at 8am, while I'm at work",
+    "summarise my PRs every weekday at 8am, if anything changed",
+    "every weekday at 8am, once the report is ready",
+    "every weekday at 8am, when I get in",
+  ]) assert.equal(findSchedule(m)?.text, "every weekday at 8am", m);
+  // A conditional that narrows the schedule itself still refuses the whole match, with or without "only".
+  for (const m of [
+    "every weekday at 8am, when it's a holiday",
+    "every day at 8 while it's winter",
+    "every Monday at 9 if it's the last Monday",
+    "every weekday at 8am, only when it's a holiday",
+    "every weekday at 8am, only if it's a holiday",
+  ]) assert.equal(findSchedule(m), null, m);
+  assert.equal(findSchedule("every weekday at 8am, only when I get in")?.text, "every weekday at 8am", "an instruction that only starts with \"only when\" is not a qualifier");
+});
+
+test("'8am or 9am' is ambiguous and refused; a weekday list with a repeat is not every day", () => {
+  assert.ok(isRefusal(parseSchedule("every day at 8am or 9am")));
+  assert.equal(findSchedule("every day at 8am or 9am"), null);
+  assert.equal(findSchedule("Send me a report on Monday or Friday at 9am"), null, "the second alternative alone is not the owner's choice");
+  assert.equal(findSchedule("every weekday at 8am, only include open PRs")?.text, "every weekday at 8am", "an instruction for the run is not a qualifier");
+  assert.deepEqual(crons("Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Monday at 9"), ["0 9 * * 1-6"]);
+  assert.deepEqual(crons("every Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Sunday at 9"), ["0 9 * * *"]);
+});
+
+test("partial matches refuse: repeats the grammar can't say, dotted meridiems, places, and triggers at the same moment", () => {
+  assert.equal(findSchedule("every 2 weeks on Monday at 9"), null);
+  assert.equal(findSchedule("Mondays at 8 a.m. and 8:05 a.m."), null, "the second time is part of the schedule, not a new sentence");
+  assert.equal(findSchedule("every weekday at 5 p.m. Then summarise")?.text, "every weekday at 5 p.m");
+  assert.equal(findSchedule("every weekday at 9 in London"), null);
+  assert.equal(findSchedule("every weekday at 9 in New York, summarise"), null);
+  assert.equal(findSchedule("every weekday at 9 in Slack")?.text, "every weekday at 9");
+  assert.equal(findSchedule("every weekday at 9 in Outlook, summarise my inbox")?.text, "every weekday at 9");
+  assert.equal(minGapOf(["0 8 * * 1-5", "0 8 * * 1"]), 0, "two triggers on the same instant");
+  assert.equal(minGapOf(["0 8 * * 1", "0 8 * * 5"]), 1440, "the same time on different days is no collision");
+  assert.equal(minGapOf(["0 9 30 * *", "0 9 * 2 *"]), 1440, "February has no 30th");
 });
