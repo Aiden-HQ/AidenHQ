@@ -2510,6 +2510,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/api\/library\/install$/,
       handle: async (_m, body) => {
         const b = parse(InstallSchema.omit({ kind: true }), body);
+        // Every required need connected (the Library's one readiness rule), checked here as well as in the dialog: never an
+        // installed routine that fails every run.
+        const row = browseModules(readSources(settingsFiles()).catalog, "", "", await connectedOf()).modules.find((r) => r.id === b.entry);
+        const missing = (row?.needs ?? []).filter((n) => !n.optional && !n.connected).map((n) => n.title ?? n.module);
+        if (missing.length) throw new HttpError(422, `Connect ${missing.join(" and ")} first: ${b.entry} reads from ${missing.length > 1 ? "them" : "it"}.`);
         return library.install(b.entry, b.digest, b.settings).catch((e) => { throw e instanceof InstallBusy ? new HttpError(429, e.message) : e; });
       },
     },

@@ -24,7 +24,7 @@ writeFileSync(
     routines: { digest: { title: "Digest" } },
   }),
 );
-writeFileSync(join(dir, "modules.json"), JSON.stringify([{ name: "github", enabled: true, settings: { maintainer_repos: { default: [], entry: "repo", pattern: "^[\\w.-]+/[\\w.-]+$" } } }, { name: "glean", enabled: true, settings: { glean_mcp_url: { default: "", type: "url", host: "*.glean.com" } } }, { name: "core", enabled: true, settings: { grading: { default: "on", values: ["on", "off"] }, ignore_repos: { default: [], pattern: "^[\\w.-]+/[\\w.-]+$" }, http_port: { min: 1, max: 65_535, whole: true } } }, { name: "kernel", enabled: true, settings: { spend_day_usd: { default: 50, min: 0, max: 100_000, exclusiveMin: true }, computers_max: { default: 8, min: 1, max: 64, whole: true } } }]));
+writeFileSync(join(dir, "modules.json"), JSON.stringify([{ name: "github", enabled: true, settings: { maintainer_repos: { default: [], entry: "repo", pattern: "^[\\w.-]+/[\\w.-]+$" } } }, { name: "glean", enabled: true, settings: { glean_mcp_url: { default: "", type: "url", host: "*.glean.com" } } }, { name: "core", enabled: true, settings: { grading: { default: "on", values: ["on", "off"] }, ignore_repos: { default: [], pattern: "^[\\w.-]+/[\\w.-]+$" }, http_port: { min: 1, max: 65_535, whole: true } } }, { name: "pr-digest", kind: "recipe", needs: ["jira", "slack?"], enabled: false, browse: true, marketplace: "library", tier: "community" }, { name: "kernel", enabled: true, settings: { spend_day_usd: { default: 50, min: 0, max: 100_000, exclusiveMin: true }, computers_max: { default: 8, min: 1, max: 64, whole: true } } }]));
 process.env.BOARD_PAPERCLIP_CONFIG = join(dir, "paperclip.yaml");
 process.env.BOARD_MODULES_FILE = join(dir, "modules.json");
 writeFileSync(join(dir, "grants.json"), JSON.stringify({ agents: { pe: { key: "fleet-engineer", roles: ["platform-engineer"], tools: {} } } }));
@@ -124,6 +124,21 @@ describe("POST /api/settings/change", () => {
     records.validate = was;
     expect(r).toMatchObject({ status: 422, body: { error: "glean_mcp_url: that workspace isn't reachable", errors: [{ field: "glean_mcp_url", message: "that workspace isn't reachable" }] } });
     expect(asked).toEqual([["glean", { glean_mcp_url: "https://acme-be.glean.com/mcp/default" }]]);
+    expect(created).toHaveLength(before);
+  });
+
+  it("refuses a Library install whose required needs aren't connected, whatever the dialog showed", async () => {
+    const before = created.length;
+    const r = await new Promise<{ status: number; body: any }>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, method: "POST", path: "/api/library/install", headers: { host: "localhost:3120", "content-type": "application/json", "x-aidenhq-board": "1" } }, (res) => {
+        let out = "";
+        res.on("data", (c) => (out += c));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: out ? JSON.parse(out) : null }));
+      });
+      req.on("error", reject);
+      req.end(JSON.stringify({ entry: "pr-digest@library", digest: "0".repeat(64) }));
+    });
+    expect(r).toMatchObject({ status: 422, body: { error: "Connect jira first: pr-digest@library reads from it." } });
     expect(created).toHaveLength(before);
   });
 

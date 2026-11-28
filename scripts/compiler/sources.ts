@@ -333,18 +333,29 @@ export function changedFiles(a: Where, b: Where, f: Fetch): string[] {
   return out.split("\n").filter(Boolean).map((p) => (b.path ? p.slice(b.path.length + 1) : p));
 }
 
+/** A per-module pin: its commit and, when the install saved it, the source it was installed from (`{ url, path }`). */
+export type Pin = { name: string; marketplace: string; sha: string; source?: { url: string; path: string } };
 /**
- * Per-module pins (`modules: - { id, sha }`): the module's folder, as its marketplace names it, read at that commit of the
- * same repository instead of the marketplace's pin. Every other module keeps following its marketplace. Not with a fork.
+ * Per-module pins (`modules: - { id, sha, source? }`): the module's folder read at that commit instead of the marketplace's pin.
+ * `source` (written by a Library install) is the folder it was installed from, so an installed module keeps compiling from its
+ * own tuple whatever the listing says later; without it, the folder is the one its marketplace names now. Every other module
+ * keeps following its marketplace. Not with a fork.
  */
-export function pinsOf(instance: Dict): { name: string; marketplace: string; sha: string }[] {
-  const out: { name: string; marketplace: string; sha: string }[] = [];
+export function pinsOf(instance: Dict): Pin[] {
+  const out: Pin[] = [];
   for (const m of Array.isArray(instance.modules) ? instance.modules : []) {
     if (!isMap(m) || m.sha == null) continue;
     const [name, mkt] = String(m.id).split("@");
-    if (!SHA.test(String(m.sha))) throw new Error(`instance.yaml modules: ${name}: sha must be a 40-character commit`);
-    if (m.fork != null) throw new Error(`instance.yaml modules: ${name}: a fork and a sha can't both be set`);
-    out.push({ name: name!, marketplace: mkt || OFFICIAL, sha: String(m.sha) });
+    const where = `instance.yaml modules: ${name}`;
+    if (!SHA.test(String(m.sha))) throw new Error(`${where}: sha must be a 40-character commit`);
+    if (m.fork != null) throw new Error(`${where}: a fork and a sha can't both be set`);
+    let source: Pin["source"];
+    if (m.source != null) {
+      if (!isMap(m.source) || !mkt || mkt === OFFICIAL) throw new Error(`${where}: source is { url, path } of a third-party module (name@marketplace)`);
+      const path = m.source.path == null || m.source.path === "" ? "" : relPath(m.source.path, where);
+      source = { url: remoteOf({ source: "url", url: m.source.url }, where, m.sha).url, path };
+    }
+    out.push({ name: name!, marketplace: mkt || OFFICIAL, sha: String(m.sha), ...(source ? { source } : {}) });
   }
   return out;
 }
@@ -393,23 +404,33 @@ export function remoteModules(instance: Dict, f: Fetch & { parse: (s: string) =>
     const entries = marketplaceEntries(JSON.parse(readFileSync(file, "utf8")), `marketplace ${mkt}`, isLibrary(at));
     for (const name of names) {
       const e = entries.find((x) => x.name === name);
-      if (!e) throw new Error(`marketplace ${mkt} lists no module ${name}`);
       const fork = forks.find((x) => x.target === name);
       const pin = pins.find((x) => x.name === name && x.marketplace === mkt);
-      const source = sourceOf(e.source, `marketplace ${mkt}: ${name}`, at);
-      const listed = { ...source, ...(pin ? { sha: pin.sha } : {}) };
+      // An install's own tuple (a pin with its source) stays put: the listing only decides its tier, and may have dropped it.
+      if (!e && !pin?.source) throw new Error(`marketplace ${mkt} lists no module ${name}`);
+      const source = e ? sourceOf(e.source, `marketplace ${mkt}: ${name}`, at) : undefined;
+      const listed = pin?.source ? pinnedAt(pin as Required<Pin>, at, `instance.yaml modules: ${name}`) : { ...source!, ...(pin ? { sha: pin.sha } : {}) };
       const w = fork ? onFork(listed, fork, f) : listed;
       // The index's tier holds only for exactly the tuple it lists (no fork, no pin elsewhere); anything else is unlisted.
-      const tier: Tier = e.listed && !fork && w.sha === source.sha ? e.listed.tier : "unlisted";
+      const tier: Tier = e?.listed && source && !fork && w.url === source.url && w.path === source.path && w.sha === source.sha ? e.listed.tier : "unlisted";
       const root = checkout(w, f);
       if (!existsSync(join(root, "module.yaml"))) throw new Error(`${name}@${mkt}: no module.yaml at ${w.url}@${w.sha}${w.path ? `:${w.path}` : ""}`);
       const def = (f.parse(readFileSync(join(root, "module.yaml"), "utf8")) ?? {}) as Dict;
       if (def.name !== name) throw new Error(`${name}@${mkt}: module.yaml name is ${String(def.name)}, expected ${name}`);
       def.isolation ??= "untrusted";
-      out.push({ name, marketplace: mkt, market: at, at: w, root, def, tier, ...(e.listed?.author && tier !== "unlisted" ? { author: e.listed.author } : {}), ...(fork ? { fork } : {}) });
+      out.push({ name, marketplace: mkt, market: at, at: w, root, def, tier, ...(e?.listed?.author && tier !== "unlisted" ? { author: e.listed.author } : {}), ...(fork ? { fork } : {}) });
     }
   }
   return out;
+}
+
+/**
+ * A pin's saved source as a Where. In the marketplace's own repository it keeps that marketplace's `owned` (as a relative listing
+ * does); anywhere else it is a third-party source, held to the same hosts a marketplace.json may name.
+ */
+function pinnedAt(pin: Required<Pin>, market: Where, where: string): Where {
+  if (pin.source.url === market.url) return { url: market.url, path: pin.source.path, sha: pin.sha, ...(market.owned ? { owned: true } : {}) };
+  return sourceOf(pin.source.path ? { source: "git-subdir", url: pin.source.url, path: pin.source.path } : { source: "url", url: pin.source.url }, where, undefined, pin.sha);
 }
 
 /** One teammate of a browsable module, as the catalog lists it (`department` is the agent's department id). */

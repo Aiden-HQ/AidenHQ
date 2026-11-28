@@ -71,3 +71,15 @@ test("an empty index still lists the library marketplace (the kernel row's marke
   assert.ok(!out.catalog.some((x: { marketplace?: string }) => x.marketplace === "library"));
   assert.ok(readFileSync(join(index, "library/marketplace.json"), "utf8").includes("[]"));
 });
+
+test("an install pinned with its source keeps compiling at its own commit after an index bump or a removal", () => {
+  const installed = [{ id: "twin@library", sha: community, source: { url: LIBRARY_URL, path: "library/twin" } }];
+  for (const [index, why] of [[verified, "the index lists a newer commit"], [empty, "the index dropped it"]] as const) {
+    const twin = twinOf(compile(product(index), instance(installed), { fetch: fetch() }));
+    assert.deepEqual([(twin.at as { sha: string }).sha, twin.tier, twin.author], [community, "unlisted", undefined], why);
+  }
+  // At the commit and source the index lists, it is the index's tier again.
+  assert.equal(twinOf(compile(product(community), instance(installed), { fetch: fetch() })).tier, "community");
+  // A pin with no saved source still reads its folder from the listing, so a removal fails loudly.
+  assert.throws(() => compile(product(empty), instance([{ id: "twin@library", sha: community }]), { fetch: fetch() }), /lists no module twin/);
+});

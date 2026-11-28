@@ -72,3 +72,13 @@ test("a recipe's plan lists exactly its declared tools; a moved plan is 409; the
   assert.deepEqual((filed[0] as any).owner, { account: "acct-1", via: "save" });
   assert.ok(readFileSync(join(inst, "instance.yaml"), "utf8").includes("core"));
 });
+
+test("a required setting instance.yaml already sets is not asked again", async () => {
+  const { sc, inst } = setup();
+  const y = YAML.parse(readFileSync(join(inst, "instance.yaml"), "utf8"));
+  writeFileSync(join(inst, "instance.yaml"), YAML.stringify({ ...y, settings: { ...y.settings, digest_project: "WOR" } }));
+  const asked = (await sc.libraryPlan("digest")) as any;
+  assert.deepEqual([asked.needsSettings, asked.settingsNeeded.map((x: any) => x.key)], [true, ["digest_days"]]);
+  const plan = (await sc.libraryPlan("digest", { digest_days: 2 })) as any;
+  assert.deepEqual([plan.needsSettings, plan.settingsNeeded.map((x: any) => x.key)], [undefined, ["digest_days"]]);
+});
