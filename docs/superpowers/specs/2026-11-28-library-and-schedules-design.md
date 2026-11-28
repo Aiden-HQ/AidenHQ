@@ -47,6 +47,7 @@ asked once their tools are connected.
 - **Discovery (owner): Aiden suggests in chat.** There's a library page in the board, and Aiden offers two or three
   fitting recipes once, in chat, after a connection is set up. He answers "what can you do?" from the library. No Home box.
 - **Minimum interval (owner): 15 minutes.**
+- **Recipe scope (owner): each recipe run gets only the tools its recipe declares** (agent grants ∩ declared).
 - **Verified (owner): AI audit plus a member stamp.** A deep AI security audit of the exact sha must pass, then an
   Aiden-HQ member applies the `verified` label on the index PR. That's one human look per entry version, not per install.
 
@@ -193,6 +194,13 @@ routines:
 
 **Where the official ones live (call, per Codex).** `modules/<name>/` like every module; `kind: recipe` is what the
 Library filters on, so no loader change. They are not in the default `bundle`, so a user picks them.
+
+**Scoped runs (owner, 2026-11-28: "Scope each run").** A recipe declares the tools its run uses, in the agent grant
+shape: `uses: { github: read, owner-channel: [notify_owner] }`. Compile writes them into the agent's grants entry under
+that routine (`routines.<key>.tools`, beside the per-routine `model` it already carries), and the kernel proxy
+(`kernel/src/proxy.ts` `toolsFor`) gives a run of that routine only the agent's grants ∩ the declared tools. A declared
+tool the agent lacks fails compile naming it. The permission card shows the declared tools, which are then exactly what
+the run can do. Community recipes may declare anything (owner: full permission), shown with the warnings.
 
 **Needs.** "Connected" is the setup page's one completion rule (`flowDone` in `services/board/src/setup-flows.ts`) for the
 needed module. The Library shows each need as connected or not. **Install is enabled only when every required need is
