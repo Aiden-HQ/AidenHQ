@@ -318,7 +318,7 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
     const changed = r.rec !== a!.action;
     a = { ...a!, ...(r.rec ? { action: r.rec } : {}), ...(r.did ? { did: [...(a!.did ?? []), r.did] } : {}) };
     if (r.go === "waiting") return "nothing";
-    if (r.go === "started") { await save({ kind: "active" }); return "acted"; }
+    if (r.go === "started") { await save({ kind: stage === "conflict" ? "conflict" : "active" }); return "acted"; }
     if (r.go === "failed" && stage === "before_merge") return hold(`the repo's before_merge steps didn't pass (${a.action?.why ?? "failed"})`, HOLD.steps);
     if (changed) d.state.put(a);
   }
