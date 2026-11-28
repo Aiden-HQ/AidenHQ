@@ -113,7 +113,7 @@ const normalizeRepo = (s: string) => {
   return `${m[1]}/${m[2]}`.toLowerCase();
 };
 
-const withLabel = (issue: Issue, label: Label | undefined, on: boolean) => {
+export const withLabel = (issue: Issue, label: Label | undefined, on: boolean) => {
   const ids = issue.labelIds ?? (issue.labels ?? []).map((l) => l.id);
   if (!label) return undefined;
   const has = ids.includes(label.id);

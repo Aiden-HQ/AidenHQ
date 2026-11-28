@@ -19,7 +19,7 @@ import { liveActivity, type SessionSources } from "./live-activity.js";
 import { cachedActivity, lastRunsOf, liveRunsOf, makeRuns, pastRunsOf, type LiveRun, type Work } from "./runs.js";
 import { agentsView, roster, runTasks, workingOn, type RunContext, type TaskRef, type Working } from "./activity.js";
 import { type TimeFormat, timeFormatOf } from "./clock.js";
-import { OwnerWordsSchema, ROUTINE_PREFIX, RecurringSchema, change as recurringChange_, changeRecurring, exclusive, recurringView } from "./recurring.js";
+import { OwnerWordsSchema, ROUTINE_PREFIX, RecurringSchema, change as recurringChange_, changeRecurring, exclusive, recurringView, withLabel } from "./recurring.js";
 import { findSchedule } from "./schedule.js";
 import { ScheduleSchema, scheduleMove } from "./scheduled-moves.js";
 import { moveStale, staleTasks } from "./stale.js";
@@ -1287,6 +1287,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     await exclusive(issue.id, async () => {
       if (store.meta(bound)) return;
       if (!store.recurring(issue.id)) await recurringChange_(pc, store, { me: ctx.me, labels: ctx.labels, assistant: ctx.assignees.find((a) => a.kind === "assistant")?.key }, issue, { action: "set", schedule: text, repos: [] }, opts.timezone, timeFormat(), log);
+      // The label write is the last step of a set: a retry finishes it when an earlier attempt failed there.
+      const mark = ctx.labels.find((l) => l.name === "recurring");
+      const ids = withLabel(issue, mark, true);
+      if (ids) await pc.updateIssue(issue.id, { labelIds: ids });
       store.setMeta(bound, issue.id);
     });
     const have = store.recurring(issue.id);

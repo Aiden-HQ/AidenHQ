@@ -75,6 +75,7 @@ test("a schedule inside a chat message", () => {
   assert.equal(findSchedule("summarise every PR"), null);
   assert.equal(findSchedule("Every weekday at 8. On each run, summarise my PRs.")?.text, "Every weekday at 8");
   assert.equal(findSchedule("every weekday at 8\non Fridays too")?.text, "every weekday at 8");
+  assert.equal(findSchedule("every weekday at 8am\nand 8:05am"), null);
   assert.equal(findSchedule("every other Monday at 9"), null, "never the shorter weekly schedule");
   assert.equal(findSchedule("every weekday at 8am and 8:05am"), null, "never the first time alone");
   assert.equal(findSchedule("every weekday at 8 and summarise my PRs")?.text, "every weekday at 8");

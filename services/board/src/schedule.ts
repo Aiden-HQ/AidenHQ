@@ -419,8 +419,10 @@ export function findSchedule(message: string, fmt: ClockFormat = "12h"): { text:
       // A schedule cut short by one the parser refuses ("every other Monday at 9", "at 8am and 8:05am") is that refusal, never the shorter one.
       // The next words continue it only within the same sentence and line.
       const gap = j < tokens.length ? body.slice(tokens[j - 1]!.at + tokens[j - 1]!.word.length, tokens[j]!.at) : "";
-      const sameSentence = !/[\n]/.test(gap) && !/[.;!?]$/.test(tokens[j - 1]!.word);
-      if ((sameSentence && continues(tokens.slice(j, j + 2).map(word))) || tokens.slice(Math.max(0, i - 2), i).some((t) => /^(?:other|alternate|alternating|last)$/.test(word(t)))) return null;
+      const next = tokens.slice(j, j + 2).map(word);
+      // After a sentence end nothing continues it; after a line break only an explicit "and <time or day>" does.
+      const goesOn = /[.;!?]$/.test(tokens[j - 1]!.word) ? false : /[\n]/.test(gap) ? /^(?:and|or|&)$/.test(next[0] ?? "") && continues(next) : continues(next);
+      if (goesOn || tokens.slice(Math.max(0, i - 2), i).some((t) => /^(?:other|alternate|alternating|last)$/.test(word(t)))) return null;
       const before = body.slice(0, tokens[i]!.at);
       const clause = before.split(/[.;!?\n]|\bbut\b/i).at(-1) ?? "";
       if (NEGATION.test(clause)) return null;
