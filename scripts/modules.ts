@@ -49,7 +49,7 @@ const SETTING = /\$\{settings\.([A-Za-z0-9_]+)\}/g;
 // Local modules (the instance repo's modules/<name>/: module.yaml, agents/<key>/AGENTS.md, skills/): the owner's and the
 // agents' own. A closed allowlist of manifest keys (no roles, services, connections, apps or privileged), the fields one of
 // their agents may set (identity included: a local AGENTS.md has no frontmatter), and the fields one of their routines may set.
-export const LOCAL_MODULE_KEYS = ["name", "description", "agents", "routines", "kind", "needs", "uses", "group", "sample"];
+export const LOCAL_MODULE_KEYS = ["name", "description", "agents", "routines", "kind", "needs", "uses", "web_search", "group", "sample"];
 /** Team's own pages under #/team/ (the board's parseRoute): no teammate takes one of these keys. */
 const TEAM_PAGES = new Set(["hire", "agents", "modules", "m"]);
 const LOCAL_AGENT_FIELDS = ["name", "description", "reports_to", "model", "reasoning_effort", "timeout_sec", "connections", "max_parallel", "image", "heartbeat", "web_search", "graded", "department", "chat", "skills", "profile", "teammate"];
@@ -220,7 +220,7 @@ export function grantEntry(key: string, a: Obj, routines: Obj = {}) {
   return {
     name: a.name, models, graded: a.graded === true, ...(a.jobcaps?.length ? { jobcaps: a.jobcaps } : {}), ...(a.feedback_for ? { feedback_for: a.feedback_for } : {}),
     profile: a.profile ?? "crew", ...(a.reports_to ? { reports_to: a.reports_to } : {}), ...(a.engine ? { engine: a.engine } : {}), ...(a.engines ? { engines: a.engines } : {}), ...(a.model ? { model: a.model.replace(/^openrouter\//, "") } : {}), ...(a.reasoning_effort ? { effort: a.reasoning_effort } : {}),
-    max_parallel: a.max_parallel ?? 1, ...(a.web_search ? { web_search: a.web_search } : {}), ...(own.length ? { routines: Object.fromEntries(own.map(([k, r]) => [k, { ...(r.model ? { model: r.model.replace(/^openrouter\//, "") } : {}), ...(r.reasoning_effort ? { effort: r.reasoning_effort } : {}), ...(r.tools ? { tools: r.tools } : {}) }])) } : {}),
+    max_parallel: a.max_parallel ?? 1, ...(a.web_search ? { web_search: a.web_search } : {}), ...(own.length ? { routines: Object.fromEntries(own.map(([k, r]) => [k, { ...(r.model ? { model: r.model.replace(/^openrouter\//, "") } : {}), ...(r.reasoning_effort ? { effort: r.reasoning_effort } : {}), ...(r.tools ? { tools: r.tools, ...(r.web ? { web: true } : {}) } : {}) }])) } : {}),
     // Teams (expandTeams): the team record's members and routing weights; a member's team record key and repo preferences.
     ...(a.team ? { team: { name: a.team.name, members: a.team.members, weights: a.team.weights } } : {}),
     ...(a.member_of !== undefined ? { member_of: a.member_of, repos: a.repos ?? [] } : {}),
@@ -235,13 +235,14 @@ const MODULE_KINDS = ["recipe"];
 /**
  * A recipe (module.yaml `kind: recipe`): exactly one routine and nothing else of its own (no agents, services, apps or
  * connections), the connection modules it needs (`needs`, `name?` optional), the tools its run calls (`uses`, in the agent grant
- * shape: `connection: read | [tools]`, `connection?` optional), its Library group and a sample of what it sends (required on
- * official). The routine runs as an existing agent, with only those tools (recipeTools, the kernel's admission).
+ * shape: `connection: read | [tools]`, `connection?` optional), whether its run searches the web (`web_search: true`; none
+ * otherwise, whatever its agent may), its Library group and a sample of what it sends (required on official). The routine runs
+ * as an existing agent, with only those tools (recipeTools, the kernel's admission).
  */
 export function recipeShape(name: string, def: Obj, tier: string) {
   const at = `module ${name}`;
   if (def.kind == null) {
-    for (const k of ["needs", "uses", "group", "sample"]) if (def[k] != null) fail(`${at}: ${k} is a recipe's (kind: recipe)`);
+    for (const k of ["needs", "uses", "web_search", "group", "sample"]) if (def[k] != null) fail(`${at}: ${k} is a recipe's (kind: recipe)`);
     return;
   }
   if (!MODULE_KINDS.includes(def.kind)) fail(`${at}: kind is recipe, or absent for a module`);
@@ -254,6 +255,7 @@ export function recipeShape(name: string, def: Obj, tier: string) {
     if (!/^[a-z0-9][a-z0-9_-]*\??$/.test(c)) fail(`${at}: uses: ${c} isn't a connection name`);
     if (g !== "read" && !(Array.isArray(g) && g.length && g.every((t) => typeof t === "string" && /^[\w.-]{1,100}$/.test(t)))) fail(`${at}: uses.${c} is read or a list of tools`);
   }
+  if (def.web_search != null && def.web_search !== true) fail(`${at}: web_search is true (its run searches the web), or absent`);
   if (def.group != null && !RECIPE_GROUPS.includes(def.group)) fail(`${at}: group is one of ${RECIPE_GROUPS.join(", ")}`);
   if (def.sample != null && (typeof def.sample !== "string" || def.sample.length > RECIPE_SAMPLE_MAX)) fail(`${at}: sample is text of at most ${RECIPE_SAMPLE_MAX} characters`);
   if (tier === "official" && !String(def.sample ?? "").trim()) fail(`${at}: an official recipe shows a sample of what it sends (sample:)`);
@@ -1189,7 +1191,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
       if (when != null && JSON.stringify(when) !== '{"forks":true}' && !(typeof when.module === "string" && Object.keys(when).length === 1)) fail(`routine ${key}: when must be { forks: true } or { module: <name> }`);
       if (when?.forks && !forksOf(instance).length) continue;
       if (when?.module && !enabled.some((n) => n === when.module)) continue;
-      put(paperclip.routines, key, { ...r, tier, ...(def.kind === "recipe" ? { uses: def.uses } : {}) }, "routine");
+      put(paperclip.routines, key, { ...r, tier, ...(def.kind === "recipe" ? { uses: def.uses, ...(def.web_search ? { web: true } : {}) } : {}) }, "routine");
     }
     for (const app of def.apps ?? []) {
       const { isolation: iso, ...rest } = app;
@@ -1403,7 +1405,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) if (!paperclip.agents[r.agent]) fail(`routine ${key}: agent ${r.agent} is not enabled`);
   // A recipe's routine: its run's tools, from what its agent holds after every grant (overrides included).
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) {
-    if (r.uses == null) continue;
+    if (r.uses == null) { if (r.web != null) fail(`routine ${key}: web comes from its recipe's web_search:, never the routine`); continue; }
     // A crew agent only (an Engineer's or a session's powers go by profile, beyond any tool list), and on a schedule (an event
     // routine reads its batch with tools the recipe would have to declare).
     if ((paperclip.agents[r.agent].profile ?? "crew") !== "crew") fail(`routine ${key}: a recipe runs as a crew agent (${r.agent} is ${paperclip.agents[r.agent].profile})`);

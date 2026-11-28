@@ -153,6 +153,7 @@ test("a recipe routine's run gets only its declared tools, through the proxy; th
   const run = await adm.admit("acme-dispatch", req(wake("w1", "task-1", "agent-1", "routine:pr-digest")));
   assert.deepEqual(run.authority.tools, { github: ["github_issue_read"], owner_channel: ["notify"] });
   assert.deepEqual([run.authority.jobcaps, run.authority.scope], [[], "pr-digest"]);
+  assert.equal(run.authority.web, false, "no web search unless the recipe declares it");
   assert.deepEqual(await allowed(run, "github"), ["github_issue_read"]);
   assert.deepEqual(await allowed(run, "google_workspace"), []);
   assert.deepEqual(run.authority.writes, [], "no write kind off a tool it doesn't hold");
@@ -163,6 +164,7 @@ test("a recipe routine's run gets only its declared tools, through the proxy; th
   assert.deepEqual(await allowed(own, "google_workspace"), ["gmail_search", "gmail_send"]);
   assert.deepEqual(await allowed(own, "github"), ["github_issue_create", "github_issue_read"]);
   assert.equal(own.authority.scope, undefined);
+  assert.equal(own.authority.web, true);
 
   // A later job on the recipe run's task, its routine gone from the key map (the recipe removed): no tools, never full grants.
   db.prepare("UPDATE jobs SET state = 'done' WHERE id = ?").run(run.id);

@@ -17,10 +17,12 @@ const TASK = "00000000-0000-4000-8000-0000000000aa";
 function setup() {
   const product = mkdtempSync(join(tmpdir(), "product-"));
   cpSync(mods, product, { recursive: true });
-  const recipe = { name: "digest", description: "A digest", kind: "recipe", requires: ["core"], needs: ["core"], uses: { tasks: "read" }, group: "start-your-day", sample: "3 tasks need you.",
+  const recipe = { name: "digest", description: "A digest", kind: "recipe", requires: ["core"], needs: ["core"], uses: { tasks: "read" }, web_search: true, group: "start-your-day", sample: "3 tasks need you.",
+    settings: { digest_project: { title: "Project", required: true, pattern: "^[A-Z]{2,10}$" }, digest_days: { title: "Days", required: true, min: 1, whole: true } },
     routines: { digest: { title: "Digest", agent: "boss", description: "Read the tasks; send one message.", schedules: [{ schedule: "every weekday at 8:00", label: "d" }] } } };
   mkdirSync(join(product, "modules/digest"));
-  writeFileSync(join(product, "modules/digest/module.yaml"), YAML.stringify(recipe));
+  // Each setting carries the comment above it (its help on the board).
+  writeFileSync(join(product, "modules/digest/module.yaml"), YAML.stringify(recipe).replace(/^  (digest_\w+):/gm, "  # The $1.\n  $1:"));
   const m = JSON.parse(readFileSync(join(product, "modules/marketplace.json"), "utf8"));
   m.plugins.push({ name: "digest", source: "./digest" });
   writeFileSync(join(product, "modules/marketplace.json"), JSON.stringify(m));
@@ -46,17 +48,25 @@ function setup() {
 
 test("a recipe's plan lists exactly its declared tools; a moved plan is 409; the install is the owner's own save", async () => {
   const { sc, inst, written, filed } = setup();
-  const plan = (await sc.libraryPlan("digest")) as any;
+  // Required settings first; a value is checked against its declaration as a board save is, before anything is planned.
+  assert.equal(((await sc.libraryPlan("digest")) as any).needsSettings, true);
+  await assert.rejects(sc.libraryPlan("digest", { digest_project: "not upper", digest_days: 2 }), /must match/);
+  await assert.rejects(sc.libraryPlan("digest", { digest_project: "WOR", digest_days: "2" }), /digest_days must be/);
+  const asked = ((await sc.libraryPlan("digest")) as any).settingsNeeded.map((x: any) => [x.key, x.type]);
+  assert.deepEqual(asked, [["digest_project", "text"], ["digest_days", "number"]]);
+  const settings = { digest_project: "WOR", digest_days: 2 };
+  const plan = (await sc.libraryPlan("digest", settings)) as any;
+  assert.ok(plan.authority.lines.some((l: any) => l.text === "Boss searches the public web" || /searches the public web$/.test(l.text)), "web search is disclosed");
   assert.deepEqual(plan.authority.routines.map((r: any) => [r.key, r.agent, r.tools, r.schedule]), [["digest", "boss", { tasks: ["t"] }, "0 8 * * 1-5"]]);
   assert.ok(plan.authority.lines.some((l: any) => l.class === "notable" && /reads tasks: t$/.test(l.text)), JSON.stringify(plan.authority.lines));
   assert.ok(!plan.authority.lines.some((l: any) => /every tool/.test(l.text)), "a recipe never runs with its agent's whole grant");
   assert.deepEqual(plan.tuple.path, "modules/digest");
 
   // A digest that is not this plan's (what the dialog read has since moved): refused, nothing written.
-  await assert.rejects(sc.install(TASK, { entry: "digest", digest: "0".repeat(64) }, { board: "session" }), (e: any) => e.status === 409);
+  await assert.rejects(sc.install(TASK, { entry: "digest", digest: "0".repeat(64), settings }, { board: "session" }), (e: any) => e.status === 409);
   assert.equal(written.length, 0);
 
-  const out = await sc.install(TASK, { entry: "digest", digest: plan.digest }, { board: "session" });
+  const out = await sc.install(TASK, { entry: "digest", digest: plan.digest, settings }, { board: "session" });
   assert.equal(out.record, "k-1");
   assert.deepEqual(YAML.parse(written[0]!.files["instance.yaml"]!).modules, ["core", "digest"]);
   assert.deepEqual((filed[0] as any).owner, { account: "acct-1", via: "save" });

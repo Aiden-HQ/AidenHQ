@@ -109,6 +109,24 @@ const only = (ch: Dict, keys: string[]) => Object.keys(ch).every((k) => keys.inc
 const text = (t: unknown, max: number) => (typeof t === "string" && t.length <= max && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(t)) || refuse(`text must be at most ${max.toLocaleString("en-US")} characters, without control characters`);
 const HANDBOOK_MAX = 120_000;
 /** A structured setting's value: at most 8 levels (code_review: the object, repos, a repo, by_tier, a tier, on_open, a reviewer, its fields) and 2000 values, keys of letters, digits, _ . - / or *, plain strings (no $). */
+/**
+ * A plain setting value against its declaration: plain values, allowed values, a URL's host, a number's declared range (the
+ * rule compile applies: a declared number sent as text is refused, never skipped) and `pattern` (anchored; empty clears a single
+ * value, a list's entries each checked). One check for a board save and a Library install's settings.
+ */
+function checkSettingValue(key: string, value: unknown, def: Dict | undefined): void {
+  const each = [value].flat();
+  if ((Array.isArray(value) && value.length > 50) || each.some((v) => !["string", "number", "boolean"].includes(typeof v) || (typeof v === "string" && (v.length > 500 || !plain(v))))) refuse(`${key}: plain values only`);
+  if (def?.values && each.some((v) => !def.values.includes(v))) refuse(`${key}: one of ${def.values.join(", ")}`);
+  if (def?.type === "url" && urlSettingProblem(value, def.host)) refuse(`${key}: ${urlSettingProblem(value, def.host)}`);
+  if (def && hasBounds(def)) {
+    const problem = numberProblem(value, def);
+    if (problem) refuse(`${key} must be ${problem}`);
+  }
+  const shape = typeof def?.pattern === "string" ? new RegExp(def.pattern) : undefined;
+  if (shape && each.some((v) => !(v === "" && !Array.isArray(value)) && !shape.test(String(v)))) refuse(`${key} must match ${def!.pattern}`);
+}
+
 function boundedValue(key: string, v: unknown): void {
   let n = 0;
   const walk = (x: unknown, depth: number): void => {
@@ -170,17 +188,7 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
         if (list.length > 50 || list.some((v) => typeof name(v) !== "string")) refuse(`${c.key}: at most 50 entries, each a name or a map with its ${def.entry}`);
         return void boundedValue(c.key, c.value);
       }
-      const each = [c.value].flat();
-      if ((Array.isArray(c.value) && c.value.length > 50) || each.some((v) => !["string", "number", "boolean"].includes(typeof v) || (typeof v === "string" && (v.length > 500 || !plain(v))))) refuse(`${c.key}: plain values only`);
-      if (def?.values && each.some((v) => !def.values.includes(v))) refuse(`${c.key}: one of ${def.values.join(", ")}`);
-      if (def?.type === "url" && urlSettingProblem(c.value, def.host)) refuse(`${c.key}: ${urlSettingProblem(c.value, def.host)}`);
-      // A number's declared range (min, max, whole, exclusiveMin): the same rule compile applies, so a value refused here is the
-      // one that would fail the apply. A declared number sent as text is refused here as not a number, never skipped.
-      if (def && hasBounds(def)) {
-        const problem = numberProblem(c.value, def);
-        if (problem) refuse(`${c.key} must be ${problem}`);
-      }
-      return;
+      return void checkSettingValue(c.key, c.value, def);
     }
     case "agent": {
       only(c, ["kind", "agent", "field", "value"]);
@@ -695,7 +703,8 @@ export function createSettingsChanges(d: SettingsDeps) {
       // Settings are one namespace (instance.yaml settings:): a key the kernel or another module declares is never the entry's to set.
       const owner = src.catalog.find((m) => m !== row && has(m.settings, k));
       if (owner) refuse(`${entry} can't set ${k}: it is ${owner.name}'s setting`);
-      if (!([v].flat().every((x) => ["string", "number", "boolean"].includes(typeof x) && (typeof x !== "string" || (x.length <= 500 && plain(x)))) && (!Array.isArray(v) || v.length <= 50))) refuse(`${k}: plain values only`);
+      // Checked against the entry's own declaration as a board save is (a listing's carries its shape: sources.ts), before filing.
+      checkSettingValue(k, v, row.settings[k]);
     }
     // Its settings with no default, asked in the dialog; a required one the instance doesn't set yet must be given first.
     const settingsNeeded = Object.entries<Dict>(row.settings ?? {}).filter(([k, x]) => !has(x, "default") && !/token|secret|password/i.test(k) && !src.catalog.some((m) => m !== row && has(m.settings, k))).map(([key, x]) => ({ key, title: String(x.title ?? key), help: String(x.doc ?? ""), required: x.required === true, type: x.type === "array" ? ("list" as const) : hasBounds(numberBounds(x)) ? ("number" as const) : ("text" as const) }));

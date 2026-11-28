@@ -40,7 +40,7 @@ const added = (b: unknown, h: unknown) => list(h).map((x) => (isMap(x) ? x.name 
 /** Top-level keys that never hand out authority by themselves (their contents are checked where they can). */
 const PLAIN = new Set(["stages", "journeys", "name", "version", "description", "license", "publisher", "homepage", "kernel", "requires", "provides", "conflicts", "replaces", "data_version", "labels", "company", "departments", "setup", "apps", "events", "checks", "points", "contributes", "prompts", "skills", "jobcaps", "kind", "needs", "sample", "group"]);
 /** Checked below, field by field. */
-const CHECKED = new Set(["facts", "writes", "privileged", "secrets", "generated_secrets", "optional_secrets", "roles", "default_grants", "connections", "services", "agents", "providers", "isolation", "routines", "board_env", "workspaces", "codehost", "check_jobs", "settings", "validate", "subscribes", "summon", "uses"]);
+const CHECKED = new Set(["facts", "writes", "privileged", "secrets", "generated_secrets", "optional_secrets", "roles", "default_grants", "connections", "services", "agents", "providers", "isolation", "routines", "board_env", "workspaces", "codehost", "check_jobs", "settings", "validate", "subscribes", "summon", "uses", "web_search"]);
 /** Every top-level module.yaml key the kernel knows: any other is a compile error (module.yaml is strict, spec §3.1). */
 export const MANIFEST_KEYS = new Set([...PLAIN, ...CHECKED]);
 /** Agent fields that hand out nothing (model and engine choice, scheduling, presentation, the module text it reads: skills, like
@@ -262,6 +262,8 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
   // A recipe's `uses` (kind: recipe): the tools its run may call, as the agent it runs as holds them. Reaching a new tool is the owner's.
   const [bu, hu] = [map(b.uses), map(head.uses)];
   for (const c of keys(hu)) if (widerGrant(getOwn(bu, c), hu[c])) owner(`its run uses ${id(c)}: ${Array.isArray(hu[c]) ? list(hu[c]).map(id).join(", ") : id(hu[c])}`);
+  // A recipe's run searching the web (web_search: true): what it searches can leave the instance, so turning it on is the owner's.
+  if (head.web_search === true && b.web_search !== true) owner("its run searches the web");
 
   const [bc, hc] = [map(b.connections), map(head.connections)];
   for (const c of keys(hc)) {

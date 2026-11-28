@@ -39,6 +39,10 @@ test("a recipe compiles to one routine with its run's tools, carried into its ag
   const out = compile(product(recipe()), instance());
   const r = out.paperclip.routines.digest;
   assert.deepEqual(r.tools, { tasks: ["t"] }, "read: the agent's own read tools there");
+  // Web search is the recipe's to declare: none without web_search: true, and its grants entry carries it when declared.
+  assert.equal(grantEntry("boss", out.paperclip.agents.boss, out.paperclip.routines).routines?.digest?.web, undefined);
+  const web = compile(product(recipe({ web_search: true })), instance()).paperclip;
+  assert.equal(grantEntry("boss", web.agents.boss, web.routines).routines?.digest?.web, true);
   // Its English schedule compiles to the cron trigger Paperclip's setup creates, in the instance's timezone.
   assert.deepEqual(r.schedules, [{ cron: "0 8 * * 1-5", timezone: "UTC", label: "d" }]);
   assert.equal(r.uses, undefined);

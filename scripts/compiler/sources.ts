@@ -421,8 +421,11 @@ export type BrowseTeammate = { key: string; name: string; job: string; sample: s
  */
 export type BrowseEntry = { name: string; marketplace: string; description: string; requires: string[]; agents: string[]; teammates: BrowseTeammate[]; revision: string; source: { url: string; path: string };
   at: Where; tier: Tier; author?: string; kind?: "recipe"; needs?: string[]; group?: string; sample?: string; schedule?: string;
-  /** Its settings' titles and whether each has a default (the install dialog asks for those without one). */
-  settings?: Record<string, { title: string; default?: unknown; required?: true }> };
+  /**
+   * Its settings' titles, whether each has a default (the install dialog asks for those without one), and the declared shape the
+   * plan checks a value against: type, number bounds, allowed values and pattern.
+   */
+  settings?: Record<string, { title: string; default?: unknown; required?: true; type?: string; min?: number; max?: number; whole?: true; exclusiveMin?: true; values?: unknown[]; pattern?: string }> };
 /** How long the whole browse step may take across every marketplace, so dead remotes never hold an apply. */
 const BROWSE_BUDGET_MS = 90_000;
 const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -436,6 +439,16 @@ function recipeOf(def: Dict): Pick<BrowseEntry, "kind" | "needs" | "group" | "sa
   const schedule = plainText(first.schedule, 200);
   return { kind: "recipe", needs: (Array.isArray(def.needs) ? def.needs : []).map(String).filter((n) => /^[a-z0-9][a-z0-9-]*\??$/.test(n)).slice(0, 20),
     ...(typeof def.group === "string" && /^[a-z-]{1,40}$/.test(def.group) ? { group: def.group } : {}), ...(def.sample != null ? { sample: String(def.sample).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => (c === "\n" ? c : " ")).slice(0, 400) } : {}), ...(schedule ? { schedule } : {}) };
+}
+/** A listed setting's declared shape, kept so the install plan checks a value as the board's save does (plain values, capped). */
+function settingShape(x: Dict) {
+  return {
+    ...(typeof x.type === "string" && /^[a-z]{1,20}$/.test(x.type) ? { type: x.type } : {}),
+    ...(typeof x.min === "number" ? { min: x.min } : {}), ...(typeof x.max === "number" ? { max: x.max } : {}),
+    ...(x.whole === true ? { whole: true as const } : {}), ...(x.exclusiveMin === true ? { exclusiveMin: true as const } : {}),
+    ...(Array.isArray(x.values) ? { values: x.values.filter((v) => ["string", "number", "boolean"].includes(typeof v)).slice(0, 50) } : {}),
+    ...(typeof x.pattern === "string" && x.pattern.length <= 200 ? { pattern: x.pattern } : {}),
+  };
 }
 /** A fetch that failed (network, timeout, a commit not there yet): retried next apply, so that listing isn't cached. */
 class Transient extends Error {}
@@ -499,7 +512,7 @@ export function browseMarketplaces(instance: Dict, f: Fetch & { parse: (s: strin
           }
           listing.push({ name: e.name, marketplace: mkt, description: plainText(def.description, 300), requires: (Array.isArray(def.requires) ? def.requires : []).map(String).filter((r) => NAME.test(r)), agents: Object.keys(agents).filter((k) => AGENT_KEY.test(k)), teammates, revision: at.sha, source: { url: at.url, path: at.path },
             at: { url: w.url, path: w.path, sha: w.sha }, tier: e.listed?.tier ?? "unlisted", ...(e.listed?.author ? { author: e.listed.author } : {}), ...recipeOf(def),
-            settings: Object.fromEntries(Object.entries(isMap(def.settings) ? def.settings : {}).filter(([k]) => /^[a-z][a-z0-9_]{0,60}$/.test(k) && !/token|secret|password/i.test(k)).slice(0, 20).map(([k, x]) => [k, { title: plainText(isMap(x) ? x.title ?? k : k, 80), ...(isMap(x) && "default" in x ? { default: x.default } : {}), ...(isMap(x) && x.required === true ? { required: true } : {}) }])) });
+            settings: Object.fromEntries(Object.entries(isMap(def.settings) ? def.settings : {}).filter(([k]) => /^[a-z][a-z0-9_]{0,60}$/.test(k) && !/token|secret|password/i.test(k)).slice(0, 20).map(([k, x]) => [k, { title: plainText(isMap(x) ? x.title ?? k : k, 80), ...(isMap(x) && "default" in x ? { default: x.default } : {}), ...(isMap(x) && x.required === true ? { required: true } : {}), ...(isMap(x) ? settingShape(x) : {}) }])) });
         } catch (err) {
           if (err instanceof Transient) complete = false;
           warn(`marketplace ${mkt}: ${e.name} not listed: ${(err as Error).message.slice(0, 200)}`);

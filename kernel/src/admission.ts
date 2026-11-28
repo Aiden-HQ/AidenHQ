@@ -29,7 +29,7 @@ export const agentJobsLive = (db: DatabaseSync) => (db.prepare("SELECT COUNT(*) 
 /** A grants-table entry (config/grants/grants.json `agents`, compiled by scripts/modules.ts grantEntry). */
 export type AgentGrant = {
   key?: string; roles?: string[]; web_search?: string; profile?: Profile; image?: string; engine?: string; engines?: string[]; model?: string; effort?: string; models?: string[]; skills?: Skill[];
-  tools?: Record<string, string[]>; jobcaps?: string[]; max_parallel?: number; routines?: Record<string, { model?: string; effort?: string; tools?: Record<string, string[]> }>;
+  tools?: Record<string, string[]>; jobcaps?: string[]; max_parallel?: number; routines?: Record<string, { model?: string; effort?: string; tools?: Record<string, string[]>; web?: true }>;
   /** A team record (compile's teams): it never runs; its members do. A member names its team record's key. */
   team?: { name: string; members: string[] }; member_of?: string;
 };
@@ -38,7 +38,7 @@ export type Authority = {
   /** `engines`: the engines a job may ask its next turn to run on (`aidenhq engine`): the grant's, else only its own. */
   profile: Profile; image: string; engine: string; engines: string[]; model: string; effort: string; models: string[]; skills: Skill[];
   tools: Record<string, string[]>; jobcaps: string[]; writes: string[]; roles: string[];
-  /** Web search: off for an agent whose definition turns it off (web_search: disabled). */
+  /** Web search: off for an agent whose definition turns it off (web_search: disabled), and for a recipe's run unless its recipe declares it. */
   web: boolean;
   /**
    * A recipe routine's run (grants `routines.<key>.tools`): its tools are the agent's ∩ that routine's, with no jobcaps. The key,
@@ -147,9 +147,9 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayD
    * on a task an earlier scoped job ran on whose routine no longer resolves to a scoped one, get no tools rather than their
    * agent's full grants.
    */
-  function scopeOf(g: AgentGrant, key: string | undefined, task: string): { scope: string; tools: Record<string, string[]> } | undefined {
+  function scopeOf(g: AgentGrant, key: string | undefined, task: string): { scope: string; tools: Record<string, string[]>; web?: true } | undefined {
     const declared = key && Object.hasOwn(g.routines ?? {}, key) ? g.routines![key]!.tools : undefined;
-    if (declared) return { scope: key!, tools: Object.fromEntries(Object.entries(g.tools ?? {}).flatMap(([c, t]) => { const keep = t.filter((x) => declared[c]?.includes(x)); return keep.length ? [[c, keep]] : []; })) };
+    if (declared) return { scope: key!, ...(g.routines![key!]!.web ? { web: true as const } : {}), tools: Object.fromEntries(Object.entries(g.tools ?? {}).flatMap(([c, t]) => { const keep = t.filter((x) => declared[c]?.includes(x)); return keep.length ? [[c, keep]] : []; })) };
     if (key && !routineKnown(key)) return { scope: "unresolved", tools: {} };
     if (db.prepare("SELECT 1 FROM jobs WHERE task = ? AND json_extract(authority, '$.scope') IS NOT NULL LIMIT 1").get(task)) return { scope: "unresolved", tools: {} };
     return undefined;
@@ -182,7 +182,8 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayD
       models: [...(g.models ?? [])], skills: (g.skills ?? []).map((k) => ({ ...k })), tools, jobcaps: profile === "check" || scoped ? [] : [...(g.jobcaps ?? [])], writes,
       // A recipe's run holds no roles: what a role opens (repo checkout, module job tools, role-gated tool behaviour) lies outside its tools.
       roles: profile === "check" || scoped ? [] : (g.roles ?? []).filter((r) => (platform || r !== PLATFORM) && (profile === "session" || r !== SESSION_ROLE)),
-      web: g.web_search !== "disabled",
+      // A recipe's run searches the web only when its recipe says so (web_search: true, shown in its install plan).
+      web: g.web_search !== "disabled" && (!scoped || scoped.web === true),
       ...(scoped ? { scope: scoped.scope } : {}),
     };
   }

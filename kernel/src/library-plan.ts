@@ -39,6 +39,8 @@ export function libraryAuthority(name: string, def: Dict, origin: string | undef
     // Its compiled triggers (compile parsed the English into cron lines).
     routines.push({ key, title: String(r.title ?? key), agent: String(r.agent), schedule: (r.schedules ?? []).map((x: { cron: string }) => x.cron).join(", "), tools });
     if (!r.tools) lines.push({ text: `${who} runs it with every tool ${who} holds`, class: "serious" });
+    // A recipe's run searches the web only when its recipe declares it (web_search: true): what it searches can leave the instance.
+    if (r.tools && r.web) lines.push({ text: `${who} searches the public web`, class: "notable" });
     for (const [c, list] of Object.entries(tools)) {
       const tags = compiled.mcp_servers?.[c]?.tools ?? {};
       const writes = list.filter((t) => [...(tags.write ?? []), ...(tags.destructive ?? [])].includes(t));
