@@ -73,6 +73,7 @@ export function createSignin(deps: SigninDeps, o: { fetchImpl?: typeof fetch } =
   async function take(key: string, by: string) {
     const r = await checkModel(key, { model: PICKS.default.model, upstream, ...(o.fetchImpl ? { fetchImpl: o.fetchImpl } : {}) });
     if (r === "error") return refused;
+    if (r !== "ok" && state.ready() && key !== deps.secret(MODEL_KEY)) return credit; // a working key stays until its replacement works
     deps.saveSecret(MODEL_KEY, key);
     state.checked(key, r === "ok"); // ready only once a check of this key passed (no credit: Retry checks it again)
     deps.log("model key saved", { by, check: r });
