@@ -1,11 +1,11 @@
 // What each model costs, from OpenRouter's public models list (GET /api/v1/models: every model and `~vendor/name-latest` alias
-// with its pricing): the gateway reserves each call at these prices before it is sent (lib.ts). What a call is recorded at is
+// with its pricing): the gateway reserves each call at these prices before it is sent (adapter.ts price). What a call is recorded at is
 // OpenRouter's own per-call cost (usage.cost), not these. The list is held in memory, refreshed hourly; a failed refresh keeps
 // the last good one. A model the list doesn't name is looked up again (at most once a minute, so a new model works without
 // waiting for the hour); the same list feeds the board's model picker (catalog); with no list at all yet (a cold start) the fetch is retried before the call is turned away.
 
-/** A model's prices for a reservation: USD per million tokens, each the dearest tier the list shows, and the output ceiling. */
-export type Price = { in: number; cached_in: number; out: number; max_output: number };
+import type { CatalogModel, Price, PriceLookup } from "../../../kernel/sdk/src/provider.ts";
+export type { CatalogModel, Price };
 
 /**
  * The most output tokens a call is reserved for and sent with when it names no limit itself (Codex names none). The list's own
@@ -18,8 +18,6 @@ const MISS_MS = 60_000;
 type Pricing = Record<string, unknown> & { overrides?: Record<string, unknown>[] };
 type Entry = { id?: unknown; name?: unknown; created?: unknown; context_length?: unknown; pricing?: Pricing; top_provider?: { max_completion_tokens?: unknown } | null; architecture?: { input_modalities?: unknown; output_modalities?: unknown } | null; supported_parameters?: unknown };
 
-/** One text model of the list as the board's model picker shows it: USD per million tokens, `created` in unix seconds, `context` and `output` (its own output ceiling, else the whole window) in tokens. */
-export type CatalogModel = { id: string; name: string; provider: string; created: number; context: number; output: number; in: number; /** cached input, null when the model lists no cache price */ cached_in: number | null; out: number; tools: boolean; reasoning: boolean };
 
 /** One list entry → its catalog row, or undefined when it isn't a priced text-in, text-out model (an image model, a router's -1, a batch-only model). */
 export function catalogOf(e: Entry): CatalogModel | undefined {
@@ -84,7 +82,7 @@ export function createPrices({ url, now = Date.now, retryMs = [1000, 3000], log 
   return {
     refresh,
     /** Each id's prices, or `missing` (ids OpenRouter doesn't list), or `unavailable` (no list could be read at all). */
-    async lookup(ids: string[]): Promise<{ prices: Price[] } | { missing: string[] } | { unavailable: true }> {
+    async lookup(ids: string[]): Promise<PriceLookup> {
       const absent = () => ids.filter((id) => !list.has(id));
       if (absent().length && (!list.size || now() - tried >= MISS_MS)) await refresh();
       for (let n = 0; !list.size && n < retryMs.length; n++) { await new Promise((r) => setTimeout(r, retryMs[n])); await refresh(); }

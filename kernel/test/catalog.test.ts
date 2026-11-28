@@ -1,7 +1,7 @@
-// The model picker's catalog rows from OpenRouter's list entries (gateway/prices.ts catalogOf).
+// The model picker's catalog rows from OpenRouter's list entries (models-openrouter prices.ts catalogOf).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { catalogOf } from "../src/gateway/prices.ts";
+import { catalogOf } from "../../modules/models-openrouter/src/prices.ts";
 
 test("catalogOf: a priced text model with its capabilities; images, routers and unnamed entries are left out", () => {
   const text = { id: "~openai/gpt-sol-latest", name: "OpenAI: GPT Sol", created: 1760000000, context_length: 400000, pricing: { prompt: "0.000002", completion: "0.00001" }, architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] }, supported_parameters: ["tools", "reasoning", "max_tokens"] };

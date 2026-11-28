@@ -72,7 +72,7 @@ export type Admitted = { id: string; module: string; agent: string; task: string
 const LIVE = "state IN ('admitted', 'running')";
 const ID = /^[\w.:-]{1,200}$/;
 
-export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayDispatch, cp, wakes, nextTurn, launch, release, facts, routineKey = () => undefined, log }: {
+export function createAdmission({ db, grants, kinds, capacity, pool, spend, paused = () => undefined, mayDispatch, cp, wakes, nextTurn, launch, release, facts, routineKey = () => undefined, log }: {
   /** A Paperclip routine's compiled key (grants.json routine_keys): a routine run's task names its routine (originId), so a
    * later job on it (a retry, a reopen) is still that routine's. */
   routineKey?: (id: string) => string | undefined;
@@ -92,6 +92,8 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayD
   pool: Pool;
   /** The spend limits a new job of this agent on this task would start over (the gateway's `exhausted`). */
   spend: (agent: string, task: string) => { scope: string }[];
+  /** The model provider's pause (the gateway's): while it stands nothing is admitted, and the wake waits with its workspace. */
+  paused?: () => { kind: string } | undefined;
   mayDispatch: (module: string, agent: string) => boolean;
   cp: { task(id: string): Promise<{ id: string; identifier?: string; assigneeAgentId?: string | null; status?: string; description?: string | null; originKind?: string | null; originId?: string | null; createdByAgentId?: string | null } | undefined> };
   wakes: Wakes;
@@ -187,6 +189,8 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayD
       if (own.profile !== "session" && !pool.mayAgent()) throw new JobError(429, "busy", `the computers agent jobs may take are taken (of ${capacity()}); try again shortly`);
       const mine = (db.prepare(`SELECT COUNT(*) AS n FROM jobs WHERE agent = ? AND ${LIVE}`).get(agent) as { n: number }).n;
       if (mine >= (g.max_parallel ?? 1)) throw new JobError(429, "max-parallel", `agent ${agent} already runs ${mine} job(s), its max_parallel`);
+      const stopped = paused();
+      if (stopped) throw new JobError(429, "provider-paused", `the model provider is paused (${stopped.kind}); the task waits until it is back`);
       const over = spend(agent, task);
       if (over.length) throw new JobError(429, "over-cap", `${over.map((o) => (o.scope === "task" ? "the task's spend cap" : `the install's ${o.scope === "day" ? "daily" : "monthly"} spend limit`)).join(" and ")} is used up`);
       // The routine whose run this is: the wake's cause, else the routine its task came from (a retry or reopen of a run).
@@ -210,7 +214,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayD
       job = { id, module, agent, task, identifier, profile: authority.profile, authority, prompt: b.prompt, ...(b.full_prompt ? { fullPrompt: b.full_prompt } : {}), fresh, wake: b.wake };
     } catch (e) {
       if (db.isTransaction) db.exec("ROLLBACK");
-      const reason = ({ busy: "capacity", "max-parallel": "max_parallel", "over-cap": "spend_cap" } as Record<string, string>)[(e as JobError).code];
+      const reason = ({ busy: "capacity", "max-parallel": "max_parallel", "over-cap": "spend_cap", "provider-paused": "provider_paused" } as Record<string, string>)[(e as JobError).code];
       if (reason) held(b.wake, task, agent, reason);
       throw e;
     }

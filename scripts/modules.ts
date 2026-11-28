@@ -256,6 +256,25 @@ export function engineEntries(name: string, def: Obj, root: string, productDir: 
   return out;
 }
 
+const PROVIDER_FIELDS = ["id", "label", "adapter", "signin", "default"];
+/**
+ * A module's `providers.models`: one or more model providers, each an `adapter` file the kernel loads into its gateway
+ * (it exports createAdapter: kernel/src/gateway/providers.ts) and its `signin` for the model step; `default: true` is the
+ * provider of an install that never chose one. Returns config/providers.json's entries, by id.
+ */
+export function providerEntries(name: string, def: Obj, root: string, productDir: string) {
+  const out: Obj = {};
+  for (const p of [def.providers?.models ?? []].flat()) {
+    const where = `module ${name}: model provider ${p?.id}`;
+    for (const f of Object.keys(p ?? {})) if (!PROVIDER_FIELDS.includes(f)) fail(`${where}: unknown field ${f} (known: ${PROVIDER_FIELDS.join(", ")})`);
+    if (!/^[a-z][a-z0-9-]{0,30}$/.test(p?.id ?? "")) fail(`module ${name}: a model provider needs an id (a-z, 0-9, -)`);
+    for (const f of ["adapter", "signin"]) if ((f === "adapter" || p[f] != null) && (!relPath(p[f]) || p[f].startsWith("/") || !existsSync(join(root, p[f])))) fail(`${where}: ${f} must be a file in the module`);
+    if (p.default != null && typeof p.default !== "boolean") fail(`${where}: default is true or false`);
+    out[p.id] = { ...p, module: name, dir: relative(productDir, root) };
+  }
+  return out;
+}
+
 const JOBCAP_FIELDS = ["id", "connection", "tools", "prompt", "tool_timeout_s", "read_url", "read_secret"];
 /**
  * A module's `jobcaps:` (spec §3.1): what a runner job may read of a connection, through the kernel's
@@ -1006,6 +1025,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   const healthProbeOwners: Record<string, string> = {};
   const jobcaps: Obj = {};
   const engines: Obj = {};
+  const providers: Obj = {};
   const writes: Obj = {};
   const checks: Obj = {};
   const checkJobTable: Obj = {};
@@ -1020,6 +1040,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     for (const l of def.labels ?? []) { if (labelNames.has(l.name)) fail(`duplicate label: ${l.name}`); labelNames.add(l.name); paperclip.labels.push(l); }
     for (const [id, j] of Object.entries(jobcapEntries(name, def))) { if (jobcaps[id]) fail(`duplicate jobcap: ${id}`); jobcaps[id] = { ...j, module: name }; }
     for (const [kind, e] of Object.entries(engineEntries(name, def, root, productDir))) { if (engines[kind]) fail(`two modules declare engine kind ${kind}: ${engines[kind].module} and ${name}`); engines[kind] = e; }
+    for (const [id, p] of Object.entries(providerEntries(name, def, root, productDir))) { if (providers[id]) fail(`two modules declare model provider ${id}: ${providers[id].module} and ${name}`); providers[id] = p; }
     for (const [k, c] of Object.entries<Obj>(def.connections ?? {})) {
       // The launcher emits and routes only names ROUTABLE_CONNECTION accepts (services/computer/lib.ts emitsServer, a
       // box's /c/<name>/mcp route): any other name installs green and then refuses every run of an agent granted it,
@@ -1608,7 +1629,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   if (graders.length > 1) fail(`modules ${graders.join(", ")} all request kernel.grader: one grading module at a time`);
   for (const n of graders) if (!(enabledDefs[n]?.checks ?? []).some((c: Obj) => c.at === "task.rubric")) fail(`module ${n}: kernel.grader needs a rubric check (checks: at: task.rubric)`);
   const secretPatterns = Object.fromEntries([...all.values()].flatMap((m) => [m.def.secrets?.provided ?? []].flat().filter((p: Obj) => p?.setup?.pattern).map((p: Obj) => [p.name, p.setup.pattern])));
-  return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, dataModules, gateway, jobcaps, engines, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
+  return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
 }
 
 /**

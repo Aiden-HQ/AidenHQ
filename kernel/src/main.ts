@@ -14,7 +14,7 @@
 // - The admin listener (127.0.0.1:3120, admin.ts): admins' sign-in (accounts.ts, data/kernel/auth/); its old approval addresses redirect to the board.
 // - The sign-in listener (127.0.0.1:3129, signin.ts): the gate's half of shared apps' sign-in (Better Auth's steps, handoffs,
 //   app access). The kernel is the only process that opens the accounts file (lean 3g).
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import http from "node:http";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -22,6 +22,7 @@ import path from "node:path";
 import YAML from "yaml";
 import { configDir, dataDir, env, repo, secret } from "./env.ts";
 import { createGateway, watched } from "./gateway/lib.ts";
+import { loadAdapters } from "./gateway/providers.ts";
 import { convert as convertGithubApp, removeApp as removeGithubApp, saveApp as saveGithubApp, type MadeApp } from "./github-app.ts";
 import { createAdmin, type SetupField } from "./admin.ts";
 import { createAuthApi, OPERATOR_KEY } from "./auth-api.ts";
@@ -728,7 +729,7 @@ boxes = createBoxes({
 const pool = createPool({ capacity: () => Number(computers().max) || 0, checkCapacity: () => Number(computers().checks) || 0, agentLive: () => agentJobsLive(records.db) });
 const admission = createAdmission({
   pool, db: records.db, facts, grants: () => (grantsTable().agents ?? {}) as never, kinds: registry, capacity: () => Number(computers().max) || 0,
-  spend: (agent, task) => gw.exhausted(agent, task), mayDispatch, wakes: wakeInbox(records.db), nextTurn: jobTools,
+  spend: (agent, task) => gw.exhausted(agent, task), paused: () => gw.paused(), mayDispatch, wakes: wakeInbox(records.db), nextTurn: jobTools,
   routineKey: (id) => (grantsTable().routine_keys as Record<string, string> | undefined)?.[id], launch: (job) => boxes!.launch(job), release: (id) => boxes!.release(id), log,
   // A task gone is none (a refusal dispatch drops); a read that fails otherwise is a 503, so the wake comes back.
   cp: { task: async (id) => {
@@ -886,8 +887,16 @@ const expireRecords = () => { try { records.expire(); } catch (e) { log("records
 every(expireRecords, 60_000);
 once(expireRecords, 5_000);
 
+// The model providers (config/providers.json, the modules' providers.models): each module's adapter, the default one first.
+const adapters = await loadAdapters(path.join(configDir, "providers.json"), repo, {
+  secret, saveSecret: firstRun.save, log, now: Date.now,
+  boxSpawn: (box, argv, env = {}) => spawn("docker", ["exec", "-i", ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), box, ...argv], { stdio: "pipe" }),
+});
 const gw = createGateway({
   dbFile: path.join(dataDir, "kernel", "kernel.db"),
+  stateFile: path.join(dataDir, "kernel", "provider.json"),
+  adapters,
+  onUnpause: () => log("model provider unpaused: parked work goes again at dispatch's next tick"),
   legacyDbFile: path.join(dataDir, "gateway", "usage.db"), // the old ledger: merged in at every start while it is there
   grantsFile,
   settingsFile: path.join(configDir, "gateway.json"),
@@ -895,7 +904,6 @@ const gw = createGateway({
   appLogin: () => codehost.appLogin(),
   asCaller: createAsCaller({ whoami, connections, asserter, log }), // a module's model calls for its caller (cp.ts)
   secret,
-  upstream,
   paperclipUrl: controlUrl,
   // Past a spend limit (no model call: the owner's notice path); past a task's cap, whoever asked for the task hears it.
   notifyOwner: (text) => toOwner("alert")(text),
