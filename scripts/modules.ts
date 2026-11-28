@@ -11,6 +11,7 @@ import { validate } from "../kernel/src/writes.ts";
 import { AUTH_PORT, checkPorts, edgeConfig, GATE_PORT, TEST_LISTENER_PORT } from "./edge.ts";
 import { urlSettingProblem } from "../services/shared/url-setting.ts";
 import { numberProblem } from "../services/shared/number-setting.ts";
+import { isRefusal, MIN_GAP_MINUTES, minGapInstant, parseSchedule, refusalText } from "../services/shared/schedule.ts";
 import { teammateNameProblem } from "../services/shared/teammate-name.ts";
 import { faceKitProblem, type FaceKit } from "../services/shared/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";
@@ -1334,6 +1335,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) if (!paperclip.agents[r.agent]) fail(`routine ${key}: agent ${r.agent} is not enabled`);
 
   // Instance overrides: a fixed set of fields, on things that exist.
+  const scheduleOverrides = new Set<string>(); // routines whose schedules an override set: those may still say `cron:` (once, with a warning)
   for (const [kind, entries] of Object.entries<Obj>(instance.overrides ?? {})) {
     if (!OVERRIDABLE[kind as keyof typeof OVERRIDABLE]) fail(`override not allowed: ${kind}`);
     for (const [key, fields] of Object.entries(entries ?? {})) {
@@ -1352,6 +1354,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
         // A bigger host runs more of one agent's work at once; the computer pool (settings.computers_max) must still cover box agents.
         if (f === "max_parallel" && !(Number.isInteger(v) && v >= 1 && v <= 10)) fail(`override ${kind}.${key}.max_parallel must be 1 to 10`);
         if (f === "name" && !target.teammate) fail(`override agents.${key}.name: only a teammate is renamed`);
+        if (kind === "routines" && f === "schedules") scheduleOverrides.add(key);
         target[f] = v;
       }
     }
@@ -1385,27 +1388,17 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     // `trial: true`: run once when the owner sets up its teammate (the board's setup), never on a schedule or an event (checked
     // after the overrides, which may set schedules).
     if (r.trial !== undefined && (r.trial !== true || r.schedules?.length || r.event != null)) fail(`routine ${key}: trial is true, on a routine with no schedules and no event (it runs once when its teammate is set up)`);
-    for (const sc of r.schedules ?? []) sc.timezone ??= settings.timezone;
     if (r.event != null) eventRoutine(key, r, paperclip); // else Paperclip runs it in UTC
+    if (r.schedules !== undefined) r.schedules = expandSchedules(key, r.schedules, r.tier !== "official" || scheduleOverrides.has(key), settings.timezone, warnings);
     // Its status when setup creates it (docs/design/quiet-start.md); after that, Paperclip owns pause and resume. A local
     // module's routines are the owner's and the agents' own, whichever agent they run as: active. An imported (declared)
     // module's start paused. An official module's routine that declares `status: paused` starts paused whatever quiet start says (the owner resumes it); its scheduled and event routines that declare no status start paused under quiet start (a heartbeat
     // the instance turned on, or an app's feedback routine, is generated with no tier: active).
     r.status = r.tier === "declared" || (r.tier === "official" && (r.status === "paused" || (settings.quiet_start === "on" && (r.schedules?.length || r.event != null)))) ? "paused" : "active";
-    // A local routine (the owner's or an agent's own), checked as it ends up after the overrides: at most hourly, as one
-    // schedule whose cron minute is a single literal number (no cron parser; events cover anything faster).
+    // A local routine (the owner's or an agent's own), checked as it ends up after the overrides: at most 20 per agent.
     if (r.tier === "local") {
-      if (!Array.isArray(r.schedules ?? []) || (r.schedules ?? []).length > 1) fail(`routine ${key}: a local routine has at most one schedule`);
       localRoutines.set(r.agent, (localRoutines.get(r.agent) ?? 0) + 1);
       if (localRoutines.get(r.agent)! > 20) fail(`routine ${key}: an agent has at most 20 local routines`);
-      // Five fields, each numbers, ranges, lists, steps or * (and month or weekday names): what Paperclip's schedule takes.
-      const fields = String(r.schedules?.[0]?.cron ?? "").trim().split(/\s+/);
-      // Each number inside its field's range (minute 0-59, hour 0-23, day 1-31, month 1-12, weekday 0-7; a step any positive number).
-      const RANGES = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]] as const;
-      const inRange = (f: string, i: number) => f.split(",").every((part) => { const [span, step] = part.split("/"); return (step === undefined || (/^\d+$/.test(step) && Number(step) > 0)) && (span === "*" || ((span ?? "").split("-").length <= 2 && (span ?? "").split("-").every((n) => /^[A-Za-z]{3}$/.test(n) ? i >= 3 : /^\d+$/.test(n) && Number(n) >= RANGES[i]![0] && Number(n) <= RANGES[i]![1]))); });
-      if (r.schedules?.length && (fields.length !== 5 || !fields.every((f, i) => (i >= 3 ? /^[\d*,/A-Za-z-]+$/ : /^[\d*,/-]+$/).test(f) && inRange(f, i)))) fail(`routine ${key}: its schedule needs a cron of five fields (minute hour day month weekday), each in range`);
-      const minute = String(r.schedules?.[0]?.cron ?? "0").trim().split(/\s+/)[0]!;
-      if (!/^([0-9]|[1-5][0-9])$/.test(minute)) fail(`routine ${key}: a local routine runs at most hourly: its cron minute is one number 0-59 (got ${minute})`);
     }
   }
   // The gateway's and grader's grants fields (grantEntry), checked after the overrides that may set them.
@@ -1519,6 +1512,10 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     // The board's Settings: each setting's default, allowed values and the comment above it in module.yaml; `setup`, how to set
     // up a module that serves the runner rather than agents' connections (Grafana, ClickHouse).
     settings: settingDefs(join(root, "module.yaml"), def), ...(def.setup ? { setup: String(def.setup).trim() } : {}),
+    // A channel module (`providers.channel`) with a transport: an id the owner's Message channels may list, and whether it
+    // never rings the owner. One declaring `{}` has nowhere to send, so it is no choice; and never the default order, which
+    // is a starting point, not a catalog.
+    ...(def.providers?.channel?.transport != null ? { channel: { transport: true, ...(def.providers.channel.silent === true ? { silent: true } : {}) } } : {}),
     // For the board's module and agent pages: what the module may write (kind → floor, the instance's raise included), the
     // secret names it mounts, its handbook sections, the start of its README, and its own defaults for every agent and
     // routine it declares (module.yaml as written, before instance overrides: what "reset to default" goes back to).
@@ -1782,8 +1779,10 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<s
     const token = tokens.find((t) => (def.generated_secrets ?? []).includes(t)) ?? tokens[0];
     const ch = def.providers?.channel;
     if (ch != null) {
-      if (typeof ch !== "object" || Array.isArray(ch)) fail(`module ${name}: providers.channel is a map ({} or {transport})`);
-      for (const k of Object.keys(ch)) if (k !== "transport") fail(`module ${name}: providers.channel.${k} is not allowed (transport)`);
+      if (typeof ch !== "object" || Array.isArray(ch)) fail(`module ${name}: providers.channel is a map ({} or {transport, silent})`);
+      for (const k of Object.keys(ch)) if (k !== "transport" && k !== "silent") fail(`module ${name}: providers.channel.${k} is not allowed (transport, silent)`);
+      // silent: the channel never rings the owner (WhatsApp, their own account): the owner's router tries it last for decisions and alerts.
+      if (ch.silent != null && typeof ch.silent !== "boolean") fail(`module ${name}: providers.channel.silent is true or false`);
       // transport: where the owner's router (role kernel.notify) has the kernel send this channel's owner messages, with its own token.
       // A compose service only (never an address or localhost): the kernel sends the channel's token there.
       if (ch.transport != null && (!/^http:\/\/[a-z][a-z0-9-]*:\d+\/[\w/.-]*$/.test(String(ch.transport)) || /^http:\/\/localhost:/.test(String(ch.transport)))) fail(`module ${name}: providers.channel.transport must be http://<service>:<port>/<path>, a compose service`);
@@ -1849,7 +1848,7 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<s
       ...(bd != null ? { board: { url: String(bd.url), auth_secret: String(bd.auth) } } : {}),
       ...(jt != null ? { jobtools: { url: String(jt.url), auth_secret: String(jt.auth), ops: [...jt.ops] } } : {}),
       ...(sm != null ? { summon: { connection: String(sm.connection), url: String(sm.url), auth_secret: String(sm.auth) } } : {}),
-      ...(ch != null ? { channel: { ...(ch.stamp ? { stamp: String(ch.stamp) } : {}), ...(ch.stale === true ? { stale: true } : {}), ...(ch.transport ? { transport: String(ch.transport) } : {}) }, settings: Object.fromEntries(Object.keys(def.settings ?? {}).map((k) => [k, settings[k]])) } : {}),
+      ...(ch != null ? { channel: { ...(ch.stamp ? { stamp: String(ch.stamp) } : {}), ...(ch.stale === true ? { stale: true } : {}), ...(ch.transport ? { transport: String(ch.transport) } : {}), ...(ch.silent === true ? { silent: true } : {}) }, settings: Object.fromEntries(Object.keys(def.settings ?? {}).map((k) => [k, settings[k]])) } : {}),
     };
     if (Object.keys(e).length) out[name] = e;
   }
@@ -2215,6 +2214,39 @@ export function expandTeams(instance: Obj, paperclip: Obj, warnings: string[]) {
 // for what it misses. Engineers have none.
 // Not Paperclip's per-agent `runtimeConfig.heartbeat` timer (kept off) nor its "heartbeat runs" (every run): a routine.
 const HEARTBEAT_TOOLS = ["task_list", "task_comments", "task_approvals", "task_comment", "task_finish"];
+/**
+ * A routine's schedules as Paperclip's triggers: each `{ schedule: "<English or cron>", timezone?, label? }` is parsed (services/shared/schedule.ts)
+ * into one trigger per cron line, labelled `<label>#<n>` when a schedule needs several, and the union of all of them runs at most every
+ * 15 minutes (read as times of day, whatever the days and zones: conservative). `cron:` was the key before `schedule:`: an instance's
+ * override, local module or imported (pinned) module may still say it, with a warning; the bundled modules say `schedule:`.
+ */
+function expandSchedules(key: string, list: unknown, legacyOk: boolean, tz: string, warnings: string[]): Obj[] {
+  if (list === undefined || list === null) return [];
+  if (!Array.isArray(list)) return fail(`routine ${key}: schedules is a list of { schedule, timezone?, label? }`);
+  const out: Obj[] = [];
+  for (const [i, sc] of list.entries()) {
+    const at = `routine ${key}: schedule ${i + 1}`;
+    if (!sc || typeof sc !== "object" || Array.isArray(sc)) fail(`${at} is { schedule: "every weekday at 8am", timezone?, label? }`);
+    for (const k of Object.keys(sc)) if (!["schedule", "cron", "timezone", "label"].includes(k)) fail(`${at}: ${k} isn't allowed (schedule, timezone, label)`);
+    if (sc.cron !== undefined) {
+      if (sc.schedule !== undefined) fail(`${at}: say schedule or cron, not both`);
+      if (!legacyOk) fail(`${at}: \`cron:\` is now \`schedule:\` (the same text works)`);
+      warnings.push(`${at}: \`cron:\` is now \`schedule:\`; carried over, update the file`);
+    }
+    const text = sc.schedule ?? sc.cron;
+    if (typeof text !== "string") fail(`${at} needs \`schedule:\`, e.g. "every weekday at 8am"`);
+    const p = parseSchedule(text);
+    if (isRefusal(p)) return fail(`${at}: ${refusalText(p)}`);
+    const label = typeof sc.label === "string" && sc.label ? sc.label : list.length === 1 ? "schedule" : `schedule-${i + 1}`;
+    p.crons.forEach((cron, n) => out.push({ cron, timezone: sc.timezone ?? tz, label: p.crons.length > 1 ? `${label}#${n + 1}` : label }));
+  }
+  const labels = out.map((o) => o.label);
+  if (new Set(labels).size !== labels.length) fail(`routine ${key}: two schedules share a label (each trigger is found by its label)`);
+  const gap = minGapInstant(out.map((o) => o.cron), out.map((o) => String(o.timezone)), new Date());
+  if (gap !== null && gap < MIN_GAP_MINUTES) fail(`routine ${key}: its schedules together run every ${gap} minutes; a routine runs at most every ${MIN_GAP_MINUTES} minutes (past midnight too)`);
+  return out;
+}
+
 const HEARTBEAT_HOURS = [1, 2, 3, 4, 6, 8, 12, 24]; // divisors of 24, so the cron fires evenly
 /** Hours between the scheduled runs of an agent with `heartbeat: true` (a constant; `heartbeat: <hours>` sets one agent's own). */
 const HEARTBEAT_EVERY_HOURS = 4;
@@ -2244,7 +2276,7 @@ function heartbeatRoutines(paperclip: Obj, settings: Obj, agentOverrides: Obj, r
     put(paperclip.routines, `heartbeat-${key}`, {
       title, agent: key, description: HEARTBEAT_PROMPT, concurrency: "skip_if_active",
       model: "~deepseek/deepseek-flash-latest", reasoning_effort: "low",
-      schedules: [{ cron: `${heartbeatMinute(key)} */${hours} * * *`, timezone: settings.timezone, label: "heartbeat" }],
+      schedules: [{ schedule: `${heartbeatMinute(key)} */${hours} * * *`, timezone: settings.timezone, label: "heartbeat" }],
     }, "routine");
   }
 }

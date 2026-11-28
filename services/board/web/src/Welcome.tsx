@@ -423,15 +423,16 @@ export function TrialResult({ row, trial }: { row: Pick<HireRow, "name">; trial:
 }
 
 type Reach = "channel-telegram" | "slack" | "board";
-const TEST = { text: "Test from AidenHQ: this is how a decision reaches you. The buttons do nothing.", buttons: ["Looks good", "Not now"] };
+const TEST = { text: "Test from AidenHQ: this is how messages from AidenHQ reach you. The buttons do nothing.", buttons: ["Looks good", "Not now"] };
 
 /** Screen 2: where the team reaches the owner, set up inline, with a real test message through the picked transport only. */
 function ReachScreen({ row, settings, onFinish, onSignIn, fail }: { row?: HireRow; settings: SettingRow[]; onFinish: () => Promise<void>; onSignIn: () => void; fail: (e: unknown) => void }) {
-  const current = (settings.find((s) => s.key === "notify_transports")?.value ?? null) as string[] | null;
+  const setting = settings.find((s) => s.key === "notify_transports");
+  const current = (setting?.value ?? null) as string[] | null;
   const [pick, setPick] = useState<Reach>(() => (current && current.length === 0 ? "board" : current?.[0] === "slack" ? "slack" : "channel-telegram"));
   const [flows, setFlows] = useState<SetupFlowView[] | null>(null);
   // Each channel's own test: an answer that arrives after the owner picked another channel stays with the one it tested.
-  type Test = { busy: boolean; sent?: boolean; reason?: string };
+  type Test = { busy: boolean; sent?: boolean; reason?: string; note?: string };
   const [tests, setTests] = useState<Partial<Record<Reach, Test>>>({});
   const test: Test = tests[pick] ?? { busy: false };
   const [busy, setBusy] = useState(false);
@@ -448,7 +449,7 @@ function ReachScreen({ row, settings, onFinish, onSignIn, fail }: { row?: HireRo
     set({ busy: true });
     try {
       const r = await api.notifyTest(to);
-      set({ busy: false, sent: r.sent, reason: r.sent ? undefined : r.off ? "not set up yet" : (r.reason ?? "it wasn't delivered") });
+      set({ busy: false, sent: r.sent, reason: r.sent ? undefined : r.off ? "not set up yet" : (r.reason ?? "it wasn't delivered"), ...(r.note ? { note: r.note } : {}) });
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
       set({ busy: false, sent: false, reason: (e as Error).message });
@@ -457,8 +458,9 @@ function ReachScreen({ row, settings, onFinish, onSignIn, fail }: { row?: HireRo
   const go = async () => {
     setBusy(true);
     try {
-      // A channel that isn't set up yet is not saved: the working one keeps delivering.
-      const want = pick === "board" ? [] : ready ? [pick] : current;
+      // The pick goes first and the owner's other channels stay after it; a channel that isn't set up yet is not saved: the
+      // working ones keep delivering.
+      const want = pick === "board" ? [] : ready ? [pick, ...((current ?? setting?.default ?? []) as string[]).filter((t) => t !== pick)] : current;
       if (want && JSON.stringify(want) !== JSON.stringify(current)) await api.changeSettings([{ kind: "setting", key: "notify_transports", value: want }]);
       await onFinish();
     } catch (e) {
@@ -483,7 +485,7 @@ function ReachScreen({ row, settings, onFinish, onSignIn, fail }: { row?: HireRo
         </header>
         <div className="wl-options enter" role="radiogroup" aria-label="Where your team reaches you" style={{ "--i": 1 } as CSSProperties}>
           <OptionCard type="radio" name="reach" value="channel-telegram" checked={pick === "channel-telegram"} onChange={() => setPick("channel-telegram")} title="Telegram" badge={<Tag tone="ok">Recommended</Tag>} sub="Your morning brief, plus one-tap decisions: send, allow, pick. Fastest on your phone." />
-          <OptionCard type="radio" name="reach" value="slack" checked={pick === "slack"} onChange={() => setPick("slack")} title="Slack DM" sub="The same messages as a direct message from AidenHQ in your Slack. Needs the Slack app installed." />
+          <OptionCard type="radio" name="reach" value="slack" checked={pick === "slack"} onChange={() => setPick("slack")} title="Slack DM" sub="The same messages as a direct message from AidenHQ in your Slack; approval cards go to your next channel, or this board. Needs the Slack app installed." />
           <OptionCard type="radio" name="reach" value="board" checked={pick === "board"} onChange={() => setPick("board")} title="Only this board" sub="Nothing is pushed to you; check Home when you want." />
         </div>
         {flowEl && (ready ? <Disclosure summary={`${title} is set up`}>{flowEl}</Disclosure> : <section className="wl-flow ui-card enter">{flowEl}</section>)}
@@ -507,7 +509,7 @@ function ReachScreen({ row, settings, onFinish, onSignIn, fail }: { row?: HireRo
               <div className="wl-msg-buttons">{TEST.buttons.map((b) => <span key={b}>{b}</span>)}</div>
             </div>
           </div>
-          <p className="wl-hint">{test.sent ? `Sent through ${title}: check your ${pick === "slack" ? "Slack DMs" : "phone"}.` : "Press “Send a test” to see how a decision arrives."}</p>
+          <p className="wl-hint">{test.sent ? `Sent through ${title}: check your ${pick === "slack" ? "Slack DMs" : "phone"}.${test.note ? ` ${test.note}` : ""}` : "Press “Send a test” to see how a message arrives."}</p>
         </aside>
       )}
     </div>

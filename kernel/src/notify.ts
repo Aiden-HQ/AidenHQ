@@ -12,15 +12,21 @@ import type { ModulesFile } from "./channels.ts";
 import type { Target } from "./net.ts";
 import { fail } from "./proxy.ts";
 import { silentReply } from "../sdk/src/model-text.ts";
+import type { Via } from "./relay.ts";
 
 export const KINDS = ["decision", "done", "fyi", "alert", "digest"] as const;
 /**
  * `reply`: a job's reply relayed to the channel the owner wrote from (relay.ts), headed by its agent and task. `head`: the
  * kernel's question for the owner from an agent waiting on `task` (escalate.ts), headed by that agent so their reply lands there.
  */
-export type Notice = { kind: (typeof KINDS)[number]; text: string; task?: string; dedupe_key?: string; reply?: { via: "telegram" | "slack"; agent: string; issue: string }; head?: { agent: string; issue: string };
+export type Notice = { kind: (typeof KINDS)[number]; text: string; task?: string; dedupe_key?: string; reply?: { via: Exclude<Via, "board">; agent: string; issue: string }; head?: { agent: string; issue: string };
   /** The agent whose question `head` carries: the owner channel applies its mutes and the task's loop brake. */
-  asker?: { id: string; key: string; roles: string[] } };
+  asker?: { id: string; key: string; roles: string[] };
+  /**
+   * A card newly waiting for the owner (channels.ts `notices`): routed once like any decision; the transport that takes it
+   * fetches its tokens (GET /v1/channel/cards?card=<id>) and renders its buttons. `text` stands alone for one that doesn't.
+   */
+  card?: { id: string; identifier: string; sentence: string; url: string } };
 type Resolver = { resolve: (url: string) => Promise<Target>; forget: (url: string) => void };
 
 /** A notice from a producer's body: kind, text, and optionally the task it is about and its dedupe key. */
@@ -39,13 +45,19 @@ const blank = (text: unknown) => silentReply(String(text ?? "").replace(/<!--[\s
 const loopback = (ip: string) => /^127\./.test(ip) || ip === "::1" || ip === "0.0.0.0" || ip === "localhost";
 
 const TAKE_LEASE_MS = 2 * 60_000;
-/** The push test (onboarding's "Send a test"): one fixed decision card whose buttons do nothing (`inert`). */
-export const TEST_MESSAGE = { kind: "decision", text: "Test from AidenHQ: this is how a decision reaches you. The buttons do nothing.", inert: ["Looks good", "Not now"] } as const;
+/**
+ * The push test (onboarding's "Send a test"): one fixed message whose buttons do nothing (`inert`). Its words claim only what
+ * every channel carries — a message — so a channel that takes messages but not approval cards (Slack) doesn't read as if
+ * decisions arrived there; such a transport adds its own `note` to the test's answer (post()).
+ */
+export const TEST_MESSAGE = { kind: "decision", text: "Test from AidenHQ: this is how messages from AidenHQ reach you. The buttons do nothing.", inert: ["Looks good", "Not now"] } as const;
 /** An owner message nobody acknowledged in a week (no router installed): dropped, and logged. */
 const KEEP_MS = 7 * 86_400_000;
 
-export function createNotify({ db, modules, secret, resolver, extra = () => [], log = () => {}, testHosts = false, now = Date.now }: {
+export function createNotify({ db, modules, secret, resolver, extra = () => [], pending = () => true, log = () => {}, testHosts = false, now = Date.now }: {
   db: DatabaseSync; modules: () => ModulesFile; secret: (name: string) => string; resolver: Resolver;
+  /** Whether a card still waits for the owner: a card message decided meanwhile (the router's retry) never goes. */
+  pending?: (card: string) => boolean;
   /** What the kernel has for the owner at take time (the approvals digest): queued then, so it is leased and acknowledged like any other. */
   extra?: () => Notice[];
   log?: (msg: string, f?: Record<string, unknown>) => void;
@@ -56,12 +68,14 @@ export function createNotify({ db, modules, secret, resolver, extra = () => [], 
   db.exec(`CREATE TABLE IF NOT EXISTS owner_notify (id INTEGER PRIMARY KEY, msg TEXT NOT NULL);`);
   const cols = new Set((db.prepare("PRAGMA table_info(owner_notify)").all() as { name: string }[]).map((c) => c.name));
   for (const c of ["at", "taken"]) if (!cols.has(c)) db.exec(`ALTER TABLE owner_notify ADD COLUMN ${c} INTEGER`);
-  async function post(to: string, message: unknown): Promise<{ sent: boolean; off?: true; reason?: string }> {
+  async function post(to: string, message: unknown): Promise<{ sent: boolean; off?: true; reason?: string; note?: string }> {
     // The one send to a transport: a message with no words never goes (answered as sent, so the router doesn't retry it).
     if (blank((message as { text?: unknown } | null)?.text)) {
       log("owner message with no words not sent", { to });
       return { sent: true, reason: "no words: not sent" };
     }
+    const card = (message as { card?: { id?: unknown } }).card?.id;
+    if (typeof card === "string" && !pending(card)) return { sent: true, reason: "the card no longer waits: not sent" };
     const m = modules().modules?.[to];
     const url = m?.channel?.transport;
     if (!url || !m?.token) throw fail(404, "not_found", `${to} isn't an installed channel with a transport`);
@@ -76,10 +90,12 @@ export function createNotify({ db, modules, secret, resolver, extra = () => [], 
         const req = http.request({ host: target.host, port: target.port, path: target.path, method: "POST", timeout: 30_000, headers: { host: new URL(url).host, authorization: `Bearer ${key}`, "content-type": "application/json", "content-length": data.length } }, (res) => {
           let text = "";
           res.setEncoding("utf8").on("data", (c) => { if (text.length < 100_000) text += c; }).on("end", () => {
-            let j: { sent?: unknown; off?: unknown } = {};
+            let j: { sent?: unknown; off?: unknown; note?: unknown } = {};
             try { j = JSON.parse(text); } catch { /* not sent */ }
             // off: the channel isn't set up (no bot, nobody paired), so there is nothing to retry there.
-            resolve(res.statusCode === 200 && j.sent === true ? { sent: true } : { sent: false, ...(j.off === true ? { off: true as const } : {}), reason: `the transport answered ${res.statusCode}` });
+            // `note`: what the transport says of this kind of message (the test's: whether approvals arrive here too).
+            const note = typeof j.note === "string" && j.note.trim() ? { note: j.note.trim().slice(0, 200) } : {};
+            resolve(res.statusCode === 200 && j.sent === true ? { sent: true, ...note } : { sent: false, ...(j.off === true ? { off: true as const } : {}), reason: `the transport answered ${res.statusCode}` });
           });
         });
         req.on("timeout", () => req.destroy(new Error("timeout")));
@@ -99,12 +115,18 @@ export function createNotify({ db, modules, secret, resolver, extra = () => [], 
   };
   return {
     queue,
-    /** Up to 50 messages, oldest first, each with its `id` to acknowledge; a taken one comes back after TAKE_LEASE_MS unacknowledged. */
-    take(roles: string[]): { messages: (Notice & { id: number })[] } {
+    /**
+     * Up to 50 messages, oldest first, each with its `id` to acknowledge; a taken one comes back after TAKE_LEASE_MS unacknowledged.
+     * `silent`: the channel modules that never ring the owner (`providers.channel.silent`), tried last for decisions and alerts.
+     */
+    take(roles: string[]): { messages: (Notice & { id: number })[]; silent: string[] } {
       router(roles);
-      for (const n of extra()) queue(n);
+      // One transaction: what extra() marks as announced (a card's notice) is queued with it, or neither is.
+      db.exec("BEGIN IMMEDIATE");
+      try { for (const n of extra()) queue(n); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
       const rows = db.prepare("UPDATE owner_notify SET taken = ? WHERE id IN (SELECT id FROM owner_notify WHERE taken IS NULL OR taken < ? ORDER BY id LIMIT 50) RETURNING id, msg").all(now(), now() - TAKE_LEASE_MS) as { id: number; msg: string }[];
-      return { messages: rows.sort((x, y) => x.id - y.id).map((r) => ({ ...(JSON.parse(r.msg) as Notice), id: r.id })) };
+      const silent = Object.entries(modules().modules ?? {}).filter(([, m]) => m.channel?.silent === true).map(([name]) => name);
+      return { messages: rows.sort((x, y) => x.id - y.id).map((r) => ({ ...(JSON.parse(r.msg) as Notice), id: r.id })), silent };
     },
     /** The router has the messages it took (routed, or kept by it for its own retry): they go. */
     ack(roles: string[], b: { ids?: unknown }) {
@@ -124,7 +146,7 @@ export function createNotify({ db, modules, secret, resolver, extra = () => [], 
      * The push test (the board's key): the fixed test card to exactly `to`'s transport, its own answer back. Never queued for
      * the router (no owner_notify row), never retried, never routed elsewhere.
      */
-    test(b: { to?: unknown }): Promise<{ sent: boolean; off?: true; reason?: string }> {
+    test(b: { to?: unknown }): Promise<{ sent: boolean; off?: true; reason?: string; note?: string }> {
       if (typeof b?.to !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(b.to)) throw fail(400, "bad_request", "send {to: a channel module}");
       return post(b.to, TEST_MESSAGE);
     },

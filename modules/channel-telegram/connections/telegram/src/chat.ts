@@ -173,7 +173,7 @@ export interface TelegramExtras {
   reply: (r: QuickReply) => Promise<unknown>;
   stop?: (replyTo: string | undefined) => Promise<string>;
   /** Approval cards' buttons and exact typed replies, decided with the tokens the kernel sent this channel. */
-  approvals?: { kernel: Pick<Kernel, "decide" | "cards" | "claimAnswer" | "releaseAnswer">};
+  approvals?: { kernel: Pick<Kernel, "decide" | "cards" | "card" | "claimAnswer" | "releaseAnswer">};
   /** `/start <code>` from any chat (pair.ts): true when the update was a pairing attempt, handled there. */
   start?: (update: unknown) => Promise<boolean>;
 }

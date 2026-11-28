@@ -7,8 +7,14 @@ export function kernelClient(url: string, token: string, f: typeof fetch = fetch
   const { call, raw, read } = baseClient(url, token, { timeoutMs: 40_000, fetcher: f });
   return {
     read,
-    /** The owner messages the kernel, the board and the runner queued: each comes back until it is acknowledged (`id`). */
-    take: async (): Promise<any[]> => ((await call("GET", "/v1/notify/take")).messages ?? []) as any[],
+    /**
+     * The owner messages the kernel, the board and the runner queued: each comes back until it is acknowledged (`id`); and the
+     * channel modules that never ring the owner (`silent`).
+     */
+    take: async (): Promise<{ messages: any[]; silent: string[] }> => {
+      const r = await call("GET", "/v1/notify/take");
+      return { messages: (r.messages ?? []) as any[], silent: Array.isArray(r.silent) ? r.silent.map(String) : [] };
+    },
     /** The taken messages this router has routed: the kernel drops them. */
     ack: async (ids: number[]): Promise<void> => { if (ids.length) await call("POST", "/v1/notify/ack", { ids }); },
     /** The connection needs confirmed down now, as digest lines (the kernel renders them; a recovered or removed one is absent). */

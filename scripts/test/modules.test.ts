@@ -50,6 +50,21 @@ test("an official module's setting without a comment above it or a title fails c
   const out = compile(add("  # Where it listens.\n  host: { title: Host, default: x, pattern: '^[a-z]+$' }\n"), finst(["doc"]));
   assert.deepEqual(out.catalog.find((m) => m.name === "doc").settings.host, { default: "x", pattern: "^[a-z]+$", title: "Host", doc: "Where it listens." });
 });
+test("a channel module with a transport is offered as a Message channel; one with none is not, and never the default order", () => {
+  const add = (name, providers) => {
+    const dir = market((m) => ({ ...m, plugins: [...m.plugins, { name, source: `./${name}` }] }));
+    mkdirSync(join(dir, "modules", name));
+    writeFileSync(join(dir, "modules", name, "module.yaml"), `name: ${name}\ndescription: d\nprivileged: [ speaks-as-owner ]\ngenerated_secrets: [ ${name.replace(/-/g, "_")}_token ]\nproviders:\n${providers}`);
+    return dir;
+  };
+  const sends = add("channel-sms", "  channel:\n    transport: http://sms:8089/transport/send\n");
+  assert.deepEqual(compile(sends, finst(["channel-sms"])).catalog.find((m) => m.name === "channel-sms").channel, { transport: true });
+  const silent = add("channel-quiet", "  channel:\n    transport: http://quiet:8089/transport/send\n    silent: true\n");
+  assert.deepEqual(compile(silent, finst(["channel-quiet"])).catalog.find((m) => m.name === "channel-quiet").channel, { transport: true, silent: true });
+  // `{}` says it is a channel with nowhere to send: not a choice the owner can list, and not the picker's default order.
+  const nowhere = add("channel-draft", "  channel: {}\n");
+  assert.equal(compile(nowhere, finst(["channel-draft"])).catalog.find((m) => m.name === "channel-draft").channel, undefined);
+});
 test("a connection name the launcher cannot route fails compile, naming it; an underscore name passes", () => {
   const add = (name) => {
     const dir = market((m) => ({ ...m, plugins: [...m.plugins, { name: "conn", source: "./conn" }] }));

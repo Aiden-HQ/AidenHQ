@@ -45,5 +45,5 @@ loads them. One is always on: its folder enables it. Its `module.yaml` takes onl
 `routines`; skills are `skills/<name>/SKILL.md`, found by folder. Every agent, module or local, lists the skills it uses in
 `skills:`; nothing is selected implicitly. A local agent's identity is in `module.yaml`, its
 `teammate:` block included, on the agent's entry (its `AGENTS.md` has no frontmatter), it has no roles, services, connections of its own, apps or privileged entries, and each
-routine names the `agent` it runs as, with at most one schedule whose cron minute is one number. Its routines start active.
+routine names the `agent` it runs as, with schedules in plain English that together run at most every 15 minutes. Its routines start active.
 A routine may instead name an `event` (`{ connection, resource, filter }`, a non-empty filter): it runs for each batch of that connection's events, and a module's connection declares what it sends as `events:`. The agents' shared skills and routines go in one local module, `library`. ([configuration.md](../docs/configuration.md))

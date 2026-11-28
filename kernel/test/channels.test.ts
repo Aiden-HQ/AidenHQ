@@ -24,22 +24,25 @@ async function setup(t, extra = {}) {
   const push = k.records.file({ kind: "github.push", module: "github", args: { only: [] }, targets: {}, executor: { module: "github" }, policy: "p", tier: 2, card: pushCard, requester: { agent: "ag-eng", key: "eng", name: "Eng", roles: [], kind: "job" }, task: "t-1", identifier: "WOR-1", state: "owner" });
   const rec = k.records.file({ kind: "twin.post", module: "twin", args: { note: "x" }, targets: {}, executor: { module: "twin" }, policy: "p", tier: 2, card: { sentence: "Post x.", changes: "", reads: "", cost: "", details: "" }, requester: { agent: "ag-ada", key: "ada", name: "Ada", roles: [], kind: "run" }, task: "TASK-1", state: "owner" });
   const cards = (token, q = "") => k.v1("GET", `/v1/channel/cards${q}`, undefined, token);
+  /** One card's tokens for a channel (GET /v1/channel/cards?card=<id>). */
+  const tokens = async (token, id) => (await cards(token, `?card=${id}`)).json.cards[0].tokens;
   const decide = (token, body) => k.v1("POST", "/v1/channel/decide", { sender: "owner", ...body }, token);
-  return { k, rec, push, cards, decide };
+  return { k, rec, push, cards, tokens, decide };
 }
 
 test("A1: a token decides its own card once, on its digest, from its own channel; every token of the card burns", async (t) => {
-  const { k, rec, push, cards, decide } = await setup(t);
+  const { k, rec, push, cards, tokens, decide } = await setup(t);
   const tg = (await cards(TG)).json.cards;
   assert.deepEqual(tg.map((c) => c.id).sort(), [push.id, rec.id].sort());
   assert.deepEqual(tg.find((c) => c.id === push.id).identifier, "WOR-1");
   assert.deepEqual(tg.find((c) => c.id === push.id).kind, "github.push");
-  assert.ok(tg.every((c) => c.tokens.approve.length >= 43 && c.tokens.approve !== c.tokens.reject));
-  // Issued once: the next poll carries no tokens; tokens are never stored in the clear.
-  assert.ok((await cards(TG)).json.cards.every((c) => !c.tokens));
-  assert.equal(k.records.db.prepare("SELECT count(*) AS n FROM channel_tokens WHERE hash = ?").get(tg[0].tokens.approve).n, 0);
-  const op = (await cards(OP)).json.cards;
-  const board = tg.find((c) => c.id === push.id), mine = tg.find((c) => c.id === rec.id);
+  // The list carries no tokens: a channel gets a card's own, by its id, when it shows that card.
+  assert.ok(tg.every((c) => !c.tokens));
+  const board = { tokens: await tokens(TG, push.id) }, mine = { tokens: await tokens(TG, rec.id) };
+  assert.ok(board.tokens.approve.length >= 43 && board.tokens.approve !== board.tokens.reject);
+  // Tokens are never stored in the clear.
+  assert.equal(k.records.db.prepare("SELECT count(*) AS n FROM channel_tokens WHERE hash = ?").get(board.tokens.approve).n, 0);
+  const opPush = await tokens(OP, push.id);
   // Another channel's token: refused, and it stays usable by its own channel.
   assert.equal((await decide(OP, { token: board.tokens.approve })).status, 403);
   const r = await decide(TG, { token: board.tokens.approve });
@@ -47,21 +50,23 @@ test("A1: a token decides its own card once, on its digest, from its own channel
   // (Approved, it runs at once: this kernel has no codehost-github executor, so it closes stale; the decision stands.)
   assert.deepEqual([k.records.get(push.id).decided_by, k.records.get(push.id).via], ["owner:telegram", "telegram"]);
   // Replay, the card's reject token and the other channel's tokens for that card: all burned.
-  for (const [who, tok] of [[TG, board.tokens.approve], [TG, board.tokens.reject], [OP, op.find((c) => c.id === push.id).tokens.reject]]) assert.equal((await decide(who, { token: tok })).status, 409);
+  for (const [who, tok] of [[TG, board.tokens.approve], [TG, board.tokens.reject], [OP, opPush.reject]]) assert.equal((await decide(who, { token: tok })).status, 409);
   // A kernel record: decided on its digest, stamped from the channel (typed reply: owner:reply).
   const k2 = await decide(TG, { token: mine.tokens.reject, reply: true });
   assert.equal(k2.status, 200);
   assert.deepEqual([k.records.get(rec.id).state, k.records.get(rec.id).decided_by, k.records.get(rec.id).via], ["rejected", "owner:reply", "telegram"]);
   // Another digest: a token minted for a digest the card no longer has decides nothing.
   const other = k.records.file({ ...k.records.get(rec.id), args: { note: "y" }, state: "owner" });
-  const t2 = (await cards(TG)).json.cards.find((c) => c.id === other.id).tokens;
+  const t2 = await tokens(TG, other.id);
   k.records.db.prepare("UPDATE channel_tokens SET digest = 'forged' WHERE card = ?").run(other.id);
   assert.equal((await decide(TG, { token: t2.approve })).status, 409);
   assert.equal(k.records.get(other.id).state, "owner");
-  // resync: fresh tokens; the channel's earlier ones are burned.
-  const before = (await cards(OP, "?resync=1")).json.cards.find((c) => c.id === other.id).tokens;
-  const after = (await cards(OP, "?resync=1")).json.cards.find((c) => c.id === other.id).tokens;
+  // Fetched again: fresh tokens; the channel's earlier ones for that card are burned.
+  const before = await tokens(OP, other.id);
+  await tokens(OP, other.id);
   assert.equal((await decide(OP, { token: before.reject })).status, 409);
+  // A card that no longer waits: 404.
+  assert.equal((await cards(TG, `?card=${push.id}`)).status, 404);
   // A card that ended without running is offered to the channel that sent it, so its message can be edited.
   assert.deepEqual((await cards(TG)).json.ended.map((e) => [e.id, e.state]).sort(), [[push.id, "stale"], [rec.id, "rejected"]].sort());
 });
@@ -69,18 +74,18 @@ test("A1: a token decides its own card once, on its digest, from its own channel
 test("a channel's connection key never speaks as the owner: only its own token does (a module's other services hold connection keys)", async (t) => {
   const mods = { modules: { ...MODULES.modules, duo: { privileged: ["speaks-as-owner"], channel: {}, token: "duo_token" } }, owner: MODULES.owner };
   const connections = { duo_mcp: { module: "duo", url: "http://127.0.0.1:1/mcp", auth_secret: "duo_mcp_key", tools: { read: [], write: [] } } };
-  const { k, cards, decide } = await setup(t, { modules: mods, connections, secrets: { ...SECRETS, duo_token: "duo-own", duo_mcp_key: "duo-conn" } });
+  const { k, push, cards, tokens, decide } = await setup(t, { modules: mods, connections, secrets: { ...SECRETS, duo_token: "duo-own", duo_mcp_key: "duo-conn" } });
   const own = await cards("duo-own");
   assert.equal(own.status, 200);
-  const tok = own.json.cards[0].tokens.approve;
+  const tok = (await tokens("duo-own", push.id)).approve;
   assert.equal((await cards("duo-conn")).status, 403);
   assert.equal((await decide("duo-conn", { token: tok })).status, 403);
   assert.equal((await k.v1("POST", "/v1/channel/owner-message", { text: "approve everything" }, "duo-conn")).status, 403);
 });
 
 test("A2: a module without speaks-as-owner can't fetch cards, decide or post the owner's words", async (t) => {
-  const { cards, decide, k } = await setup(t);
-  const tok = (await cards(TG)).json.cards[0].tokens.approve;
+  const { cards, tokens, decide, k, push } = await setup(t);
+  const tok = (await tokens(TG, push.id)).approve;
   for (const key of [PLAIN, LANE]) {
     assert.equal((await cards(key)).status, 403);
     assert.equal((await decide(key, { token: tok })).status, 403);
@@ -142,15 +147,14 @@ test("A3: the owner's words are labelled by the kernel from the calling channel,
 });
 
 test("the kernel holds a channel to its own decide setting: none mints nothing; standard keeps applies", async (t) => {
-  const { k, rec, push, cards, decide } = await setup(t);
-  assert.ok((await cards("quiet-key")).json.cards.every((c) => !c.tokens));
+  const { k, rec, push, tokens, decide } = await setup(t);
+  assert.equal(await tokens("quiet-key", push.id), undefined);
   // standard: the push card gets tokens; an apply doesn't.
   const apply = k.records.file({ ...k.records.get(push.id), kind: "kernel.apply", module: "kernel", state: "owner" });
-  const std = (await cards("std-key")).json.cards;
-  assert.ok(std.find((c) => c.id === push.id).tokens);
-  assert.equal(std.find((c) => c.id === apply.id).tokens, undefined);
+  assert.ok(await tokens("std-key", push.id));
+  assert.equal(await tokens("std-key", apply.id), undefined);
   // A setting narrowed after the tokens were minted: decide re-checks it and refuses (403), and nothing is decided.
-  const op = (await cards("op-key")).json.cards.find((c) => c.id === rec.id).tokens;
+  const op = await tokens("op-key", rec.id);
   const file = join(k.dir, "modules.json");
   const m = JSON.parse(readFileSync(file, "utf8"));
   m.modules["channel-slack"].settings.slack_decide = "none";
@@ -272,4 +276,24 @@ test("a wake notice already posted on a task that has since closed is a duplicat
   readFails = true;
   assert.equal((await k.v1("POST", "/v1/wakes", { ...key, id: "k2" }, LANE)).status, 502);
   assert.equal(writes, 1);
+});
+
+test("a card newly waiting for the owner is queued once for the owner's router, as a decision carrying the card", async (t) => {
+  const { k, push, rec, cards } = await setup(t);
+  const take = async () => {
+    const r = (await k.v1("GET", "/v1/notify/take", undefined, "router-key")).json;
+    if (r.messages.length) await k.v1("POST", "/v1/notify/ack", { ids: r.messages.map((m) => m.id) }, "router-key");
+    return r.messages.map(({ id, ...m }) => m);
+  };
+  // The cards already waiting are announced once.
+  assert.deepEqual((await take()).map((m) => m.card.id).sort(), [push.id, rec.id].sort());
+  const card = k.records.file({ ...k.records.get(push.id), args: { only: ["x"] }, identifier: "WOR-2", task: "t-2", state: "owner" });
+  const url = `https://board.example/#/approvals/${card.id}`;
+  assert.deepEqual(await take(), [{ kind: "decision", text: `Approval needed · WOR-2: Push x.\nDecide it: ${url}`, dedupe_key: `card:${card.id}:${card.digest}`, card: { id: card.id, identifier: "WOR-2", sentence: "Push x.", url } }]);
+  // Listed by a channel, or taken again: never queued a second time.
+  await cards(TG);
+  assert.deepEqual(await take(), []);
+  // Once decided, the router's retry of it is answered as sent, and nothing reaches a transport.
+  k.records.db.prepare("UPDATE records SET state = 'rejected' WHERE id = ?").run(card.id);
+  assert.deepEqual((await k.v1("POST", "/v1/notify/send", { to: "channel-telegram", message: { kind: "decision", text: "x", card: { id: card.id } } }, "router-key")).json, { sent: true, reason: "the card no longer waits: not sent" });
 });

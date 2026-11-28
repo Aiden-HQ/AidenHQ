@@ -58,16 +58,29 @@ test("a push test reaches only the named transport and reports its answer", asyn
   assert.deepEqual((await k.v1("POST", "/v1/notify/test", { to: "channel-telegram" })).json, { sent: true });
   assert.equal(hits.tg.length, 1);
   assert.equal(hits.slack.length, 0, "only the named transport");
-  const card = hits.tg[0] as { kind: string; inert?: string[]; actions?: unknown };
+  const card = hits.tg[0] as { kind: string; inert?: string[]; actions?: unknown; text: string };
   assert.equal(card.kind, "decision");
   assert.deepEqual(card.inert, ["Looks good", "Not now"]);
   assert.equal(card.actions, undefined);
+  // It claims only what every channel carries, so Slack's answer can say it takes messages but not approval cards.
+  assert.match(card.text, /how messages from AidenHQ reach you/);
   const down = (await k.v1("POST", "/v1/notify/test", { to: "slack" })).json;
   assert.equal(down.sent, false);
   assert.match(down.reason, /502/);
   assert.equal((await k.v1("POST", "/v1/notify/test", { to: "nowhere" })).status, 404);
   // Nothing was queued for the router.
   assert.deepEqual((await k.v1("GET", "/v1/notify/take", undefined, "router-key")).json.messages, []);
+});
+
+test("a transport's note on a test (Slack: messages only) rides back on its answer", async (t) => {
+  const slack = await serve(async (req, res) => { await readBody(req); res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ sent: true, note: "Message delivery only: no approval cards here." })); });
+  t.after(() => slack.s.close());
+  const modules = { modules: {
+    "owner-channel": { roles: ["kernel.notify"], token: "router_token" },
+    slack: { privileged: ["speaks-as-owner"], channel: { transport: `${slack.url}/transport/send` }, token: "slack_token" },
+  } };
+  const k = await kernel(t, { modules, secrets: { router_token: "router-key", slack_token: "slack-key" } });
+  assert.deepEqual((await k.v1("POST", "/v1/notify/test", { to: "slack" })).json, { sent: true, note: "Message delivery only: no approval cards here." });
 });
 
 test("a message with no words never reaches a transport, queued or sent", async (t) => {
