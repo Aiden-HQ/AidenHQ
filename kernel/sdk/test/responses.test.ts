@@ -22,6 +22,7 @@ test("respondLoop carries reasoning items", async () => {
   assert.deepEqual(r.usage, { input: 12, cached: 8, output: 6, model: "m-1" });
   assert.equal(bodies[0]!.store, false);
   assert.equal(bodies[0]!.stream, true);
+  assert.deepEqual(bodies[0]!.include, ["reasoning.encrypted_content"]);
   assert.deepEqual(bodies[1]!.input, [{ role: "user", content: "hi" }, reasoning, call, { type: "function_call_output", call_id: "call_1", output: "found x" }]);
   assert.equal(bodies[1]!.previous_response_id, undefined);
 });

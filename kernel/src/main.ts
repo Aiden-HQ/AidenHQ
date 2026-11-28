@@ -890,7 +890,7 @@ once(expireRecords, 5_000);
 
 // The model providers (config/providers.json, the modules' providers.models): each module's adapter, the default one first.
 const adapters = await loadAdapters(path.join(configDir, "providers.json"), repo, {
-  secret, saveSecret: firstRun.save, log, now: Date.now,
+  secret, saveSecret: firstRun.save, env, log, now: Date.now,
   boxSpawn: (box, argv, env = {}) => spawn("docker", ["exec", "-i", ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), box, ...argv], { stdio: "pipe" }),
 });
 const gw = createGateway({

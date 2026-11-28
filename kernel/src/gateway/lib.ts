@@ -506,13 +506,12 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   };
   sweep(true);
   const grants = watched(grantsFile, (j) => (j.agents ?? {}) as Grants, {});
-  if (!adapters.length) throw new Error("the gateway needs a provider");
-  const states = providerFile(stateFile, () => defaultState(adapters[0]!));
+  const states = providerFile(stateFile, () => (adapters[0] ? defaultState(adapters[0]) : { provider: "", picks: {} }));
   const state = () => states.read();
   /** The active provider's adapter: provider.json's (an id no enabled module provides is a 503 until it is enabled again). */
   const active = (): Adapter => {
     const id = state().provider;
-    return adapters.find((a) => a.id === id) ?? (() => { throw fail(503, "no_provider", `no enabled module provides the model provider ${id}`); })();
+    return adapters.find((a) => a.id === id) ?? (() => { throw fail(503, "no_provider", id ? `no enabled module provides the model provider ${id}` : "no model provider module is enabled"); })();
   };
   /** The adapter that serves `route`: the active one, or for embeddings another provider that serves them and is ready. */
   const serving = (route: Route): Adapter => {
@@ -657,11 +656,12 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
    */
   let busy = 0;
   const waiting = new Set<() => void>();
-  async function slot(a: Adapter, who: Caller, res: ServerResponse): Promise<() => void> {
+  async function slot(a: Adapter, who: Caller, res: ServerResponse): Promise<{ release: () => void; waited: boolean }> {
     const c = a.concurrency;
-    if (!c) return () => {};
+    if (!c) return { release: () => {}, waited: false };
     const limit = who.interactive ? c.max : Math.max(1, c.max - c.interactive);
-    if (busy >= limit) {
+    const waited = busy >= limit;
+    if (waited) {
       const gone = new AbortController();
       const hangUp = () => gone.abort();
       res.once("close", hangUp);
@@ -683,17 +683,20 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     }
     busy++;
     let freed = false;
-    return () => {
-      if (freed) return;
-      freed = true;
-      busy--;
-      for (const w of [...waiting]) w();
+    return {
+      waited,
+      release: () => {
+        if (freed) return;
+        freed = true;
+        busy--;
+        for (const w of [...waiting]) w();
+      },
     };
   }
 
   const pausedError = (a: Adapter, p: NonNullable<ProviderState["paused"]>) =>
     p.kind === "switch" ? fail(503, "switching", "the model provider is being switched; try again shortly")
-      : p.kind === "quota" ? fail(STATUS.quota, "quota", `the ${a.id} plan's usage limit is reached: model calls are paused${p.until ? ` until ${p.until}` : ""}`, p.until ? { reset_at: p.until } : {})
+      : p.kind === "quota" ? fail(STATUS.quota, "quota", `the ${a.id} plan's usage limit is reached: model calls are paused until it resets (reset_at, when the vendor names it)`, p.until ? { reset_at: p.until } : {})
         : fail(STATUS.auth, "auth", `the ${a.id} sign-in expired or was revoked: model calls are paused until the owner reconnects`);
   /** When a paused provider is probed next (0: from its pause's reset time, or five minutes after it). */
   let nextProbe = 0;
@@ -739,6 +742,23 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   let probing: Promise<void> | undefined;
   const prober = setInterval(() => { probing ??= probePaused().catch((e: Error) => log("pause probe failed", { err: String(e?.message ?? e).slice(0, 200) })).finally(() => (probing = undefined)); }, 30_000);
   prober.unref();
+
+  /** An error answer's body, for the adapter to classify: at most 64 KB, within 10 s (a stalled body is cut, its attempt aborted). */
+  async function errorText(up: Response, attempt: AbortController): Promise<string> {
+    const rd = up.body?.getReader();
+    if (!rd) return "";
+    const dec = new TextDecoder(), timer = setTimeout(() => attempt.abort(new Error("the error answer's body stalled")), 10_000);
+    let text = "";
+    try {
+      for (let x = await rd.read(); !x.done; x = await rd.read()) {
+        text += dec.decode(x.value, { stream: true });
+        if (text.length > 64 * 1024) { await rd.cancel().catch(() => {}); break; }
+      }
+    } catch {
+      // cut or aborted: what arrived is classified
+    } finally { clearTimeout(timer); }
+    return text.slice(0, 64 * 1024);
+  }
 
   async function paperclip(path: string, token: string): Promise<unknown> {
     const res = await fetch(new URL(path, paperclipUrl), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
@@ -1024,8 +1044,14 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     const price = await priceOf(a, body, path);
     const unready = a.unready();
     if (unready) throw fail(503, "no_upstream_key", unready);
-    const release = await slot(a, who, res);
+    const { release, waited } = await slot(a, who, res);
     try {
+      // A wait for a slot may outlive the credential (a job that ended) or meet a pause another call started: both are checked again.
+      if (waited) {
+        who = await identify(cred, routeKind, ci);
+        const now2 = state();
+        if (now2.paused && now2.provider === a.id) throw pausedError(a, now2.paused);
+      }
       await call(req, res, { a, who, cred, body: body as Record<string, unknown> & { model: string }, raw, price, path, routeKind, ci, t0 });
     } finally { release(); }
   }
@@ -1142,7 +1168,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         try {
           up = await post();
           if (!up.ok) {
-            const text = await up.text();
+            const text = await errorText(up, attempt);
             classified = a.classify(up.status, text);
             up = new Response(text, { status: up.status, statusText: up.statusText, headers: up.headers });
           }
@@ -1156,7 +1182,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         if (classified && classified.kind !== "unavailable") break;
         const failed = peeked?.failed;
         if (up?.status === 429 || (failed && RATE_LIMITED.test(failed.reason))) cool(body.model, up?.headers.get("retry-after") ?? null);
-        const transient = err ? !["ECONNREFUSED", "ENOTFOUND"].includes(String(((err as Error).cause as { code?: string } | undefined)?.code)) : failed ? failed.transient && !rerun : RETRY_STATUS.has(up.status) || classified?.kind === "unavailable";
+        const transient = err ? !["ECONNREFUSED", "ENOTFOUND"].includes(String(((err as Error).cause as { code?: string } | undefined)?.code)) : failed ? (failed.transient || classified?.kind === "unavailable") && !rerun : RETRY_STATUS.has(up.status) || classified?.kind === "unavailable";
         if (!transient || n >= retryDelaysMs.length) { if (err) throw err; break; }
         if (failed) {
           // The re-run is cap-checked and sized like a new call, in the call's own periods, with the discarded attempt's cost

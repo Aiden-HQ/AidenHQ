@@ -7,7 +7,7 @@ import { PICKS, createAdapter } from "../../modules/models-openrouter/src/adapte
 type Opts = Omit<Parameters<typeof createGateway>[0], "stateFile" | "adapters"> & { upstream?: string; modelsUrl?: string; priceRetryMs?: number[]; stateFile?: string };
 
 export const openrouter = (o: { secret: (n: string) => string; upstream?: string; modelsUrl?: string; priceRetryMs?: number[]; now?: () => number; log?: (m: string, f?: Record<string, unknown>) => void }) =>
-  createAdapter({ secret: o.secret, log: o.log ?? (() => {}), now: o.now ?? Date.now }, { upstream: o.upstream ?? "http://127.0.0.1:9/api/v1", ...(o.modelsUrl ? { modelsUrl: o.modelsUrl } : {}), ...(o.priceRetryMs ? { priceRetryMs: o.priceRetryMs } : {}) });
+  createAdapter({ secret: o.secret, log: o.log ?? (() => {}), now: o.now ?? Date.now, env: (_n, f) => f }, { upstream: o.upstream ?? "http://127.0.0.1:9/api/v1", ...(o.modelsUrl ? { modelsUrl: o.modelsUrl } : {}), ...(o.priceRetryMs ? { priceRetryMs: o.priceRetryMs } : {}) });
 
 export function gateway({ upstream, modelsUrl, priceRetryMs, stateFile, ...o }: Opts) {
   return createGateway({ ...o, stateFile: stateFile ?? join(dirname(o.dbFile), "provider.json"), adapters: [openrouter({ secret: o.secret, upstream, modelsUrl, priceRetryMs, now: o.now, log: o.log })] });

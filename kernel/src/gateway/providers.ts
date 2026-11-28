@@ -40,6 +40,8 @@ export interface Adapter {
 export type AdapterDeps = {
   secret(n: string): string;
   saveSecret(n: string, v: string): void;
+  /** The kernel's setting (its environment and the checkout's .env), or `fallback`. */
+  env(name: string, fallback: string): string;
   log: Log;
   now(): number;
   /** A process in a standing box (`docker exec -i`). */
@@ -48,9 +50,14 @@ export type AdapterDeps = {
 /** config/providers.json: by id, each provider's module, its folder (from the product root) and its adapter and sign-in files. */
 export type ProviderEntry = { id: string; module: string; dir: string; adapter: string; signin?: string; label?: string; default?: boolean };
 
-/** Every provider module's adapter, the default one first. A module's adapter file exports createAdapter(deps). */
+/**
+ * Every provider module's adapter, the default one first. A module's adapter file exports createAdapter(deps). None (no
+ * provider module enabled, or nothing compiled yet): the kernel starts and every model call answers 503.
+ */
 export async function loadAdapters(file: string, productDir: string, deps: AdapterDeps): Promise<Adapter[]> {
-  const entries = Object.values(JSON.parse(readFileSync(file, "utf8")) as Record<string, ProviderEntry>).sort((a, b) => Number(Boolean(b.default)) - Number(Boolean(a.default)));
+  let text: string;
+  try { text = readFileSync(file, "utf8"); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return []; throw e; }
+  const entries = Object.values(JSON.parse(text) as Record<string, ProviderEntry>).sort((a, b) => Number(Boolean(b.default)) - Number(Boolean(a.default)));
   const out: Adapter[] = [];
   for (const e of entries) {
     const mod = (await import(pathToFileURL(join(productDir, e.dir, e.adapter)).href)) as { createAdapter?: (d: AdapterDeps) => Adapter };
@@ -59,7 +66,6 @@ export async function loadAdapters(file: string, productDir: string, deps: Adapt
     if (a.id !== e.id) throw new Error(`provider ${e.id}: its adapter says it is ${a.id}`);
     out.push(a);
   }
-  if (!out.length) throw new Error(`no provider module is enabled (${file})`);
   return out;
 }
 

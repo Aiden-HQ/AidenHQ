@@ -60,7 +60,8 @@ function errorOf(status: number, j: unknown, fallback: string): ModelError {
 function body(o: RespondOpts) {
   const input = o.images?.length ? [...o.input, { role: "user", content: o.images.map((image_url) => ({ type: "input_image", image_url })) }] : o.input;
   return {
-    model: o.model, stream: true, store: false, input,
+    // Nothing is stored upstream, so a reasoning item comes back encrypted for the next turn to send.
+    model: o.model, stream: true, store: false, include: ["reasoning.encrypted_content"], input,
     ...(o.instructions ? { instructions: o.instructions } : {}),
     ...(o.effort ? { reasoning: { effort: o.effort } } : {}),
     ...(o.tools?.length ? { tools: o.tools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.parameters })) } : {}),
@@ -102,6 +103,7 @@ async function once(o: RespondOpts): Promise<RespondResult> {
   };
   const dec = new TextDecoder();
   const reader = res.body.getReader();
+  // Read to the response's terminal event (a stream left open after it is not waited on), then let go of the body.
   try {
     for (;;) {
       const r = await reader.read();
@@ -109,9 +111,9 @@ async function once(o: RespondOpts): Promise<RespondResult> {
       const events = buf.split(/\r?\n\r?\n/);
       buf = r.done ? "" : events.pop()!;
       for (const ev of events) event(ev.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(l[5] === " " ? 6 : 5)).join("\n"));
-      if (r.done) break;
+      if (r.done || done) break;
     }
-  } finally { reader.releaseLock(); }
+  } finally { await reader.cancel().catch(() => {}); }
   if (!done) throw new ModelError("unavailable", res.status, "the model's stream ended before the response completed");
   if (!text) text = output.flatMap((i) => (i.type === "message" && Array.isArray(i.content) ? (i.content as { type?: string; text?: string }[]).filter((c) => c.type === "output_text").map((c) => c.text ?? "") : [])).join("");
   const calls = output.filter((i) => i.type === "function_call").map((i) => ({ id: String(i.call_id ?? i.id ?? ""), name: String(i.name ?? ""), arguments: String(i.arguments ?? "{}") }));
@@ -124,7 +126,9 @@ export async function respond(o: RespondOpts): Promise<RespondResult> {
     try {
       return await once(o);
     } catch (e) {
-      const again = o.retry && e instanceof ModelError && (e.kind === "unavailable" || e.status >= 500) && n < RETRY_MS.length && !o.signal?.aborted;
+      // A ModelError is the model's answer; anything else is the transport's (a reset, a timeout).
+      const passing = e instanceof ModelError ? e.kind === "unavailable" || e.status >= 500 : true;
+      const again = o.retry && passing && n < RETRY_MS.length && !o.signal?.aborted;
       if (!again) throw e;
       await new Promise((r) => setTimeout(r, RETRY_MS[n]));
     }

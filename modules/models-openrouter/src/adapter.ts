@@ -29,8 +29,9 @@ export const marksCache = (body: unknown): boolean => {
   return false;
 };
 
-export function createAdapter(deps: Pick<AdapterDeps, "secret" | "log" | "now">, o: { upstream?: string; modelsUrl?: string; embeddingModelsUrl?: string; priceRetryMs?: number[] } = {}): Adapter {
-  const upstream = o.upstream ?? process.env.AIDENHQ_GATEWAY_UPSTREAM ?? UPSTREAM;
+export function createAdapter(deps: Pick<AdapterDeps, "secret" | "log" | "now" | "env">, o: { upstream?: string; modelsUrl?: string; embeddingModelsUrl?: string; priceRetryMs?: number[] } = {}): Adapter {
+  // The model step checks keys against the same upstream (main.ts AIDENHQ_GATEWAY_UPSTREAM).
+  const upstream = o.upstream ?? deps.env("AIDENHQ_GATEWAY_UPSTREAM", UPSTREAM);
   const retry = o.priceRetryMs ? { retryMs: o.priceRetryMs } : {};
   const prices = createPrices({ url: o.modelsUrl ?? `${upstream}/models`, now: deps.now, log: deps.log, ...retry });
   // Embedding models are listed apart (OpenRouter's /embeddings/models): their own catalog, read only by embedding calls.

@@ -63,7 +63,8 @@ export function listing({ catalog, recommended, accepts, query, showOlder, curre
     older += mine.length - kept.length;
     add(p, kept.map(row));
   }
-  if (current && catalog.length && !byId.has(current) && match({ id: current })) sections.unshift({ title: `Dormant on ${provider ?? "this provider"}`, rows: [{ id: current }] });
+  // A role (role:advisor) is the provider's own pick, never dormant.
+  if (current && catalog.length && !byId.has(current) && match({ id: current })) sections.unshift({ title: current.startsWith("role:") ? "The provider's pick" : `Dormant on ${provider ?? "this provider"}`, rows: [{ id: current }] });
   return { sections, older };
 }
 
