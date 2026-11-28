@@ -31,7 +31,7 @@ export type RespondOpts = {
   url: string; headers: Record<string, string>; model: string; effort?: string; instructions?: string;
   input: Item[]; tools?: FnTool[]; schema?: { name: string; schema: object }; images?: string[]; maxOutputTokens?: number;
   signal?: AbortSignal; timeoutMs?: number; fetchFn?: typeof fetch;
-  /** Only for callers that go straight to OpenRouter (the evals): `unavailable` and 5xx are tried again, never `quota`. */
+  /** Only for callers that go straight to OpenRouter (the evals): `unavailable`, 5xx and a plain 429 rate limit are tried again, never a typed `quota`. */
   retry?: boolean;
   onText?(text: string): void;
 };
@@ -127,7 +127,7 @@ export async function respond(o: RespondOpts): Promise<RespondResult> {
       return await once(o);
     } catch (e) {
       // A ModelError is the model's answer; anything else is the transport's (a reset, a timeout).
-      const passing = e instanceof ModelError ? e.kind === "unavailable" || e.status >= 500 : true;
+      const passing = e instanceof ModelError ? e.kind === "unavailable" || e.status >= 500 || (e.kind === "other" && e.status === 429) : true;
       const again = o.retry && passing && n < RETRY_MS.length && !o.signal?.aborted;
       if (!again) throw e;
       await new Promise((r) => setTimeout(r, RETRY_MS[n]));

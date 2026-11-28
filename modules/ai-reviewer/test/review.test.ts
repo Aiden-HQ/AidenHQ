@@ -266,6 +266,8 @@ test("plan judge is same-family: the checker alone, and the verdict says so", as
   const plan = { billing: "plan" as const, roles: { checker: { model: "gpt-6-luna" }, default: { model: "gpt-6-luna" } } };
   assert.deepEqual(judgeModels(plan, "gpt-6-luna"), ["gpt-6-luna"]);
   assert.deepEqual(secondModels(plan, "gpt-6-luna", "gpt-6-luna"), []);
+  const vendors = { billing: "metered" as const, roles: { checker: { model: "google/gemini-2.5-pro" }, default: { model: "~deepseek/deepseek-flash-latest" } } };
+  assert.deepEqual(judgeModels(vendors, "google/gemini-2.5-flash"), ["~deepseek/deepseek-flash-latest"], "one vendor is one family");
   const r = asker([ok]);
   const v = await review({ card, diff: "+x", policy: "p", roles: plan, requesterModel: "gpt-6-luna", ask: r.ask });
   assert.deepEqual([v.decision, v.model, v.same_family, r.asked], ["approve", "gpt-6-luna", true, ["gpt-6-luna"]]);

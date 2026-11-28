@@ -31,7 +31,11 @@ export async function judgeRoles(url: string, cred: string, fetchFn: typeof fetc
 
 /** A model id's family (the vendor that trained it), as far as the judges tell families apart. */
 const FAMILIES: [string, RegExp][] = [["openai", /openai|gpt/i], ["deepseek", /deepseek/i], ["anthropic", /anthropic|claude|opus|sonnet|haiku/i], ["zai", /z-ai|glm/i]];
-const familyOf = (id: string) => FAMILIES.find(([, re]) => re.test(id))?.[0] ?? id;
+// An id outside those is its vendor prefix (`google/gemini-…`), so two models of one vendor are one family.
+const familyOf = (id: string) => {
+  const vendor = id.replace(/^(?:openrouter\/)?~?/, "").split("/");
+  return FAMILIES.find(([, re]) => re.test(id))?.[0] ?? (vendor.length > 1 ? vendor[0]! : id);
+};
 const ids = (r: JudgeRoles, ...roles: string[]) => [...new Set(roles.flatMap((x) => (r.roles[x]?.model ? [r.roles[x]!.model] : [])))];
 
 /**
@@ -70,7 +74,7 @@ export function judgeAsk(cred: string, { url, schema, effort = "high", timeoutMs
     const send = fetchFn ?? fetch;
     const r = await respondLoop({
       url, headers: { authorization: `Bearer ${cred}` }, model, effort, instructions: system, input: [{ role: "user", content: user }], tools: fns,
-      schema: { name: "verdict", schema }, maxOutputTokens: MAX_TOKENS, timeoutMs, retry, maxTurns: MAX_TURNS,
+      schema: { name: "verdict", schema }, maxOutputTokens: MAX_TOKENS, timeoutMs, retry, maxTurns: MAX_TURNS + 1, // MAX_TURNS rounds of tool calls, then the answer
       fetchFn: (u, init) => { onProgress(); return send(u, init); },
     });
     onProgress();
