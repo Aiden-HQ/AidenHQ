@@ -128,6 +128,8 @@ function formProblem(questions: Question[] = []): string | undefined {
 // Some agents fill `text` with the word "placeholder" (the real message in `questions`): it never reaches the owner.
 const stripPlaceholder = (text: string) => text.replace(/^\s*placeholder\b[\s:.\-–—]*/i, "").trim();
 
+/** The board's phone app: what notifies a chat the owner is having on the board. */
+const PUSH = "channel-push";
 /** The channel module a chat's `via` names. */
 export const transportOf = { telegram: "channel-telegram", slack: "slack", whatsapp: "whatsapp", push: "channel-push" } as const;
 
@@ -241,7 +243,8 @@ export async function notify(d: Deps, a: NotifyArgs, caller?: Caller, now = Date
     const digested = att.do === "digest" && found?.ownerVia !== "board" && !muted;
     // The ledger entry (what the owner gets to read, questions spelled out): written once the message reached them or is queued for the digest.
     const told: Told = { source: who?.key ?? "kernel", ...(a.task ? { task: a.task } : {}), kind, text: clip(text + quoted, Math.max(0, TOLD_MAX - Array.from(spellOut(a.questions)).length)) + spellOut(a.questions) };
-    // The owner is typing in this chat on the board: the reply stays there (the board notifies them).
+    // The owner is typing in this chat on the board: the reply stays there, and the board's own push (the phone app) is its notification.
+    const onBoard = found?.ownerVia === "board" && !digested && !muted;
     const boardOnly = found?.ownerVia === "board" || digested || muted;
     // The chief of staff's question on its own task files its owner wait (the kernel refuses any other task; that is no failure).
     // It is filed before its chat reply and any channel send (a one-tap answer is bound to it); the board shows the question
@@ -266,6 +269,7 @@ export async function notify(d: Deps, a: NotifyArgs, caller?: Caller, now = Date
     const only = a.questions?.length === 1 ? a.questions[0]! : undefined;
     const answer = since && only && !only.multi && only.options.length >= 2 && only.options.length <= 4 && !a.actions?.length ? { options: only.options, since } : undefined;
     let out: "sent" | "down" | "off" | "board" = "board";
+    if (onBoard && d.transports.includes(PUSH)) await deliver(d, { kind, text: text + quoted + spellOut(a.questions), ...(found && a.task ? { head: { agent: found.agentName, task: a.task, issue: found.issueId } } : {}) }, [PUSH]);
     if (!boardOnly) {
       const m: Message = { kind, text: text + quoted + spellOut(a.questions), ...(found && a.task ? { head: { agent: found.agentName, task: a.task, issue: found.issueId } } : {}), ...(a.actions?.length ? { actions: a.actions } : {}), ...(a.questions?.length ? { asks: true as const } : {}), ...(answer ? { answer } : {}), ...(a.card ? { card: a.card } : {}) };
       const to = a.relay ? [transportOf[a.relay.via]] : order(d.transports, found?.ownerVia, kind, d.silent?.() ?? new Set());

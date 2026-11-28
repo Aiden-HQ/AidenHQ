@@ -45,6 +45,15 @@ describe("notify", () => {
     expect(posted).toEqual([]);
   });
 
+  it("a reply on a chat the owner is having on the board goes only to the phone app, never queued", async () => {
+    const { d, sent, posted } = world({ "slack": "up", "channel-telegram": "up", "channel-push": "up" });
+    d.transports = ["slack", "channel-telegram", "channel-push"];
+    d.resolveTask = async () => ({ issueId: "i9", agentId: "a1", agentName: "Architect", ownerVia: "board" });
+    expect((await notify(d, { kind: "done", text: "Merged.", task: "WOR-9" }, agent("a1"))).sent).toBe(true);
+    expect(sent.map((s) => s.to)).toEqual(["channel-push"]);
+    expect(posted.length).toBe(1);
+  });
+
   it("every channel down: queued, retried, sent once; a channel that isn't set up is skipped", async () => {
     const { d, sent, up } = world({ "slack": "off", "channel-telegram": "down" });
     expect(await notify(d, { kind: "decision", text: "WOR-2 needs you" })).toEqual({ sent: false, queued: true, note: expect.any(String) });
