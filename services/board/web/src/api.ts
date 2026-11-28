@@ -118,7 +118,6 @@ export interface AdvancedFlowView {
   fields?: { secret: string; label: string; pattern: string; help?: string }[];
   console_url?: string;
   pair_url?: string;
-  pair?: "status";
   done: boolean;
 }
 
@@ -156,6 +155,7 @@ export interface SetupFlowView {
   signin?: string;
   connect_url?: string;
   pair_url?: string;
+  pair?: "status";
   console_url?: string;
   /** The exact redirect its sign-in sends (the steps' {redirect_url}): what a hand-made client must list. */
   redirect_url?: string;
