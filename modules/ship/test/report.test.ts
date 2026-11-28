@@ -134,3 +134,10 @@ test("a head a push is still writing decides nothing; a push that left the branc
   assert.equal(w.state.get("a/b", 7)!.hold?.kind, "stalled");
   assert.equal(w.sent.at(-1)!.body, renderReport("Only part of Ship's fix for this PR went through, so the branch holds only part of it. A person finishes or reverts it."));
 });
+
+test("a member's conflicting PR says Ship is resolving it while the repair runs, and the hand-off line never promises a rebase", async () => {
+  const w = world();
+  await round(w.deps, w.pr(), { do: "repair", why: "it conflicts with `main`" }, { dirty: true });
+  assert.match(w.sent.at(-1)!.body, /Resolving a conflict with the base branch\./);
+  assert.doesNotMatch(ACK, /rebase/i, "Ship merges the base in; it never rebases a PR's branch");
+});

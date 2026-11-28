@@ -8,11 +8,13 @@ secrets:
 settings:
   # The agents with an app of their own: one entry per agent.
   reachok_agent_apps:
+    title: Reachok agent apps
     default: []
     entry: agent
     pattern: '^[a-z][a-z0-9-]{0,40}$'
   # The agents' addresses.
   reachok_agent_addresses:
+    title: Reachok agent addresses
     default: []
     entry: agent
     pattern: '^[a-z][a-z0-9-]{0,40}$'

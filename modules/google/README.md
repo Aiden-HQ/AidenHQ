@@ -44,7 +44,8 @@ An address that lands in your Gmail and that you can send as can be an agent's o
   event for that agent (`to_agent`, `entry: gmail:<account>:<address>`). A new address starts from now. When you cc an
   agent's address on your own mail, that is a summons (`from_owner`).
 - **The agent answers as that address.** The reply is a reply-all in the thread, `From:` the address, after Gmail's
-  send-as check (a verified "Send mail as" entry, or a plus-address of your own). The kernel's `prepare` call freezes
+  send-as check (a verified "Send mail as" entry, or a plus-address of your own). Mail you send to the address alone gets
+  its answer back to you. The kernel's `prepare` call freezes
   the anchor message, the account, the address and the exact recipients before review, and `reply` sends only that.
 - **One consumer.** Mail to an agent's address is the poller's: `gmail_inbox_new` leaves it out (`dropped`
   `agent-address`), so Intake never triages it. An address belongs to the first connected account (the primary first)

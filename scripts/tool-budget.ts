@@ -7,6 +7,7 @@
 // rewrites a compose service name to an address when running outside the compose network).
 // A server that can't be listed (401: its bearer token is not in this shell) counts its tools at --assume N tokens each
 // and the row's `unknown` column says how many. Export the AIDENHQ_*_MCP_TOKEN vars on the host for exact numbers.
+// It also lists every tool whose description is over 600 characters (modules/AGENTS.md "Tools").
 // Tokens are bytes / 4 of the JSON {name, description, inputSchema}: an estimate, good for ranking and before/after.
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -75,6 +76,11 @@ export async function fetchDefs(servers: Record<string, ServerCfg>, map: Record<
   return defs;
 }
 
+/** A tool description an agent reads every turn: longer than this, its detail belongs in the tool's reply or a skill. */
+export const DESCRIPTION_MAX = 600;
+/** Tools whose description is over DESCRIPTION_MAX, longest first: [server.tool, characters]. */
+export const longDescriptions = (defs: Defs) => Object.entries(defs).flatMap(([s, d]) => Object.values(d).map((t) => [`${s}.${t.name}`, (t.description ?? "").length] as [string, number])).filter(([, n]) => n > DESCRIPTION_MAX).sort((a, b) => b[1] - a[1]);
+
 /** Rows per agent from the compiled config and tool definitions (pure: tested). */
 export function budget(cfg: Cfg, defs: Defs, readText: (f: string) => string = () => "", assume = 0) {
   const rows = [];
@@ -109,5 +115,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     for (const r of rows) console.log([r.agent, r.profile, r.tools, r.tool_tokens, r.handbook_tokens, r.unknown, r.heaviest.map(([t, k]) => `${t}:${k}`).join(" ")].join("\t"));
     console.log("\nserver\ttools\ttokens (all tools)");
     for (const [s, d] of Object.entries(defs)) console.log(`${s}\t${Object.keys(d).length}\t${tokens(Object.values(d))}`);
+    const long = longDescriptions(defs);
+    if (long.length) console.log(`\nlong descriptions (over ${DESCRIPTION_MAX} characters: modules/AGENTS.md "Tools")\n${long.map(([t, n]) => `${t}\t${n}`).join("\n")}`);
   }
 }

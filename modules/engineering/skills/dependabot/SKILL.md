@@ -7,7 +7,7 @@ description: "Handles Dependabot PRs on the repos whose Ship entry has Dependabo
 
 A task per PR arrives once its checks finish (its link is in the description; the repo is in your workspace). A sweep lists
 them with `github_search_issues` (`is:pr is:open author:app/dependabot`, per repo). Read a PR and its `check_runs` with
-`github_issue_read` and a job's log with `github_job_log`. Per PR:
+`github_issue_read` and a job's failing step with `github_job_log` (`full: true` pages the whole log). Per PR:
 
 1. **Major jump** (or a group including one): a planned migration; never merge the group's PR (step 5 is for PRs without
    one). Take each other bump through steps 2-4 on its own terms: a bump that cannot go yet (undated, or too young) is posted

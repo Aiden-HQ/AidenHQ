@@ -11,10 +11,20 @@ integrated and checked once at the end:
 - `wait_agent` with a `timeout_ms` of at most 600000, and repeat (a silent run is stopped as stalled); close the agents
   when done.
 - Integrate, build and test once yourself.
+- Parts that must deploy together (a contract and its callers) stay in one PR. Split only where each slice is safe on the
+  default branch alone, and merge the slices in dependency order.
+- One task has one open PR at a time (a newer one supersedes it), so publish its slices one after another, each once the
+  one before has merged; slices meant to land side by side go to separate Engineer tasks.
 
 A task is one PR, under about 1,500 changed lines. A brief that needs more than one PR (the CI code review gate refuses a diff
 much over ~2,000 lines) goes back to the delegator with `task_wait` (`for: delegator`) and a `question` proposing the split at file
 seams: one task per slice, each delegated once the one before has merged.
+
+The original task is the delegator's to settle before it files the first slice, or the slice files are refused as duplicates of
+it (`delegate-work` files each slice under the same parent, and a similar title to an open sibling is a duplicate). Once the
+delegator agrees, it cancels the original (`task_cancel`, with why: split into slices), then delegates the slices in order; a
+task narrowed to the first slice instead needs its brief rewritten to that slice, not only a new title. Doing nothing leaves the
+original open and no slice can start.
 
 ## Large rewrites hold the files they replace
 

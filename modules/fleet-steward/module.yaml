@@ -27,6 +27,7 @@ settings:
   # threshold trips or recovers, at most once per 30 minutes unless an app or apps-mcp is down or a critical alert fires
   # (service/src/detector.ts).
   fleet_ops_interval_minutes:
+    title: Minutes between checks
     default: 10
 agents:
   fleet-steward:

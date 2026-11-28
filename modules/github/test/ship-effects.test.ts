@@ -766,6 +766,12 @@ test("one readiness rule: ship's actions with its context, the merge queue's wit
   assert.equal(go({}, { checks: [], required: [] }).do, "merge", "none required, none run: green");
   assert.equal(go({}, { checks: [...ok, { name: "build", ok: false, pending: false }] }).do, "fix_ci", "a red status hides behind no green run of the same name");
   assert.equal(go({ mergeStateStatus: "BLOCKED" }).do, "stall", "a branch rule ship doesn't handle is a visible stall");
+  // GitHub reads BLOCKED for a few seconds after the head's last check lands: a wait then, a stall once that has settled.
+  const ago = (ms) => new Date(Date.now() - ms).toISOString();
+  assert.equal(go({ mergeStateStatus: "BLOCKED" }, { checks: [{ ...ok[0], at: ago(4_000) }] }).do, "wait", "BLOCKED just after the last check is GitHub catching up");
+  assert.equal(go({ mergeStateStatus: "BLOCKED" }, { checks: [{ ...ok[0], at: ago(10 * 60_000) }] }).do, "stall");
+  assert.equal(go({ mergeStateStatus: "BLOCKED" }, { checks: [{ ...ok[0], at: ago(10 * 60_000) }, { name: "aidenhq/review", kind: "status", ok: true, pending: false, at: ago(1_000) }] }).do, "stall", "code review's advisory status never reopens a stall");
+  assert.equal(go({ mergeStateStatus: "BLOCKED" }, { required: ["build", "aidenhq/review"], checks: [{ ...ok[0], at: ago(10 * 60_000) }, { name: "aidenhq/review", kind: "status", ok: true, pending: false, at: ago(1_000) }] }).do, "wait", "a required review status just reported is GitHub catching up");
   // On a merge-queue branch a ready PR is always BLOCKED (the queue is the path): it is enqueued, GitHub's enqueue the judge.
   assert.deepEqual(go({ mergeStateStatus: "BLOCKED", reviewDecision: "APPROVED", ...approval(H) }, { queue: true }), { do: "enqueue", why: "ready" });
   assert.equal(go({ mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED" }, { queue: true }).do, "wait", "a missing review still waits on a queue branch");

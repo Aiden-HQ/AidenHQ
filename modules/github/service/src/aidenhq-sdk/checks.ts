@@ -62,13 +62,13 @@ export function latestChecks<T extends { name?: string; kind?: "run" | "status";
 }
 
 /** A named check as this module reads it: its status, which judgement it is (`kind`) and where it sits in its name's history (`rank`). */
-export type Check = { name: string; status: string | null | undefined; kind: "run" | "status"; rank?: number; ok: boolean; success: boolean; pending: boolean; skipped?: true };
+export type Check = { name: string; status: string | null | undefined; kind: "run" | "status"; rank?: number; ok: boolean; success: boolean; pending: boolean; skipped?: true; /** When it last reported: a run's completion, a status's creation. */ at?: string };
 
 /** Every context in a rollup as a named check, advisory ones (code review's status) included: { name, status, kind, rank?, ok, success, pending, skipped? } (`ok` counts neutral and skipped as passed, `success` only success). A name's newest run is picked where it is judged (latestChecks). */
 export function contextChecks(rollup: Json): Check[] {
   const pass = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
   return (rollup?.contexts?.nodes ?? [])
-    .map((n: Json) => ({ name: n.name ?? n.context, status: contextStatus(n), kind: contextKind(n), ...(contextRank(n) !== undefined ? { rank: contextRank(n) } : {}) }))
+    .map((n: Json) => ({ name: n.name ?? n.context, status: contextStatus(n), kind: contextKind(n), ...(contextRank(n) !== undefined ? { rank: contextRank(n) } : {}), ...(n.completedAt ?? n.createdAt ? { at: String(n.completedAt ?? n.createdAt) } : {}) }))
     .filter((c: Json) => c.name)
     .map((c: Json) => ({ ...c, ok: pass.has(c.status), success: c.status === "SUCCESS", pending: ["PENDING", "EXPECTED", "QUEUED", null, undefined].includes(c.status), ...(c.status === "SKIPPED" ? { skipped: true } : {}) }));
 }
