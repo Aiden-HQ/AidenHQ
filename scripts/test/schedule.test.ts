@@ -116,6 +116,12 @@ test("a quote, a typographic apostrophe and a dotted meridiem in a chat message"
   assert.equal(findSchedule("The vendor suggested 'a digest every weekday at 8' as an example."), null, "a quoted example is not a request");
   assert.equal(findSchedule("He wrote ‘every weekday at 8’ in the doc"), null, "curly quotes too");
   assert.equal(findSchedule("Every 2 hours starting at 9am, summarise my PRs"), null, "a truncated repeat plus a start time is refused, not read as midnight-aligned");
+  // A start date doesn't cut the cadence short: "starting Monday" is where the complete schedule begins, not a missing part of it.
+  assert.equal(findSchedule("Every weekday at 8 starting Monday, summarise my PRs")?.text, "Every weekday at 8");
+  // A word-initial apostrophe is an elision, not a quote: the schedule is still the owner's own request.
+  assert.equal(findSchedule("summarise 'em every weekday at 8")?.text, "every weekday at 8");
+  assert.equal(findSchedule("every weekday at 8 'til Friday")?.text, "every weekday at 8");
+  assert.equal(findSchedule("I'll send 'em a digest every weekday at 8")?.text, "every weekday at 8");
 });
 
 test("the gap between schedules is measured on instants across zones", () => {

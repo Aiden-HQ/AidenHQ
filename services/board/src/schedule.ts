@@ -414,22 +414,40 @@ const DAY_WORD = new RegExp(`^${DAY}$`, "i");
 function continues(next: string[]): boolean {
   const [n0, n1] = next;
   if (!n0) return false;
-  const more = (w: string) => /^(?:at|on|every|each|between|from|through|until|except|other|plus|starting|beginning|weekdays?|weekends?|noon|midnight)$/.test(w) || DAY_WORD.test(w) || /^\d/.test(w);
+  const more = (w: string) => /^(?:at|on|every|each|between|from|through|until|except|other|plus|weekdays?|weekends?|noon|midnight)$/.test(w) || DAY_WORD.test(w) || /^\d/.test(w);
+  // "starting at 9am" cuts a repeat short ("every 2 hours" alone would be midnight-aligned); "starting Monday" does not: the cadence is complete, the start date is only where the owner wants it to begin.
+  if (/^(?:starting|beginning)$/.test(n0 ?? "")) return n1 !== undefined && (/^\d/.test(n1) || /^(?:at|from|noon|midnight)$/.test(n1));
   return /^(?:and|or|&)$/.test(n0) ? n1 !== undefined && more(n1) : more(n0);
 }
 const NEGATION = /\b(?:don['’]?t|do\s+not|doesn['’]?t|never|stop|stopping|cancel(?:l?ing)?|no\s+longer|not\s+anymore|without|remove|delete|disable|pause|instead\s+of)\b/i;
 
+/** A single quote that could open a quotation: at a word boundary, before a word, and not a closing curly one. */
+const opensQuote = (s: string, at: number) => s[at] !== "’" && /(?:^|[\s(\[{])/.test(s[at - 1] ?? " ") && /\S/.test(s[at + 1] ?? " ");
+/** A single quote that could close one: a closing curly apostrophe, or one before a space, punctuation or the end. */
+const closesQuote = (s: string, at: number) => s[at] === "’" || !/\S/.test(s[at + 1] ?? " ");
+/** The first single quote after `at` that could close one. */
+const closerAfter = (s: string, at: number) => {
+  for (let k = at + 1; k < s.length; k++) if ("'‘’".includes(s[k]!) && closesQuote(s, k)) return k;
+  return -1;
+};
+
 /**
- * Whether `before` ends inside a quotation: an odd count of `"`, more `“` than `”`, an odd count of backticks, or an opening single
- * quote (' or ‘) with no closing one. A bare apostrophe inside a word ("don't") is not a quote.
+ * Whether `before` ends inside a quotation: an odd count of `"`, more `“` than `”`, an odd count of backticks, or an unclosed single
+ * quote. A single quote opens only when a closer follows it in the message, so a word-initial elision ("send 'em a digest", "'til
+ * Friday") opens nothing, and neither does an apostrophe inside a word ("I'll", "don't").
  */
-function inQuote(before: string): boolean {
+function inQuote(before: string, body: string): boolean {
   if ((before.match(/"/g) ?? []).length % 2 === 1) return true;
   if ((before.match(/`/g) ?? []).length % 2 === 1) return true;
   if ((before.match(/“/g) ?? []).length > (before.match(/”/g) ?? []).length) return true;
-  const open = (before.match(/(?:^|[\s(\[{])['‘]/g) ?? []).length;
-  const close = (before.match(/['’](?=$|[\s.,;:!?)\]}])/g) ?? []).length;
-  return open > close;
+  let open = 0;
+  for (let at = 0; at < before.length; at++) {
+    if (!"'‘’".includes(before[at]!)) continue;
+    if (opensQuote(before, at)) {
+      if (closerAfter(body, at) > at) open++;
+    } else if (open > 0 && closesQuote(before, at)) open--;
+  }
+  return open > 0;
 }
 
 /**
@@ -460,7 +478,7 @@ export function findSchedule(message: string, fmt: ClockFormat = "12h"): { text:
       const clause = before.split(/[.;!?\n]|\bbut\b/i).at(-1) ?? "";
       if (NEGATION.test(clause)) return null;
       // Inside a quote ('…', "…", “…”, `…`): the words are someone else's example, not the owner's request.
-      if (inQuote(before)) return null;
+      if (inQuote(before, body)) return null;
       return { text, parsed };
     }
   }
