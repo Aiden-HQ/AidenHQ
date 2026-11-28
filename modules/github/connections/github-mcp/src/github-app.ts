@@ -96,6 +96,19 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
   const refused = (what: string, r: { status: number; body: any }): AppError => new AppError(`the GitHub App: ${what} (GitHub said ${r.status} ${String(r.body?.message ?? "").slice(0, 150)})`.trim());
   const perms = (p: unknown) => (p && typeof p === "object" ? Object.fromEntries(Object.entries(p).map(([k, v]) => [k, String(v)])) : {});
 
+  /** Every installation of the App, paged (`GET /app/installations`): the card's rows, and the bot lookup's fallback. */
+  const installationsList = async (): Promise<any[]> => {
+    const c = creds();
+    if (!c) return [];
+    const out: any[] = [];
+    for (let page = 1; page <= 10; page++) {
+      const r = await api("GET", `/app/installations?per_page=100&page=${page}`, jwt(c));
+      if (r.status !== 200 || !Array.isArray(r.body)) throw refused("couldn't list its installations", r);
+      out.push(...r.body);
+      if (r.body.length < 100) break;
+    }
+    return out;
+  };
   /** One installation lookup (cached by the App's id and the target): null on GitHub's 404, an AppError on anything else. */
   const lookup = (key: string, paths: string[]): Promise<Installation | null> => track(async () => {
     const c = creds();
@@ -169,11 +182,8 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
       if (bot?.status !== 200 || !Number.isInteger(bot.body?.id)) {
         // Any one installation is enough (the bot is the App's own user): the one found before for this App, else the ones
         // GitHub lists. A replaced App, or an installation removed or suspended since, is skipped rather than kept failing.
-        const readAsInstallation = async (): Promise<{ status: number; body: any } | undefined> => {
-          const ids = botAs?.for === c.id ? [botAs.id] : (await api("GET", "/app/installations?per_page=10", jwt(c))).body;
-          const list = Array.isArray(ids) ? ids.map((i: any) => Number(i?.id ?? i)) : [];
-          if (!list.length || list.some((id: number) => !Number.isInteger(id))) throw refused(`couldn't read its bot ${login}`, { status: 200, body: ids });
-          for (const id of list) {
+        const readAs = async (ids: number[]): Promise<{ status: number; body: any } | undefined> => {
+          for (const id of ids) {
             try {
               const r = await read(await installationToken(id));
               botAs = { for: c.id, id };
@@ -186,7 +196,13 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
           }
           return undefined;
         };
-        bot = await readAsInstallation();
+        bot = botAs?.for === c.id ? await readAs([botAs.id]) : undefined;
+        if (bot?.status !== 200) {
+          const list = await installationsList();
+          const ids = list.map((i: any) => Number(i?.id));
+          if (!ids.length || ids.some((id: number) => !Number.isInteger(id))) throw refused(`couldn't read its bot ${login}`, { status: 200, body: list });
+          bot = (await readAs(ids)) ?? bot;
+        }
       }
       if (bot === undefined || bot.status !== 200 || !Number.isInteger(bot.body?.id)) throw refused(`couldn't read its bot ${login}`, bot ?? { status: 0, body: {} });
       const identity = { id: Number(app.body.id), slug: String(app.body.slug), login, botId: Number(bot.body.id) };
@@ -204,14 +220,9 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
       if (app.status !== 200) throw refused("couldn't read the App", app);
       const wanted = perms(app.body?.permissions);
       const out: { account: string; html_url: string; repos: "all" | "selected"; lagging: string[] }[] = [];
-      for (let page = 1; page <= 10; page++) {
-        const r = await api("GET", `/app/installations?per_page=100&page=${page}`, jwt(c));
-        if (r.status !== 200 || !Array.isArray(r.body)) throw refused("couldn't list its installations", r);
-        for (const i of r.body) {
-          const has = perms(i?.permissions);
-          out.push({ account: String(i?.account?.login ?? ""), html_url: String(i?.html_url ?? ""), repos: i?.repository_selection === "all" ? "all" : "selected", lagging: Object.entries(wanted).filter(([p, level]) => !covers(has[p], level)).map(([p]) => p).sort() });
-        }
-        if (r.body.length < 100) break;
+      for (const i of await installationsList()) {
+        const has = perms(i?.permissions);
+        out.push({ account: String(i?.account?.login ?? ""), html_url: String(i?.html_url ?? ""), repos: i?.repository_selection === "all" ? "all" : "selected", lagging: Object.entries(wanted).filter(([p, level]) => !covers(has[p], level)).map(([p]) => p).sort() });
       }
       return out;
     }),
