@@ -19,7 +19,8 @@ import { liveActivity, type SessionSources } from "./live-activity.js";
 import { cachedActivity, lastRunsOf, liveRunsOf, makeRuns, pastRunsOf, type LiveRun, type Work } from "./runs.js";
 import { agentsView, roster, runTasks, workingOn, type RunContext, type TaskRef, type Working } from "./activity.js";
 import { type TimeFormat, timeFormatOf } from "./clock.js";
-import { ROUTINE_PREFIX, RecurringSchema, changeRecurring, recurringView } from "./recurring.js";
+import { OwnerWordsSchema, ROUTINE_PREFIX, RecurringSchema, change as recurringChange_, changeRecurring, exclusive, recurringView, withLabel } from "./recurring.js";
+import { findSchedule } from "./schedule.js";
 import { ScheduleSchema, scheduleMove } from "./scheduled-moves.js";
 import { moveStale, staleTasks } from "./stale.js";
 import { AddAgentSchema, BadRequest, BRIEF_LABEL, CreateSchema, HandOverSchema, PassSchema, isSystemNote, UpdateSchema, assignees, buildBoard, inColumns, closedAt, commentView, displayText, executorOf, isWork, onMyDay, openrouterEngine, paperclipUpdate, replyTarget, toCard, workCard, type Assignee, type WorkCard } from "./board.js";
@@ -1257,6 +1258,46 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     return { identifier: issue.identifier, recurring };
   }
 
+  /**
+   * Aiden's `task_create` with `recurring.owner_words`: the schedule comes only from the owner's own chat message (the one the
+   * original-message check accepts), read by the parser here, never from what the agent says it was.
+   */
+  async function ownerSchedule(req: IncomingMessage, body: unknown) {
+    const cos = await requireAgentTool(req, "task_create", "board-writer");
+    const { comment_id } = parse(OwnerWordsSchema, body);
+    const { me } = await context();
+    try {
+      const { comment } = await chiefChatMessage(cos.id, comment_id, me);
+      const found = findSchedule(relayableWords(comment, me), timeFormat());
+      if (!found) throw new HttpError(400, "no schedule in the owner's message: ask them when it should run, e.g. \"every weekday at 8am\"");
+      return found;
+    } catch (err) {
+      throw err instanceof Refused ? new HttpError(403, err.message) : err;
+    }
+  }
+  async function recurringFromChat(ref: string, req: IncomingMessage, body: unknown) {
+    const { text } = await ownerSchedule(req, body);
+    const { comment_id } = parse(OwnerWordsSchema, body);
+    const { ctx, issue } = await editableIssue(ref);
+    // The task must have been filed from this very message (task_create's marker), and a message sets its repeat once: a replay after the
+    // owner changed the time, repositories or stopped it finds the binding and leaves what they did.
+    if (!String(issue.description ?? "").includes(`<!-- source:owner-words:${comment_id} -->`)) throw new HttpError(403, "that task wasn't filed from the owner's message");
+    const bound = `owner-words:${comment_id}`;
+    // Checked and written inside the task's edit lock. A repeat that already exists (made before bindings, or by a concurrent call) counts as applied.
+    await exclusive(issue.id, async () => {
+      if (store.meta(bound)) return;
+      if (!store.recurring(issue.id)) await recurringChange_(pc, store, { me: ctx.me, labels: ctx.labels, assistant: ctx.assignees.find((a) => a.kind === "assistant")?.key }, issue, { action: "set", schedule: text, repos: [] }, opts.timezone, timeFormat(), log);
+      // The label write is the last step of a set: a retry finishes it when an earlier attempt failed there.
+      const mark = ctx.labels.find((l) => l.name === "recurring");
+      const ids = withLabel(issue, mark, true);
+      if (ids) await pc.updateIssue(issue.id, { labelIds: ids });
+      store.setMeta(bound, issue.id);
+    });
+    const have = store.recurring(issue.id);
+    const recurring = have ? recurringView(have, await pc.routine(have.routineId).catch(() => undefined), timeFormat()) : null;
+    return { identifier: issue.identifier, schedule: recurring ? { words: recurring.summary, nextRunAt: recurring.nextRunAt } : null, recurring };
+  }
+
   // The tasks bridge (agents' tools, with the agent's own credential) and the runner (its key), behind the internal token.
   const internal: typeof routes = [
     // Fleet tools of the Chief of Staff: the kernel's caller assertion names the caller, who must be the CoS.
@@ -1451,6 +1492,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     // Board changes are the Researcher's (board-writer), through the tasks bridge with its own credential.
     { method: "POST", path: /^\/internal\/issues\/([^/]+)\/schedule$/, handle: async (m, body, _u, req) => agentSchedule(dec(m[1]!), body, req) },
     { method: "POST", path: /^\/internal\/stale$/, handle: async (_m, _b, _u, req) => staleForBrief(req) },
+    // Aiden's recurring chat requests: the schedule is checked before the task exists, then set on it (task_create's `recurring.owner_words`).
+    { method: "POST", path: /^\/internal\/recurring\/chat$/, handle: async (_m, body, _u, req) => { const { parsed } = await ownerSchedule(req, body); return { schedule: { words: parsed.words } }; } },
+    { method: "POST", path: /^\/internal\/issues\/([^/]+)\/recurring-chat$/, handle: async (m, body, _u, req) => recurringFromChat(dec(m[1]!), req, body) },
     { method: "POST", path: /^\/internal\/issues\/([^/]+)\/recurring$/, handle: async (m, body, _u, req) => (await requireAgentTool(req, "task_recurring", "board-writer"), recurringChange(dec(m[1]!), body)) },
     { method: "POST", path: /^\/internal\/issues\/([^/]+)\/merge$/, handle: async (m, body, _u, req) => (await requireAgentTool(req, "task_merge", "board-writer"), merge(dec(m[1]!), body)) },
     {
@@ -1562,7 +1606,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
       const agent = agents.find((x) => x.id === r?.assigneeAgentId)?.metadata?.setupKey?.toString().replace(/^aidenhq:/, "");
       if (!r || !agent) return [];
       const v = recurringView(rec, r, timeFormat());
-      return [{ agent, title: r.title, task: r.title.replace(ROUTINE_PREFIX, ""), summary: v.summary, paused: v.paused, zone: r.triggers?.find((t) => t.kind === "schedule" && t.label === "repeats")?.timezone ?? undefined, ...(v.nextRun ? { next: v.nextRun } : {}) }];
+      return [{ agent, title: r.title, task: r.title.replace(ROUTINE_PREFIX, ""), summary: v.summary, paused: v.paused, zone: r.triggers?.find((t) => t.kind === "schedule" && t.label === "repeats")?.timezone ?? undefined, ...(v.nextRunAt ? { next: v.nextRunAt } : {}) }];
     });
     // The signed-in owner's own account: the Profile page shows its sign-in email, never the settings value as a login.
     const account = perRequest.getStore()?.session?.accountId;
@@ -1750,7 +1794,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
         const open = mine(inv.open, ctx);
         const closed = mine(inv.closed, ctx).filter((i) => !stillSettled(settledAt.get(i.id), i, null));
         const routines = store.allRecurring().size ? new Map((await pc.routines()).map((r) => [r.id, r])) : new Map<string, Routine>();
-        const recurring = new Map([...store.allRecurring()].map(([id, r]) => { const v = recurringView(r, routines.get(r.routineId), timeFormat()); return [id, { summary: v.summary, nextRun: v.nextRun, paused: v.paused }]; }));
+        const recurring = new Map([...store.allRecurring()].map(([id, r]) => { const v = recurringView(r, routines.get(r.routineId), timeFormat()); return [id, { summary: v.summary, nextRunAt: v.nextRunAt, paused: v.paused }]; }));
         const [busy, google, signIns, names, summary] = await extras;
         // The header's spend line: the day and the month against the install's spend limits.
         const spend = summary?.install ?? null;

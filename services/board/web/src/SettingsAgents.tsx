@@ -6,6 +6,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api } from "./api";
 import { runAt as at } from "./util";
 import { cronText, modelShort, shown } from "./settings-format";
+import { ScheduleField } from "./ScheduleField";
+import { describeCron, isRefusal, parseSchedule } from "../../src/schedule";
 import { ChangePreview, ChangeProgress, Group, IN_FLIGHT, Row, useChanges, useFiled } from "./settings-ui";
 import type { AgentSettings, FiledChange, SettingChange, SettingsData } from "./types";
 import { bare, prefixOf } from "../../src/model-catalog";
@@ -167,13 +169,27 @@ const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 /** The zone, named once, when it isn't the browser's. */
 const zoneNote = (tz: string) => (tz && tz !== browserZone ? ` (${tz})` : "");
 
+/** A trigger's cron as the owner would write it: its words when they read back as the same cron, else the cron line itself. */
+const scheduleText = (cron: string) => {
+  const words = describeCron(cron, "12h");
+  const p = parseSchedule(words);
+  return !isRefusal(p) && p.crons.length === 1 && p.crons[0] === cron ? words : cron;
+};
+/** The triggers a list of schedules (a module's, as written: `schedule`; or the compiled ones: `cron`) comes to: each cron line with its zone. */
+const triggersOf = (list: unknown, zone: string): string[] =>
+  (Array.isArray(list) ? list : []).flatMap((x: { schedule?: string; cron?: string; timezone?: string }) => {
+    const p = parseSchedule(x.schedule ?? x.cron ?? "");
+    return (isRefusal(p) ? [x.schedule ?? x.cron ?? ""] : p.crons).map((c) => `${c} ${x.timezone || zone}`);
+  });
+
 /**
- * A routine: schedule (cron and timezone) and model in one editor, filed as one `routine` change per field changed; pause and
+ * A routine: schedule (plain English and timezone) and model in one editor, filed as one `routine` change per field changed; pause and
  * resume are its live controls here (Paperclip's status, no settings change).
  */
 function RoutineField({ r, models, agentModel, zone, reload }: { r: Routine; models: string[]; agentModel: string; zone: string; reload?: () => void }) {
   const filed = useFiled((c) => c.kind === "routine" && c.routine === r.key);
-  const [sched, setSched] = useState(r.schedules.map((s) => ({ ...s })));
+  const initial = r.schedules.map((s) => ({ schedule: scheduleText(s.cron), timezone: s.timezone, label: s.label }));
+  const [sched, setSched] = useState(initial);
   const [model, setModel] = useState(r.model ?? "");
   const [paused, setPaused] = useState(Boolean(r.paused));
   const [next, setNext] = useState(r.next);
@@ -189,9 +205,12 @@ function RoutineField({ r, models, agentModel, zone, reload }: { r: Routine; mod
   const items: SettingChange[] = [];
   const was: unknown[] = [];
   const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
-  if (!same(sched, r.schedules)) (items.push({ kind: "routine", routine: r.key, field: "schedules", value: sched.map((s) => ({ cron: s.cron.trim(), ...(s.timezone.trim() ? { timezone: s.timezone.trim() } : {}), ...(s.label ? { label: s.label } : {}) })) }), was.push(r.schedules.map((s) => ({ cron: s.cron, timezone: s.timezone }))));
+  // A field the owner emptied is that trigger taken away, not an empty schedule (the server refuses one): a routine whose fields
+  // are all cleared has no schedule at all. So a schedule that expanded into several triggers can be replaced one at a time.
+  const kept = sched.filter((s) => s.schedule.trim());
+  if (!same(kept, initial)) (items.push({ kind: "routine", routine: r.key, field: "schedules", value: kept.map((s) => ({ schedule: s.schedule.trim(), ...(s.timezone.trim() ? { timezone: s.timezone.trim() } : {}), ...(s.label ? { label: s.label } : {}) })) }), was.push(initial.map((s) => ({ schedule: s.schedule, timezone: s.timezone }))));
   if (model.trim() !== (r.model ?? "")) (items.push({ kind: "routine", routine: r.key, field: "model", value: model.trim() || null }), was.push(r.model ?? null));
-  const diff = Object.keys(own).filter((f) => !same(own[f], f === "schedules" ? r.schedules.map((x) => ({ cron: x.cron, ...(x.timezone ? { timezone: x.timezone } : {}), ...(x.label ? { label: x.label } : {}) })) : (r as unknown as Record<string, unknown>)[f] ?? null) && own[f] !== null);
+  const diff = Object.keys(own).filter((f) => !same(f === "schedules" ? triggersOf(own[f], zone) : own[f], f === "schedules" ? triggersOf(r.schedules, zone) : (r as unknown as Record<string, unknown>)[f] ?? null) && own[f] !== null);
   const busy = Boolean(filed && IN_FLIGHT.includes(filed.stage));
   const tz = r.schedules[0]?.timezone || zone; // the cadence and the next run read in the schedule's own zone
   const w = typeof r.wakes === "object" ? r.wakes : null;
@@ -226,9 +245,9 @@ function RoutineField({ r, models, agentModel, zone, reload }: { r: Routine; mod
               {matching && <p className="ui-field-help">Wakes on events matching {matching}.</p>}
               {sched.map((s, i) => (
                 <div key={i} className="ui-field">
-                  <span className="ui-field-label">Schedule{sched.length > 1 ? ` ${i + 1}` : ""}</span>
-                  <input className="ui-input" value={s.cron} aria-label={`${r.title}: cron`} onChange={(e) => (setSched(sched.map((x, j) => (j === i ? { ...x, cron: e.target.value } : x))), setReview(false))} spellCheck={false} />
+                  <ScheduleField label={sched.length > 1 ? `When should it run? (${i + 1})` : "When should it run?"} value={s.schedule} zone={s.timezone.trim() || zone} examples={false} onChange={(v) => (setSched(sched.map((x, j) => (j === i ? { ...x, schedule: v } : x))), setReview(false))} />
                   <input className="ui-input" value={s.timezone} aria-label={`${r.title}: timezone`} placeholder="timezone" onChange={(e) => (setSched(sched.map((x, j) => (j === i ? { ...x, timezone: e.target.value } : x))), setReview(false))} spellCheck={false} />
+                  {sched.length > 1 && <button className="btn" type="button" aria-label={`Remove schedule ${i + 1}`} onClick={() => (setSched(sched.filter((_, j) => j !== i)), setReview(false))}>Remove</button>}
                 </div>
               ))}
               <div className="ui-field">

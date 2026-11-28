@@ -28,4 +28,4 @@ routines:
       Today is {{date}}. Follow "Each run" in your instructions and post the digest to this task.
     concurrency: skip_if_active
     schedules:
-      - { cron: "0 8 * * 1-5", timezone: "${settings.timezone}", label: "weekday morning" }
+      - { schedule: "0 8 * * 1-5", timezone: "${settings.timezone}", label: "weekday morning" }

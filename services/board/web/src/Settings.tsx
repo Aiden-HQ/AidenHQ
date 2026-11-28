@@ -194,7 +194,7 @@ function Pane({ cat, data, conns, session, onSignIn, can, checking, check }: { c
         </Page>
       );
     case "notifications":
-      return <NotificationsPage rows={rows("notifications")} all={data.settings} conns={conns} />;
+      return <NotificationsPage rows={rows("notifications")} all={data.settings} conns={conns} installed={data.channels ?? []} />;
     case "autonomy":
       return <AutonomyPage data={data} card={card("autonomy", { autonomy: { sub: "How much of Tier 1 the AI reviewer decides.", labels: { off: "Off", tier0: "Tier 0", full: "Full" } } })} />;
     case "spend":
@@ -304,7 +304,7 @@ function OrderControl({ value, set, candidates, ready }: { value: string[]; set:
   );
 }
 
-function NotificationsPage({ rows, all, conns }: { rows: SettingRow[]; all: SettingRow[]; conns: ConnectionsData | null }) {
+function NotificationsPage({ rows, all, conns, installed }: { rows: SettingRow[]; all: SettingRow[]; conns: ConnectionsData | null; installed: string[] }) {
   // Each channel module's health says which of its channels are set up, by channel id (the module name minus `channel-`:
   // channel-telegram: telegram, voice; slack: slack).
   const probes = (conns?.connections ?? []).map((c) => c.probe?.channels).filter(Boolean);
@@ -312,7 +312,11 @@ function NotificationsPage({ rows, all, conns }: { rows: SettingRow[]; all: Sett
   const ready = (id: string) => (channels ? Boolean(channels[id.replace(/^channel-/, "")]) : undefined);
   const [perm, setPerm] = useState(() => (notificationsSupported() ? Notification.permission : "unsupported"));
   const transports = rows.find((r) => r.key === "notify_transports");
-  const candidates = [...new Set([...[transports?.default].flat(), ...[transports?.value].flat()].filter((x): x is string => typeof x === "string"))];
+  // Every channel offered: each installed channel module (the catalog's, never the default order as a catalog) and the
+  // saved order, so a channel the owner saved before removing its module stays visible to remove. A compile from before the
+  // catalog carried channels has none: the default order stands in, as the picker offered before.
+  const offered = installed.length ? installed : ([transports?.default] as unknown[]).flat().filter((x): x is string => typeof x === "string");
+  const candidates = [...new Set([...offered, ...([transports?.value] as unknown[]).flat()].filter((x): x is string => typeof x === "string"))];
   const opts: Record<string, RowOpts> = {
     notify_transports: { sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={(v as string[]) ?? []} set={set} candidates={candidates} ready={ready} /> },
     notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },

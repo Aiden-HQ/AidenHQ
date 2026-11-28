@@ -37,6 +37,10 @@ writeFileSync(
     { name: "core", enabled: true, connections: ["apps", "paperclip_tasks"], revision: "a".repeat(40), settings: { autonomy: { default: "off", values: ["off", "tier0", "full"], doc: "Tiered approvals." }, example_flag: { default: "on", values: ["on", "off"] }, heartbeat_hours: { default: 4 } } },
     { name: "glean", enabled: true, connections: ["glean"], settings: {} },
     { name: "grafana", enabled: true, connections: [], settings: {}, setup: "Set GRAFANA_URL." },
+    // Installed channel modules: the Message channels picker offers them, and a channel module with no transport is no choice.
+    { name: "channel-telegram", enabled: true, connections: [], settings: {}, channel: { transport: true } },
+    { name: "slack", enabled: true, connections: [], settings: {}, channel: { transport: true } },
+    { name: "channel-draft", enabled: true, connections: [], settings: {}, channel: {} }, // no transport: no choice
   ]),
 );
 writeFileSync(files.grants, JSON.stringify({ autonomy: "full", agents: { "id-1": { key: "chief-of-staff", graded: false }, "id-2": { key: "devops", graded: true } } }));
@@ -97,6 +101,8 @@ describe("settings routes", () => {
     const aiden = d.agents.find((a: { key: string }) => a.key === "chief-of-staff");
     expect(aiden).toMatchObject({ name: "Aiden", heartbeatHours: 4, routines: [{ key: "daily-brief", schedules: [{ label: "weekday morning" }] }] });
     expect(d.instance).toMatchObject({ product: "a".repeat(40), instance: "b".repeat(40), lastChangeAt: "2026-11-13T06:00:00Z", boardTimezone: "Europe/London" });
+    // Message channels pick from installed channel modules, never from the default order; one with no transport is no choice.
+    expect(d.channels).toEqual(["channel-telegram", "slack"]);
   });
 
 });
