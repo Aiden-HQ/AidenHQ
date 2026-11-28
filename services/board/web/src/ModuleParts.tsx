@@ -97,10 +97,14 @@ export function TurnOnCard({ m, info, onClose }: { m: Pick<ModuleRow, "name" | "
   useEffect(() => { if (info && !info.installed) void api.libraryPlan(m.id).then(setPlan, () => setPlan(null)); }, [info, m.id]);
   const adds = plan && !plan.needsSettings ? plan.authority.lines : [];
   const taps = adds.some((a) => a.class === "serious") || m.tier !== "official";
+  // A third-party listing (browse): the Library's install of exactly the plan shown, bound by its digest, which also resumes its
+  // routines. An official module is the plain switch (quiet start keeps its routines paused until the owner resumes them).
+  const listing = Boolean(info?.browse);
+  const ready = !listing || Boolean(plan && !plan.needsSettings);
   const go = async () => {
     setBusy(true);
     try {
-      const task = await file([{ kind: "module", name: m.id, on: true }]);
+      const task = listing && plan && !plan.needsSettings ? (await api.libraryInstall(m.id, plan.digest)).change.identifier : await file([{ kind: "module", name: m.id, on: true }]);
       toast(`Turning on ${m.name}: requested (${task}).`);
       onClose();
     } catch (e) {
@@ -113,7 +117,7 @@ export function TurnOnCard({ m, info, onClose }: { m: Pick<ModuleRow, "name" | "
       <h2>Turn on {m.name}</h2>
       <p>{m.description}</p>
       <p>{m.tier === "official" ? "An official module." : `From ${publisher(m)}.`}{plan ? " It adds:" : ""}</p>
-      {plan && <ul className="mods-adds">{adds.length ? adds.map((a) => <li key={a.text}>{a.text}</li>) : <li>{plan.needsSettings ? "it asks for its settings first" : "nothing beyond its own settings"}</li>}</ul>}
+      {plan && <ul className="mods-adds">{adds.length ? adds.map((a) => <li key={a.text}>{a.text}</li>) : <li>{plan.needsSettings ? "it asks for its settings first: install it from the Library" : "nothing beyond its own settings"}</li>}</ul>}
       <p className="muted">
         {taps ? "It adds access or sign-ins, so after the AI review you tap to approve." : "The AI reviewer checks it; you tap only if it turns out to add new authority."}
         {info?.setupFlow ? ` Afterwards: ${info.setupFlow.title}.` : ""}
@@ -122,7 +126,7 @@ export function TurnOnCard({ m, info, onClose }: { m: Pick<ModuleRow, "name" | "
       <div className="mods-dialog-actions">
         <span className="spacer" />
         <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
-        <button className="btn primary" autoFocus onClick={() => void go()} disabled={busy}>{busy ? "Requesting…" : "Turn on"}</button>
+        <button className="btn primary" autoFocus onClick={() => void go()} disabled={busy || !ready}>{busy ? "Requesting…" : "Turn on"}</button>
       </div>
     </Dialog>
   );

@@ -290,11 +290,14 @@ export function taskFor(changes: (Change | InstallChange)[], compiled: Compiled 
 }
 
 /** The typed changes a settings task was filed with (its hidden marker), or undefined for any other task. */
-export function changesOf(description: string | null | undefined): Change[] | undefined {
+export function changesOf(description: string | null | undefined): (Change | InstallChange)[] | undefined {
   const m = new RegExp(`<!-- ${MARK} ([A-Za-z0-9+/=]+) -->`).exec(description ?? "");
   if (!m) return undefined;
   try {
-    return ChangesSchema.parse({ changes: JSON.parse(Buffer.from(m[1]!, "base64").toString("utf8")) }).changes;
+    // An install's marker is its own (the Library files it; the generic route never takes one).
+    const changes = JSON.parse(Buffer.from(m[1]!, "base64").toString("utf8"));
+    const install = InstallSchema.safeParse(Array.isArray(changes) && changes.length === 1 ? changes[0] : undefined);
+    return install.success ? [install.data] : ChangesSchema.parse({ changes }).changes;
   } catch {
     return undefined;
   }

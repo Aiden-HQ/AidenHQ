@@ -29,14 +29,15 @@ export function libraryAuthority(name: string, def: Dict, origin: string | undef
   // A module its requires turn on with it: named, and everything it hands out too.
   for (const dep of deps) lines.push({ text: `Also turns on ${dep.name}`, class: "serious" }, ...diff(dep.name, dep.def));
   const routines: LibraryRoutine[] = [];
-  for (const key of (row.routines ?? []) as string[]) {
+  // The routines of the entry and of every module it turns on: what runs, as whom, with which tools.
+  for (const key of [row, ...deps.map((x) => x.row)].flatMap((r) => (r.routines ?? []) as string[])) {
     const r = compiled.routines?.[key];
     if (!r) continue;
     const agent = compiled.agents?.[r.agent] ?? {};
     const who = String(agent.name ?? r.agent);
     const tools: Record<string, string[]> = r.tools ?? agent.enabled_tools ?? {};
     const sc = (r.schedules ?? [])[0];
-    routines.push({ key, title: String(r.title ?? key), agent: String(r.agent), schedule: String(row.schedule ?? sc?.schedule ?? sc?.cron ?? ""), tools });
+    routines.push({ key, title: String(r.title ?? key), agent: String(r.agent), schedule: String(sc?.schedule ?? sc?.cron ?? ""), tools });
     if (!r.tools) lines.push({ text: `${who} runs it with every tool ${who} holds`, class: "serious" });
     for (const [c, list] of Object.entries(tools)) {
       const tags = compiled.mcp_servers?.[c]?.tools ?? {};

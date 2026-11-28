@@ -685,12 +685,12 @@ export function createSettingsChanges(d: SettingsDeps) {
     const listed = official ? undefined : isMap(row.at) && SHA.test(String(row.at.sha)) ? String(row.at.sha) : refuse(`${entry} has no commit to install`);
     const values: Dict = isMap(settings) && Object.keys(settings).length <= 20 ? settings : refuse("settings is a map of the entry's own settings");
     for (const [k, v] of Object.entries(values)) {
-      if (!has(row.settings, k)) refuse(`${entry} has no setting ${k}`);
+      // A credential is a sign-in's secret, never a setting written to instance.yaml.
+      if (!has(row.settings, k) || /token|secret|password/i.test(k)) refuse(`${entry} has no setting ${k}`);
       if (!([v].flat().every((x) => ["string", "number", "boolean"].includes(typeof x) && (typeof x !== "string" || (x.length <= 500 && plain(x)))) && (!Array.isArray(v) || v.length <= 50))) refuse(`${k}: plain values only`);
     }
-    // A setting with no default is asked in the dialog: until it has a value there is nothing to compile, so the plan says so.
-    const settingsNeeded = Object.entries<Dict>(row.settings ?? {}).filter(([, x]) => !has(x, "default")).map(([key, x]) => ({ key, title: String(x.title ?? key), help: String(x.doc ?? "") }));
-    if (settingsNeeded.some((x) => values[x.key] === undefined || values[x.key] === "")) return { entry: String(entry), settingsNeeded, needsSettings: true as const };
+    // Its settings with no default, asked in the dialog; a required one the instance doesn't set yet must be given first.
+    const settingsNeeded = Object.entries<Dict>(row.settings ?? {}).filter(([k, x]) => !has(x, "default") && !/token|secret|password/i.test(k)).map(([key, x]) => ({ key, title: String(x.title ?? key), help: String(x.doc ?? ""), required: x.required === true }));
     const changes: Change[] = [{ kind: "module", name: String(entry), on: true, ...(listed ? { sha: listed } : {}) }];
     checkTyped(changes[0], src);
     const typed: Change[] = [...changes, ...Object.entries(values).map(([key, value]) => ({ kind: "setting", key, value }))];
@@ -699,6 +699,8 @@ export function createSettingsChanges(d: SettingsDeps) {
     try {
       await d.tree(base, dir);
       const read = (p: string) => (existsSync(join(dir, p)) ? readFileSync(join(dir, p), "utf8") : undefined);
+      const set = (YAML.parse(read("instance.yaml") ?? "{}") ?? {}).settings ?? {};
+      if (settingsNeeded.some((x) => x.required && [values[x.key], set[x.key]].every((v) => v === undefined || v === ""))) return { entry: String(entry), settingsNeeded, needsSettings: true as const };
       const files = planFiles(typed, { read, localOf: () => undefined, teamOf: () => undefined, moduleHandbook: () => undefined, bundle: bundle() });
       for (const [p, t] of files) if (t !== null) writeFileSync(join(dir, p), t);
       const head = (() => { try { return compileTree(d.product, dir); } catch (e) { return refuse(`${entry} doesn't install here: ${(e as Error).message}`); } })();
@@ -708,7 +710,8 @@ export function createSettingsChanges(d: SettingsDeps) {
       if (listed && tuple.sha !== listed) refuse(`${entry} compiled at ${tuple.sha.slice(0, 12)}, not the listed ${listed.slice(0, 12)}`);
       const libraryFile = join(d.product, "modules", "library.json");
       const remote = () => remoteModules(withLibrary(YAML.parse(read("instance.yaml") ?? "{}") ?? {}, existsSync(libraryFile) ? readFileSync(libraryFile, "utf8") : undefined), { ...hostFetch(d.product), parse: (t: string) => YAML.parse(t) });
-      const defOf = (m: Dict): Dict => (String(m.marketplace ?? "aidenhq") === "aidenhq" ? (YAML.parse(readFileSync(join(d.product, "modules", m.name, "module.yaml"), "utf8")) ?? {}) : remote().find((r) => r.name === m.name && r.marketplace === m.marketplace)?.def ?? refuse(`${m.name}@${m.marketplace} can't be read`));
+      // Each manifest from where it compiled: the product's own modules/ (official), or its marketplace. A fork's isn't planned here.
+      const defOf = (m: Dict): Dict => (m.tier === "official" ? (YAML.parse(readFileSync(join(d.product, "modules", m.name, "module.yaml"), "utf8")) ?? {}) : m.marketplace !== "aidenhq" ? remote().find((r) => r.name === m.name && r.marketplace === m.marketplace)?.def ?? refuse(`${m.name}@${m.marketplace} can't be read`) : refuse(`${m.name} runs a fork: turn it on on its own first`));
       // Everything the install turns on: the entry, and each module its requires turn on with it.
       const was = new Set(src.catalog.filter((m) => m.enabled).map((m) => m.name));
       const deps = head.catalog.filter((m: Dict) => m.enabled && m.name !== name && m.name !== "kernel" && !was.has(m.name)).map((m: Dict) => ({ name: String(m.name), def: defOf(m), row: m }));
