@@ -115,7 +115,9 @@ export function createNotify({ db, modules, secret, resolver, extra = () => [], 
      */
     take(roles: string[]): { messages: (Notice & { id: number })[]; silent: string[] } {
       router(roles);
-      for (const n of extra()) queue(n);
+      // One transaction: what extra() marks as announced (a card's notice) is queued with it, or neither is.
+      db.exec("BEGIN IMMEDIATE");
+      try { for (const n of extra()) queue(n); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
       const rows = db.prepare("UPDATE owner_notify SET taken = ? WHERE id IN (SELECT id FROM owner_notify WHERE taken IS NULL OR taken < ? ORDER BY id LIMIT 50) RETURNING id, msg").all(now(), now() - TAKE_LEASE_MS) as { id: number; msg: string }[];
       const silent = Object.entries(modules().modules ?? {}).filter(([, m]) => m.channel?.silent === true).map(([name]) => name);
       return { messages: rows.sort((x, y) => x.id - y.id).map((r) => ({ ...(JSON.parse(r.msg) as Notice), id: r.id })), silent };

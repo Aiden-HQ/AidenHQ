@@ -98,7 +98,7 @@ export function forgetGone(store: Kv, pending: Card[]): void {
 /**
  * A card owner-channel routed here (its message's `card`): shown once, with fresh tokens for this chat (fetched by its id) as
  * its buttons, or as a pointer to the board when this chat's decide setting keeps it there. A card that no longer waits is
- * answered as sent: there is nothing to show. Then the Approve-all list, when 2 or more cards shown here wait.
+ * answered as sent: there is nothing to show. Then (in the background) the Approve-all list, when 2 or more cards shown here wait.
  */
 export async function showCard(kernel: Pick<Kernel, "card" | "cards">, store: Kv, id: string, send: (text: string, markup: unknown) => Promise<boolean | number>, edit?: (messageId: number, text: string) => Promise<unknown>): Promise<boolean> {
   if (store.getKv(`card:${id}`)) return true;
@@ -109,8 +109,8 @@ export async function showCard(kernel: Pick<Kernel, "card" | "cards">, store: Kv
   if (!sent) return false;
   store.setKv(`card:${c.id}`, String(Date.now()));
   if (typeof sent === "number") store.setKv(`cardmsg:${c.id}`, String(sent)); // so the outcome can edit the card itself
-  const { cards } = await kernel.cards().catch(() => ({ cards: [] as Card[] }));
-  await sendBatch(cards, store, send, edit).catch(() => false);
+  // Not awaited: the card is delivered now, and a slow list must not make the router try another channel.
+  void kernel.cards().then(({ cards }) => sendBatch(cards, store, send, edit)).catch(() => false);
   return true;
 }
 

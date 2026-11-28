@@ -99,16 +99,16 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
     return tokens;
   };
 
-  /** The owner's pending cards (the records waiting for them) and recent outcomes, as the channels and the pages show them. */
-  const ownerCards = async () => {
-    const common = (r: RecRow) => ({
+  const common = (r: RecRow) => ({
       id: r.id, identifier: r.identifier ?? r.task, action: actionOf(r.kind), tier: r.state === "review" ? 1 : r.tier, digest: r.digest,
       requestedBy: r.requester.name || r.requester.key || r.requester.module || "", replaced: Boolean(r.replaced),
       review: r.review, state: r.state, outcome: r.state === "done" ? "applied" : r.state === "failed" || r.state === "unknown" ? "failed" : null, outcomeText: r.outcome?.text ?? null,
       decidedBy: r.decided_by, createdAt: r.created_at,
-    });
-    // The pending cards carry their whole card; the finished ones only its sentence (the channels' outcome line).
-    const view = (r: RecDetail) => ({ ...common(r), sentence: r.card.sentence, changes: r.card.changes, reads: r.card.reads, cost: r.card.cost, details: r.card.details, target: r.card.target ?? "", reason: r.card.reason ?? "" });
+  });
+  // The pending cards carry their whole card; the finished ones only its sentence (the channels' outcome line).
+  const view = (r: RecDetail) => ({ ...common(r), sentence: r.card.sentence, changes: r.card.changes, reads: r.card.reads, cost: r.card.cost, details: r.card.details, target: r.card.target ?? "", reason: r.card.reason ?? "" });
+  /** The owner's pending cards (the records waiting for them) and recent outcomes, as the channels and the pages show them. */
+  const ownerCards = async () => {
     const done = records.list(["done", "failed", "unknown"], 50, { reviewed: true, light: true });
     const lines = records.cardLines(done.map((r) => r.id));
     return { live: records.list(["owner"], 200).reverse().map(view), finished: done.map((r) => ({ ...common(r), sentence: lines.get(r.id)?.sentence })) };
@@ -213,33 +213,33 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
       const m = channelOf(module);
       const { live, finished } = await ownerCards();
       db.prepare(`DELETE FROM channel_tokens WHERE card NOT IN (SELECT value FROM json_each(?))`).run(JSON.stringify(live.map((a) => a.id)));
-      const view = (a: (typeof live)[number], tokens?: { approve: string; reject: string }) => ({ id: a.id, identifier: a.identifier, kind: a.action, tier: a.tier, digest: a.digest, sentence: a.sentence, changes: a.changes, reads: a.reads, cost: a.cost,
+      const shown = (a: (typeof live)[number], tokens?: { approve: string; reject: string }) => ({ id: a.id, identifier: a.identifier, kind: a.action, tier: a.tier, digest: a.digest, sentence: a.sentence, changes: a.changes, reads: a.reads, cost: a.cost,
         requestedBy: a.requestedBy, replaced: Boolean(a.replaced), ...(a.reason ? { reason: a.reason } : {}), ...(a.review ? { review: a.review } : {}), ...(tokens ? { tokens } : {}) });
       if (card !== undefined) {
-        const a = live.find((x) => x.id === card);
-        if (!a) throw fail(404, "not_found", "that card no longer waits for the owner");
+        // By its id, whatever its age (the list holds the newest 200).
+        const r = KERNEL_ID.test(card) ? records.detail(card) : undefined;
+        if (!r || r.state !== "owner") throw fail(404, "not_found", "that card no longer waits for the owner");
+        const a = view(r);
         db.prepare("DELETE FROM channel_tokens WHERE card = ? AND channel = ?").run(a.id, module);
         // A card the channel's decide setting withholds gets no tokens (it shows it as a link).
-        return { cards: [view(a, decides(m, { kind: a.action }) ? mint(a.id, a.digest, module, String(a.action ?? "")) : undefined)] };
+        return { cards: [shown(a, decides(m, { kind: a.action }) ? mint(a.id, a.digest, module, String(a.action ?? "")) : undefined)] };
       }
       // Owner cards that ended without running (rejected anywhere, replaced or expired): a channel edits the message it sent for them.
       const ended = records.list(["rejected", "stale", "cancelled"], 50, { reviewed: true, light: true }).filter((r) => r.tier === 2).map((r) => ({ id: r.id, identifier: r.identifier ?? r.task, state: r.state }));
-      return { cards: live.map((a) => view(a)), finished: finished.map((a) => ({ id: a.id, identifier: a.identifier, state: a.state, outcome: a.outcome ?? null, outcomeText: a.outcomeText ?? null, sentence: a.sentence })), ended };
+      return { cards: live.map((a) => shown(a)), finished: finished.map((a) => ({ id: a.id, identifier: a.identifier, state: a.state, outcome: a.outcome ?? null, outcomeText: a.outcomeText ?? null, sentence: a.sentence })), ended };
     },
 
     /**
      * One `decision` owner message per card newly waiting for the owner (Tier 2), for the owner's router to route once: kept by
-     * card and digest, so a card is announced once and a changed one again. The cards already waiting when this first runs
-     * are taken as announced (a channel showed them before cards were routed).
+     * card and digest, so a card is announced once and a changed one again. Called inside the queue's transaction (notify.ts
+     * take), so a mark never stands without its message.
      */
     notices(url: (id: string) => string): Notice[] {
       const live = records.list(["owner"], 200).reverse();
       db.prepare("DELETE FROM channel_noticed WHERE card NOT IN (SELECT value FROM json_each(?))").run(JSON.stringify(live.map((r) => r.id)));
-      const seeding = !kv.get("card_notices");
-      if (seeding) kv.set("card_notices", "1");
       const mark = db.prepare("INSERT OR IGNORE INTO channel_noticed (card, digest) VALUES (?, ?)");
       return live.flatMap((r) => {
-        if (!mark.run(r.id, r.digest).changes || seeding) return [];
+        if (!mark.run(r.id, r.digest).changes) return [];
         const identifier = r.identifier ?? r.task;
         const sentence = r.card.sentence.slice(0, 1000);
         return [{ kind: "decision" as const, text: `Approval needed · ${identifier}: ${sentence}\nDecide it: ${url(r.id)}`, dedupe_key: `card:${r.id}:${r.digest}`, card: { id: r.id, identifier, sentence, url: url(r.id) } }];

@@ -279,14 +279,14 @@ test("a wake notice already posted on a task that has since closed is a duplicat
 });
 
 test("a card newly waiting for the owner is queued once for the owner's router, as a decision carrying the card", async (t) => {
-  const { k, push, cards } = await setup(t);
+  const { k, push, rec, cards } = await setup(t);
   const take = async () => {
     const r = (await k.v1("GET", "/v1/notify/take", undefined, "router-key")).json;
     if (r.messages.length) await k.v1("POST", "/v1/notify/ack", { ids: r.messages.map((m) => m.id) }, "router-key");
     return r.messages.map(({ id, ...m }) => m);
   };
-  // The cards already waiting when cards were first routed were shown before: taken as announced.
-  assert.deepEqual(await take(), []);
+  // The cards already waiting are announced once.
+  assert.deepEqual((await take()).map((m) => m.card.id).sort(), [push.id, rec.id].sort());
   const card = k.records.file({ ...k.records.get(push.id), args: { only: ["x"] }, identifier: "WOR-2", task: "t-2", state: "owner" });
   const url = `https://board.example/#/approvals/${card.id}`;
   assert.deepEqual(await take(), [{ kind: "decision", text: `Approval needed · WOR-2: Push x.\nDecide it: ${url}`, dedupe_key: `card:${card.id}:${card.digest}`, card: { id: card.id, identifier: "WOR-2", sentence: "Push x.", url } }]);
