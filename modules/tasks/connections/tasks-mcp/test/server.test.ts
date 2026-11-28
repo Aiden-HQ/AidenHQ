@@ -135,6 +135,25 @@ test("a task_list cursor serves neither a served task again nor skips one that m
   assert.deepEqual(seen, ["t-new", "t-3", "t-1", "t-2", "t-4"]);
 });
 
+test("a task_list continuation reaches an unread task when served rows fill the scan's limit", async () => {
+  // Six rows, one per page by size; `limit: 2` makes the scan stop at two seen-or-unseen matches. The first page serves t-0; before
+  // the second, t-0 is commented on and moves to the top, so a scan capped before dropping served rows would return nothing and no
+  // cursor, and t-2 would never be reached.
+  const rows = Array.from({ length: 6 }, (_, n) => ({ ...row(`t-${n}`, "todo"), title: "x".repeat(4000), createdAt: "2026-01-01T00:00:00Z", updatedAt: `2026-01-01T00:00:0${9 - n}Z` }));
+  const { call } = bridge({ handler: issueBoard({ rows }) });
+  const first = parse(await call("task_list", { limit: 2 }));
+  assert.deepEqual(first.out.tasks.map((t) => t.id), ["t-0"]);
+  assert.ok(first.out.cursor);
+  Object.assign(rows.find((r) => r.id === "t-0"), { lastActivityAt: "2026-01-01T00:00:30Z" });
+  const seen = [];
+  let next = first.out;
+  for (let n = 0; n < 8 && next?.cursor; n++) {
+    next = parse(await call("task_list", { limit: 2, cursor: next.cursor })).out;
+    seen.push(...next.tasks.map((t) => t.id));
+  }
+  assert.deepEqual(seen, ["t-1", "t-2", "t-3", "t-4", "t-5"]);
+});
+
 test("task_comments with `since` reads every comment after the mark, past one page of newer ones", async () => {
   // 60 comments, newest first as Paperclip serves them; the caller read up to comment 40, so 41-60 are new (more than one 20-row page).
   const comments = Array.from({ length: 60 }, (_, n) => ({ id: `c-${n}`, body: `note ${n}`, authorType: "agent", authorAgentId: "me", createdAt: `2026-01-01T00:${String(n).padStart(2, "0")}:00Z` })).reverse();

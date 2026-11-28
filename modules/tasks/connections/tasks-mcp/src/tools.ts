@@ -1241,9 +1241,14 @@ const TOOLS: Record<string, Tool> = {
           yield row;
         }
       };
+      // The rows this list has already served (a continuation), read once here so the scan stops at `max` of the tasks it has not
+      // returned yet: a served task moving in or out of the first `max` positions neither fills the scan's cap nor drops an
+      // unread one behind it.
+      const served = parseListCursor(cursor) ?? new Set<string>();
       const take = async (rows: AsyncIterable<readonly [Json, Json]>) => {
         const out: (readonly [Json, Json])[] = [];
         for await (const row of rows) {
+          if (served.has(String(row[0].id))) continue;
           out.push(row);
           if (out.length >= max) break;
         }
@@ -1318,16 +1323,15 @@ const TOOLS: Record<string, Tool> = {
         out = await take(mergeNewest(chats, pagesOf(q, mineOnly), isChat));
       }
       // A page of about 4k characters, whole tasks, in the list's own order. `more` (with `cursor`) carries the ids this list has
-      // served: the next call reads the whole list again and drops them, so a task closed, read or moved between calls can neither
-      // shift an unread row into a skipped prefix (an offset could) nor be served twice (a row key could, when it moves).
-      const served = parseListCursor(cursor) ?? new Set<string>();
-      const after = out.filter(([i]) => !served.has(String(i.id)));
-      const briefs = await Promise.all(after.map(([i, s]) => brief(i, s)));
+      // served: `out` holds only unseen tasks (the scan skips the served ones and stops at `max` of the rest), so a task closed, read
+      // or moved between calls can neither shift an unread row into a skipped prefix (an offset could) nor be served twice (a row
+      // key could, when it moves). A page that ends before `max` rows is the last one.
+      const briefs = await Promise.all(out.map(([i, s]) => brief(i, s)));
       const page = pageRows(briefs, { limit: max });
-      const now = [...served, ...after.slice(0, page.rows.length).map(([i]) => String(i.id))];
+      const now = [...served, ...out.slice(0, page.rows.length).map(([i]) => String(i.id))];
       return {
         tasks: page.rows,
-        ...(after.length > page.rows.length ? { more: "call again with this cursor for the next page", cursor: listCursor(now) } : {}),
+        ...(page.rows.length && (out.length > page.rows.length || out.length >= max) ? { more: "call again with this cursor for the next page", cursor: listCursor(now) } : {}),
         ...(complete && !progress.stalled && !progress.expired && !progress.moved
           ? {}
           : {
