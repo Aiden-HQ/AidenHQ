@@ -57,6 +57,8 @@
    "features.plugin_discovery_prefetch=false",
    "-c",
    "features.tool_suggest=false",
+   "-c",
+   "skills.bundled.enabled=false",
    "-"
   ],
   "env": [

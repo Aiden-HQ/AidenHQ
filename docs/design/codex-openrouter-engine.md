@@ -23,8 +23,15 @@ the kernel builds the job in `kernel/src/sandbox.ts` (`buildJob`, `engineState`)
 sessions. Before every run the kernel removes `AGENTS.md`, `AGENTS.override.md`, `skills`, `config.toml`, `auth.json`,
 `hooks.json`, `rules`, `plugins` and `.agents` (the module's `reset`), then places the agent's compiled handbook as
 `AGENTS.md` and its module skills as `skills/<name>` (regular files only, read-only), so no run leaves instructions or
-skills for a later one. Connections are MCP servers in the Codex home at the box's `/c/<connection>/mcp`; there are no
-local stdio servers.
+skills for a later one. The handbook is the one for the job's kind of run (`config/handbooks/<id>.<task|routine|heartbeat>.md`,
+which sections serve which run: `docs/configuration.md` `prompts:`) and is frozen per session: a resumed session gets the text
+its first job had, kept one file per engine, agent and task under the kernel's own state root (`<state>/frozen-handbooks/`, never
+in the writable engine home, so a link a job leaves there can't reach the host; a link or a directory at that path is refused,
+and a copy that is gone starts a fresh session rather than resume one onto changed text), so Codex never sees its instructions
+change; a task's 20th job starts a fresh session (its prompt is the full one) with the current handbook and memory.
+Connections are MCP servers in the Codex home at the box's `/c/<connection>/mcp`; there are no
+local stdio servers. Codex's own bundled skills (imagegen, openai-docs, skill-creator, skill-installer) are off
+(`skills.bundled.enabled=false`): their listing is prompt text on every call, and the agent's own skills are separate.
 
 ## Web search
 

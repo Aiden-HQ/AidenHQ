@@ -39,7 +39,7 @@ export function buildServer(d: Deps, caller?: Caller): McpServer {
       description: "What the owner was already told, newest first: who sent it, the task, its kind, whether it was delivered or still waits in their next digest (queued), when, and the text. Glance at it before telling them something, so you tell only what is new to them. To read further back, pass the last row's `cursor` as `before`; `state` keeps only delivered or only queued rows.",
       inputSchema: z.strictObject({
         days: z.number().int().min(1).max(14).optional().describe("how far back (default 3)"),
-        limit: z.number().int().min(1).max(50).optional().describe("how many (default 20)"),
+        limit: z.number().int().min(1).max(50).optional().describe("how many (default 8); the next page is `before` the last row's `cursor`"),
         before: z.string().regex(/^\d{4}-\d\d-\d\dT[\d:.]+Z(#\d+)?$/).optional().describe("only rows after this one in the list: the last row's `cursor` from the page before"),
         state: z.enum(["delivered", "queued"]).optional().describe("only delivered rows, or only those waiting in the next digest"),
       }),
@@ -54,7 +54,7 @@ export function buildServer(d: Deps, caller?: Caller): McpServer {
       if (Number.isNaN(t)) throw new Error("before: the `cursor` of a row from an earlier page");
       const rows = [...d.store.recentTold(days ?? 3, 5000).map((r) => ({ ...r, n: Number(r.id), state: "delivered" })), ...waitingDigest(d.store).filter((r) => r.at >= since).map((r) => ({ ...r, n: 0, state: "queued" }))]
         .filter((r) => (r.at < t || (r.at === t && r.n < id)) && (!state || r.state === state))
-        .sort((x, y) => y.at - x.at || y.n - x.n).slice(0, limit ?? 20);
+        .sort((x, y) => y.at - x.at || y.n - x.n).slice(0, limit ?? 8);
       return json(rows.map((r) => ({ source: r.source, task: r.task, kind: r.kind, state: r.state, at: new Date(r.at).toISOString(), cursor: `${new Date(r.at).toISOString()}#${r.n}`, text: fence(r.text) })));
     },
   );

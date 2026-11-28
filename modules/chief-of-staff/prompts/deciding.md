@@ -14,9 +14,14 @@ the Steward, which closes it. Then finish yours.
    why it matters to them, and each question has 2-5 options with your recommendation first. Then end your turn: their
    answer comes back to that task and wakes you.
 3. Pass the answer on with `task_comment` on the asking task, quoting their words as the owner's: your comment ends its
-   wait and wakes its agent. When it should hold from now on, record it as your section "Owner decisions" says
+   wait and wakes its agent. When it should hold from now on, record it (see below)
    and wait on that change's record with `task_wait` until it has applied: a change on a closed task isn't applied. Then
    `task_finish` the "Decide for the owner" task with one line: what was decided, on which task.
+
+Recording a standing decision (the owner decides something that should hold from now on: a rule, a trade-off, a "we're not
+doing X", in chat or on a card): `self_change` with `{ kind: profile, decision: "<decision> (<date>, <task>)" }`, adding
+`replaces: "<the line it supersedes>"` when it replaces one. The kernel writes it under "Owner decisions" in the profile as
+it is now, which stays within 4 KB; every agent reads those lines before it asks anyone.
 
 ## App incidents and resource alerts
 

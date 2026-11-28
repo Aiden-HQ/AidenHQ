@@ -2,6 +2,7 @@
 // call carries the kernel's caller assertion (aidenhq-sdk/caller.ts), whose signed roles gate the tools; the connection returns
 // untrusted, so the proxy fences every answer (and the alert text inside carries its own fence).
 import type { Caller } from "./aidenhq-sdk/caller.ts";
+import { unchangedSince } from "./aidenhq-sdk/repeat.ts";
 
 export interface Tool {
   name: string;
@@ -141,8 +142,8 @@ export const fleetTools = (d: {
   {
     name: "fleet_generation_status",
     description: "Read-only: this instance's apply generations, newest first: the current product `pin` (the newest generation that got past validation) and the last 20, each with `n`, `at`, `product`, `health` (good, failed, refused, pending), `reason`, `log`, `revert_of` and `data_versions` (each data module's data-directory format version as that generation compiled it: `0` is the baseline a module that never bumped `data_version` declares, so it means never migrated and is not evidence that the module did not run). Use it to check whether a product pin bump applied and stayed healthy, or rolled back.",
-    inputSchema: NO_ARGS,
-    run: async () => d.generations(),
+    inputSchema: { type: "object", properties: { full: { type: "boolean", description: "read it again in full when this run read it before and it has not changed" } }, additionalProperties: false },
+    run: async (a, caller) => { const r = await d.generations(); return unchangedSince(caller.run, "fleet_generation_status", r, a.full === true) ?? r; },
   },
   {
     name: "routing_evidence",

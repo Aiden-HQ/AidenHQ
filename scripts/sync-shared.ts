@@ -15,6 +15,7 @@
 //   kernel/sdk/src/box-bundle.ts     a job's branch from its box's bundle, never its .git, in the code host (src/aidenhq-sdk/)
 //   kernel/sdk/src/pin-owner.ts      who moves the product pin, in the code host's release train (the kernel's updater imports it)
 //   kernel/sdk/src/instance-paths.ts what an apply may land, in the code host (src/aidenhq-sdk/; the kernel and codehost-local import it)
+//   kernel/sdk/src/repeat.ts         a repeat read's "unchanged" answer and size-bounded pages, in the task tools, the Fleet Steward and apps-mcp (src/aidenhq-sdk/)
 //   kernel/sdk/src/model-text.ts     model-format sentinels and tool-call markup, in the task tools
 //   kernel/sdk/src/tiers.ts          risk tiers (facts, rules, classify), in code review's service and recipe, the engineer image and the CI template
 //   kernel/sdk/src/judge.ts          the judges' models, cross-family choice and model call, in the reviewer, grading and code-review services
@@ -78,6 +79,8 @@ export function sharedCopies(root = repo) {
   "modules/ship/service/src/mcp.ts": ["modules/maintainer/service/src/mcp.ts", "modules/code-review/service/src/mcp.ts", "modules/sessions/service/src/mcp.ts", "modules/design/service/src/mcp.ts", "modules/server-manager/service/src/mcp.ts", "modules/aria/service/src/mcp.ts"],
   // The Fleet pages' shared kit (the common styles and bridge script), inlined into each module's page.html when it is served (mcp.ts pageHtml).
   ...Object.fromEntries(["page-kit.css", "page-kit.js"].map((f) => [`services/shared/${f}`, [`modules/ship/service/src/${f}`, `modules/maintainer/service/src/${f}`, `modules/code-review/service/src/${f}`, `modules/design/service/src/${f}`, `modules/server-manager/service/src/${f}`, `modules/aria/service/src/${f}`]])),
+  // A repeat read's short answer and a size-bounded page of rows: the tools whose output long runs repeat (task reads, fleet status, the warehouse, the owner's told list).
+  "kernel/sdk/src/repeat.ts": ["modules/tasks/connections/tasks-mcp/src", "modules/fleet-steward/service/src", "modules/apps-platform/apps-mcp/src"].map((d) => `${d}/aidenhq-sdk/repeat.ts`),
   // The owner's day: the board and the services that count a day.
   "kernel/sdk/src/owner-day.ts": ["services/board/src", "modules/fleet-steward/service/src", "modules/design/service/src", "modules/code-review/service/src"].map((d) => `${d}/aidenhq-sdk/owner-day.ts`),
   // The box's one MCP client (code mode): the engineer image's /opt/aidenhq/lib/tools.ts, which the in-box `aidenhq` CLI and a

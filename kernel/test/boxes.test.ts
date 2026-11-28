@@ -3,7 +3,7 @@
 // restarted kernel renewing the lease of a job still running.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -225,10 +225,90 @@ test("a job resumes only a session its engine ran in: never one from before the 
   assert.equal(session(second), undefined); // fresh, not s-1 again
 });
 
+/** The instructions file is written when a session starts and left alone while it is resumed; a task's 20th turn starts a fresh session. */
+test("a resumed session keeps its handbook as it was; a fresh one gets the current handbook", async (t) => {
+  const h = await host(t);
+  const session = (job) => JSON.parse(readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(job.id).dir, "job.json"), "utf8")).session;
+  const book = () => readFileSync(join(h.cfg.stateDir, "wait", "agent-1_task-1", "AGENTS.md"), "utf8");
+  const done = async (job) => { h.release(); await until("a job's end", () => h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id).state === "done"); };
+  const first = await h.admit("task-1");
+  await done(first);
+  assert.equal(book(), "# Acme crew handbook\n");
+  h.db.prepare("UPDATE jobs SET session = 's-1', offset = 900 WHERE id = ?").run(first.id);
+  writeFileSync(join(h.dir, "config/handbooks/agent-1.md"), "# Changed handbook\n");
+  const second = await h.admit("task-1");
+  assert.equal(session(second), "s-1");
+  assert.equal(book(), "# Acme crew handbook\n", "a resumed session's handbook does not change under it");
+  await done(second);
+  // The session has served 20 jobs: the next starts fresh, and its handbook is today's.
+  h.db.prepare("UPDATE jobs SET session = 's-1', offset = 900 WHERE id = ?").run(second.id);
+  for (let n = 0; n < 18; n++) h.db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, authority, session, offset, released, box) VALUES (?, 'acme-dispatch', 'agent-1', 'task-1', 'wait', 7, '', '', 1, '[]', 0, 0, 'done', '{}', 's-1', 900, 1, '{\"container\":\"c\"}')").run(`j-turn-${n}`);
+  const third = await h.admit("task-1");
+  assert.equal(session(third), undefined);
+  assert.equal(book(), "# Changed handbook\n");
+  await done(third);
+});
+
 /**
  * A launch that never ran the engine (an MCP preflight refusal here) must not become the session's newest word: the job after
  * it resumes the session the engine actually ran.
  */
+test("a session's frozen handbook is kept off the job's writable home, and a link planted at the path never reaches the host", async (t) => {
+  const h = await host(t);
+  const home = join(h.cfg.stateDir, "wait", "agent-1_task-1");
+  const book = () => readFileSync(join(home, "AGENTS.md"), "utf8");
+  const sessionOf = (job) => JSON.parse(readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(job.id).dir, "job.json"), "utf8")).session;
+  const froz = () => join(h.cfg.stateDir, "frozen-handbooks", "wait_agent-1_task-1");
+  const done = async (job) => { h.release(); await until("a job's end", () => h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id).state === "done"); };
+  const first = await h.admit("task-1");
+  await done(first);
+  assert.equal(book(), "# Acme crew handbook\n");
+  // The authoritative copy is in kernel-only storage, not in the home the job writes: nothing named for it is left there.
+  assert.equal(readFileSync(froz(), "utf8"), "# Acme crew handbook\n");
+  assert.equal(existsSync(join(home, ".handbook-frozen.md")), false);
+  // Resume, with a link the job left at the home's AGENTS.md (and an old frozen-name file beside it) pointing at a host file: the
+  // kernel reads its own copy under the state root, so the job's AGENTS.md is the frozen handbook, never the host's secret, and the
+  // host file is untouched.
+  h.db.prepare("UPDATE jobs SET session = 's-1', offset = 900 WHERE id = ?").run(first.id);
+  const secret = join(h.dir, "host-secret.txt");
+  writeFileSync(secret, "host secret");
+  for (const name of ["AGENTS.md", ".handbook-frozen.md"]) {
+    rmSync(join(home, name), { force: true });
+    symlinkSync(secret, join(home, name));
+  }
+  writeFileSync(join(h.dir, "config/handbooks/agent-1.md"), "# Changed handbook\n");
+  const second = await h.admit("task-1");
+  try {
+    assert.equal(book(), "# Acme crew handbook\n", "the frozen text, not the link's target");
+    assert.equal(readFileSync(secret, "utf8"), "host secret", "the host file is never written through the link");
+  } finally { await done(second); }
+  // A resumed session whose frozen text is gone (a swept state root, a host upgraded from the older file) starts fresh with today's
+  // handbook: it is never resumed onto it.
+  h.db.prepare("UPDATE jobs SET session = 's-2', offset = 900 WHERE id = ?").run(second.id);
+  rmSync(froz());
+  const third = await h.admit("task-1");
+  try {
+    assert.equal(sessionOf(third), undefined, "a fresh session, not the one whose text is gone");
+    assert.equal(book(), "# Changed handbook\n");
+  } finally { await done(third); }
+  // A staging name the job could guess is not used either: a link planted at every `.AGENTS.<pid>.tmp` the kernel might try is
+  // never written through (the file is created exclusive under a random name), so the host file stays as it was and the launch runs.
+  for (const pid of [process.pid, 1, 2, 3, 4]) { rmSync(join(home, `.AGENTS.${pid}.tmp`), { force: true }); symlinkSync(secret, join(home, `.AGENTS.${pid}.tmp`)); }
+  h.db.prepare("UPDATE jobs SET session = 's-4', offset = 900 WHERE id = ?").run(third.id);
+  const planted = await h.admit("task-1");
+  try {
+    assert.equal(book(), "# Changed handbook\n", "the handbook, not the link's target");
+    assert.equal(readFileSync(secret, "utf8"), "host secret", "a planted staging link is never written through");
+  } finally { await done(planted); }
+  // A link at the frozen path is never followed: the kernel's own file is a regular one, so this is refused before the box.
+  rmSync(froz(), { force: true });
+  mkdirSync(join(h.cfg.stateDir, "frozen-handbooks"), { recursive: true });
+  symlinkSync(secret, froz());
+  h.db.prepare("UPDATE jobs SET session = 's-3', offset = 900 WHERE id = ?").run(planted.id);
+  await assert.rejects(h.admit("task-1"), (e) => e.status === 500 && e.code === "frozen-handbook-refused" && /not a regular file/.test(e.message));
+  assert.equal(readFileSync(secret, "utf8"), "host secret", "the link's target is never read or written");
+});
+
 test("a launch that never ran the engine does not erase the session a real run left", async (t) => {
   const h = await host(t);
   const session = (job) => JSON.parse(readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(job.id).dir, "job.json"), "utf8")).session;
