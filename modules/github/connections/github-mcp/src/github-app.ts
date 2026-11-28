@@ -167,21 +167,26 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
       const read = (auth: string) => api("GET", `/users/${encodeURIComponent(login)}`, auth);
       let bot = anonBlockedUntil > now() ? undefined : await read("");
       if (bot?.status !== 200 || !Number.isInteger(bot.body?.id)) {
-        // One installation is enough (the bot is the App's own user): the one found before for this App, else the first GitHub
-        // lists. A replaced App, or an installation removed or suspended since, is found again rather than kept failing.
-        for (let attempt = 0; attempt < 2; attempt++) {
-          if (botAs?.for !== c.id) {
-            const list = await api("GET", "/app/installations?per_page=1", jwt(c));
-            const first = Number(Array.isArray(list.body) ? list.body[0]?.id : NaN);
-            if (!Number.isInteger(first)) throw refused(`couldn't read its bot ${login}`, list);
-            botAs = { for: c.id, id: first };
+        // Any one installation is enough (the bot is the App's own user): the one found before for this App, else the ones
+        // GitHub lists. A replaced App, or an installation removed or suspended since, is skipped rather than kept failing.
+        const readAsInstallation = async (): Promise<{ status: number; body: any } | undefined> => {
+          const ids = botAs?.for === c.id ? [botAs.id] : (await api("GET", "/app/installations?per_page=10", jwt(c))).body;
+          const list = Array.isArray(ids) ? ids.map((i: any) => Number(i?.id ?? i)) : [];
+          if (!list.length || list.some((id: number) => !Number.isInteger(id))) throw refused(`couldn't read its bot ${login}`, { status: 200, body: ids });
+          for (const id of list) {
+            try {
+              const r = await read(await installationToken(id));
+              botAs = { for: c.id, id };
+              return r;
+            } catch (e) {
+              // It no longer mints a token (gone, suspended, or refused): the next listed installation is tried instead.
+              if (!(e instanceof AppError)) throw e;
+              botAs = undefined;
+            }
           }
-          try { bot = await read(await installationToken(botAs.id)); break; } catch (e) {
-            // It no longer mints a token (gone, suspended, or refused): drop it, and the next turn of this loop lists again.
-            botAs = undefined;
-            if (!(e instanceof AppError)) throw e;
-          }
-        }
+          return undefined;
+        };
+        bot = await readAsInstallation();
       }
       if (bot === undefined || bot.status !== 200 || !Number.isInteger(bot.body?.id)) throw refused(`couldn't read its bot ${login}`, bot ?? { status: 0, body: {} });
       const identity = { id: Number(app.body.id), slug: String(app.body.slug), login, botId: Number(bot.body.id) };

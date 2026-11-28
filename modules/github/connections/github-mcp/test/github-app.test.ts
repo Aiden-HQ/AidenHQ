@@ -68,7 +68,7 @@ it("a replaced App finds its own installation again, not the old App's", async (
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-it("an installation that stops minting a token is replaced by another, not kept failing", async () => {
+it("a suspended installation is skipped for a usable one, and the usable one is reused", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ghapp-"));
   writeFileSync(join(dir, "app_id"), "7");
   writeFileSync(join(dir, "key.pem"), privateKey);
@@ -77,22 +77,21 @@ it("an installation that stops minting a token is replaced by another, not kept 
     const path = new URL(url).pathname, auth = (init.headers as Record<string, string>).authorization;
     if (!auth) return json(403, {}, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 1800) });
     if (path === "/app") return json(200, { id: 7, slug: "aiden" });
-    if (path === "/app/installations") { listed++; return json(200, [{ id: listed === 1 ? 5 : 6 }]); }
-    // The fifth is gone by the time its token is minted; the sixth works.
-    if (path.startsWith("/app/installations/5/access_tokens")) return json(404, { message: "Not Found" });
+    // The first listed installation is suspended and never mints a token; the second one works.
+    if (path === "/app/installations") { listed++; return json(200, [{ id: 5 }, { id: 6 }]); }
+    if (path.startsWith("/app/installations/5/access_tokens")) return json(403, { message: "This installation has been suspended" });
     if (path.startsWith("/app/installations/6/access_tokens")) return json(201, { token: "ghs_six", expires_at: new Date(Date.now() + 3_600_000).toISOString() });
     return json(200, { id: 99, login: "aiden[bot]" });
   }) as unknown as typeof fetch;
   try {
     let clock = Date.now();
     const app = gitHubApp({ dir, fetchImpl, now: () => clock });
-    // The first listing names the gone installation, so it is dropped and the next one is found in the same read.
     expect(await app.identity()).toMatchObject({ botId: 99 });
-    expect(listed).toBe(2);
+    expect(listed).toBe(1);
     // After the identity cache expires the working installation is reused: no further listing.
     clock += 11 * 60_000;
     expect(await app.identity()).toMatchObject({ botId: 99 });
-    expect(listed).toBe(2);
+    expect(listed).toBe(1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
