@@ -542,6 +542,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     // Each agent's spend on a day (the totals, nano-dollars). And one call's hold.
     agentsDay: db.prepare("SELECT agent, SUM(nano) AS n FROM spend_day WHERE day = ? AND agent != '' GROUP BY agent"),
     holdOf: db.prepare("SELECT cost_usd AS s FROM calls WHERE key = ? AND status = 'reserved'"),
+    heldHold: db.prepare("SELECT cost_usd AS s FROM calls WHERE key = ? AND status IN ('reserved', 'unsettled')"),
+    settleHeld: db.prepare("UPDATE calls SET at = ?, model = ?, input = ?, cached = ?, output = ?, cost_usd = ?, status = ? WHERE key = ? AND status IN ('reserved', 'unsettled')"),
     rehold: db.prepare("UPDATE calls SET cost_usd = ? WHERE key = ? AND status = 'reserved'"),
     file: db.prepare("INSERT OR IGNORE INTO filed (scope, agent_id, subject, cap, at) VALUES (?, ?, ?, ?, ?)"),
     unfile: db.prepare("DELETE FROM filed WHERE scope = ? AND agent_id = ? AND subject = ? AND cap = ?"),
@@ -1450,10 +1452,14 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     if ("busy" in r) throw fail(503, "spend_held", "the rest of the spend limit is held by calls in flight; try again shortly", { scope: r.busy.scope });
     return { key, usd: r.usd };
   }
+  /**
+   * A hold outlives the kernel that took it (a job is adopted across a restart, whose sweep closes the hold as `unsettled` at its
+   * amount): it is settled from either state. Its holder settles it once (kernel/src/meter.ts claims it on the job row first).
+   */
   function settleHold(key: string, u?: { input: number; cached: number; output: number; costUsd?: number; model: string }) {
-    const held = (q.holdOf.get(key) as Sum | undefined)?.s;
+    const held = (q.heldHold.get(key) as Sum | undefined)?.s;
     if (held === undefined) return;
-    q.settle.run(key, new Date(now()).toISOString(), u?.model ?? "unknown", u?.input ?? 0, u?.cached ?? 0, u?.output ?? 0, u?.costUsd ?? held, null, u ? "ok" : "unsettled", null, key);
+    q.settleHeld.run(new Date(now()).toISOString(), u?.model ?? "unknown", u?.input ?? 0, u?.cached ?? 0, u?.output ?? 0, u?.costUsd ?? held, u ? "ok" : "unsettled", key);
   }
 
   return { handle, hold, settleHold, pause, unpause, paused: () => state().paused, provider: () => state(), adapter: () => active(), catalog: () => active().catalog(), providerView, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };

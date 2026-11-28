@@ -28,12 +28,14 @@ export interface JobSpec {     // <job dir>/job.json, written by the runner
   // minor: a code-mode engine's (`tools: code`) connections as files: their folder and the index its instructions name; `mcp` is then empty
   tools?: { dir: string; index: string };
   sandbox: { kind: "box"; writable: string[]; network: boolean };   // minor: the boundary the engine runs in
+  // minor: an engine that calls its vendor itself (no `gateway: true`) is metered at admission: the most it may spend, USD
+  budget_usd?: number;
 }
 export type EngineEvent =      // <job dir>/events.jsonl, appended by the engine
   | { t: "progress"; text: string; plan?: { step: string; done: boolean; doing?: boolean }[]; steps?: { at: string; text: string }[] }
-  | { t: "usage"; input: number; output: number; cached?: number; model: string }
+  | { t: "usage"; input: number; output: number; cached?: number; model: string; cost_usd?: number }   // minor: cost_usd, what the vendor says these tokens cost (an engine that calls its vendor itself)
   | { t: "session"; id: string }
-  | { t: "final"; text: string }
+  | { t: "final"; text: string; vendor_error?: string }   // minor: vendor_error, the run failed in its vendor's own words (its CLI's error result: a plan limit, a lost sign-in), never the model's
   | { t: "reply"; id: string; text: string; start?: number; end?: number };   // a long-lived session's finished turn: its last words, posted on the task (id: that text's own, once per turn), unless the job commented on its task between start and end (epoch ms)
 // <job dir>/inbox.jsonl, appended by the runner: { t: "comment"; from: string; text: string }   (only if live_input)
 export interface InboxLine { t: "comment"; from: string; text: string }

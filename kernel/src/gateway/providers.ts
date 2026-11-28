@@ -14,8 +14,8 @@ type Log = (msg: string, fields?: Record<string, unknown>) => void;
 export interface Adapter {
   id: string;
   billing: "metered" | "plan";
-  /** The box engine agent jobs use on this provider. */
-  engine: string;
+  /** The box engine agent jobs use on this provider: one for every profile, or one per profile (a session's takes live input). */
+  engine: string | EngineByProfile;
   routes: Route[];
   /** At most `max` calls at once; `interactive` of them kept for the chat lane and the board's aside. */
   concurrency?: { max: number; interactive: number };
@@ -36,6 +36,9 @@ export interface Adapter {
   manageUrl?: string;
   close?(): void;
 }
+
+/** An engine per job profile, `default` for the profiles it doesn't name (admission.ts engineFor). */
+export type EngineByProfile = { default: string } & Partial<Record<"crew" | "engineer" | "check" | "session", string>>;
 
 export type AdapterDeps = {
   secret(n: string): string;
