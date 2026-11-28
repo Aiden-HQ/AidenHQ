@@ -365,6 +365,8 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     setProblem("");
     setSecret(null);
     setWrong("");
+    setTyped(null);
+    setByPhone(false);
     api.deviceStart(c.id).then((r) => {
       lastOk.current = Date.now();
       setLink("qr" in r ? r.qr : "");
@@ -385,12 +387,14 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
         if (p.state === "secret") return p.secret ? setSecret(p.secret) : undefined;
         setCode(null);
         setSecret(null);
+        setTyped(null);
         setProblem(p.state === "expired" ? (isQr ? "The sign-in expired. Get a new code." : "The code expired before it was entered. Get a new code.") : `${p.detail ?? "The sign-in stopped."} Get a new code to try again.`);
       }, (e) => {
         // A blip keeps polling while the code is good (a QR refreshes, so: while it answered lately); an ended session or an expired code stops.
         const ended = e instanceof SignInRequired;
         if (!ended && (isQr ? Date.now() - lastOk.current < 60_000 : Date.now() < code.until)) return;
         setCode(null);
+        setTyped(null);
         setProblem(ended ? "Your session ended. Sign in again, then press Connect." : "Couldn't check the sign-in before the code expired. Get a new code to try again.");
       });
     }, Math.max(2, code.interval) * 1000);

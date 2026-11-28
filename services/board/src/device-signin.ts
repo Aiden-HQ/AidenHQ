@@ -119,8 +119,7 @@ export function deviceRoutes(d: { signIns: DeviceSignIn[]; onSignedIn: (id: stri
         if (!s.phone) throw new AccountError(404, `${s.label} can't be linked by phone number`);
         const parsed = z.object({ phone: z.string().regex(/^\+[1-9][0-9]{6,14}$/) }).strict().safeParse(b);
         if (!parsed.success) throw new AccountError(400, "an international number is needed, like +14155550123");
-        const p = pending.get(s.id);
-        if (p && p.account !== who.account.id && p.expires > now()) throw new AccountError(409, `Another admin is signing in to ${s.label} right now. Try again when they finish, or in a few minutes.`);
+        const p = mine(s.id, who.account.id);
         let r;
         try {
           r = await s.auth.devicePhone(parsed.data.phone);
@@ -129,6 +128,8 @@ export function deviceRoutes(d: { signIns: DeviceSignIn[]; onSignedIn: (id: stri
           throw new AccountError(502, `Couldn't get a ${s.label} code: ${String((e as Error).message).slice(0, 300)}`);
         }
         if (typeof r?.code !== "string" || !/^[A-Z0-9-]{6,12}$/.test(r.code)) throw new AccountError(502, `${s.label} answered with a code that isn't a link code`);
+        // A cancel that landed while the vendor answered stays cancelled.
+        if (pending.get(s.id) !== p) throw new AccountError(409, "that sign-in was cancelled");
         pending.set(s.id, { account: who.account.id, expires: now() + r.expires_in * 1000 });
         return { code: r.code, expires_in: r.expires_in };
       },
