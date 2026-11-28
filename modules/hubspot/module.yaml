@@ -37,16 +37,19 @@ contributes:
 settings:
   # HubSpot's remote MCP server.
   hubspot_mcp_url:
+    title: HubSpot MCP address
     default: https://mcp.hubspot.com
     type: url
     host: mcp.hubspot.com
   # Which object types the warehouse ingests (src_hubspot). `activities` is emails, calls, meetings, notes and tasks.
   # Agents' live reads cover everything regardless; this only decides what lands in the warehouse.
   hubspot_objects:
+    title: Objects kept in the warehouse
     default: [contacts, companies, deals, activities]
     values: [contacts, companies, deals, activities]
   # How far back the first pass of each object type reads (baseline rows); later passes are incremental.
   hubspot_history_days:
+    title: Days of history
     default: 365
     pattern: '^[1-9][0-9]{0,3}$'
 connections:

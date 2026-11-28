@@ -22,15 +22,18 @@ contributes:
 settings:
   # Atlassian's remote MCP server; v2 with ?tools=all lists every tool flat, so per-tool grants hold (no discover/execute*).
   atlassian_mcp_url:
+    title: Atlassian MCP address
     default: https://mcp.atlassian.com/v2/mcp?tools=all
     type: url
     host: mcp.atlassian.com
   # Quiet projects' history: the live sync starts 30 days back site-wide, so a project with little recent activity would be
   # nearly empty. Each listed project is read once (baseline rows), back history_days, then left alone.
   history_projects:
+    title: Projects to backfill
     default: []  # e.g. [ AGR, TRM ]: Jira project keys
   # How many days back each history_projects project is read once.
   history_days:
+    title: Days of history
     default: 365
 connections:
   jira:

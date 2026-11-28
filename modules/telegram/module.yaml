@@ -132,14 +132,17 @@ settings:
   # Muted groups and channels: `tagged` stores muted groups but triages only messages that tag or reply to you, and skips
   # muted channels; `all` treats muted like unmuted.
   telegram_muted:
+    title: Muted chats
     default: tagged
     values: [ tagged, all ]
   # Chat ids never stored or triaged.
   telegram_exclude_chats:
+    title: Chats never read
     default: []
     pattern: '^-?[0-9]{1,20}$'
   # How far back the first sync goes.
   telegram_backfill_days:
+    title: Days of history
     default: 30
     pattern: '^[1-9][0-9]{0,3}$'
 secrets:

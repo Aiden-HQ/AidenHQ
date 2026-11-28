@@ -11,6 +11,8 @@ integrated and checked once at the end:
 - `wait_agent` with a `timeout_ms` of at most 600000, and repeat (a silent run is stopped as stalled); close the agents
   when done.
 - Integrate, build and test once yourself.
+- Parts that must deploy together (a contract and its callers) stay in one PR. Split only where each slice is safe on the
+  default branch alone, and merge the slices in dependency order.
 - One task has one open PR at a time (a newer one supersedes it), so publish its slices one after another, each once the
   one before has merged; slices meant to land side by side go to separate Engineer tasks.
 

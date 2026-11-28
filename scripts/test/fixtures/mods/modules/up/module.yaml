@@ -2,7 +2,7 @@ name: up
 description: A connection whose files go upstream, with a default grant that names one
 settings:
   # Where grants file upstream (`off` withholds every tool the connection tags `upstream`, a default grant included).
-  upstream: { default: issues, values: ["off", "issues"] }
+  upstream: { title: Upstream, default: issues, values: ["off", "issues"] }
 connections:
   upconn:
     url: "http://up:1/mcp"

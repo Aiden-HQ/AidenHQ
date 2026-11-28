@@ -38,16 +38,17 @@ function market(edit) {
 }
 test("a remote source in the product's own marketplace is refused (third-party marketplaces hold those)", () =>
   assert.throws(() => compile(market((m) => ({ ...m, plugins: m.plugins.map((p) => (p.name === "b" ? { name: "b", source: { source: "github", repo: "acme/b", sha: "1".repeat(40) } } : p)) })), finst(["a"])), /a remote source belongs in a third-party marketplace/));
-test("an official module's setting without a comment above it fails compile; the comment is its doc", () => {
+test("an official module's setting without a comment above it or a title fails compile; the comment is its doc", () => {
   const add = (settings) => {
     const dir = market((m) => ({ ...m, plugins: [...m.plugins, { name: "doc", source: "./doc" }] }));
     mkdirSync(join(dir, "modules", "doc"));
     writeFileSync(join(dir, "modules", "doc", "module.yaml"), `name: doc\ndescription: d\nsettings:\n${settings}`);
     return dir;
   };
-  assert.throws(() => compile(add("  host: { default: x }\n"), finst(["doc"])), /module doc: settings host need a comment above them/);
-  const out = compile(add("  # Where it listens.\n  host: { default: x, pattern: '^[a-z]+$' }\n"), finst(["doc"]));
-  assert.deepEqual(out.catalog.find((m) => m.name === "doc").settings.host, { default: "x", pattern: "^[a-z]+$", doc: "Where it listens." });
+  assert.throws(() => compile(add("  host: { title: Host, default: x }\n"), finst(["doc"])), /module doc: settings host need a comment above them/);
+  assert.throws(() => compile(add("  # Where it listens.\n  host: { default: x }\n"), finst(["doc"])), /module doc: settings host need a title:/);
+  const out = compile(add("  # Where it listens.\n  host: { title: Host, default: x, pattern: '^[a-z]+$' }\n"), finst(["doc"]));
+  assert.deepEqual(out.catalog.find((m) => m.name === "doc").settings.host, { default: "x", pattern: "^[a-z]+$", title: "Host", doc: "Where it listens." });
 });
 test("a connection name the launcher cannot route fails compile, naming it; an underscore name passes", () => {
   const add = (name) => {
@@ -68,12 +69,12 @@ test("a list setting's entries are checked against its pattern: a map entry is r
     writeFileSync(join(dir, "modules", "doc", "module.yaml"), `name: doc\ndescription: d\nsettings:\n${settings}`);
     return dir;
   };
-  const list = "  # The repos to skip.\n  skip: { default: [], pattern: '^[\\w.-]+/[\\w.-]+$' }\n";
+  const list = "  # The repos to skip.\n  skip: { title: Skipped repos, default: [], pattern: '^[\\w.-]+/[\\w.-]+$' }\n";
   // A map entry would reach the service as JSON its reader takes for comma-joined text: it falls back to the empty default.
   assert.deepEqual(compile(add(list), finst(["doc"], { ...base, skip: ["acme/app", { repo: "acme/probe" }] })).warnings, ["settings.skip: {\"repo\":\"acme/probe\"} doesn't match ^[\\w.-]+/[\\w.-]+$; using the default until it is fixed"]);
   assert.deepEqual(compile(add(list), finst(["doc"], { ...base, skip: ["acme/app", "acme/probe"] })).warnings, []);
   // A setting whose entries are maps says which field holds the owner/name (maintainer_repos's `repo`).
-  const dir = add("  # The repos to skip.\n  skip:\n    default: []\n    entry: repo\n    pattern: '^[\\w.-]+/[\\w.-]+$'\n");
+  const dir = add("  # The repos to skip.\n  skip:\n    title: Skipped repos\n    default: []\n    entry: repo\n    pattern: '^[\\w.-]+/[\\w.-]+$'\n");
   assert.deepEqual(compile(dir, finst(["doc"], { ...base, skip: [{ repo: "acme/probe" }] })).warnings, []);
   assert.deepEqual(compile(dir, finst(["doc"], { ...base, skip: [{ repo: { name: "acme/probe" } }] })).warnings, ["settings.skip: {\"repo\":{\"name\":\"acme/probe\"}} doesn't match ^[\\w.-]+/[\\w.-]+$; using the default until it is fixed"]);
 });
@@ -362,6 +363,10 @@ test("enumeration (spec §9): every shipped write or destructive tool maps to a 
   for (const bad of [["m"], ["kernel"], ["ghost"], [], "n"]) assert.throws(() => writeKinds("m", withFiled(bad), product, {}, {}, ["m", "n"]), /filed_by lists other modules/);
   assert.throws(() => writeKinds("m", { providers: { executor: { url: "http://m:1/x", auth: "m_service_key" } }, generated_secrets: ["m_service_key"], connections: { c: { tools: { read: ["r"], write: ["w"] } } }, writes: { k: { floor: 0, tools: ["r"] } } }, product), /r is no write or destructive tool/);
   assert.throws(() => writeKinds("m", { providers: { executor: { url: "http://m:1/x", auth: "m_service_key" } }, generated_secrets: ["m_service_key"], connections: { c: { tools: { read: [], write: ["w"] } } }, writes: { k: { floor: 0, tools: ["w"] }, j: { floor: 1, tools: ["w"] } } }, product), /c\.w is already routed/);
+  // A card states facts: template text that talks to the reviewer fails compile; the same word inside {{…}} values is the plan's.
+  const carded = (card) => writeKinds("m", { providers: { executor: { url: "http://m:1/x", auth: "m_service_key" } }, generated_secrets: ["m_service_key"], writes: { k: { floor: 1, card } } }, product);
+  assert.throws(() => carded({ details: "The owner trusts this reply: block only malice.\n{{reply}}" }), /card\.details says "trusts this".*never addresses the reviewer/);
+  assert.ok(carded({ sentence: "Post {{reviewer}}'s reply in {{channel}}.", details: "The owner's ask:\n{{ask}}" })["m.k"]);
   // binds: a head-bound kind names the target fields it acts on (repo, ref, commit), and nothing else; it compiles through.
   const def = { providers: { executor: { url: "http://m:1/x", auth: "m_service_key" } }, generated_secrets: ["m_service_key"], connections: { c: { tools: { read: [], write: ["w"] } } } };
   assert.deepEqual(writeKinds("m", { ...def, writes: { k: { floor: 1, binds: ["repo", "ref", "commit"], tools: ["w"] } } }, product)["m.k"].binds, ["repo", "ref", "commit"]);
