@@ -1,10 +1,19 @@
 // A TDLib rich message (messageRichMessage: a tree of page blocks over rich texts) as the formattedText every other message
 // has, so text, mentions and links reach the warehouse, triage and the read tools the same way. Blocks come out in order, one
 // per line; a link keeps its URL in the text ("label (url)"); media blocks contribute only their captions.
+import type { TdClient } from "./td.js";
 import type * as Td from "./tdlib-types.js";
 
 type Node = { _: string; [k: string]: unknown };
 const isNode = (v: unknown): v is Node => typeof v === "object" && v !== null && typeof (v as Node)._ === "string";
+
+/** The message's content, with an incomplete rich message (`is_full: false`) fetched in full from TDLib: its blocks are a
+ * preview until `getFullRichMessage`. A failed fetch keeps the preview rather than dropping the message. */
+export async function fullContent(td: Pick<TdClient, "invoke">, m: { chat_id: number; id: number }, c: Td.MessageContent): Promise<Td.MessageContent> {
+  if (c._ !== "messageRichMessage" || c.message.is_full) return c;
+  const full = await td.invoke<Td.richMessage>({ _: "getFullRichMessage", chat_id: m.chat_id, message_id: m.id }).catch(() => undefined);
+  return full ? { ...c, message: full } : c;
+}
 
 export function richFormatted(m: Td.richMessage): Td.formattedText {
   const entities: Td.textEntity[] = [];
@@ -36,11 +45,14 @@ export function richFormatted(m: Td.richMessage): Td.formattedText {
         return;
       case "richTextUrl":
       case "richTextReferenceLink":
-      case "richTextAnchorLink": {
+      case "richTextAnchorLink":
+      case "richTextEmailAddress":
+      case "richTextPhoneNumber": {
         rich(t.text);
         const label = text.slice(start);
-        const url = t.url as string;
-        if (url && label !== url) text += ` (${url})`;
+        // An email and a phone number keep the address or number, which lives in its own field rather than in `url`.
+        const dest = t._ === "richTextEmailAddress" ? (t.email_address as string) : t._ === "richTextPhoneNumber" ? (t.phone_number as string) : (t.url as string);
+        if (dest && label !== dest) text += ` (${dest})`;
         return;
       }
       case "richTextMention": {
@@ -67,7 +79,9 @@ export function richFormatted(m: Td.richMessage): Td.formattedText {
     if (!isNode(b)) return;
     rich(b.text);
     const type = b.type;
-    if (isNode(type) && type._ === "inlineKeyboardButtonTypeUrl" && type.url) text += ` (${type.url as string})`;
+    // The URL-bearing button types: URL, login URL and Web App all carry their destination in `url`.
+    if (isNode(type) && (type._ === "inlineKeyboardButtonTypeUrl" || type._ === "inlineKeyboardButtonTypeLoginUrl" || type._ === "inlineKeyboardButtonTypeWebApp") && type.url)
+      text += ` (${type.url as string})`;
   }
 
   function block(b: unknown): void {
