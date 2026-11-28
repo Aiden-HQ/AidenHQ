@@ -24,7 +24,7 @@ it("an anonymous refusal (the server's shared IP is spent) never blocks the App'
     await expect(app.identity()).rejects.toThrow(/couldn't read its bot/);
     expect((await app.installed("acme/repo"))?.id).toBe(5);
     const before = calls.length;
-    await expect(app.identity()).rejects.toThrow(/anonymous requests until/);
+    await expect(app.identity()).rejects.toThrow(/anonymous GitHub requests are rate limited until/);
     expect(calls.length).toBe(before);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

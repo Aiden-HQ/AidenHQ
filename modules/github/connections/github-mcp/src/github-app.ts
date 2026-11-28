@@ -67,7 +67,8 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
   let blockedUntil = 0, anonBlockedUntil = 0;
 
   async function api(method: string, path: string, auth: string, body?: unknown): Promise<{ status: number; body: any }> {
-    if (auth && blockedUntil > now()) throw new AppError(`the GitHub App is rate limited until ${new Date(blockedUntil).toISOString()}`);
+    const held = auth ? blockedUntil : anonBlockedUntil;
+    if (held > now()) throw new AppError(`${auth ? "the GitHub App is" : "the GitHub App: this server's anonymous GitHub requests are"} rate limited until ${new Date(held).toISOString()}`);
     const r = await fetchImpl(`${API}${path}`, { method, headers: { ...(auth ? { authorization: `Bearer ${auth}` } : {}), accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq", ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(20_000) })
       .catch((e: Error) => { throw new AppError(`the GitHub App: GitHub didn't answer (${String(e.message).slice(0, 120)})`); });
     const retry = Number(r.headers.get("retry-after"));
@@ -153,7 +154,7 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
       const c = creds();
       if (!c) return undefined;
       if (who?.for === c.id && now() - who.at < LOOKUP_MS) return who.identity;
-      if (anonBlockedUntil > now()) throw new AppError(`the GitHub App: GitHub rate limited this server's anonymous requests until ${new Date(anonBlockedUntil).toISOString()}`);
+      if (anonBlockedUntil > now()) throw new AppError(`the GitHub App: this server's anonymous GitHub requests are rate limited until ${new Date(anonBlockedUntil).toISOString()}`);
       const app = await api("GET", "/app", jwt(c));
       if (app.status !== 200 || typeof app.body?.slug !== "string") throw refused("couldn't read the App", app);
       const login = `${app.body.slug}[bot]`;
