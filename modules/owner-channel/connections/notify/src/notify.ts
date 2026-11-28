@@ -293,20 +293,22 @@ export async function notify(d: Deps, a: NotifyArgs, caller?: Caller, now = Date
 
 /**
  * Sends what waited while every channel was down: done once a channel takes it, or none is set up for it any more. A message
- * still undelivered after a day is dropped (by then the board shows what it was about).
+ * still undelivered after a day is dropped (by then the board shows what it was about). An approval card instead waits as long
+ * as it can be decided (the kernel answers a decided or expired card as sent), on the channels as the owner orders them now.
  */
 let retrying = false;
-export async function retry(d: Pick<Deps, "send" | "store">, now = Date.now()): Promise<number> {
+export async function retry(d: Pick<Deps, "send" | "store" | "transports" | "silent">, now = Date.now()): Promise<number> {
   if (retrying) return 0; // one pass at a time: an overlapping one would send and record the same waiting message twice
   retrying = true;
   try { return await retryPass(d, now); } finally { retrying = false; }
 }
-async function retryPass(d: Pick<Deps, "send" | "store">, now: number): Promise<number> {
+async function retryPass(d: Pick<Deps, "send" | "store" | "transports" | "silent">, now: number): Promise<number> {
   let n = 0;
   for (const w of d.store.waiting()) {
     const { m, to, at, keep, told } = w.msg as { m: Message; to: string[]; at: number; keep?: boolean; told?: Told };
-    const out = now - at > 24 * 60 * MIN ? "off" : await deliver(d, m, to);
-    if (out === "down" || (out === "off" && keep && now - at <= 24 * 60 * MIN)) continue;
+    const expired = !m.card && now - at > 24 * 60 * MIN;
+    const out = expired ? "off" : await deliver(d, m, m.card ? order(d.transports, undefined, m.kind, d.silent?.() ?? new Set()) : to);
+    if (out === "down" || (out === "off" && !expired && (keep || m.card))) continue;
     d.store.done(w.id);
     if (out === "sent") { n++; if (told) d.store.told(told); }
   }

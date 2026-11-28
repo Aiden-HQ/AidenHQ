@@ -466,14 +466,14 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "notify_test",
-      "Send one fixed test message through one channel only (telegram, slack, whatsapp or push: the phone app), as onboarding's Send a test does, and return that channel's own answer: `sent`, or why not (`reason`). Use it after the owner picks where the team reaches them.",
-      { transport: z.enum(["telegram", "slack", "whatsapp", "push"]) },
+      "Send one fixed test message through one channel module only (e.g. channel-telegram, slack, whatsapp, channel-push), as onboarding's Send a test does, and return that channel's own answer: `sent`, or why not (`reason`). Use it after the owner picks where the team reaches them. Slack gets messages and questions but not approval cards: those go to the next channel, else the board.",
+      { transport: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).describe("the channel module") },
       { sent: z.boolean(), reason: z.string().optional() },
       "write",
       async (a) => {
-        const r = (await d.accountRoute("POST", "/api/notify/test", { transport: ({ telegram: "channel-telegram", slack: "slack", whatsapp: "whatsapp", push: "channel-push" } as Record<string, string>)[a.transport as string] }, req)) as { sent: boolean; off?: true; reason?: string };
+        const r = (await d.accountRoute("POST", "/api/notify/test", { transport: a.transport }, req)) as { sent: boolean; off?: true; reason?: string };
         const reason = r.sent ? undefined : r.off ? `${a.transport} isn't set up yet (see connect)` : (r.reason ?? "it wasn't delivered");
-        return out(r.sent ? `Sent through ${a.transport}.` : `Not sent: ${reason}.`, { sent: r.sent, ...(reason ? { reason } : {}) });
+        return out(r.sent ? `Sent through ${a.transport}.${a.transport === "slack" ? " Slack shows messages and questions; approval cards go to the next channel, else the board." : ""}` : `Not sent: ${reason}.`, { sent: r.sent, ...(reason ? { reason } : {}) });
       },
     );
 

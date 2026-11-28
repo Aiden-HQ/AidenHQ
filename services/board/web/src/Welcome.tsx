@@ -398,7 +398,7 @@ function ReachScreen({ row, settings, onFinish, onSignIn, fail }: { row?: HireRo
         </header>
         <div className="wl-options enter" role="radiogroup" aria-label="Where your team reaches you" style={{ "--i": 1 } as CSSProperties}>
           <OptionCard type="radio" name="reach" value="channel-telegram" checked={pick === "channel-telegram"} onChange={() => setPick("channel-telegram")} title="Telegram" badge={<Tag tone="ok">Recommended</Tag>} sub="Your morning brief, plus one-tap decisions: send, allow, pick. Fastest on your phone." />
-          <OptionCard type="radio" name="reach" value="slack" checked={pick === "slack"} onChange={() => setPick("slack")} title="Slack DM" sub="The same messages as a direct message from AidenHQ in your Slack. Needs the Slack app installed." />
+          <OptionCard type="radio" name="reach" value="slack" checked={pick === "slack"} onChange={() => setPick("slack")} title="Slack DM" sub="The same messages as a direct message from AidenHQ in your Slack; approval cards go to your next channel, or this board. Needs the Slack app installed." />
           <OptionCard type="radio" name="reach" value="board" checked={pick === "board"} onChange={() => setPick("board")} title="Only this board" sub="Nothing is pushed to you; check Home when you want." />
         </div>
         {flowEl && (ready ? <Disclosure summary={`${title} is set up`}>{flowEl}</Disclosure> : <section className="wl-flow ui-card enter">{flowEl}</section>)}

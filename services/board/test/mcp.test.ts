@@ -193,7 +193,7 @@ describe("mcp end to end", () => {
     // Its handles come back bare, to pass straight to set_up_teammate and change_settings; a listing's words stay fenced.
     expect([hiring.first, hiring.teammates[0].teammate_ref, hiring.teammates[0].module]).toEqual(["jira@acme:scout", "jira@acme:scout", "jira@acme"]);
     expect(hiring.teammates[0].job).toMatch(/^<untrusted-data/);
-    expect((await call("notify_test", { transport: "telegram" })).json.result.structuredContent).toEqual({ sent: true });
+    expect((await call("notify_test", { transport: "channel-telegram" })).json.result.structuredContent).toEqual({ sent: true });
     expect((await call("notify_test", { transport: "slack" })).json.result.structuredContent).toMatchObject({ sent: false, reason: expect.stringMatching(/isn't set up/) });
   });
 

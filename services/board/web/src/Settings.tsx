@@ -312,7 +312,9 @@ function NotificationsPage({ rows, all, conns }: { rows: SettingRow[]; all: Sett
   const ready = (id: string) => (channels ? Boolean(channels[id.replace(/^channel-/, "")]) : undefined);
   const [perm, setPerm] = useState(() => (notificationsSupported() ? Notification.permission : "unsupported"));
   const transports = rows.find((r) => r.key === "notify_transports");
-  const candidates = [...new Set([...[transports?.default].flat(), ...[transports?.value].flat()].filter((x): x is string => typeof x === "string"))];
+  // Every channel offered: the default order, the saved one, and each installed channel module (its health reports `channels`).
+  const installed = (conns?.connections ?? []).filter((c) => c.probe?.channels).map((c) => c.module);
+  const candidates = [...new Set([...[transports?.default].flat(), ...[transports?.value].flat(), ...installed].filter((x): x is string => typeof x === "string"))];
   const opts: Record<string, RowOpts> = {
     notify_transports: { sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={(v as string[]) ?? []} set={set} candidates={candidates} ready={ready} /> },
     notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },

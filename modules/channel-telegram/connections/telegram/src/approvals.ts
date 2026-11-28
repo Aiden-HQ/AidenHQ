@@ -100,7 +100,16 @@ export function forgetGone(store: Kv, pending: Card[]): void {
  * its buttons, or as a pointer to the board when this chat's decide setting keeps it there. A card that no longer waits is
  * answered as sent: there is nothing to show. Then (in the background) the Approve-all list, when 2 or more cards shown here wait.
  */
-export async function showCard(kernel: Pick<Kernel, "card" | "cards">, store: Kv, id: string, send: (text: string, markup: unknown) => Promise<boolean | number>, edit?: (messageId: number, text: string) => Promise<unknown>): Promise<boolean> {
+export function showCard(kernel: Pick<Kernel, "card" | "cards">, store: Kv, id: string, send: (text: string, markup: unknown) => Promise<boolean | number>, edit?: (messageId: number, text: string) => Promise<unknown>): Promise<boolean> {
+  // One delivery of a card at a time: a retry that arrives while Telegram is still sending it waits for that one's answer.
+  const running = showing.get(id);
+  if (running) return running;
+  const p = showOnce(kernel, store, id, send, edit).finally(() => showing.delete(id));
+  showing.set(id, p);
+  return p;
+}
+const showing = new Map<string, Promise<boolean>>();
+async function showOnce(kernel: Pick<Kernel, "card" | "cards">, store: Kv, id: string, send: (text: string, markup: unknown) => Promise<boolean | number>, edit?: (messageId: number, text: string) => Promise<unknown>): Promise<boolean> {
   if (store.getKv(`card:${id}`)) return true;
   const c = await kernel.card(id);
   if (!c) return true;
