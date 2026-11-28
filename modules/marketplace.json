@@ -26,6 +26,10 @@
       "source": "./board"
     },
     {
+      "name": "channel-push",
+      "source": "./channel-push"
+    },
+    {
       "name": "channel-telegram",
       "source": "./channel-telegram"
     },
@@ -192,6 +196,7 @@
     "apps-platform",
     "aria",
     "board",
+    "channel-push",
     "channel-telegram",
     "chat-lane",
     "chief-of-staff",
