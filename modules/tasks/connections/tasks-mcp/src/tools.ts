@@ -2075,9 +2075,10 @@ function hireable(st: Json): { teammates: Json[]; modules: Json[] } {
  * each need is connected now and whether it is installed). Recipes come first. Only AidenHQ's own entries are plain text: an
  * entry a person outside AidenHQ wrote (verified, community, unlisted) is fenced and marked `untrusted`.
  */
-function libraryOf(rows: Json[]): Json[] {
+function libraryOf(rows: Json[], query = ""): Json[] {
   const foreign = (r: Json) => r.tier !== "official";
   const text = (r: Json, v: unknown) => (foreign(r) ? fence(String(v ?? ""), `library:${r.marketplace ?? "library"}`) : String(v ?? ""));
+  const q = query.trim().toLowerCase();
   const listed = rows
     .map((r) => ({
       id: r.id, name: r.name, kind: r.kind, tier: r.tier, installed: Boolean(r.installed),
@@ -2085,6 +2086,7 @@ function libraryOf(rows: Json[]): Json[] {
       needs: (Array.isArray(r.needs) ? r.needs : []).map((n: Json) => ({ module: n.module, optional: Boolean(n.optional), connected: Boolean(n.connected) })),
       ...(foreign(r) ? { untrusted: true } : {}),
     }))
+    .filter((r) => !q || JSON.stringify(r).toLowerCase().includes(q))
     .sort((a, b) => Number(b.kind === "recipe") - Number(a.kind === "recipe"));
   // A reply the engine would cut is bounded here instead: whole entries, with how many are left (a `query` finds the rest).
   return listed.length > LIBRARY_MAX ? [...listed.slice(0, LIBRARY_MAX), { note: `${listed.length - LIBRARY_MAX} more entries: use \`query\` to find them` }] : listed;
@@ -2177,7 +2179,7 @@ Object.assign(TOOLS, {
       }
       const { teammates, modules } = hireable(out.static);
       // The board's live projection (the other sections are the static catalog's).
-      const library = section === "library" ? await boardApi("/internal/library").then((r) => libraryOf(Array.isArray(r?.library) ? r.library : []), () => ({ note: "the board's library is not reachable" })) : [];
+      const library = section === "library" ? await boardApi("/internal/library").then((r) => libraryOf(Array.isArray(r?.library) ? r.library : [], String(query ?? "")), () => ({ note: "the board's library is not reachable" })) : [];
       const all: Args = { agents: out.static.agents, mcp_servers: out.static.mcp_servers, apps: out.apps, teammates, modules, library };
       const q = String(query ?? "").trim().toLowerCase();
       const keep = (v: Json) => (!q || !Array.isArray(v) ? v : v.filter((x) => JSON.stringify(x).toLowerCase().includes(q)));

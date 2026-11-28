@@ -71,10 +71,14 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
   useEffect(() => (setOpen(entry ?? null), load()), [entry, load]);
   // Setup opens over this page: the dialog steps aside so the setup's controls work.
   useEffect(() => {
-    const away = () => location.hash.startsWith("#/setup/") && setOpen(null);
+    const away = () => {
+      if (location.hash.startsWith("#/setup/")) return setOpen(null);
+      // Back from setup, even to the same entry: read the connections again and reopen its dialog.
+      if (location.hash.startsWith("#/fleet/library")) (load(), setOpen(new URLSearchParams(location.hash.split("?")[1] ?? "").get("entry")));
+    };
     window.addEventListener("hashchange", away);
     return () => window.removeEventListener("hashchange", away);
-  }, []);
+  }, [load]);
   const stages = useMemo(() => new Map((rows ?? []).map((m) => [m.id, stageOf(m, local[m.id])] as const)), [rows, local]);
   // While an install is under way the page follows it.
   const busy = [...stages.values()].some((s) => s && STAGE_TONE[s.state] === "working");
@@ -173,7 +177,7 @@ function LibraryCard({ m, stage, onOpen }: { m: BrowseModule; stage?: Install; o
   const title = useNeedTitle();
   const missing = unmet(m);
   const action = stage ? (
-    <button className={`btn lib-stage ${STAGE_TONE[stage.state]}`} onClick={onOpen} role="status">{STAGE_WORD[stage.state]}</button>
+    <button className={`btn lib-stage ${STAGE_TONE[stage.state]}`} onClick={onOpen}>{STAGE_WORD[stage.state]}</button>
   ) : m.installed ? (
     <a className="btn" href={m.kind === "recipe" ? "#/tasks/scheduled" : `#/team/modules/${m.id}`}>{m.kind === "recipe" ? "Scheduled" : "Open"}</a>
   ) : missing.length ? (
@@ -257,7 +261,7 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
     setProblem("");
     try {
       const { change } = await api.libraryInstall({ entry: m.id, digest: state.plan.digest, ...(settings.length ? { settings: Object.fromEntries(settings.map((s) => [s.key, values[s.key]!.trim()])) } : {}) });
-      onFiled(change.identifier);
+      (onFiled(change.identifier), setRetrying(false));
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
       // 409: the plan or the pinned commit moved after the owner looked, so what they approved is no longer what installs.
