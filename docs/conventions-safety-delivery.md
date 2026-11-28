@@ -20,6 +20,8 @@ Part 2 of 2; [conventions-design.md](conventions-design.md) comes first.
   `services/computer/`); no process on the host runs repo code. A job box's only credential is its kernel job token (`ahqj_`),
   with one exception: a `session` job's box asks the kernel for a one-hour GitHub App installation token narrowed to one repo and to
   contents and pull requests (never the App's wider grants), each only where the installation accepted it (`git-credential-aidenhq`, `POST /v1/jobtools/git-token`; the owner's token never enters a box), so plain `git push` and `gh` work;
+  and a second: a job on an engine that calls its vendor itself (engine-claude, on the Claude provider) gets the owner's Claude login
+  folder read-write at `/claude-login` (owner decision 5: a refresh rewrites it), never a check job or a check box;
   it sees only what the launcher mounts: its workspace, engine home and out folder, never the secrets dir, the data
   dir or the Docker socket; a check box gets only its snapshot and out folder. Run `scripts/verify-security.sh` on the host after exposure changes. See
   [docs/design/access.md](design/access.md).
