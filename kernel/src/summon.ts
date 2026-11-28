@@ -250,6 +250,8 @@ export function createSummon(o: {
   /** `to_agent` as the kernel honours it: "*", or a teammate's key (anything else: the event is an ordinary one). */
   const reachOf = (ev: SourceEvent) => (ev.to_agent === "*" || roster().some((x) => x.key === ev.to_agent) ? ev.to_agent : undefined);
   /** Who a message to an entry point goes to when it names nobody: the agent `to_agent` names, or for "*" the chief of staff. */
+  /** The teammate who last held a conversation (its newest closed or superseded summons), while it is still on the roster. */
+  const lastIn = (conv: string) => { const k = (db.prepare("SELECT agent FROM summons WHERE conv = ? AND state IN ('closed', 'done') ORDER BY id DESC LIMIT 1").get(conv) as { agent: string } | undefined)?.agent; return k && roster().some((t) => t.key === k) ? k : undefined; };
   const targetOf = (reach: string) => { const k = reach === "*" ? o.chief?.() : reach; return k && roster().some((x) => x.key === k) ? k : undefined; };
 
   async function forward(l: Line) {
@@ -280,7 +282,7 @@ export function createSummon(o: {
     const named = reach ? (reach === "*" ? matchSummons(ev.text ?? "", roster()) : [reach]).filter((k) => closed.includes(k)) : [];
     for (const k of named) open(ev, l.conv, k, l.text, l.at, true);
     if (delivered || named.length) return void done(named.length ? "reopened" : "done");
-    const agent = !blocked && reach && (reach === "*" ? closed[0] ?? targetOf(reach) : targetOf(reach));
+    const agent = !blocked && reach && (reach === "*" ? closed[0] ?? lastIn(l.conv) ?? targetOf(reach) : targetOf(reach));
     if (agent) {
       open(ev, l.conv, agent, l.text, l.at, true);
       return void done("reopened");
@@ -319,7 +321,9 @@ export function createSummon(o: {
       const flat = conversationKey(ev.connection, ev.resource, null, ev.entry);
       // Only under the conversation's live summons (its message, or the thread a summons reopened from a reply sits in): a reply
       // under an earlier, superseded one never crosses into the newer thread.
-      const under = ev.thread && db.prepare("SELECT 1 FROM summons WHERE conv = ? AND (message IN (?, ?) OR thread = ?) AND state IN ('claimed', 'filed') LIMIT 1").get(flat, ev.thread, `${ev.resource}:${ev.thread}`, ev.thread);
+      // A finished one still holds its thread while it is the conversation's newest (its next turn stays in that conversation).
+      const under = ev.thread && (db.prepare("SELECT 1 FROM summons WHERE conv = ? AND (message IN (?, ?) OR thread = ?) AND state IN ('claimed', 'filed') LIMIT 1").get(flat, ev.thread, `${ev.resource}:${ev.thread}`, ev.thread)
+        || db.prepare("SELECT 1 FROM (SELECT message, thread, state FROM summons WHERE conv = ? AND state != 'refused' ORDER BY id DESC LIMIT 1) WHERE state = 'closed' AND (message IN (?, ?) OR thread = ?)").get(flat, ev.thread, `${ev.resource}:${ev.thread}`, ev.thread));
       const conv = under ? flat : conversationKey(ev.connection, ev.resource, ev.thread, ev.entry), line = neutral(text).trim();
       const owner = ev.from_owner === true;
       const active = (agent?: string) => Boolean(db.prepare(`SELECT 1 FROM summons WHERE conv = ? AND state IN ('claimed', 'filed')${agent ? " AND agent = ?" : ""} LIMIT 1`).get(...(agent ? [conv, agent] : [conv])));
@@ -333,8 +337,7 @@ export function createSummon(o: {
       let opens = keys;
       // A message to an entry point that names nobody: its agent's, unless that agent already holds the conversation ("*": any).
       // For "*", the teammate who last held this conversation before the chief of staff: the next turn of a chat stays with it.
-      const last = () => (db.prepare("SELECT agent FROM summons WHERE conv = ? AND state IN ('closed', 'done') ORDER BY id DESC LIMIT 1").get(conv) as { agent: string } | undefined)?.agent;
-      if (!keys.length && reach && !active(reach === "*" ? undefined : reach)) { const k = reach === "*" ? [last()].find((x) => x && roster().some((t) => t.key === x)) ?? targetOf(reach) : targetOf(reach); if (k) opens = [k]; }
+      if (!keys.length && reach && !active(reach === "*" ? undefined : reach)) { const k = reach === "*" ? lastIn(conv) ?? targetOf(reach) : targetOf(reach); if (k) opens = [k]; }
       // Someone else naming a teammate already in the conversation is a follow-up (never a new summons that would resume its
       // blocked work); the owner's new `cc` summons again.
       opens = opens.filter((k) => !open_.some((r) => r.agent === k) && (owner || !active(k)));
@@ -364,6 +367,9 @@ export function createSummon(o: {
         for (const r of db.prepare("SELECT * FROM summons WHERE state = 'claimed' AND reacted = 1 AND due <= ? ORDER BY id").all(now()) as Row[]) {
           await file(r).catch((e: Error) => log("summon filing failed; tried again next pass", { agent: r.agent, err: String(e.message).slice(0, 300) }));
         }
+        for (const l of db.prepare("SELECT * FROM summon_lines WHERE state = 'pending' ORDER BY id").all() as Line[]) {
+          await forward(l).catch((e: Error) => log("summon follow-up failed; tried again next pass", { err: String(e.message).slice(0, 300) }));
+        }
         // A finished task closes its summons rows (once a minute): otherwise a row stays `filed` until the conversation's next
         // message, holding that message for a task that has ended, and retention never prunes it.
         if (now() - swept >= SWEEP_MS) {
@@ -372,9 +378,6 @@ export function createSummon(o: {
             const i = await o.owner("GET", `/api/issues/${encodeURIComponent(task)}`).catch(() => ({ status: 0, json: {} }));
             if (i.status === 404 || (i.status === 200 && ["done", "cancelled"].includes(String(i.json?.status)))) db.prepare("UPDATE summons SET state = 'closed' WHERE task = ? AND state = 'filed'").run(task);
           }
-        }
-        for (const l of db.prepare("SELECT * FROM summon_lines WHERE state = 'pending' ORDER BY id").all() as Line[]) {
-          await forward(l).catch((e: Error) => log("summon follow-up failed; tried again next pass", { err: String(e.message).slice(0, 300) }));
         }
         const t = now();
         db.prepare("DELETE FROM summon_events WHERE at < ?").run(t - KEEP_MS);

@@ -177,12 +177,12 @@ test("a summons: one task within the debounce, 👀, the owner's words as his ow
   assert.match(last[1]!.body, /^\[slack\] one more thing cc Aria\n\n<!-- summon-ask:\d+ -->$/);
 });
 
-test("summons: a finished task's rows close within a minute, and the person's next message to the bot goes back to that teammate", async () => {
+test("summons: a finished task's rows close within a minute, and the person's next message to the bot (in its thread too) goes back to that teammate", async () => {
   const r = rig();
   r.reach("DBOT:1", "@Aria lunch Friday?");
   r.tick(6000);
   await r.summon.pump();
-  r.reach("DBOT:2", "@Aria and the venue?"); // a second summons of the same teammate in the conversation, appended to its task
+  r.reach("DBOT:2", "@Aria and the venue?"); // a follow-up on its task
   r.tick(6000);
   await r.summon.pump();
   const task = [...r.issues.values()][0];
@@ -191,7 +191,7 @@ test("summons: a finished task's rows close within a minute, and the person's ne
   await r.summon.pump();
   const rows = r.records.db.prepare("SELECT state FROM summons ORDER BY id").all() as { state: string }[];
   assert.ok(rows.length >= 1 && rows.every((x) => x.state !== "filed"), JSON.stringify(rows));
-  r.reach("DBOT:3", "thanks, one more question");
+  r.reach("DBOT:3", "thanks, one more question", { thread: "1" }); // a reply in the closed summons' thread
   r.tick(6000);
   await r.summon.pump();
   assert.deepEqual([r.issues.size, task.status, task.assigneeAgentId], [1, "todo", "ag-aria"]);
