@@ -225,11 +225,13 @@ CF_BOARD="" CF_ADMIN="" CF_TUNNEL=""
 if [ "$EXPOSURE" = cloudflare ]; then
   inst_setting() { sed -n "s/^  $1: *\"\{0,1\}\([^\" #]*\)\"\{0,1\} *\(#.*\)\{0,1\}\$/\1/p" "$INST/instance.yaml" 2>/dev/null | head -1 || true; }
   CF_BOARD="$(cfg BOARD_HOSTNAME "$(inst_setting board_hostname)")"; CF_ADMIN="$(cfg ADMIN_HOSTNAME "$(inst_setting admin_hostname)")"
-  CF_TUNNEL="$(sed -n 's/^    tunnel_id: *"\{0,1\}\([0-9a-f-]*\)"\{0,1\}.*/\1/p' "$INST/instance.yaml" 2>/dev/null | head -1 || true)"
-  [ -n "$CF_BOARD" ] && [ -n "$CF_ADMIN" ] || die "exposure cloudflare needs both hostnames: BOARD_HOSTNAME and ADMIN_HOSTNAME (for example board.example.com and signin.example.com), in the environment or --config"
-  for h in "$CF_BOARD" "$CF_ADMIN"; do [[ "$h" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || die "'$h' is not a lowercase DNS name"; done
-  [ "$CF_BOARD" != "$CF_ADMIN" ] || die "BOARD_HOSTNAME and ADMIN_HOSTNAME must differ"
-  [ "$DRY" = 1 ] || [ -n "$CF_TUNNEL" ] || die "exposure cloudflare needs the instance's tunnel first (settings.edge.tunnel_id in $INST/instance.yaml): docs/setup.md, Shared access, then run setup again"
+  CF_TUNNEL="$(grep 'tunnel_id:' "$INST/instance.yaml" 2>/dev/null | grep -oE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' | head -1 || true)"
+  # An apps-only instance (no portal hostnames) keeps working on a plain rerun; asking for cloudflare names both.
+  [ -n "$CF_BOARD$CF_ADMIN" ] || [ -z "$EXPLICIT" ] || die "exposure cloudflare needs both hostnames: BOARD_HOSTNAME and ADMIN_HOSTNAME (for example board.example.com and signin.example.com), in the environment or --config"
+  if [ -z "$CF_BOARD" ] && [ -n "$CF_ADMIN" ] || [ -n "$CF_BOARD" ] && [ -z "$CF_ADMIN" ]; then die "BOARD_HOSTNAME and ADMIN_HOSTNAME are set together"; fi
+  for h in "$CF_BOARD" "$CF_ADMIN"; do [ -z "$h" ] || [[ "$h" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || die "'$h' is not a lowercase DNS name"; done
+  [ -z "$CF_BOARD" ] || [ "$CF_BOARD" != "$CF_ADMIN" ] || die "BOARD_HOSTNAME and ADMIN_HOSTNAME must differ"
+  [ -z "$CF_BOARD" ] || [ "$DRY" = 1 ] || [ -n "$CF_TUNNEL" ] || die "exposure cloudflare needs the instance's tunnel first (settings.edge.tunnel_id in $INST/instance.yaml): docs/setup.md, Shared access, then run setup again"
 fi
 # The board's address on the tailnet: the link, Google's redirect and the apps all hang off it.
 if [ -z "$BOARD_HOST" ] && [ "$NO_TS" = 0 ] && on_tailnet; then
@@ -384,10 +386,10 @@ if [ "$NO_TS" = 1 ] && [ "$DRY" = 0 ] && on_tailnet; then
 fi
 # The board's URL for links: its tailnet name over https, or (no Tailscale) loopback, reached through an SSH tunnel.
 if [ -n "$BOARD_HOST" ]; then BOARD_URL="https://$BOARD_HOST"; else BOARD_URL="http://localhost:3121"; fi
-[ "$EXPOSURE" != cloudflare ] || BOARD_URL="https://$CF_BOARD"
+[ -z "$CF_BOARD" ] || BOARD_URL="https://$CF_BOARD"
 # The kernel's admin listener (sign-in) on its own origin: a second tailnet port, or the second tunnel.
 if [ -n "$BOARD_HOST" ]; then ADMIN_URL="https://$BOARD_HOST:8446"; else ADMIN_URL="http://localhost:3120"; fi
-[ "$EXPOSURE" != cloudflare ] || ADMIN_URL="https://$CF_ADMIN"
+[ -z "$CF_ADMIN" ] || ADMIN_URL="https://$CF_ADMIN"
 say "Board address: $BOARD_URL (sign-in: $ADMIN_URL)"
 # The machine step installs node; everything after it needs it.
 [ "$DRY" = 1 ] || command -v node >/dev/null || die "node is missing after the machine step: ops/vm/setup.sh installs it (NodeSource); see its output above"
@@ -403,18 +405,23 @@ fall_back_local() { # WHY
 }
 # settings.exposure in an existing instance (a new one is written with it, step 5): replaced, or added under `settings:`,
 # committed and pushed before the apply compiles it.
-set_instance_setting() { # KEY VALUE: one line under `settings:`, replaced or added (the value is a plain word or DNS name)
+SETTING_CHANGED=0
+set_instance_setting() { # KEY VALUE: one line under `settings:`, replaced or added (the value is a plain word or DNS name); VALUE empty removes it
+  if [ -z "$2" ]; then grep -q "^  $1:" "$INST/instance.yaml" || return 0; as_user sed -i "/^  $1:/d" "$INST/instance.yaml"; SETTING_CHANGED=1; return 0; fi
   grep -qx "  $1: $2" "$INST/instance.yaml" && return 0
+  SETTING_CHANGED=1
   if grep -q "^  $1:" "$INST/instance.yaml"; then as_user sed -i "s/^  $1:.*/  $1: $2/" "$INST/instance.yaml"
   else as_user sed -i "0,/^settings:\$/s//settings:\n  $1: $2/" "$INST/instance.yaml"; fi
   grep -qx "  $1: $2" "$INST/instance.yaml" || die "couldn't set $1: $2 in $INST/instance.yaml (no settings: block?)"
 }
 set_instance_exposure() { # MODE WHY
   [ "$DRY" = 0 ] && [ -f "$INST/instance.yaml" ] || return 0
+  SETTING_CHANGED=0
   set_instance_setting exposure "$1"
-  # Cloudflare: the board's and the sign-in listener's tunnel hostnames go with the mode.
-  if [ "$1" = cloudflare ]; then set_instance_setting board_hostname "$CF_BOARD"; set_instance_setting admin_hostname "$CF_ADMIN"; fi
-  as_user git -C "$INST" diff --quiet -- instance.yaml && return 0
+  # The board's and the sign-in listener's tunnel hostnames go with cloudflare, and leave with any other mode (compile refuses them there).
+  if [ "$1" = cloudflare ]; then set_instance_setting board_hostname "$CF_BOARD"; set_instance_setting admin_hostname "$CF_ADMIN"
+  else set_instance_setting board_hostname ""; set_instance_setting admin_hostname ""; fi
+  [ "$SETTING_CHANGED" = 1 ] || return 0
   as_user git -C "$INST" -c user.name=setup -c user.email=setup@aidenhq.invalid commit --quiet -m "exposure: $1 ($2)" -- instance.yaml
   as_user git -C "$INST" push --quiet origin main
 }
@@ -691,7 +698,7 @@ fi
 { [ -z "$EXPLICIT" ] && [ "$EXPOSURE" != cloudflare ]; } || set_instance_exposure "$EXPOSURE" "ops/setup.sh --exposure"
 # Cloudflare: each hostname's CNAME to the tunnel (what `cloudflared tunnel route dns` makes; the apps' own hosts are routed by hand,
 # docs/setup.md). It needs the owner's Cloudflare login (cert.pem from `cloudflared tunnel login`): without it the commands are printed.
-if [ "$EXPOSURE" = cloudflare ]; then
+if [ -n "$CF_BOARD" ]; then
   for h in "$CF_BOARD" "$CF_ADMIN"; do
     if [ "$DRY" = 1 ]; then echo "  + cloudflared tunnel route dns ${CF_TUNNEL:-<tunnel>} $h"
     elif command -v cloudflared >/dev/null && [ -s "$H/.cloudflared/cert.pem" ] && as_user cloudflared tunnel route dns "$CF_TUNNEL" "$h"; then :

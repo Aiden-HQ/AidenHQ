@@ -199,7 +199,7 @@ authenticator), the same exposure as `public` mode, with no Cloudflare Access in
   `board_hostname` to `127.0.0.1:3121` and `admin_hostname` to `127.0.0.1:3120` (cloudflared runs on the host's network).
   The admin listener comes along because board sign-in hands off to it. Both are set together, only in `cloudflare` mode,
   with `settings.edge`; a hostname an app, My apps or (with previews) a preview host already uses is refused, and with
-  neither set the ingress is unchanged. `edge.ts check` accepts exactly these two rules, once each, carrying only
+  neither set the ingress is unchanged. `edge.ts check` accepts exactly these two rules (only when `config/exposure` says cloudflare, both together, an exact hostname), once each, carrying only
   `httpHostHeader` (the public Host passes through; Cloudflare's edge adds `X-Forwarded-Proto: https`).
 - `ops/setup.sh --exposure cloudflare` writes `BOARD_LAN_HOSTS`, `BOARD_LAN_URL` (`https://<board_hostname>`) and
   `AIDENHQ_ADMIN_URL` (`https://<admin_hostname>`), and routes both names to the tunnel (`cloudflared tunnel route dns`;

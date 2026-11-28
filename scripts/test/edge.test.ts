@@ -93,10 +93,13 @@ test("cloudflare exposure: the board and sign-in hostnames are two ingress excep
     { hostname: "signin.acme.com", service: "http://127.0.0.1:3120", originRequest: { httpHostHeader: "signin.acme.com" } },
     { hostname: "roadmap.acme.com", service: GATE_SOCKET_URL, originRequest: { access: { required: true, teamName: "acme", audTag: ["aud-roadmap-0001"] } } },
   ]);
-  checkIngress(out.edge.cloudflared);
+  checkIngress(out.edge.cloudflared, { exposure: "cloudflare" });
+  // apply's check: the portal rules only in cloudflare mode, and both together
+  assert.throws(() => checkIngress(out.edge.cloudflared), /only in cloudflare mode/);
+  assert.throws(() => checkIngress({ ...out.edge.cloudflared, ingress: out.edge.cloudflared.ingress.filter((r) => r.hostname !== "signin.acme.com") }, { exposure: "cloudflare" }), /together/);
   const bad = structuredClone(out.edge.cloudflared);
   bad.ingress[0].service = "http://127.0.0.1:3100";
-  assert.throws(() => checkIngress(bad), /the gate/);
+  assert.throws(() => checkIngress(bad, { exposure: "cloudflare" }), /the gate/);
   // collisions with an app, My apps or (previews) a host under a shared one are refused; one hostname alone is too
   assert.throws(() => compile(mods, inst({ edge, ...cf, board_hostname: "roadmap.acme.com" }, [roadmap])), /collides with the shared host/);
   assert.throws(() => compile(mods, inst({ edge, ...cf, admin_hostname: "apps.acme.com" }, [roadmap])), /collides/);

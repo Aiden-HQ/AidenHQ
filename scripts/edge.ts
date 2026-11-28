@@ -309,7 +309,7 @@ function doorConfig(exposure: unknown, { publicIp, adminUrl, boardUrl }: Door = 
  * Refuses any ingress whose target isn't the gate: only hostname → GATE_SOCKET_URL rules (plus, once each, the board and admin listener rules of cloudflare exposure), then exactly the 404 catch-all. Every
  * rule requires Access, except with app_login password (the gate signs people in), where a rule may carry no Access at all.
  */
-export function checkIngress(cfg: Obj | undefined, { login = "access" }: { login?: string } = {}) {
+export function checkIngress(cfg: Obj | undefined, { login = "access", exposure = "" }: { login?: string; exposure?: string } = {}) {
   const bad = (m: string): never => fail(`cloudflared ingress refused: ${m}`);
   for (const k of Object.keys(cfg ?? {})) if (!["tunnel", "credentials-file", "ingress"].includes(k)) bad(`unexpected key ${k}`);
   const rules = cfg?.ingress;
@@ -324,6 +324,8 @@ export function checkIngress(cfg: Obj | undefined, { login = "access" }: { login
     seen.add(r.hostname);
     // The two portal exceptions (cloudflare exposure): the board and the admin listener, once each, no Access, the public Host.
     if ((r.service === BOARD_ORIGIN || r.service === ADMIN_ORIGIN) && !portal.has(r.service) && JSON.stringify(r.originRequest) === JSON.stringify({ httpHostHeader: r.hostname })) {
+      if (exposure !== "cloudflare") bad(`${r.hostname} → ${r.service}: the board and sign-in listener are exposed only in cloudflare mode`);
+      if (r.hostname.startsWith("*.")) bad(`${r.hostname}: a portal rule names one exact hostname`);
       portal.add(r.service);
       continue;
     }
@@ -331,18 +333,20 @@ export function checkIngress(cfg: Obj | undefined, { login = "access" }: { login
     for (const k of Object.keys(r.originRequest ?? {})) if (k !== "access") bad(`${r.hostname}: originRequest.${k}`);
     if ((login !== "password" || r.originRequest) && r.originRequest?.access?.required !== true) bad(`${r.hostname}: Access must be required`);
   }
+  if (portal.size === 1) bad("the board and the sign-in listener go together (both rules or neither)");
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "check") {
   const file = process.argv[3] ?? "config/cloudflared.yml";
   if (!existsSync(file)) process.exit(0); // edge off
   // The login mode comes from the gate's config beside it; anything unreadable means the strict (access) check.
-  let login = "access";
+  let login = "access", exposure = "";
+  try { exposure = readFileSync(join(dirname(file), "exposure"), "utf8").trim(); } catch {}
   try { login = JSON.parse(readFileSync(join(dirname(file), "gate.json"), "utf8")).login === "password" ? "password" : "access"; } catch {}
   try {
     // Loaded here only: setup.sh runs front-door.ts from a root copy that has no node_modules, and imports this file for DOOR_PORT.
     const { default: YAML } = await import("yaml");
-    checkIngress(YAML.parse(readFileSync(file, "utf8")), { login });
+    checkIngress(YAML.parse(readFileSync(file, "utf8")), { login, exposure });
   } catch (e) {
     console.error((e as Error).message);
     process.exit(1);
