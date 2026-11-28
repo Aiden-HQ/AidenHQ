@@ -479,7 +479,9 @@ function writeGrants(agents: Record<string, Obj>, reviewLogs: Record<string, str
   if (fleetIssues) table.fleet_issues = fleetIssues;
   // The instance's products (instance.yaml `projects:`): the kernel's repo → project map reads them here (kernel/src/projects.ts).
   if (cfg.projects) table.projects = cfg.projects;
-  table.routine_keys = { ...routineKeys };
+  // Only routines this config still has: a removed recipe's key leaves in the same write as its scoped grant, so a run of it
+  // queued meanwhile is unresolved at admission (no tools), never its agent's full grants. Sync still reads the whole map.
+  table.routine_keys = Object.fromEntries(Object.entries<string>(routineKeys).filter(([, key]) => cfg.routines?.[key] != null));
   // Each event routine's subscription (kernel events.ts), by its Paperclip id: the key it was compiled under and its assignee.
   // Until this pass's routines are written (their batch and count declared, their description told to read the batch), the
   // last published subscriptions stand: a new or changed one is published only once Paperclip has the routine as compiled.

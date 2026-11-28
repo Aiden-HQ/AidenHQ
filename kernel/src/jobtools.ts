@@ -202,7 +202,8 @@ export function createModuleTool({ db, whoami, decl, asserter, resolver, secret,
   };
 
   return async function call(token: string, module: string, op: string, body: unknown): Promise<{ status: number; body: string }> {
-    await liveJob(token);
+    // A recipe's run reaches only its declared tools: no module job tool is one.
+    if ((await liveJob(token)).scope) throw new JobToolError(403, "scoped", "a recipe's run uses only the tools its recipe declares");
     const d = decl(module);
     if (!d || !OP.test(op) || !d.ops.includes(op)) throw new JobToolError(404, "no-tool", `${module} serves no job tool ${op.slice(0, 60)}`);
     const key = secret(d.auth_secret);

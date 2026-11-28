@@ -72,8 +72,8 @@ The end-to-end check is `services/board/test/share-e2e.test.ts` (V4).
 ## Installing a shared module
 
 The importer adds the marketplace (`marketplaces:` with the repo and a commit) and turns the module on. Compile reads it as a
-third-party module (tier `declared`), and its routines are created paused (Browse says "start paused"). The owner turns
-each one on.
+third-party module (tier `unlisted`, or `verified`/`community` when the library index lists exactly that commit), and its
+routines are created paused. An install from the board's Library resumes exactly that module's routines once the apply lands.
 
 ## New installs
 

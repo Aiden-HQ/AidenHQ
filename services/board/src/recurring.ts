@@ -23,7 +23,8 @@ export const RecurringSchema = z.discriminatedUnion("action", [
       action: z.literal("set"),
       /** When it runs, in plain English or a cron line (services/shared/schedule.ts). */
       schedule: z.string().trim().min(1).max(200),
-      repos: z.array(z.string().trim().regex(REPO, "repos are owner/name or GitHub URLs")).max(30).default([]),
+      /** Left out: the task keeps the repositories it has (Scheduled's Change time sends only the schedule). */
+      repos: z.array(z.string().trim().regex(REPO, "repos are owner/name or GitHub URLs")).max(30).optional(),
     })
     .strict(),
   z.object({ action: z.enum(["pause", "resume", "stop", "run_now"]) }).strict(),
@@ -143,7 +144,7 @@ export async function change(pc: Paperclip, store: Store, ctx: Ctx, issue: Issue
     if (issue.assigneeUserId !== ctx.me || issue.assigneeAgentId) throw new BadRequest("only your own tasks can be recurring (assign it to yourself first)");
     if (!ctx.assistant) throw new BadRequest("there is no Researcher to run it");
     const { crons, words } = scheduleOf(input.schedule, fmt);
-    const repos = [...new Set(input.repos.map(normalizeRepo))];
+    const repos = [...new Set((input.repos ?? existing?.repos ?? []).map(normalizeRepo))];
     const description = brief(issue, scheduleOf(input.schedule, "24h").words, repos, tz);
     let routineId = existing?.routineId;
     if (routineId) {

@@ -4,6 +4,7 @@
 // modules the instance installs, and the rest as browse rows (scripts/compiler/sources.ts browseMarketplaces).
 import { moduleId } from "./modules.js";
 import type { Compiled } from "./settings.js";
+import type { InstallState } from "./library-install.js";
 
 interface Entry {
   name: string;
@@ -20,7 +21,18 @@ interface Entry {
   /** A third-party listing the instance doesn't install (compile's browse). */
   browse?: boolean;
   source?: { url?: string };
+  /** Library fields (scripts/modules.ts): a recipe's kind, needs, group, sample and schedule text; an index listing's author. */
+  kind?: string;
+  needs?: string[];
+  group?: string;
+  sample?: string;
+  schedule?: string;
+  author?: string;
+  /** The kernel's row: every marketplace the instance reads, the default library included. */
+  marketplaces?: { name: string; url: string; path: string; sha: string }[];
   setup_flow?: { title?: string };
+  /** Its display name ("GitHub"): its sign-in's label or setup flow's title (compile). */
+  label?: string;
   /** Write kinds it declares (kind → floor, scripts/modules.ts) and the secret names it mounts. */
   writes?: Record<string, { floor: number; panel?: boolean }>;
   secrets?: string[];
@@ -30,34 +42,23 @@ interface Entry {
 }
 
 const KINDS = ["agents", "connections", "channels", "apps"] as const;
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 function kindsOf(m: Entry): string[] {
   return [...(m.agents?.length ? ["agents"] : []), ...(m.connections?.length ? ["connections"] : []), ...(m.name.startsWith("channel-") ? ["channels"] : []), ...(m.apps?.length ? ["apps"] : [])];
 }
 
-/** What turning it on would add, in plain words. */
-function addsOf(m: Entry): string[] {
-  const out: string[] = [];
-  if (m.agents?.length) out.push(`${plural(m.agents.length, "agent")}: ${m.agents.join(", ")}`);
-  // An imported module's routines are created paused (scripts/modules.ts): the owner turns each on.
-  if (m.routines?.length) out.push(`${plural(m.routines.length, "routine")}${m.tier === "declared" ? " (start paused)" : ""}: ${m.routines.join(", ")}`);
-  if (m.connections?.length) out.push(`${plural(m.connections.length, "connection")}: ${m.connections.join(", ")}`);
-  if (m.apps?.length) out.push(`${plural(m.apps.length, "app")}: ${m.apps.join(", ")}`);
-  const writes = Object.keys(m.writes ?? {});
-  if (writes.length) out.push(`may ask to: ${writes.join(", ")}`);
-  if (m.secrets?.length) out.push(`needs: ${m.secrets.join(", ")}`);
-  else if (m.setup) out.push("needs a sign-in or key from you");
-  if (m.requires?.length) out.push(`also turns on: ${m.requires.join(", ")}`);
-  return out;
-}
-
-export function browseModules(catalog: Entry[], q: string, kind: string) {
+/**
+ * The catalog as the Library lists it: every module and recipe, installed or not, with its tier, publisher, needs (each connected
+ * or not, by the board's one readiness rule: app.ts connectedOf) and the state of its Library install. What an install hands out
+ * is the kernel's plan (GET /api/library/plan), never computed here.
+ */
+export function browseModules(catalog: Entry[], q: string, kind: string, connected: (module: string) => boolean = () => false, installs: Record<string, InstallState> = {}) {
   const needle = q.trim().toLowerCase();
+  const recipe = (m: Entry) => m.kind === "recipe";
   return {
     modules: catalog
       .filter((m) => m.name !== "kernel")
-      .filter((m) => !KINDS.includes(kind as never) || kindsOf(m).includes(kind))
+      .filter((m) => (kind === "recipes" ? recipe(m) : kind === "modules" ? !recipe(m) : !KINDS.includes(kind as never) || kindsOf(m).includes(kind)))
       .filter((m) => !needle || `${m.name} ${m.description ?? ""} ${m.marketplace ?? ""}`.toLowerCase().includes(needle))
       .map((m) => ({
         name: m.name,
@@ -66,8 +67,16 @@ export function browseModules(catalog: Entry[], q: string, kind: string) {
         description: m.description ?? "",
         marketplace: m.marketplace ?? "aidenhq",
         tier: m.tier ?? "official",
-        adds: addsOf(m),
+        kind: recipe(m) ? ("recipe" as const) : ("module" as const),
+        ...(m.author ? { author: m.author } : {}),
+        ...(recipe(m) ? { ...(m.group ? { group: m.group } : {}), ...(m.sample ? { sample: m.sample } : {}), ...(m.schedule ? { schedule: m.schedule } : {}) } : {}),
+        needs: (m.needs ?? []).map((n) => {
+          const module = n.replace(/\?$/, "");
+          const row = catalog.find((x) => x.name === module);
+          return { module, ...(row?.label ? { title: row.label } : {}), optional: n.endsWith("?"), installed: Boolean(row?.enabled), ...(row && !row.enabled ? { entry: moduleId(row) } : {}), connected: connected(module) };
+        }),
         installed: Boolean(m.enabled),
+        ...(installs[moduleId(m)] ? { install: installs[moduleId(m)] } : {}),
         ...(m.setup_flow?.title ? { setupFlow: { title: m.setup_flow.title } } : {}),
       })),
   };
@@ -108,6 +117,8 @@ const repoOf = (url?: string) => /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:
 /** The marketplaces compile has read, from the catalog. `latest` is the newest commit old enough to pin; `newer` is whether it differs from the pin. */
 export async function marketplacesOf(catalog: Entry[], resolve: Resolve) {
   const by = new Map<string, { name: string; source: string; sha: string; modules: number; newer: boolean; latest?: { sha: string; date: string } }>();
+  // Every marketplace the instance reads, listed even with nothing in it (an empty library index).
+  for (const m of catalog.find((x) => x.name === "kernel")?.marketplaces ?? []) by.set(m.name, { name: m.name, source: m.url, sha: m.sha, modules: 0, newer: false });
   for (const m of catalog.filter((x) => x.name !== "kernel")) {
     const name = m.marketplace ?? "aidenhq";
     const row = by.get(name) ?? { name, source: "", sha: "", modules: 0, newer: false };

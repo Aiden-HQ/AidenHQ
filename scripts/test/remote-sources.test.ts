@@ -40,7 +40,7 @@ test("the twin installs from a throwaway local marketplace (unknown marketplace.
   const f = fetch();
   const out = compile(mods, instance(["twin@acme"], entry), { fetch: f });
   const twin = out.catalog.find((x) => x.name === "twin");
-  assert.deepEqual([twin.enabled, twin.chosen, twin.marketplace, twin.tier, twin.revision], [true, true, "acme", "declared", m.sha]);
+  assert.deepEqual([twin.enabled, twin.chosen, twin.marketplace, twin.tier, twin.revision], [true, true, "acme", "unlisted", m.sha]);
   assert.equal(out.catalog.find((x) => x.name === "core").tier, "official");
   assert.equal(out.engines.twin.module, "twin");
   // The apply that adds it: the marketplace is new authority (the owner, after the AI reviewer); the card names the tier.
@@ -49,7 +49,7 @@ test("the twin installs from a throwaway local marketplace (unknown marketplace.
   const diffs = [...marketplaceChanges(bi, hi), ...diffAll(moduleInputs(sides))];
   assert.deepEqual(diffs.map((d) => d.changes.map((c) => `${d.module}: ${c.what}${c.owner ? " (owner)" : ""}`)).flat(), [
     `marketplaces: adds marketplace acme (${m.dir.replace(/[^\w.:@/~-]/g, "_").slice(0, 80)} at ${m.sha.slice(0, 12)}) (owner)`,
-    `twin: installed from acme at ${m.sha.slice(0, 12)} (tier declared)`,
+    `twin: installed from acme at ${m.sha.slice(0, 12)} (tier unlisted)`,
     "twin: adds engine twin",
     "twin: code changes",
   ]);
@@ -62,7 +62,7 @@ test("the twin installs from a throwaway local marketplace (unknown marketplace.
   const up = withRemote({ baseInstance: hi, headInstance: { ...hi, marketplaces: next }, baseDefs: {}, headDefs: {}, changed: [] }, f);
   const upd = [...marketplaceChanges(hi, { ...hi, marketplaces: next }), ...diffAll(moduleInputs(up))];
   assert.ok(!upd.some((d) => d.changes.some((c) => c.owner)), "no new authority");
-  assert.deepEqual(upd.flatMap((d) => d.changes.map((c) => `${d.module}: ${c.what}`)).filter((l) => l.startsWith("twin:")), [`twin: now from acme at ${next[0].sha.slice(0, 12)} (tier declared)`, "twin: code changes"]);
+  assert.deepEqual(upd.flatMap((d) => d.changes.map((c) => `${d.module}: ${c.what}`)).filter((l) => l.startsWith("twin:")), [`twin: now from acme at ${next[0].sha.slice(0, 12)} (tier unlisted)`, "twin: code changes"]);
   // The reviewer reads the code itself: the card's diff carries the module's git diff.
   const text = remoteCodeText(hi, { ...hi, marketplaces: next }, f);
   assert.match(text, /Module twin@acme code, \w{12} → \w{12} \(third-party text, quoted\):\n\| diff --git[\s\S]*\n\| \+\/\/ v2/);
@@ -110,7 +110,7 @@ test("a third-party marketplace's listing is browsable without installing it, an
   const entry = [{ name: "acme", source: { source: "url", url: dir }, sha: git(dir, "rev-parse", "HEAD") }];
   const f = fetch();
   const inst = instance([], entry);
-  const out = compile(mods, inst, { fetch: f });
+  const out = compile(mods, inst, { fetch: f, browse: true });
   const twin = out.catalog.find((x) => x.name === "twin");
   assert.deepEqual([twin.browse, twin.enabled, twin.marketplace], [true, false, "acme"]);
   assert.equal(twin.teammates[0].job, "Weather watcher");
@@ -122,5 +122,5 @@ test("a third-party marketplace's listing is browsable without installing it, an
   // with no fetched trees left, still listed.
   rmSync(dir, { recursive: true, force: true });
   for (const d of ["trees", "git"]) rmSync(join(f.cacheDir, d), { recursive: true, force: true });
-  assert.ok(compile(mods, inst, { fetch: f }).catalog.some((x) => x.name === "twin" && x.browse));
+  assert.ok(compile(mods, inst, { fetch: f, browse: true }).catalog.some((x) => x.name === "twin" && x.browse));
 });
