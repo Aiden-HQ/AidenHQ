@@ -1,0 +1,29 @@
+// One secret detector for every place external text becomes task or model content (summon.ts today). High-signal patterns
+// only, gitleaks-style, so ordinary text, hashes and ids pass untouched. A match becomes MASK; the source keeps the original.
+export const MASK = "[secret masked]";
+
+const PATTERNS: RegExp[] = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
+  /\bPrivateKey\s*=\s*[A-Za-z0-9+/]{42,44}={0,2}/gi, // WireGuard (also PresharedKey below)
+  /\bPresharedKey\s*=\s*[A-Za-z0-9+/]{42,44}={0,2}/gi,
+  /\bsk-ant-[A-Za-z0-9_-]{20,}/g,
+  /\bsk-or-[A-Za-z0-9_-]{20,}/g,
+  /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/g,
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{50,}/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\bxapp-[A-Za-z0-9-]{10,}/g,
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
+  /\bAIza[A-Za-z0-9_-]{35}\b/g,
+  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, // JWT
+  /\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b/g, // Telegram bot token
+];
+
+// `password=…`, `secret: …`, `api_key = "…"`: the value (16+ chars, no spaces) is masked, the name stays.
+const ASSIGNMENT = /\b((?:[A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key))["']?\s*[:=]\s*["']?)([^\s"'`,;]{16,})/gi;
+
+export function maskSecrets(text: string): string {
+  let out = text;
+  for (const p of PATTERNS) out = out.replace(p, MASK);
+  return out.replace(ASSIGNMENT, (m, name: string, value: string) => (value === MASK || value.startsWith("[secret") ? m : `${name}${MASK}`));
+}
