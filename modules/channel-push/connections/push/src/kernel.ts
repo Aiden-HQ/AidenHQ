@@ -2,7 +2,7 @@
 import { kernelClient as baseClient } from "./aidenhq-sdk/kernel-client.js";
 import type { Tokens } from "./store.js";
 
-export type Card = { id: string; identifier: string; sentence: string; requestedBy?: string; changes?: string; reads?: string; cost?: string; tokens?: Tokens };
+export type Card = { id: string; identifier: string; sentence: string; requestedBy?: string; target?: string; changes?: string; reads?: string; cost?: string; details?: string; tokens?: Tokens };
 
 export function kernelClient(url: string, token: string, f: typeof fetch = fetch) {
   const { raw } = baseClient(url, token, { fetcher: f, timeoutMs: 5_000 }); // the router gives a transport 30 s

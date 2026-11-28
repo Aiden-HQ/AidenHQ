@@ -30,4 +30,16 @@ describe("send", () => {
     await transportSend(store, k, async (_s, b) => void bodies.push(b), m);
     expect(JSON.parse(bodies[1]!).tokens).toEqual({ approve: "ap0", reject: "rj" });
   });
+  it("a generic write's push shows its target and arguments beside Approve", async () => {
+    const store = openStore(":memory:");
+    store.addDevice(sub(1), "p");
+    const bodies: string[] = [];
+    const k = { card: async () => ({ ...(await kernel.card()), sentence: "Call slack.slack_send_message.", target: "#ops", details: "channel: #ops\ntext: hello" }) };
+    const m = { kind: "decision", text: "x", card: { id: "c1", identifier: "WOR-1", sentence: "Call slack.slack_send_message.", url: "u" } };
+    await transportSend(store, k, async (_s, b) => void bodies.push(b), m);
+    const p = JSON.parse(bodies[0]!);
+    expect(p.body).toContain("Target: #ops");
+    expect(p.body).toContain("text: hello");
+    expect(p.actions).toHaveLength(2);
+  });
 });
