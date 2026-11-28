@@ -8,7 +8,7 @@ sample: "**Today: 6 done, 2 slipped.** Done: contract redline, Q1 hiring plan, 4
 uses:
   paperclip_tasks: [ task_list, task_search, task_get, task_finish ]
   google_workspace: [ calendar_list_events ]
-  slack: [ slack_search_public_and_private, slack_read_user_profile ]
+  slack?: [ slack_search_public_and_private, slack_read_user_profile ]
   owner_channel: [ notify ]
 settings:
   # The daily brief's task title, to read this morning's plan.

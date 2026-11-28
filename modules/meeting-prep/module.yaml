@@ -7,7 +7,7 @@ group: meetings
 sample: "**Next: Roadmap sync at 14:00** (Dana, Lee, Priya). Last time: scope cut to 3 items; Priya owes the cost estimate (not yet sent). Decide today: ship date. Prep doc: Roadmap Q1 (Drive)."
 uses:
   google_workspace: [ calendar_list_events, calendar_search_events, gmail_search, gmail_read_thread, drive_search_files, docs_read ]
-  ops_mcp: [ obsidian_search, obsidian_read ]
+  ops_mcp?: [ obsidian_search, obsidian_read ]
   owner_channel: [ notify ]
   paperclip_tasks: [ task_finish ]
 settings:

@@ -8,7 +8,7 @@ sample: "**4 one-on-ones this week.** Tue Priya: you owe the budget answer; she 
 uses:
   google_workspace: [ calendar_list_events, gmail_search, gmail_read_thread ]
   paperclip_tasks: [ task_list, task_search, task_get, task_comments, task_finish ]
-  ops_mcp: [ obsidian_search, obsidian_read ]
+  ops_mcp?: [ obsidian_search, obsidian_read ]
   owner_channel: [ notify ]
 settings:
   # The most 1:1s to prepare in one week.

@@ -7,8 +7,8 @@ group: start-your-day
 sample: "Standup draft is ready. Yesterday: merged #412 (retry on webhook timeouts), reviewed #418 and #421, moved PLAT-88 to Done. Today: finish #425. Blocked: none. Full text to paste is below."
 uses:
   github: [ github_whoami, github_search_issues, github_issue_read ]
-  jira: [ searchJiraIssuesUsingJql, getJiraIssue ]
-  slack: [ slack_search_public_and_private, slack_read_thread, slack_read_user_profile ]
+  jira?: [ searchJiraIssuesUsingJql, getJiraIssue ]
+  slack?: [ slack_search_public_and_private, slack_read_thread, slack_read_user_profile ]
   owner_channel: [ notify ]
   paperclip_tasks: [ task_finish ]
 settings:
