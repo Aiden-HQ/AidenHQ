@@ -53,6 +53,8 @@ export function kindOf(text: string): ErrorKind {
   return "unavailable";
 }
 
+/** Responses usage, as OpenAI shapes it (Codex refuses a completed response without total_tokens). */
+const usageOf = (d: { input: number; cached: number; output: number; cost: number }) => ({ input_tokens: d.input + d.cached, input_tokens_details: { cached_tokens: d.cached }, output_tokens: d.output, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: d.input + d.cached + d.output, cost: d.cost });
 type Done = { text: string; structured?: unknown; model: string; input: number; cached: number; output: number; cost: number };
 /** An answer that stayed invalid after its repair (or had no room for one): what it used is still billed. */
 export class Invalid extends Error { done: Done; constructor(why: string, done: Done) { super(why); this.done = done; } }
@@ -116,9 +118,9 @@ async function drive(p: Proc, content: Block[], o: { signal: AbortSignal; end: n
 export function askOf(body: Record<string, unknown>): { ask: Ask; shape: Shape } {
   const model = String(body.model ?? "");
   if (!MODELS.some((m) => m.id === model)) throw new ProviderError("unsupported", `Claude on a plan runs ${MODELS.map((m) => m.id).join(", ")}, not ${model}`, { param: "model" });
-  // A hosted web search (Codex asks for one by default) has nothing behind it here: the call goes on without it.
-  const tools = ((Array.isArray(body.tools) ? body.tools : []) as Record<string, unknown>[]).filter((t) => !/^web_search/.test(String(t.type)));
-  if (tools.some((t) => t.type !== "function" || typeof t.name !== "string")) throw new ProviderError("unsupported", "Claude on a plan takes function tools only", { param: "tools" });
+  // Only function tools cross the envelope. Codex also lists hosted and grouped ones (web_search, a `namespace` for its
+  // sub-agents, freeform tools): those have nothing behind them here, so the call goes on without them.
+  const tools = ((Array.isArray(body.tools) ? body.tools : []) as Record<string, unknown>[]).filter((t) => t.type === "function" && typeof t.name === "string");
   const fmt = ((body.text as { format?: Record<string, unknown> } | undefined)?.format ?? {}) as { type?: string; schema?: object };
   const ask: Ask = {
     instructions: typeof body.instructions === "string" ? body.instructions : "",
@@ -240,11 +242,27 @@ export function createAdapter(deps: AdapterDeps): Adapter {
         open(new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } }));
         push({ type: "response.created", response: { id, object: "response", model, status: "in_progress", output: [] } });
       };
-      runner.run(parsed.ask, parsed.shape, cut.signal, (delta) => { start(); push({ type: "response.output_text.delta", delta }); }).then(({ ans, done }) => {
+      // Responses clients (Codex) need each item announced before its deltas and its done, and usage with total_tokens.
+      const msgId = `msg_${randomUUID()}`;
+      let texting = false;
+      const textDelta = (delta: string) => {
+        start();
+        if (!texting) {
+          texting = true;
+          push({ type: "response.output_item.added", output_index: 0, item: { type: "message", id: msgId, role: "assistant", status: "in_progress", content: [] } });
+          push({ type: "response.content_part.added", item_id: msgId, output_index: 0, content_index: 0, part: { type: "output_text", text: "", annotations: [] } });
+        }
+        push({ type: "response.output_text.delta", item_id: msgId, output_index: 0, content_index: 0, delta });
+      };
+      runner.run(parsed.ask, parsed.shape, cut.signal, textDelta).then(({ ans, done }) => {
         start();
         const output = outputItems(ans);
-        for (const item of output) push({ type: "response.output_item.done", item });
-        push({ type: "response.completed", response: { id, object: "response", model: done.model, status: "completed", output, usage: { input_tokens: done.input + done.cached, input_tokens_details: { cached_tokens: done.cached }, output_tokens: done.output, cost: done.cost } } });
+        output.forEach((item, i) => {
+          if (item.type === "message" && texting) item.id = msgId;
+          else push({ type: "response.output_item.added", output_index: i, item: { ...item, status: "in_progress" } });
+          push({ type: "response.output_item.done", output_index: i, item });
+        });
+        push({ type: "response.completed", response: { id, object: "response", model: done.model, status: "completed", output, usage: usageOf(done) } });
         try { ctl.close(); } catch {}
       }, (e: unknown) => {
         // An answer that stayed invalid: billed and never retried, and a failure to the caller. Its output opens the answer
@@ -256,7 +274,7 @@ export function createAdapter(deps: AdapterDeps): Adapter {
           const u = e.done;
           push({ type: "response.output_item.added", output_index: 0, item: { type: "message", id: `msg_${randomUUID()}`, role: "assistant", status: "incomplete", content: [] } });
           push({ type: "error", code: "invalid_answer", message: e.message.slice(0, 500) });
-          push({ type: "response.incomplete", response: { id, object: "response", model: u.model || model, status: "incomplete", incomplete_details: { reason: "invalid_answer" }, output: [], usage: { input_tokens: u.input + u.cached, input_tokens_details: { cached_tokens: u.cached }, output_tokens: u.output, cost: u.cost } } });
+          push({ type: "response.incomplete", response: { id, object: "response", model: u.model || model, status: "incomplete", incomplete_details: { reason: "invalid_answer" }, output: [], usage: usageOf(u) } });
           try { ctl.close(); } catch {}
           return;
         }

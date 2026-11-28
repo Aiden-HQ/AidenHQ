@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { createAdapter, kindOf } from "../src/adapter.ts";
+import { askOf, createAdapter, kindOf } from "../src/adapter.ts";
 import { createSignin } from "../src/signin.ts";
 import { respond } from "../../../kernel/sdk/src/responses.ts";
 
@@ -78,7 +78,7 @@ test("a plain answer streams through the SDK reader, with its usage", async () =
   // The gateway's ledger reads the completed response: its own id (the ledger key), and usage with the cost in it.
   const done = (await res.text()).split("\n\n").map((e) => e.split("\n").find((l) => l.startsWith("data: "))?.slice(6)).filter(Boolean).map((d) => JSON.parse(d!)).find((e) => e.type === "response.completed");
   assert.match(done.response.id, /^resp_/);
-  assert.deepEqual(done.response.usage, { input_tokens: 145, input_tokens_details: { cached_tokens: 40 }, output_tokens: 7, cost: 0.0123 });
+  assert.deepEqual(done.response.usage, { input_tokens: 145, input_tokens_details: { cached_tokens: 40 }, output_tokens: 7, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 152, cost: 0.0123 });
   a.close?.();
 });
 
@@ -92,6 +92,9 @@ test("function calls and an envelope's streamed final, with an image", async () 
   const f = await respond({ url: "http://gw/api/v1", headers: {}, model: "sonnet", input: [{ role: "user", content: "look" }], images: [png], tools: [{ name: "tasks_list", description: "", parameters: {}, run: () => "" }], fetchFn: fetchVia(a), onText: (t) => (streamed += t) });
   assert.match(f.text, /^pid:\d+ img:1 "q"\n$/);
   assert.equal(streamed, f.text, "the final text streams as it arrives, escapes decoded");
+  // Codex's own request shape (captured 2026-11-29): a `namespace` tool for its sub-agents and hosted tools ride along.
+  const codex = askOf({ model: "sonnet", input: "hi", tools: [{ type: "function", name: "exec_command", parameters: {} }, { type: "namespace", name: "multi_agent_v1" }, { type: "web_search" }, { type: "custom", name: "apply_patch" }] });
+  assert.deepEqual(codex.ask.tools.map((t) => t.name), ["exec_command"]);
   a.close?.();
 });
 
