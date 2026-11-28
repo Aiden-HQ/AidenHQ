@@ -19,6 +19,7 @@ import { dirname, join } from "node:path";
 import YAML from "yaml";
 import { urlSettingProblem } from "../../services/shared/url-setting.ts";
 import { hasBounds, numberProblem } from "../../services/shared/number-setting.ts";
+import { isRefusal, parseSchedule } from "../../services/shared/schedule.ts";
 import { teammateNameProblem } from "../../services/shared/teammate-name.ts";
 import { MEMORY_MAX, compile, numberBounds } from "../../scripts/modules.ts";
 import { loadInputs } from "../../scripts/compiler/inputs.ts";
@@ -211,7 +212,8 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       only(c, ["kind", "routine", "field", "value"]);
       if (!KEY.test(String(c.routine).replace(/-/g, "_")) || !has(compiled?.routines, c.routine)) refuse(`there is no routine ${c.routine}`);
       const v = c.value;
-      const schedule = (s: unknown) => isMap(s) && Object.keys(s).every((k) => ["cron", "timezone", "label"].includes(k)) && typeof s.cron === "string" && /^[0-9*/,\- ]{9,100}$/.test(s.cron) && (s.timezone == null || (typeof s.timezone === "string" && /^[A-Za-z_]+(\/[A-Za-z0-9_+\-]+){0,2}$|^UTC$/.test(s.timezone))) && (s.label == null || (plain(s.label) && s.label.length <= 60));
+      // `{ schedule, timezone?, label? }`: the schedule is plain English or a cron line (services/shared/schedule.ts); a refusal names why.
+      const schedule = (s: unknown) => isMap(s) && Object.keys(s).every((k) => ["schedule", "timezone", "label"].includes(k)) && typeof s.schedule === "string" && s.schedule.length <= 200 && !isRefusal(parseSchedule(s.schedule)) && (s.timezone == null || (typeof s.timezone === "string" && /^[A-Za-z_]+(\/[A-Za-z0-9_+\-]+){0,2}$|^UTC$/.test(s.timezone))) && (s.label == null || (plain(s.label) && s.label.length <= 60));
       const okFor = ({ schedules: () => Array.isArray(v) && v.length <= 10 && v.every(schedule), model: () => v === null || (typeof v === "string" && MODEL.test(v)) } as Record<string, () => boolean>);
       const ok = Object.hasOwn(okFor, c.field) ? okFor[c.field] : undefined;
       if (!ok) refuse(`${c.field} isn't a routine field the board may change`);

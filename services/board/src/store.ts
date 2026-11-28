@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Events } from "./events.js";
-import type { Cadence } from "./recurring.js";
+import { type Cadence, legacyCron } from "./legacy-cadence.js";
 
 /** The board's own columns. Paperclip has no ordering or buckets, so these live here. */
 export const BUCKETS = ["triage", "today", "tomorrow", "later", "backlog"] as const;
@@ -45,14 +45,13 @@ export interface ScheduledMove {
   position: "top" | "bottom";
 }
 
-/** A task that repeats: its Paperclip routine (recurring.ts) and the cadence the owner picked. */
+/** A task that repeats: its Paperclip routine (recurring.ts) and the schedule the owner wrote. */
 export interface Recurring {
   routineId: string;
-  cadence: Cadence;
-  /** Local time of day, HH:MM. */
-  time: string;
-  /** The month (1-12) an every-N-months rule counts from. */
-  anchor: number;
+  /** The schedule as written: plain English or a cron line (services/shared/schedule.ts). */
+  schedule: string;
+  /** Its cron lines: one trigger each. */
+  crons: string[];
   /** GitHub repositories (owner/name) whose activity each run reads. */
   repos: string[];
 }
@@ -80,7 +79,7 @@ export class Store {
       DROP TABLE IF EXISTS pairing_outbox;
       DROP TABLE IF EXISTS pairing_nonces;
       CREATE TABLE IF NOT EXISTS scheduled_moves (issue_id TEXT PRIMARY KEY, date TEXT NOT NULL, bucket TEXT NOT NULL, position TEXT NOT NULL, created_at TEXT NOT NULL, parked INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS repeats (issue_id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, cadence TEXT NOT NULL, time TEXT NOT NULL, anchor INTEGER NOT NULL, repos TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS repeats (issue_id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, schedule TEXT NOT NULL, crons TEXT NOT NULL, repos TEXT NOT NULL);
       -- The model gateway's usage mirror, gone with it (the kernel serves the cost reports from its ledger).
       DROP TABLE IF EXISTS usage;
       DELETE FROM meta WHERE key IN ('gateway_usage_pulled_at', 'gateway_usage_pulled_at_backfilled');
@@ -94,6 +93,18 @@ export class Store {
       CREATE TABLE IF NOT EXISTS home_seen (account_id TEXT PRIMARY KEY, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS home_snoozes (account_id TEXT NOT NULL, item_id TEXT NOT NULL, until TEXT NOT NULL, PRIMARY KEY (account_id, item_id));
     `);
+    // Repeats were a cadence kind and a time; each row becomes the cron it always made, written as the schedule text (so a month anchor
+    // never shifts) and its one cron line. Paperclip's triggers are untouched: a re-saved trigger would move its next run.
+    if ((this.db.prepare("PRAGMA table_info(repeats)").all() as { name: string }[]).some((c) => c.name === "cadence")) {
+      const old = this.db.prepare("SELECT issue_id, routine_id, cadence, time, anchor, repos FROM repeats").all() as { issue_id: string; routine_id: string; cadence: string; time: string; anchor: number; repos: string }[];
+      this.tx(() => {
+        this.db.exec("DROP TABLE repeats; CREATE TABLE repeats (issue_id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, schedule TEXT NOT NULL, crons TEXT NOT NULL, repos TEXT NOT NULL)");
+        for (const r of old) {
+          const cron = legacyCron(JSON.parse(r.cadence) as Cadence, r.time, r.anchor);
+          this.setRecurring(r.issue_id, { routineId: r.routine_id, schedule: cron, crons: [cron], repos: JSON.parse(r.repos) as string[] });
+        }
+      });
+    }
     const columns = (this.db.prepare("PRAGMA table_info(placements)").all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes("carried")) this.db.exec("ALTER TABLE placements ADD COLUMN carried INTEGER NOT NULL DEFAULT 0");
     // First-pass triage (skill owner-triage): the one-line reason an agent placed the task with, and the agent's name.
@@ -244,8 +255,8 @@ export class Store {
 
   setRecurring(issueId: string, r: Recurring): void {
     this.db
-      .prepare("INSERT OR REPLACE INTO repeats (issue_id, routine_id, cadence, time, anchor, repos) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(issueId, r.routineId, JSON.stringify(r.cadence), r.time, r.anchor, JSON.stringify(r.repos));
+      .prepare("INSERT OR REPLACE INTO repeats (issue_id, routine_id, schedule, crons, repos) VALUES (?, ?, ?, ?, ?)")
+      .run(issueId, r.routineId, r.schedule, JSON.stringify(r.crons), JSON.stringify(r.repos));
   }
 
   /** The account that wrote a task or comment on the board (shown as "by <name>" when it isn't the owner's). */
@@ -262,8 +273,8 @@ export class Store {
   }
 
   allRecurring(): Map<string, Recurring> {
-    const rows = this.db.prepare("SELECT issue_id, routine_id, cadence, time, anchor, repos FROM repeats").all() as { issue_id: string; routine_id: string; cadence: string; time: string; anchor: number; repos: string }[];
-    return new Map(rows.map((r) => [r.issue_id, { routineId: r.routine_id, cadence: JSON.parse(r.cadence) as Cadence, time: r.time, anchor: r.anchor, repos: JSON.parse(r.repos) as string[] }]));
+    const rows = this.db.prepare("SELECT issue_id, routine_id, schedule, crons, repos FROM repeats").all() as { issue_id: string; routine_id: string; schedule: string; crons: string; repos: string }[];
+    return new Map(rows.map((r) => [r.issue_id, { routineId: r.routine_id, schedule: r.schedule, crons: JSON.parse(r.crons) as string[], repos: JSON.parse(r.repos) as string[] }]));
   }
 
   stopRecurring(issueId: string): boolean {

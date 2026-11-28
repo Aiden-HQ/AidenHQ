@@ -19,8 +19,10 @@ routine or memory.
 - **Recipes** (`kind: recipe`, docs/configuration.md): a module that is one routine on an existing agent, whose
   description is the run's instructions. Its `uses` lists every tool the run calls; the kernel gives the run only those.
 - **Scheduled work is a declared routine, never a service clock.** A module that runs something on a schedule declares a
-  routine in module.yaml: `schedules: [{ cron, timezone: "${settings.timezone}", label }]`. Paperclip runs the clock,
-  so the run happens even while the module's service is down.
+  routine in module.yaml: `schedules: [{ schedule: "every weekday at 8am", timezone: "${settings.timezone}", label }]`. The schedule is plain
+  English or a five-field cron (the parser, `services/shared/schedule.ts`, refuses what cron can't say exactly, and anything
+  more often than every 15 minutes); a schedule that needs several cron lines becomes several triggers labelled `<label>#<n>`.
+  Paperclip runs the clock, so the run happens even while the module's service is down.
   - A schedule the owner switches on starts `status: paused` (and quiet start pauses every scheduled routine on a new
     install). On/off is the routine's live Resume/Pause, and the time is the `overrides.routines.<key>.schedules` field.
   - User-written instructions reach the run through `${settings.<key>}` in the routine's `description`.

@@ -131,10 +131,10 @@ test("V1: an instance upgrades onto local modules: memory once, compile, and rou
   assert.equal(other.rows.length, 1);
   assert.equal(markedKey(other.rows[0]), "lib-brief");
 
-  // Compile refusals: two schedules through an override, a manifest smuggling authority keys, the old agent folder.
+  // Compile refusals: schedules through an override that together run too often, a manifest smuggling authority keys, the old agent folder.
   const inst = YAML.parse(readFileSync(join(dir, "instance.yaml"), "utf8"));
-  write("instance.yaml", YAML.stringify({ ...inst, overrides: { routines: { "lib-brief": { schedules: [...brief.schedules, { cron: "0 18 * * *", label: "evening" }] } } } }));
-  assert.throws(() => compile(product, dir), /routine lib-brief: a local routine has at most one schedule/);
+  write("instance.yaml", YAML.stringify({ ...inst, overrides: { routines: { "lib-brief": { schedules: [...brief.schedules, { schedule: "at 7:35", label: "soon" }] } } } }));
+  assert.throws(() => compile(product, dir), /routine lib-brief: its schedules together run every 5 minutes/);
   write("instance.yaml", YAML.stringify(inst));
   write("modules/library/module.yaml", YAML.stringify({ name: "library", description: "x", routines: {}, roles: { declares: ["fleet-admin"] } }));
   assert.throws(() => compile(product, dir), /local module library: roles isn't allowed/);

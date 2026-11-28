@@ -18,9 +18,11 @@ describe("Scheduled: last result", () => {
     expect(last).toMatchObject({ ok: false, summary: "The run failed." });
     expect(last?.fix).toBeUndefined();
   });
-  it("a routine triggered after its newest listed run was a quiet one: nothing needed attention", () => {
+  it("a trigger with no job listed has no result yet; only a run marked quiet is the all clear", () => {
     const last = lastOf({ triggeredAt: "2026-11-29T08:30:00Z", jobs: [job({})], needs: [need("github", true)] });
-    expect(last).toEqual({ at: "2026-11-29T08:30:00Z", ok: true, summary: "Nothing needed your attention" });
+    expect(last).toEqual({ at: "2026-11-29T08:30:00Z", ok: null, summary: "No result yet" });
+    // A run the kernel marks quiet (it closed its task and sent nothing), known to have ended: the all clear.
+    expect(lastOf({ triggeredAt: "2026-11-28T08:30:00Z", jobs: [job({ quiet: true })], needs: [] })).toMatchObject({ ok: true, summary: "Nothing needed your attention" });
   });
   it("a finished run that sent its message is a success, a live one is running, and a routine never triggered has no result", () => {
     expect(lastOf({ triggeredAt: "2026-11-28T08:30:00Z", jobs: [job({})], needs: [] })).toMatchObject({ ok: true, summary: "Sent you its message" });

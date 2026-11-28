@@ -6,6 +6,9 @@ import { HttpStatusError, SignInRequired, api } from "./api";
 import { useFlows } from "./SetupButton";
 import { SkeletonLines } from "./Skeleton";
 import { titleOf } from "../../src/library";
+import { isRefusal, nextRuns, parseSchedule } from "../../src/schedule";
+import { clockFormat } from "./time-format";
+import { runTime } from "./util";
 import type { AuthorityLine, BrowseModule, LibraryNeed, LibraryPlan, LibrarySetting, LibraryTier } from "./types";
 import { Banner, Dialog, EmptyState, Field, Input, PageHeader, Section, Segmented, Tag, hueClass, safeHref, type TagTone } from "./ui";
 import { Monogram } from "./ui/Tile";
@@ -46,7 +49,14 @@ const unmet = (m: BrowseModule) => (m.needs ?? []).filter((n) => !n.optional && 
 const connectHref = (n: LibraryNeed, entry: string) => (n.installed === false ? `#/fleet/library?entry=${encodeURIComponent(n.entry ?? n.module)}` : `#/setup/${n.module}?return=library:${encodeURIComponent(entry)}`);
 const connectWord = (n: LibraryNeed) => (n.installed === false ? "Install" : "Connect");
 /** The recipe's schedule as the owner reads it. */
-const whenOf = (m: BrowseModule) => (m.schedule ? cap(m.schedule.trim()) : "");
+/** The recipe's schedule as the shared parser reads it (services/shared/schedule.ts): its words, runs a day and first run. */
+const whenOf = (m: BrowseModule): { words: string; perDay: number; first?: string } | undefined => {
+  const p = m.schedule ? parseSchedule(m.schedule, clockFormat()) : undefined;
+  if (!p || isRefusal(p)) return undefined;
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const next = nextRuns(p.crons, zone, new Date(), 1)[0];
+  return { words: cap(p.words), perDay: p.perDay, ...(next ? { first: runTime(next.toISOString(), zone) } : {}) };
+};
 
 const STAGE_WORD: Record<Install["state"], string> = { review: "In review", applying: "Applying", active: "Active", failed: "Install failed" };
 const STAGE_TONE: Record<Install["state"], "working" | "failed" | "done"> = { review: "working", applying: "working", active: "done", failed: "failed" };
@@ -196,7 +206,7 @@ function LibraryCard({ m, stage, onOpen }: { m: BrowseModule; stage?: Install; o
       <p className="ui-tile-desc">{m.description}</p>
       {m.sample && <blockquote className="lib-sample" aria-label="A sample of what you would receive">{m.sample}</blockquote>}
       {m.kind === "recipe" && <NeedChips m={m} />}
-      {m.kind === "recipe" && whenOf(m) && <span className="lib-card-when">{whenOf(m)}</span>}
+      {m.kind === "recipe" && whenOf(m) && <span className="lib-card-when">{whenOf(m)!.words}</span>}
       <div className="ui-tile-foot">
         <span className="ui-tile-foot-text">{m.author ? `by ${m.author}` : m.tier === "official" ? "by AidenHQ" : m.marketplace}</span>
         <span className="ui-tile-action">
@@ -332,7 +342,7 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
             {m.kind === "recipe" && (
               <section aria-label="When it runs">
                 <h3 className="lib-h">When it runs</h3>
-                <p className="lib-when">{when ? <>{when}. Each run counts against your AI spend limit. </> : null}Results arrive as a message from Aiden.</p>
+                <p className="lib-when">{when ? <>{when.words}: {when.perDay === 1 ? "1 run" : `${when.perDay} runs`} on each day it runs{when.first ? `, the first ${when.first}` : ""}. Each run counts against your AI spend limit. </> : null}Results arrive as a message from Aiden.</p>
               </section>
             )}
             {settings.length > 0 && (

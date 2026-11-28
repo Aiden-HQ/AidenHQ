@@ -47,7 +47,7 @@ const pc = {
   ],
 } as unknown as Paperclip;
 const store = new Store(":memory:");
-store.setRecurring("issue-9", { routineId: "r5", cadence: { kind: "weekly", weekday: "monday", interval: 1 }, time: "09:00", anchor: 1, repos: [] });
+store.setRecurring("issue-9", { routineId: "r5", schedule: "every Monday at 9:00", crons: ["0 9 * * 1"], repos: [] });
 const app = createApp({ paperclip: pc, records: fakeRecords(), store, log: pino({ level: "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "Europe/London", session: () => ({ accountId: "owner", role: "admin" as const }), signIns: [] });
 let port = 0;
 beforeAll(async () => {

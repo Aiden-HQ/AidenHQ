@@ -59,13 +59,14 @@ export interface ScheduledRow {
 }
 
 /** A run that started within this long before the routine's last trigger is that trigger's run (the job starts after it fires). */
-const JOB_AFTER_TRIGGER_MS = 120_000;
+export const JOB_AFTER_TRIGGER_MS = 120_000;
 const FAILED = new Set(["failed", "lost", "timeout"]);
 const firstLine = (s: string, max = 200) => s.split("\n")[0]!.trim().slice(0, max);
 
 /**
- * A recipe's last result. The kernel's run list leaves out a quiet run (one that closed its task and sent nothing), so a routine
- * triggered after its newest listed run was a quiet one: "Nothing needed your attention". A failed run names what to do next from
+ * A recipe's last result, from the routine's jobs since its last trigger (quiet ones included: the kernel marks a run that only
+ * closed its task and sent nothing). "Nothing needed your attention" only for such a run, known to have ended; a trigger with no
+ * job listed (queued, refused, not yet admitted) is "No result yet", never an all clear. A failed run names what to do next from
  * the recipe's needs and the readiness predicate (a need that isn't connected now), never from the error's wording.
  */
 export function lastOf(o: { triggeredAt?: string | null; jobs: AgentJob[]; needs: LibraryNeed[] }): ScheduledLast | null {
@@ -74,7 +75,7 @@ export function lastOf(o: { triggeredAt?: string | null; jobs: AgentJob[]; needs
   const started = job?.started_at ?? job?.ended_at ?? null;
   if (job && started && (Number.isNaN(trig) || Date.parse(started) >= trig - JOB_AFTER_TRIGGER_MS)) {
     if (job.state === "running" || job.state === "admitted") return { at: started, ok: null, summary: "Running now" };
-    if (job.state === "done") return { at: job.ended_at ?? started, ok: true, summary: "Sent you its message" };
+    if (job.state === "done") return { at: job.ended_at ?? started, ok: true, summary: job.quiet ? "Nothing needed your attention" : "Sent you its message" };
     if (FAILED.has(job.state)) {
       const down = o.needs.find((n) => !n.connected && !n.optional) ?? o.needs.find((n) => !n.connected);
       return {
@@ -86,7 +87,7 @@ export function lastOf(o: { triggeredAt?: string | null; jobs: AgentJob[]; needs
     }
     return { at: job.ended_at ?? started, ok: null, summary: "Stopped before it finished" };
   }
-  return o.triggeredAt ? { at: o.triggeredAt, ok: true, summary: "Nothing needed your attention" } : null;
+  return o.triggeredAt ? { at: o.triggeredAt, ok: null, summary: "No result yet" } : null;
 }
 
 // ------------------------------------------------------------------ suggestions

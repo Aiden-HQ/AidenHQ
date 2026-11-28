@@ -8,8 +8,9 @@ import { SkeletonLines } from "./Skeleton";
 import { cronText } from "./settings-format";
 import { clockOpts } from "./util";
 import type { ScheduledRow } from "./types";
-import { EmptyState, Field, Input, PageHeader, Tag } from "./ui";
+import { EmptyState, PageHeader, Tag } from "./ui";
 import { usePoll } from "./settings-ui";
+import { ScheduleField } from "./ScheduleField";
 import { titleOf } from "./Library";
 import "./settings.css";
 import "./modules.css";
@@ -120,9 +121,7 @@ function Row({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => Promise<v
       </div>
       {editing && (
         <form className="sched-change" onSubmit={(e) => (e.preventDefault(), text.trim() && void change())}>
-          <Field label="When should it run?" help="In your own words: every weekday at 8am, every 2 hours, every Monday at 9:00.">
-            {(id, by) => <Input id={id} aria-describedby={by} autoFocus value={text} placeholder={words || "every weekday at 8am"} onChange={(e) => setText(e.target.value)} />}
-          </Field>
+          <ScheduleField value={text} onChange={setText} zone={r.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone} />
           <div className="sched-change-actions">
             <button className="btn sm" type="button" onClick={() => setEditing(false)}>Cancel</button>
             <button className="btn sm primary" disabled={busy || !text.trim()}>Save</button>

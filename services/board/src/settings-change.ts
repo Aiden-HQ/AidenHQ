@@ -3,6 +3,7 @@
 // (kernel/src/settings-change.ts) checks it again, has the instance repo's code host write exactly the files the change names
 // and files the kernel.apply, decided as the signed-in owner's account; nothing here writes or applies anything.
 import { z } from "zod";
+import { isRefusal, parseSchedule, refusalText } from "./schedule.js";
 import type { Approval } from "./records.js";
 import { HEARTBEAT_HOURS, HEARTBEAT_TOOLS, type Compiled } from "./settings.js";
 import { EFFORTS, compiledEngine } from "./board.js";
@@ -20,7 +21,7 @@ const SCALAR = z.union([z.string().max(500), z.number().finite(), z.boolean()]);
 const MODEL = z.string().regex(/^[A-Za-z0-9~][\w./~:@-]{0,119}$/);
 /** Handbook text: Markdown without control characters but tab and newlines. */
 const TEXT = (max: number) => z.string().max(max).regex(/^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/);
-const SCHEDULE = z.object({ cron: z.string().regex(/^[0-9*/,\- ]{9,100}$/), timezone: z.string().regex(/^[A-Za-z_]+(\/[A-Za-z0-9_+\-]+){0,2}$|^UTC$/).optional(), label: z.string().max(60).regex(/^[^\x00-\x1f\x7f$]*$/).optional() }).strict();
+const SCHEDULE = z.object({ schedule: z.string().trim().min(1).max(200).superRefine((t, ctx) => { const p = parseSchedule(t); if (isRefusal(p)) ctx.addIssue({ code: "custom", message: refusalText(p) }); }), timezone: z.string().regex(/^[A-Za-z_]+(\/[A-Za-z0-9_+\-]+){0,2}$|^UTC$/).optional(), label: z.string().max(60).regex(/^[^\x00-\x1f\x7f$]*$/).optional() }).strict();
 // An install from the Library (kernel settings-change.ts install): the owner's save of one plan, bound to its digest; the kernel
 // plans it again and writes the module on (a third-party one pinned at its listed commit) with the settings asked in the dialog.
 export const InstallSchema = z.object({ kind: z.literal("install"), entry: z.string().regex(NAME_Q), digest: z.string().regex(/^[0-9a-f]{64}$/), settings: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,60}$/), z.union([z.string().max(500), z.number(), z.boolean(), z.array(z.string().max(500)).max(50)])).optional() }).strict();
@@ -259,7 +260,7 @@ export function describe(ch: Change | InstallChange, compiled: Compiled | null):
   if (ch.kind === "marketplace") return `${ch.op} the ${ch.name} marketplace${ch.source ? ` (${ch.source.repo})` : ""}${ch.sha ? ` at ${ch.sha.slice(0, 12)}` : ""}`;
   if (ch.kind === "share") return `share the ${ch.module} module to ${ch.repo} (${ch.ref})`;
   if (ch.kind === "install") return `install ${ch.entry} from the Library`;
-  if (ch.kind === "routine") return `routine ${compiled?.routines?.[ch.routine]?.title ?? ch.routine}: ${ch.field} → ${ch.field === "schedules" ? ch.value.map((x) => x.label ?? x.cron).join(", ") || "none" : ch.value ?? "the agent's model"}`;
+  if (ch.kind === "routine") return `routine ${compiled?.routines?.[ch.routine]?.title ?? ch.routine}: ${ch.field} → ${ch.field === "schedules" ? ch.value.map((x) => x.label ?? x.schedule).join(", ") || "none" : ch.value ?? "the agent's model"}`;
   const name = compiled?.agents?.[ch.agent]?.name ?? ch.agent;
   if (ch.kind === "rules") return `${name}'s rules${ch.text.trim() ? "" : " cleared"}`;
   if (ch.kind === "handbook") return `${name}'s own handbook`;

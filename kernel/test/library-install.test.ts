@@ -18,7 +18,7 @@ function setup() {
   const product = mkdtempSync(join(tmpdir(), "product-"));
   cpSync(mods, product, { recursive: true });
   const recipe = { name: "digest", description: "A digest", kind: "recipe", requires: ["core"], needs: ["core"], uses: { tasks: "read" }, group: "start-your-day", sample: "3 tasks need you.",
-    routines: { digest: { title: "Digest", agent: "boss", description: "Read the tasks; send one message.", schedules: [{ cron: "0 8 * * 1-5", label: "d" }] } } };
+    routines: { digest: { title: "Digest", agent: "boss", description: "Read the tasks; send one message.", schedules: [{ schedule: "every weekday at 8:00", label: "d" }] } } };
   mkdirSync(join(product, "modules/digest"));
   writeFileSync(join(product, "modules/digest/module.yaml"), YAML.stringify(recipe));
   const m = JSON.parse(readFileSync(join(product, "modules/marketplace.json"), "utf8"));

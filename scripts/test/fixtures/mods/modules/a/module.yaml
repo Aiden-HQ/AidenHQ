@@ -9,7 +9,7 @@ connections:
 agents:
   x: { model: m1, connections: { tasks: [t], "glean?": [search], bconn: read, aconn: write } }
 routines:
-  r: { title: R, agent: x, description: "Today is {{date}}; mail ${settings.owner_email}", schedules: [{ cron: "0 9 * * *", timezone: "${settings.timezone}" }] }
+  r: { title: R, agent: x, description: "Today is {{date}}; mail ${settings.owner_email}", schedules: [{ schedule: "0 9 * * *", timezone: "${settings.timezone}" }] }
 generated_secrets: [a_mcp_token]
 services:
   data: true

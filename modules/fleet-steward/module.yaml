@@ -84,7 +84,7 @@ routines:
       of the day and log it. Then close this task with one line.
     concurrency: skip_if_active
     schedules:
-      - { cron: "45 20 * * *", timezone: "${settings.timezone}", label: "evening" }
+      - { schedule: "45 20 * * *", timezone: "${settings.timezone}", label: "evening" }
   fleet-ops-weekly:
     title: "Fleet Ops: weekly review"
     agent: fleet-steward
@@ -93,7 +93,7 @@ routines:
       proposals, plus a Dependabot backstop delegation. Then close this task with one line.
     concurrency: skip_if_active
     schedules:
-      - { cron: "0 9 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
+      - { schedule: "0 9 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
   coach-review:
     title: "Agent Coach: review"
     agent: fleet-steward
@@ -102,7 +102,7 @@ routines:
       file at most 2 new fixes in total, record each review with `coach_record`, then close this task with one line.
     concurrency: skip_if_active
     schedules:
-      - { cron: "20 */6 * * *", timezone: "${settings.timezone}", label: "every 6 hours" }
+      - { schedule: "20 */6 * * *", timezone: "${settings.timezone}", label: "every 6 hours" }
   coach-digest:
     title: "Agent Coach: weekly digest"
     agent: fleet-steward
@@ -111,7 +111,7 @@ routines:
       it is new, send one notify (kind digest) about it. Then close this task with one line.
     concurrency: skip_if_active
     schedules:
-      - { cron: "30 9 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
+      - { schedule: "30 9 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
   coach-prune:
     title: "Agent Coach: weekly prune"
     agent: fleet-steward
@@ -120,7 +120,7 @@ routines:
       to delete, or a "nothing to prune" note. Then close this task with one line.
     concurrency: skip_if_active
     schedules:
-      - { cron: "0 10 * * 0", timezone: "${settings.timezone}", label: "Sunday morning" }
+      - { schedule: "0 10 * * 0", timezone: "${settings.timezone}", label: "Sunday morning" }
   librarian-daily:
     title: Librarian daily pass
     agent: fleet-steward
@@ -130,7 +130,7 @@ routines:
       close this task with a short count summary.
     concurrency: coalesce_if_active
     schedules:
-      - { cron: "30 6 * * *", timezone: "${settings.timezone}", label: "daily" }
+      - { schedule: "30 6 * * *", timezone: "${settings.timezone}", label: "daily" }
   routing-review:
     title: "Routing: daily review"
     agent: fleet-steward
@@ -140,7 +140,7 @@ routines:
       task with one line.
     concurrency: skip_if_active
     schedules:
-      - { cron: "15 0 * * *", timezone: "${settings.timezone}", label: "after each day" }
+      - { schedule: "15 0 * * *", timezone: "${settings.timezone}", label: "after each day" }
   librarian-weekly:
     title: Librarian weekly lint
     agent: fleet-steward
@@ -149,7 +149,7 @@ routines:
       agents' rules and the agents' memory files, then file the one weekly report task. Then close this task with one line saying what you did.
     concurrency: coalesce_if_active
     schedules:
-      - { cron: "0 7 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
+      - { schedule: "0 7 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
 # The service (service/src): the detector on a timer, Alertmanager's webhook (POST /alerts) and Prometheus's scrape (/metrics), which
 # take the monitoring module's own token (checked with the kernel) on the network only they share with it, and the MCP connection the kernel's proxy calls (the Steward's detector, Coach and generation
 # tools). It reads the fleet through the kernel with its own module token and apps-mcp with the same token (apps.read), and files a

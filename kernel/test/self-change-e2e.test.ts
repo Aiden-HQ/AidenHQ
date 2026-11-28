@@ -36,7 +36,7 @@ function instanceRepo() {
   write("modules/acme/module.yaml", YAML.stringify({ name: "acme", description: "Acme's agents.", agents: { "review-chaser": agent("Review Chaser"), daily: agent("Daily") } }));
   write("modules/acme/agents/review-chaser/AGENTS.md", "# Review Chaser\n\nYou chase reviews.\n");
   write("modules/acme/agents/daily/AGENTS.md", "# Daily\n\nYou write the daily note.\n");
-  write("modules/library/module.yaml", YAML.stringify({ name: "library", description: "The agents' own skills and routines.", routines: { "review-chaser-sweep": { title: "Aiden's sweep", agent: "chief-of-staff", description: "Sweep, then close this task.", schedules: [{ cron: "0 9 * * *", label: "morning" }] } } }));
+  write("modules/library/module.yaml", YAML.stringify({ name: "library", description: "The agents' own skills and routines.", routines: { "review-chaser-sweep": { title: "Aiden's sweep", agent: "chief-of-staff", description: "Sweep, then close this task.", schedules: [{ schedule: "0 9 * * *", label: "morning" }] } } }));
   git(src, "init", "-q");
   git(src, "add", "-A");
   git(src, "commit", "-qm", "init");
@@ -189,12 +189,12 @@ test("V2: memory and self changes, each filed once as the agent's own Tier 1 app
   };
   await refused("chaser", [{ kind: "rules", agent: "daily", text: "# Daily\n\nYou write nothing.\n" }], /review-chaser changes only itself/);
   await refused("chaser", [{ kind: "skills", agent: "chief-of-staff", remove: ["tasks.delegate-work"] }], /review-chaser changes only itself/);
-  await refused("chaser", [{ kind: "routine_def", key: "sweep", routine: { title: "Mine", description: "Sweep, then close this task.", schedules: [{ cron: "0 10 * * *", label: "x" }] } }], /routine review-chaser-sweep belongs to chief-of-staff/);
-  await refused("daily", [{ kind: "routine_def", key: "brief", routine: { title: "Mine", description: "Brief, then close this task.", schedules: [{ cron: "0 10 * * *", label: "x" }] } }], /routine key daily-brief is a product routine/);
+  await refused("chaser", [{ kind: "routine_def", key: "sweep", routine: { title: "Mine", description: "Sweep, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine review-chaser-sweep belongs to chief-of-staff/);
+  await refused("daily", [{ kind: "routine_def", key: "brief", routine: { title: "Mine", description: "Brief, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine key daily-brief is a product routine/);
   await refused("chaser", [{ kind: "profile", text: "# Owner\n" }], /only fleet-admin \(Aiden\) changes the owner profile: ask Aiden/);
   await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "---\nname: Review Chaser\n---\n# Review Chaser\n" }], /a local handbook has no frontmatter/);
   await refused("chaser", [{ kind: "skill", name: "nudge2", text: "---\nname: other\ndescription: x\n---\n" }], /it doesn't compile: .*SKILL.md name must be its folder name/);
-  await refused("chaser", [{ kind: "routine_def", key: "often", routine: { title: "Often", description: "Check, then close this task.", schedules: [{ cron: "*/5 * * * *", label: "x" }] } }], /it doesn't compile: .*at most hourly/);
+  await refused("chaser", [{ kind: "routine_def", key: "often", routine: { title: "Often", description: "Check, then close this task.", schedules: [{ schedule: "every 5 minutes", label: "x" }] } }], /it doesn't compile: .*at most every 15 minutes/);
   // The same change through a tool that isn't self_change is the setting path: refused.
   await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "# Review Chaser\n" }], /tasks files settings changes only for agents holding a role/, "task_get");
   // Roles are the live grants row's: Aiden's row loses fleet-admin after its job started, and its profile change is refused.

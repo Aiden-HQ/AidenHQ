@@ -31,7 +31,7 @@ function instance(settings: Record<string, unknown> = {}) {
 }
 const recipe = (extra: Record<string, unknown> = {}) => ({
   kind: "recipe", requires: ["core"], needs: ["core"], uses: { tasks: "read" }, group: "start-your-day", sample: "3 tasks need you today.",
-  routines: { digest: { title: "Digest", agent: "boss", description: "Read the tasks; send one message.", schedules: [{ cron: "0 8 * * 1-5", label: "d" }] } },
+  routines: { digest: { title: "Digest", agent: "boss", description: "Read the tasks; send one message.", schedules: [{ schedule: "every weekday at 8:00", label: "d" }] } },
   ...extra,
 });
 
@@ -39,6 +39,8 @@ test("a recipe compiles to one routine with its run's tools, carried into its ag
   const out = compile(product(recipe()), instance());
   const r = out.paperclip.routines.digest;
   assert.deepEqual(r.tools, { tasks: ["t"] }, "read: the agent's own read tools there");
+  // Its English schedule compiles to the cron trigger Paperclip's setup creates, in the instance's timezone.
+  assert.deepEqual(r.schedules, [{ cron: "0 8 * * 1-5", timezone: "UTC", label: "d" }]);
   assert.equal(r.uses, undefined);
   // No model of its own: its grants entry still carries its tools, so the kernel scopes its runs.
   assert.deepEqual(grantEntry("boss", out.paperclip.agents.boss, out.paperclip.routines).routines?.digest, { tools: { tasks: ["t"] } });

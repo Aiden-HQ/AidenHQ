@@ -36,8 +36,8 @@ export function libraryAuthority(name: string, def: Dict, origin: string | undef
     const agent = compiled.agents?.[r.agent] ?? {};
     const who = String(agent.name ?? r.agent);
     const tools: Record<string, string[]> = r.tools ?? agent.enabled_tools ?? {};
-    const sc = (r.schedules ?? [])[0];
-    routines.push({ key, title: String(r.title ?? key), agent: String(r.agent), schedule: String(sc?.schedule ?? sc?.cron ?? ""), tools });
+    // Its compiled triggers (compile parsed the English into cron lines).
+    routines.push({ key, title: String(r.title ?? key), agent: String(r.agent), schedule: (r.schedules ?? []).map((x: { cron: string }) => x.cron).join(", "), tools });
     if (!r.tools) lines.push({ text: `${who} runs it with every tool ${who} holds`, class: "serious" });
     for (const [c, list] of Object.entries(tools)) {
       const tags = compiled.mcp_servers?.[c]?.tools ?? {};

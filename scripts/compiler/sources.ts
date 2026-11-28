@@ -433,7 +433,7 @@ function recipeOf(def: Dict): Pick<BrowseEntry, "kind" | "needs" | "group" | "sa
   if (def.kind !== "recipe") return {};
   const routine = Object.values(isMap(def.routines) ? def.routines : {})[0];
   const first = isMap(routine) && Array.isArray(routine.schedules) && isMap(routine.schedules[0]) ? routine.schedules[0] : {};
-  const schedule = plainText(first.schedule ?? first.cron, 200);
+  const schedule = plainText(first.schedule, 200);
   return { kind: "recipe", needs: (Array.isArray(def.needs) ? def.needs : []).map(String).filter((n) => /^[a-z0-9][a-z0-9-]*\??$/.test(n)).slice(0, 20),
     ...(typeof def.group === "string" && /^[a-z-]{1,40}$/.test(def.group) ? { group: def.group } : {}), ...(def.sample != null ? { sample: String(def.sample).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => (c === "\n" ? c : " ")).slice(0, 400) } : {}), ...(schedule ? { schedule } : {}) };
 }
