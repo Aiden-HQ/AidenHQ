@@ -25,13 +25,13 @@ export function PhoneApp({ owner, onSignIn }: { owner: boolean; onSignIn: () => 
 
   const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setNote((e as Error).message)), [onSignIn]);
   // The worker and the key load now, so the tap below can subscribe at once (iOS needs the subscribe call to come from the tap).
+  const refused = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setOff((e as { status?: number }).status === 503 ? "Push notifications aren't set up on this server." : (e as Error).message)), [onSignIn]);
   useEffect(() => {
-    if (!owner || !supported || needsInstall) return;
-    preparePush().then(
-      (p) => (setPrepared(p), setDevices(p.devices)),
-      (e) => (e instanceof SignInRequired ? onSignIn() : setOff((e as { status?: number }).status === 503 ? "Push notifications aren't set up on this server." : (e as Error).message)),
-    );
-  }, [owner, supported, needsInstall, onSignIn]);
+    if (!owner) return;
+    // Any browser lists the enrolled devices; only one that can subscribe loads the worker for the tap.
+    if (!supported || needsInstall) return void api.push().then((l) => setDevices(l.devices), refused);
+    preparePush().then((p) => (setPrepared(p), setDevices(p.devices)), refused);
+  }, [owner, supported, needsInstall, refused]);
 
   const reload = () => api.push().then((l) => setDevices(l.devices), fail);
   const turnOn = () => {

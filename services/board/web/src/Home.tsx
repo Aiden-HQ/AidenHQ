@@ -68,11 +68,12 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
   useEffect(() => () => void (homeFrom.value = undefined), []);
   // Home is open (or comes back to the front): what the phone showed is read, so its notifications and badge clear.
   useEffect(() => {
+    if (!front) return;
     const clear = () => document.visibilityState === "visible" && void clearDelivered();
     clear();
     document.addEventListener("visibilitychange", clear);
     return () => document.removeEventListener("visibilitychange", clear);
-  }, []);
+  }, [front]);
   // A snapshot loaded before this visit (an earlier one's, pinned to its window) shows while this visit's own read runs; only
   // a read of this visit is pinned or marked seen.
   const fresh = !!data && !q.stale;
@@ -202,9 +203,9 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
 
   const [notify, setNotify] = useState(() => {
     try {
-      return pushSupported() && !hereId() && localStorage.getItem(NOTIFY_KEY) !== "no";
+      return session?.account?.owner === true && pushSupported() && !hereId() && localStorage.getItem(NOTIFY_KEY) !== "no";
     } catch {
-      return pushSupported() && !hereId();
+      return session?.account?.owner === true && pushSupported() && !hereId();
     }
   });
   const dismissNotify = () => {

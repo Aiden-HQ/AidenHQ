@@ -55,8 +55,8 @@ self.addEventListener("notificationclick", (event) => {
       headers: { "content-type": "application/json", "x-aidenhq-board": "1" },
       body: JSON.stringify({ token: tokens?.[event.action] }),
     }).then(
-      (r) => (r.ok ? n.close() : (n.close(), open(url))),
-      () => (n.close(), open(url)),
+      (r) => (r.ok ? n.close() : open(url).then(() => n.close())),
+      () => open(url).then(() => n.close()),
     ),
   );
 });

@@ -34,7 +34,7 @@ const COOKIE = "aidenhq-board";
 const STATE = "aidenhq-board-state";
 const RETURN = "aidenhq-board-return";
 /** A board page to land on after sign-in: a hash route only, so it can never name another site. */
-const PAGE = /^#\/[\w./-]{0,200}$/;
+const PAGE = /^#\/[\w./%?&=:@~+,-]{0,400}$/;
 /** How long a checked session is believed without asking the kernel again. */
 const CHECK_MS = 5_000;
 

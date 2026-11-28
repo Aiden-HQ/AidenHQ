@@ -77,11 +77,11 @@ describe("the phone app on the board", () => {
   });
 
   it("lands on the page the sign-in was started for", async () => {
-    const start = await call(`/auth/start?to=${encodeURIComponent("#/approvals/x")}`);
+    const start = await call(`/auth/start?to=${encodeURIComponent("#/approvals/x?view=a&b=1")}`);
     const state = new URL(start.location).searchParams.get("state")!;
     const jar = start.cookies.map((c) => c.split(";")[0]).join("; ");
     const done = await call(`/auth/handoff?code=${kernel.code(OWNER, `http://${HOST}`, state)}&state=${state}`, { cookie: jar });
-    expect([done.status, done.location]).toEqual([303, "/#/approvals/x"]);
+    expect([done.status, done.location]).toEqual([303, "/#/approvals/x?view=a&b=1"]);
     // Anything but a hash route is ignored.
     const bad = await call(`/auth/start?to=${encodeURIComponent("//evil.example")}`);
     const s2 = new URL(bad.location).searchParams.get("state")!;
