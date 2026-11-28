@@ -6,7 +6,7 @@ import { createLibrary } from "../src/library.js";
 import { Store } from "../src/store.js";
 
 const DIGEST = "d".repeat(64);
-function setup() {
+function setup({ lost = false } = {}) {
   const store = new Store(":memory:");
   let filings = 0, outcome: "applied" | null = null;
   let release!: () => void;
@@ -16,7 +16,8 @@ function setup() {
   const lib = createLibrary({
     store,
     records: { list: async () => (outcome ? [{ action: "apply", state: "approved", outcome, tier: 2, outcomeText: null, id: "k-1" }] : [{ action: "apply", state: "pending", outcome: null, tier: 2, outcomeText: null, id: "k-1" }]) as never },
-    file: async () => (filings++, await gate, { identifier: "WOR-9", task: "t-9", record: "k-1", tier: 2, state: "pending" }),
+    // `lost`: the kernel filed it, then its answer was lost (a timeout): the board saw only the task it made first.
+    file: async (_c, onTask) => { filings++; onTask({ id: "t-9", identifier: "WOR-9" }); await gate; if (lost) throw Object.assign(new Error("timed out"), { status: 502 }); return { identifier: "WOR-9", task: "t-9", record: "k-1", tier: 2, state: "pending" }; },
     catalog: () => [{ name: "pr-digest", marketplace: "library", enabled: outcome === "applied", routines: ["pr-digest"] }, { name: "other", enabled: true, routines: ["other"] }],
     routineKeys: () => ({ "r-1": "pr-digest", "r-other": "other" }),
     pc: { routine: async (id: string) => routines[id]!, request: (async (_m: string, path: string, body: { status?: string }) => { patched.push(path); const id = path.split("/").pop()!; if (body?.status && routines[id]) routines[id]!.status = body.status; }) as never },
@@ -37,6 +38,17 @@ describe("library install", () => {
     expect((await t.lib.install("pr-digest@library", DIGEST)).change.identifier).toBe("WOR-9");
     expect(t.filings()).toBe(1);
     expect((await t.lib.states())["pr-digest@library"]).toEqual({ state: "review", identifier: "WOR-9" });
+  });
+
+  it("a retry after a lost answer files nothing new, and the applied install still resumes", async () => {
+    const t = setup({ lost: true });
+    t.release();
+    await expect(t.lib.install("pr-digest@library", DIGEST)).rejects.toThrow("timed out");
+    expect((await t.lib.install("pr-digest@library", DIGEST)).change.identifier).toBe("WOR-9");
+    expect(t.filings()).toBe(1);
+    t.applied();
+    await t.lib.reconcile();
+    expect(t.routines["r-1"]!.status).toBe("active");
   });
 
   it("once applied, exactly its routines are resumed (paused at create), once; then it reads active", async () => {

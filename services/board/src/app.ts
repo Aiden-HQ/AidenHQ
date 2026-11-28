@@ -36,7 +36,7 @@ import { searchView, type TaskSearch } from "./search.js";
 import { moduleAuthority, moduleStates } from "./modules.js";
 import { CommitUnreadable, agentGrants, browseModules, createResolver, marketplacesOf } from "./marketplace.js";
 import { connectionsView, readSources, readUpdates, settingsView, type Probe, type Wakes } from "./settings.js";
-import { createLibrary, InstallMoved, type Library } from "./library.js";
+import { createLibrary, InstallBusy, type Library } from "./library.js";
 import { ChangeRefused, ChangesSchema, InstallSchema, NAME_Q, SETTINGS_LABEL, type InstallChange, SharePreviewSchema, changesOf, checkChange, settingsByModule, stageOf, taskFor, type Change } from "./settings-change.js";
 import { createGrading, type Grading } from "./grading.js";
 import { costReport, keyUsage, modelCatalog, modelCatalogCached, spendSummary } from "./costs.js";
@@ -2384,7 +2384,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/api\/library\/install$/,
       handle: async (_m, body) => {
         const b = parse(InstallSchema.omit({ kind: true }), body);
-        return library.install(b.entry, b.digest, b.settings).catch((e) => { throw e instanceof InstallMoved ? new HttpError(409, e.message) : e; });
+        return library.install(b.entry, b.digest, b.settings).catch((e) => { throw e instanceof InstallBusy ? new HttpError(429, e.message) : e; });
       },
     },
     { method: "GET", path: /^\/api\/marketplaces$/, handle: async () => marketplacesOf(readSources(settingsFiles()).catalog, resolveCommit) },

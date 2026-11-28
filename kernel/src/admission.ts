@@ -176,7 +176,8 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayD
     return {
       profile, image: g.image ?? IMAGE[profile], engine: String(g.engine ?? ""), engines: [...(g.engines ?? [g.engine ?? ""])].filter(Boolean), model: String(routine?.model ?? g.model ?? ""), effort: String(routine?.effort ?? g.effort ?? ""),
       models: [...(g.models ?? [])], skills: (g.skills ?? []).map((k) => ({ ...k })), tools, jobcaps: profile === "check" || scoped ? [] : [...(g.jobcaps ?? [])], writes,
-      roles: profile === "check" ? [] : (g.roles ?? []).filter((r) => (platform && !scoped || r !== PLATFORM) && ((profile === "session" && !scoped) || r !== SESSION_ROLE)),
+      // A recipe's run holds no roles: what a role opens (repo checkout, module job tools, role-gated tool behaviour) lies outside its tools.
+      roles: profile === "check" || scoped ? [] : (g.roles ?? []).filter((r) => (platform || r !== PLATFORM) && (profile === "session" || r !== SESSION_ROLE)),
       web: g.web_search !== "disabled",
       ...(scoped ? { scope: scoped.scope } : {}),
     };

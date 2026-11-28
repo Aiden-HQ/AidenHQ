@@ -155,6 +155,7 @@ test("a recipe routine's run gets only its declared tools, through the proxy; th
   assert.deepEqual(await allowed(run, "github"), ["github_issue_read"]);
   assert.deepEqual(await allowed(run, "google_workspace"), []);
   assert.deepEqual(run.authority.writes, [], "no write kind off a tool it doesn't hold");
+  assert.deepEqual(run.authority.roles, [], "no role: what one opens lies outside its tools");
 
   // The same agent on its own task (and a routine without tools): its full grants.
   const own = await adm.admit("acme-dispatch", req(wake("w2", "task-2", "agent-1", "assigned")));
@@ -168,4 +169,10 @@ test("a recipe routine's run gets only its declared tools, through the proxy; th
   const later = await adm.admit("acme-dispatch", req(wake("w3", "task-1", "agent-1", "comment")));
   assert.deepEqual([later.authority.tools, later.authority.jobcaps, later.authority.scope], [{}, [], "unresolved"]);
   assert.deepEqual(await allowed(later, "github"), []);
+
+  // A recipe on an Engineer (compile refuses it): refused, never an Engineer's profile powers beside the recipe's tools.
+  researcher.profile = "engineer";
+  origins["task-2"] = { originKind: "routine_execution", originId: "r-digest" };
+  db.prepare("UPDATE jobs SET state = 'done'").run();
+  await assert.rejects(adm.admit("acme-dispatch", req(wake("w4", "task-2", "agent-1", "routine:pr-digest"))), (e) => e.code === "scoped-profile");
 });

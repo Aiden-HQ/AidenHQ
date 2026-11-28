@@ -19,7 +19,8 @@ type Routine = { id: string; status?: string; triggers?: { id?: string; kind?: s
 const KEY = "library-install:";
 /** A filing with no change after this long never got one (a lost answer): the owner may install again. */
 const UNFILED_MS = 10 * 60_000;
-export class InstallMoved extends Error {}
+/** Another board process is filing this entry's install right now: try again shortly. */
+export class InstallBusy extends Error {}
 
 export function createLibrary(d: {
   store: Store;
@@ -62,7 +63,11 @@ export function createLibrary(d: {
     // An install that went live and has since been turned off is over: installing again files a new one.
     if (was?.resumed && !onNow(entry)) (d.store.delMeta(KEY + entry), (was = undefined));
     if (was?.change && (await stateOf(was)).state !== "failed") return { change: was.change };
-    if (was && !was.change && (await stateOf(was)).state !== "failed") throw new InstallMoved(`${entry} is already being installed (${was.identifier ?? "its task"})`);
+    // Filed, its answer lost: the same task (its records say how it went), never a second filing.
+    if (was && !was.change && (await stateOf(was)).state !== "failed") {
+      if (was.task) return { change: { identifier: was.identifier ?? "", task: was.task, record: "", tier: 0, state: "unknown" } };
+      throw new InstallBusy(`${entry} is already being installed`);
+    }
     if (inflight.get(entry)) return { change: await inflight.get(entry)! };
     const at = now();
     keep(entry, { at });

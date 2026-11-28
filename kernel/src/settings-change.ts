@@ -22,7 +22,7 @@ import { hasBounds, numberProblem } from "../../services/shared/number-setting.t
 import { teammateNameProblem } from "../../services/shared/teammate-name.ts";
 import { MEMORY_MAX, compile } from "../../scripts/modules.ts";
 import { loadInputs } from "../../scripts/compiler/inputs.ts";
-import { hostFetch, remoteModules, withLibrary } from "../../scripts/compiler/sources.ts";
+import { hostFetch, LIBRARY as LIBRARY_MARKET, LIBRARY_PATH, LIBRARY_URL, remoteModules, withLibrary } from "../../scripts/compiler/sources.ts";
 import { libraryAuthority, planDigest, type LibraryAuthority, type Tuple } from "./library-plan.ts";
 import type { Write } from "./apply.ts";
 import type { Requester } from "./records.ts";
@@ -449,6 +449,9 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         if (ch.op === "add") {
           if (i >= 0) refuse(`marketplace ${ch.name} is already configured`);
           s.items.push(doc.createNode({ name: ch.name, source: ch.source, sha: ch.sha }));
+        } else if (i < 0 && ch.name === LIBRARY_MARKET && ch.op === "update") {
+          // The product's default library: its first update writes the canonical entry, which from then on wins over the default.
+          s.items.push(doc.createNode({ name: LIBRARY_MARKET, source: { source: "git-subdir", url: LIBRARY_URL, path: LIBRARY_PATH }, sha: ch.sha }));
         } else if (i < 0) refuse(`there is no marketplace ${ch.name}`);
         else if (ch.op === "update") (s.items[i] as YAML.YAMLMap).set("sha", ch.sha);
         else s.items.splice(i, 1);
@@ -687,10 +690,13 @@ export function createSettingsChanges(d: SettingsDeps) {
     for (const [k, v] of Object.entries(values)) {
       // A credential is a sign-in's secret, never a setting written to instance.yaml.
       if (!has(row.settings, k) || /token|secret|password/i.test(k)) refuse(`${entry} has no setting ${k}`);
+      // Settings are one namespace (instance.yaml settings:): a key the kernel or another module declares is never the entry's to set.
+      const owner = src.catalog.find((m) => m !== row && has(m.settings, k));
+      if (owner) refuse(`${entry} can't set ${k}: it is ${owner.name}'s setting`);
       if (!([v].flat().every((x) => ["string", "number", "boolean"].includes(typeof x) && (typeof x !== "string" || (x.length <= 500 && plain(x)))) && (!Array.isArray(v) || v.length <= 50))) refuse(`${k}: plain values only`);
     }
     // Its settings with no default, asked in the dialog; a required one the instance doesn't set yet must be given first.
-    const settingsNeeded = Object.entries<Dict>(row.settings ?? {}).filter(([k, x]) => !has(x, "default") && !/token|secret|password/i.test(k)).map(([key, x]) => ({ key, title: String(x.title ?? key), help: String(x.doc ?? ""), required: x.required === true }));
+    const settingsNeeded = Object.entries<Dict>(row.settings ?? {}).filter(([k, x]) => !has(x, "default") && !/token|secret|password/i.test(k) && !src.catalog.some((m) => m !== row && has(m.settings, k))).map(([key, x]) => ({ key, title: String(x.title ?? key), help: String(x.doc ?? ""), required: x.required === true }));
     const changes: Change[] = [{ kind: "module", name: String(entry), on: true, ...(listed ? { sha: listed } : {}) }];
     checkTyped(changes[0], src);
     const typed: Change[] = [...changes, ...Object.entries(values).map(([key, value]) => ({ kind: "setting", key, value }))];
