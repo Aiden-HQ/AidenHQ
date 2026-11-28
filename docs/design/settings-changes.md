@@ -82,8 +82,8 @@ agent's key and roles from the live grants row, and treats the call as a self ch
 
 | Kind | Writes |
 |---|---|
-| `{ kind: rules, agent, text }` | a local agent's `modules/<m>/agents/<k>/AGENTS.md` (no frontmatter), else `agents/<k>.md` |
-| `{ kind: skill, name, text }` | `modules/library/skills/<name>/SKILL.md` (id `library.<name>`; any agent; the first one also writes `modules/library/module.yaml`) |
+| `{ kind: rules, agent, text }` | a local agent's `modules/<m>/agents/<k>/AGENTS.md` (no frontmatter, at most 120,000 characters), else `agents/<k>.md` (at most 20,000 characters) |
+| `{ kind: skill, name, text }` | `modules/library/skills/<name>/SKILL.md` (id `library.<name>`; any agent; the first one also writes `modules/library/module.yaml`; text at most 20,000 characters) |
 | `{ kind: skills, agent, add?, remove? }` | `instance.yaml` `overrides.agents.<k>.skills { add, remove }` |
 | `{ kind: routine_def, key, routine? , delete? }` | `modules/library/module.yaml` `routines["<k>-<key>"]`, `agent` set to the filer |
 | `{ kind: profile, text }` | `owner/profile.md`, at most 20 KB; the live role `fleet-admin` only |
@@ -93,7 +93,10 @@ It is validated at the instance's main as the kernel fetched it (`base`), never 
 there with the staged compiler's own inputs (`scripts/compiler/inputs.ts`); paths, local or not, routine ownership and product
 routine keys come from that compile. The edits are written into the folder and it compiles again: a compile error (a skill's
 frontmatter, a routine's fields, more than 20 local routines for one agent, a schedule faster than hourly) is the refusal.
-Refusals come before any branch: `<k> changes only itself`, `routine <key> belongs to <other>`, `routine key <key> is a product
+Refusals come before any branch: `<k> changes only itself` (a present `agent` naming another agent), ``rules: `agent` is your own key``
+(or the same for `skills`) when `agent` is missing or empty, `text must be at most 20,000 characters, without control characters`
+(a module agent's rules or a skill's text) or `text must be at most 120,000 characters, without control characters` (a local
+agent's handbook and a `handbook`), `routine <key> belongs to <other>`, `routine key <key> is a product
 routine`, `only fleet-admin (Aiden) changes the owner profile: ask Aiden`, `a local handbook has no frontmatter`. The commit is
 written on that same `base`, so a main that moved since is the code host's "main moved on … try again". The record is Tier 1:
 the AI reviewer reads it, with the agents each changed skill steers (apply-tier.ts).

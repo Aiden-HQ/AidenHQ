@@ -2286,7 +2286,7 @@ const SELF_CHANGE = {
   properties: {
     kind: { type: "string", enum: ["rules", "skill", "skills", "routine_def", "profile"], description: "rules: your own rules; skill: a shared skill library.<name> (any agent may improve one); skills: the skills you use; routine_def: your own routines; profile: the owner's profile (a decision line: fleet-admin only)" },
     agent: { type: "string", description: "rules, skills: your own key" },
-    text: { type: "string", description: "rules: your own rules, whole (a local agent's handbook, plain Markdown with no frontmatter; a module agent's instance rules, added to its module handbook); skill: the whole SKILL.md; profile: the whole owner profile" },
+    text: { type: "string", description: "rules: your own rules, whole (a local agent's handbook, plain Markdown with no frontmatter, at most 120,000 characters; a module agent's instance rules, added to its module handbook, at most 20,000 characters); skill: the whole SKILL.md, at most 20,000 characters; profile: the whole owner profile, at most 20,000 characters. A longer text is refused: text must be at most <max> characters, without control characters" },
     name: { type: "string", description: "skill: its name (a-z, 0-9, -), id library.<name>" },
     add: { type: "array", items: { type: "string" }, description: "skills: skill ids (<module>.<name>) to enable for you" },
     remove: { type: "array", items: { type: "string" }, description: "skills: skill ids to disable for you" },
@@ -2315,7 +2315,7 @@ const SELF_CHANGE = {
 Object.assign(TOOLS, {
   self_change: {
     description:
-      "Change yourself: `changes` is a list of typed changes (see its schema), `why` one line on what it fixes and its evidence. The kernel checks and files it as one change record that the AI reviewer decides; the result is { record, tier, state }. Wait on the record with task_wait (`on`: the record id) before you finish your task: a change on a closed task isn't applied.",
+      "Change yourself: `changes` is a list of typed changes (see its schema), `why` one line on what it fixes and its evidence. The kernel checks and files it as one change record that the AI reviewer decides; the result is { record, tier, state }. Wait on the record with task_wait (`on`: the record id) before you finish your task: a change on a closed task isn't applied. Text limits: a module agent's rules, a skill's text and the owner profile are at most 20,000 characters; a local agent's handbook is at most 120,000 characters (a longer text is refused with its limit).",
     inputSchema: { type: "object", properties: { changes: { type: "array", items: SELF_CHANGE, minItems: 1, maxItems: 10 }, why: { type: "string" } }, required: ["changes", "why"], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     run: async ({ changes, why }: Args) => {

@@ -43,6 +43,15 @@ test("self_change's routine declares its fields, so a schema-validating client k
   assert.equal(change.additionalProperties, false);
 });
 
+test("self_change's text and tool descriptions state both text limits", async () => {
+  const tool = (await rpc({ method: "tools/list" })).json.result.tools.find((t) => t.name === "self_change");
+  const text = tool.inputSchema.properties.changes.items.properties.text.description;
+  assert.match(text, /20,000 characters/, "a module agent's rules and a skill's text are capped at 20,000 characters");
+  assert.match(text, /120,000 characters/, "a local agent's handbook is capped at 120,000 characters");
+  assert.match(tool.description, /20,000 characters/);
+  assert.match(tool.description, /120,000 characters/);
+});
+
 /**
  * What a client that validates against the declared schema and forwards only its properties sends: object fields the schema
  * doesn't declare are dropped (`additionalProperties: false`), one listed `anyOf` branch is picked, and arrays go item by item.
