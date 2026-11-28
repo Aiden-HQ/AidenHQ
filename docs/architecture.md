@@ -98,8 +98,9 @@ Slack Socket Mode listener) bridge the owner to Aiden. `owner-channel`'s `notify
 agents call it, and the kernel and the board queue theirs at the kernel (`/v1/notify`) for it; it routes each
 message once (dedupe, mutes, digest, retry) to the chat on the board and to a channel's transport (`/v1/notify/send`).
 `chat-lane` (always installed) is the fast chat lane. Approval cards are decided with per-card, per-channel,
-single-use decision tokens that the kernel mints (bound to the card's digest) at `/v1/channel/cards` and
-`/v1/channel/decide`. Owner messages from a channel go through the kernel's `/v1/channel/owner-message`; only the
+single-use decision tokens that the kernel mints (bound to the card's digest) at `/v1/channel/cards?card=<id>` and
+`/v1/channel/decide`. Each card newly waiting for the owner is queued as one `decision` owner message, so it is routed to
+one channel like any other. Owner messages from a channel go through the kernel's `/v1/channel/owner-message`; only the
 kernel holds the Paperclip board key. The board reaches Paperclip only through the kernel too: its reads at `/v1/cp/read/*`,
 the owner's writes at `/v1/cp/owner/*`, each on the board's own path list, with the admin the write is for.
 

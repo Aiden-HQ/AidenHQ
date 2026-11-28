@@ -851,6 +851,8 @@ export interface SettingsData {
   approvals: { pending: number };
   /** Release updates (services/board/src/settings.ts UpdatesView); null when the instance pins its product by hand. */
   updates: UpdatesData | null;
+  /** Every installed channel module's id: what Message channels can list (the default order is not a catalog). */
+  channels: string[];
 }
 export interface UpdatesData {
   current: { name: string; product: string } | null;
@@ -972,4 +974,4 @@ export interface TeammateStart { resumed: string[]; trials: string[] }
 export interface TeammateQueue { first?: string; next: string[]; later: string[] }
 export type HomeStart = { nextUp: HireRow | null; more: Pick<HireRow, "key" | "name" | "job" | "face">[] };
 /** POST /api/notify/test {transport}: the transport's own answer. */
-export interface NotifyTestResult { sent: boolean; off?: true; reason?: string }
+export interface NotifyTestResult { sent: boolean; off?: true; reason?: string; /** What the channel says of this message kind (Slack: messages only, no approval cards). */ note?: string }

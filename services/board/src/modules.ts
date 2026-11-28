@@ -30,6 +30,8 @@ interface CatalogEntry {
   tier?: string;
   /** A third-party listing the instance doesn't install (compile's browse): shown as Available, turned on by its `id`. */
   browse?: boolean;
+  /** A channel module (`providers.channel`): a Message channel; `transport` (it has somewhere to send) and `silent` (never rings the owner). */
+  channel?: { transport?: boolean; silent?: boolean };
 }
 
 /** How a module change names a catalog module (D1): `name`, or `name@marketplace` for a third-party one. */
@@ -57,6 +59,7 @@ export function moduleStates(catalogJson: string) {
     pinned: m.pinned ? m.pinned.slice(0, 7) : null,
     source: m.source ?? null,
     setup: m.setup ?? null,
+    ...(m.channel ? { channel: m.channel } : {}),
   }));
 }
 
