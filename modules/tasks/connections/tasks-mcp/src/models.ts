@@ -71,7 +71,7 @@ export function modelTools({ gatewayUrl, headers = undefined, key = undefined, f
   return {
     advisor_ask: {
       description:
-        `Consult a stronger model (GPT Sol) when: the same approach has failed twice; before an irreversible or costly step; on a design choice with real trade-offs; in an unfamiliar codebase or system; when grading rejects your work twice. Give it the context it needs: \`question\` (the decision, at most ${QUESTION_MAX} characters) and \`context\` (what you tried, the error, the options and your leaning, with links; at most ${CONTEXT_MAX} characters). Returns advice text: use your judgement on it; you decide and do the work. Billed to your run, at most ${ADVISOR_CALLS} calls per run.`,
+        `Consult a stronger model (GPT Sol) when a question needs several sources, a definition or judgement call, or a join or comparison, or the owner will act on the answer (consult once the facts are gathered, before answering); the same approach has failed twice; before an irreversible or costly step; on a design choice with real trade-offs; in an unfamiliar system; when grading rejects your work twice. Give it the context it needs: \`question\` (the decision, at most ${QUESTION_MAX} characters) and \`context\` (what you tried, the error, the options and your leaning, with links; at most ${CONTEXT_MAX} characters). Returns advice text: use your judgement on it; you decide and do the work. Billed to your run, at most ${ADVISOR_CALLS} calls per run.`,
       inputSchema: {
         type: "object",
         properties: {
