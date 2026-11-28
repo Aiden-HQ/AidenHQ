@@ -385,7 +385,7 @@ async function handleAuth(req: IncomingMessage, path: string): Promise<[number, 
     if (fixturesDir) return [200, { accounts: [] }];
     return [200, { accounts: multi?.authStatus() ?? [], client: reconnect.hasClient(), ...(authError ? { error: authMessage() } : {}) }];
   }
-  if (path === "/auth/check" && req.method === "GET") return [200, await checkGoogle(fixturesDir ? undefined : multi, authError)];
+  if (path === "/auth/check" && req.method === "GET") return [200, await checkGoogle(fixturesDir ? undefined : multi, authError, reconnect.clientId())];
   if (req.method !== "POST") return [405, { error: "method not allowed" }];
   try {
     if (path === "/auth/start") {
@@ -402,7 +402,7 @@ async function handleAuth(req: IncomingMessage, path: string): Promise<[number, 
       return [200, { email }];
     }
   } catch (err) {
-    if (err instanceof ReconnectError || err instanceof z.ZodError) return [400, { error: err instanceof z.ZodError ? "bad request" : err.message }];
+    if (err instanceof ReconnectError || err instanceof z.ZodError) return [400, err instanceof z.ZodError ? { error: "bad request" } : { error: err.message, ...(err instanceof ReconnectError && err.redo ? { redo: err.redo } : {}) }];
     throw err;
   }
   return [404, { error: "not found" }];

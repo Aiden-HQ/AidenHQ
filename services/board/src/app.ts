@@ -48,7 +48,7 @@ import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organi
 import { setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
 import type { SetupField } from "./config.js";
 import { FINISHED, welcomeRoutes } from "./welcome.js";
-import { GoogleAuthFailed, loopbackPort, type GoogleAuth } from "./google.js";
+import { GoogleAuthFailed, loopbackPort, type GoogleAuth, type Redo } from "./google.js";
 import { Swr } from "./swr.js";
 import { CLOSED_WINDOW_MS, OPEN, Paperclip, PaperclipError, actingAccount, type Agent, type Attachment, type Comment, type Issue, type Label, type Routine } from "./paperclip.js";
 import { createMcp, WRITE_TOOLS } from "./mcp.js";
@@ -213,7 +213,7 @@ const TYPES: Record<string, string> = {
 };
 
 class HttpError extends Error {
-  constructor(readonly status: number, message: string, readonly errors?: { field: string; message: string }[]) {
+  constructor(readonly status: number, message: string, readonly errors?: { field: string; message: string }[], readonly redo?: Redo) {
     super(message);
   }
 }
@@ -1694,7 +1694,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
           log.info({ account: email }, "Google account connected");
         } catch (err) {
           log.warn({ err: String((err as Error).message ?? err).slice(0, 500) }, "Google sign-in failed");
-          throw err instanceof McpAuthFailed || err instanceof GoogleAuthFailed ? new HttpError(400, `Couldn't connect Google: ${err.message}`) : new HttpError(502, "Couldn't connect Google: google-workspace-mcp isn't answering");
+          throw err instanceof McpAuthFailed ? new HttpError(400, `Couldn't connect Google: ${err.message}`) : err instanceof GoogleAuthFailed ? new HttpError(400, `Couldn't connect Google: ${err.message}`, undefined, err.redo) : new HttpError(502, "Couldn't connect Google: google-workspace-mcp isn't answering");
         }
         connected("google");
         return { ok: true };
@@ -3005,7 +3005,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
       }
     } catch (err) {
       log.warn({ err: String((err as Error).message ?? err).slice(0, 500) }, "Google sign-in failed");
-      return signInFailed(res, "google", `Couldn't connect Google: ${err instanceof GoogleAuthFailed ? err.message : "google-workspace-mcp isn't answering"}`);
+      return signInFailed(res, "google", `Couldn't connect Google: ${err instanceof GoogleAuthFailed ? err.message : "google-workspace-mcp isn't answering"}`, err instanceof GoogleAuthFailed ? err.redo : undefined);
     }
     throw new HttpError(404, "not found");
   }
@@ -3246,7 +3246,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     } catch (err) {
       const status = statusOf(err);
       if (status >= 500) log.error({ err: String((err as Error).message ?? err).slice(0, 500), path: loggedPath(url.pathname) }, "request failed");
-      if (!res.headersSent) send(res, status, JSON.stringify({ error: (err as Error).message ?? "error", ...(err instanceof HttpError && err.errors ? { errors: err.errors } : {}), ...(err instanceof ViewConflict ? { current: err.current } : {}) }), "application/json");
+      if (!res.headersSent) send(res, status, JSON.stringify({ error: (err as Error).message ?? "error", ...(err instanceof HttpError && err.errors ? { errors: err.errors } : {}), ...(err instanceof HttpError && err.redo ? { redo: err.redo } : {}), ...(err instanceof ViewConflict ? { current: err.current } : {}) }), "application/json");
     }
   });
   // A session's terminal and phone UI speak WebSocket: the same sign-in, origin and creator checks as its HTTP (sessions.ts).
@@ -3320,9 +3320,10 @@ async function readJson(req: IncomingMessage, max = 256_000): Promise<unknown> {
 }
 
 /** A failed sign-in: back to its Connect dialog on Settings, Connections, which shows why and Try again (kept short: it rides in a header). */
-function signInFailed(res: ServerResponse, id: string, message: string) {
+function signInFailed(res: ServerResponse, id: string, message: string, redo?: Redo) {
   const why = message.length > 400 ? `${message.slice(0, 399)}…` : message;
-  res.writeHead(302, { ...SECURITY_HEADERS, location: `/#/settings/connections?connect=${id}&error=${encodeURIComponent(why)}`, "cache-control": "no-store" }).end();
+  const step = redo ? `&redo=${encodeURIComponent(redo.step)}&redolink=${encodeURIComponent(redo.link)}` : "";
+  res.writeHead(302, { ...SECURITY_HEADERS, location: `/#/settings/connections?connect=${id}&error=${encodeURIComponent(why)}${step}`, "cache-control": "no-store" }).end();
 }
 
 function send(res: ServerResponse, status: number, body: string | Buffer, type: string, cache = "no-store") {

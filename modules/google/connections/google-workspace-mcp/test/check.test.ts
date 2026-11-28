@@ -3,12 +3,20 @@ import { checkGoogle, NoGoogleAccounts, toolFailure } from "../src/accounts.js";
 import { readNeed } from "../src/aidenhq-sdk/needs.js";
 import { GoogleAuthError } from "../src/google.js";
 
+const reads = (over: Partial<Record<"listEvents" | "gmailSearch" | "recentFiles", () => Promise<unknown>>> = {}) => ({ listEvents: async () => [], gmailSearch: async () => [], recentFiles: async () => [], ...over });
+
 describe("checkGoogle (the board's Test)", () => {
-  it("answers one live read in words", async () => {
-    expect(await checkGoogle({ listEvents: async () => [] })).toEqual({ ok: true });
-    expect(await checkGoogle({ listEvents: async () => { throw new GoogleAuthError("invalid_grant"); } })).toMatchObject({ ok: false, fix: "Reconnect" });
-    expect(await checkGoogle({ listEvents: async () => { throw new Error("Google API 503"); } })).toMatchObject({ ok: false, message: expect.stringContaining("503") });
+  it("reads Calendar, Gmail and Drive and reports each in words", async () => {
+    expect(await checkGoogle(reads())).toMatchObject({ ok: true, detail: expect.stringContaining("Gmail") });
+    expect(await checkGoogle(reads({ listEvents: async () => { throw new GoogleAuthError("invalid_grant"); } }))).toMatchObject({ ok: false, fix: "Reconnect" });
+    const partial = await checkGoogle(reads({ recentFiles: async () => { throw new Error("Google API 503"); } }));
+    expect(partial).toMatchObject({ ok: false, message: expect.stringMatching(/^Calendar and Gmail answered\. Drive didn't answer: .*503/) });
     expect(await checkGoogle(undefined, new NoGoogleAccounts("none"))).toMatchObject({ ok: false, fix: "Connect" });
+  });
+
+  it("an API that is off sends the owner to the enable link on the client's project", async () => {
+    const off = await checkGoogle(reads({ gmailSearch: async () => { throw new Error("Gmail API has not been used in project 123 before or it is disabled") } }), undefined, "123456-abc.apps.googleusercontent.com");
+    expect(off).toMatchObject({ ok: false, redo: { step: "enable", link: expect.stringMatching(/apiid=calendar-json\.googleapis\.com,drive\.googleapis\.com,gmail\.googleapis\.com,docs\.googleapis\.com&project=123456$/) } });
   });
 });
 
