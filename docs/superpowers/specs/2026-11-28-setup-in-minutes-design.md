@@ -10,8 +10,9 @@ A beta tester spent about two hours connecting Slack (#1735). Competitors win on
 (`curl -fsSL https://get.aidenhq.ai | sh`), but it ends by printing a one-time link in a terminal, there is no "rent a
 server and it's ready" path, and the connect flows fail silently when a step goes wrong.
 
-Success: a person with a cloud account and an email address reaches the board's first screen without SSH, and connects
-Google and Slack in about five minutes each, with every failure telling them which step to redo.
+Success: a person with a cloud account and an email address gets a first answer from Aiden without SSH, and connects
+Google and Slack in about five minutes each (timed with a first-time user before the claim is published), with every
+failure telling them which step to redo.
 
 ## Goals
 
@@ -61,8 +62,8 @@ Google and Slack in about five minutes each, with every failure telling them whi
 **Templates:** one shell script all three providers run as root (picked) vs. per-provider cloud-config or installers
 (three copies to maintain).
 
-**Readiness:** the guide tab probes the admin listener over HTTPS and only then offers the link (picked, after Codex
-review) vs. a plain-http status page on port 80 that redirects with the token (cut: the token would cross plain http,
+**Readiness:** the guide shows the link at once with honest wait-and-retry text (picked after two Codex reviews) vs. a
+browser probe of the admin listener (cut: the site's CSP blocks it and `no-cors` can't tell a 502 from ready) vs. a plain-http status page on port 80 that redirects with the token (cut: the token would cross plain http,
 and the first-run page pre-fills the owner's email, so knowing it is no second factor).
 
 **Google:** extend the existing setup flow with deep links, checks and error mapping (picked) vs. a Cloud Shell script
@@ -86,24 +87,32 @@ on an installer that predates it. In one-click mode the installer:
 - refuses to fall back to local exposure: if public HTTPS doesn't come up it fails, with the reason in the log;
 - passes the hash to setup and treats setup's acknowledgement (below) as success.
 
-**The guide pages.** `aidenhq.ai/install/hetzner`, `/install/digitalocean`, `/install/hostinger` (distro `site/install/`),
-reached from the existing install page. Each page:
+**The guide pages.** One page layout, `aidenhq.ai/install/cloud/` with three short provider inserts (Hetzner,
+DigitalOcean, Hostinger; tabs or `?provider=`), reached from the existing install page. No screenshot tours, no price
+tables: provider UIs change too often. The page:
 
-1. asks for the owner's email;
-2. generates the token in the browser (`crypto.getRandomValues`, 32 bytes, base64url) and its SHA-256 hex, kept in
-   `sessionStorage` so a reload keeps it; nothing is sent to aidenhq.ai;
+1. says up front what the user will need: a cloud account, an email address, an authenticator app on their phone, and
+   about 15 minutes;
+2. asks for the owner's email; generates the token in the browser (`crypto.getRandomValues`, 32 bytes, base64url) and
+   its SHA-256 hex, kept in `sessionStorage` so a reload keeps it; nothing is sent to aidenhq.ai;
 3. shows the script to copy, carrying **only the hash** (user data is stored by the provider and readable from the
    metadata service on the box);
-4. walks the provider's create-server screen in a few numbered steps: the recommended plan (at or above the installer's
-   warn line), Ubuntu 24.04, a public IPv4, inbound TCP 22/443/8446 if the provider has a cloud firewall, and where to paste;
-5. asks for the server's IPv4, then **probes `https://<ip>:8446/healthz`** from the tab (a `no-cors` fetch: it resolves
-   once the admin listener answers over a valid certificate, rejects until then) every 15 s, with the expected time
-   (~10 minutes) and a progress hint;
-6. once it answers, shows the button **Open your setup** → `https://<ip>:8446/setup?token=<token>`. The token never
-   crosses plain http.
-7. If nothing answers after ~25 minutes, shows what to check: the provider's firewall, the provider console's
-   server-log view, and `ssh root@<ip> tail -50 /var/log/aidenhq-install.log`. A lost tab: `ssh` in and run
-   `sudo -u <service user> ~/aidenhq/ops/setup.sh --unattended --link` (the builder confirms the exact command) for a fresh link.
+4. the provider insert, a few lines: **one** recommended plan with the monthly charge shown at checkout, Ubuntu 24.04,
+   public IPv4, nearest region, where to paste the script, and "if a cloud firewall is attached / a ruleset is active,
+   allow TCP 22, 443 and 8446". Sizing comes from the installer's thresholds (free disk after Ubuntu, not the plan's
+   nominal disk) and the ports from the product's exposure config, so neither is restated by hand where it can be
+   generated or linked;
+5. asks for the server's IPv4, then shows **Open setup** (new tab) and **Copy private setup link**
+   (`https://<ip>:8446/setup?token=<token>`), with: it takes about 10 minutes after the server is created; if the page
+   doesn't load yet, wait a minute and retry; a certificate warning means stop (it never shows on a working install); the
+   link works once and for 24 hours. No browser polling: the site's `connect-src` blocks requests to the server, and a
+   `no-cors` probe can't tell a 502 from ready. The real readiness check stays in the installer.
+6. If it never loads: the provider's firewall, the provider console's log view, and
+   `ssh root@<ip> tail -50 /var/log/aidenhq-install.log`. A lost link: the documented `--link` command over SSH.
+
+Hostinger: its documented post-install route is the API (an API token, register the script, attach it by ID). The
+builder checks whether hPanel offers a paste path; if not, Hostinger's insert is labelled **API setup** and gives the
+three API calls.
 
 **Kernel: a preset setup token.** `setup.sh --unattended` accepts `AIDENHQ_SETUP_TOKEN_HASH` (64 hex chars, else refused).
 Its last step calls the existing `setup_token` op with that hash; the op stores it (`accounts.ts` already stores only
@@ -139,6 +148,12 @@ the module already validates the two fields' shapes, and `google-errors.ts` alre
   own tab get help text beside Connect ("if Google shows X, redo step N").
 - **Check what we promise.** The connection check reads Calendar only today; after Connect it also reads Gmail and Drive
   and reports each.
+- **Fewer decisions.** The flow suggests the way from the owner's email (Gmail → personal; a domain listed in
+  `organisations` → organisation; else create), with "I already have a client" (colleague) behind it.
+- **Before consent, say what will happen**: the personal-app warning and how to pass it, and that the browser will then
+  fail to open `127.0.0.1`, with the paste field already visible. Errors link to named steps (ids, not numbers), so
+  renumbering never breaks help. Scopes stay in one place (`console_scopes`, equal to the connection's `SCOPES`; a check
+  keeps them equal).
 - **Connect from a public IP.** The paste-back of the redirected loopback address exists; the walk checks what the user
   sees when the browser shows "can't connect to 127.0.0.1" and that where to paste is obvious, and fixes what it finds.
 
@@ -152,13 +167,24 @@ that never reaches the right app. Changes:
   belong to the app the flow created, in one workspace. A mismatch says which token is from where.
 - **Open the bot DM for them.** The pairing step gives a workspace-specific "Open the DM with @<handle>" link
   (`slack://` / `https://app.slack.com/client/<team>/<dm>` from `conversations.open` as the bot, or the app's redirect).
-- **Report what we observe, separately from what to check.** The pairing UI shows observed state (token valid, socket
+- **One choice, not two.** Someone who picks "DM Aiden in Slack" gets the bot flow directly; read-as-you consent is
+  offered after pairing, not before, and pairing works without it.
+- **Report what we observe, separately from what to check**, and only when pairing stalls (no event within ~60 s of
+  showing the code). The pairing UI shows observed state (token valid, socket
   connected, events received since pairing started: none / some from others / some from you) and, apart from it, the
   likely causes to check (Messages Tab, `message.im` subscription, admin approval). A missing event can't name its cause,
   so the UI doesn't pretend to.
 - **One listener per token.** Two Socket Mode consumers on one token split events. The walk checks that an apply or
   restart never leaves two slack-live sockets connected; if it can, the drain closes the old socket first.
 - The #1735 root cause is reproduced on the walk; anything left beyond #1738 is fixed at its source.
+
+### 3b. The first answer
+
+The launch acceptance test is "Aiden answered me", not "the first screen loaded". After account, authenticator and
+recovery key, Welcome leads with **Ask Aiden** in the existing board conversation once a model is set up (the model step
+itself belongs to the plan sign-in session: Welcome links to it, unchanged), with one sendable starter ("What can you
+help me with before I connect anything?"). Google, Slack and teammates are offered after the first reply. Changes stay in
+`Welcome.tsx`; nothing in the model card.
 
 ### 4. Install bugs
 
@@ -182,7 +208,7 @@ that never reaches the right app. Changes:
 - **Now (no cloud spend, owner 2026-11-28):** local Ubuntu 24.04 VMs on the Mac (Lima), run as root with the one-click
   script (minus public HTTPS: exposure local for the walk, and one run in one-click mode to see it fail cleanly with no
   public IP). It proves: the script, install, the service-user choice (with and without an existing UID-1000 user), the
-  preset token, the first-run page, the guide page's probe and fallback text, door add/remove (#1754's rules), Google and
+  preset token, the first-run page, the guide page's link and retry text, door add/remove (#1754's rules), Google and
   Slack connect, #1753.
 - **Can't prove locally:** public HTTPS, the IP certificate, #1749 in public mode, #1754, the browser-made link against a
   real IP. These wait for the Hetzner round.
@@ -209,7 +235,7 @@ instance). Sources: Google's current docs, cited.
    can carry both.
 3. **Candidate release → Hetzner walk → graduation.**
 4. **aidenhq-distro PR, guides** (`feat(site): one-click server guides for Hetzner, DigitalOcean and Hostinger`): the
-   script, the three guide pages. Opened as a draft; `ship` label after graduation, so a live guide never calls an
+   script, the one guide page with three provider inserts. Opened as a draft; `ship` label after graduation, so a live guide never calls an
    installer without `--one-click`.
 5. The Google verification note, as a separate doc for the owner.
 
