@@ -15,7 +15,7 @@ that is behind (once, before asking for a fix, when it is red behind a green bas
 or review comments (code review's findings, and any unanswered review thread or conversation comment from a member of the repo:
 github's member-comments.ts), and files the merge (`github.merge`) once code review passes. Past a cap (`caps`) the PR holds and its
 owner is told: a task's PR wakes whoever asked for the task, a member's PR gets its report comment and its author assigned; a new
-push resumes it. Checks whose jobs never started, and check runs wedged after their job finished, are re-run for any PR. Ship
+push resumes it. Checks whose jobs never started, and check runs wedged after their job finished, are re-run for any PR; a red required job is re-run once per head before its task is woken to fix it (the wake follows only if it is still red). Ship
 also closes a cancelled, superseded or finished task's leftover PR, files a Dependabot PR's task on repos whose entry sets `dependabot`
 (off, failing, all), and nudges, then closes, a quiet contributor PR on repos whose entry sets `quiet_pr_days` (both in fixed
 words, as the chosen GitHub actor ([docs/design/github-identity.md](../../docs/design/github-identity.md)), with the Ship footer; a close reads the PR again first). Both run on the product repo (which may

@@ -36,9 +36,9 @@ export type LoopOptions = {
    * Its repo is then read again after RECHECK_MS. */
   busy?: (repo: string, open: Set<number>) => boolean;
   /** A PR's CI recoveries (ci-recover.ts), with the repo's slice of the loop's state. */
-  recover: (repo: string, pr: Json, state: Json, save: () => void) => Promise<Recovery>;
+  recover: ((repo: string, pr: Json, state: Json, save: () => void) => Promise<Recovery>) & { rerunRed?: (repo: string, pr: Json, state: Json, save: () => void) => Promise<boolean> };
   /** The one engine (adopted.ts): every open PR but Dependabot's, with the task that opened it (if one did), and the PRs that left. */
-  adopted: { begin(): void; see(repo: string, defaultBranch: string, prs: Json[]): void; open(repo: string, main: Main, pr: Json, open: Set<number>, ctx: { opener?: string; newer?: string; stackedOn?: { number: number; base: string }; recover?: () => Promise<Recovery>; bump?: boolean }): Promise<void>; gone(repo: string, defaultBranch: string, open: Set<number>): Promise<void> };
+  adopted: { begin(): void; see(repo: string, defaultBranch: string, prs: Json[]): void; open(repo: string, main: Main, pr: Json, open: Set<number>, ctx: { opener?: string; newer?: string; stackedOn?: { number: number; base: string }; recover?: () => Promise<Recovery>; rerunRed?: () => Promise<boolean>; bump?: boolean }): Promise<void>; gone(repo: string, defaultBranch: string, open: Set<number>): Promise<void> };
 };
 
 /**
@@ -171,7 +171,7 @@ export function startLoop(o: LoopOptions) {
         // The parent into the default branch first (the same branch may also feed a backport into another base).
         const parents = open.filter((p) => p.number !== pr.number && p.isCrossRepository === false && p.headRefName === pr.baseRefName);
         const under = parents.find((p) => p.baseRefName === main.name) ?? parents[0];
-        await o.adopted.open(repo, main, pr, new Set(open.map((p) => p.number)), { ...(task ? { opener: task } : {}), ...(newer ? { newer } : {}), ...(under ? { stackedOn: { number: under.number, base: String(under.baseRefName) } } : {}), recover: async () => { const r = await o.recover(repo, pr, state, save); if (r.envRed === "unknown" || r.again) after(RECHECK_MS); return r; }, ...(bump ? { bump } : {}) });
+        await o.adopted.open(repo, main, pr, new Set(open.map((p) => p.number)), { ...(task ? { opener: task } : {}), ...(newer ? { newer } : {}), ...(under ? { stackedOn: { number: under.number, base: String(under.baseRefName) } } : {}), recover: async () => { const r = await o.recover(repo, pr, state, save); if (r.envRed === "unknown" || r.again) after(RECHECK_MS); return r; }, rerunRed: async () => { const r = (await o.recover.rerunRed?.(repo, pr, state, save)) ?? false; if (r) after(RECHECK_MS); return r; }, ...(bump ? { bump } : {}) });
       } catch (e) { log("PR pass failed", { pr: pr.url, err: String((e as Error).message).slice(0, 300) }); after(RECHECK_MS); }
       if (pr.mergeable === "UNKNOWN") after(RECHECK_MS);
       // A check run not completed may be left wedged after its job finished (ci-recover.ts): no event says so.
