@@ -310,6 +310,7 @@ test("entry points: the reply carries the entry, reply_as and the source's prepa
   const rec = await r.writes.request(job as never, { kind: SUMMON_REPLY, args: { text: "Thursday 10 am?" } });
   assert.deepEqual(r.calls.filter((c) => c.op === "prepare").map((c) => c.body), [{ entry: "gmail:me@x.com:aria@x.com", resource: "thread-1", in_reply_to: "G1:1", reply_as: "agent", agent: { key: "aria", name: "Aria" }, text: "Thursday 10 am?" }]);
   assert.match(rec.card.changes, /From: aria@x\.com, to bo@y\.com/);
+  assert.match(rec.card.details, /frozen now[\s\S]*From: aria@x\.com, to bo@y\.com/); // what the reviewer reads
   cc = ["bo@y.com", "late@z.com"]; // a Cc added during review never widens the frozen audience
   await r.writes.review(rec.id, { verdict: { decision: "approve", code: "clean", reason: "fine", model: "openai/gpt-luna" }, request: {} });
   assert.equal((await r.writes.wait(rec.id, 5000)).outcome?.ok, true);
@@ -318,4 +319,15 @@ test("entry points: the reply carries the entry, reply_as and the source's prepa
   // A source that can't prepare refuses the reply rather than send it unfrozen.
   r.onPrepare(() => ({ status: 500, json: { error: "gmail down" } }));
   await assert.rejects(r.writes.request(job as never, { kind: SUMMON_REPLY, args: { text: "again" } }), /couldn't prepare/);
+});
+
+test("entry points: the owner's account and the bot in one channel are two conversations, each answered as its own sender", async () => {
+  const r = rig();
+  r.events.ingest("slack", { connection: "slack", resource: "C7", id: "C7:1", kind: "message", author: "U-ME", text: "cc Aria", from_owner: true });
+  r.tick(6000);
+  await r.summon.pump();
+  r.reach("C7:2", "anyone around?", { resource: "C7" });
+  r.tick(6000);
+  await r.summon.pump();
+  assert.deepEqual([...r.issues.values()].map((i) => i.assigneeAgentId), ["ag-aria", "ag-cos"]);
 });

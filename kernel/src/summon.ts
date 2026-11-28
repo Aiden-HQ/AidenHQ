@@ -77,8 +77,11 @@ const authorOf = (ev: Pick<SourceEvent, "from_owner" | "author" | "author_name">
 /** Text as a person reads it: markdown and Slack links down to their labels, whitespace folded (an echo comes back in the source's own markup). */
 export const plain = (s: string) => s.replace(/\[([^\]]*)\]\([^)\s]*\)/g, "$1").replace(/<[^|>\s]+\|([^>]*)>/g, "$1").replace(/\s+/g, " ").trim();
 export const signatureOf = (template: string, agent: string) => template.replaceAll("{agent}", agent);
-/** One conversation: the source's connection, its resource (channel, chat) and the thread's root, if any. */
-export const conversationKey = (connection: string, resource: string, thread?: string | null) => `${connection}|${resource}|${thread ?? ""}`;
+/**
+ * One conversation: the source's connection, its resource (channel, chat), the thread's root, if any, and the entry point it came
+ * in by: the owner's account and the bot in one channel are two conversations, each answered as its own sender.
+ */
+export const conversationKey = (connection: string, resource: string, thread?: string | null, entry?: string) => `${connection}|${resource}|${thread ?? ""}${entry ? `|${entry}` : ""}`;
 const fenced = (text: string) => { const f = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1))); return `${f}\n${text}\n${f}`; };
 
 /** A task its agent works now: one that is parked, closed or someone else's goes back to `todo` with that agent. */
@@ -307,10 +310,11 @@ export function createSummon(o: {
       const echoed = () => ev.from_owner === true && ev.truncated === true && (db.prepare("SELECT text FROM summon_sends WHERE connection = ? AND resource = ? AND at > ?").all(ev.connection, ev.resource, t - ECHO_MS) as { text: string }[]).some((x) => head(x.text) === head(text));
       if (db.prepare("SELECT 1 FROM summon_sends WHERE connection = ? AND message = ?").get(ev.connection, ev.id) || (ev.from_owner && signed(text)) || echoed()) { log("summon: our own reply dropped", { connection: ev.connection, id: ev.id }); return mark(true); }
       // A reply threaded under a summons that had no thread of its own (a DM's top-level message) is that summons' conversation.
-      const flat = conversationKey(ev.connection, ev.resource);
-      // Only under the conversation's live summons: a reply under an earlier, superseded one never crosses into the newer thread.
-      const under = ev.thread && db.prepare("SELECT 1 FROM summons WHERE conv = ? AND message IN (?, ?) AND state IN ('claimed', 'filed') LIMIT 1").get(flat, ev.thread, `${ev.resource}:${ev.thread}`);
-      const conv = under ? flat : conversationKey(ev.connection, ev.resource, ev.thread), line = neutral(text).trim();
+      const flat = conversationKey(ev.connection, ev.resource, null, ev.entry);
+      // Only under the conversation's live summons (its message, or the thread a summons reopened from a reply sits in): a reply
+      // under an earlier, superseded one never crosses into the newer thread.
+      const under = ev.thread && db.prepare("SELECT 1 FROM summons WHERE conv = ? AND (message IN (?, ?) OR thread = ?) AND state IN ('claimed', 'filed') LIMIT 1").get(flat, ev.thread, `${ev.resource}:${ev.thread}`, ev.thread);
+      const conv = under ? flat : conversationKey(ev.connection, ev.resource, ev.thread, ev.entry), line = neutral(text).trim();
       const owner = ev.from_owner === true;
       const active = (agent?: string) => Boolean(db.prepare(`SELECT 1 FROM summons WHERE conv = ? AND state IN ('claimed', 'filed')${agent ? " AND agent = ?" : ""} LIMIT 1`).get(...(agent ? [conv, agent] : [conv])));
       // Who opens a summons by name: the owner in their own chats, anyone writing to the instance bot ("*"). An agent's own entry
@@ -323,7 +327,9 @@ export function createSummon(o: {
       let opens = keys;
       // A message to an entry point that names nobody: its agent's, unless that agent already holds the conversation ("*": any).
       if (!keys.length && reach && !active(reach === "*" ? undefined : reach)) { const k = targetOf(reach); if (k) opens = [k]; }
-      opens = opens.filter((k) => !open_.some((r) => r.agent === k));
+      // Someone else naming a teammate already in the conversation is a follow-up (never a new summons that would resume its
+      // blocked work); the owner's new `cc` summons again.
+      opens = opens.filter((k) => !open_.some((r) => r.agent === k) && (owner || !active(k)));
       for (const k of opens) open(ev, conv, k, line, t, Boolean(reach));
       if (opens.length || open_.length) return mark(true);
       if (!active()) return mark(false);
@@ -413,6 +419,7 @@ export function createSummon(o: {
             r.owner ? `The owner's ask (their own words):\n${fenced(r.text)}` : "",
             r.owner && !since.length ? "" : `The conversation${r.owner ? " since" : ""}, each line under its author as code knows it (only "the owner" lines are the owner's words):\n${fenced([...(r.owner ? [] : opening), ...since].join("\n"))}`,
             `The reply, as it will be posted${asOwner ? " (the agent's text and code's signature)" : ""}:\n${fenced(full)}`,
+            preview ? `What the source will send, frozen now (sender and recipients):\n${fenced(preview)}` : "",
           ].filter(Boolean).join("\n\n"),
         },
       };
