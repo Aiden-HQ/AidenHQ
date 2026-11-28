@@ -163,8 +163,8 @@ func (h *handler) handle(raw any) {
 		until := int64(0)
 		if e.Action != nil {
 			if e.Action.GetMuted() {
-				until = e.Action.GetMuteEndTimestamp()
-				if until == 0 {
+				until = e.Action.GetMuteEndTimestamp() / 1000 // ms to s: every protocol time is Unix seconds
+				if until <= 0 {
 					until = -1 // muted with no end
 				}
 			}
@@ -216,10 +216,8 @@ func (h *handler) history(d *waHistorySync.HistorySync) {
 	}
 	batch := []*messageData{}
 	flush := func() {
-		if len(batch) > 0 {
-			h.s.Emit("history", map[string]any{"messages": batch, "progress": progress}, true)
-			batch = []*messageData{}
-		}
+		h.s.Emit("history", map[string]any{"messages": batch, "progress": progress}, true)
+		batch = []*messageData{}
 	}
 	for _, c := range d.GetConversations() {
 		chat, err := types.ParseJID(c.GetID())

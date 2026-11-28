@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"sync"
 )
 
@@ -131,8 +132,13 @@ func (s *Server) Emit(event string, data any, durable bool) {
 		ch = make(chan struct{})
 		s.pend[seq] = ch
 	}
-	_ = s.writeLine(eventLine{Event: event, Seq: seq, Data: data})
+	err := s.writeLine(eventLine{Event: event, Seq: seq, Data: data})
 	s.mu.Unlock()
+	if err != nil {
+		// The parent can no longer hear us: exit so the supervisor restarts the child and WhatsApp redelivers.
+		os.Stderr.WriteString("wa: stdout closed: " + err.Error() + "\n")
+		os.Exit(1)
+	}
 	if ch != nil {
 		<-ch
 	}

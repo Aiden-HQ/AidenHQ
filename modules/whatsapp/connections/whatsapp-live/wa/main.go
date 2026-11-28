@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -77,6 +78,7 @@ func (w *wa) PairQR() (any, error) {
 	if w.cli.IsConnected() {
 		w.cli.Disconnect()
 	}
+	w.resetQR()
 	ch, err := w.cli.GetQRChannel(context.Background())
 	if err != nil {
 		return nil, err
@@ -128,7 +130,12 @@ func (w *wa) PairPhone(phone string) (any, error) {
 func (w *wa) Logout() (any, error) {
 	ctx, cancel := callCtx()
 	defer cancel()
-	return nil, w.cli.Logout(ctx)
+	if err := w.cli.Logout(ctx); err != nil {
+		return nil, err
+	}
+	// The device store is deleted: the process exits so the supervisor starts a fresh one to pair again.
+	time.AfterFunc(time.Second, func() { os.Exit(0) })
+	return nil, nil
 }
 
 func (w *wa) sendMsg(chat, id string, m *waE2E.Message) (any, error) {
@@ -276,6 +283,10 @@ func main() {
 		dir = "."
 	}
 	ctx := context.Background()
+	syscall.Umask(0o077) // the session db holds the device's private keys
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		fatal("data dir: " + err.Error())
+	}
 	store.DeviceProps.Os = proto.String("AidenHQ")
 	dsn := "file:" + filepath.Join(dir, "session.db") + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"
 	container, err := sqlstore.New(ctx, "sqlite", dsn, waLog.Noop)
@@ -288,6 +299,9 @@ func main() {
 	}
 	cli := whatsmeow.NewClient(device, waLog.Noop)
 	cli.AutomaticMessageRerequestFromPhone = true
+	cli.SynchronousAck = true               // ack WhatsApp only after our handler (the TS ack) returns
+	cli.EnableDecryptedEventBuffer = true   // keep decrypted plaintext until the handler returns
+	cli.EmitAppStateEventsOnFullSync = true // mute and archive state of chats that exist at link time
 
 	w := &wa{cli: cli, qrReady: make(chan struct{})}
 	s := NewServer(w, os.Stdout)
