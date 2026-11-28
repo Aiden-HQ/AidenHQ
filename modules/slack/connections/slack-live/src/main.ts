@@ -217,8 +217,10 @@ const http = createServer(async (req, res) => {
     const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
     if (req.method === "POST") {
       // The two tokens are proven one app before a code is made: a pair from different apps never receives a DM, so say so now.
-      const proven = bot ? await proveTokens().catch((err: Error) => err) : undefined;
-      if (proven instanceof Error) return json(400, { error: proven.message });
+      // An app made before users:read can't be matched (ScopeUnproven): it listens, so it pairs too (health says to update it).
+      const result = bot ? await proveTokens().catch((err: Error) => err) : undefined;
+      if (result instanceof Error && !(result instanceof ScopeUnproven)) return json(400, { error: result.message });
+      const proven = result instanceof Error ? undefined : result;
       const code = pairing.mint();
       pairWatch = { at: Date.now(), events: 0, dms: 0, rejected: 0 };
       return json(200, { code, ...(proven ? { link: `https://slack.com/app_redirect?app=${proven.app_id}&team=${proven.team_id}&tab=messages`, link_label: `Open the DM with @${proven.handle}` } : {}) });
