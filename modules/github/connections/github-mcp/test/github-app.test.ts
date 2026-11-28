@@ -8,24 +8,36 @@ import { gitHubApp } from "../src/github-app.js";
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
 
-it("an anonymous refusal (the server's shared IP is spent) never blocks the App's own calls, and its lookup waits for the reset", async () => {
+it("an anonymous refusal (the server's shared IP is spent) never blocks the App: its bot is read as an installation", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ghapp-"));
   writeFileSync(join(dir, "app_id"), "7");
   writeFileSync(join(dir, "key.pem"), privateKey);
   const calls: string[] = [];
+  const reset = String(Math.floor(Date.now() / 1000) + 1800);
   const fetchImpl = (async (url: string, init: RequestInit) => {
-    const path = new URL(url).pathname, anon = !(init.headers as Record<string, string>).authorization;
-    calls.push(`${anon ? "anon" : "app"} ${path}`);
-    if (anon) return json(403, { message: "API rate limit exceeded" }, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 1800) });
-    return path === "/app" ? json(200, { id: 7, slug: "aiden" }) : json(200, { id: 5, permissions: {}, html_url: "", account: { login: "acme" } });
+    const path = new URL(url).pathname, auth = (init.headers as Record<string, string>).authorization;
+    calls.push(`${auth ? (auth === "Bearer ghs_app" ? "ghs" : "jwt") : "anon"} ${init.method} ${path}`);
+    if (!auth) return json(403, { message: "API rate limit exceeded" }, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset });
+    if (path === "/app") return json(200, { id: 7, slug: "aiden" });
+    if (path === "/app/installations") return json(200, [{ id: 5, permissions: {}, html_url: "", account: { login: "acme" } }]);
+    if (path.startsWith("/app/installations/5/access_tokens")) return json(201, { token: "ghs_app", expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+    if (path.startsWith("/repos/acme/repo/installation")) return json(200, { id: 5, permissions: { contents: "write" }, html_url: "", account: { login: "acme" } });
+    return json(200, { id: 99, login: "aiden[bot]" });
   }) as unknown as typeof fetch;
   try {
-    const app = gitHubApp({ dir, fetchImpl });
-    await expect(app.identity()).rejects.toThrow(/couldn't read its bot/);
-    expect((await app.installed("acme/repo"))?.id).toBe(5);
+    let clock = Date.now();
+    const app = gitHubApp({ dir, fetchImpl, now: () => clock });
+    // The anonymous lookup is spent: identity() falls back to an installation token, so the bot is still read.
+    expect(await app.identity()).toMatchObject({ login: "aiden[bot]", botId: 99 });
+    expect(calls).toEqual(["jwt GET /app", "anon GET /users/aiden%5Bbot%5D", "jwt GET /app/installations", "jwt POST /app/installations/5/access_tokens", "ghs GET /users/aiden%5Bbot%5D"]);
+    // After the 10 minute identity cache expires the anonymous lookup is still spent: identity() reads as the installation
+    // (its cached token) and never the anonymous budget, so App writes (client.ts appActor) keep working until it resets.
+    clock += 11 * 60_000;
     const before = calls.length;
-    await expect(app.identity()).rejects.toThrow(/anonymous GitHub requests are rate limited until/);
-    expect(calls.length).toBe(before);
+    expect(await app.identity()).toMatchObject({ login: "aiden[bot]", botId: 99 });
+    expect(calls.slice(before)).toEqual(["jwt GET /app", "ghs GET /users/aiden%5Bbot%5D"]);
+    expect((await app.installed("acme/repo"))?.id).toBe(5);
+    expect(await app.token(5)).toBe("ghs_app");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
