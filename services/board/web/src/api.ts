@@ -118,6 +118,7 @@ export interface AdvancedFlowView {
   fields?: { secret: string; label: string; pattern: string; help?: string }[];
   console_url?: string;
   pair_url?: string;
+  pair?: "status";
   done: boolean;
 }
 

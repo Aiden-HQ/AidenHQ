@@ -38,7 +38,7 @@ export interface Config {
   internal?: { port: number; hosts: string[]; token: string };
   /** google-workspace-mcp's sign-in endpoints: off unless the token file exists. */
   google?: { url: string; token: string };
-  /** The channel-push module's board endpoints (PUSH_BOARD_TOKEN_FILE): off unless the token file exists. */
+  /** The channel-push module's board endpoints (the module's channel_push_pair_token, the board's pairing bearer): off unless the token file exists. */
   push?: { url: string; token: string };
   /** The modules' board.signins (config/points/board.json): each one whose `<id>_auth_token` is mounted. */
   signIns: SignInPoint[];
@@ -70,7 +70,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     lan: lanConfig(env),
     internal: internalConfig(env),
     google: signIn(env.GOOGLE_AUTH_TOKEN_FILE ?? "/run/secrets/google_auth_token", env.GOOGLE_WORKSPACE_URL ?? "http://google-workspace-mcp:8081"),
-    push: signIn(env.PUSH_BOARD_TOKEN_FILE ?? "/run/secrets/push_board_token", env.PUSH_URL ?? "http://push:8089"),
+    push: signIn(env.CHANNEL_PUSH_PAIR_TOKEN_FILE ?? `${env.BOARD_SECRETS_DIR ?? "/run/secrets"}/channel_push_pair_token`, env.PUSH_URL ?? "http://push:8089"),
     signIns: signInPoints(env.BOARD_POINTS_FILE ?? "/config/points/board.json", env.BOARD_SECRETS_DIR ?? "/run/secrets"),
     organisations: organisationPoints(env.BOARD_POINTS_FILE ?? "/config/points/board.json"),
     setupFlows: { flows: setupFlowPoints(env.BOARD_POINTS_FILE ?? "/config/points/board.json", env.BOARD_SECRETS_DIR ?? "/run/secrets") },
