@@ -273,8 +273,9 @@ export function createAdmin(d: Deps) {
     return only ? modelProvider(req, s, only, fail, again, all) : modelHome(s, fail ? err(fail.why) : "", all);
   };
   /** The switch in progress: this page refreshes until it is done (the kernel then restarts: the page waits through it). */
-  const switchPage = (s: AdminSession) => {
-    const st = d.model!.switchStatus(), x = st.to ? d.model!.signin(st.to) : undefined;
+  const switchPage = (s: AdminSession, target: string) => {
+    // A kernel that restarted after the commit starts with no switch in memory: the persisted provider says it went through.
+    const live = d.model!.switchStatus(), st = live.state === "idle" && target && d.model!.current() === target ? { state: "done" as const, to: target } : live, x = st.to ? d.model!.signin(st.to) : undefined;
     const head = `<meta http-equiv="refresh" content="${st.state === "done" ? 6 : 3}">`;
     const body = st.state === "failed" || st.state === "idle"
       ? `${err((st.blocked ?? ["The switch isn't running."]).join(" "))}<p><a class="b" href="/setup/model?switch=1">Back</a></p>`
@@ -484,7 +485,7 @@ export function createAdmin(d: Deps) {
           const m = d.model;
           if (req.method === "GET") {
             // `connect`: the state a vendor's callback came back with (only which message shows; the vault says what's true).
-            if (url.searchParams.get("switching") === "1") return send(res, 200, switchPage(s));
+            if (url.searchParams.get("switching") === "1") return send(res, 200, switchPage(s, url.searchParams.get("to") ?? ""));
             const n = m.notice(url.searchParams.get("connect") ?? "");
             if (n?.outcome.ok && m.ready() && !m.switching(n.id)) return redirect(res, welcome());
             const fail = n && !n.outcome.ok ? n.outcome : undefined;
@@ -499,7 +500,7 @@ export function createAdmin(d: Deps) {
           }
           if (action !== "complete") throw new Refusal(400, "finish, retry or complete");
           const r = await m.complete(id, { default: (f.get("default") ?? "").trim(), checker: (f.get("checker") ?? "").trim() }, f.get("ack") === "1");
-          return r.ok ? redirect(res, r.switching ? "/setup/model?switching=1" : welcome()) : send(res, 400, await modelPage(req, s, id, r, false, all));
+          return r.ok ? redirect(res, r.switching ? `/setup/model?switching=1&to=${encodeURIComponent(id)}` : welcome()) : send(res, 400, await modelPage(req, s, id, r, false, all));
         }
         case "GET /recovery-key": {
           if (!s.account.owner) throw new Refusal(403, "only the owner sees the recovery key");

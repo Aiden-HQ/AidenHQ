@@ -36,12 +36,13 @@ export function createModelStep(o: {
   const ready = (): boolean => {
     const s = o.gw.provider();
     const x = signin(s.provider);
-    return Boolean(s.ready) || Boolean(x && !confirms(x) && x.signedIn());
+    return Boolean(s.ready) || Boolean(x && !needsConfirm(x) && x.signedIn());
   };
   /** Choosing a provider other than the finished step's own: a switch. */
   const switching = (id: string) => ready() && o.gw.provider().provider !== id;
   /** A provider needs its picks confirmed (a plan's models are the account's own) and its privacy notice acknowledged before the step finishes; a switch always confirms. */
-  const confirms = (x: Signin) => adapter(x.id)?.billing === "plan" || Boolean(x.privacy) || switching(x.id);
+  const needsConfirm = (x: Signin) => adapter(x.id)?.billing === "plan" || Boolean(x.privacy);
+  const confirms = (x: Signin) => needsConfirm(x) || switching(x.id);
 
   async function suggest(id: string) {
     const a = adapter(id)!;

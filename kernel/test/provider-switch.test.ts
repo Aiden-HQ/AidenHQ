@@ -4,6 +4,9 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { createProviderSwitch } from "../src/provider-switch.ts";
 import { wakeParked } from "../src/parked.ts";
+import { swapsFor } from "../src/provider-switch.ts";
+import { createModelStep } from "../src/model-step.ts";
+import { readFileSync } from "node:fs";
 import type { Adapter } from "../src/gateway/providers.ts";
 import type { ProviderState } from "../sdk/src/provider.ts";
 
@@ -40,7 +43,7 @@ test("switch drops resumable sessions", async () => {
   assert.equal(r.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE session IS NOT NULL").get()!.n, 0);
   assert.equal(r.db.prepare("SELECT state FROM wakes WHERE key = 'w1'").get()!.state, "open");
   assert.equal(r.state().provider, "chatgpt");
-  assert.equal(r.sw.switching(), false);
+  assert.equal(r.sw.switching(), true); // admissions and checks stay held until the restart hands over
   await new Promise((ok) => setTimeout(ok, 600));
   assert.equal(r.log.at(-1), "restart");
 });
@@ -63,4 +66,20 @@ test("a plan pause's cut-off tasks wake once each", () => {
   const keys: string[] = [];
   assert.equal(wakeParked(db, (b) => keys.push(b.key), 1000), 1);
   assert.deepEqual(keys, ["resume:t2:cut"]); // t1 failed before the pause; t3 has a later job
+});
+
+test("the switch dialog lists the saved recipes the target swaps, from where compile puts them", async () => {
+  // compile writes the module's setting at the top of config/kernel/modules.json (`code_review`), and the kernel reads it there.
+  assert.match(readFileSync(new URL("../../scripts/modules.ts", import.meta.url), "utf8"), /\.\.\.\(enabled\.includes\("code-review"\) && settings\.code_review \? \{ code_review: settings\.code_review \} : \{\}\)/);
+  const setting = { repos: [{ repo: "acme/app", by_tier: { standard: { on_open: [{ engine: "codegenie", model: "~deepseek/deepseek-flash-latest", effort: "high", mandatory: true }] } } }] };
+  const lines = await swapsFor(setting, "chatgpt");
+  assert.ok(lines.some((l) => /^acme\/app standard on_open\[0\]: codegenie .* becomes codex · role:checker/.test(l)), lines.join("\n"));
+  assert.deepEqual(await swapsFor(setting, "openrouter"), []);
+});
+
+test("an OpenRouter install with no saved provider is ready once its key checks out (no recursion)", () => {
+  const x = { id: "openrouter", label: "OpenRouter", signedIn: () => true } as never;
+  const m = createModelStep({ signins: () => [x], adapters: () => [{ id: "openrouter", billing: "metered" } as never], gw: { provider: () => ({ provider: "openrouter", picks: {} }), setProvider() {}, paused: () => undefined, unpause() {} } });
+  assert.equal(m.ready(), true);
+  assert.equal(m.switching("openrouter"), false);
 });

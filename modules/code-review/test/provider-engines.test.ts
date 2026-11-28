@@ -22,3 +22,11 @@ test("recipe invalid on target is listed", () => {
   assert.ok(cl.repos[0]!.tiers.sensitive.on_open.every((x) => x.engine === "codex"));
   assert.ok(cl.swaps.some((w) => /claude-code/.test(w.from)));
 });
+
+test("a saved model id is checked against the provider's own family", () => {
+  const c = (model: string) => ({ engine: "codex", model, effort: "medium" });
+  assert.ok("error" in combo(c("gpt-6-luna"), "claude"));
+  assert.ok("error" in combo(c("sonnet"), "chatgpt"));
+  assert.ok("error" in combo(c("gpt-6-luna"), "openrouter"));
+  assert.ok(!("error" in combo(c("sonnet"), "claude")) && !("error" in combo(c("role:checker"), "chatgpt")));
+});

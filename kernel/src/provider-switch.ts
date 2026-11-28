@@ -59,7 +59,8 @@ export function createProviderSwitch(o: {
     const fail = (why: string) => { status = { state: "failed", to: next.provider, blocked: [why] }; o.log("provider switch gave up", { to: next.provider, why }); };
     if (!(await until(() => finite() === 0, drainMs))) return fail(`${finite()} job${finite() === 1 ? " is" : "s are"} still running. Try again when they finish.`);
     // Standing sessions end between turns: nothing in flight, or after a short wait whatever is.
-    await until(() => o.gw.inflight() === 0, 30_000);
+    // A session still answering is a turn not over: the switch waits for a quiet moment and gives up (the owner tries again) rather than cutting one off.
+    if (!(await until(() => o.gw.inflight() === 0, 5 * 60_000))) return fail("An agent is still answering. Try again in a minute.");
     for (const id of sessions()) o.stop(id);
     if (!(await until(() => sessions().length === 0 && finite() === 0, 60_000))) return fail("A session didn't end. Try again in a minute.");
     // One step: the sessions go, then the state is written (without the old provider's pause), then the next kernel starts.
@@ -86,10 +87,17 @@ export function createProviderSwitch(o: {
     /** What the switch dialog lists before it commits: the check alone. */
     check,
     status: (): SwitchStatus => status,
-    /** New admissions wait (admission's pause reads this). */
-    switching: () => status.state === "draining",
+    /** New admissions and checks wait, through the commit until the restart hands over (a new kernel starts idle). */
+    switching: () => status.state === "draining" || status.state === "done",
     /** At boot: a pause of kind switch that outlived its kernel (nothing probes it) is cleared. */
     recover() { if (o.gw.paused()?.kind === "switch") o.gw.unpause(); },
   };
 }
 export type ProviderSwitch = ReturnType<typeof createProviderSwitch>;
+
+/** The saved code review recipes (the compiled `code_review` setting) a target provider can't run, as the dialog lists them. */
+export async function swapsFor(raw: unknown, to: string): Promise<string[]> {
+  if (!raw) return [];
+  const { readConfig } = await import("../../modules/code-review/service/src/config.ts");
+  return readConfig(JSON.stringify(raw), to).swaps.map((w) => `${w.at}: ${w.from} becomes ${w.to}`);
+}

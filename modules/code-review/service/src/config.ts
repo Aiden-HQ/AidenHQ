@@ -125,12 +125,16 @@ export function combo(raw: unknown, provider?: string): Combo | { error: string 
   return why ? { error: why } : out;
 }
 
+/** What a plan's own model ids look like (the catalog is read live, so this is the family, not a list): another plan's id is a misfit. */
+const OWN_IDS: Record<string, RegExp> = { chatgpt: /^gpt-/, claude: /^(sonnet|opus|fable)$/ };
+
 /** Why a combo can't run on this provider (its engine, or an id from another provider's list), or undefined when it can. */
 export function misfit(c: Pick<Combo, "engine" | "model">, provider: string): string | undefined {
   const e = ENGINES[c.engine];
   if (!(e.providers as readonly string[]).includes(provider)) return `${c.engine} doesn't run on ${provider} (it runs on ${e.providers.join(" and ")})`;
   // A plan lists its own models by bare id (or a role): an OpenRouter id (vendor/name, or a ~alias) is another provider's.
-  if (provider !== "openrouter" && /[/~]/.test(c.model)) return `${c.model} is an OpenRouter model, not one of ${provider}'s`;
+  if (/^role:/.test(c.model)) return undefined;
+  if (provider === "openrouter" ? !/\//.test(c.model) : /[/~]/.test(c.model) || !(OWN_IDS[provider] ?? /./).test(c.model)) return `${c.model} isn't one of ${provider}'s models`;
 }
 
 /** The combo a provider runs where a saved one doesn't fit it: Codex on its checker model (the effort kept where the harness has it). */
