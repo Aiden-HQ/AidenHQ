@@ -173,7 +173,7 @@ function LibraryCard({ m, stage, onOpen }: { m: BrowseModule; stage?: Install; o
   const title = useNeedTitle();
   const missing = unmet(m);
   const action = stage ? (
-    <button className={`btn${STAGE_TONE[stage.state] === "failed" ? " danger" : ""}`} onClick={onOpen}>{STAGE_WORD[stage.state]}</button>
+    <button className={`btn lib-stage ${STAGE_TONE[stage.state]}`} onClick={onOpen} role="status">{STAGE_WORD[stage.state]}</button>
   ) : m.installed ? (
     <a className="btn" href={m.kind === "recipe" ? "#/tasks/scheduled" : `#/team/modules/${m.id}`}>{m.kind === "recipe" ? "Scheduled" : "Open"}</a>
   ) : missing.length ? (
@@ -195,7 +195,6 @@ function LibraryCard({ m, stage, onOpen }: { m: BrowseModule; stage?: Install; o
       <div className="ui-tile-foot">
         <span className="ui-tile-foot-text">{m.author ? `by ${m.author}` : m.tier === "official" ? "by AidenHQ" : m.marketplace}</span>
         <span className="ui-tile-action">
-          {stage && <span className={`lib-stage ${STAGE_TONE[stage.state]}`} role="status">{STAGE_WORD[stage.state]}</span>}
           {action}
         </span>
       </div>

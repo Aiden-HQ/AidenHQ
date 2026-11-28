@@ -11,7 +11,7 @@
 .lib-stage.working { color: var(--accent); }
 .lib-stage.done { color: var(--ok-text); }
 .lib-stage.failed { color: var(--bad-text); }
-.lib .ui-tile-action .btn.danger { border-color: color-mix(in srgb, var(--urgent) 40%, var(--border)); }
+.lib .ui-tile-action .btn.lib-stage.failed { border-color: color-mix(in srgb, var(--urgent) 40%, var(--border)); }
 
 /* The install dialog */
 .lib-dialog { display: grid; gap: 14px; min-width: 0; }
