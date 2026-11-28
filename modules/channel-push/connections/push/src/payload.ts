@@ -38,7 +38,7 @@ export function build(m: Message, badge: number, tokens?: Tokens): Payload | nul
     title: clip(m.head ? `${m.head.agent} · ${m.head.task}` : (TITLES[m.kind] ?? "Aiden"), 80),
     body: clip(text, 300),
     url: m.head ? `/#/t/${m.head.task}` : "/#/",
-    tag: `msg:${createHash("sha256").update(`${m.kind}\n${m.text}`).digest("hex").slice(0, 16)}`,
+    tag: `msg:${createHash("sha256").update(`${m.kind}\n${m.head?.task ?? ""}\n${m.text}`).digest("hex").slice(0, 16)}`,
     silent, badge,
   };
 }
