@@ -84,3 +84,32 @@ test("a test user that isn't a real, separate, once-named shared app is refused"
   bad({ email: "not an email", apps: ["roadmap"] });
   bad({ email: "canary@aidenhq.test", apps: ["roadmap"], extra: true });
 });
+
+test("cloudflare exposure: the board and sign-in hostnames are two ingress exceptions ahead of the gate's rules", () => {
+  const cf = { exposure: "cloudflare", board_hostname: "board.acme.com", admin_hostname: "signin.acme.com" };
+  const out = compile(mods, inst({ edge, ...cf }, [roadmap]));
+  assert.deepEqual(out.edge.cloudflared.ingress.slice(0, 3), [
+    { hostname: "board.acme.com", service: "http://127.0.0.1:3121", originRequest: { httpHostHeader: "board.acme.com" } },
+    { hostname: "signin.acme.com", service: "http://127.0.0.1:3120", originRequest: { httpHostHeader: "signin.acme.com" } },
+    { hostname: "roadmap.acme.com", service: GATE_SOCKET_URL, originRequest: { access: { required: true, teamName: "acme", audTag: ["aud-roadmap-0001"] } } },
+  ]);
+  checkIngress(out.edge.cloudflared, { exposure: "cloudflare" });
+  // apply's check: the portal rules only in cloudflare mode, and both together
+  assert.throws(() => checkIngress(out.edge.cloudflared), /only in cloudflare mode/);
+  assert.throws(() => checkIngress({ ...out.edge.cloudflared, ingress: out.edge.cloudflared.ingress.filter((r) => r.hostname !== "signin.acme.com") }, { exposure: "cloudflare" }), /together/);
+  const bad = structuredClone(out.edge.cloudflared);
+  bad.ingress[0].service = "http://127.0.0.1:3100";
+  assert.throws(() => checkIngress(bad, { exposure: "cloudflare" }), /the gate/);
+  // collisions with an app, My apps or (previews) a host under a shared one are refused; one hostname alone is too
+  assert.throws(() => compile(mods, inst({ edge, ...cf, board_hostname: "roadmap.acme.com" }, [roadmap])), /collides with the shared host/);
+  assert.throws(() => compile(mods, inst({ edge, ...cf, admin_hostname: "apps.acme.com" }, [roadmap])), /collides/);
+  assert.throws(() => compile(mods, inst({ edge: { ...edge, previews: true }, ...cf, admin_hostname: "pr-1.roadmap.acme.com" }, [roadmap])), /collides/);
+  assert.throws(() => compile(mods, inst({ edge, exposure: "cloudflare", board_hostname: "board.acme.com" }, [roadmap])), /set together/);
+  assert.throws(() => compile(mods, inst({ edge, ...cf, exposure: "public" }, [roadmap])), /exposure cloudflare/);
+});
+
+test("without board_hostname and admin_hostname the ingress is unchanged", () => {
+  const plain = compile(mods, inst({ edge }, [roadmap]));
+  const cf = compile(mods, inst({ edge, exposure: "cloudflare" }, [roadmap]));
+  assert.deepEqual(cf.edge.cloudflared, plain.edge.cloudflared);
+});

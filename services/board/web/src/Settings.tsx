@@ -4,7 +4,7 @@ import { SignInRequired, admin, api, type Session } from "./api";
 import { PoweredBy } from "./components";
 import { needsAttention, type ConnectionsData } from "./connections";
 import { useEvents } from "./events";
-import { askForNotifications, notificationsSupported } from "./notify";
+import { PhoneApp } from "./PhoneApp";
 import { ConnectionsPage, RowsSkeleton } from "./SettingsConnections";
 import { ADVANCED_SETTINGS, CATEGORIES, PAGE_SETTINGS, type Category } from "./settings-layout";
 import { SettingsCard, type RowOpts } from "./SettingsForm";
@@ -194,7 +194,7 @@ function Pane({ cat, data, conns, session, onSignIn, can, checking, check }: { c
         </Page>
       );
     case "notifications":
-      return <NotificationsPage rows={rows("notifications")} all={data.settings} conns={conns} />;
+      return <NotificationsPage rows={rows("notifications")} all={data.settings} conns={conns} owner={session?.account?.owner === true} onSignIn={onSignIn} />;
     case "autonomy":
       return <AutonomyPage data={data} card={card("autonomy", { autonomy: { sub: "How much of Tier 1 the AI reviewer decides.", labels: { off: "Off", tier0: "Tier 0", full: "Full" } } })} />;
     case "spend":
@@ -306,12 +306,11 @@ function OrderControl({ value, set, candidates, ready }: { value: string[]; set:
   );
 }
 
-function NotificationsPage({ rows, all, conns }: { rows: SettingRow[]; all: SettingRow[]; conns: ConnectionsData | null }) {
+function NotificationsPage({ rows, all, conns, owner, onSignIn }: { rows: SettingRow[]; all: SettingRow[]; conns: ConnectionsData | null; owner: boolean; onSignIn: () => void }) {
   // Each channel module's health says which of its channels have tokens (channel-telegram: telegram, voice; channel-slack: slack).
   const probes = (conns?.connections ?? []).filter((c) => c.name === "telegram" || c.name === "slack_live").map((c) => c.probe?.channels).filter(Boolean);
   const channels = probes.length ? (Object.assign({}, ...probes) as Record<string, boolean>) : undefined;
   const ready = (id: string) => (channels ? Boolean(channels[TRANSPORT_HEALTH[id] ?? id]) : undefined);
-  const [perm, setPerm] = useState(() => (notificationsSupported() ? Notification.permission : "unsupported"));
   const transports = rows.find((r) => r.key === "notify_transports");
   const candidates = [...new Set([...[transports?.default].flat(), ...[transports?.value].flat()].filter((x): x is string => typeof x === "string"))];
   const opts: Record<string, RowOpts> = {
@@ -322,22 +321,11 @@ function NotificationsPage({ rows, all, conns }: { rows: SettingRow[]; all: Sett
   };
   return (
     <Page title="Notifications" sub="Where Aiden and the agents reach you, and where you can tap approvals.">
+      <PhoneApp owner={owner} onSignIn={onSignIn} />
       <SettingsCard
         rows={rows}
         all={all}
         opts={opts}
-        lead={
-          <FieldRow
-            title="Browser alerts"
-            help={perm === "denied" ? "Blocked: allow notifications for this site in the browser's settings." : "A notification when something needs you, while the board is open."}
-          >
-            {perm === "default" ? (
-              <Button onClick={() => void askForNotifications().then(setPerm)}>Turn on</Button>
-            ) : (
-              <StatusDot tone={perm === "granted" ? "ok" : perm === "denied" ? "needs" : "idle"}>{perm === "granted" ? "On" : perm === "denied" ? "Blocked" : perm === "unsupported" ? "Not supported" : "Off"}</StatusDot>
-            )}
-          </FieldRow>
-        }
       />
     </Page>
   );

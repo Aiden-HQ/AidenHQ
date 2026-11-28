@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { openAccounts } from "../src/accounts.ts";
 import { createAdmin } from "../src/admin.ts";
 import { openRecords } from "../src/records.ts";
-import { authSecret, tailnetPeer } from "../src/auth-rules.ts";
+import { authSecret, cloudflarePeer, tailnetPeer } from "../src/auth-rules.ts";
 import { createChannels } from "../src/channels.ts";
 import { serve } from "./helpers.ts";
 
@@ -169,6 +169,12 @@ test("every kernel page refuses a frame (A7); unidentified guessing hits its cei
   assert.equal(tailnetPeer(req("198.51.100.4"), "admin"), "");
   assert.equal(tailnetPeer(req("127.0.0.1", { "x-aidenhq-edge": "forged" }), "admin"), "");
   assert.equal(tailnetPeer(req("127.0.0.1"), "signin"), "");
+  // cloudflared on loopback names the visitor in CF-Connecting-IP (exposure cloudflare): the admin listener only, from loopback only.
+  assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "198.51.100.4" }), "admin"), "198.51.100.4");
+  assert.equal(cloudflarePeer(req("198.51.100.9", { "cf-connecting-ip": "198.51.100.4" }), "admin"), "");
+  assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "198.51.100.4" }), "signin"), "");
+  assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "198.51.100.4", "x-aidenhq-edge": "x" }), "admin"), "");
+  assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "not-an-ip" }), "admin"), "");
 
   // An unidentified stranger (a forged client address and a forged tailnet login, both beside the front door's header):
   // stepped holds, then after 10 failures in the hour no unidentified sign-in for that email, right password or not.

@@ -217,8 +217,8 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
             </Step>
           )}
           {flow.pair_url && (
-            <Step n={n++} title="Pair" state={flow.paired ? "done" : secretsDone ? "open" : "wait"}>
-              {secretsDone ? <Pairing flow={flow} reload={reload} fail={fail} restartFor={restartFor} /> : <p className="setup-hint">Save the details above first.</p>}
+            <Step n={n++} title={flow.pair === "status" ? "Turn on a device" : "Pair"} state={flow.paired ? "done" : secretsDone ? "open" : "wait"}>
+              {secretsDone ? (flow.pair === "status" ? <div className="setup-actions"><p className={flow.paired ? "setup-ok-line" : "setup-hint"}>{flow.paired ? "A device is set up." : "No device yet."}</p><a className="btn primary" href="#/settings/notifications">{flow.paired ? "Phone app settings" : "Open Phone app settings"}</a></div> : <Pairing flow={flow} reload={reload} fail={fail} restartFor={restartFor} />) : <p className="setup-hint">Save the details above first.</p>}
             </Step>
           )}
           {error && (

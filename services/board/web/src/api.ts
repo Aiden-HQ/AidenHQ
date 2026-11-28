@@ -4,7 +4,7 @@ import type { ConnectionsData } from "./connections";
 import type { TimelineEntry } from "../../src/timeline";
 import type { Explanation } from "../../src/explain";
 import type { CatalogModel } from "../../src/model-catalog";
-import type { BrowseModule, GrantConnection, MarketplaceRow, NotifyTestResult, SavedView, TeammateQueue, TeammateReach, TeammateStart, TeammatesList, TrialView, ViewSpec, WorkCard } from "./types";
+import type { PushDevice, BrowseModule, GrantConnection, MarketplaceRow, NotifyTestResult, SavedView, TeammateQueue, TeammateReach, TeammateStart, TeammatesList, TrialView, ViewSpec, WorkCard } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown, answered?: Response): Promise<T> {
   const res = answered ?? await fetch(path, {
@@ -155,6 +155,7 @@ export interface SetupFlowView {
   signin?: string;
   connect_url?: string;
   pair_url?: string;
+  pair?: "status";
   console_url?: string;
   /** The exact redirect its sign-in sends (the steps' {redirect_url}): what a hand-made client must list. */
   redirect_url?: string;
@@ -353,7 +354,10 @@ export const api = {
   teammateQueue: () => call<TeammateQueue>("GET", "/api/teammates/queue"),
   setTeammateQueue: (q: TeammateQueue) => call<TeammateQueue>("PUT", "/api/teammates/queue", q),
   /** One fixed test card through one transport only; its answer as the transport gave it. */
-  notifyTest: (transport: "channel-telegram" | "slack") => call<NotifyTestResult>("POST", "/api/notify/test", { transport }),
+  push: () => call<{ key: string; devices: PushDevice[] }>("GET", "/api/push"),
+  pushAdd: (subscription: unknown, label: string) => call<{ id: string }>("POST", "/api/push", { subscription, label }),
+  pushRemove: (id: string) => call<unknown>("DELETE", `/api/push/${encodeURIComponent(id)}`),
+  notifyTest: (transport: "channel-telegram" | "slack" | "channel-push") => call<NotifyTestResult>("POST", "/api/notify/test", { transport }),
   modules: () => call<{ modules: ModuleRow[]; advisories: Advisory[] }>("GET", "/api/modules"),
   pages: () => call<{ pages: PageRow[] }>("GET", "/api/pages"),
   /** A module view's tool call (ModuleView.tsx): the module's JSON-RPC answer, `result` or `error`. */

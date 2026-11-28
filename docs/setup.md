@@ -563,7 +563,7 @@ pause the account on the gate's sign-in only, never on the board.
 Optional. Colleagues open a shared app at `https://<app>.<domain>` in a browser, signed in through the organisation's
 Cloudflare Access and identity provider (design: [design/access.md](design/access.md)). The VM keeps
 zero inbound ports: `cloudflared` dials out, and the gate (`modules/apps-platform/gate`, reached by `cloudflared` on its unix socket, and on `127.0.0.1:3130`) verifies every request
-before it reaches the app. The board and Paperclip are never reachable this way.
+before it reaches the app. Paperclip is never reachable this way. The board is, only in [exposure `cloudflare`](#the-board-through-the-tunnel-exposure-cloudflare).
 
 ### What the organisation's Cloudflare admins create
 
@@ -608,6 +608,16 @@ and `cloudflared` services; apply refuses any ingress rule that targets anything
 `tailscale serve` route: the owner opens it through Access like everyone else. No app may `connects` to a shared app.
 Adding `share` to an app that is already running doesn't redeploy it (only a new commit does): run `app_deploy <app>`
 once after the apply, so it stops taking anonymous tailnet callers (`AIDENHQ_ANONYMOUS`) before people reach it. A changed ingress recreates `cloudflared` on apply (a hash label on the service).
+
+### The board through the tunnel (exposure cloudflare)
+
+With the tunnel above made and `settings.edge` set, `sudo ops/setup.sh --unattended --exposure cloudflare` with
+`BOARD_HOSTNAME=board.<domain>` and `ADMIN_HOSTNAME=signin.<domain>` (environment or `--config`; a rerun reads the instance's
+`board_hostname` and `admin_hostname`) puts the board and its sign-in on the tunnel, behind password and authenticator, with no
+Cloudflare Access in front ([design/access.md](design/access.md#cloudflare-the-board-through-the-tunnel)). Setup writes both
+settings, `BOARD_LAN_HOSTS`, `BOARD_LAN_URL` and `AIDENHQ_ADMIN_URL`, and routes the two names to the tunnel; without your
+Cloudflare login on this host (`cloudflared tunnel login`) it prints the two `cloudflared tunnel route dns <UUID> <hostname>`
+commands to run yourself. Apply, then open `https://board.<domain>`. Switching back is a rerun with another `--exposure`.
 
 ### Accounts and sign-in mode
 

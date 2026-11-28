@@ -826,9 +826,11 @@ const manifest = async (app: string): Promise<Manifest> => {
 // The board's origins: its front door (BOARD_LAN_URL) and its loopback addresses (the SSH tunnel, local mode).
 const boardOrigins = env("AIDENHQ_BOARD_ORIGINS", [boardUrl?.origin, "http://localhost:3121", "http://127.0.0.1:3121"].filter(Boolean).join(",")).split(",").map((o) => o.trim()).filter(Boolean);
 const ttl = Number(env("AIDENHQ_LINK_TTL_HOURS", ""));
+// compile's config/exposure (settings.exposure): cloudflare makes the admin listener believe CF-Connecting-IP from cloudflared on loopback.
+const exposureNow = () => { try { return readFileSync(path.join(configDir, "exposure"), "utf8").trim(); } catch { return ""; } };
 const accounts = await import("./accounts.ts").then((a) => a.openAccounts({
   dataDir, hosts: [...adminHosts, ...signinHosts], origins: adminUrl ? [adminUrl.origin] : [], ...(adminUrl ? { adminUrl: adminUrl.origin } : {}), boardUrl: boardOrigins[0],
-  edgeSecret: () => secret("edge_board_secret"), gateSecret: () => secret("gate_board_secret"), gate: gateInfo,
+  edgeSecret: () => secret("edge_board_secret"), cloudflare: exposureNow() === "cloudflare", gateSecret: () => secret("gate_board_secret"), gate: gateInfo,
   // The gate's account map (compile makes it with settings.edge); without shared apps (no config/gate.json) there's no gate to tell.
   gateAccountsFile: path.join(dataDir, "gate", "accounts.json"),
   ...(ttl > 0 ? { linkTtlHours: ttl } : {}), // settings.owner_email (compile writes it to config/kernel/modules.json): the only email setup makes the owner's account.

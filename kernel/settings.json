@@ -58,6 +58,16 @@
     ],
     "doc": "How the board is reached, and so what the host firewall opens on the public interface (ops/vm/public-fw.sh): public = HTTPS on 443 (tcp 22, 443); tailscale = the tailnet (tcp 22, udp 41641); cloudflare = a Cloudflare tunnel, local = loopback through an SSH tunnel (tcp 22 only). Unset = tailscale; ops/setup.sh writes it. A change reaches the firewall when ops/vm/setup.sh runs again (root)."
   },
+  "board_hostname": {
+    "title": "Board hostname",
+    "doc": "Exposure cloudflare only: the board's own hostname on the Cloudflare tunnel (for example board.example.com), behind board sign-in (password and authenticator) with no Cloudflare Access in front, the same exposure as public mode. Needs settings.edge (the tunnel) and admin_hostname. Setup asks for it (ops/setup.sh) and routes its DNS to the tunnel; scripts/edge.ts adds the ingress rule to 127.0.0.1:3121 and refuses a hostname an app or My apps already uses.",
+    "install": true
+  },
+  "admin_hostname": {
+    "title": "Sign-in hostname",
+    "doc": "Exposure cloudflare only: the hostname of the kernel's admin sign-in listener on the tunnel (for example signin.example.com), because board sign-in hands off to it. Set with board_hostname; scripts/edge.ts routes it to 127.0.0.1:3120.",
+    "install": true
+  },
   "quiet_start": {
     "title": "Quiet start",
     "default": "off",
