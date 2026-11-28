@@ -802,7 +802,13 @@ export interface SettingRow {
   doc?: string;
   /** What the running system reads now, where the board can see it (grants table, gateway, its own environment). */
   live?: string;
-  switch: boolean;
+  /** Written once at install: the board never shows it. */
+  install?: boolean;
+  /** A number's declared range (src/number-setting.ts): checked before filing, as compile does. */
+  min?: number;
+  max?: number;
+  whole?: boolean;
+  exclusiveMin?: boolean;
   /** `url`: a URL input, checked like the compiler does (src/url-setting.ts), against `host` when set. */
   type?: string;
   host?: string;
@@ -843,7 +849,8 @@ export interface AgentSettings {
 }
 export interface SettingsData {
   compiled: boolean;
-  owner: { name: string | null };
+  /** `account`: the signed-in admin's own account (its real sign-in email), when the board knows it. */
+  owner: { name: string | null; account?: { email: string; name?: string } };
   instance: { product: string | null; instance: string | null; lastChangeAt: string | null; boardTimezone: string; node: string };
   settings: SettingRow[];
   agents: AgentSettings[];

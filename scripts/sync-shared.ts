@@ -27,6 +27,7 @@
 //   kernel/sdk/src/agent-paused.ts   the one paused rule (lifecycle holds), in the board, the Telegram channel and the Fleet Steward
 //   services/shared/reason-codes.ts  reason codes on approvals and refusals, in the board
 //   services/shared/url-setting.ts   the URL setting check, in the board (the compiler imports the original)
+//   services/shared/number-setting.ts  a number setting's declared range, in the board (the compiler and kernel import the original)
 //   modules/apps-platform/design-system/      the design system, in the app starter and the agent computers
 //   modules/apps-platform/starter/      the app starter, in the agent computers (a whole folder: SHARED_DIRS)
 //   modules/design/eval/                the UI review's regression set, in the agent computers (/opt/aidenhq/design-eval)
@@ -157,6 +158,8 @@ export function sharedCopies(root = repo) {
   "kernel/sdk/src/task-state-types.ts": ["services/board/src/aidenhq-sdk/task-state-types.ts"],
   "services/shared/reason-codes.ts": ["services/board/src/reason-codes.ts"],
   "services/shared/url-setting.ts": ["services/board/src/url-setting.ts"],
+  // A number setting's declared range (min, max, whole, exclusiveMin): compile, the board and the kernel's change check.
+  "services/shared/number-setting.ts": ["services/board/src/number-setting.ts"],
   // A teammate's name and kit face: one rule for compile, the board and the kernel (docs/configuration.md "teammate").
   "services/shared/teammate-name.ts": ["services/board/src/teammate-name.ts"],
   "services/shared/face-kit.ts": ["services/board/src/face-kit.ts"],

@@ -1564,6 +1564,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
       const v = recurringView(rec, r, timeFormat());
       return [{ agent, title: r.title, task: r.title.replace(ROUTINE_PREFIX, ""), summary: v.summary, paused: v.paused, zone: r.triggers?.find((t) => t.kind === "schedule" && t.label === "repeats")?.timezone ?? undefined, ...(v.nextRun ? { next: v.nextRun } : {}) }];
     });
+    // The signed-in owner's own account: the Profile page shows its sign-in email, never the settings value as a login.
+    const account = perRequest.getStore()?.session?.accountId;
+    const me = account && opts.accounts ? (await opts.accounts.names().catch(() => [])).find((a) => a.id === account) : undefined;
     const view = settingsView({
       ...readSources(settingsFiles()),
       live: byKey,
@@ -1571,10 +1574,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
       boardTimezone: opts.timezone,
       pendingApprovals: pending.length,
       updates: readUpdates(join(dirname(process.env.AIDENHQ_GENERATIONS_FILE ?? "/generations/generations.jsonl"), "updates.json")),
+      ...(me ? { ownerAccount: { email: me.email, ...(me.name ? { name: me.name } : {}) } } : {}),
     });
-    // A setting its own module's Fleet page lists (board.pages settings) is edited there alone: the generic screens leave it off.
+    // A setting a module's Fleet page lists (board.pages settings) is edited there alone: the generic screens leave it off.
     const pages = opts.views?.pages() ?? [];
-    return { ...view, settings: view.settings.map((x) => { const p = pages.find((pg) => pg.module === x.module && (pg.settings ?? []).includes(x.key)); return p ? { ...x, page: p.id } : x; }) };
+    return { ...view, settings: view.settings.map((x) => { const p = pages.find((pg) => (pg.settings ?? []).includes(x.key)); return p ? { ...x, page: p.id } : x; }) };
   }
 
   // Each HTTP connection's /healthz, asked at most every 20 s (the page polls); when it last answered ok, since the board started.

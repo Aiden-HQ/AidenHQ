@@ -24,6 +24,13 @@ is one; no fragment; no query parameter whose name looks like a credential (`tok
 `auth`, `code`, `session`, `credential`). Other query parameters stay allowed. The board's check is the owner's feedback; the
 compiler's is the last gate.
 
+## The number check (`services/shared/number-setting.ts`, one copy for the board, the kernel and the compiler)
+
+A number setting may declare `min` and `max` (inclusive), `exclusiveMin` (strictly above `min`: the spend limits, above 0) and
+`whole` (no fraction: `computers_max`). The board's card checks a value before Save, the kernel's change check refuses it, and
+compile refuses it as the last gate, all through this one function: a value the card lets through never fails the apply. A
+number setting that declares none is any finite number (and, as before, not below 0).
+
 ## The path
 
 1. The owner (a signed-in admin) presses Save or Change. `POST /api/settings/change` takes a typed change: `setting`

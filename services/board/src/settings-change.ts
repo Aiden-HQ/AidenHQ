@@ -7,6 +7,7 @@ import type { Approval } from "./records.js";
 import { HEARTBEAT_HOURS, HEARTBEAT_TOOLS, type Compiled } from "./settings.js";
 import { EFFORTS, compiledEngine } from "./board.js";
 import { urlSettingProblem } from "./url-setting.js";
+import { hasBounds, numberProblem } from "./number-setting.js";
 import { teammateNameProblem } from "./teammate-name.js";
 
 const KEY = z.string().regex(/^[a-z][a-z0-9_]{0,60}$/);
@@ -61,7 +62,7 @@ interface Catalog {
   pinned?: string;
   /** Listed in instance.yaml modules: (an enabled module that isn't chosen is on as a dependency). */
   chosen?: boolean;
-  settings?: Record<string, { default?: unknown; values?: unknown[]; type?: string; host?: string; pattern?: string; entry?: string }>;
+  settings?: Record<string, { default?: unknown; values?: unknown[]; type?: string; host?: string; pattern?: string; entry?: string; min?: number; max?: number; whole?: boolean; exclusiveMin?: boolean }>;
 }
 
 export class ChangeRefused extends Error {}
@@ -165,6 +166,13 @@ export function checkChange(ch: Change, compiled: Compiled | null, catalog: Cata
     }
     // `pattern` (anchored, module.yaml): the shape of a text value; empty clears a single value, and `[]` empties a list. A list's
     // entries are each checked, an empty one included (compile refuses it, so it could never be saved).
+    // A number's declared range (compile checks it too): refused here, before filing, with the same words the card shows.
+    // A declared number that arrives as text (a card or an agent sending "5") is refused here as not a number, never skipped:
+    // compile would fail it, and the change would fail after the owner's Save.
+    if (def && hasBounds(def)) {
+      const problem = numberProblem(ch.value, def);
+      if (problem) throw new ChangeRefused(`${ch.key} must be ${problem}`);
+    }
     const shape = def?.pattern ? new RegExp(def.pattern) : undefined;
     const list = Array.isArray(ch.value);
     if (shape && each.some((v) => !(v === "" && !list) && !shape.test(String(v)))) throw new ChangeRefused(`${ch.key} must match ${def!.pattern}`);
