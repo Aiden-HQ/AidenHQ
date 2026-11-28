@@ -21,6 +21,8 @@
 .setup-steps > :first-child { margin-top: 0; }
 .setup-steps > :last-child { margin-bottom: 0; }
 .setup-steps li + li { margin-top: 6px; }
+.setup-steps li.setup-hit { margin-left: -8px; padding: 4px 8px; border-radius: var(--radius-md); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
+.setup-steps a.setup-link-btn { display: inline-flex; padding: 2px 10px; font-weight: 600; text-decoration: none; }
 .setup-field { display: grid; gap: 5px; font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
 .setup-field input { padding: 8px 10px; border-radius: var(--radius-md); border: 1px solid var(--border-strong); background: var(--surface-2); font-size: var(--text-body); font-weight: 400; color: var(--text); outline: none; }
 .setup-field input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }

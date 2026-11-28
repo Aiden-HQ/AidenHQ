@@ -103,11 +103,15 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
       setOrg(mine.find((x) => x.id === o?.applied[flow.module])?.name ?? null);
       setOrgListed(mine.length > 0);
       const domain = s?.account?.email.split("@")[1]?.toLowerCase();
-      const pick = (mine.some((x) => x.id === o?.suggested) ? allWays?.find((w) => w.organisation)?.id : undefined) ?? allWays?.find((w) => domain && w.domains?.includes(domain))?.id ?? null;
+      const pick = (mine.some((x) => x.id === o?.suggested) ? allWays?.find((w) => w.organisation)?.id : undefined) ?? allWays?.find((w) => domain && w.domains?.includes(domain))?.id ?? allWays?.find((w) => w.fallback)?.id ?? null;
       setSuggested(pick);
       setWayId((cur) => cur ?? pick);
     });
   }, [flow.module, allWays]);
+  useEffect(() => {
+    window.addEventListener("hashchange", focusStep);
+    return () => window.removeEventListener("hashchange", focusStep);
+  }, []);
   const ways = allWays?.filter((w) => !w.organisation || orgListed);
   const way = ways?.find((w) => w.id === wayId);
   const viaOrg = org !== null && !ownApp && fields.length > 0 && secretsDone;
@@ -200,6 +204,7 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
           )}
           {connect && (
             <Step n={n++} title="Connect" state={flow.signedIn ? "done" : secretsDone ? "open" : "wait"}>
+              {flow.before_connect && !flow.signedIn && <Steps text={fill(flow.before_connect)} />}
               {flow.signedIn ? (
                 <div className="setup-actions setup-paired">
                   <p className="setup-ok-line">Connected.</p>
@@ -365,12 +370,34 @@ function copy(el: HTMLElement, text: string, button: HTMLButtonElement) {
   else select();
 }
 
-/** The flow's steps, with a copy button after each inline code span (an address or value to paste elsewhere). */
+/** Scrolls to the step a link or an error named (`#/setup/<module>?step=<id>`) and marks it until the next one. */
+function focusStep() {
+  const id = new URLSearchParams(location.hash.split("?")[1] ?? "").get("step");
+  document.querySelector(".setup-hit")?.classList.remove("setup-hit");
+  const li = id ? document.getElementById(`step-${id}`) : null;
+  li?.classList.add("setup-hit");
+  li?.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+/**
+ * The flow's steps, with a copy button after each inline code span (an address or value to paste elsewhere). A list item that
+ * starts with `{#id}` is a named step (links and errors point at it; the id isn't shown) and its first link is a button.
+ */
 export function Steps({ text }: { text: string }) {
   const el = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const root = el.current;
     if (!root) return;
+    for (const li of root.querySelectorAll<HTMLElement>("li")) {
+      const first = document.createTreeWalker(li, NodeFilter.SHOW_TEXT).nextNode();
+      const m = first ? /^\{#([a-z][a-z0-9_]*)\}\s*/.exec(first.textContent ?? "") : null;
+      if (!m) continue;
+      first!.textContent = (first!.textContent ?? "").slice(m[0].length);
+      li.id = `step-${m[1]}`;
+      const link = li.querySelector<HTMLAnchorElement>("a");
+      if (link?.href.startsWith("https://")) link.className = "btn setup-link-btn";
+    }
+    focusStep();
     for (const code of root.querySelectorAll<HTMLElement>(":not(pre) > code")) {
       if (code.nextElementSibling?.classList.contains("setup-copy")) continue;
       const b = document.createElement("button");
