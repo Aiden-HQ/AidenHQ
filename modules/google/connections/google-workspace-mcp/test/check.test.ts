@@ -18,6 +18,12 @@ describe("checkGoogle (the board's Test)", () => {
     const off = await checkGoogle(reads({ gmailSearch: async () => { throw new Error("Gmail API has not been used in project 123 before or it is disabled") } }), undefined, "123456-abc.apps.googleusercontent.com");
     expect(off).toMatchObject({ ok: false, redo: { step: "enable", link: expect.stringMatching(/apiid=calendar-json\.googleapis\.com,drive\.googleapis\.com,gmail\.googleapis\.com,docs\.googleapis\.com&project=123456$/) } });
   });
+
+  it("an API that is off is read before the sign-in: Google's 403 arrives as a GoogleAuthError, and is not a reconnect", async () => {
+    const off = await checkGoogle(reads({ recentFiles: async () => { throw new GoogleAuthError("Google API 403: Drive API has not been used in project 123 before or it is disabled", false) } }), undefined, "123456-abc.apps.googleusercontent.com");
+    expect(off).toMatchObject({ ok: false, redo: { step: "enable" }, message: expect.stringContaining("Drive didn't answer") });
+    expect(off).not.toHaveProperty("fix");
+  });
 });
 
 describe("toolFailure (what a tool answers when it can't serve)", () => {

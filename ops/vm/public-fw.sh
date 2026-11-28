@@ -28,9 +28,19 @@ fi
 IF="${PUBLIC_IF:?set PUBLIC_IF to the public interface}"
 [[ "$IF" =~ ^[A-Za-z0-9_.@-]+$ ]] || { echo "PUBLIC_IF '$IF' is not an interface name" >&2; exit 2; }
 
+# Is the module door served? The compiled flag (config/module-door) says so, or the live Caddyfile still has its 8447 site: a
+# rollback to a product from before the flag restores that site but writes no flag, and the door must stay reachable there.
+door_served() {
+  local flag="${DOOR_FILE:-}"
+  if [ -n "$flag" ] && [ -f "$flag" ] && [ ! -L "$flag" ] && [ "$(timeout 2 head -c 8 "$flag" 2>/dev/null | tr -d '[:space:]')" = open ]; then return 0; fi
+  [ -n "$flag" ] || return 1
+  local caddy; caddy="$(dirname "$flag")/Caddyfile"
+  [ -f "$caddy" ] && [ ! -L "$caddy" ] && timeout 2 grep -qE '^https://[^[:space:]]+:8447[[:space:]]*\{' "$caddy" 2>/dev/null
+}
+
 mode="${EXPOSURE:-tailscale}"
 case "$mode" in
-  public) open="tcp/22 tcp/443 tcp/8446"; { [ -f "${DOOR_FILE:-}" ] && [ ! -L "${DOOR_FILE:-}" ] && [ "$(timeout 2 head -c 8 "$DOOR_FILE" 2>/dev/null | tr -d '[:space:]')" = open ]; } && open+=" tcp/8447" ;;
+  public) open="tcp/22 tcp/443 tcp/8446"; door_served && open+=" tcp/8447" ;;
   tailscale) open="tcp/22 udp/41641" ;;
   cloudflare|local) open="tcp/22" ;;
   *) echo "EXPOSURE '$mode' is not public, tailscale, cloudflare or local: SSH only" >&2; mode=unknown; open="tcp/22" ;;

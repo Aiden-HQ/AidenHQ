@@ -123,11 +123,14 @@ export async function checkGoogle(ws: Readable | undefined, err?: unknown, clien
   const results = await Promise.all(Object.entries(reads).map(async ([name, read]) => read().then(() => ({ name }), (e: unknown) => ({ name, e }))));
   const failed = results.flatMap((r) => ("e" in r ? [{ name: r.name, e: r.e as Error }] : []));
   if (!failed.length) return { ok: true, detail: "Calendar, Gmail and Drive answered." };
-  if (failed.some((f) => f.e instanceof GoogleAuthError)) return { ok: false, message: "Google no longer accepts the sign-in.", fix: "Reconnect" };
-  const off = failed.some((f) => apiNotEnabled(f.e.message));
   const said = failed.map((f) => `${f.name} didn't answer: ${f.e.message.slice(0, 160)}`).join(" ");
   const answered = results.filter((r) => !("e" in r)).map((r) => r.name);
-  return { ok: false, message: `${answered.length ? `${answered.join(" and ")} answered. ` : ""}${said}`, ...(off ? { redo: enableRedo(clientId) } : {}) };
+  const message = `${answered.length ? `${answered.join(" and ")} answered. ` : ""}${said}`;
+  // A disabled API answers 403, which the client wraps in a GoogleAuthError (google.ts): the API being off is read first, or the
+  // owner is told to reconnect for a sign-in that is fine.
+  if (failed.some((f) => apiNotEnabled(f.e.message))) return { ok: false, message, redo: enableRedo(clientId) };
+  if (failed.some((f) => f.e instanceof GoogleAuthError)) return { ok: false, message: "Google no longer accepts the sign-in.", fix: "Reconnect" };
+  return { ok: false, message };
 }
 
 export function loadAccounts(path: string): { primary: string; accounts: Map<string, StoredCredentials> } {

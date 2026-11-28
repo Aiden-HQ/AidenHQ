@@ -88,10 +88,14 @@ export class ScopeUnproven extends Error {}
 
 /** What a bot token and an app-level token prove: they are one app (bots.info names the bot's app, which needs the bot scope
  * users:read that the app's manifest adds: an app made before needs "Update your bot app" and a reinstall), in the workspace
- * auth.test names. A mismatch names which token is from which app; an unproven pair is refused, never assumed. */
+ * auth.test names, and the app-level token itself works (apps.connections.open, its scope connections:write): a token Slack has
+ * revoked still names its app, so the id alone would let a dead one through. A mismatch names which token is from which app; an
+ * unproven pair is refused, never assumed. */
 export async function proveApp(slack: Slack, p: { app_token: string; bot_token: string }): Promise<{ app_id: string; team_id: string; bot_user: string; handle: string }> {
   const app_id = appIdOf(p.app_token);
   if (!app_id) throw new Error("the app-level token isn't an app's (xapp-1-<app id>-…)");
+  // The app-level token's own proof, with itself: a revoked or wrongly scoped one is refused here, before a code is made.
+  await slack("apps.connections.open", p.app_token).catch((e: Error) => { throw new Error(`Slack didn't accept the app-level token (${e.message}): make a new one on the app's Basic Information page, App-Level Tokens, with the scope connections:write`); });
   const auth = await slack("auth.test", p.bot_token).catch((e: Error) => { throw new Error(`Slack didn't accept the bot token (${e.message})`); });
   const bot = await slack("bots.info", p.bot_token, { bot: String(auth.bot_id ?? "") }).then((r) => r.bot as { app_id?: string } | undefined, (e: Error) => { throw /missing_scope/.test(e.message) ? new ScopeUnproven("can't tell whether the two tokens are one app: update and reinstall your Slack app (Update my app on the Slack setup page adds the bot scope users:read)") : new Error( `Slack didn't name the bot's app (${e.message})`); });
   if (!bot?.app_id) throw new Error("Slack didn't name the bot's app, so the two tokens can't be matched");

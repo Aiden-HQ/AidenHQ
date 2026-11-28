@@ -83,9 +83,11 @@ origin: `ssh -N -L 3121:... -L 3120:... -L 3130:127.0.0.1:3130 <host>`.
 
 One predicate decides whether 8447 exists: `hasFrontDoor` (`scripts/edge.ts`), true when gate.json has a `door: true` host on that port.
 Compile uses it for Caddy's 8447 site and writes it as `config/module-door` (`open` or `closed`, rewritten only when it changes).
-The root-owned public firewall reads that file (`DOOR_FILE` in `/etc/default/aidenhq-public-fw`) and
-`aidenhq-public-fw.path` runs the firewall again when it changes (`aidenhq-public-fw.service` is `RemainAfterExit`, so a plain
-start would do nothing); apply's `host-serve.ts` reads it for `tailscale serve`. Remove the last module that shares with no host and 8447
+The root-owned public firewall reads that file (`DOOR_FILE` in `/etc/default/aidenhq-public-fw`), and also opens 8447 when the
+checkout's Caddyfile still has its 8447 site: a rollback to a generation from before the flag restores that site but writes no flag,
+and the door it serves must stay reachable. `aidenhq-public-fw.path` runs the firewall again when the flag changes
+(`aidenhq-public-fw.service` is `RemainAfterExit`, so a plain start would do nothing); apply's `host-serve.ts` reads the flag for
+`tailscale serve`. Remove the last module that shares with no host and 8447
 closes in all three at the next apply (the firewall unit and its path unit are root-owned and installed only by `ops/vm/setup.sh`, so
 an existing public host gets them when the installer is rerun, as every upgrade does, or `sudo bash ops/vm/setup.sh`: until then the
 installed firewall keeps 8447 open and apply prints a notice). An active host `ufw` is the exception: it keeps 8447 allowed (nothing listens there without a door).

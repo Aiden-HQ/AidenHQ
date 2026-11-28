@@ -220,11 +220,18 @@ describe("reply as the agent", () => {
 
 describe("the instance's two tokens", () => {
   const pair = { app_token: XAPP("A0THISAP"), bot_token: XOXB("1111111111-2222222222") };
-  const slack = (app: string): Slack => async (method) => (method === "auth.test" ? { user_id: BOT, user: "aiden-acme", team_id: "T0TEAM01", bot_id: "B0BOT" } : { bot: { app_id: app } });
+  const slack = (app: string, appTokenWorks = true): Slack => async (method, token) => {
+    if (method === "apps.connections.open") { if (!appTokenWorks) throw new Error("invalid_auth"); return { url: "wss://example" }; }
+    if (method === "auth.test") return { user_id: BOT, user: "aiden-acme", team_id: "T0TEAM01", bot_id: "B0BOT" };
+    return { bot: { app_id: app } };
+  };
   it("one app: the bot's handle and workspace come back for the DM link", async () => {
     expect(await proveApp(slack("A0THISAP"), pair)).toEqual({ app_id: "A0THISAP", team_id: "T0TEAM01", bot_user: BOT, handle: "aiden-acme" });
   });
   it("a bot token from another app names which token is from which app and workspace", async () => {
     await expect(proveApp(slack("A0OTHERA"), pair)).rejects.toThrow(/bot token is from app A0OTHERA \(workspace T0TEAM01\), the app-level token from app A0THISAP/);
+  });
+  it("a revoked app-level token is refused even though it still names a valid app", async () => {
+    await expect(proveApp(slack("A0THISAP", false), pair)).rejects.toThrow(/app-level token \(invalid_auth\): make a new one .* connections:write/);
   });
 });
