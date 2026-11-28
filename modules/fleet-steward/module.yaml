@@ -26,7 +26,6 @@ agents:
   fleet-steward:
     skills: [ fleet-steward.agent-review, fleet-steward.fleet-check, fleet-steward.fleet-digest, fleet-steward.fleet-review, fleet-steward.handbook-prune, fleet-steward.knowledge-daily, fleet-steward.knowledge-lint, fleet-steward.review-digest, fleet-steward.route-security-fix, fleet-steward.routing-review, tasks.delegate-work, tasks.owner-triage ]
     department: platform
-    model: ~deepseek/deepseek-flash-latest
     reasoning_effort: high
     timeout_sec: 1800
     # It reads every agent's private data and untrusted text (notes, task text, handbooks) and needs nothing from the web.

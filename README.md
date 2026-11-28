@@ -57,8 +57,9 @@ install: HTTPS on the server's public IP behind password and TOTP (the default o
 
 ## Models and cost
 
-Agents run on [OpenRouter](https://openrouter.ai) models, set per agent in each `module.yaml` (an instance can
-override them):
+Agents run on the instance's model provider (OpenRouter by default, `modules/models-openrouter`). An agent without its own
+`model:` runs the provider's default; a model may also be a role (`role:default`, `role:checker`, `role:advisor`). On
+OpenRouter the defaults are (an instance can override them):
 
 | Role | Default model |
 |---|---|
@@ -70,7 +71,7 @@ override them):
 | Engineers (coding jobs in agent computers) | `~deepseek/deepseek-flash-latest`, with a picker of others in `modules/engineering/module.yaml` |
 | AI reviewer (Tier 1 approvals) and grader | `~openai/gpt-luna-latest` (medium effort), or `~deepseek/deepseek-flash-latest` (high) for an OpenAI-family requester: never the requesting model's family |
 
-`ops/setup.sh` creates one OpenRouter key per instance with a monthly limit (`OPENROUTER_LIMIT_USD`, default 100 USD).
+`ops/setup.sh` creates one OpenRouter key per instance with a monthly limit (`OPENROUTER_LIMIT_USD`, default 100 USD) when given a management key; with none, the setup page asks which provider to use.
 A new install also starts quiet (`docs/design/quiet-start.md`): scheduled routines and heartbeats wait until the owner
 turns them on, and every model call stops at the install's spend limit (`spend_day_usd` 50 USD a day, `spend_month_usd` 1000 USD a month; one task at `task_usd`, 20 USD) until the owner raises it. Typical daily
 spend: one owner's full fleet ran about $30-50 a day before cost tuning. Most agents run on DeepSeek Flash; the expensive

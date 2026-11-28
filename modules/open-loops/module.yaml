@@ -8,7 +8,6 @@ agents:
   open-loops:
     skills: [ tasks.delegate-work, tasks.owner-triage ]
     department: outreach
-    model: ~deepseek/deepseek-flash-latest
     reasoning_effort: high
     timeout_sec: 1800
     connections:

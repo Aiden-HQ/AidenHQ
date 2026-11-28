@@ -340,7 +340,7 @@ test("refs skip a refusing site, fall back to the starter for a dead kind, and k
   } finally { await site.close(); await starter.close(); }
 });
 
-// Review pipeline and fix-check (no Chrome): a fake OpenRouter-style server answers canned JSON per prompt (its first line names it).
+// Review pipeline and fix-check (no Chrome): a fake gateway (Responses events) answers canned JSON per prompt (its first line names it).
 
 const PNG = (n: number) => Buffer.concat([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"), Buffer.from(String(n))]);
 
@@ -352,15 +352,16 @@ async function fakeModel(answer: (name: string, text: string, images: string[], 
     let body = "";
     req.on("data", (d) => (body += d));
     req.on("end", () => {
-      const m = JSON.parse(body) as { messages: { role: string; content: unknown }[] };
-      const name = String(m.messages[0].content).split("\n")[0].replace(/^# /, "");
-      const parts = m.messages[1].content as { type: string; text?: string; image_url?: { url: string } }[];
-      const text = parts.find((p) => p.type === "text")?.text ?? "";
-      const images = parts.filter((p) => p.type === "image_url").map((p) => p.image_url!.url);
-      calls.push({ name, retry: m.messages.length > 2 });
+      const m = JSON.parse(body) as { instructions: string; input: { role: string; content: unknown }[] };
+      const name = String(m.instructions).split("\n")[0].replace(/^# /, "");
+      const parts = m.input[0].content as { type: string; text?: string; image_url?: string }[];
+      const text = parts.find((p) => p.type === "input_text")?.text ?? "";
+      const images = parts.filter((p) => p.type === "input_image").map((p) => p.image_url!);
+      calls.push({ name, retry: m.input.length > 1 });
       counts[name] = (counts[name] ?? 0) + 1;
       const out = answer(name, text, images, counts[name]);
-      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ choices: [{ message: { content: typeof out === "string" ? out : JSON.stringify(out) } }], usage: { cost: 0.01 } }));
+      const done = { type: "response.completed", response: { model: "m", output: [], usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } };
+      res.writeHead(200, { "content-type": "text/event-stream" }).end(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: typeof out === "string" ? out : JSON.stringify(out) })}\n\ndata: ${JSON.stringify(done)}\n\n`);
     });
   });
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));

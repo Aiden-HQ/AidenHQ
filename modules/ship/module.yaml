@@ -82,7 +82,6 @@ agents:
   ship:
     skills: []
     department: engineering
-    model: ~deepseek/deepseek-flash-latest
     reasoning_effort: high
     timeout_sec: 1200
     connections:

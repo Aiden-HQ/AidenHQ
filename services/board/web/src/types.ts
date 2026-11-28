@@ -511,7 +511,7 @@ export interface LedgerMetrics {
   cached: number;
   output: number;
   errors: number;
-  /** Calls cut off before their final usage: a kernel restart, a cut or usage-less stream (spend: what OpenRouter billed for them). */
+  /** Calls cut off before their final usage: a kernel restart, a cut or usage-less stream (spend: what the provider billed for them, or an estimate on a plan). */
   interrupted: number;
   /** Mean latency of ok calls that timed themselves. */
   ms: number | null;
@@ -533,7 +533,8 @@ export interface CostLedger {
     today: LedgerPeriod;
     week: LedgerPeriod;
     month: LedgerPeriod;
-    key: { error: string } | { today: number; month: number; limit: number | null; remaining: number | null; reset: string | null };
+    /** How the provider bills; "plan" means every figure is an estimate the user's plan pays. */
+    billing: "metered" | "plan" | null;
     limits: { day: { spent: number; cap: number }; month: { spent: number; cap: number } } | null;
     todayByAgent: { agentId: string; name: string; usd: number }[];
   };
@@ -547,7 +548,6 @@ export interface CostLedger {
 }
 export interface LedgerInsights {
   forecast: { projected: number | null; perDay: number | null; daysLeft: number; monthToDate: number; partialMonth: boolean };
-  coverage: { state: "accurate" | "gap" | "unverified" | "unavailable"; error: string | null; periods: { name: string; from: string; real: number; ledger: number; gap: number; share: number; state: "accurate" | "gap" | "partial" }[] };
   cache: { hit: number | null; cached: number; input: number; savedUsd: number | null };
   departments: (LedgerMetrics & { id: string; name: string; agents: number })[];
   tasks: {

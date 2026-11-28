@@ -1,7 +1,12 @@
 // The model gateway's logic (main.ts wires it to its listeners): who a call is for, the install's spend limit, the pass-through to
-// OpenRouter with what it billed tapped from the answer, and the ledger (kernel.db's calls) the cost reports read (costs.ts).
+// the active provider's adapter (providers.ts; data/kernel/provider.json) with what it billed tapped from the answer, and the
+// ledger (kernel.db's calls) the cost reports read (costs.ts). A caller may name a role (`role:default|checker|advisor|chat`)
+// instead of a model id: the active provider's pick for it. A route the adapter doesn't serve is a 400 `unsupported`
+// (embeddings go to another provider that serves them and is ready). The adapter classifies a vendor error before any retry:
+// `quota` and `auth` pause inference for the provider (one owner notice per pause; a probe every 5 minutes, or at the vendor's
+// reset time, unpauses it), `unavailable` is retried like a transient failure, the rest go to the caller at once.
 //
-// Routes (OpenRouter-compatible; the caller's "API key" is its own per-run credential, never the OpenRouter key):
+// Routes (OpenRouter-compatible; the caller's "API key" is its own per-run credential, never the provider's):
 //   POST /api/v1/responses | /api/v1/chat/completions            kind agent (or the service kind its credential fixes)
 //   POST /api/v1/messages         Anthropic's format (OpenRouter's Anthropic-compatible endpoint: Claude Code with ANTHROPIC_BASE_URL
 //                                 at the gateway's /api), the same limit, reservation and ledger. Only what a reservation prices goes
@@ -16,7 +21,9 @@
 //   GET /v1/spend/summary         (Bearer gateway_board_key) the install's spend against its limits, as the gateway counts it:
 //                                 {day, month, install: {day: {spent, cap}, month: {spent, cap}}, agents: [{agent_id, spent}]}:
 //                                 every granted agent and any other that spent today (the board's header and Costs tab)
-//   GET /v1/models/catalog        (Bearer gateway_board_key) the text models of OpenRouter's list the gateway already holds, for the
+//   GET /api/v1/provider          (any model credential) {provider, billing, roles, embeddings, state}: what each role resolves
+//                                 to, whether an embedding model is reachable, and ready | quota | auth
+//   GET /v1/models/catalog        (Bearer gateway_board_key) the text models of the active provider's list the gateway already holds, for the
 //                                 board's model picker: {models: [{id, name, provider, created, context, in, out, tools, reasoning}]}
 //   GET /api/v1/models?ids=a,b    (a job's or check's own credential) the same list for an engine to size its context window from:
 //                                 {object: "list", data: [{id, object: "model", context_length, max_completion_tokens}]}; an id the
@@ -35,7 +42,7 @@
 // CI, sources): the owner's day's and calendar month's real cost (midnight in settings.timezone) (config/gateway.json `install_day_usd` and
 // `install_month_usd`, from settings.spend_day_usd and spend_month_usd). A call goes ahead while what is spent is below both
 // (so one call can take a limit past it, never two in a row); its output is bounded to what the tighter limit's room buys at
-// the model's price on OpenRouter's own models list (prices.ts: the dearest tier it lists; an id it doesn't list is refused),
+// the model's price on the provider's own models list (its adapter's price: the dearest tier it lists; an id it doesn't list is refused),
 // never under MIN_OUTPUT, never over the model's ceiling. One transaction checks the limits and writes a `reserved` ledger row
 // holding the call's estimated input cost plus its granted output (output price x the bound it got), so calls in flight
 // count in full: concurrent calls share one room instead of each buying all of it. Settlement replaces the row's cost with what
@@ -57,9 +64,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { addDays, dayStart, ownerDay, ownerMonth, zone } from "../../sdk/src/owner-day.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
-import { CI_KIND, CI_PREFIX, ciBodyProblem, githubKeys, verifyGithubOidc } from "./ci.ts";
+import { CI_KIND, CI_PREFIX, ciBodyProblem, ciModels, githubKeys, verifyGithubOidc } from "./ci.ts";
 import { CALLS_KEPT_MS, costReports, costRollup, pruneCalls, type CostReport } from "./costs.ts";
-import { createPrices, type Price } from "./prices.ts";
+import { defaultState, providerFile, resolveRole, type Adapter, type ProviderState, type Route } from "./providers.ts";
+import { ProviderError, STATUS, type Price } from "../../sdk/src/provider.ts";
 import { MODEL_BODY_MAX, verifyToken } from "./token.ts";
 
 type Brand<T, B extends string> = T & { readonly __brand: B };
@@ -72,12 +80,14 @@ export type RunKey = Brand<string, "RunKey">;
 export type Caller = Brand<{
   runKey: RunKey; agentId: string | null; runId: string | null; issueId: string | null; perpetual: boolean; rev: string | null;
   kind: string; component: string; ci?: { repo: string; subject: string }; check?: { subject: string };
+  /** The chat lane's turn or the board's aside: a concurrency slot is kept for it. */
+  interactive?: boolean;
 }, "Caller">;
 type GatewayError = Error & { status?: number; type?: string; extra?: Record<string, unknown> };
 /** config/grants/grants.json `agents`, by Paperclip id (setup writes it). */
 type Grants = Record<string, { rev?: string; key?: string; profile?: string }>;
 /** config/gateway.json `ci` (compile writes it from the ci module's settings). */
-type CiConf = { orgs?: unknown; models?: unknown; review?: unknown; tiers?: Record<string, unknown> };
+type CiConf = { orgs?: unknown; review?: { model?: unknown; effort?: unknown }; tiers?: Record<string, unknown> };
 /** A run key's settled identity (the runs table), or the same fields resolved for one call. */
 type RunRow = { run_key: string; agent_id: string | null; run_id: string | null; issue_id: string | null; rev: string | null; perpetual: number; at: string };
 type RunIdentity = Pick<RunRow, "agent_id" | "run_id" | "issue_id" | "rev"> & { perpetual: number | boolean };
@@ -105,20 +115,6 @@ const SYSTEM: { source: string } & Record<string, string> = { reviewer: "AI revi
 const ROUTE = /^\/(?:(advisor|fanout)\/)?api\/v1\/(responses|chat\/completions|messages|embeddings)$/;
 const MAX_BODY = MODEL_BODY_MAX;
 /** The Anthropic-format body fields a call may carry (what Claude Code sends); any other is dropped before it goes upstream. */
-/** A breakpoint anywhere in a parsed body: a `cache_control` key holding an object (a tool schema's property of that name holds a schema too, but is rarely a caller's). Walked with an explicit stack: a body nested deeply enough to overflow a recursive walk must not throw here, between the spend reservation and its settlement. */
-export const marksCache = (body: unknown): boolean => {
-  const pending = [body];
-  while (pending.length) {
-    const v = pending.pop();
-    if (!v || typeof v !== "object") continue;
-    if (Array.isArray(v)) { for (const x of v) pending.push(x); continue; }
-    for (const [k, x] of Object.entries(v)) {
-      if (k === "cache_control" && !!x && typeof x === "object" && typeof (x as { type?: unknown }).type === "string") return true;
-      if (x && typeof x === "object") pending.push(x);
-    }
-  }
-  return false;
-};
 const MESSAGE_FIELDS = new Set(["model", "messages", "system", "tools", "tool_choice", "metadata", "max_tokens", "thinking", "context_management", "output_config", "stream", "stop_sequences", "temperature", "top_p", "top_k", "provider", "cache_control"]);
 /** The anthropic-beta values passed upstream (Claude Code's; none changes the price); any other is dropped. */
 const ANTHROPIC_BETAS = new Set(["interleaved-thinking-2025-05-14", "context-management-2025-06-27", "claude-code-20250219", "mid-conversation-tool-changes-2026-07-01", "thinking-token-count-2026-05-13", "effort-2025-11-24", "thinking-display-updates-2026-08-18"]);
@@ -364,12 +360,12 @@ function opening(data: string): boolean {
  * (a finish event without final usage included: what it billed is unknown); undefined for an answer with final usage. `[DONE]` is only the transport's end, never a finish.
  * Never model text: the reason is safe to log.
  */
-export function usageTap(sse: boolean): { feed(text: string): void; done(): Usage | undefined; failure(): { reason: string; inBand: boolean } | undefined } {
-  let tail = "", body = "", event: string[] = [], held = 0, last = "none", error: string | undefined, finished = false, final = false, found: (Answer & { usage: UsageBlock }) | undefined;
+export function usageTap(sse: boolean): { feed(text: string): void; done(): Usage | undefined; failure(): { reason: string; inBand: boolean; data?: string } | undefined } {
+  let tail = "", body = "", event: string[] = [], held = 0, last = "none", error: string | undefined, errorData: string | undefined, finished = false, final = false, found: (Answer & { usage: UsageBlock }) | undefined;
   const line = (data: string) => {
     if (data !== "[DONE]") last = eventType(data) ?? "chunk";
     const err = streamError(data);
-    if (err) error ??= `error event: ${err.reason}`;
+    if (err && error === undefined) { error = `error event: ${err.reason}`; errorData = data; }
     else if (finishes(data)) finished = true;
     // Completed usage stays authoritative; an error event's usage is kept for billing only when the answer had none, and never counts as completion.
     if (err && final) return;
@@ -406,7 +402,7 @@ export function usageTap(sse: boolean): { feed(text: string): void; done(): Usag
     },
     failure() {
       if (final) return undefined;
-      return { reason: error ?? (finished ? `a finish without final usage; last event: ${last}` : `no usage or finish; last event: ${last}`), inBand: error !== undefined };
+      return { reason: error ?? (finished ? `a finish without final usage; last event: ${last}` : `no usage or finish; last event: ${last}`), inBand: error !== undefined, ...(errorData ? { data: errorData } : {}) };
     },
     done() {
       if (sse) { field(tail); field(""); tail = ""; } else take(body);
@@ -457,11 +453,20 @@ const FIRST_EVENT_MS = 10_000;
 /** A stream that ended before any output: incomplete, worth one more attempt. */
 const NO_OUTPUT = { reason: "ended before any output", transient: true };
 
+/** How often a paused provider is probed when the vendor names no reset time. */
+const PAUSE_PROBE_MS = 5 * 60_000;
+
 /**
  * The gateway: handle(req, res). `secret(name)` reads a secret file (fresh each time, so a rotation needs no restart);
- * `upstream` is OpenRouter's API base; Paperclip and the board's internal API as URLs.
+ * `adapters` are the providers (the first: an install's without provider.json); Paperclip and the board's internal API as URLs.
  */
-export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, asCaller, secret, upstream = "https://openrouter.ai/api/v1", modelsUrl = `${upstream}/models`, embeddingModelsUrl = `${upstream}/embeddings/models`, priceRetryMs, paperclipUrl, notifyOwner, tellDelegator, githubJwksUrl, appLogin = async () => undefined, jobLive = () => false, jobProfile = () => undefined, log = () => {}, now = Date.now, retryDelaysMs = RETRY_DELAYS_MS, cooldownMs = retryDelaysMs, streamIdleMs = 120_000, taskRetryMs = [500, 2_000] }: {
+export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, stateFile, adapters, onUnpause = () => {}, asCaller, secret, paperclipUrl, notifyOwner, tellDelegator, githubJwksUrl, appLogin = async () => undefined, jobLive = () => false, jobProfile = () => undefined, log = () => {}, now = Date.now, retryDelaysMs = RETRY_DELAYS_MS, cooldownMs = retryDelaysMs, streamIdleMs = 120_000, taskRetryMs = [500, 2_000] }: {
+  /** data/kernel/provider.json: the active provider, its picks and a pause. */
+  stateFile: string;
+  /** The provider modules' adapters, the default one first (providers.ts loadAdapters). */
+  adapters: Adapter[];
+  /** A paused provider's probe passed: parked work may go again. */
+  onUnpause?: () => void;
   /** Whether a kernel job (a job token's id) is still admitted or running: an ended job's token buys nothing. */
   jobLive?: (id: string) => boolean;
   /** A job's profile as frozen at its admission (its row's), never its agent's current grants. */
@@ -470,9 +475,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   appLogin?: () => Promise<string | undefined>;
   dbFile: string; legacyDbFile?: string; grantsFile: string; settingsFile: string;
   /** A module's model call for the agent whose tool call it serves (module token + caller assertion): that caller's own credential. */
-  asCaller?: (req: IncomingMessage) => Promise<string | undefined>; secret: (name: string) => string; upstream?: string; paperclipUrl?: string;
-  /** OpenRouter's public models list (prices.ts), and the waits between its fetches on a cold start. */
-  modelsUrl?: string; embeddingModelsUrl?: string; priceRetryMs?: number[];
+  asCaller?: (req: IncomingMessage) => Promise<string | undefined>; secret: (name: string) => string; paperclipUrl?: string;
   githubJwksUrl?: string; log?: Log; now?: () => number;
   /** Waits between attempts at a transient OpenRouter failure (tests pass zeros). */
   retryDelaysMs?: number[];
@@ -503,9 +506,21 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   };
   sweep(true);
   const grants = watched(grantsFile, (j) => (j.agents ?? {}) as Grants, {});
-  const prices = createPrices({ url: modelsUrl, now, log, ...(priceRetryMs ? { retryMs: priceRetryMs } : {}) });
-  // Embedding models are listed apart (OpenRouter's /embeddings/models): their own catalog, read only by embedding calls.
-  const embeddingPrices = createPrices({ url: embeddingModelsUrl, now, log, ...(priceRetryMs ? { retryMs: priceRetryMs } : {}) });
+  const states = providerFile(stateFile, () => (adapters[0] ? defaultState(adapters[0]) : { provider: "", picks: {} }));
+  const state = () => states.read();
+  /** The active provider's adapter: provider.json's (an id no enabled module provides is a 503 until it is enabled again). */
+  const active = (): Adapter => {
+    const id = state().provider;
+    return adapters.find((a) => a.id === id) ?? (() => { throw fail(503, "no_provider", id ? `no enabled module provides the model provider ${id}` : "no model provider module is enabled"); })();
+  };
+  /** The adapter that serves `route`: the active one, or for embeddings another provider that serves them and is ready. */
+  const serving = (route: Route): Adapter => {
+    const a = active();
+    if (a.routes.includes(route)) return a;
+    const other = route === "embeddings" ? adapters.find((x) => x.routes.includes(route) && !x.unready()) : undefined;
+    if (other) return other;
+    throw fail(400, "unsupported", `the ${a.id} provider doesn't serve ${route}`);
+  };
   // CI code review (compile writes it from the ci module's settings): { orgs, models, review } or null.
   const ciConf = watched<CiConf | null>(settingsFile, (j) => (j.ci && typeof j.ci === "object" ? (j.ci as CiConf) : null), null);
   // The limits (settings.spend_day_usd, spend_month_usd, task_usd; compile writes all three). One missing or unreadable is its
@@ -568,20 +583,16 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
    */
   async function trueUp() {
     sweep();
-    const key = secret("openrouter_key");
-    if (!key) return;
+    const a = adapters.find((x) => x.id === state().provider);
+    if (!a?.trueUp || a.unready()) return;
     for (const row of q.cutOff.all(new Date(now() - TRUE_UP_MS).toISOString()) as { key: string; gen: string }[]) {
       // A drain ends the pass: what is left is the next kernel's (its true-ups read the same rows).
       if (stopping.signal.aborted) return;
       try {
-        const res = await fetch(`${upstream}/generation?id=${encodeURIComponent(row.gen)}`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.any([AbortSignal.timeout(15_000), stopping.signal]) });
-        if (!res.ok) continue;
-        const g = ((await res.json()) as { data?: Record<string, unknown> }).data ?? {};
-        if (typeof g.total_cost !== "number") continue;
-        const n = (k: string) => (Number.isFinite(Number(g[k])) ? Number(g[k]) : 0);
-        const cached = n("native_tokens_cached");
-        q.trueUp.run(String(g.model ?? "").slice(0, 120) || "unknown", Math.max(0, n("native_tokens_prompt") - cached), cached, n("native_tokens_completion"), g.total_cost, row.key);
-        log("cut-off call settled from OpenRouter", { gen: row.gen, usd: g.total_cost });
+        const u = await a.trueUp(row.gen);
+        if (!u || u.costUsd === undefined) continue;
+        q.trueUp.run(u.model, u.input, u.cached, u.output, u.costUsd, row.key);
+        log("cut-off call settled from the provider's record", { gen: row.gen, usd: u.costUsd });
       } catch (e) {
         log("true-up failed", { gen: row.gen, err: String((e as Error).message).slice(0, 200) });
       }
@@ -639,6 +650,121 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     }
   }
 
+  /**
+   * A concurrency slot on a provider that limits calls at once (a plan): an agent's call takes one of max − interactive, the
+   * chat lane's and the aside's any of max. Waiters go in turn as slots free; a hang-up or a drain ends a wait. → its release.
+   */
+  let busy = 0;
+  const waiting = new Set<() => void>();
+  async function slot(a: Adapter, who: Caller, res: ServerResponse): Promise<{ release: () => void; waited: boolean }> {
+    const c = a.concurrency;
+    if (!c) return { release: () => {}, waited: false };
+    const limit = who.interactive ? c.max : Math.max(1, c.max - c.interactive);
+    const waited = busy >= limit;
+    if (waited) {
+      const gone = new AbortController();
+      const hangUp = () => gone.abort();
+      // The caller may have hung up already (during the async price lookup, before this listener was registered): `close` has
+      // already fired and never fires again, so check now, and once more after a slot frees.
+      if (res.destroyed || res.writableEnded) gone.abort();
+      res.once("close", hangUp);
+      const signal = AbortSignal.any([gone.signal, stopping.signal]);
+      live++;
+      try {
+        while (busy >= limit) {
+          if (signal.aborted) throw fail(503, "unavailable", stopping.signal.aborted ? "the gateway is restarting; try again" : "the caller hung up");
+          await new Promise<void>((ok) => {
+            const wake = () => { waiting.delete(wake); signal.removeEventListener("abort", wake); ok(); };
+            waiting.add(wake);
+            signal.addEventListener("abort", wake, { once: true });
+          });
+        }
+        // A slot freed, but the caller may have hung up while it waited: never hold one, or call the vendor, for a gone caller.
+        if (signal.aborted) throw fail(503, "unavailable", stopping.signal.aborted ? "the gateway is restarting; try again" : "the caller hung up");
+      } finally {
+        live--;
+        res.off("close", hangUp);
+      }
+    }
+    busy++;
+    let freed = false;
+    return {
+      waited,
+      release: () => {
+        if (freed) return;
+        freed = true;
+        busy--;
+        for (const w of [...waiting]) w();
+      },
+    };
+  }
+
+  const pausedError = (a: Adapter, p: NonNullable<ProviderState["paused"]>) =>
+    p.kind === "switch" ? fail(503, "switching", "the model provider is being switched; try again shortly")
+      : p.kind === "quota" ? fail(STATUS.quota, "quota", `the ${a.id} plan's usage limit is reached: model calls are paused until it resets (reset_at, when the vendor names it)`, p.until ? { reset_at: p.until } : {})
+        : fail(STATUS.auth, "auth", `the ${a.id} sign-in expired or was revoked: model calls are paused until the owner reconnects`);
+  /** When a paused provider is probed next (0: from its pause's reset time, or five minutes after it). */
+  let nextProbe = 0;
+  /**
+   * Pauses inference on the active provider (once: a pause already in force stands) and, for a plan limit or a lost sign-in,
+   * tells the owner once.
+   */
+  function pause(kind: "quota" | "auth" | "switch", until?: string) {
+    const s = state();
+    if (s.paused) return;
+    const t = now();
+    states.write({ ...s, paused: { kind, ...(until ? { until } : {}), at: new Date(t).toISOString() } });
+    nextProbe = 0;
+    log("provider paused", { provider: s.provider, kind, until });
+    if (kind === "switch") return;
+    const a = adapters.find((x) => x.id === s.provider);
+    const when = until ? ` until ${new Date(until).toLocaleString("en-GB", { timeZone: tz(), dateStyle: "medium", timeStyle: "short" })} (${tz()})` : "";
+    const text = kind === "quota"
+      ? `Your ${s.provider} plan's usage limit is reached, so AidenHQ has paused model calls${when}. Parked work resumes by itself once a check passes. Manage usage: ${a?.manageUrl ?? "your plan's settings"}.`
+      : `Your ${s.provider} sign-in expired or was revoked, so AidenHQ has paused model calls. Reconnect it on the model step in Settings.`;
+    void Promise.resolve(notifyOwner?.(text)).catch((e: Error) => log("pause notice failed", { err: String(e?.message ?? e).slice(0, 300) }));
+  }
+  function unpause() {
+    const s = state();
+    if (!s.paused) return;
+    const { paused: _, ...rest } = s;
+    states.write(rest);
+    nextProbe = 0;
+    log("provider unpaused", { provider: s.provider });
+    onUnpause();
+  }
+  /** A paused provider (a plan limit or a lost sign-in) is probed every 5 minutes, or first at the vendor's reset time. */
+  async function probePaused() {
+    const s = state(), p = s.paused;
+    if (!p || p.kind === "switch") return;
+    nextProbe ||= p.until ? Date.parse(p.until) : Date.parse(p.at) + PAUSE_PROBE_MS;
+    if (now() < nextProbe) return;
+    nextProbe = now() + PAUSE_PROBE_MS;
+    const a = adapters.find((x) => x.id === s.provider);
+    if (!a) return;
+    if ((await a.probe(resolveRole(s, "role:default").model)) === true) unpause();
+  }
+  let probing: Promise<void> | undefined;
+  const prober = setInterval(() => { probing ??= probePaused().catch((e: Error) => log("pause probe failed", { err: String(e?.message ?? e).slice(0, 200) })).finally(() => (probing = undefined)); }, 30_000);
+  prober.unref();
+
+  /** An error answer's body, for the adapter to classify: at most 64 KB, within 10 s (a stalled body is cut, its attempt aborted). */
+  async function errorText(up: Response, attempt: AbortController): Promise<string> {
+    const rd = up.body?.getReader();
+    if (!rd) return "";
+    const dec = new TextDecoder(), timer = setTimeout(() => attempt.abort(new Error("the error answer's body stalled")), 10_000);
+    let text = "";
+    try {
+      for (let x = await rd.read(); !x.done; x = await rd.read()) {
+        text += dec.decode(x.value, { stream: true });
+        if (text.length > 64 * 1024) { await rd.cancel().catch(() => {}); break; }
+      }
+    } catch {
+      // cut or aborted: what arrived is classified
+    } finally { clearTimeout(timer); }
+    return text.slice(0, 64 * 1024);
+  }
+
   async function paperclip(path: string, token: string): Promise<unknown> {
     const res = await fetch(new URL(path, paperclipUrl), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
     if (!res.ok) throw Object.assign(new Error(`Paperclip ${path.split("/")[2]} answered ${res.status}`), { status: res.status });
@@ -688,7 +814,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     if (same(cred, secret("gateway_source_key"))) return as(null, "source", SYSTEM.source);
     if (same(cred, secret("gateway_board_key"))) {
       // The board's side chat ("ask about this task"): no agent and no task run, so its "run" is the owner's day.
-      return { ...as(null, "aside", "Board side chat"), runKey: `board-aside:${day(now())}` as RunKey } as Caller;
+      return { ...as(null, "aside", "Board side chat"), runKey: `board-aside:${day(now())}` as RunKey, interactive: true } as Caller;
     }
     if (cred.startsWith("ahqj_")) {
       // A fast chat lane's turn token (slack-live-mcp) is signed with gateway_lane_secret: an agent's call only, so a holder of
@@ -696,7 +822,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       const lane = verifyToken(secret("gateway_lane_secret"), cred, now());
       if (lane?.k === "agent" && lane.a) {
         const row = (q.run.get(runKey) as RunRow | undefined) ?? settle(runKey, { agentId: lane.a, issueId: null });
-        return as(row, routeKind, `Fast lane: ${String(lane.c ?? lane.a)}`.slice(0, 80));
+        return { ...as(row, routeKind, `Fast lane: ${String(lane.c ?? lane.a)}`.slice(0, 80)), interactive: true } as Caller;
       }
       const p = verifyToken(secret("gateway_job_secret"), cred, now());
       if (!p) throw fail(401, "unauthorized", "this run's model credential is invalid or expired");
@@ -743,14 +869,14 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   }
 
   /**
-   * The prices a call is reserved at: its model's on OpenRouter's list, the dearest of any fallback `models`. A 403 for an id
-   * OpenRouter doesn't list; a 503 (the caller retries) when no list could be read at all.
+   * The prices a call is reserved at: its model's on the provider's list, the dearest of any fallback `models`. A 403 for an
+   * id the provider doesn't list; a 503 (the caller retries) when no list could be read at all.
    */
-  async function priceOf(body: Record<string, unknown>, path: string): Promise<Price> {
+  async function priceOf(a: Adapter, body: Record<string, unknown>, path: Route): Promise<Price> {
     const ids = [body.model, ...(Array.isArray(body.models) ? body.models : [])].map(String);
-    const r = await (path === "embeddings" ? embeddingPrices : prices).lookup(ids);
-    if ("unavailable" in r) throw fail(503, "prices_unavailable", "OpenRouter's models list couldn't be read to price this call; try again");
-    if ("missing" in r) throw fail(403, "not_priced", `OpenRouter lists no model ${r.missing.join(", ").slice(0, 200)}`);
+    const r = await a.price(path, ids);
+    if ("unavailable" in r) throw fail(503, "prices_unavailable", `${a.id}'s models list couldn't be read to price this call; try again`);
+    if ("missing" in r) throw fail(403, "not_priced", `${a.id} lists no model ${r.missing.join(", ").slice(0, 200)}`);
     const most = (k: keyof Price, pick = Math.max) => pick(...r.prices.map((p) => p[k]));
     return { in: most("in"), cached_in: most("cached_in"), out: most("out"), max_output: most("max_output", Math.min) };
   }
@@ -762,24 +888,25 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
    * estimate plus that output at `perOut`, so the next call's room is what is left after it. `own`: this call's hold already
    * in the ledger, not counted against it; `extra`: spend not in the ledger yet, counted.
    */
-  function room(who: Caller, t: number, inUsd: number, perOut: number, want: number, own = 0, extra = 0): { usd: number; maxOutput: number } | { over: Limit } | { busy: Limit } {
+  function room(who: Caller, t: number, inUsd: number, perOut: number, want: number, own = 0, extra = 0, floor = 0): { usd: number; maxOutput: number } | { over: Limit } | { busy: Limit } {
     const ls = limits(who, t).map((l) => ({ ...l, spent: l.spent - own + extra, settled: l.settled + extra }));
     const strip = ({ settled: _, ...l }: Limit & { settled: number }): Limit => l;
-    const over = ls.find((l) => l.settled >= l.cap);
+    // A plan's adapter can't bound output (the vendor refuses max_output_tokens): the room must cover `floor`, which is held.
+    const over = ls.find((l) => l.settled >= l.cap || (floor > 0 && l.cap - l.settled - inUsd < floor));
     if (over) return { over: strip(over) };
-    const full = ls.find((l) => l.spent >= l.cap);
+    const full = ls.find((l) => l.spent >= l.cap || (floor > 0 && l.cap - l.spent - inUsd < floor));
     if (full) return { busy: strip(full) };
     const tightest = ls.reduce<Limit | undefined>((a, b) => (!a || b.cap - b.spent < a.cap - a.spent ? b : a), undefined);
     const left = tightest ? tightest.cap - tightest.spent - inUsd : Infinity;
     const maxOutput = Math.min(want, perOut > 0 ? Math.max(MIN_OUTPUT, Math.floor(left / perOut)) : want);
-    return { usd: inUsd + perOut * maxOutput, maxOutput };
+    return { usd: inUsd + Math.max(perOut * maxOutput, floor), maxOutput };
   }
 
   /** One transaction, synchronous, so a call is always checked against every call settled or in flight before it: room(), and
    * when it goes ahead its `reserved` ledger row holding that hold. */
-  function reserve(who: Caller, t: number, key: string, model: string, inUsd: number, perOut: number, want: number): ReturnType<typeof room> {
+  function reserve(who: Caller, t: number, key: string, model: string, inUsd: number, perOut: number, want: number, floor = 0): ReturnType<typeof room> {
     return held(() => {
-      const r = room(who, t, inUsd, perOut, want);
+      const r = room(who, t, inUsd, perOut, want, 0, 0, floor);
       if ("usd" in r) record(who, { key, model, costUsd: r.usd, status: "reserved", t, ms: null });
       return r;
     });
@@ -790,9 +917,9 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
    * call's own periods, its own hold set aside and the attempt counted; when it goes ahead the call's hold is replaced by the
    * re-run's and the attempt gets its own `reserved` row `attemptKey`.
    */
-  function rehold(who: Caller, t: number, key: string, attemptKey: string, model: string, attempt: number, inUsd: number, perOut: number, want: number): ReturnType<typeof room> {
+  function rehold(who: Caller, t: number, key: string, attemptKey: string, model: string, attempt: number, inUsd: number, perOut: number, want: number, floor = 0): ReturnType<typeof room> {
     return held(() => {
-      const r = room(who, t, inUsd, perOut, want, (q.holdOf.get(key) as Sum | undefined)?.s ?? 0, attempt);
+      const r = room(who, t, inUsd, perOut, want, (q.holdOf.get(key) as Sum | undefined)?.s ?? 0, attempt, floor);
       if ("usd" in r) {
         q.rehold.run(r.usd, key);
         record(who, { key: attemptKey, model, costUsd: attempt, status: "reserved", t, ms: null });
@@ -814,6 +941,9 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     }
   }
 
+  /** The models CI may use now and its review model: the active provider's picks and the instance's `ci_review_model` when listed (ci.ts). */
+  const ciReview = (c: CiConf) => ciModels(state(), async (id) => (await Promise.race([active().catalog(), new Promise<never[]>((ok) => setTimeout(() => ok([]), 5_000).unref())])).some((m) => m.id === id), c.review);
+
   /** The CI settings, when CI is on; else a 403 (taking the module out refuses every CI token at once). */
   function ciOn(): CiConf {
     const c = ciConf();
@@ -832,6 +962,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     const claims = await verifyGithubOidc(bearer(req), { orgs: Array.isArray(c.orgs) ? c.orgs : [], keyFor, now });
     let body: { head?: unknown } = {};
     try { body = JSON.parse((await readBody(req, 4096)) || "{}") ?? {}; } catch (e) { if ((e as GatewayError).status) throw e; }
+    // The review model is settled before the token row exists: a slow list never leaves a traded run without its token.
+    const { review } = await ciReview(c);
     // No await from here on.
     const minute = Math.floor(now() / 60_000);
     if (issued.minute !== minute) issued = { minute, byRepo: new Map() };
@@ -849,7 +981,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     log("ci token issued", { repo: claims.repo, pr: claims.pr, run: claims.runId });
     // The repo's risk tier rules and class (its code review entry; none: the template's default rules) and the instance App's login.
     const entry = (c.tiers ?? {})[claims.repo.toLowerCase()] as { rules?: unknown; repo_class?: unknown } | undefined;
-    send(res, 200, { token, expires_at: exp, review: c.review ?? null, tiers: { rules: entry?.rules ?? null, repo_class: entry?.repo_class, self: await appLogin().catch(() => undefined) } });
+    send(res, 200, { token, expires_at: exp, review, tiers: { rules: entry?.rules ?? null, repo_class: entry?.repo_class, self: await appLogin().catch(() => undefined) } });
   }
 
   /**
@@ -891,18 +1023,28 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     return Buffer.concat(chunks).toString("utf8");
   }
 
-  async function model(req: IncomingMessage, res: ServerResponse, routeKind: string, path: string, ci = false) {
+  async function model(req: IncomingMessage, res: ServerResponse, routeKind: string, path: Route, ci = false) {
     let t0 = now();
     const cred = (!ci && (await asCaller?.(req))) || bearer(req);
     let who = await identify(cred, routeKind, ci);
     let body: Record<string, unknown>, raw = "";
     try { body = JSON.parse((raw = await readBody(req, ci ? CI_MAX_BODY : MAX_BODY))); } catch (e) { throw (e as GatewayError).status ? e : fail(400, "bad_request", "the body must be JSON"); }
     if (!body || typeof body !== "object" || typeof body.model !== "string") throw fail(400, "bad_request", "a model call needs a model");
+    const a = serving(path);
+    const st = state();
+    if (st.paused && st.provider === a.id) throw pausedError(a, st.paused);
+    let role;
+    try { role = resolveRole(st, body.model); } catch (e) { throw fail(503, "no_pick", (e as Error).message); }
+    body.model = role.model;
+    if (role.effort && (path === "responses" || path === "chat/completions")) {
+      const r = body.reasoning && typeof body.reasoning === "object" ? (body.reasoning as Record<string, unknown>) : {};
+      if (!r.effort) body.reasoning = { ...r, effort: role.effort };
+    }
     if (who.ci) {
       // CI's own gates: the models and fields it may use. A refusal is a 403 or 402 (codegenie and the workflow read those as
       // permanent: no retry).
       const c = ciOn();
-      const problem = ciBodyProblem(body, Array.isArray(c.models) ? c.models : [], path);
+      const problem = ciBodyProblem(body, (await ciReview(c)).models, path);
       if (problem) throw fail(403, "not_allowed", problem);
     }
     if (path === "messages") {
@@ -910,9 +1052,24 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       // A tool with a type is Anthropic's (a server tool is billed per use, outside any reservation): custom tools only.
       if (Array.isArray(body.tools) && body.tools.some((t) => !t || typeof t !== "object" || ((t as { type?: unknown }).type ?? "custom") !== "custom")) throw fail(403, "not_allowed", "only custom tools may be sent: a server tool is billed outside the call's reservation");
     }
-    const price = await priceOf(body, path);
-    const upKey = secret("openrouter_key");
-    if (!upKey) throw fail(503, "no_upstream_key", "the gateway has no OpenRouter key");
+    const price = await priceOf(a, body, path);
+    const unready = a.unready();
+    if (unready) throw fail(503, "no_upstream_key", unready);
+    const { release, waited } = await slot(a, who, res);
+    try {
+      // A wait for a slot may outlive the credential (a job that ended) or meet a pause another call started: both are checked again.
+      if (waited) {
+        who = await identify(cred, routeKind, ci);
+        const now2 = state();
+        if (now2.paused && now2.provider === a.id) throw pausedError(a, now2.paused);
+      }
+      await call(req, res, { a, who, cred, body: body as Record<string, unknown> & { model: string }, raw, price, path, routeKind, ci, t0 });
+    } finally { release(); }
+  }
+
+  async function call(req: IncomingMessage, res: ServerResponse, c: { a: Adapter; who: Caller; cred: string; body: Record<string, unknown> & { model: string }; raw: string; price: Price; path: Route; routeKind: string; ci: boolean; t0: number }) {
+    const { a, cred, body, raw, price, path, routeKind, ci } = c;
+    let { who, t0 } = c;
     // Bounded output: the request's own limit, the model's ceiling, and what the tighter spend limit's room buys (reserve).
     const field = path === "responses" ? "max_output_tokens" : "max_tokens";
     const asked = [body[field], body.max_completion_tokens].filter((n): n is number => Number.isInteger(n) && (n as number) > 0);
@@ -921,7 +1078,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     // A wait may outlive the credential (a job that ended meanwhile): it is checked again.
     if (await cooledDown(body.model, res)) { t0 = now(); who = await identify(cred, routeKind, ci); }
     const inUsd = (Math.ceil(Buffer.byteLength(raw) / 3) * price.in) / 1e6;
-    const r = reserve(who, t0, id, body.model, inUsd, path === "embeddings" ? 0 : price.out / 1e6, Math.min(price.max_output, ...asked));
+    const floor = a.billing === "plan" && path !== "embeddings" ? (price.out / 1e6) * 16000 : 0; // output a plan's adapter can't cap: held, and the room must cover it
+    const r = reserve(who, t0, id, body.model, inUsd, path === "embeddings" ? 0 : price.out / 1e6, Math.min(price.max_output, ...asked), floor);
     if ("over" in r) {
       const over = r.over;
       void tell(who, over); // the 402 never waits on the notice
@@ -940,13 +1098,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       body[field] = r.maxOutput;
       if (body.max_completion_tokens !== undefined) body.max_completion_tokens = r.maxOutput;
     }
-    body.provider = { ...(body.provider && typeof body.provider === "object" ? body.provider : {}), zdr: true };
-    // Anthropic caches only at explicit breakpoints (OpenAI and DeepSeek cache by themselves). OpenRouter's top-level cache_control
-    // puts one on the last cacheable block, so the whole stable prefix (system, tools, earlier turns) is cached; it works on all
-    // three routes (a per-block one on a Responses input_text is not carried). A body that already marks its own breakpoints
-    // (Claude Code sends up to Anthropic's 4) is left alone: one more would pass the limit.
-    if (path !== "embeddings" && /^~?anthropic\//.test(body.model) && !marksCache(body)) body.cache_control = { type: "ephemeral" };
-    // Settled once, however the call ends: at what OpenRouter billed (usage.cost; tokens x list price if a usage block lacks it,
+    // Settled once, however the call ends: at what the provider billed (usage.cost; tokens x list price if a usage block lacks it,
     // never 0); nothing when the upstream refused before any output or a stream failed in-band (`free`: OpenRouter bills
     // neither; the latter as `stream_error`, so it stays visible); else the reservation (a stream cut or ended without final
     // usage, a restart); an answer that began (2xx) without final usage is closed as `unsettled`, which trueUp settles at
@@ -960,13 +1112,14 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       try { q.settle.run(u?.key ?? id, ...row); } catch { q.settle.run(id, ...row); } // a generation id already used keeps the reservation's key
     };
     let up: Response;
+    let classified: ProviderError | undefined;
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     let peeked: Peeked | undefined;
     let gen = "";
     let attempt = new AbortController();
     const betas = String(req.headers["anthropic-beta"] ?? "").split(",").map((b) => b.trim()).filter((b) => ANTHROPIC_BETAS.has(b));
     const anthropic = path !== "messages" ? {} : { ...(typeof req.headers["anthropic-version"] === "string" ? { "anthropic-version": req.headers["anthropic-version"] } : {}), ...(betas.length ? { "anthropic-beta": betas.join(",") } : {}) };
-    const post = () => (attempt = new AbortController(), fetch(`${upstream}/${path}`, { method: "POST", headers: { "content-type": "application/json", accept: req.headers.accept ?? "*/*", authorization: `Bearer ${upKey}`, ...anthropic }, body: JSON.stringify(body), signal: attempt.signal }));
+    const post = () => (attempt = new AbortController(), a.invoke(path, body, { signal: attempt.signal, headers: { accept: req.headers.accept ?? "*/*", ...anthropic } }));
     const isSse = (u: Response) => String(u.headers.get("content-type") ?? "").includes("event-stream");
     // OpenRouter's generation id: its header, else the first event's id (a chat chunk's id, a response's response.id).
     const genOf = (u: Response, text: string) => { const h = u.headers.get("x-generation-id") ?? ""; return /^gen-[\w-]{1,190}$/.test(h) ? h : (/"id"\s*:\s*"(gen-[\w-]{1,190})"/.exec(text)?.[1] ?? ""); };
@@ -979,7 +1132,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     // and text (replayed to the caller) and its failure, if it failed. Bounded: past firstEventMs (well inside the idle cut) or
     // PEEK_BYTES beyond what the opening events take (each echoes the request: its instructions and tools) it stops looking
     // (`pending`: the read in flight) and the stream is passed through.
-    type Peeked = { chunks: Uint8Array[]; text: string; failed?: { reason: string; transient: boolean }; pending?: Promise<ReadableStreamReadResult<Uint8Array>> };
+    type Peeked = { chunks: Uint8Array[]; text: string; failed?: { reason: string; transient: boolean; data?: string }; pending?: Promise<ReadableStreamReadResult<Uint8Array>> };
     const peek = async (rd: ReadableStreamDefaultReader<Uint8Array>): Promise<Peeked> => {
       const chunks: Uint8Array[] = [], dec = new TextDecoder();
       let text = "", buf = "", timer: NodeJS.Timeout | undefined;
@@ -1004,7 +1157,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
           for (const ev of events) {
             const d = eventData(ev);
             if (d === "[DONE]") return { chunks, text, failed: NO_OUTPUT };
-            const failed = d ? streamError(d) : undefined;
+            const err = d ? streamError(d) : undefined;
+            const failed = err && { ...err, data: d };
             if (failed || (d && !opening(d))) return { chunks, text, failed };
           }
           if (text.length > PEEK_BYTES + 4 * raw.length) return { chunks, text };
@@ -1014,21 +1168,33 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     try {
       // A transient refusal (rate limit, "high demand" 502, a reset) is retried with backoff before any byte reaches the caller;
       // an answer that failed before any output (incomplete, nothing sent yet) once, when its error is transient.
+      // The adapter names a vendor error first: `unavailable` is retried like any transient failure; any other kind goes to the
+      // caller at once (quota and auth pause the provider).
       let rerun = false;
       for (let n = 0; ; n++) {
         let err: unknown;
         up = undefined as unknown as Response;
         reader = undefined;
         peeked = undefined;
+        classified = undefined;
         try {
           up = await post();
+          if (!up.ok) {
+            const text = await errorText(up, attempt);
+            classified = a.classify(up.status, text);
+            up = new Response(text, { status: up.status, statusText: up.statusText, headers: up.headers });
+          }
           reader = up.body?.getReader();
-          if (up.ok && reader && isSse(up)) peeked = await peek(reader);
+          if (up.ok && reader && isSse(up)) {
+            peeked = await peek(reader);
+            if (peeked.failed?.data) classified = a.classify(up.status, peeked.failed.data);
+          }
         } catch (e) { err = e; }
         clearTimeout(idle);
+        if (classified && classified.kind !== "unavailable") break;
         const failed = peeked?.failed;
         if (up?.status === 429 || (failed && RATE_LIMITED.test(failed.reason))) cool(body.model, up?.headers.get("retry-after") ?? null);
-        const transient = err ? !["ECONNREFUSED", "ENOTFOUND"].includes(String(((err as Error).cause as { code?: string } | undefined)?.code)) : failed ? failed.transient && !rerun : RETRY_STATUS.has(up.status);
+        const transient = err ? !["ECONNREFUSED", "ENOTFOUND"].includes(String(((err as Error).cause as { code?: string } | undefined)?.code)) : failed ? (failed.transient || classified?.kind === "unavailable") && !rerun : RETRY_STATUS.has(up.status) || classified?.kind === "unavailable";
         if (!transient || n >= retryDelaysMs.length) { if (err) throw err; break; }
         if (failed) {
           // The re-run is cap-checked and sized like a new call, in the call's own periods, with the discarded attempt's cost
@@ -1037,7 +1203,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
           // before any output may be billed, so it holds the input estimate as `unsettled`, trued up from its generation.
           const held = `gw:${randomUUID()}`;
           const billable = failed === NO_OUTPUT, spent = billable ? inUsd : 0;
-          const again = rehold(who, t0, id, held, body.model, spent, inUsd, price.out / 1e6, Math.min(price.max_output, ...asked));
+          const again = rehold(who, t0, id, held, body.model, spent, inUsd, price.out / 1e6, Math.min(price.max_output, ...asked), floor);
           if (!("usd" in again)) break;
           hold = again.usd;
           body[field] = again.maxOutput;
@@ -1068,7 +1234,14 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     } catch (e) {
       // Refused before the request left (nothing reached OpenRouter): free. Any other failure may have been billed.
       settle("upstream_error", undefined, ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes(String(((e as Error).cause as { code?: string } | undefined)?.code)));
-      throw fail(502, "upstream_error", `OpenRouter unreachable (${(e as Error).message})`);
+      throw fail(502, "upstream_error", `${a.id} unreachable (${(e as Error).message})`);
+    }
+    // A vendor error the adapter named (not a passing one): nothing billed, told to the caller in the gateway's own words.
+    if (classified && classified.kind !== "unavailable") {
+      await reader?.cancel().catch(() => {});
+      settle(up.ok ? "stream_error" : `upstream_${up.status}`, undefined, true);
+      if (classified.kind === "quota" || classified.kind === "auth") pause(classified.kind, classified.resetAt);
+      throw fail(classified.status, classified.kind, classified.message, { ...(classified.resetAt ? { reset_at: classified.resetAt } : {}), ...(classified.param ? { param: classified.param } : {}) });
     }
     // The generation id is a cut-off call's handle (an Anthropic-format answer's own id is a `msg_` one: the header names it).
     // A stream's is written the moment it is seen, so a kernel that dies mid-stream leaves the true-up its handle; any other
@@ -1109,6 +1282,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       // usage, such as message_start's input alone, would under-bill it).
       const failed = sse ? tap.failure() : undefined;
       if (failed) log("upstream stream error", { model: body.model, gen, reason: failed.reason });
+      const named = failed?.data ? a.classify(up.status, failed.data) : undefined;
+      if (named?.kind === "quota" || named?.kind === "auth") pause(named.kind, named.resetAt);
       if (failed && RATE_LIMITED.test(failed.reason)) cool(body.model, null);
       if (failed?.inBand && status === "ok") settle("stream_error", u && { ...u, costUsd: 0 }, true);
       else if (failed) settle(status);
@@ -1171,20 +1346,29 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       if (ci) {
         if (req.method === "POST" && path === "/ci/token") return await ciToken(req, res);
         const m = /^\/api\/v1\/(chat\/completions|responses)$/.exec(path);
-        if (req.method === "POST" && m) return await model(req, res, "agent", m[1]!, true);
+        if (req.method === "POST" && m) return await model(req, res, "agent", m[1] as Route, true);
         return send(res, 404, { error: { code: 404, type: "not_found", message: "no such route" } });
       }
       if (req.method === "GET" && path === "/api/v1/models") {
         // An engine reads each model's real window here (its config's context limit); any credential a model call takes may.
         await identify(bearer(req), "agent");
-        const ids = (new URL(req.url ?? "", "http://gateway").searchParams.get("ids") ?? "").split(",").filter(Boolean);
+        const a = active(), s = state();
+        const asked = (new URL(req.url ?? "", "http://gateway").searchParams.get("ids") ?? "").split(",").filter(Boolean);
+        // A role is listed under its own id, with what it resolves to's window.
+        const roleOf = new Map(asked.flatMap((id) => { try { const m = resolveRole(s, id).model; return m !== id ? [[id, m] as const] : []; } catch { return []; } }));
+        const ids = asked.map((id) => roleOf.get(id) ?? id);
         // One bounded read of the list, and one throttled look-up again only for an id it lacks (never the cold start's retries: the engine's deadline is 30 s).
-        let rows = await prices.catalog();
-        if (rows.length && ids.some((id) => !rows.some((m) => m.id === id))) { await prices.lookup(ids); rows = await prices.catalog(); }
-        return send(res, 200, { object: "list", data: rows.map((m) => ({ id: m.id, object: "model", context_length: m.context, max_completion_tokens: m.output })) });
+        let rows = await a.catalog();
+        if (rows.length && ids.some((id) => !rows.some((m) => m.id === id))) { await a.price("responses", ids); rows = await a.catalog(); }
+        const roles = [...roleOf].flatMap(([role, id]) => rows.filter((m) => m.id === id).map((m) => ({ ...m, id: role })));
+        return send(res, 200, { object: "list", data: [...rows, ...roles].map((m) => ({ id: m.id, object: "model", context_length: m.context, max_completion_tokens: m.output })) });
+      }
+      if (req.method === "GET" && path === "/api/v1/provider") {
+        await identify(bearer(req), "agent");
+        return send(res, 200, providerView());
       }
       const m = ROUTE.exec(path);
-      if (req.method === "POST" && m) return await model(req, res, m[1] ?? "agent", m[2]!);
+      if (req.method === "POST" && m) return await model(req, res, m[1] ?? "agent", m[2] as Route);
       const report = /^\/v1\/costs\/(summary|top|runs|issues|daily|calls)$/.exec(path);
       if (req.method === "POST" && report) {
         boardKeyed(req);
@@ -1208,11 +1392,11 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
           monthSpent: spend.days(`${m}-01`, `${m}-31`, "").spent,
         }));
         const agents = [...new Set([...Object.keys(grants()), ...byAgent.keys()])].map((agent_id) => ({ agent_id, spent: r4(byAgent.get(agent_id) ?? 0) })).sort((a, b) => b.spent - a.spent);
-        return send(res, 200, { day: today, month: m, install: { day: { spent: r4(daySpent), cap: set.day }, month: { spent: r4(monthSpent), cap: set.month } }, agents });
+        return send(res, 200, { day: today, month: m, model_state: (() => { const k = state().paused?.kind; return k === "quota" || k === "auth" ? k : "ready"; })(), billing: (() => { try { return active().billing; } catch { return undefined; } })(), install: { day: { spent: r4(daySpent), cap: set.day }, month: { spent: r4(monthSpent), cap: set.month } }, agents });
       }
       if (req.method === "GET" && path === "/v1/models/catalog") {
         boardKeyed(req);
-        return send(res, 200, { models: await prices.catalog() });
+        return send(res, 200, { models: await active().catalog() });
       }
       send(res, 404, { error: { code: 404, type: "not_found", message: "no such route" } });
     } catch (err) {
@@ -1244,8 +1428,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   function stop(): Promise<void> {
     clearInterval(pruner);
     clearInterval(trueUps);
-    prices.close();
-    embeddingPrices.close();
+    clearInterval(prober);
+    for (const a of adapters) a.close?.();
     stopping.abort();
     return truing ?? Promise.resolve();
   }
@@ -1258,5 +1442,31 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
    *  refuses and records them, so this is the limit event itself, never a caller's account of it. A refusal is never forgotten
    *  for the key: a call settling after it means the limit was raised, not that the case the limit cut was judged. */
   const refusedByKey = (runKey: string) => [...new Set((q.refusedRun.all(runKey) as { key: string }[]).map((r) => r.key.split(":")[2] ?? ""))];
-  return { handle, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };
+
+  /** What /api/v1/provider answers: the active provider, what each role resolves to, whether embeddings are reachable, its state. */
+  function providerView() {
+    const s = state(), a = active();
+    const roles = Object.fromEntries((["default", "checker", "advisor", "chat"] as const).map((r) => [r, resolveRole(s, `role:${r}`)]));
+    return { provider: a.id, billing: a.billing, roles, embeddings: adapters.some((x) => x.routes.includes("embeddings") && !x.unready()), state: s.paused && s.paused.kind !== "switch" ? s.paused.kind : "ready" };
+  }
+
+  /**
+   * A hold outside a gateway call (an engine that calls its vendor itself, metered at admission): reserved against every limit
+   * as a call is, under `who`'s run key; settleHold replaces it with what was used, or keeps it (no usage: fail closed).
+   */
+  function hold(w: { runKey: string; agentId: string | null; runId: string | null; issueId: string | null; perpetual: boolean; kind?: string; component?: string }, usd: number, model: string): { key: string; usd: number } {
+    const who = { rev: null, kind: "agent", component: "agent", ...w } as unknown as Caller;
+    const key = `hold:${randomUUID()}`;
+    const r = reserve(who, now(), key, model, usd, 0, 0);
+    if ("over" in r) { void tell(who, r.over); throw fail(402, "cap_reached", `spend cap reached (${r.over.scope})`, { scope: r.over.scope }); }
+    if ("busy" in r) throw fail(503, "spend_held", "the rest of the spend limit is held by calls in flight; try again shortly", { scope: r.busy.scope });
+    return { key, usd: r.usd };
+  }
+  function settleHold(key: string, u?: { input: number; cached: number; output: number; costUsd?: number; model: string }) {
+    const held = (q.holdOf.get(key) as Sum | undefined)?.s;
+    if (held === undefined) return;
+    q.settle.run(key, new Date(now()).toISOString(), u?.model ?? "unknown", u?.input ?? 0, u?.cached ?? 0, u?.output ?? 0, u?.costUsd ?? held, null, u ? "ok" : "unsettled", null, key);
+  }
+
+  return { handle, hold, settleHold, pause, unpause, paused: () => state().paused, provider: () => state(), setProvider: (s: ProviderState) => states.write(s), adapter: () => active(), catalog: () => active().catalog(), providerView, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };
 }

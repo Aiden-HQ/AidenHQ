@@ -1,35 +1,10 @@
 // The Costs tab's sources (cost-ledger.ts reads them):
-//  - the model gateway's ledger: every model call, with what OpenRouter billed for it, as the kernel's cost reports group it
+//  - the model gateway's ledger: every model call, with what the provider billed for it (an estimate on a plan), as the kernel's cost reports group it
 //    (costReport: POST /v1/costs/<report>, kernel/src/gateway/costs.ts);
 //  - the kernel's spend summary: the install's day and month against its spend limits, as the gateway enforces them (spendSummary);
-//  - OpenRouter's own figures for the key (keyUsage); list prices come from the gateway's model catalog (modelCatalog).
-import { readFileSync } from "node:fs";
+//  - the provider's list prices, from the gateway's model catalog (modelCatalog). Costs read the ledger only: no vendor's own figures.
 import { BadRequest } from "./board.js";
 import type { CatalogModel } from "./model-catalog.js";
-
-const OPENROUTER = "https://openrouter.ai/api/v1";
-
-/** limit: the key's spend limit (null: none), limit_remaining what is left of it, limit_reset how often it resets (monthly, ...). */
-export type KeyUsage = { usage_daily: number; usage_weekly: number; usage_monthly: number; limit: number | null; limit_remaining: number | null; limit_reset: string | null };
-let keyCache: { at: number; usage: KeyUsage } | undefined;
-/** What OpenRouter itself says the key spent (it is shared by every caller: agents, the runner, computers, source writers). */
-export async function keyUsage(): Promise<KeyUsage | string> {
-  if (keyCache && Date.now() - keyCache.at < 60_000) return keyCache.usage;
-  let key = "";
-  try {
-    key = readFileSync(process.env.OPENROUTER_KEY_FILE ?? "", "utf8").trim();
-  } catch {}
-  if (!key) return "no OpenRouter key on the board (OPENROUTER_KEY_FILE)";
-  try {
-    const res = await fetch(`${OPENROUTER}/key`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) });
-    if (!res.ok) return `OpenRouter answered ${res.status}`;
-    const d = ((await res.json()) as { data: Partial<KeyUsage> }).data;
-    keyCache = { at: Date.now(), usage: { usage_daily: d.usage_daily ?? 0, usage_weekly: d.usage_weekly ?? 0, usage_monthly: d.usage_monthly ?? 0, limit: d.limit ?? null, limit_remaining: d.limit_remaining ?? null, limit_reset: d.limit_reset ?? null } };
-    return keyCache.usage;
-  } catch (e) {
-    return `OpenRouter unreachable (${(e as Error).message})`;
-  }
-}
 
 /** The kernel's cost reports (kernel/src/gateway/costs.ts): the ledger's rollup, grouped there. */
 export type CostReport = <T>(name: "summary" | "top" | "runs" | "issues" | "daily" | "calls", body: Record<string, unknown>) => Promise<T>;
@@ -49,6 +24,10 @@ export function costReport(gateway: { url: string; token: string } | undefined):
 export interface SpendSummary {
   day: string;
   month: string;
+  /** The provider's pause apart from the model step's ready: a plan limit ("quota") or a lost sign-in ("auth"). */
+  model_state?: "ready" | "quota" | "auth";
+  /** How the active provider bills: "plan" is an estimate the user's plan pays. Absent when no provider is enabled. */
+  billing?: "metered" | "plan";
   install: { day: { spent: number; cap: number }; month: { spent: number; cap: number } };
   agents: { agent_id: string; spent: number }[];
 }

@@ -68,7 +68,7 @@ and trades it at the gateway's `POST /ci/token` for an opaque CI token that live
 once. The repo and PR come from that signed token, and the answer names the review model and effort
 (`settings.ci_review_model`) and the repo's risk tier rules (its `code_review` entry's `rules` and `repo_class`, or none: the template's
 default rules) with the instance App's bot login, so the job classifies the PR as code review does (below). The CI token works only on the CI listener, only for `responses` (and `chat/completions`
-for repos on the older template) with `settings.ci_review_model` (or the older template's fixed model), no fallbacks, plugins,
+for repos on the older template) with the active provider's `default` and `checker` models or `settings.ci_review_model` when the provider lists it (read per call: a provider switch needs no apply; when it doesn't list it, the answer names the provider's default instead), no fallbacks, plugins,
 server tools or stored responses, zero data retention forced, under the install's spend limit (a refusal fails the review, no retry). Each call goes out while the limit is not used up
 and settles at what was billed (a Responses stream at its `response.completed`); a cut stream keeps its input estimate.
 Every call lands in the ledger as kind `ci-code-review` with `<owner>/<repo>#<pr>` and the head the job sent (advisory):

@@ -7,6 +7,7 @@
 // (the head sha) is advisory. The gateway then issues an opaque, short-lived `ahqci_` token bound to that repo and PR.
 import { createPublicKey, verify } from "node:crypto";
 import type { JsonWebKey, KeyObject } from "node:crypto";
+import { resolveRole, type ProviderState } from "./providers.ts";
 
 type Brand<T, B extends string> = T & { readonly __brand: B };
 /**
@@ -84,6 +85,20 @@ export async function verifyGithubOidc(jwt: unknown, { orgs, keyFor, now = Date.
   if (!key) throw bad("unknown signing key");
   if (!verify("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key, Buffer.from(parts[2]!, "base64url"))) throw bad("signature");
   return { repo, pr: Number(pr[1]), runId, attempt } as VerifiedCiClaims;
+}
+
+/**
+ * The models a CI token may call, and the review model and effort the job gets, from the active provider: its `default` and
+ * `checker` picks, plus the instance's `ci_review_model` (`want`) when the provider lists it. A review model the provider
+ * doesn't list falls to its default pick, so the job always sends an allowed model. Read per call: a provider switch takes
+ * effect without an apply.
+ */
+export async function ciModels(s: ProviderState, listed: (id: string) => Promise<boolean>, want?: { model?: unknown; effort?: unknown }): Promise<{ models: string[]; review: { model: string; effort: string } }> {
+  const def = resolveRole(s, "role:default"), checker = resolveRole(s, "role:checker");
+  const wanted = typeof want?.model === "string" && want.model ? want.model : undefined;
+  const own = wanted && (wanted === def.model || wanted === checker.model || (await listed(wanted)));
+  const review = own ? { model: wanted, effort: String(want?.effort || "high") } : { model: def.model, effort: def.effort || "high" };
+  return { models: [...new Set([def.model, checker.model, review.model])], review };
 }
 
 // What a CI call may send. Chat completions: the fields codegenie sends (probed on 0.7.0). Responses: the fields a CLI

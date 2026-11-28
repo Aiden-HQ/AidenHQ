@@ -19,7 +19,7 @@ export type Schedule = (typeof SCHEDULES)[number];
 export const SPEND = {
   scan: { depth: "scan", fixes: 0, clicking: 0, design: undefined },
   standard: { depth: "tester", fixes: 3, clicking: 1, design: undefined },
-  thorough: { depth: "tester", fixes: 5, clicking: 2, design: "anthropic/claude-opus-5.5" },
+  thorough: { depth: "tester", fixes: 5, clicking: 2, design: "role:advisor" },
 } as const satisfies Record<string, { depth: Depth; fixes: number; clicking: number; design: string | undefined }>;
 export type Spend = keyof typeof SPEND;
 export const MODEL_ROLES = ["design", "fixes", "clicking"] as const;

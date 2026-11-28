@@ -2,7 +2,7 @@
 // The pre-launch agent check (wave 2, item 7): what can be known about each agent before it runs.
 //
 // At compile (scripts/compile.ts calls staticCheck on the compiled config; errors fail the build):
-//   - every model id an agent or its routines name is an OpenRouter id (gateway grants are built from them: grantEntry).
+//   - every model id an agent or its routines name is an OpenRouter id or a role (gateway grants are built from them: grantEntry).
 // Advisory (warnings in the compile and apply output, never a failure): every tool the agent's handbook names in
 // backticks (scripts/handbook-tools.ts) is granted to it, and every routine of the agent says when it is done (closes or
 // finishes its task). Heuristics: handbooks legitimately name other agents' tools ("hand it to the DevOps Engineer, who
@@ -24,6 +24,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { knownTools, namedTools } from "./handbook-tools.ts";
+import { ROLE_ID } from "../kernel/sdk/src/provider.ts";
 
 /** An OpenRouter model id: vendor/model, optionally `~` (latest alias) and the `openrouter/` engine prefix. */
 const MODEL_ID = /^(openrouter\/)?~?[a-z0-9][a-z0-9-]*\/[A-Za-z0-9][\w.:-]*$/;
@@ -50,7 +51,7 @@ export function staticCheck(cfg: Cfg, { read = readText }: { read?: (f?: string)
   for (const [key, a] of Object.entries(cfg.agents ?? {})) {
     const flag = (msg: string) => warnings.push(`${key}: ${msg}`);
     for (const m of [a.model, ...(a.models ?? []), ...routines.filter(([, r]) => r.agent === key).map(([, r]) => r.model)]) {
-      if (m != null && !(typeof m === "string" && MODEL_ID.test(m))) errors.push(`${key}: model ${JSON.stringify(m)} isn't an OpenRouter model id (vendor/model)`);
+      if (m != null && !(typeof m === "string" && (MODEL_ID.test(m) || ROLE_ID.test(m)))) errors.push(`${key}: model ${JSON.stringify(m)} isn't an OpenRouter model id (vendor/model) or a role (role:default, role:checker, role:advisor, role:chat)`);
     }
     const granted = new Set(Object.values(a.enabled_tools ?? {}).flat());
     const text = [a.instructions, a.instructions_extra].map(read).join("\n");

@@ -12,7 +12,7 @@ export type Cap = { by: "autonomy"; value: Autonomy };
 /** One part of a request's tier, as the requesters' rules build it. */
 export type Part = { tier: number; rule?: string; reason?: string; reject?: boolean; [k: string]: unknown };
 /** A model's verdict, or code's in its place. */
-export type Verdict = { decision: "approve" | "reject" | "escalate"; reason: string; model: string; code?: string };
+export type Verdict = { decision: "approve" | "reject" | "escalate"; reason: string; model: string; code?: string; same_family?: true };
 
 /** What a cap says, for a card's reason and the reviewer's label. */
 export const capText = (c: Cap) => `autonomy is ${c.value}`;

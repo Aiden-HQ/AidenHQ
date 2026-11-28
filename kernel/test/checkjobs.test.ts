@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { checkEnv, createChecks, resultHash } from "../src/checkjobs.ts";
-import { createGateway } from "../src/gateway/lib.ts";
+import { gateway } from "./gateway-rig.ts";
 import { modelsList } from "./models-list.ts";
 import { mintToken, verifyToken } from "../src/gateway/token.ts";
 import { createIdentity } from "../src/identity.ts";
@@ -151,7 +151,7 @@ test("checks: the eval's model calls stop at the install's day limit like any ca
   writeFileSync(join(dir, "grants.json"), JSON.stringify({ agents: {} }));
   writeFileSync(join(dir, "gateway.json"), JSON.stringify({ install_day_usd: 0.05 }));
   const upstream = await new Promise((r) => { const s = http.createServer((req, res) => { req.resume(); req.on("end", () => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: `g${Math.random()}`, model: "m", usage: { prompt_tokens: 10, completion_tokens: 5, cost: 0.03 } }))); }).listen(0, "127.0.0.1", () => r(s)); });
-  const gw = createGateway({ dbFile: join(dir, "kernel.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk", gateway_job_secret: "job-secret" })[n] ?? "", upstream: `http://127.0.0.1:${upstream.address().port}`, modelsUrl });
+  const gw = gateway({ dbFile: join(dir, "kernel.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk", gateway_job_secret: "job-secret" })[n] ?? "", upstream: `http://127.0.0.1:${upstream.address().port}`, modelsUrl });
   const front = await new Promise((r) => { const s = http.createServer((q, s2) => gw.handle(q, s2)).listen(0, "127.0.0.1", () => r(s)); });
   t.after(() => { upstream.close(); front.close(); gw.close(); });
   const token = mintToken("job-secret", { kind: "check", component: `eval:${A}` });

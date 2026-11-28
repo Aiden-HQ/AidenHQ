@@ -140,7 +140,6 @@ agents:
   reviewer-manager:
     skills: [ tasks.delegate-work ]
     department: engineering
-    model: ~deepseek/deepseek-flash-latest
     reasoning_effort: high
     timeout_sec: 900
     # Strangers' text in (review threads), so no web out.

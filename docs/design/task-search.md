@@ -54,6 +54,9 @@ warehouse, no search), and one owner keeps the index, the worker, the query and 
    a failed call indexes the row without one and the task comes back for it, as a failed embed does.
 5. Embed. A failed embed still writes the row (keyword search finds it) with `embedding` null, and the task is marked again
    at a new generation (backing off to an hour), so its retry always wins over the row it wrote.
+   Without an embedding model (the gateway's `GET /api/v1/provider` says `embeddings: false`, read every minute) no embed call is made,
+   the row is indexed for keywords, and a missing vector is not a failure (no retry). When a model appears, every live row without a vector is
+   requeued once, behind live changes.
 6. One statement: `INSERT … ON CONFLICT (task_id) DO UPDATE … WHERE task_search.gen < EXCLUDED.gen`. A write from an older
    generation changes nothing, so a late answer can never overwrite a newer edit or bring back a tombstone. A refused write
    whose queue entry is still current (a crash between the write and its queue update, a restored backup) moves the counter
@@ -84,6 +87,7 @@ status, routine runs included), with three separate rules:
 `/v1/board-api/warehouse/search`. One operation:
 
 1. Embed `q` (timeout 2.5 s). A failure, timeout or spend refusal sets `semantic: false` and the query goes on keyword only.
+   Without an embedding model no call is made: every page is keyword only (`semantic: false`) and a later page is never refused.
 2. One SQL statement over every live row: the typed terms ANDed, each term's words as a phrase (`task_wait` is `task`
    then `wait`, not both anywhere in the task; a term matches as typed or with its compounds' words spaced,
    so `code-review` also finds "code review") and the

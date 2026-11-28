@@ -117,7 +117,6 @@ agents:
   server-manager:
     skills: [ server-manager.maintenance, tasks.delegate-work ]
     department: platform
-    model: ~deepseek/deepseek-flash-latest
     timeout_sec: 1200
     # kernel.tasks/kernel.wake: the service files a task here and wakes it (§13). The grant names server_manager_check, which
     # `server_manager: read` would not hand out.

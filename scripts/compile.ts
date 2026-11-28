@@ -7,6 +7,7 @@
 //   config/computers.json      → the computer launcher (images by content hash, connections it may proxy; services/computer)
 //   config/gateway.json        → the model gateway (kernel/src/gateway): CI review, the install spend limits and the task cap
 //   config/engines.json        → the runner: each engine kind's module, bin and data (modules' providers.engine)
+//   config/providers.json      → the gateway: each model provider's module, adapter and sign-in (modules' providers.models)
 //   config/jobcaps.json        → the kernel (job tokens on /c/<connection>/mcp) and the runner: what jobs may read (modules' jobcaps:)
 //   config/kernel/connections.json → the kernel's tool proxy: each connection's endpoint, service key secret, module and tool tags
 //   config/kernel/writes.json  → the kernel's write kinds (modules' `writes:`): floor, card, args schema, executor, routed tools
@@ -185,6 +186,7 @@ writeFileSync(join(cfgOut, "kernel/writes.json"), JSON.stringify(out.writes, nul
 writeFileSync(join(cfgOut, "kernel/checks.json"), JSON.stringify(out.checks, null, 2) + "\n");
 writeFileSync(join(cfgOut, "kernel/modules.json"), JSON.stringify(out.kernelModules, null, 2) + "\n");
 writeFileSync(join(cfgOut, "engines.json"), JSON.stringify(out.engines, null, 2) + "\n");
+writeFileSync(join(cfgOut, "providers.json"), JSON.stringify(out.providers, null, 2) + "\n");
 writeFileSync(join(cfgOut, "exposure"), `${out.exposure}\n`);
 // 8447's predicate for the root-owned firewall and the host's tailscale serve; written only when it changes, because the
 // firewall's path unit (ops/units/aidenhq-public-fw.path) reruns the firewall on every write.

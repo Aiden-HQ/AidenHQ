@@ -3,6 +3,7 @@
 // posted on the task and never waking its agent.
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
+import { respond } from "./aidenhq-sdk/responses.js";
 import { shortModel } from "./activity.js";
 import { isActive, needsOwner, type ShownState } from "./task-state.js";
 import type { Agent, Comment, Issue } from "./paperclip.js";
@@ -91,21 +92,17 @@ export function asideMessages(
   ];
 }
 
-/** One non-streamed chat completion through the model gateway, as the board (kind aside, capped per day). */
-export async function askGateway(gateway: { url: string; token: string }, model: string, messages: { role: string; content: string }[], fetchImpl: typeof fetch = fetch): Promise<string> {
-  const res = await fetchImpl(`${gateway.url}/api/v1/chat/completions`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${gateway.token}`, "content-type": "application/json" },
-    body: JSON.stringify({ model, messages, stream: false }),
-    signal: AbortSignal.timeout(120_000),
+/** One Responses call through the model gateway as the board (kind aside, capped per day), on the default role. */
+export async function askGateway(gateway: { url: string; token: string }, messages: { role: string; content: string }[], fetchFn: typeof fetch = fetch): Promise<string> {
+  const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
+  const r = await respond({
+    url: `${gateway.url.replace(/\/$/, "")}/api/v1`, headers: { authorization: `Bearer ${gateway.token}` }, model: "role:default",
+    ...(system ? { instructions: system } : {}), input: messages.filter((m) => m.role !== "system").map(({ role, content }) => ({ role, content })),
+    timeoutMs: 120_000, fetchFn,
   });
-  const text = await res.text();
-  let body: { choices?: { message?: { content?: string } }[]; error?: { message?: string } } = {};
-  try {
-    body = JSON.parse(text);
-  } catch {}
-  if (!res.ok) throw new Error(`the model gateway answered ${res.status}: ${body.error?.message ?? text.slice(0, 200)}`);
-  const answer = body.choices?.[0]?.message?.content?.trim();
+  const answer = r.text.trim();
   if (!answer) throw new Error("the model gave no answer");
+  // A cut-off answer is not the owner's answer: the board shows the failure, never a half sentence as the reply.
+  if (r.incomplete) throw new Error(`the model's answer was cut off (${r.incomplete})`);
   return answer;
 }

@@ -231,7 +231,7 @@ export function checkChange(ch: Change | InstallChange, compiled: Compiled | nul
     return ch;
   }
   if (ch.field === "model") {
-    if (typeof ch.value !== "string" || !/^[A-Za-z0-9~][\w.\/~:@-]{0,119}$/.test(ch.value)) throw new ChangeRefused("a model is its id, like openrouter/~deepseek/deepseek-flash-latest");
+    if (typeof ch.value !== "string" || !/^[A-Za-z0-9~][\w.\/~:@-]{0,119}$/.test(ch.value)) throw new ChangeRefused("a model is its id as the provider lists it, or a role (role:default)");
   } else if (ch.field === "reasoning_effort") {
     const efforts = EFFORTS[compiledEngine(a) ?? "codex"] ?? [];
     if (!efforts.includes(String(ch.value))) throw new ChangeRefused(efforts.length ? `effort is one of ${efforts.join(", ")}` : `${a.name ?? ch.agent} has no effort setting`);

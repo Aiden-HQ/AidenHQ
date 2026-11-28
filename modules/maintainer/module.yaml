@@ -28,7 +28,6 @@ agents:
   maintainer:
     skills: [ maintainer.report-product-bug, maintainer.triage, maintainer.resolved-check, tasks.delegate-work ]
     department: platform
-    model: ~deepseek/deepseek-flash-latest
     reasoning_effort: high
     timeout_sec: 1800
     # One run per labelled issue, several at once: each issue is its own validation and hand-off.

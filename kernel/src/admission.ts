@@ -13,6 +13,8 @@ import { JobError, queueFacts } from "./jobs.ts";
 import type { JobTools } from "./jobtools.ts";
 import type { Skill } from "./sandbox.ts";
 import type { Pool } from "./pool.ts";
+import { resolveRole } from "./gateway/providers.ts";
+import { ROLE_ID, type ProviderState } from "../sdk/src/provider.ts";
 
 export const PROFILES = ["crew", "engineer", "check", "session"] as const;
 export type Profile = (typeof PROFILES)[number];
@@ -40,12 +42,34 @@ export type Authority = {
   tools: Record<string, string[]>; jobcaps: string[]; writes: string[]; roles: string[];
   /** Web search: off for an agent whose definition turns it off (web_search: disabled), and for a recipe's run unless its recipe declares it. */
   web: boolean;
+  /** The agent's or routine's own model, which the active provider doesn't list: the job runs the provider's default instead. */
+  dormant?: string;
   /**
    * A recipe routine's run (grants `routines.<key>.tools`): its tools are the agent's ∩ that routine's, with no jobcaps. The key,
    * or `unresolved` for a later job on a scoped run's task whose routine no longer resolves: no tools at all.
    */
   scope?: string;
 };
+
+/** The active provider as admission reads it, before its transaction: its state, how it bills, its engine and (a plan) its catalog's ids. */
+export type ActiveProvider = { state: ProviderState; billing: "metered" | "plan"; engine: string; catalog: string[] };
+
+/**
+ * A job's engine, model and effort on the active provider. A metered provider (any model its vendor lists) runs the
+ * agent's own engine and model, a role or no model resolving to its pick. A plan runs its own engine, and the agent's
+ * model only when its catalog lists it: any other is dormant (kept, shown as such) and the job runs the plan's default.
+ */
+export function providerAuthority(s: ProviderState, catalog: string[], adapter: { billing: "metered" | "plan"; engine: string }, own: { engine: string; model: string; effort: string }): { engine: string; model: string; effort: string; dormant?: string } {
+  const pick = resolveRole(s, "role:default");
+  const named = own.model ? (ROLE_ID.test(own.model) ? resolveRole(s, own.model) : { model: own.model }) : undefined;
+  if (adapter.billing === "metered") {
+    const m = named ?? pick;
+    return { engine: own.engine, model: m.model, effort: own.effort || m.effort || pick.effort || "" };
+  }
+  const listed = named && (ROLE_ID.test(own.model) || catalog.includes(named.model)) ? named : undefined;
+  const m = listed ?? pick;
+  return { engine: adapter.engine, model: m.model, effort: own.effort || m.effort || pick.effort || "", ...(named && !listed ? { dormant: own.model } : {}) };
+}
 /** A wake in the inbox (wakes.ts): the task and agent it is for and why (`routine:<key>` names the routine whose run it is). */
 export type Wake = { task: string; agent: string; cause: string; at?: number };
 export type Wakes = {
@@ -77,7 +101,7 @@ export type Admitted = { id: string; module: string; agent: string; task: string
 const LIVE = "state IN ('admitted', 'running')";
 const ID = /^[\w.:-]{1,200}$/;
 
-export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayDispatch, cp, wakes, nextTurn, launch, release, facts, routineKey = () => undefined, routineKnown = () => true, log }: {
+export function createAdmission({ db, grants, kinds, capacity, pool, spend, paused = () => undefined, provider, mayDispatch, cp, wakes, nextTurn, launch, release, facts, routineKey = () => undefined, routineKnown = () => true, log }: {
   /** A Paperclip routine's compiled key (grants.json routine_keys): a routine run's task names its routine (originId), so a
    * later job on it (a retry, a reopen) is still that routine's. */
   routineKey?: (id: string) => string | undefined;
@@ -99,6 +123,10 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayD
   pool: Pool;
   /** The spend limits a new job of this agent on this task would start over (the gateway's `exhausted`). */
   spend: (agent: string, task: string) => { scope: string }[];
+  /** The active model provider (the gateway's), read before the transaction: a job's engine and model are resolved on it. */
+  provider: () => Promise<ActiveProvider>;
+  /** The model provider's pause (the gateway's): while it stands nothing is admitted, and the wake waits with its workspace. */
+  paused?: () => { kind: string } | undefined;
   mayDispatch: (module: string, agent: string) => boolean;
   cp: { task(id: string): Promise<{ id: string; identifier?: string; assigneeAgentId?: string | null; status?: string; description?: string | null; originKind?: string | null; originId?: string | null; createdByAgentId?: string | null } | undefined> };
   wakes: Wakes;
@@ -200,6 +228,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayD
     const identifier = String(t.identifier ?? "");
     if (!/^[\w.-]{1,100}$/.test(identifier)) throw new JobError(400, "bad-task", `task ${task} has no identifier`);
 
+    const active = await provider();
     // From here to COMMIT nothing awaits: two admits never interleave.
     const id = `j-${randomBytes(8).toString("hex")}`;
     let job: Admitted;
@@ -217,16 +246,22 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayD
       if (own.profile !== "session" && !pool.mayAgent()) throw new JobError(429, "busy", `the computers agent jobs may take are taken (of ${capacity()}); try again shortly`);
       const mine = (db.prepare(`SELECT COUNT(*) AS n FROM jobs WHERE agent = ? AND ${LIVE}`).get(agent) as { n: number }).n;
       if (mine >= (g.max_parallel ?? 1)) throw new JobError(429, "max-parallel", `agent ${agent} already runs ${mine} job(s), its max_parallel`);
+      const stopped = paused();
+      if (stopped) throw new JobError(429, "provider-paused", `the model provider is paused (${stopped.kind}); the task waits until it is back`);
       const over = spend(agent, task);
       if (over.length) throw new JobError(429, "over-cap", `${over.map((o) => (o.scope === "task" ? "the task's spend cap" : `the install's ${o.scope === "day" ? "daily" : "monthly"} spend limit`)).join(" and ")} is used up`);
       // The routine whose run this is: the wake's cause, else the routine its task came from (a retry or reopen of a run).
       const routineOf = /^routine:(.+)$/.exec(w.cause)?.[1] ?? (t.originKind === "routine_execution" && t.originId ? routineKey(t.originId) : undefined);
       const authority = freeze(g, routineOf, platformTask(t), task);
+      const resolved = providerAuthority(active.state, active.catalog, active, authority);
+      Object.assign(authority, resolved, active.billing === "plan" ? { engines: [resolved.engine] } : {});
       // The last job's `aidenhq engine`: applied when the agent may still run it now, else ignored loudly (refusing would
       // wedge the task: the request would stand at every retry). Never widens `models`.
       const asked = nextTurn.pending(task);
       if (asked?.engine) {
-        const why = nextTurn.refusal(asked.engine, authority);
+        // On a plan, the model must also be one the plan lists: the agent's grant may name a model only another provider serves.
+        const unlisted = active.billing === "plan" && asked.engine.model && !ROLE_ID.test(asked.engine.model) && !active.catalog.includes(asked.engine.model);
+        const why = nextTurn.refusal(asked.engine, authority) ?? (unlisted ? `model ${asked.engine.model} isn't one the active plan lists` : undefined);
         if (why) log("a job's next-turn engine request is ignored", { job: asked.job, task, why });
         else Object.assign(authority, { engine: asked.engine.kind }, asked.engine.model ? { model: asked.engine.model } : {});
       }
@@ -240,7 +275,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayD
       job = { id, module, agent, task, identifier, profile: authority.profile, authority, prompt: b.prompt, ...(b.full_prompt ? { fullPrompt: b.full_prompt } : {}), fresh, wake: b.wake };
     } catch (e) {
       if (db.isTransaction) db.exec("ROLLBACK");
-      const reason = ({ busy: "capacity", "max-parallel": "max_parallel", "over-cap": "spend_cap" } as Record<string, string>)[(e as JobError).code];
+      const reason = ({ busy: "capacity", "max-parallel": "max_parallel", "over-cap": "spend_cap", "provider-paused": "provider_paused" } as Record<string, string>)[(e as JobError).code];
       if (reason) held(b.wake, task, agent, reason);
       throw e;
     }

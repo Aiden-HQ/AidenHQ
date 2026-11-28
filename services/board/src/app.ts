@@ -42,7 +42,7 @@ import { connectionsView, readSources, readUpdates, settingsView, type Probe, ty
 import { createLibrary, InstallBusy, type Library } from "./library-install.js";
 import { ChangeRefused, ChangesSchema, InstallSchema, NAME_Q, SETTINGS_LABEL, type InstallChange, SharePreviewSchema, changesOf, checkChange, settingsByModule, stageOf, taskFor, type Change } from "./settings-change.js";
 import { createGrading, type Grading } from "./grading.js";
-import { costReport, keyUsage, modelCatalog, modelCatalogCached, spendSummary } from "./costs.js";
+import { costReport, modelCatalog, modelCatalogCached, spendSummary } from "./costs.js";
 import { ledgerRange, ledgerSummary, ledgerTop } from "./cost-ledger.js";
 import { descendants, featureCost, recentFeatures, runsOf } from "./feature-cost.js";
 import { MergeSchema, mergedDescription } from "./merge.js";
@@ -1118,7 +1118,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   }
 
   /**
-   * The side chat: the owner's question about a task, answered by the front agent's model through the gateway with the task
+   * The side chat: the owner's question about a task, answered by the default role's model through the gateway with the task
    * as fenced data. Nothing is posted on the task and no agent wakes; the conversation lives in the owner's browser.
    */
   async function aside(ref: string, body: unknown) {
@@ -1127,8 +1127,6 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const { ctx, issue } = await ownIssue(ref);
     const [comments, kids] = await Promise.all([pc.comments(issue.id), pc.children(issue.id).catch(() => [] as Issue[])]);
     const name = (id: string | null | undefined) => ctx.agents.find((a) => a.id === id)?.name ?? "Agent";
-    const front = ctx.agents.find((a) => a.metadata?.setupKey === "aidenhq:chief-of-staff") ?? ctx.agents[0];
-    const model = String(front?.metadata?.model ?? "~deepseek/deepseek-flash-latest").replace(/^openrouter\//, "");
     const prompt = asideMessages(
       {
         issue,
@@ -1138,7 +1136,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       },
       messages,
     );
-    return { answer: await askGateway(opts.gateway, model, prompt) };
+    return { answer: await askGateway(opts.gateway, prompt) };
   }
 
   /** Upload one file to a task (validation, decoding, a PDF's text); returns the new attachment and whether a PDF was readable. */
@@ -1871,6 +1869,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     },
     {
       method: "GET",
+      path: /^\/api\/model-state$/,
+      handle: async () => ({ model_state: (await spendSummary(opts.gateway))?.model_state ?? null }),
+    },
+    {
+      method: "GET",
       path: /^\/api\/board$/,
       handle: () => served("board", async () => {
         const inv = await inventory();
@@ -2423,7 +2426,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     {
       method: "GET",
       path: /^\/api\/costs\/ledger$/,
-      handle: async (_m, _b, url) => ledgerSummary({ report, timezone: opts.timezone, agents: () => pc.agents(), key: keyUsage, spend: () => spendSummary(opts.gateway), issues: (ids) => issuesOf(taskStates, ids), catalog: () => modelCatalogCached(opts.gateway) }, ledgerRange(url.searchParams)),
+      handle: async (_m, _b, url) => ledgerSummary({ report, timezone: opts.timezone, agents: () => pc.agents(), spend: () => spendSummary(opts.gateway), issues: (ids) => issuesOf(taskStates, ids), catalog: () => modelCatalogCached(opts.gateway) }, ledgerRange(url.searchParams)),
     },
     {
       method: "GET",

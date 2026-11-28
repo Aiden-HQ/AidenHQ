@@ -144,6 +144,15 @@ claimed or changed.
 Dispatch uses it before folding a routine run into an earlier open run of the same routine (`routines.ts`): an earlier
 run whose job ended and left no wake is idle, not in flight, so a new run proceeds instead of being cancelled into it.
 
+## `GET /api/v1/provider` — the model provider (the gateway)
+
+Any model credential (a module's system token, a job's token). Answers `{provider, billing, roles, embeddings, state}`:
+the active provider and whether it bills per call (`metered`) or to the owner's plan (`plan`), what each role
+(`default`, `checker`, `advisor`, `chat`) resolves to (`{model, effort?}`), whether an embedding model is reachable, and
+`ready`, `quota` (a plan limit paused model calls) or `auth` (the sign-in expired or was revoked). A model call may name
+`role:<role>` as its model. A paused provider's calls answer 429 `quota` or 403 `auth` at once; a route the provider
+doesn't serve answers 400 `unsupported`.
+
 ## Job views: a refused write and its rule code
 
 Grant: `kernel.jobs`, for `GET /v1/jobs?open=1` and `GET /v1/jobs?task=<task>`.

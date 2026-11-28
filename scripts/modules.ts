@@ -54,9 +54,9 @@ export const LOCAL_MODULE_KEYS = ["name", "description", "agents", "routines", "
 const TEAM_PAGES = new Set(["hire", "agents", "modules", "m"]);
 const LOCAL_AGENT_FIELDS = ["name", "description", "reports_to", "model", "reasoning_effort", "timeout_sec", "connections", "max_parallel", "image", "heartbeat", "web_search", "graded", "department", "chat", "skills", "profile", "teammate"];
 // A local agent's fast chat lane (`chat:`, the chat-lane module): its chats answered in seconds by a light model
-// loop with a few of its granted tools, instead of Paperclip runs. The default model is the 2026-11-14 bake-off's pick.
+// loop with a few of its granted tools, instead of Paperclip runs. The default model is the active provider's chat pick.
 const CHAT_FIELDS = ["model", "reasoning", "tools", "deadline_s", "telegram"];
-export const CHAT_DEFAULTS = { model: "~z-ai/glm-flash-latest", reasoning: "low", deadline_s: 8, telegram: false };
+export const CHAT_DEFAULTS = { model: "role:chat", reasoning: "low", deadline_s: 8, telegram: false };
 const LOCAL_ROUTINE_FIELDS = ["title", "description", "concurrency", "schedules", "agent", "model", "event"];
 // A tool whose name says it deletes (Jira's camelCase too) must be tagged `destructive`, never plain write or read: the
 // `write` shorthand never grants a destructive tool; an agent gets one only by naming it.
@@ -314,6 +314,25 @@ export function engineEntries(name: string, def: Obj, root: string, productDir: 
     if (e.tools === "code" && e.state !== "task") fail(`${where}: tools: code needs a per-task state folder (state: task), where its tool files are generated`);
     const dir = relative(productDir, root);
     out[e.kind] = { ...e, module: name, dir, bin: join(dir, e.bin), live_input: e.live_input === true };
+  }
+  return out;
+}
+
+const PROVIDER_FIELDS = ["id", "label", "adapter", "signin", "default"];
+/**
+ * A module's `providers.models`: one or more model providers, each an `adapter` file the kernel loads into its gateway
+ * (it exports createAdapter: kernel/src/gateway/providers.ts) and its `signin` for the model step; `default: true` is the
+ * provider of an install that never chose one. Returns config/providers.json's entries, by id.
+ */
+export function providerEntries(name: string, def: Obj, root: string, productDir: string) {
+  const out: Obj = {};
+  for (const p of [def.providers?.models ?? []].flat()) {
+    const where = `module ${name}: model provider ${p?.id}`;
+    for (const f of Object.keys(p ?? {})) if (!PROVIDER_FIELDS.includes(f)) fail(`${where}: unknown field ${f} (known: ${PROVIDER_FIELDS.join(", ")})`);
+    if (!/^[a-z][a-z0-9-]{0,30}$/.test(p?.id ?? "")) fail(`module ${name}: a model provider needs an id (a-z, 0-9, -)`);
+    for (const f of ["adapter", "signin"]) if ((f === "adapter" || p[f] != null) && (!relPath(p[f]) || p[f].startsWith("/") || !existsSync(join(root, p[f])))) fail(`${where}: ${f} must be a file in the module`);
+    if (p.default != null && typeof p.default !== "boolean") fail(`${where}: default is true or false`);
+    out[p.id] = { ...p, module: name, dir: relative(productDir, root) };
   }
   return out;
 }
@@ -589,19 +608,18 @@ function spendGone(instance: Obj) {
 
 /**
  * The gateway's CI code review switches (config/gateway.json `ci`, kernel/src/gateway/ci.ts): only the agents org's app repos;
- * models as the gateway sees them (codegenie's `openrouter/` provider and `:<reasoning>` suffix dropped); the review model and
- * effort the code-review job gets with its CI token (always one of the allowed models); and each code review entry's tier rules and class.
+ * the instance's review model as the gateway sees it (codegenie's `openrouter/` provider and `:<reasoning>` suffix dropped) and
+ * its effort, which the gateway offers when the active provider lists the model (else the provider's default pick; the allowed
+ * models are the provider's default and checker plus that one, read per call); and each code review entry's tier rules and class.
  */
-/** Models a CI token may call besides `ci_review_model`: repos still on the older template (codegenie's; OpenRouter ids). */
-const CI_LEGACY_MODELS = ["~deepseek/deepseek-flash-latest"];
 function ciReview(settings: Obj, codeReview: unknown) {
   const want = String(settings.ci_review_model ?? "~deepseek/deepseek-flash-latest:high").trim(), bare = (m: unknown) => String(m).trim().replace(/^openrouter\//, "").replace(/:(minimal|low|medium|high|xhigh|max)$/, "");
-  const review = { model: bare(want), effort: /:(minimal|low|medium|high|xhigh)$/.exec(want)?.[1] ?? "high" }, models = [...new Set([...CI_LEGACY_MODELS, review.model])];
+  const review = { model: bare(want), effort: /:(minimal|low|medium|high|xhigh)$/.exec(want)?.[1] ?? "high" };
   // Each code review entry's risk tier rules and class, for the CI template's own classification (kernel/src/gateway/lib.ts /ci/token).
   const entries = readCodeReview(JSON.stringify(codeReview ?? {}));
   if (entries.errors.length) fail(`settings.code_review: ${entries.errors.join("; ")}`);
   const tiers = Object.fromEntries(entries.repos.map((e) => [e.repo, { rules: e.rules, repo_class: e.repo_class }]));
-  return { orgs: [settings.agents_org].filter(Boolean), models, review, tiers };
+  return { orgs: [settings.agents_org].filter(Boolean), review, tiers };
 }
 
 /**
@@ -1078,6 +1096,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   const healthProbeOwners: Record<string, string> = {};
   const jobcaps: Obj = {};
   const engines: Obj = {};
+  const providers: Obj = {};
   const writes: Obj = {};
   const checks: Obj = {};
   const checkJobTable: Obj = {};
@@ -1092,6 +1111,9 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     for (const l of def.labels ?? []) { if (labelNames.has(l.name)) fail(`duplicate label: ${l.name}`); labelNames.add(l.name); paperclip.labels.push(l); }
     for (const [id, j] of Object.entries(jobcapEntries(name, def))) { if (jobcaps[id]) fail(`duplicate jobcap: ${id}`); jobcaps[id] = { ...j, module: name }; }
     for (const [kind, e] of Object.entries(engineEntries(name, def, root, productDir))) { if (engines[kind]) fail(`two modules declare engine kind ${kind}: ${engines[kind].module} and ${name}`); engines[kind] = e; }
+    // An adapter runs in the kernel's own process with its secrets: only an official module may provide one.
+    if (def.providers?.models && all.get(name)!.tier !== "official") fail(`module ${name}: only an official module may provide a model provider (providers.models runs in the kernel)`);
+    for (const [id, p] of Object.entries(providerEntries(name, def, root, productDir))) { if (providers[id]) fail(`two modules declare model provider ${id}: ${providers[id].module} and ${name}`); providers[id] = p; }
     for (const [k, c] of Object.entries<Obj>(def.connections ?? {})) {
       // The launcher emits and routes only names ROUTABLE_CONNECTION accepts (services/computer/lib.ts emitsServer, a
       // box's /c/<name>/mcp route): any other name installs green and then refuses every run of an agent granted it,
@@ -1157,7 +1179,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
         if (existsSync(extra)) fail(`${key} is a local agent: its rules are its own AGENTS.md`);
         if (a?.budget != null) fail(`agent ${key}: budget ${SPEND_GONE}`);
         for (const f of Object.keys(a ?? {})) if (!LOCAL_AGENT_FIELDS.includes(f)) fail(`agent ${key}: ${f === "roles" ? "a local agent may not have roles" : `unknown field ${f} (known: ${LOCAL_AGENT_FIELDS.join(", ")})`}`);
-        for (const f of ["name", "description", "model"]) if (a?.[f] == null || a[f] === "") fail(`agent ${key}: ${f} is required`);
+        for (const f of ["name", "description"]) if (a?.[f] == null || a[f] === "") fail(`agent ${key}: ${f} is required`);
         if (a.max_parallel != null && !(Number.isInteger(a.max_parallel) && a.max_parallel >= 1 && a.max_parallel <= 10)) fail(`agent ${key}: max_parallel must be 1 to 10`);
         const description = String(a.description).trim();
         // A local agent's face is a kit spec: a shared local module carries its module.yaml and handbooks, never an image.
@@ -1693,7 +1715,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   if (graders.length > 1) fail(`modules ${graders.join(", ")} all request kernel.grader: one grading module at a time`);
   for (const n of graders) if (!(enabledDefs[n]?.checks ?? []).some((c: Obj) => c.at === "task.rubric")) fail(`module ${n}: kernel.grader needs a rubric check (checks: at: task.rubric)`);
   const secretPatterns = Object.fromEntries([...all.values()].flatMap((m) => [m.def.secrets?.provided ?? []].flat().filter((p: Obj) => p?.setup?.pattern).map((p: Obj) => [p.name, p.setup.pattern])));
-  return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, dataModules, gateway, jobcaps, engines, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
+  return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
 }
 
 /**
@@ -2373,7 +2395,7 @@ function heartbeatRoutines(paperclip: Obj, settings: Obj, agentOverrides: Obj, r
     // A heartbeat only looks and nudges, so it runs on the cheap model at low effort.
     put(paperclip.routines, `heartbeat-${key}`, {
       title, agent: key, description: HEARTBEAT_PROMPT, concurrency: "skip_if_active",
-      model: "~deepseek/deepseek-flash-latest", reasoning_effort: "low",
+      model: "role:default", reasoning_effort: "low",
       schedules: [{ schedule: `${heartbeatMinute(key)} */${hours} * * *`, timezone: settings.timezone, label: "heartbeat" }],
     }, "routine");
   }

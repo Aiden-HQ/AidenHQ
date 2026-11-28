@@ -6,7 +6,7 @@ import http from "node:http";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createGateway } from "../src/gateway/lib.ts";
+import { gateway } from "./gateway-rig.ts";
 
 const serve = (handler) => new Promise((r) => { const s = http.createServer(handler).listen(0, "127.0.0.1", () => r({ s, url: `http://127.0.0.1:${s.address().port}` })); });
 const close = (n) => Math.round(n * 1e6) / 1e6;
@@ -18,7 +18,7 @@ test("cost reports: the rollup follows every write and the prune, and serves the
   const now = Date.parse("2026-11-20T10:07:00.000Z");
   // The first start is two months back, so every call was within the ledger's 62 days when it was written.
   let clock = now - 60 * 864e5;
-  const open = () => createGateway({ dbFile: join(dir, "kernel.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => (n === "gateway_board_key" ? "gw-board" : ""), now: () => clock });
+  const open = () => gateway({ dbFile: join(dir, "kernel.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => (n === "gateway_board_key" ? "gw-board" : ""), now: () => clock });
   let gw = open();
   const iso = (ms) => new Date(ms).toISOString();
   const add = (key, at, { run = "j-1", agent = "ag1", issue = "iss1", kind = "agent", model = "m1", cost = 0.1, ms = 1000, status = "ok" } = {}) =>

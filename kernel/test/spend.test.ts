@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { spawnSync } from "node:child_process";
-import { createGateway, openLedger, ownerOf, spendOf } from "../src/gateway/lib.ts";
+import { openLedger, ownerOf, spendOf } from "../src/gateway/lib.ts";
+import { gateway } from "./gateway-rig.ts";
 import { mintToken } from "../src/gateway/token.ts";
 import { modelsList } from "./models-list.ts";
 
@@ -28,7 +29,7 @@ async function rig(t, { dayUsd = 30, taskUsd, answer, dir = mkdtempSync(join(tmp
     let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => { const body = JSON.parse(b); seen.push(body); answer(body, res, seen.length); });
   });
   const jobAgent = {}; // a job's agent, as its row's frozen profile would say
-  const open = () => createGateway({ dbFile: join(dir, "kernel.db"), legacyDbFile: legacy, grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: () => "js", upstream: upstream.url, modelsUrl, jobLive: () => true, retryDelaysMs: [0, 0], jobProfile: (id) => agents?.[jobAgent[id]]?.profile, now: () => clock.t });
+  const open = () => gateway({ dbFile: join(dir, "kernel.db"), legacyDbFile: legacy, grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: () => "js", upstream: upstream.url, modelsUrl, jobLive: () => true, retryDelaysMs: [0, 0], jobProfile: (id) => agents?.[jobAgent[id]]?.profile, now: () => clock.t });
   const gw = open();
   const front = await serve((req, res) => gw.handle(req, res));
   t.after(() => { upstream.s.close(); front.s.close(); try { gw.close(); } catch {} });
@@ -214,7 +215,7 @@ test("restart: a live kernel's reservations are left to it; a dead one's close a
   add.run("gw:cut", ownerOf(dead), "gen-cut"); // cut off mid-answer
   add.run("gw:early", ownerOf(dead), null); // cut off before the answer began
   db.close();
-  const gw = createGateway({ dbFile: join(dir, "kernel.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: () => "js", upstream: upstream.url, modelsUrl, jobLive: () => true, now: () => Date.parse("2026-11-16T10:00:00Z") });
+  const gw = gateway({ dbFile: join(dir, "kernel.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: () => "js", upstream: upstream.url, modelsUrl, jobLive: () => true, now: () => Date.parse("2026-11-16T10:00:00Z") });
   t.after(() => gw.close());
   const rows = () => Object.fromEntries(gw.db.prepare("SELECT key, status, cost_usd, input, cached, output FROM calls").all().map((r) => [r.key, [r.status, r.cost_usd, r.input, r.cached, r.output]]));
   assert.deepEqual(rows(), { "gw:live": ["reserved", 0.25, 0, 0, 0], "gw:cut": ["unsettled", 0.25, 0, 0, 0], "gw:early": ["unsettled", 0.25, 0, 0, 0] });
@@ -245,7 +246,7 @@ test("prices come from OpenRouter's models list: a new model runs and is recorde
   });
   const upstream = await serve((req, res) => { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => { const body = JSON.parse(b); res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: `gen-${Math.random()}`, model: body.model, max: body.max_tokens, usage: { prompt_tokens: 10, completion_tokens: 10, cost: 0.0042 } })); }); });
   let clock = Date.parse("2026-11-16T10:00:00Z");
-  const gw = createGateway({ dbFile: join(dir, "kernel.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: () => "js", upstream: upstream.url, modelsUrl: list.url, priceRetryMs: [0, 0], jobLive: () => true, now: () => clock });
+  const gw = gateway({ dbFile: join(dir, "kernel.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: () => "js", upstream: upstream.url, modelsUrl: list.url, priceRetryMs: [0, 0], jobLive: () => true, now: () => clock });
   const front = await serve((req, res) => gw.handle(req, res));
   t.after(() => { for (const x of [list, upstream, front]) x.s.close(); gw.close(); });
   const call = async (model) => {

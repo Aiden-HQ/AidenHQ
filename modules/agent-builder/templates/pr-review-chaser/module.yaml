@@ -14,7 +14,6 @@ agents:
       face: { hair: short, accessory: headset, body: none, skin: 6, hair_color: 0, palette: 5 }
     skills: [ tasks.delegate-work ]
     department: outreach # where the board lists it (kernel/defaults.json departments)
-    model: ~deepseek/deepseek-flash-latest
     connections:
       github?: read
       # write: its reads plus slack_send_message_draft, so nudges are drafts the owner sends.

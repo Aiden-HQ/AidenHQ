@@ -14,7 +14,7 @@
 // - The admin listener (127.0.0.1:3120, admin.ts): admins' sign-in (accounts.ts, data/kernel/auth/); its old approval addresses redirect to the board.
 // - The sign-in listener (127.0.0.1:3129, signin.ts): the gate's half of shared apps' sign-in (Better Auth's steps, handoffs,
 //   app access). The kernel is the only process that opens the accounts file (lean 3g).
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import http from "node:http";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -22,11 +22,12 @@ import path from "node:path";
 import YAML from "yaml";
 import { configDir, dataDir, env, repo, secret } from "./env.ts";
 import { createGateway, watched } from "./gateway/lib.ts";
+import { loadAdapters, loadSignins } from "./gateway/providers.ts";
 import { convert as convertGithubApp, removeApp as removeGithubApp, saveApp as saveGithubApp, type MadeApp } from "./github-app.ts";
 import { createAdmin, type SetupField } from "./admin.ts";
 import { createAuthApi, OPERATOR_KEY } from "./auth-api.ts";
 import { createModuleValidate } from "./module-validate.ts";
-import { CHECK_MODEL, MODEL_KEY, createModelStep } from "../../modules/models-openrouter/src/model-step.ts";
+import { createModelStep } from "./model-step.ts";
 import { composeRecreate, createModuleSecrets, secretFits, vaultWriter } from "./module-secrets.ts";
 import { doorSource, readGate } from "./accounts.ts";
 import { routineWake, webhookWake, type Manifest } from "../../modules/apps-platform/src/app-access.ts";
@@ -657,15 +658,23 @@ const firstRun = {
   save: vaultWriter(secretsDir),
   forgetRecoveryKey: () => rmSync(path.join(secretsDir, "vault_recovery_key"), { force: true }),
 };
-// The first run's model step (/setup/model; the models-openrouter module's flow, served on the admin listener): OpenRouter's
-// PKCE and a 1-token check on the gateway's upstream, against the module's default model (CHECK_MODEL). Its readiness is
-// model_ready and the first-run redirects.
-const upstream = env("AIDENHQ_GATEWAY_UPSTREAM", "https://openrouter.ai/api/v1");
+// The first run's model step (/setup/model, model-step.ts): the provider modules' sign-ins (config/providers.json), each with its
+// own probe, and finishing the step into provider.json. Its readiness is model_ready and the first-run redirects. The gateway
+// and the adapters are built below; the step reads them when a request comes.
+const providerDeps = {
+  secret, saveSecret: firstRun.save, env, log, now: Date.now,
+  boxSpawn: (box: string, argv: string[], env: Record<string, string> = {}) => spawn("docker", ["exec", "-i", ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), box, ...argv], { stdio: "pipe" }),
+};
+const signins = await loadSignins(path.join(configDir, "providers.json"), repo, (e) => ({
+  ...providerDeps,
+  exists: (n) => existsSync(path.join(secretsDir, n)),
+  fits: (name, value) => { const f = firstRun.fields().find((x) => x.secret === name); return !f || secretFits(f, value); },
+  probe: async () => { const a = adapters.find((x) => x.id === e.id)!; return a.probe(a.suggest(await a.catalog().catch(() => [])).default.model); },
+}));
 const model = createModelStep({
-  upstream,
-  model: () => CHECK_MODEL,
-  vault: { get: secret, exists: (n) => existsSync(path.join(secretsDir, n)), save: firstRun.save },
-  fits: (key) => { const f = firstRun.fields().find((x) => x.secret === MODEL_KEY); return !f || secretFits(f, key); },
+  signins: () => signins,
+  adapters: () => adapters,
+  gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: () => gw.unpause() },
   dayCap: () => gw.dayLimit(), // the limit the gateway enforces, its default included
   log,
 });
@@ -729,7 +738,8 @@ boxes = createBoxes({
 const pool = createPool({ capacity: () => Number(computers().max) || 0, checkCapacity: () => Number(computers().checks) || 0, agentLive: () => agentJobsLive(records.db) });
 const admission = createAdmission({
   pool, db: records.db, facts, grants: () => (grantsTable().agents ?? {}) as never, kinds: registry, capacity: () => Number(computers().max) || 0,
-  spend: (agent, task) => gw.exhausted(agent, task), mayDispatch, wakes: wakeInbox(records.db), nextTurn: jobTools,
+  spend: (agent, task) => gw.exhausted(agent, task), paused: () => gw.paused(), mayDispatch,
+  provider: async () => { const a = gw.adapter(); return { state: gw.provider(), billing: a.billing, engine: a.engine, catalog: a.billing === "plan" ? (await a.catalog()).map((m) => m.id) : [] }; }, wakes: wakeInbox(records.db), nextTurn: jobTools,
   routineKey: (id) => (grantsTable().routine_keys as Record<string, string> | undefined)?.[id], routineKnown: (key) => Object.values((grantsTable().routine_keys as Record<string, string> | undefined) ?? {}).includes(key), launch: (job) => boxes!.launch(job), release: (id) => boxes!.release(id), log,
   // A task gone is none (a refusal dispatch drops); a read that fails otherwise is a 503, so the wake comes back.
   cp: { task: async (id) => {
@@ -796,7 +806,7 @@ const compileCheck = createCompileCheck({
   cache: path.join(process.env.HOME ?? "/root", ".bun/install/cache"), log,
 });
 const answers = createAnswers({ db: records.db, states: taskStates });
-const backplane = createBackplane({ summon, projects, answers, compileCheck, idle, memory, sharing, boardApi: moduleBoardApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), appToken: codehost.appToken, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), recoveryKeyWaiting: () => Boolean(firstRun.recoveryKey()), modelReady: model.ready, operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
+const backplane = createBackplane({ summon, projects, answers, compileCheck, idle, memory, sharing, boardApi: moduleBoardApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), appToken: codehost.appToken, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), recoveryKeyWaiting: () => Boolean(firstRun.recoveryKey()), modelReady: model.status, operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
 // The admin listener's accounts (data/kernel/auth/auth.db) and pages. Accounts not moved yet, or a malformed URL setting: the
 // listener refuses while every other part of the kernel serves.
 const urlOf = (v: string) => { try { return v ? new URL(v) : undefined; } catch { log("ignoring a malformed URL setting", { value: v.slice(0, 100) }); return undefined; } };
@@ -889,8 +899,13 @@ const expireRecords = () => { try { records.expire(); } catch (e) { log("records
 every(expireRecords, 60_000);
 once(expireRecords, 5_000);
 
+// The model providers (config/providers.json, the modules' providers.models): each module's adapter, the default one first.
+const adapters = await loadAdapters(path.join(configDir, "providers.json"), repo, providerDeps);
 const gw = createGateway({
   dbFile: path.join(dataDir, "kernel", "kernel.db"),
+  stateFile: path.join(dataDir, "kernel", "provider.json"),
+  adapters,
+  onUnpause: () => log("model provider unpaused: parked work goes again at dispatch's next tick"),
   legacyDbFile: path.join(dataDir, "gateway", "usage.db"), // the old ledger: merged in at every start while it is there
   grantsFile,
   settingsFile: path.join(configDir, "gateway.json"),
@@ -898,7 +913,6 @@ const gw = createGateway({
   appLogin: () => codehost.appLogin(),
   asCaller: createAsCaller({ whoami, connections, asserter, log }), // a module's model calls for its caller (cp.ts)
   secret,
-  upstream,
   paperclipUrl: controlUrl,
   // Past a spend limit (no model call: the owner's notice path); past a task's cap, whoever asked for the task hears it.
   notifyOwner: (text) => toOwner("alert")(text),

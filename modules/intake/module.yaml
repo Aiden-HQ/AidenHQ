@@ -8,7 +8,6 @@ agents:
     skills: [ intake.triage-email, intake.triage-slack, intake.triage-telegram, intake.triage-whatsapp, intake.look-back, primer.primer-digest, tasks.delegate-work, tasks.owner-triage ]
     # Intake: everything that comes in for the owner (live Slack, the inbox, the Primer digest), one routine and one skill each (design §4.5).
     department: intake
-    model: ~deepseek/deepseek-flash-latest
     reasoning_effort: high
     timeout_sec: 1200
     # A live triage batch never waits behind an inbox scan.

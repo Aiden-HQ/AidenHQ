@@ -9,7 +9,7 @@
 // kernel job's token (ahqj_), which the launcher knows by its hash (the job record):
 //   POST /api/v1/responses | /api/v1/chat/completions | /api/v1/messages   model calls (messages: Claude Code's Anthropic format),
 //                             passed on to the kernel's model gateway with that token
-//   GET /api/v1/models?ids=…  the model list (context windows), the same way
+//   GET /api/v1/models?ids=…  the model list (context windows), and GET /api/v1/provider (the roles), the same way
 //   /c/<connection>/mcp       tool calls to a connection (X-Agent-Key = the job token), passed on to the kernel's proxy
 //                             (aidenhq-kernel) with that token as the bearer: the kernel checks the grants and holds the keys
 //   POST /repo {repo, sha}    the box's `repo-checkout`: the kernel's code host snapshot (no .git, no credentials) of an agents-org
@@ -545,11 +545,13 @@ const gatewayServer = http.createServer(async (req, res) => {
       boxes.get(who.container) && (boxes.get(who.container)!.lastUsed = Date.now());
       return await forwardModel(req, res, `${MODEL_GATEWAY_URL}/api/v1/${model[1]}`, token);
     }
-    if (req.method === "GET" && (req.url ?? "").split("?")[0] === "/api/v1/models") {
-      // The model list an engine sizes its context window from (modules/engine-opencode): the same live-box check, on to the gateway.
+    const read = (req.url ?? "").split("?")[0];
+    if (req.method === "GET" && (read === "/api/v1/models" || read === "/api/v1/provider")) {
+      // The model list an engine sizes its context window from (modules/engine-opencode), and the active provider's roles (the
+      // reviewer eval in a check box reads them): the same live-box check, on to the gateway.
       const token = bearer(req);
       if (!liveBox(token)) return deny(401, "not a live computer");
-      return await forwardModelList(res, `${MODEL_GATEWAY_URL}/api/v1/models${new URL(req.url!, "http://launcher").search}`, token);
+      return await forwardModelList(res, `${MODEL_GATEWAY_URL}${read}${new URL(req.url!, "http://launcher").search}`, token);
     }
     if (req.method === "POST" && req.url === "/repo") {
       const who = liveBox(String(req.headers["x-agent-key"] ?? ""));

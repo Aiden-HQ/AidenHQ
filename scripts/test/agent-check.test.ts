@@ -23,7 +23,7 @@ test("compile check: a bad model id fails; an ungranted handbook tool or a routi
     },
   };
   const { errors, warnings } = staticCheck(cfg, { read: (f) => handbooks[f] ?? "" });
-  assert.deepEqual(errors, ['bad: model "gpt 5" isn\'t an OpenRouter model id (vendor/model)']);
+  assert.deepEqual(errors, ['bad: model "gpt 5" isn\'t an OpenRouter model id (vendor/model) or a role (role:default, role:checker, role:advisor, role:chat)']);
   assert.deepEqual(warnings, [
     "new: its handbook names `slack_post`, not granted to it (grant it, or don't name it)",
     'new: routine scan doesn\'t say when it is done (e.g. "then close this task with one line")',

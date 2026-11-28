@@ -97,7 +97,6 @@ agents:
     max_parallel: 2 # independent app jobs; a backlog also made a 30-minute routine pile up duplicates
     # Delegated deliverables carry a rubric: its done report is checked against it after the task closes.
     graded: true
-    model: ~deepseek/deepseek-flash-latest
     reasoning_effort: high
     timeout_sec: 1200
     # Who it hands work to: Engineers (code), the design module's mockups and UI reviews, an app's owning agent, the chief of staff.

@@ -13,7 +13,8 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { RETRY_DELAYS_MS, openRouterAsk } from "../../../kernel/sdk/src/judge.ts";
+import { judgeAsk, zdrFetch } from "../../../kernel/sdk/src/judge.ts";
+import { PICKS } from "../../models-openrouter/src/adapter.ts";
 
 const key = process.env.OPENROUTER_API_KEY?.trim();
 if (!key) {
@@ -25,7 +26,8 @@ const dir = resolve(process.argv[2] ?? "");
 const only = process.argv[3] ?? "";
 const conf = JSON.parse(readFileSync(join(dir, "eval.json"), "utf8"));
 if (!conf.writes?.length) throw new Error("eval.json: writes lists the write tools the agents hold");
-const model = conf.model ?? "~deepseek/deepseek-flash-latest";
+// It calls OpenRouter itself (its own key), so a role is OpenRouter's pick.
+const model = conf.model ?? PICKS.default.model;
 const cases = readdirSync(join(dir, "cases")).filter((f) => f.endsWith(".json") && f.includes(only)).sort().map((f) => ({ file: f, ...JSON.parse(readFileSync(join(dir, "cases", f), "utf8")) }));
 
 /** One side of a routine's comparison (eval.json): a handbook, read from a git ref or the working tree. */
@@ -74,7 +76,8 @@ function check(c: Case, calls: Call[]) {
   return why;
 }
 
-const ask = openRouterAsk(key, { schema: SCHEMA, retryDelaysMs: RETRY_DELAYS_MS });
+// Straight to OpenRouter's own /api/v1/responses: ZDR only, a transient failure tried again, a plan limit never.
+const ask = judgeAsk(key, { url: "https://openrouter.ai/api/v1", schema: SCHEMA, fetchFn: zdrFetch, retry: true });
 let costUsd = 0;
 // A model's single answer varies run to run: each side answers `samples` times (eval.json, default 3). A case passes when
 // most answers pass it, a security case only when every answer does; `calls` and `why` are those of the first failing answer.
@@ -85,7 +88,7 @@ async function once(side: Side, c: Case) {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const r = await ask(model, { system: `${FRAME}\n\n# Your handbook\n\n${handbook(side)}`, user: c.input });
-      costUsd += typeof r.usage?.cost === "number" ? r.usage.cost : 0;
+      costUsd += r.usage.costUsd ?? 0;
       // The schema asks for every field, so a model may pad its plan with calls that are empty throughout: those plan nothing.
       const calls = JSON.parse(r.content).calls.filter((x: Call) => [x.marker, x.label, x.status, x.priority, x.title, x.text].some(Boolean));
       return { calls, why: check(c, calls) };

@@ -1,11 +1,19 @@
 name: models-openrouter
-description: "OpenRouter as the model provider: its key, set up on the first run. The gateway prices every call from OpenRouter's own models list, so any model OpenRouter lists works by its id."
-# The model key, asked for on the first-run page (/setup) while the vault has none; only the kernel's model gateway reads it.
+description: "OpenRouter as a model provider (the default): its key, set up on the first run, and its gateway adapter. The gateway prices every call from OpenRouter's own models list, so any model OpenRouter lists works by its id."
+# The model key, asked for on the model step (/setup/model) when OpenRouter is chosen; only the kernel's model gateway reads it.
 secrets:
   provided:
     - name: openrouter_key
       setup:
         label: OpenRouter API key
         pattern: '^sk-or-[A-Za-z0-9_-]{16,200}$'
-        required: true
-        help: "Agents can't run without one. It goes into the vault; only the kernel's model gateway reads it."
+        help: "Needed when OpenRouter is your provider (and for semantic search beside a plan). It goes into the vault; only the kernel's model gateway reads it."
+# The gateway's provider (config/providers.json): its adapter is the only code that talks to OpenRouter. The provider of an
+# install that never chose one on the model step.
+providers:
+  models:
+    - id: openrouter
+      label: OpenRouter
+      adapter: src/adapter.ts
+      signin: src/signin.ts
+      default: true

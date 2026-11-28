@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openAccounts } from "../src/accounts.ts";
 import { createSignin } from "../src/signin.ts";
+import { createModelStep } from "../src/model-step.ts";
 import { PASSWORD, authApiServer, jsonBrowser, reqWith, silent, stepListener, totp } from "./auth-helpers.ts";
 import { serve } from "./helpers.ts";
 
@@ -90,4 +91,46 @@ test("a write whose Origin differs in scheme or host is refused on the sign-in l
   assert.equal((await s("POST", "/.auth/api/sign-in/email", body, { origin: "null" })).status, 403);
   assert.equal((await s("POST", "/.auth/api/sign-in/email", body, { "sec-fetch-site": "cross-site" })).status, 403);
   assert.equal((await onSignin(undefined, "evil.example.org")("POST", "/.auth/api/sign-in/email", body)).status, 403); // unknown host
+});
+
+// The model step (model-step.ts) with a fake plan provider: a sign-in that declares a privacy notice, an adapter that bills to the plan.
+function planStep() {
+  let st = { provider: "openrouter", picks: {} }, paused, signed = false;
+  const pick = (model) => ({ model, effort: "" });
+  const adapter = { id: "plan", billing: "plan", catalog: async () => [{ id: "m-1", tools: true }, { id: "m-2", tools: true }], suggest: () => ({ default: pick("m-1"), checker: pick("m-1"), advisor: pick("m-2") }) };
+  const signin = { id: "plan", label: "Plan", blurb: "", privacy: { text: "Prompts go to the vendor.", links: [] }, begin: async () => ({ url: "", paste: "code" }), finish: async () => ((signed = true), { ok: true, account: "me@example.com" }), signedIn: () => signed };
+  const gw = { provider: () => st, setProvider: (v) => { st = v; }, paused: () => paused, unpause: () => { paused = undefined; } };
+  const step = createModelStep({ signins: () => [signin], adapters: () => [adapter], gw });
+  return { step, gw, state: () => st, pause: (p) => { paused = p; }, expire: () => { signed = false; }, get signed() { return signed; } };
+}
+
+test("model_state is separate: a quota pause and an auth pause leave ready true", async () => {
+  const t = planStep();
+  assert.deepEqual(t.step.status(), { ready: false, model_state: "ready" });
+  assert.deepEqual(await t.step.finish("plan", "a", "code", true), { ok: true, done: false });
+  assert.equal((await t.step.complete("plan", {}, true)).ok, true);
+  assert.deepEqual(t.step.status(), { ready: true, model_state: "ready" });
+  t.pause({ kind: "quota", at: "2026-11-28T00:00:00Z" });
+  assert.deepEqual(t.step.status(), { ready: true, model_state: "quota" });
+  t.pause(undefined);
+  t.expire(); // a lost sign-in: the credential no longer works, the step stays finished
+  t.pause({ kind: "auth", at: "2026-11-28T00:00:00Z" });
+  assert.deepEqual(t.step.status(), { ready: true, model_state: "auth" });
+});
+
+test("ack required: a plan with a privacy notice can't finish the step without the acknowledgement", async () => {
+  const t = planStep();
+  // The acknowledgement comes before `finish`: its probe is the first inference the vendor sees.
+  const before = await t.step.finish("plan", "a", "code");
+  assert.equal(before.ok, false);
+  assert.match(String(before.why), /Acknowledge the privacy notice/);
+  assert.equal(t.signed, false, "no sign-in check was run before the acknowledgement");
+  assert.equal((await t.step.finish("plan", "a", "code", true)).done, false); // signed in, but the step isn't finished
+  const refused = await t.step.complete("plan", {}, false);
+  assert.equal(refused.ok, false);
+  assert.deepEqual([t.state().provider, t.step.ready()], ["openrouter", false]); // nothing written: the gateway never routes to it
+  assert.equal((await t.step.complete("plan", { default: "nope" }, true)).ok, false); // a model its account doesn't list
+  assert.equal((await t.step.complete("plan", { default: "m-2" }, true)).ok, true);
+  const s = t.state();
+  assert.deepEqual([s.provider, s.account, s.picks.plan.default.model, typeof s.privacy_ack, typeof s.ready], ["plan", "me@example.com", "m-2", "string", "string"]);
 });

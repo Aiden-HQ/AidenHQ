@@ -116,7 +116,7 @@ export const fenced = (text: string) => { const f = "`".repeat(Math.max(3, ...[.
 export const MARKER = "<!-- aidenhq-approval -->";
 /** Marks a comment as a wake notice too: dispatch reads it as data that wakes the agent, never the owner's words (escalate.ts). */
 export const WAKE_MARK = "<!-- aidenhq-wake -->";
-const MODEL = /^~?[\w.-]+\/[\w.:-]+$/;
+const MODEL = /^~?(?:[\w.-]+\/)?[\w.:-]+$/;
 
 /** The setting ai_review_code (the ai-reviewer module's) and the repos code review gates (a mandatory combo), as compiled. */
 export type ReviewCode = { mode?: string; mandatory?: string[] };
@@ -781,7 +781,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
         // Code's own refusals (a diff mismatch, instance details, malice resent) are never shadowed into an owner card.
         const post = v.model === "kernel/code" && v.decision === "reject" ? v : shadowed(v, mode);
         if (!MODEL.test(post.model) && post.model !== "kernel/code") return { record: r, refused: "the verdict names no model" };
-        const out = records.review(id, r.digest, { decision: post.decision, by: `reviewer:${post.model}`, note: post.reason, code: post.code });
+        const out = records.review(id, r.digest, { decision: post.decision, by: `reviewer:${post.model}`, note: post.same_family ? `Same-family review (the checker is the author's own model family). ${post.reason}` : post.reason, code: post.code });
         if (typeof out === "string") return { record: records.get(id)!, posted: post, refused: out };
         log("reviewed", { record: id, kind: r.kind, decision: post.decision, code: post.code, model: post.model });
         if (out.state === "approved") void run(id);

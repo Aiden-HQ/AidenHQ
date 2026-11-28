@@ -5,12 +5,13 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { createJobs, queueFacts } from "../src/jobs.ts";
 import { openFacts } from "../src/facts.ts";
-import { createAdmission, wakeInbox } from "../src/admission.ts";
+import { createAdmission, providerAuthority, wakeInbox } from "../src/admission.ts";
+import { OPENROUTER_ACTIVE } from "./gateway-rig.ts";
 import { createPool } from "../src/pool.ts";
 import { createWakes } from "../src/wakes.ts";
 import { createJobTools } from "../src/jobtools.ts";
 
-function setup({ capacity = 12, spend = () => [], launch = async () => {}, grants: g, routineKey = undefined, routineKnown = undefined } = {}) {
+function setup({ capacity = 12, spend = () => [], launch = async () => {}, grants: g, routineKey = undefined, routineKnown = undefined, provider = OPENROUTER_ACTIVE } = {}) {
   const db = new DatabaseSync(":memory:");
   const facts = openFacts(db);
   const jobs = createJobs({ db, cfg: {}, cp: {}, mayDispatch: () => false, log: () => {}, boxWrap: "" });
@@ -39,7 +40,7 @@ function setup({ capacity = 12, spend = () => [], launch = async () => {}, grant
     kinds: () => ({ "tasks.create_task": { module: "tasks", floor: 1, tools: ["tasks.create"] }, "slack.post": { module: "slack", floor: 1, tools: ["slack.post"] }, "tasks.now": { module: "tasks", floor: 0, tools: ["tasks.create"] }, "github.pr": { module: "github", floor: 0, tools: [] }, "kernel.apply": { module: "kernel", floor: 1, tools: [] } }),
     mayDispatch: (module, agent) => module === "acme-dispatch" && agent !== "agent-3",
     cp: { task: async (id) => (tasks[id] ? { id, identifier: id.toUpperCase(), assigneeAgentId: tasks[id], status: "todo", ...origins[id] } : undefined) },
-    wakes: wakeInbox(db),
+    wakes: wakeInbox(db), provider: async () => provider,
     // A launch that returns started the job: its first start writes the queue facts (jobs.ts start).
     launch: async (job) => { launched.push(job); await launch(job); queueFacts(db, (f) => facts.record(f), job.id, grants[job.agent]?.key ?? job.agent); },
     release: async (id) => void released.push(id),
@@ -128,6 +129,36 @@ test("a later job on a routine run's task is still that routine's: its model and
   const a = await adm.admit("acme-dispatch", req(wake("w-retry", "task-1", "agent-1", "scheduled: retry")));
   assert.equal(a.authority.model, "acme/m2", "the routine's own model");
   assert.equal(db.prepare("SELECT routine FROM jobs WHERE task = 'task-1'").get().routine, "digest");
+});
+
+test("a next-turn model the active plan doesn't list is ignored, not applied", async () => {
+  const chatgpt = { provider: "chatgpt", picks: { chatgpt: { default: { model: "gpt-6-luna", effort: "medium" }, checker: { model: "gpt-6-luna", effort: "" }, advisor: { model: "gpt-6.1-sol", effort: "" } } } };
+  const plan = { state: chatgpt, billing: "plan" as const, engine: "codex-openrouter", catalog: ["gpt-6-luna"] };
+  // agent-1's grant names an OpenRouter model, which the plan doesn't list: the job runs the plan's default.
+  const t = setup({ provider: plan, grants: { "agent-1": { key: "acme-crew", tools: {}, models: ["openrouter/moonshotai/kimi-k3"], model: "openrouter/moonshotai/kimi-k3" } } });
+  const first = await t.adm.admit("acme-dispatch", req(t.wake("w1", "task-1", "agent-1")));
+  assert.equal(first.authority.model, "gpt-6-luna");
+  // Its last job asked the next turn for the same unlisted model: the request is not applied.
+  t.db.prepare("INSERT INTO jobtools (job, fresh, engine, cleanup, at) VALUES (?, 0, ?, 0, ?)").run(first.id, JSON.stringify({ kind: "codex-openrouter", model: "openrouter/moonshotai/kimi-k3" }), Date.now());
+  t.db.prepare("UPDATE jobs SET state = 'done' WHERE id = ?").run(first.id);
+  const next = await t.adm.admit("acme-dispatch", req(t.wake("w2", "task-1", "agent-1")));
+  assert.equal(next.authority.model, "gpt-6-luna", "the plan default, not the unlisted request");
+  assert.equal(next.authority.engine, "codex-openrouter");
+});
+
+test("foreign override is dormant: on a plan an agent's model the catalog doesn't list runs the plan's default on the plan's engine", () => {
+  const chatgpt = { provider: "chatgpt", picks: { chatgpt: { default: { model: "gpt-6-luna", effort: "medium" }, checker: { model: "gpt-6-luna", effort: "" }, advisor: { model: "gpt-6.1-sol", effort: "" } } } };
+  const plan = { billing: "plan", engine: "codex-openrouter" };
+  const { engine, model, dormant } = providerAuthority(chatgpt, ["gpt-6-luna"], plan, { engine: "opencode", model: "openrouter/moonshotai/kimi-k3", effort: "high" });
+  assert.deepEqual({ engine, model, dormant }, { engine: "codex-openrouter", model: "gpt-6-luna", dormant: "openrouter/moonshotai/kimi-k3" });
+  assert.deepEqual(providerAuthority(chatgpt, ["gpt-6-luna", "gpt-6.1-sol"], plan, { engine: "codex-openrouter", model: "gpt-6.1-sol", effort: "" }), { engine: "codex-openrouter", model: "gpt-6.1-sol", effort: "medium" });
+  assert.deepEqual(providerAuthority(chatgpt, ["gpt-6-luna"], plan, { engine: "codex-openrouter", model: "role:advisor", effort: "" }).model, "gpt-6.1-sol");
+});
+
+test("with no provider file the authority is today's: the agent's own engine, model and effort; no model is OpenRouter's default", () => {
+  const { state, catalog } = OPENROUTER_ACTIVE;
+  assert.deepEqual(providerAuthority(state, catalog, OPENROUTER_ACTIVE, { engine: "opencode", model: "moonshotai/kimi-k3", effort: "high" }), { engine: "opencode", model: "moonshotai/kimi-k3", effort: "high" });
+  assert.deepEqual(providerAuthority(state, catalog, OPENROUTER_ACTIVE, { engine: "codex-openrouter", model: "", effort: "high" }), { engine: "codex-openrouter", model: "~deepseek/deepseek-flash-latest", effort: "high" });
 });
 
 test("a recipe routine's run gets only its declared tools, through the proxy; the agent outside it keeps its grants; an unresolved later job gets none", async () => {

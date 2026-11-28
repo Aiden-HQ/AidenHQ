@@ -3,7 +3,7 @@
 // position bias never passes a fix.
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { ask, DEFAULT_MODEL } from "./model.ts";
+import { ask, DEFAULT_MODEL, visionVerdict } from "./model.ts";
 
 const file = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8").trim();
 const rules = `${file("./prompts/pairwise.md")}\n\n## Design rules\n\n${file("./rules/taste-never.md")}`;
@@ -40,5 +40,5 @@ export async function fixCheckCommand(argv: string[]): Promise<number> {
     const r = await fixCheck({ before: positionals[0], after: positionals[1], width: Number(v.width), model: v.model ?? DEFAULT_MODEL, taste: v.taste ? readFileSync(v.taste, "utf8").trim() : undefined });
     console.log(JSON.stringify(r));
     return 0;
-  } catch (e) { console.error(`ui-review fix-check: ${(e as Error).message}`); return 1; }
+  } catch (e) { const v = visionVerdict(e); if (v) console.log(v); console.error(`ui-review fix-check: ${(e as Error).message}`); return 1; }
 }

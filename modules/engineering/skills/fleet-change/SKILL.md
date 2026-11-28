@@ -15,8 +15,8 @@ Only these files; a branch touching anything else can't be applied.
 
 - `instance.yaml`: `modules:` ("install X" adds it), `settings:`, `product:` (full sha of a newer product `main` commit),
   `overrides:` (only `agents.<key>.{model, reasoning_effort, timeout_sec, image, heartbeat, caps}` and
-  `routines.<key>.{schedules, model}`; a routine's pause and resume are its live controls, never a file; models default to
-  `~deepseek/deepseek-flash-latest`), and forks (skill `forks`).
+  `routines.<key>.{schedules, model}`; a routine's pause and resume are its live controls, never a file; models default to the
+  provider's default; `role:default`, `role:checker` or `role:advisor` name its picks), and forks (skill `forks`).
 - `apps.yaml`: app registry (fields: `modules/apps-platform/apps-mcp/src/registry.ts` in the product).
 - `agents/<key>.md`: rules added to a module agent's handbook ("Instance rules"); a correction to a module agent goes here.
 - `agents/<key>/AGENTS.md`: a module agent's handbook fork, with `overrides.agents.<key>.handbook_fork` in `instance.yaml`.

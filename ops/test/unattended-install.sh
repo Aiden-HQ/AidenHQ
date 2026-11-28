@@ -83,8 +83,8 @@ chown -R root:root "$work/tree" && chmod -R u+rwX,go+rX,go-w "$work/tree" && mv 
 # The user's checkout is writable by the user: what root runs must not come from it, setup itself included.
 for f in ops/setup.sh ops/vm/setup.sh; do echo 'echo TAMPERED >> '"$work"'/root-steps.log; exit 0' > "$H/aidenhq/$f"; done
 
-# ---------------------------------------------------------------- a stubbed OpenRouter (the model step's 1-token check)
-# Logs each call's path and whether it carried the expected key (never the key); the first chat call answers 402 (no credit).
+# ---------------------------------------------------------------- a stubbed OpenRouter (the model step's probe)
+# Logs each call's path and whether it carried the expected key (never the key); the first Responses call answers 402 (no credit).
 cat > "$work/openrouter.mjs" <<'EOF'
 import http from "node:http";
 import { appendFileSync } from "node:fs";
@@ -92,11 +92,11 @@ const [port, log, key] = process.argv.slice(2);
 let calls = 0;
 http.createServer((req, res) => {
   let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => {
-    const chat = req.url === "/api/v1/chat/completions", n = chat ? ++calls : 0;
-    appendFileSync(log, `${req.method} ${req.url} key=${req.headers.authorization === `Bearer ${key}`} max_tokens=${JSON.parse(b || "{}").max_tokens}\n`);
+    const chat = req.url === "/api/v1/responses", n = chat ? ++calls : 0;
+    appendFileSync(log, `${req.method} ${req.url} key=${req.headers.authorization === `Bearer ${key}`} max_output_tokens=${JSON.parse(b || "{}").max_output_tokens}\n`);
     if (!chat) return void res.writeHead(404).end();
     if (n === 1) return void res.writeHead(402, { "content-type": "application/json" }).end(JSON.stringify({ error: { code: 402, message: "Insufficient credits" } }));
-    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ choices: [{ message: { content: "ok" } }] }));
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "completed", output: [] }));
   });
 }).listen(Number(port), "127.0.0.1");
 EOF
@@ -234,13 +234,15 @@ const key = /Key: <code>([A-Z2-7 ]+)<\/code>/.exec(shown.text)?.[1]?.replace(/ /
 want(shown.status === 200 && key, "the authenticator key is shown");
 const fin = await call("POST", "/auth/enrol", { csrf: csrfOf(shown.text), code: totp(key) });
 want(fin.status === 303 && fin.location === "/setup/model", "the TOTP code finishes enrolment and leads to the model step");
-const step = await call("GET", "/setup/model");
-want(step.status === 200 && step.text.includes('name="openrouter_key"') && !step.text.includes(">Connect OpenRouter</a>"), "on plain-http 127.0.0.1 the key field stands alone (OpenRouter calls back only to https or localhost)");
-const bad = await call("POST", "/setup/model", { csrf: csrfOf(step.text), action: "paste", openrouter_key: "not-a-key" });
+const first = await call("GET", "/setup/model");
+want(first.status === 200 && first.text.includes('value="begin"') && !first.text.includes('name="paste"'), "a GET of the model step only renders: Connect is a POST");
+const step = await call("POST", "/setup/model", { csrf: csrfOf(first.text), provider: "openrouter", action: "begin" });
+want(step.status === 200 && step.text.includes('name="paste"') && step.text.includes('value="openrouter"') && !step.text.includes(">Connect OpenRouter</a>"), "Connect shows the key field, and on plain-http 127.0.0.1 it stands alone (OpenRouter calls back only to https or localhost)");
+const bad = await call("POST", "/setup/model", { csrf: csrfOf(step.text), provider: "openrouter", action: "finish", paste: "not-a-key" });
 want(bad.status === 400 && /valid OpenRouter API key/.test(bad.text), "a malformed model key is refused");
-const credit = await call("POST", "/setup/model", { csrf: csrfOf(step.text), action: "paste", openrouter_key: modelKey });
+const credit = await call("POST", "/setup/model", { csrf: csrfOf(step.text), provider: "openrouter", action: "finish", paste: modelKey });
 want(credit.status === 200 && credit.text.includes("Add credit in OpenRouter") && credit.text.includes('value="retry"'), "a 402 from OpenRouter asks for credit, with Retry");
-const retried = await call("POST", "/setup/model", { csrf: csrfOf(credit.text), action: "retry" });
+const retried = await call("POST", "/setup/model", { csrf: csrfOf(credit.text), provider: "openrouter", action: "retry" });
 want(retried.status === 303 && /\/#\/welcome$/.test(retried.location), `Retry passes and goes on to the board's welcome (${retried.location})`);
 const rk = await call("GET", "/recovery-key");
 want(rk.status === 200 && rk.text.includes("01234567 89abcdef"), "the recovery key shows on its own page after sign-in");
@@ -273,7 +275,7 @@ node "$work/http.mjs" "$URL" "$MODEL_KEY" "$H/aidenhq/config/points/board.json" 
 [ "$(cat "$S/openrouter_key")" = "$MODEL_KEY" ] && [ "$(stat -c '%U %a' "$S/openrouter_key")" = "$U 600" ] || fail "the model key isn't in the vault as $U, 0600"
 [ ! -e "$S/github_bot_token" ] || fail "the first run asked for a GitHub token"
 [ "$(cat "$S/openrouter_key_checked")" = "$(printf %s "$MODEL_KEY" | sha256sum | cut -d' ' -f1)" ] || fail "the model key's passing check isn't recorded (model_ready)"
-[ "$(grep -c 'POST /api/v1/chat/completions key=true max_tokens=1' "$work/openrouter.log")" = 2 ] || fail "the model check didn't make two 1-token calls with the key: $(cat "$work/openrouter.log")"
+[ "$(grep -c 'POST /api/v1/responses key=true max_output_tokens=16' "$work/openrouter.log")" = 2 ] || fail "the model check didn't make two small Responses calls with the key: $(cat "$work/openrouter.log")"
 [ ! -e "$S/vault_recovery_key" ] && [ ! -e /root/aidenhq-vault-recovery.txt ] || fail "the recovery key is still on disk after it was shown"
 grep -qF -e "$MODEL_KEY" -e "${URL#*token=}" "$work/kernel.log" && fail "the kernel logged a secret"
 ok "the keys are in the vault (0600), the recovery key is gone, and the kernel's log holds no secret"

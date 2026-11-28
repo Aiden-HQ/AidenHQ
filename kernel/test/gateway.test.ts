@@ -5,10 +5,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import http from "node:http";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createGateway, marksCache, usageTap } from "../src/gateway/lib.ts";
+import { usageTap } from "../src/gateway/lib.ts";
+import { marksCache } from "../../modules/models-openrouter/src/adapter.ts";
+import { gateway } from "./gateway-rig.ts";
+import { createGateway } from "../src/gateway/lib.ts";
+import { ProviderError } from "../sdk/src/provider.ts";
+import { errorKind } from "../sdk/src/responses.ts";
 import { mintToken } from "../src/gateway/token.ts";
 import { modelsList } from "./models-list.ts";
 
@@ -65,7 +70,7 @@ test("gateway: attribution, billed cost, the task cap, the delegator told once, 
     if (!minted.has(k)) minted.set(k, mintToken("job-secret", { kind: "job", job, agentId: agent, issueId: runs[job] ?? null, ttlMs: exp ? exp * 1000 - T0 : 365 * 864e5 }, T0));
     return minted.get(k);
   };
-  const gw = createGateway({ dbFile: join(dir, "usage.db"), grantsFile, settingsFile, secret: (n) => secrets[n] ?? "", upstream: upstream.url, modelsUrl, paperclipUrl: paperclip.url, tellDelegator: async (task, text) => void told.push([task, text]), jobLive: () => true, now: () => now });
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile, settingsFile, secret: (n) => secrets[n] ?? "", upstream: upstream.url, modelsUrl, paperclipUrl: paperclip.url, tellDelegator: async (task, text) => void told.push([task, text]), jobLive: () => true, now: () => now });
   const front = await serve((req, res) => gw.handle(req, res));
   t.after(() => { for (const x of [upstream, paperclip, front]) x.s.close(); gw.close(); });
 
@@ -189,7 +194,7 @@ test("gateway: a Paperclip run JWT, a launcher run token and the old harness key
   const dir = mkdtempSync(join(tmpdir(), "gw-"));
   writeFileSync(join(dir, "grants.json"), JSON.stringify({ agents: {} }));
   writeFileSync(join(dir, "gateway.json"), "{}");
-  const gw = createGateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => (n === "gateway_harness_key" ? "harness-key" : "") });
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => (n === "gateway_harness_key" ? "harness-key" : "") });
   const front = await serve((req, res) => gw.handle(req, res));
   t.after(() => { front.s.close(); gw.close(); });
   for (const cred of ["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZzEifQ.sig", "ahqc_x", "harness-key"]) {
@@ -208,7 +213,7 @@ test("gateway: the install's day and month limits count every call, every caller
   const upstream = await serve((req, res) => { req.resume(); req.on("end", () => json(res, 200, { id: `gen-${Math.random()}`, model: "m", choices: [], usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0.03 } })); });
   const told = [];
   let now = Date.parse("2026-11-18T10:00:00Z");
-  const gw = createGateway({ dbFile: join(dir, "usage.db"), grantsFile, settingsFile, secret: (n) => secrets[n] ?? "", upstream: upstream.url, modelsUrl, notifyOwner: (text) => void told.push(text), jobLive: () => true, now: () => now });
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile, settingsFile, secret: (n) => secrets[n] ?? "", upstream: upstream.url, modelsUrl, notifyOwner: (text) => void told.push(text), jobLive: () => true, now: () => now });
   const front = await serve((req, res) => gw.handle(req, res));
   t.after(() => { upstream.s.close(); front.s.close(); gw.close(); });
   const call = async (cred) => {
@@ -222,7 +227,7 @@ test("gateway: the install's day and month limits count every call, every caller
   // Under both limits calls go ahead: a kernel job of ag1, then the reviewer, spend 0.06 of the day's 0.05.
   assert.equal((await call(job())).status, 200);
   assert.equal((await call(reviewer())).status, 200);
-  assert.deepEqual(await spend(), { day: "2026-11-18", month: "2026-11", install: { day: { spent: 0.06, cap: 0.05 }, month: { spent: 0.06, cap: 0.2 } }, agents: [{ agent_id: "ag1", spent: 0.03 }] });
+  assert.deepEqual(await spend(), { day: "2026-11-18", month: "2026-11", model_state: "ready", billing: "metered", install: { day: { spent: 0.06, cap: 0.05 }, month: { spent: 0.06, cap: 0.2 } }, agents: [{ agent_id: "ag1", spent: 0.03 }] });
   // A kernel job's calls name the job as their run: the run page's join (the calls report, the board's key only).
   const runCalls = (key) => fetch(`${front.url}/v1/costs/calls`, { method: "POST", headers: { authorization: `Bearer ${key}` }, body: JSON.stringify({ run: "j-0123456789abcdef" }) });
   assert.equal((await runCalls("nope")).status, 401);
@@ -285,7 +290,7 @@ test("gateway: a control plane blip never settles a chat run as capped for life,
   }); });
   let down = true;
   const paperclip = await serve((req, res) => (down ? json(res, 502, {}) : json(res, 200, { labels: [{ name: "chat" }] })));
-  const gw = createGateway({ dbFile: join(dir, "usage.db"), grantsFile, settingsFile, secret: (n) => secrets[n] ?? "", upstream: upstream.url, modelsUrl, paperclipUrl: paperclip.url, jobLive: () => true, streamIdleMs: 50, taskRetryMs: [0] });
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile, settingsFile, secret: (n) => secrets[n] ?? "", upstream: upstream.url, modelsUrl, paperclipUrl: paperclip.url, jobLive: () => true, streamIdleMs: 50, taskRetryMs: [0] });
   const front = await serve((req, res) => gw.handle(req, res));
   t.after(() => { for (const x of [upstream, paperclip, front]) x.s.closeAllConnections?.(), x.s.close(); gw.close(); });
   const token = mintToken("job-secret", { kind: "job", job: "c1", agentId: "ag1", issueId: "chat1" });
@@ -318,7 +323,7 @@ test("gateway: Anthropic format: a check token's call settles at the streamed us
       res.end(`event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { input_tokens: 12, output_tokens: 14, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, cost: 0.0021 } })}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n`);
     });
   });
-  const gw = createGateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl });
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl });
   const front = await serve((req, res) => gw.handle(req, res));
   t.after(() => { upstream.s.close(); front.s.close(); gw.close(); });
   const token = mintToken("job-secret", { kind: "check", component: "code-review:c1" });
@@ -369,7 +374,7 @@ async function streamRig(t, settings = {}) {
   writeFileSync(join(dir, "gateway.json"), JSON.stringify(settings));
   const rig = { answers: [], posts: 0, logged: [], bodies: [] };
   const upstream = await serve((req, res) => { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => { rig.posts++; if (b) rig.bodies.push(JSON.parse(b)); rig.answers.shift()(res); }); });
-  const gw = createGateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, retryDelaysMs: [0, 0], streamIdleMs: 300, log: (m, f) => rig.logged.push([m, f]) });
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, retryDelaysMs: [0, 0], streamIdleMs: 300, log: (m, f) => rig.logged.push([m, f]) });
   const front = await serve((req, res) => gw.handle(req, res));
   t.after(() => { upstream.s.closeAllConnections?.(); upstream.s.close(); front.s.close(); gw.close(); });
   const token = mintToken("job-secret", { kind: "reviewer" });
@@ -550,4 +555,151 @@ test("usage tap: a JSON answer without an id (an embedding) still counts its usa
   const tap = usageTap(false);
   tap.feed(JSON.stringify({ object: "list", data: [{ embedding: [0.1] }], model: "google/gemini-embedding-001", usage: { prompt_tokens: 12, total_tokens: 12, cost: 0.0002 } }));
   assert.deepEqual(tap.done(), { key: undefined, model: "google/gemini-embedding-001", input: 12, cached: 0, output: 0, costUsd: 0.0002 });
+});
+
+// Providers: an upgraded OpenRouter install, and a plan provider's adapter (a fake: the gateway's side of it is what is tested).
+const read = (req) => new Promise((ok) => { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => ok(b ? JSON.parse(b) : {})); });
+const PLAN_PICKS = { default: { model: "plan-m", effort: "medium" }, checker: { model: "plan-m", effort: "" }, advisor: { model: "plan-big", effort: "" } };
+const planAdapter = (url, o = {}) => ({
+  id: "acme-plan", billing: "plan", engine: "codex-openrouter", routes: ["responses"], ...o,
+  unready: () => undefined, catalog: async () => [], price: (r, ids) => (o.planPrice ?? (async (_r, xs) => ({ prices: xs.map(() => ({ in: 1, cached_in: 0.1, out: 1, max_output: 4096 })) })))(r, ids), suggest: () => PLAN_PICKS,
+  invoke: (route, body, { signal, headers }) => fetch(`${url}/${route}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal }),
+  classify: (_status, text) => { let code; try { code = JSON.parse(text)?.error?.code; } catch {} const k = errorKind(String(code)); return k && new ProviderError(k, `the plan said ${code}`); },
+  probe: async () => true,
+});
+const planRig = async (t, upstream, { settings = {}, planPrice, ...o } = {}) => {
+  const dir = mkdtempSync(join(tmpdir(), "gw-"));
+  writeFileSync(join(dir, "grants.json"), JSON.stringify({ agents: { ag1: { key: "eng" }, ag2: { key: "aiden" } } }));
+  writeFileSync(join(dir, "gateway.json"), JSON.stringify(settings));
+  const stateFile = join(dir, "provider.json");
+  writeFileSync(stateFile, JSON.stringify({ provider: "acme-plan", picks: { "acme-plan": PLAN_PICKS } }));
+  const told = [];
+  const gw = createGateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), stateFile, adapters: [planAdapter(upstream.url, { ...o, planPrice })], secret: (n) => ({ gateway_job_secret: "job-secret", gateway_lane_secret: "lane-secret" })[n] ?? "", jobLive: () => true, retryDelaysMs: [0, 0, 0], notifyOwner: (text) => void told.push(text) });
+  const front = await serve((req, res) => gw.handle(req, res));
+  t.after(() => { upstream.s.close(); front.s.close(); gw.close(); });
+  const job = (n) => mintToken("job-secret", { kind: "job", job: `run${n}`, agentId: "ag1", issueId: null, ttlMs: 3600_000 }, Date.now());
+  const post = (cred, path = "/api/v1/responses", body = { model: "role:default", stream: true, input: [] }, signal) => fetch(front.url + path, { method: "POST", headers: { authorization: `Bearer ${cred}`, "content-type": "application/json" }, body: JSON.stringify(body), ...(signal ? { signal } : {}) });
+  return { gw, front, told, stateFile, job, post };
+};
+const completedSse = (model) => `data: ${JSON.stringify({ type: "response.completed", response: { id: "resp-1", model, usage: { input_tokens: 5, output_tokens: 2 } } })}\n\n`;
+
+test("gateway: openrouter call unchanged: role:default with no provider file goes up as today, ZDR, an Anthropic breakpoint, a cut-off true-up", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "gw-"));
+  writeFileSync(join(dir, "grants.json"), "{}");
+  writeFileSync(join(dir, "gateway.json"), "{}");
+  const seen = [];
+  const upstream = await serve(async (req, res) => {
+    if (req.method === "GET") return json(res, 200, { data: { model: "anthropic/claude-haiku-5.5", total_cost: 0.007, native_tokens_prompt: 30, native_tokens_cached: 10, native_tokens_completion: 4 } });
+    const body = await read(req);
+    seen.push(body);
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    if (seen.length === 3) { res.write(`data: {"type":"response.output_text.delta","id":"gen-cut-1"}\n\n`); return setTimeout(() => res.destroy(), 20); }
+    res.end(completedSse(body.model));
+  });
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl });
+  const front = await serve((req, res) => gw.handle(req, res));
+  t.after(() => { upstream.s.close(); front.s.close(); gw.close(); });
+  const token = mintToken("job-secret", { kind: "reviewer" });
+  const call = (model) => fetch(`${front.url}/api/v1/responses`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ model, stream: true, input: [] }) }).then((r) => r.text().then(() => r.status, () => r.status));
+  assert.equal(await call("role:default"), 200);
+  assert.equal(seen[0].model, "~deepseek/deepseek-flash-latest");
+  assert.equal(seen[0].provider.zdr, true);
+  assert.equal(seen[0].reasoning, undefined, "no effort is added on OpenRouter");
+  assert.equal(seen[0].cache_control, undefined);
+  assert.equal(await call("anthropic/claude-haiku-5.5"), 200);
+  assert.deepEqual(seen[1].cache_control, { type: "ephemeral" });
+  await call("anthropic/claude-haiku-5.5");
+  for (let i = 0; i < 100 && gw.inflight() > 0; i++) await new Promise((ok) => setTimeout(ok, 10));
+  assert.equal(gw.db.prepare("SELECT status FROM calls WHERE gen = 'gen-cut-1'").get().status, "unsettled");
+  await gw.trueUp();
+  assert.deepEqual({ ...gw.db.prepare("SELECT status, input, cached, output, cost_usd FROM calls WHERE gen = 'gen-cut-1'").get() }, { status: "interrupted", input: 20, cached: 10, output: 4, cost_usd: 0.007 });
+  // No provider file is written by any of it, and the provider route reports OpenRouter's roles.
+  assert.equal(existsSync(join(dir, "provider.json")), false);
+  const view = await (await fetch(`${front.url}/api/v1/provider`, { headers: { authorization: `Bearer ${token}` } })).json();
+  assert.deepEqual([view.provider, view.billing, view.state, view.embeddings, view.roles.chat.model], ["openrouter", "metered", "ready", true, "~z-ai/glm-flash-latest"]);
+});
+
+test("gateway: quota: one notice, no retry; the provider pauses and later calls never go up", async (t) => {
+  let hits = 0;
+  const upstream = await serve(async (req, res) => { hits++; await read(req); json(res, 429, { error: { code: "subscription_sharing_usage_limit_exceeded", message: "limit" } }); });
+  const rig = await planRig(t, upstream);
+  for (let i = 0; i < 2; i++) {
+    const r = await rig.post(rig.job(1));
+    assert.equal(r.status, 429);
+    assert.equal((await r.json()).error.type, "quota");
+  }
+  assert.equal(hits, 1);
+  assert.equal(rig.told.length, 1);
+  assert.match(rig.told[0], /usage limit is reached/);
+  assert.equal(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused.kind, "quota");
+  assert.equal((await (await fetch(`${rig.front.url}/api/v1/provider`, { headers: { authorization: `Bearer ${rig.job(1)}` } })).json()).state, "quota");
+  assert.deepEqual(rig.gw.db.prepare("SELECT cost_usd, status FROM calls").all().map((r) => ({ ...r })), [{ cost_usd: 0, status: "upstream_429" }]);
+  rig.gw.unpause();
+  assert.equal(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused, undefined);
+});
+
+test("gateway: plan routes refused: a route the plan doesn't serve is 400 unsupported and nothing goes up", async (t) => {
+  let hits = 0;
+  const upstream = await serve((_req, res) => { hits++; json(res, 500, {}); });
+  const rig = await planRig(t, upstream);
+  for (const path of ["/api/v1/chat/completions", "/api/v1/messages", "/api/v1/embeddings"]) {
+    const r = await rig.post(rig.job(1), path, { model: "plan-m", messages: [], input: "x" });
+    assert.equal(r.status, 400, path);
+    assert.equal((await r.json()).error.type, "unsupported");
+  }
+  assert.equal(hits, 0);
+  // A plan can't cap its output: a room under the floor (16k tokens at the output price, $0.016 here) is the normal cap refusal.
+  const tight = await planRig(t, await serve((_req, res) => { hits++; json(res, 500, {}); }), { settings: { install_day_usd: 0.01 } });
+  const refused = await tight.post(tight.job(1));
+  assert.equal(refused.status, 402);
+  assert.equal((await refused.json()).error.type, "cap_reached");
+  assert.equal(hits, 0);
+});
+
+test("gateway: interactive slot: with one agent call in flight on {max: 2, interactive: 1}, a second agent call waits while a lane call goes through", async (t) => {
+  const held = [];
+  const upstream = await serve(async (req, res) => { const body = await read(req); held.push(() => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse(body.model)); }); });
+  const rig = await planRig(t, upstream, { concurrency: { max: 2, interactive: 1 } });
+  const wait = async (n) => { for (let i = 0; i < 200 && held.length < n; i++) await new Promise((ok) => setTimeout(ok, 10)); };
+  const first = rig.post(rig.job(1));
+  await wait(1);
+  const second = rig.post(rig.job(2));
+  const lane = rig.post(signed("lane-secret", { k: "agent", a: "ag2", c: "Aiden" }, Date.now()));
+  await wait(2);
+  await new Promise((ok) => setTimeout(ok, 50));
+  assert.equal(held.length, 2, "the lane call went up; the second agent call waits");
+  held[0]();
+  held[1]();
+  assert.equal((await first).status, 200);
+  assert.equal((await lane).status, 200);
+  await wait(3);
+  held[2]();
+  assert.equal((await second).status, 200);
+});
+
+test("gateway: a caller that hung up while waiting for a slot is never sent up", async (t) => {
+  const held = [];
+  const upstream = await serve(async (req, res) => { const body = await read(req); held.push(() => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse(body.model)); }); });
+  // Pricing is async and slow, so the caller is hung up during it: before the slot's close listener exists (the gate's case).
+  const rig = await planRig(t, upstream, { concurrency: { max: 1, interactive: 0 }, planPrice: async (_r, ids) => { await new Promise((ok) => setTimeout(ok, 150)); return { prices: ids.map(() => ({ in: 1, cached_in: 0.1, out: 1, max_output: 4096 })) }; } });
+  const wait = async (n) => { for (let i = 0; i < 200 && held.length < n; i++) await new Promise((ok) => setTimeout(ok, 10)); };
+  // One agent call in flight fills the only slot; a second waits, then hangs up before the slot frees.
+  const first = rig.post(rig.job(1));
+  await wait(1);
+  // A raw request whose socket is destroyed during the gateway's price lookup: the response's `close` fires before `slot()`
+  // registers its listener, so nothing would ever abort the wait.
+  const token = rig.job(2);
+  const u = new URL(`${rig.front.url}/api/v1/responses`);
+  const raw = http.request({ hostname: u.hostname, port: u.port, path: u.pathname, method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" } });
+  raw.on("error", () => {});
+  raw.end(JSON.stringify({ model: "role:default", stream: true, input: [] }));
+  await new Promise((ok) => setTimeout(ok, 60));
+  raw.destroy();
+  await new Promise((ok) => setTimeout(ok, 120));
+  held[0]();
+  assert.equal((await first).status, 200);
+  await new Promise((ok) => setTimeout(ok, 150));
+  // The slot freed but the caller was gone: nothing was sent to the vendor for it (one call, not two).
+  assert.equal(held.length, 1);
+  assert.equal(rig.gw.db.prepare("SELECT COUNT(*) AS n FROM calls").get().n, 1);
 });

@@ -815,7 +815,7 @@ warehouseInputs() {
 }
 
 # The generated files: the staged copy must be exactly what the real compile wrote.
-GENERATED=(paperclip.yaml apps.modules.yaml modules.json computers.json gateway.json jobcaps.json kernel/connections.json kernel/writes.json engines.json gate.json cloudflared.yml module-data.json Caddyfile module-door)
+GENERATED=(paperclip.yaml apps.modules.yaml modules.json computers.json gateway.json jobcaps.json kernel/connections.json kernel/writes.json engines.json providers.json gate.json cloudflared.yml module-data.json Caddyfile module-door)
 sameAsStaged() {
   local f
   cmp -s compose.modules.next.yaml compose.modules.yaml || { echo "compose.modules.yaml differs from the validated one" >&2; return 1; }
@@ -859,6 +859,16 @@ kernelInputs() {
   elif gh="$(jq -c '{github: (.modules // {} | has("github"))}' "$mods_file" 2>/dev/null)" && [ -n "$gh" ]; then printf '%s\n' "$gh"
   else echo "unreadable $mods_file $(date +%s%N)"
   fi
+  # The model providers' adapters and sign-ins, which the kernel imports at start from the compiled table (config/providers.json),
+  # with everything each imports.
+  local prov="${AIDENHQ_CONFIG_DIR:-config}/providers.json" a
+  if [ ! -f "$prov" ]; then echo "no providers.json"; return 0; fi
+  sha256sum "$prov" || { echo "unreadable $prov $(date +%s%N)"; return 0; }
+  for a in $(jq -r '.[] | .dir + "/" + .adapter, (select(.signin) | .dir + "/" + .signin)' "$prov" 2>/dev/null || echo "unreadable"); do
+    code="$(node scripts/imports.ts "$a")" || { echo "unlisted $a $(date +%s%N)"; continue; }
+    # shellcheck disable=SC2086 # repo paths, one word each
+    sha256sum -- $code || echo "unreadable $a $(date +%s%N)"
+  done
 }
 
 # The systemd invocation a unit is running now. A restart starts a new one, so a marker naming an older invocation is

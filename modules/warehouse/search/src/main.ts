@@ -9,7 +9,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { timingSafeEqual } from "node:crypto";
 import { SourceStore } from "./source-store.ts";
-import { STATUSES, SEARCH_MODEL, SEARCH_THRESHOLD, createSearch, gatewayModels, type Issue } from "./search.ts";
+import { STATUSES, SEARCH_MODEL, SEARCH_THRESHOLD, createSearch, embeddingsReady, gatewayModels, type Issue } from "./search.ts";
 
 const env = (k: string, d = "") => process.env[k] || d;
 const file = (k: string) => { try { return readFileSync(env(k), "utf8").trim(); } catch { return ""; } };
@@ -51,8 +51,19 @@ const projects = new Map<string, { at: number; names: Map<string, string> }>();
 
 const db = new DatabaseSync(env("SEARCH_DB", "/data/search.db"));
 db.exec("PRAGMA journal_mode = WAL");
+/**
+ * Whether an embedding model is reachable, read from the gateway every minute (a failed read keeps the last answer). A paused
+ * provider (`state` quota or auth) serves no call at all, so search is keyword only until it is ready again: otherwise every
+ * later page would ask for a vector and be refused.
+ */
+let embeddings = false;
+const readEmbeddings = () => void fetch(`${env("GATEWAY_URL", "http://10.231.0.1:8201")}/api/v1/provider`, { headers: { authorization: `Bearer ${file("GATEWAY_KEY_FILE")}` }, signal: AbortSignal.timeout(10_000) })
+  .then(async (r) => { if (!r.ok) throw new Error(`the gateway answered ${r.status}`); embeddings = embeddingsReady(await r.json() as { embeddings?: unknown; state?: unknown }); })
+  .catch((e: Error) => log("provider read failed", { err: String(e.message).slice(0, 200) }));
+readEmbeddings();
+setInterval(readEmbeddings, 60_000);
 const search = createSearch({
-  db, sql, log,
+  db, sql, log, embeddings: () => embeddings,
   migrate: async (ddl) => { sql(); await store!.migrate(ddl); },
   models: gatewayModels({ url: env("GATEWAY_URL", "http://10.231.0.1:8201"), token: () => file("GATEWAY_KEY_FILE"), model: SEARCH_MODEL, threshold: SEARCH_THRESHOLD, summaries: () => env("SEARCH_SUMMARIES") === "on" }),
   facts: (since) => kernel(`/v1/facts${since === undefined ? "" : `?since=${since}`}`),

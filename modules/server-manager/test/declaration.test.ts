@@ -48,7 +48,7 @@ test("the agent's grants are exactly the spec's, and its heartbeat is the backst
   const a = def.agents["server-manager"];
   assert.deepEqual(a.skills, ["server-manager.maintenance", "tasks.delegate-work"]);
   assert.equal(a.department, "platform");
-  assert.equal(a.model, "~deepseek/deepseek-flash-latest");
+  assert.equal(a.model, undefined); // the provider's default model
   assert.equal(a.timeout_sec, 1200);
   assert.equal(a.heartbeat, 4);
   assert.deepEqual(a.connections.server_manager, ["server_manager_config", "server_manager_status", "server_manager_check"]);
