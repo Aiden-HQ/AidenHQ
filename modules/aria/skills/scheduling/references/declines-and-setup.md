@@ -13,7 +13,6 @@
 - **Holds** while you wait for answers: a tentative event, released when it is settled.
 - An invite the owner has not accepted is not a clash and never a reason to move their own meetings.
 - Recurring meetings move one occurrence unless someone explicitly asked for the whole series.
-- Short notice (within 8 hours): tell the other attendees in the same conversation too.
 
 # Setting up (when the owner asks, or on first install)
 

@@ -12,6 +12,8 @@ check writes its own report into `review/routes/`.
 
 ## Run the app
 
+For a UI testing pass (a task titled "UI review pass: …"), read `references/testing-pass.md` first: its resume steps and `--commit` flags apply to the first capture.
+
 - **A repo or a PR:** `repo-checkout <org/name> <sha>`, then start it as its `AGENTS.md` or README says, on seed, fixture or
   demo data and a local port (never a real database). For a PR, check out the base and the head one after the other:
   `repo-checkout` replaces `/workspace/repos/<name>` each time, so move each aside

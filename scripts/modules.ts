@@ -1480,7 +1480,10 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   // Detail moves to a reference file the agent opens when it needs it.
   for (const { id, file } of [...enabledSkills, ...prompts]) {
     const n = readFileSync(file, "utf8").length;
-    if (n > READING_MAX) fail(`${id} (${basename(dirname(file))}/${basename(file)}): ${n} characters; required reading stays under ${READING_MAX} (modules/agent-anatomy.md "Required reading"): move detail to a reference file`);
+    if (n <= READING_MAX) continue;
+    // An official module is the product's own text and fails; a local or marketplace module's skill (not ours to split, and a local one's reference files can't land through an agent's apply) warns.
+    const message = `${id} (${basename(dirname(file))}/${basename(file)}): ${n} characters; required reading stays under ${READING_MAX} (modules/agent-anatomy.md "Required reading"): move detail to a reference file`;
+    if (all.get(id.slice(0, id.indexOf(".")))?.tier === "official") fail(message); else warnings.push(message);
   }
   const skillTools: Record<string, string[]> = Object.fromEntries(enabledSkills.map((s) => [s.id, s.tools]));
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {

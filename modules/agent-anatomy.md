@@ -36,7 +36,7 @@ routine or memory.
   A run with nothing to say ends with exactly `NO_REPLY` as its whole final message. Empty messages are never sent
   (`kernel/src/notify.ts`). A new run type names its one path here and in code.
 - **Required reading fits under the cut.** A skill, prompt or doc agents are told to read stays under 10,000 characters;
-  detail goes in a reference file it links. Compile fails for a longer SKILL.md or prompt.
+  detail goes in a reference file it links. Compile fails for an official module's longer SKILL.md or prompt, and warns for a local or marketplace module's.
 - **Designing an agent:** the agent-builder's `agent-design` skill.
 - **Memory** is the kernel's, one file per agent at `data/kernel/memory/agents/<key>.json`; the repo and the instance hold
   no memory files. An agent uses `memory_note`, `memory_forget`, `memory_read` and `memory_rewrite`.
