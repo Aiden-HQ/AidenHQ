@@ -14,8 +14,8 @@ export function richFormatted(m: Td.richMessage): Td.formattedText {
     if (inline) inline = false;
     else if (text && !text.endsWith("\n")) text += "\n";
   };
-  const entity = (start: number, type: Td.TextEntityType) => {
-    if (text.length > start) entities.push({ _: "textEntity", offset: start, length: text.length - start, type });
+  const entity = (start: number, type: Td.TextEntityType, length = text.length - start) => {
+    if (length > 0) entities.push({ _: "textEntity", offset: start, length, type });
   };
 
   function rich(t: unknown): void {
@@ -43,23 +43,44 @@ export function richFormatted(m: Td.richMessage): Td.formattedText {
         if (url && label !== url) text += ` (${url})`;
         return;
       }
-      case "richTextMention":
+      case "richTextMention": {
         rich(t.text);
-        return entity(start, { _: "textEntityTypeMention" });
+        const handle = `@${t.username as string}`;
+        // mentionsMe matches the entity's text against the owner's handles, so a label that isn't the handle gets it appended.
+        if (text.slice(start).toLowerCase() === handle.toLowerCase()) return entity(start, { _: "textEntityTypeMention" });
+        text += " (";
+        const at = text.length;
+        text += `${handle})`;
+        return entity(at, { _: "textEntityTypeMention" }, handle.length);
+      }
       case "richTextMentionName":
         rich(t.text);
         return entity(start, { _: "textEntityTypeMentionName", user_id: t.user_id as number });
-      default: // bold, italic, fixed, hashtag, diff, reference...: their inner text; icons, anchors and buttons have none
+      case "richTextButton":
+        return button(t.button);
+      default: // bold, italic, fixed, hashtag, diff, reference...: their inner text; icons and anchors have none
         rich(t.text);
     }
+  }
+
+  function button(b: unknown): void {
+    if (!isNode(b)) return;
+    rich(b.text);
+    const type = b.type;
+    if (isNode(type) && type._ === "inlineKeyboardButtonTypeUrl" && type.url) text += ` (${type.url as string})`;
   }
 
   function block(b: unknown): void {
     if (!isNode(b)) return;
     switch (b._) {
       case "pageBlockThinking":
-      case "pageBlockEmbedded":
-      case "pageBlockMap":
+        return;
+      case "pageBlockButtonRow":
+        line();
+        (b.buttons as unknown[]).forEach((x, i) => {
+          if (i) text += " | ";
+          button(x);
+        });
         return;
       case "pageBlockMathematicalExpression":
         line();
@@ -71,6 +92,7 @@ export function richFormatted(m: Td.richMessage): Td.formattedText {
           text += `${it.has_checkbox ? (it.is_checked ? "[x] " : "[ ] ") : ""}${it.label as string} `;
           inline = true;
           blocks(it.blocks);
+          inline = false;
         }
         return;
       case "pageBlockTable":
@@ -106,5 +128,5 @@ export function richFormatted(m: Td.richMessage): Td.formattedText {
   };
 
   blocks(m.blocks);
-  return { _: "formattedText", text: text.trim(), entities };
+  return { _: "formattedText", text, entities };
 }

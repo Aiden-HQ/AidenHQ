@@ -12,12 +12,14 @@ const content = {
     _: "richMessage", is_rtl: false, is_full: true,
     blocks: [
       { _: "pageBlockTitle", title: plain("HubSpot structure") },
-      para(plain("Deals live on "), { _: "richTextBold", text: plain("Company") }, plain(", see "), { _: "richTextUrl", text: plain("the doc"), url: "https://example.com/doc", is_cached: false }, plain(". cc "), { _: "richTextMentionName", text: plain("Mudit"), user_id: 42 }),
+      para(plain("Deals live on "), { _: "richTextBold", text: plain("Company") }, plain(", see "), { _: "richTextUrl", text: plain("the doc"), url: "https://example.com/doc", is_cached: false }, plain(". cc "), { _: "richTextMentionName", text: plain("Alex"), user_id: 42 }, plain(" and "), { _: "richTextMention", text: plain("the owner"), username: "someone" }),
       { _: "pageBlockList", items: [
         { _: "pageBlockListItem", label: "1.", has_checkbox: false, is_checked: false, blocks: [para(plain("Contacts"))] },
         { _: "pageBlockListItem", label: "2.", has_checkbox: false, is_checked: false, blocks: [para(plain("Companies"))] },
       ] },
       { _: "pageBlockPhoto", url: "", has_spoiler: false, caption: { _: "pageBlockCaption", text: plain("diagram"), credit: { _: "richTexts", texts: [] } } },
+      { _: "pageBlockMap", location: {}, zoom: 1, width: 1, height: 1, caption: { _: "pageBlockCaption", text: plain("office map") } },
+      { _: "pageBlockButtonRow", buttons: [{ _: "inlineButton", text: plain("Open"), style: { _: "buttonStyleDefault" }, type: { _: "inlineKeyboardButtonTypeUrl", url: "https://example.com/open" } }] },
       { _: "pageBlockDivider" },
     ],
   },
@@ -26,8 +28,11 @@ const content = {
 describe("rich messages", () => {
   it("keep their text, links and mentions, and stay media_kind richMessage", () => {
     const f = formatted(content)!;
-    expect(f.text).toBe("HubSpot structure\nDeals live on Company, see the doc (https://example.com/doc). cc Mudit\n1. Contacts\n2. Companies\ndiagram");
-    expect(f.entities).toEqual([{ _: "textEntity", offset: f.text.indexOf("Mudit"), length: 5, type: { _: "textEntityTypeMentionName", user_id: 42 } }]);
+    expect(f.text).toBe("HubSpot structure\nDeals live on Company, see the doc (https://example.com/doc). cc Alex and the owner (@someone)\n1. Contacts\n2. Companies\ndiagram\noffice map\nOpen (https://example.com/open)");
+    expect(f.entities).toEqual([
+      { _: "textEntity", offset: f.text.indexOf("Alex"), length: 4, type: { _: "textEntityTypeMentionName", user_id: 42 } },
+      { _: "textEntity", offset: f.text.indexOf("@someone"), length: 8, type: { _: "textEntityTypeMention" } },
+    ]);
     expect(contentCols(content)).toMatchObject({ text: f.text, media_kind: "richMessage" });
   });
 

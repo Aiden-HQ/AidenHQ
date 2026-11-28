@@ -21,7 +21,7 @@ const msgId = z.string().regex(/^[0-9]{1,20}$/);
 const text4096 = z.string().min(1).max(4096);
 
 const iso = (s: number) => new Date(s * 1000).toISOString();
-const contentText = (c: any): string => (c ? formatted(c)?.text ?? "" : "");
+const contentText = (c: any): string => (c?._ === "messageRichMessage" ? formatted(c)?.text ?? "" : c?.text?.text ?? c?.caption?.text ?? "");
 
 function fmtMsg(m: Msg) {
   const sender = m.sender_id?.user_id ?? m.sender_id?.chat_id ?? null;
