@@ -31,7 +31,7 @@ describe("Scheduled: last result", () => {
 
 const recipe = (name: string, needs: LibraryNeed[], o: Partial<LibraryRow> = {}): LibraryRow => ({ name, id: name, kind: "recipe", description: `${name} description`, tier: "official", installed: false, needs, sample: `${name} sample`, ...o });
 const rows = (): LibraryRow[] => [
-  recipe("pr-digest", [need("github", true)]),
+  recipe("pr-digest", [{ ...need("github", true), title: "GitHub" }]),
   recipe("stale-pr-nudge", [need("github", true)]),
   recipe("standup-draft", [need("github", true), need("google", false, true)]),
   recipe("inbox-zero", [need("google", false)]),
@@ -43,7 +43,7 @@ const rows = (): LibraryRow[] => [
 function harness() {
   const store = new Store(":memory:");
   const sent: string[] = [];
-  const deps = { rows: async () => rows(), claim: (k: string) => store.claimMeta(k, new Date().toISOString()), send: (t: string) => void sent.push(t), title: async (m: string) => (m === "github" ? "GitHub" : undefined), link: (id: string) => `https://board.example/#/fleet/library?entry=${id}` };
+  const deps = { rows: async () => rows(), claim: (k: string) => store.claimMeta(k, new Date().toISOString()), send: (t: string) => void sent.push(t), link: (id: string) => `https://board.example/#/fleet/library?entry=${id}` };
   return { sent, deps };
 }
 

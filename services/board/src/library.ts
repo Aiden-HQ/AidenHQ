@@ -7,7 +7,7 @@ import type { AgentJob } from "./timeline.js";
 
 /**
  * A connection module a library entry needs (`optional`: used when connected, never blocks install). `title` is what the owner
- * calls it (its setup flow's title), added by whoever shows it; the module's name stands in when it has none.
+ * calls it ("GitHub": the module's sign-in label or setup flow title, from compile); its name in words stands in without one.
  */
 export interface LibraryNeed {
   module: string;
@@ -23,14 +23,14 @@ export interface LibraryRow {
   description: string;
   tier: string;
   installed: boolean;
-  needs?: LibraryNeed[];
+  needs: LibraryNeed[];
   sample?: string;
 }
 
 const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 /** "stale-pr-nudge" → "Stale PR nudge": sentence case, with the short words people write in capitals (PR, CI, CRM). */
 export const titleOf = (name: string) => cap(name.replace(/-/g, " ")).replace(/\b(prs?|ai|ci|crm|cto|ceo|api)\b/gi, (m) => m.toUpperCase());
-export const needTitle = (n: Pick<LibraryNeed, "module" | "title">) => n.title ?? cap(n.module);
+export const needTitle = (n: Pick<LibraryNeed, "module" | "title">) => n.title ?? titleOf(n.module);
 
 // ------------------------------------------------------------------ Scheduled
 
@@ -99,9 +99,9 @@ const OFFERED = new Set(["official", "verified"]);
 export function fitting(rows: LibraryRow[], module?: string): LibraryRow[] {
   return rows.filter(
     (r) =>
-      r.kind === "recipe" && !r.installed && OFFERED.has(r.tier) && (r.needs ?? []).length > 0 &&
-      (r.needs ?? []).every((n) => n.optional || n.connected) &&
-      (!module || (r.needs ?? []).some((n) => n.module === module && n.connected)),
+      r.kind === "recipe" && !r.installed && OFFERED.has(r.tier) && r.needs.length > 0 &&
+      r.needs.every((n) => n.optional || n.connected) &&
+      (!module || r.needs.some((n) => n.module === module && n.connected)),
   );
 }
 
@@ -113,8 +113,6 @@ export interface SuggestDeps {
   send: (text: string) => void;
   /** The Library's install dialog for an entry. */
   link: (id: string) => string;
-  /** What the owner calls a connection module (its setup flow's title). */
-  title?: (module: string) => Promise<string | undefined>;
 }
 const MOST = 3;
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -124,11 +122,12 @@ const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
  * connection made when ten fit says three and never repeats itself later. Returns the recipes it listed.
  */
 export async function suggest(d: SuggestDeps, module?: string): Promise<string[]> {
-  const fresh = fitting(await d.rows(), module).filter((r) => d.claim(`library_suggested:${r.name}`));
+  const rows = await d.rows();
+  const fresh = fitting(rows, module).filter((r) => d.claim(`library_suggested:${r.name}`));
   if (!fresh.length) return [];
   const listed = fresh.slice(0, MOST);
   const lines = listed.map((r) => `- **${titleOf(r.name)}**: ${oneLine(r.sample ?? r.description)} [Install](${d.link(r.id)})`);
-  const head = module ? `${(await d.title?.(module)) ?? cap(module)} is connected.` : "Your connections are ready for more.";
+  const head = module ? `${needTitle(rows.flatMap((r) => r.needs).find((n) => n.module === module) ?? { module })} is connected.` : "Your connections are ready for more.";
   d.send(`${head} ${listed.length === 1 ? "This recipe fits" : `${listed.length} recipes fit`}:\n${lines.join("\n")}`);
   return listed.map((r) => r.name);
 }

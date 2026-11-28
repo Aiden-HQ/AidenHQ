@@ -31,6 +31,8 @@ interface Entry {
   /** The kernel's row: every marketplace the instance reads, the default library included. */
   marketplaces?: { name: string; url: string; path: string; sha: string }[];
   setup_flow?: { title?: string };
+  /** Its display name ("GitHub"): its sign-in's label or setup flow's title (compile). */
+  label?: string;
   /** Write kinds it declares (kind → floor, scripts/modules.ts) and the secret names it mounts. */
   writes?: Record<string, { floor: number; panel?: boolean }>;
   secrets?: string[];
@@ -68,7 +70,11 @@ export function browseModules(catalog: Entry[], q: string, kind: string, connect
         kind: recipe(m) ? ("recipe" as const) : ("module" as const),
         ...(m.author ? { author: m.author } : {}),
         ...(recipe(m) ? { ...(m.group ? { group: m.group } : {}), ...(m.sample ? { sample: m.sample } : {}), ...(m.schedule ? { schedule: m.schedule } : {}) } : {}),
-        needs: (m.needs ?? []).map((n) => ({ module: n.replace(/\?$/, ""), optional: n.endsWith("?"), connected: connected(n.replace(/\?$/, "")) })),
+        needs: (m.needs ?? []).map((n) => {
+          const module = n.replace(/\?$/, "");
+          const label = catalog.find((x) => x.name === module)?.label;
+          return { module, ...(label ? { title: label } : {}), optional: n.endsWith("?"), connected: connected(module) };
+        }),
         installed: Boolean(m.enabled),
         ...(installs[moduleId(m)] ? { install: installs[moduleId(m)] } : {}),
         ...(m.setup_flow?.title ? { setupFlow: { title: m.setup_flow.title } } : {}),

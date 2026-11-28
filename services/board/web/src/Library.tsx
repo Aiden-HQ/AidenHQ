@@ -37,7 +37,7 @@ const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 /** What the owner calls a connection: its setup flow's title, else the module's name. */
 function useNeedTitle() {
   const flows = useFlows();
-  return useCallback((n: LibraryNeed) => n.title ?? flows?.find((f) => f.module === n.module)?.title ?? cap(n.module), [flows]);
+  return useCallback((n: LibraryNeed) => n.title ?? flows?.find((f) => f.module === n.module)?.title ?? titleOf(n.module), [flows]);
 }
 /** The entry a link names: its id, or `name@marketplace`. */
 const isEntry = (m: BrowseModule, key: string) => m.id === key || `${m.name}@${m.marketplace}` === key;

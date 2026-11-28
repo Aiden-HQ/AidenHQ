@@ -338,11 +338,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   // ------------------------------------------------------------ the library: Scheduled, and Aiden's suggestions
   /** The library's rows (GET /api/modules/browse): what Scheduled, the suggestions and fleet_catalog's library section read. */
   const libraryRows = async (): Promise<LibraryRow[]> => browseModules(readSources(settingsFiles()).catalog, "", "", await connectedOf(), await library.states()).modules;
-  /** What the owner calls a connection module: its setup flow's title. */
-  const flowTitle = async (module: string) => (await setupFlows?.states(module))?.[0]?.title;
   /** A recipe offered after a connection, once each ever (library_suggested:<recipe>), as one message through the owner's notify. */
   const suggestRecipes = (module?: string): Promise<string[]> =>
-    suggest({ rows: libraryRows, claim: (key) => store.claimMeta(key, new Date().toISOString()), send: (text) => ownerAlert(text, "done"), title: flowTitle, link: (id) => `${httpsBoard?.origin ?? ""}/#/fleet/library?entry=${encodeURIComponent(id)}` }, module).catch((err) => {
+    suggest({ rows: libraryRows, claim: (key) => store.claimMeta(key, new Date().toISOString()), send: (text) => ownerAlert(text, "done"), link: (id) => `${httpsBoard?.origin ?? ""}/#/fleet/library?entry=${encodeURIComponent(id)}` }, module).catch((err) => {
       log.warn({ err: String((err as Error).message ?? err).slice(0, 300) }, "couldn't suggest library recipes");
       return [];
     });
@@ -1607,7 +1605,6 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           const spec = compiled?.routines?.[key];
           const live1 = byId.get(idOf.get(key) ?? "");
           if (!spec || !live1) return null;
-          const needs: LibraryNeed[] = await Promise.all((r.needs ?? []).map(async (n) => ({ ...n, ...(await flowTitle(n.module).then((title) => (title ? { title } : {}))) })));
           // The kernel's runs unread: no result is shown, rather than a guess from the trigger alone.
           const list = (await jobsOf(spec.agent ?? ""))?.filter((j) => j.routine === key);
           return {
@@ -1615,7 +1612,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
             crons: (spec.schedules ?? []).map((x) => x.cron ?? "").filter(Boolean),
             timezone: spec.schedules?.[0]?.timezone ?? null,
             nextRunAt: nextRunOf(live1) ?? null, paused: live1.status === "paused",
-            last: list ? lastOf({ triggeredAt: live1.lastTriggeredAt, jobs: list, needs }) : null,
+            last: list ? lastOf({ triggeredAt: live1.lastTriggeredAt, jobs: list, needs: r.needs }) : null,
           };
         }),
       ),

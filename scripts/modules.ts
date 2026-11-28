@@ -892,6 +892,13 @@ export function hostDirs(productDir: string, env = process.env) {
   return { work_dir: expand(String(y.work_dir ?? "~/aidenhq-work")), state_dir: expand(String(y.state_dir ?? "~/.local/state/aidenhq-runner")) };
 }
 
+/** A module's display name ("GitHub", "Google") for owner messages and the Library: its own sign-in's label, else its setup flow's title. */
+function displayName(name: string, def: Obj): string | undefined {
+  const signin = [def.contributes?.["board.signins"] ?? []].flat().find((x: Obj) => x?.id === name);
+  const label = [signin?.label, [def.contributes?.["board.setup_flows"] ?? []].flat()[0]?.title].find((v) => typeof v === "string" && v.trim());
+  return label ? String(label).trim() : undefined;
+}
+
 export function compile(productDir: string, instanceDir: string, { revision, bundleState, oldBundle, fetch = hostFetch(productDir), door, workDir = hostDirs(productDir).work_dir, browse = false }: { revision?: string; bundleState?: Obj; oldBundle?: Obj; fetch?: Fetch; door?: Obj; workDir?: string; browse?: boolean } = {}) {
   const instFile = join(instanceDir, "instance.yaml");
   if (!existsSync(instFile)) fail(`no instance.yaml in ${instanceDir}: set AIDENHQ_INSTANCE_DIR to your instance checkout (see docs/USAGE.md)`);
@@ -1600,6 +1607,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     writes: Object.fromEntries(Object.entries(writes).filter(([, w]) => w.module === name).map(([k, w]) => [k, { floor: w.floor, ...(w.panel ? { panel: true } : {}) }])),
     secrets: ownSecrets(def),
     ...(def.setup_flow != null ? { setup_flow: def.setup_flow } : {}),
+    ...(displayName(name, def) ? { label: displayName(name, def) } : {}),
     prompts: promptEntries(name, def, root).map((p) => ({ id: p.id, file: relative(root, p.file) })),
     ...(existsSync(join(root, "README.md")) ? { readme: readFileSync(join(root, "README.md"), "utf8").slice(0, 4096) } : {}),
     defaults: moduleDefaults(def, settings),
@@ -1914,11 +1922,9 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<s
       if (seen.has(j.name) && JSON.stringify(seen.get(j.name).j) !== JSON.stringify(j)) fail(`module ${name}: journey ${j.name} differs from module ${seen.get(j.name).name}'s (one journey, one declaration)`);
       seen.set(j.name, { name, j });
     }
-    // Its display name ("GitHub", "Google"), for the kernel's owner messages: its own sign-in's label, else its setup flow's title.
-    const signin = [def.contributes?.["board.signins"] ?? []].flat().find((x: Obj) => x?.id === name);
-    const label = [signin?.label, [def.contributes?.["board.setup_flows"] ?? []].flat()[0]?.title].find((v) => typeof v === "string" && v.trim());
+    const label = displayName(name, def);
     const e = {
-      ...(label ? { label: String(label).trim() } : {}),
+      ...(label ? { label } : {}),
       ...(roles.length ? { roles } : {}), ...(facts ? { facts } : {}), ...(stages ? { stages } : {}), ...(journeys ? { journeys } : {}), ...(subscribes ? { subscribes } : {}), ...(privileged.length ? { privileged } : {}), ...(codehost != null ? { codehost } : {}),
       // A module that generates its own `<module>_token` is known to the kernel by it (whoami): its roles are the kernel.* ones it requests, none otherwise.
       ...((def.generated_secrets ?? []).includes(token) ? { token } : {}),
