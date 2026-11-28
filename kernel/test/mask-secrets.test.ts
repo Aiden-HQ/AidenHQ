@@ -29,6 +29,10 @@ test("assignments mask the long value and keep the name", () => {
   assert.equal(maskSecrets(j("DB_SEC", "RET: \"abcdefghijklmnop", "1234\"")), `DB_SECRET: "${MASK}"`);
   assert.equal(maskSecrets("api_key = abcdefghijklmnopqrst"), `api_key = ${MASK}`);
   assert.equal(maskSecrets("pw: password=`correct horse; battery,staple`"), `pw: password=\`${MASK}\``);
+  // A name that only ends in one of the words: the suffix after it doesn't hide the value.
+  assert.equal(maskSecrets(j("AWS_SECRET_ACC", "ESS_KEY=", "abcdefghijklmnop", "qrstuvwxyz0123456789")), `AWS_SECRET_ACCESS_KEY=${MASK}`);
+  assert.equal(maskSecrets("SECRET_KEY=abcdefghijklmnopqrst"), `SECRET_KEY=${MASK}`);
+  assert.equal(maskSecrets("TOKEN_EXPIRES_AT=abcdefghijklmnopqrst"), `TOKEN_EXPIRES_AT=${MASK}`);
 });
 
 test("normal text, hashes, ids and short values pass untouched", () => {

@@ -367,3 +367,17 @@ test("summons: a key in the chat is masked in the task, its comments, the follow
   assert.doesNotMatch(JSON.stringify(rec.card), /8Qh3Zt0m|sk-ant-api03/);
   assert.match(rec.card.details, /\[secret masked\]/);
 });
+
+test("summons: a secret the source froze into its preview is masked before the reviewer reads it", async () => {
+  const r = rig();
+  r.reach("G1:1", "Can Aria find us a slot?", { resource: "thread-1", to_agent: "aria", entry: "gmail:me@x.com:aria@x.com" });
+  r.tick(6000);
+  await r.summon.pump();
+  const task = [...r.issues.values()][0];
+  // A Gmail subject carrying a key: the source echoes it in what it will send, and the card is what the reviewer reads.
+  r.onPrepare((b) => ({ status: 200, json: { preview: `From: aria@x.com\nSubject: re ${WG}\n\nsee you at noon`, payload: { account: "me@x.com", from: "aria@x.com", anchor: b.in_reply_to, to: ["bo@y.com"] } } }));
+  const job = { kind: "run" as const, agent: "ag-aria", key: "aria", name: "Aria", roles: [], task: task.id, job: "j1", tools: { conversation: ["conversation_reply"] } };
+  const rec = await r.writes.request(job as never, { kind: SUMMON_REPLY, args: { text: "Thursday 10 am?" } });
+  assert.doesNotMatch(JSON.stringify(rec.card), /8Qh3Zt0m/);
+  assert.match(rec.card.details, /Subject: re \[secret masked\][\s\S]*see you at noon/);
+});

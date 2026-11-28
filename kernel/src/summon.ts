@@ -415,7 +415,7 @@ export function createSummon(o: {
       if (p.status === 403) throw refuse(422, `${a.label} refuses this conversation (excluded)`);
       const prepared = p.status !== 404 && p.status !== 405;
       if (prepared && (p.status < 200 || p.status >= 300 || !p.json?.payload || typeof p.json.payload !== "object" || Array.isArray(p.json.payload))) throw refuse(502, `${a.module} couldn't prepare the reply (${p.status}: ${String(p.json?.error ?? "").slice(0, 200)})`);
-      const preview = prepared && typeof p.json.preview === "string" ? neutralOnly(p.json.preview).slice(0, 2000) : "";
+      const preview = prepared && typeof p.json.preview === "string" ? neutral(p.json.preview).slice(0, 2000) : "";
       // The conversation as the reviewer reads it: the opening and the lines since, each under the author code knows.
       // One message, one line: its text JSON-quoted, so a newline in it can never start a line under another author.
       const said = (text: string) => JSON.stringify(neutral(text).trim());
