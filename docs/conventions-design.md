@@ -75,3 +75,6 @@ The rules every change to this repository follows. Part 1 of 2; [conventions-saf
 - **Source writers:** one bad item never fails a pass (skip only permanent errors, rethrow transient ones); passes
   are time-bounded. Probe a vendor MCP's real tool shapes live before trusting guessed params
   (`docker compose exec jira-mcp node dist/src/probe.js [tool '<json>']`).
+- **Tool replies and agent reading stay small.** A tool reply stays under ~8k characters and pages with a cursor; a repeat
+  read answers "unchanged since"; a tool description stays under ~600 characters. A skill, prompt or doc agents must read
+  stays under 10,000 characters.

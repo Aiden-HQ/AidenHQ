@@ -55,6 +55,9 @@ Part 2 of 2; [conventions-design.md](conventions-design.md) comes first.
   what is theirs to decide (money, credentials they must create, security trade-offs, what users see).
 - **No owner data in the product.** Real names, emails, IPs, hostnames, org names and ids belong in the instance repo
   or `CLAUDE.local.md`. Tests use neutral examples (`acme`, `acme-agents`, `example.com`, documentation IP ranges).
+- **A write's card states facts** (who asked, the ask fenced, what will happen) and never addresses the reviewer; the
+  reviewer's policy holds the rules.
+- **Changes that must deploy together go in one PR,** or merge in dependency order with each PR safe on main alone.
 - **Commit per meaningful change**, with a Conventional Commit subject (`fix(kernel): …`) and a body that says why.
 - **Licence:** `AGPL-3.0-only`, except the app starter and the design system, which are MIT (their own `LICENSE`) so
   apps carry no AGPL obligations: keep AGPL-only code out of them. Keep the Pennyworth notices in `NOTICE` and
