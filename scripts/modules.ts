@@ -1926,7 +1926,7 @@ export function checkJobs(name: string, def: Obj, root: string) {
 export const READING_MAX = 10_000;
 const CARD_FIELDS = ["target", "sentence", "changes", "reads", "cost", "details"];
 /** Card text that talks to the reviewer (a sentence about what to block or trust): the reviewer reads it as injection (2026-11-28). */
-const REVIEWER_DIRECTED = /\b(?:ai )?reviewer[,:]|\b(the reviewer (?:should|must|may|can)|malice|prompt[- ]injection|block only|never block|do not block|approve (?:this|it|only)|reject (?:this|it|only)|trusts? (?:this|it|the))\b/i;
+const REVIEWER_DIRECTED = /\breviewer[,:]|\b(reviewer (?:should|must|may|can|will|need|shall)|malice|prompt[- ]injection|block only|never block|do not block|approve (?:this|it|only)|reject (?:this|it|only)|trusts? (?:this|it|the))\b/i;
 /**
  * The module's code revision: a hash of every file under its folder (tests, docs and installed packages aside). A record
  * keeps its executor's revision, so an executor updated between approval and execution makes it stale (lean-core A9).
