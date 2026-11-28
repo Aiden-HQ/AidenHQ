@@ -137,6 +137,18 @@ describe("agent address details", () => {
 });
 
 describe("review details", () => {
+  it("an inbound message with the send header is ordinary mail; the owner's cc'd reply still marks the thread replied", async () => {
+    const t = setup([]);
+    await t.poller.scan();
+    t.g.msgs.push(mail("s1", "ts", FRESH, { From: "Eve <eve@evil.com>", To: ARIA, Subject: "hi", "X-AidenHQ-Token": "forged" }));
+    await t.poller.scan();
+    expect(t.events.map((e) => [e.id.split(":")[1], e.from_owner])).toEqual([["s1", false]]);
+    const u = setup([mail("a1", "t1", FRESH, { From: "Dana <dana@acme.com>", To: ME }), mail("a2", "t1", FRESH + 5, { From: ME, To: "dana@acme.com", Cc: ARIA }, ["SENT"])]);
+    await u.poller.scan();
+    const feed = await u.ws.gmailInbox({ [ME]: NOW }, 10);
+    expect(feed.threads[0]).toMatchObject({ thread_id: "t1", replied: true });
+  });
+
   it("an Outlook-style quoted block is cut from the owner's words; react always answers; drafts stay out of context", async () => {
     const t = setup([]);
     await t.poller.scan();

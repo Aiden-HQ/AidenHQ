@@ -234,7 +234,8 @@ export function newWords(text: string): string {
 }
 
 /** Whether a message is one of ours: an agent send (its token header), as a message of the owner's sent mail it is never the owner's words. */
-export const agentSend = (m: GmailMessage) => Boolean(header(m, SEND_HEADER));
+// Only mail in the owner's own sent folder can be an agent send: an inbound message carrying the header is anyone's forgery, and is ordinary mail.
+export const agentSend = (m: GmailMessage) => (m.labelIds ?? []).includes("SENT") && Boolean(header(m, SEND_HEADER));
 /** Whether the owner wrote it: sent mail (never a draft) that no agent sent. */
 export const fromOwner = (m: GmailMessage) => (m.labelIds ?? []).includes("SENT") && !(m.labelIds ?? []).includes("DRAFT") && !agentSend(m);
 
