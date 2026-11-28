@@ -1,0 +1,100 @@
+// The Library page (web/src/Library.tsx): a community recipe that can post as the owner warns first and installs only after
+// the owner ticks the box, against the digest of the plan they read (a moved plan, 409, is read again); a recipe whose
+// connection is missing offers "Connect <it> first" with the way back.
+import { afterEach, describe, expect, it, vi } from "bun:test";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { LibraryView } from "../../web/src/Library";
+import { forgetFlows } from "../../web/src/SetupButton";
+import { stubGlobal, unstubAllGlobals } from "../stubs";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const recipe = (name: string, over: Record<string, unknown> = {}) => ({
+  name, id: name, browse: false, description: `${name} description`, marketplace: "aidenhq", tier: "official", installed: false, kind: "recipe", group: "code",
+  sample: "3 PRs need you.", schedule: "every weekday at 8:30", needs: [{ module: "github", optional: false, connected: true }], ...over,
+});
+const rows = [
+  recipe("pr-digest"),
+  recipe("competitor-watch", { id: "competitor-watch@library", marketplace: "library", tier: "community", author: "marta-k", group: "week", needs: [{ module: "slack", optional: false, connected: true }] }),
+  recipe("inbox-zero", { needs: [{ module: "google", optional: false, connected: false }] }),
+];
+const plan = (digest: string) => ({
+  entry: "competitor-watch@library", digest, tuple: { url: "https://github.com/marta-k/competitor-watch.git", path: "", sha: "0123456789abcdef0123456789abcdef01234567" },
+  authority: { lines: [{ text: "Posts messages to a Slack channel as you.", class: "serious" }, { text: "Messages you in Telegram.", class: "plain" }], agents: [], services: [], secrets: [], writes: [], routines: [] },
+  settingsNeeded: [],
+});
+
+let root: Root | undefined;
+afterEach(() => {
+  act(() => root?.unmount());
+  root = undefined;
+  document.body.innerHTML = "";
+  forgetFlows();
+  unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+const settle = async () => {
+  for (let i = 0; i < 6; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+};
+const json = (body: unknown, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
+
+async function mount(entry?: string, onInstall: (body: { entry: string; digest: string }) => unknown = () => json({ change: { identifier: "WOR-950", record: "k-1", tier: 1, state: "review" } })) {
+  const sent: { path: string; body?: { entry: string; digest: string } }[] = [];
+  let digest = "d1";
+  stubGlobal("fetch", vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
+    const body = init?.body ? JSON.parse(init.body) : undefined;
+    sent.push({ path, body });
+    if (path.startsWith("/api/modules/browse")) return json({ modules: rows });
+    if (path === "/api/setup-flows") return json({ flows: [{ module: "github", title: "GitHub", done: true }, { module: "google", title: "Google", done: false }], board_url: "http://localhost:3121" });
+    if (path.startsWith("/api/library/plan")) return json(plan(digest));
+    if (path === "/api/library/install") { const r = onInstall(body); if ((r as { status?: number }).status === 409) digest = "d2"; return r; }
+    return json({ error: `no route ${path}` }, 404);
+  }));
+  stubGlobal("EventSource", class { addEventListener() {} close() {} });
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  root = createRoot(el);
+  await act(async () => root!.render(createElement(LibraryView, { onSignIn: () => {}, entry })));
+  await settle();
+  return { el, sent };
+}
+const dialog = () => document.querySelector("dialog")!;
+const installButton = () => [...dialog().querySelectorAll("button")].find((b) => b.textContent === "Install") as HTMLButtonElement;
+
+describe("the Library", () => {
+  it("a community recipe that posts as the owner warns, shows the serious row, and installs only once the box is ticked", async () => {
+    const { sent } = await mount("competitor-watch@library");
+    expect(dialog().textContent).toContain("Not checked by a person at AidenHQ");
+    expect(dialog().textContent).toContain("Install only if you trust marta-k");
+    expect(dialog().querySelector(".lib-line.serious")?.textContent).toContain("Posts messages to a Slack channel as you.");
+    expect(dialog().textContent).toContain("I understand this recipe posts messages to a Slack channel as you.");
+    expect(installButton().disabled).toBe(true);
+    await act(async () => (dialog().querySelector(".lib-understand input") as HTMLInputElement).click());
+    expect(installButton().disabled).toBe(false);
+    await act(async () => installButton().click());
+    await settle();
+    expect(sent.find((s) => s.path === "/api/library/install")?.body).toEqual({ entry: "competitor-watch@library", digest: "d1" });
+  });
+
+  it("a plan that moved after the owner looked (409) is read again, the box is cleared and nothing installs until they confirm", async () => {
+    const { sent } = await mount("competitor-watch@library", () => json({ error: "the plan moved" }, 409));
+    await act(async () => (dialog().querySelector(".lib-understand input") as HTMLInputElement).click());
+    await act(async () => installButton().click());
+    await settle();
+    expect(dialog().textContent).toContain("This changed while you were reading");
+    expect(sent.filter((s) => s.path.startsWith("/api/library/plan"))).toHaveLength(2);
+    expect((dialog().querySelector(".lib-understand input") as HTMLInputElement).checked).toBe(false);
+    expect(installButton().disabled).toBe(true);
+  });
+
+  it("a recipe whose connection is missing offers Connect it first, with the way back to its dialog", async () => {
+    const { el } = await mount();
+    const card = [...el.querySelectorAll("article")].find((a) => a.textContent?.includes("Inbox zero"))!;
+    const link = card.querySelector("a.btn") as HTMLAnchorElement;
+    expect(link.textContent).toBe("Connect Google first");
+    expect(link.getAttribute("href")).toBe("#/setup/google?return=library:inbox-zero");
+    expect(el.textContent).toContain("Ready to use");
+    expect([...el.querySelectorAll("section")].find((s) => s.textContent?.includes("Ready to use"))?.textContent).not.toContain("Inbox zero");
+  });
+});

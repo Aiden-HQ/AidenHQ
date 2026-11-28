@@ -11,7 +11,7 @@ import { Face, Kbd, faceProps } from "./ui";
 import { Icon, type IconName } from "./ui/icons";
 import { Ticker } from "./ui/Ticker";
 
-export type NavView = "home" | "tasks" | "sessions" | "apps" | "team" | "agents" | "modules" | "costs" | "flow" | "decisions" | "settings";
+export type NavView = "home" | "tasks" | "sessions" | "apps" | "team" | "agents" | "modules" | "library" | "scheduled" | "costs" | "flow" | "decisions" | "settings";
 type Item = { view: NavView; name: string; icon: IconName };
 type Panel = { name: string; label: string; url: string };
 
@@ -23,6 +23,8 @@ const ITEMS: Item[] = [
   { view: "team", name: "Teammates", icon: "agents" },
   { view: "agents", name: "All agents", icon: "agents" },
   { view: "modules", name: "Modules", icon: "modules" },
+  { view: "library", name: "Library", icon: "library" },
+  { view: "scheduled", name: "Scheduled", icon: "calendar" },
   { view: "costs", name: "Costs", icon: "costs" },
   { view: "flow", name: "Flow", icon: "flow" },
   { view: "decisions", name: "Decisions", icon: "approvals" },
@@ -32,9 +34,9 @@ const TEAM = "Team";
 /** The top bar's sections; one of several pages opens on its first and lists the rest on its left (SubNav). */
 const SECTIONS: { name: string; views: NavView[] }[] = [
   { name: "Home", views: ["home"] },
-  { name: "Tasks", views: ["tasks", "sessions"] },
+  { name: "Tasks", views: ["tasks", "scheduled", "sessions"] },
   { name: "Apps", views: ["apps"] },
-  { name: TEAM, views: ["team", "agents", "modules"] },
+  { name: TEAM, views: ["team", "agents", "modules", "library"] },
   { name: "Insight", views: ["costs", "flow", "decisions"] },
 ];
 const HREF: Record<NavView, string> = {
@@ -45,6 +47,8 @@ const HREF: Record<NavView, string> = {
   team: "#/team",
   agents: "#/team/agents",
   modules: "#/team/modules",
+  library: "#/fleet/library",
+  scheduled: "#/tasks/scheduled",
   costs: "#/insight/costs",
   flow: "#/insight/flow",
   decisions: "#/insight/decisions",
@@ -180,9 +184,9 @@ export function SubNav({ view, onNav, panels, pages, page, go, sessions }: { vie
 export function BottomBar({ view, needs, working, onNav, panels, pages, go, sessions }: { view: string; needs: number; working: number; onNav: (v: NavView) => void; panels: Panel[]; pages: PageRow[]; go: (hash: string) => void; sessions?: boolean }) {
   const [more, setMore] = useState(false);
   const askOpen = useAskOpen();
-  const team = ["team", "agents", "modules", "page"].includes(view);
-  const inMore = !["home", "tasks", "sessions"].includes(view) && !team;
-  const rest: Item[] = [item("apps"), ...(sessions ? [item("sessions")] : []), item("costs"), item("flow"), item("decisions"), item("agents"), item("modules"), { view: "settings", name: "Settings", icon: "settings" }];
+  const team = ["team", "agents", "modules", "library", "page"].includes(view);
+  const inMore = !["home", "tasks", "scheduled", "sessions"].includes(view) && !team;
+  const rest: Item[] = [item("apps"), ...(sessions ? [item("sessions")] : []), item("costs"), item("flow"), item("decisions"), item("agents"), item("modules"), item("library"), item("scheduled"), { view: "settings", name: "Settings", icon: "settings" }];
   const tab = (v: NavView, name: string, icon: IconName, on: boolean, extra?: React.ReactNode) => (
     <a className={`bb-item${on ? " on" : ""}`} href={hrefOf(v)} aria-current={on ? "page" : undefined} onClick={(e) => (e.preventDefault(), setMore(false), onNav(v))}>
       <span className="bb-icon">
@@ -196,7 +200,7 @@ export function BottomBar({ view, needs, working, onNav, panels, pages, go, sess
     <>
       <nav className="bottombar" aria-label="Sections">
         {tab("home", "Home", "brief", view === "home", needs > 0 && <span className="tn-badge">{needs}</span>)}
-        {tab("tasks", "Tasks", "tasks", view === "tasks" || view === "sessions")}
+        {tab("tasks", "Tasks", "tasks", view === "tasks" || view === "scheduled" || view === "sessions")}
         <button type="button" className={`bb-item bb-ask${askOpen ? " on" : ""}`} aria-expanded={askOpen} aria-controls="ask-aiden" onClick={() => (setMore(false), openAsk({ toggle: true }))}>
           <span className="bb-icon">
             <AidenFace size={28} />
