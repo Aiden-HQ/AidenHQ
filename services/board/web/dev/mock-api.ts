@@ -820,7 +820,7 @@ function route(method: string, url: URL): [number, unknown] {
     case "/api/apps": return [200, { apps: apps() }];
     case "/api/app-admins": return [200, { apps: [] }];
     case "/api/modules": return [200, { modules: modules(), advisories: [] }];
-    case "/api/modules/browse": return [200, { modules: [{ name: "hiring", id: "hiring", browse: false, description: "Screens candidates and schedules interviews.", marketplace: "aidenhq", tier: "official", adds: ["agent", "app"], installed: false }] }];
+    case "/api/modules/browse": return [200, { modules: [{ name: "hiring", id: "hiring", browse: false, description: "Screens candidates and schedules interviews.", marketplace: "aidenhq", tier: "official", kind: "module", needs: [], installed: false }] }];
     case "/api/marketplaces": return [200, { marketplaces: [{ name: "aidenhq", source: "github:aidenhq/modules", sha: "a1b2c3d", modules: 14, newer: false }] }];
     case "/api/settings": return [200, settingsData()];
     case "/api/settings/changes": return [200, { changes: [...hireChanges(), ...notesChange(), ...settingChanges()] }];

@@ -4,7 +4,7 @@ import type { ConnectionsData } from "./connections";
 import type { TimelineEntry } from "../../src/timeline";
 import type { Explanation } from "../../src/explain";
 import type { CatalogModel } from "../../src/model-catalog";
-import type { BrowseModule, GrantConnection, MarketplaceRow, NotifyTestResult, SavedView, TeammateQueue, TeammateReach, TeammateStart, TeammatesList, TrialView, ViewSpec, WorkCard } from "./types";
+import type { BrowseModule, GrantConnection, LibraryPlan, MarketplaceRow, NotifyTestResult, SavedView, TeammateQueue, TeammateReach, TeammateStart, TeammatesList, TrialView, ViewSpec, WorkCard } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown, answered?: Response): Promise<T> {
   const res = answered ?? await fetch(path, {
@@ -420,5 +420,6 @@ export const api = {
   browse: (q: string, kind: string) => call<{ modules: BrowseModule[] }>("GET", `/api/modules/browse?${new URLSearchParams({ q, kind })}`),
   resolveMarketplace: (repo: string) => call<{ sha: string; date: string }>("POST", "/api/marketplaces/resolve", { repo }),
   marketplaces: () => call<{ marketplaces: MarketplaceRow[] }>("GET", "/api/marketplaces"),
+  libraryPlan: (entry: string) => call<LibraryPlan>("GET", `/api/library/plan?${new URLSearchParams({ entry })}`),
   agentGrants: (key: string) => call<{ connections: GrantConnection[] }>("GET", `/api/agents/by-key/${encodeURIComponent(key)}/grants`),
 };

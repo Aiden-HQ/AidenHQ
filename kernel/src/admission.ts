@@ -156,6 +156,9 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, mayD
     if (!PROFILES.includes(profile)) throw new JobError(403, "bad-profile", `profile ${profile} isn't one of ${PROFILES.join(", ")}`);
     const routine = key ? g.routines?.[key] : undefined;
     const scoped = profile === "check" ? undefined : scopeOf(g, key, task);
+    // A recipe runs as a crew agent (compile refuses any other): an Engineer's or a session's own powers (clones, git tokens) go by
+    // profile, outside its declared tools, so a scoped run on one is refused rather than handed them.
+    if (scoped && profile !== "crew") throw new JobError(409, "scoped-profile", `routine ${key ?? "(unresolved)"} is scoped to its recipe's tools, and agent profile ${profile} carries more: recipes run as crew agents`);
     if (scoped?.scope === "unresolved") log("a scoped routine run's later job holds no tools: its routine no longer resolves", { task, routine: key ?? null });
     // A check job runs repo code: no tools, no writes, nothing to reach. A recipe's run: its declared tools, frozen before the
     // write kinds below are read off them, and none of an Engineer's or a session's own kinds or roles.

@@ -1396,6 +1396,10 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   // A recipe's routine: its run's tools, from what its agent holds after every grant (overrides included).
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) {
     if (r.uses == null) continue;
+    // A crew agent only (an Engineer's or a session's powers go by profile, beyond any tool list), and on a schedule (an event
+    // routine reads its batch with tools the recipe would have to declare).
+    if ((paperclip.agents[r.agent].profile ?? "crew") !== "crew") fail(`routine ${key}: a recipe runs as a crew agent (${r.agent} is ${paperclip.agents[r.agent].profile})`);
+    if (r.event != null) fail(`routine ${key}: a recipe runs on a schedule, not on events`);
     r.tools = recipeTools(key, r.uses, r.agent, paperclip.agents[r.agent].enabled_tools ?? {}, paperclip.mcp_servers);
     delete r.uses;
   }
@@ -1605,7 +1609,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   // remote reads: a validation compile (the kernel's self_change) must not wait on a marketplace's Git host.
   ...(browse ? browseMarketplaces(instance, { ...fetch, parse: (t: string) => YAML.parse(t) }, (m) => warnings.push(m), browseTeammate) : []).map((b) => ({
     name: b.name, description: b.description, enabled: false, chosen: false, requires: b.requires, agents: b.agents, routines: [], connections: [], apps: [],
-    marketplace: b.marketplace, tier: b.tier, browse: true, revision: b.revision, source: b.source, at: b.at, ...(b.author ? { author: b.author } : {}),
+    marketplace: b.marketplace, tier: b.tier, browse: true, revision: b.revision, source: b.source, at: b.at, ...(b.author ? { author: b.author } : {}), settings: b.settings ?? {},
     ...(b.kind ? { kind: b.kind, needs: b.needs ?? [], ...(b.group ? { group: b.group } : {}), ...(b.sample ? { sample: b.sample } : {}), ...(b.schedule ? { schedule: b.schedule } : {}) } : {}),
     teammates: b.teammates.map((t) => ({ key: t.key, name: t.name, job: t.job, sample: t.sample, description: t.description, department: deptName(departments, t.department), face: t.face ?? null, first: t.first ?? null })),
   }))];

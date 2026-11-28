@@ -878,10 +878,21 @@ export interface BrowseModule {
   description: string;
   marketplace: string;
   tier: string;
-  adds: string[];
+  kind: "recipe" | "module";
+  author?: string;
+  group?: string;
+  sample?: string;
+  schedule?: string;
+  needs: { module: string; optional: boolean; connected: boolean }[];
   installed: boolean;
+  install?: { state: "review" | "applying" | "active" | "failed"; identifier: string; error?: string };
   setupFlow?: { title: string };
 }
+/** The kernel's install plan of a catalog entry (GET /api/library/plan): what it hands out, serious lines first. */
+export type LibraryPlan =
+  | { entry: string; needsSettings: true; settingsNeeded: { key: string; title: string; help: string }[] }
+  | { entry: string; needsSettings?: undefined; tuple: { url: string; path: string; sha: string }; digest: string; settingsNeeded: { key: string; title: string; help: string }[];
+      authority: { lines: { text: string; class: "serious" | "notable" | "plain" }[]; agents: string[]; services: string[]; secrets: string[]; writes: string[]; routines: { key: string; title: string; agent: string; schedule: string; tools: Record<string, string[]> }[] } };
 export interface MarketplaceRow {
   name: string;
   source: string;

@@ -1,9 +1,10 @@
 // Shared by the Modules list and a module's page: the on/off switch with its turn-off confirm, the Turn on card, a
 // module's state in one word, its facts, and which modules need setup.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { api } from "./api";
 import { pairingNext, useFlows } from "./SetupButton";
 import { ChangePreview, IN_FLIGHT, useChanges, useFiled } from "./settings-ui";
-import type { Advisory, BrowseModule, FiledChange, ModuleRow } from "./types";
+import type { Advisory, BrowseModule, FiledChange, LibraryPlan, ModuleRow } from "./types";
 import { StatusDot, Switch, type StatusTone } from "./ui";
 
 /** The installed modules whose setup flow isn't done, and the unfinished ones whose next step is pairing. */
@@ -87,13 +88,15 @@ export function useModuleToggle(m: Toggled) {
   return { filed, want, setWant, isOn, fixed, busy, switchEl, dialog };
 }
 
-/** What turning it on adds, who approves, then Turn on: files the same change the switch does. */
+/** What turning it on adds (the kernel's plan, the one permission source), who approves, then Turn on: files the same change the switch does. */
 export function TurnOnCard({ m, info, onClose }: { m: Pick<ModuleRow, "name" | "id" | "description" | "marketplace" | "tier">; info?: BrowseModule; onClose: () => void }) {
   const { file, toast } = useChanges();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const adds = info?.adds ?? [];
-  const taps = adds.some((a) => a.startsWith("needs")) || m.tier !== "official";
+  const [plan, setPlan] = useState<LibraryPlan | null>(null);
+  useEffect(() => { if (info && !info.installed) void api.libraryPlan(m.id).then(setPlan, () => setPlan(null)); }, [info, m.id]);
+  const adds = plan && !plan.needsSettings ? plan.authority.lines : [];
+  const taps = adds.some((a) => a.class === "serious") || m.tier !== "official";
   const go = async () => {
     setBusy(true);
     try {
@@ -109,8 +112,8 @@ export function TurnOnCard({ m, info, onClose }: { m: Pick<ModuleRow, "name" | "
     <Dialog label={`Turn on ${m.name}`} onClose={onClose}>
       <h2>Turn on {m.name}</h2>
       <p>{m.description}</p>
-      <p>{m.tier === "official" ? "An official module." : `From ${publisher(m)}.`}{info ? " It adds:" : ""}</p>
-      {info && <ul className="mods-adds">{adds.length ? adds.map((a) => <li key={a}>{a}</li>) : <li>nothing beyond its own settings</li>}</ul>}
+      <p>{m.tier === "official" ? "An official module." : `From ${publisher(m)}.`}{plan ? " It adds:" : ""}</p>
+      {plan && <ul className="mods-adds">{adds.length ? adds.map((a) => <li key={a.text}>{a.text}</li>) : <li>{plan.needsSettings ? "it asks for its settings first" : "nothing beyond its own settings"}</li>}</ul>}
       <p className="muted">
         {taps ? "It adds access or sign-ins, so after the AI review you tap to approve." : "The AI reviewer checks it; you tap only if it turns out to add new authority."}
         {info?.setupFlow ? ` Afterwards: ${info.setupFlow.title}.` : ""}

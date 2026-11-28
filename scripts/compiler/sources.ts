@@ -420,7 +420,9 @@ export type BrowseTeammate = { key: string; name: string; job: string; sample: s
  * kind, needs, group, sample and schedule text from its own module.yaml.
  */
 export type BrowseEntry = { name: string; marketplace: string; description: string; requires: string[]; agents: string[]; teammates: BrowseTeammate[]; revision: string; source: { url: string; path: string };
-  at: Where; tier: Tier; author?: string; kind?: "recipe"; needs?: string[]; group?: string; sample?: string; schedule?: string };
+  at: Where; tier: Tier; author?: string; kind?: "recipe"; needs?: string[]; group?: string; sample?: string; schedule?: string;
+  /** Its settings' titles and whether each has a default (the install dialog asks for those without one). */
+  settings?: Record<string, { title: string; default?: unknown }> };
 /** How long the whole browse step may take across every marketplace, so dead remotes never hold an apply. */
 const BROWSE_BUDGET_MS = 90_000;
 const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -496,7 +498,8 @@ export function browseMarketplaces(instance: Dict, f: Fetch & { parse: (s: strin
             }
           }
           listing.push({ name: e.name, marketplace: mkt, description: plainText(def.description, 300), requires: (Array.isArray(def.requires) ? def.requires : []).map(String).filter((r) => NAME.test(r)), agents: Object.keys(agents).filter((k) => AGENT_KEY.test(k)), teammates, revision: at.sha, source: { url: at.url, path: at.path },
-            at: { url: w.url, path: w.path, sha: w.sha }, tier: e.listed?.tier ?? "unlisted", ...(e.listed?.author ? { author: e.listed.author } : {}), ...recipeOf(def) });
+            at: { url: w.url, path: w.path, sha: w.sha }, tier: e.listed?.tier ?? "unlisted", ...(e.listed?.author ? { author: e.listed.author } : {}), ...recipeOf(def),
+            settings: Object.fromEntries(Object.entries(isMap(def.settings) ? def.settings : {}).filter(([k]) => /^[a-z][a-z0-9_]{0,60}$/.test(k)).slice(0, 20).map(([k, x]) => [k, { title: plainText(isMap(x) ? x.title ?? k : k, 80), ...(isMap(x) && "default" in x ? { default: x.default } : {}) }])) });
         } catch (err) {
           if (err instanceof Transient) complete = false;
           warn(`marketplace ${mkt}: ${e.name} not listed: ${(err as Error).message.slice(0, 200)}`);

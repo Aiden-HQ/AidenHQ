@@ -49,7 +49,7 @@ export const ChangeSchema = z.discriminatedUnion("kind", [
   // A local module shared to a public repo (docs/design/sharing.md): the owner's save of one preview, bound to its digest,
   // source commit, repo, ref and base tip. The kernel exports it again and files it as his own github.publish_module.
   z.object({ kind: z.literal("share"), module: NAME, repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/), ref: z.string().regex(/^(?!-)(?!.*\.\.)[\w./-]{1,200}$/), source: SHA, base: SHA, digest: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
-  InstallSchema,
+
 ]);
 export const ChangesSchema = z.object({ changes: z.array(ChangeSchema).min(1).max(10) }).strict();
 /** A share's preview request: which local module, to which repo and branch. */
@@ -92,7 +92,7 @@ export function boundedProblem(v: unknown): string | undefined {
 }
 
 /** The setting changes grouped by the module that declares each, as its validate hook is asked (module.yaml `validate:`). */
-export function settingsByModule(changes: Change[], catalog: Catalog[]): Map<string, Record<string, unknown>> {
+export function settingsByModule(changes: (Change | InstallChange)[], catalog: Catalog[]): Map<string, Record<string, unknown>> {
   const out = new Map<string, Record<string, unknown>>();
   for (const ch of changes) {
     const m = ch.kind === "setting" ? catalog.find((x) => x.enabled && x.settings?.[ch.key]) : undefined;
@@ -125,7 +125,7 @@ export function catalogModule(catalog: Catalog[], id: string, on = true): Catalo
 }
 
 /** The change, checked; throws ChangeRefused with a reason the owner can act on. */
-export function checkChange(ch: Change, compiled: Compiled | null, catalog: Catalog[]): Change {
+export function checkChange(ch: Change | InstallChange, compiled: Compiled | null, catalog: Catalog[]): Change | InstallChange {
   // The kernel checks a share whole (the export again, at the previewed source).
   if (ch.kind === "share" || ch.kind === "install") return ch;
   if (!compiled) throw new ChangeRefused("the board can't read the compiled config yet");
@@ -251,7 +251,7 @@ export function checkChange(ch: Change, compiled: Compiled | null, catalog: Cata
 }
 
 /** One sentence per change, for the task title and the page. */
-export function describe(ch: Change, compiled: Compiled | null): string {
+export function describe(ch: Change | InstallChange, compiled: Compiled | null): string {
   if (ch.kind === "setting" && isPlainMap(ch.value)) return `${ch.key} updated`;
   if (ch.kind === "setting") return `${ch.key} → ${Array.isArray(ch.value) ? ch.value.map((v) => (isPlainMap(v) ? String(v.repo ?? Object.values(v)[0]) : v)).join(", ") || "none" : ch.value === "" ? "not set" : String(ch.value)}`;
   if (ch.kind === "module") return `${ch.on ? "turn on" : "turn off"} the ${ch.name} module`;
@@ -276,7 +276,7 @@ const MARK = "aidenhq-settings-change";
  * The owner's settings task: its title, and a description built here from the typed change only (no free text). No agent
  * runs on it: the kernel writes the change the board hands it (kernel/src/settings-change.ts); the hidden marker is for the page.
  */
-export function taskFor(changes: Change[], compiled: Compiled | null): { title: string; description: string } {
+export function taskFor(changes: (Change | InstallChange)[], compiled: Compiled | null): { title: string; description: string } {
   const lines = changes.map((c) => describe(c, compiled));
   const title = `Settings: ${lines.join("; ")}`.slice(0, 160);
   const description = [

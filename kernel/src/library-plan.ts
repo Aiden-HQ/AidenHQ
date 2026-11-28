@@ -21,10 +21,13 @@ const RANK: Record<LineClass, number> = { serious: 0, notable: 1, plain: 2 };
  * `def`: the module.yaml as installed; `origin`: where it comes from (marketplace, sha, tier) for the diff's first line; `row`:
  * its compiled catalog row; `compiled`: the compiled config (paperclip.yaml) with the install in it.
  */
-export function libraryAuthority(name: string, def: Dict, origin: string | undefined, row: Dict, compiled: Dict): LibraryAuthority {
-  const lines: Line[] = authorityDiff(name, undefined, def, true, [], { head: origin }).changes
+export function libraryAuthority(name: string, def: Dict, origin: string | undefined, row: Dict, compiled: Dict, deps: { name: string; def: Dict; row: Dict }[] = []): LibraryAuthority {
+  const diff = (n: string, x: Dict, o?: string): Line[] => authorityDiff(n, undefined, x, true, [], { head: o }).changes
     .filter((c) => !/^code changes$/.test(c.what))
-    .map((c) => ({ text: c.what, class: c.owner ? "serious" : "plain" }));
+    .map((c) => ({ text: n === name ? c.what : `${n}: ${c.what}`, class: c.owner ? "serious" : "plain" }));
+  const lines: Line[] = diff(name, def, origin);
+  // A module its requires turn on with it: named, and everything it hands out too.
+  for (const dep of deps) lines.push({ text: `Also turns on ${dep.name}`, class: "serious" }, ...diff(dep.name, dep.def));
   const routines: LibraryRoutine[] = [];
   for (const key of (row.routines ?? []) as string[]) {
     const r = compiled.routines?.[key];
@@ -50,7 +53,8 @@ export function libraryAuthority(name: string, def: Dict, origin: string | undef
   }
   return {
     lines: lines.map((l, i) => ({ l, i })).sort((a, b) => RANK[a.l.class] - RANK[b.l.class] || a.i - b.i).map((x) => x.l),
-    agents: [...(row.agents ?? [])], services: Object.keys(def.services?.run ?? {}), secrets: [...(row.secrets ?? [])], writes: Object.keys(row.writes ?? {}), routines,
+    agents: [row, ...deps.map((x) => x.row)].flatMap((r) => r.agents ?? []), services: [def, ...deps.map((x) => x.def)].flatMap((x) => Object.keys(x.services?.run ?? {})),
+    secrets: [row, ...deps.map((x) => x.row)].flatMap((r) => r.secrets ?? []), writes: [row, ...deps.map((x) => x.row)].flatMap((r) => Object.keys(r.writes ?? {})), routines,
   };
 }
 

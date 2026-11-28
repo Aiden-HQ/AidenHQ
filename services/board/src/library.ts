@@ -11,7 +11,8 @@ import { setRoutinePaused } from "./fleet.js";
 
 export type InstallState = { state: "review" | "applying" | "active" | "failed"; identifier: string; error?: string };
 type Filed = { identifier: string; record: string; tier: number; state: string; task: string };
-type Kept = { at: number; change?: Filed; resumed?: boolean };
+/** `task`: its settings task, kept before the kernel is asked, so a lost answer is read from the task's own records. */
+type Kept = { at: number; task?: string; identifier?: string; change?: Filed; resumed?: boolean };
 type Row = { name: string; marketplace?: string; enabled?: boolean; routines?: string[] };
 type Routine = { id: string; status?: string; triggers?: { id?: string; kind?: string; enabled?: boolean; cronExpression?: string; timezone?: string }[] };
 
@@ -24,7 +25,7 @@ export function createLibrary(d: {
   store: Store;
   records: Pick<Records, "list">;
   /** The board's settings-change filing (app.ts fileSettingsChange) of one install change. */
-  file: (change: InstallChange) => Promise<Filed>;
+  file: (change: InstallChange, onTask: (task: { id: string; identifier: string }) => void) => Promise<Filed>;
   catalog: () => Row[];
   routineKeys: () => Record<string, string>;
   pc: { routine(id: string): Promise<Routine>; request: Parameters<typeof setRoutinePaused>[0]["request"] };
@@ -35,11 +36,15 @@ export function createLibrary(d: {
   const kept = (entry: string): Kept | undefined => { try { return JSON.parse(d.store.meta(KEY + entry) ?? "") as Kept; } catch { return undefined; } };
   const keep = (entry: string, k: Kept) => d.store.setMeta(KEY + entry, JSON.stringify(k));
   const inflight = new Map<string, Promise<Filed>>();
+  const rowOf = (entry: string) => { const [name, mkt = "aidenhq"] = entry.split("@") as [string, string?]; return d.catalog().find((m) => m.name === name && (m.marketplace ?? "aidenhq") === mkt); };
+  const onNow = (entry: string) => Boolean(rowOf(entry)?.enabled);
 
   async function stateOf(k: Kept): Promise<Omit<InstallState, "identifier"> & { stage?: string }> {
     if (k.resumed) return { state: "active" };
-    if (!k.change) return { state: now() - k.at > UNFILED_MS ? "failed" : "review", ...(now() - k.at > UNFILED_MS ? { error: "The install's filing never answered. Install again." } : {}) };
-    const s = stageOf("todo", await d.records.list("recent", { task: k.change.task, limit: 50, strict: true }).catch(() => undefined), new Date(k.at).toISOString());
+    const task = k.change?.task ?? k.task;
+    if (!task) return { state: now() - k.at > UNFILED_MS ? "failed" : "review", ...(now() - k.at > UNFILED_MS ? { error: "The install's filing never answered. Install again." } : {}) };
+    // stageOf reads a task with no apply record after its grace period as failed (a lost filing), so a retry can file again.
+    const s = stageOf("todo", await d.records.list("recent", { task, limit: 50, strict: true }).catch(() => undefined), new Date(k.at).toISOString());
     if (s.stage === "applied") return { state: "applying", stage: "applied" };
     if (s.stage === "applying") return { state: "applying" };
     if (s.stage === "failed" || s.stage === "rejected" || s.stage === "closed") return { state: "failed", ...(s.detail ? { error: s.detail } : {}) };
@@ -53,16 +58,19 @@ export function createLibrary(d: {
   async function install(entry: string, digest: string, settings?: InstallChange["settings"]): Promise<{ change: Filed }> {
     const running = inflight.get(entry);
     if (running) return { change: await running };
-    const was = kept(entry);
+    let was = kept(entry);
+    // An install that went live and has since been turned off is over: installing again files a new one.
+    if (was?.resumed && !onNow(entry)) (d.store.delMeta(KEY + entry), (was = undefined));
     if (was?.change && (await stateOf(was)).state !== "failed") return { change: was.change };
-    if (was && !was.change && (await stateOf(was)).state !== "failed") throw new InstallMoved(`${entry} is already being installed`);
+    if (was && !was.change && (await stateOf(was)).state !== "failed") throw new InstallMoved(`${entry} is already being installed (${was.identifier ?? "its task"})`);
     if (inflight.get(entry)) return { change: await inflight.get(entry)! };
-    keep(entry, { at: now() });
-    const p = d.file({ kind: "install", entry, digest, ...(settings && Object.keys(settings).length ? { settings } : {}) });
+    const at = now();
+    keep(entry, { at });
+    const p = d.file({ kind: "install", entry, digest, ...(settings && Object.keys(settings).length ? { settings } : {}) }, (t) => keep(entry, { at, task: t.id, identifier: t.identifier }));
     inflight.set(entry, p);
     try {
       const change = await p;
-      keep(entry, { at: now(), change });
+      keep(entry, { at, task: change.task, identifier: change.identifier, change });
       return { change };
     } catch (e) {
       // Refused (a moved plan, the kernel's no): nothing was filed, so the entry is free again. Any other failure may have
@@ -81,7 +89,7 @@ export function createLibrary(d: {
       let k: Kept;
       try { k = JSON.parse(value); } catch { continue; }
       const { stage: _s, ...s } = await stateOf(k);
-      out[key.slice(KEY.length)] = { ...s, identifier: k.change?.identifier ?? "" };
+      out[key.slice(KEY.length)] = { ...s, identifier: k.change?.identifier ?? k.identifier ?? "" };
     }
     return out;
   }
@@ -95,10 +103,9 @@ export function createLibrary(d: {
       const entry = key.slice(KEY.length);
       let k: Kept;
       try { k = JSON.parse(value); } catch { continue; }
-      if (k.resumed || !k.change || (await stateOf(k)).stage !== "applied") continue;
-      const [name, mkt = "aidenhq"] = entry.split("@") as [string, string?];
-      const row = d.catalog().find((m) => m.name === name && (m.marketplace ?? "aidenhq") === mkt && m.enabled);
-      if (!row) continue; // the board's config isn't the applied one yet
+      if (k.resumed || !(k.change?.task ?? k.task) || (await stateOf(k)).stage !== "applied") continue;
+      const row = rowOf(entry);
+      if (!row?.enabled) continue; // the board's config isn't the applied one yet
       const ids = (row.routines ?? []).map((r) => Object.entries(d.routineKeys()).find(([, key]) => key === r)?.[0]);
       if (ids.some((id) => !id)) continue;
       let all = true;

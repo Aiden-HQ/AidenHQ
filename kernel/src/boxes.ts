@@ -201,8 +201,9 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     // The job's connections, resolved once: the one list every engine's config, and the preflight, read.
     const servers = jobServers(tools, connections(), cfg.boxGatewayUrl);
     // A declared server the frozen authority or the connections don't list would start the run silently without it: refuse
-    // instead, before the launcher is called. A check job's authority deliberately has no tools, so it is exempt.
-    const missing = a.profile === "check" ? [] : unemittedServers([...new Set(declaredServers?.(job.agent) ?? [])], servers);
+    // instead, before the launcher is called. A check job's authority deliberately has no tools, and a recipe run's (scope) only its
+    // recipe's: both are exempt.
+    const missing = a.profile === "check" || a.scope ? [] : unemittedServers([...new Set(declaredServers?.(job.agent) ?? [])], servers);
     if (missing.length) throw new JobError(500, "mcp-server-missing", `declares MCP server(s) ${missing.join(", ")} but this job's frozen authority has no tools for them; refusing to start a run without them`);
     // A code-mode engine (`tools: code`) gets its connections as files in its engine home instead: no MCP config of either kind.
     const code = engineEntry(cfg, a.engine).tools === "code";

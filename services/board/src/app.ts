@@ -37,7 +37,7 @@ import { moduleAuthority, moduleStates } from "./modules.js";
 import { CommitUnreadable, agentGrants, browseModules, createResolver, marketplacesOf } from "./marketplace.js";
 import { connectionsView, readSources, readUpdates, settingsView, type Probe, type Wakes } from "./settings.js";
 import { createLibrary, InstallMoved, type Library } from "./library.js";
-import { ChangeRefused, ChangesSchema, InstallSchema, NAME_Q, SETTINGS_LABEL, SharePreviewSchema, changesOf, checkChange, settingsByModule, stageOf, taskFor, type Change } from "./settings-change.js";
+import { ChangeRefused, ChangesSchema, InstallSchema, NAME_Q, SETTINGS_LABEL, type InstallChange, SharePreviewSchema, changesOf, checkChange, settingsByModule, stageOf, taskFor, type Change } from "./settings-change.js";
 import { createGrading, type Grading } from "./grading.js";
 import { costReport, keyUsage, modelCatalog, modelCatalogCached, spendSummary } from "./costs.js";
 import { ledgerRange, ledgerSummary, ledgerTop } from "./cost-ledger.js";
@@ -468,7 +468,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * the page), and handed to the kernel with the owner's sign-in it was made in (the board session of a save, the OAuth bearer
    * of the MCP's change_settings), so the kernel checks it and decides the change as that account.
    */
-  async function fileSettingsChange(changes: Change[]) {
+  async function fileSettingsChange(changes: (Change | InstallChange)[], onTask?: (task: { id: string; identifier: string }) => void) {
     const ctx0 = perRequest.getStore();
     let credential = ctx0?.credential;
     if (!credential && ctx0?.req && opts.accounts) {
@@ -500,6 +500,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const label = await labelNamed(ctx, SETTINGS_LABEL, "#7048e8");
     const { title, description } = taskFor(changes, compiled);
     const issue = await pc.createIssue({ title, description, status: "todo", priority: "medium", assigneeUserId: ctx.me, labelIds: [label.id] });
+    // Kept before the kernel is asked (a Library install): a lost answer is then read from the task's own records.
+    onTask?.({ id: issue.id, identifier: issue.identifier });
     store.setMeta(`settings-change:${issue.id}`, JSON.stringify(changes));
     // The kernel checks it again, has the instance repo's code host write exactly its files and files the apply on the task.
     let filed: { record: string; tier: number; state: string };
@@ -1535,7 +1537,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   // The Library's installs (library.ts): filed as the owner's settings change, then their routines resumed once applied.
   const library = createLibrary({
     store, records, catalog: () => readSources(settingsFiles()).catalog as never, routineKeys, pc: pc as never, log,
-    file: async (change) => { const f = await fileSettingsChange([change]); return { identifier: f.identifier, task: f.task, record: f.record, tier: f.tier, state: f.state }; },
+    file: async (change, onTask) => { const f = await fileSettingsChange([change], onTask); return { identifier: f.identifier, task: f.task, record: f.record, tier: f.tier, state: f.state }; },
   });
   /**
    * The one readiness rule the Library, chat and suggestions use: a module is connected when it is on and every setup flow it
@@ -1543,8 +1545,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    */
   async function connectedOf(): Promise<(module: string) => boolean> {
     const catalog = readSources(settingsFiles()).catalog;
-    const flows = (await setupFlows?.states().catch(() => undefined)) ?? [];
-    return (module) => Boolean(catalog.find((m) => m.name === module && m.enabled)) && flows.filter((f) => f.module === module).every((f) => f.done);
+    // A states read that failed proves nothing: a module with a setup flow or a sign-in then reads not connected.
+    const flows = await (setupFlows?.states() ?? Promise.resolve([])).catch(() => undefined);
+    const signIns = await signInStates().catch(() => undefined);
+    const flowed = (module: string) => (opts.setupFlows?.flows ?? []).some((f) => f.module === module);
+    // A sign-in's id is its module's name (compile): its live state, "none" for one that needs no sign-in.
+    const signedIn = (module: string) => { const x = (opts.signIns ?? []).find((i) => i.id === module); if (!x) return true; return ["ok", "none"].includes(signIns?.find((i) => i.id === module)?.status?.state ?? ""); };
+    return (module) => Boolean(catalog.find((m) => m.name === module && m.enabled)) && (!flowed(module) || (flows !== undefined && flows.filter((f) => f.module === module).every((f) => f.done))) && signedIn(module);
   }
   const settingsFiles = () => ({ compiled: process.env.BOARD_PAPERCLIP_CONFIG ?? "/config/paperclip.yaml", catalog: process.env.BOARD_MODULES_FILE ?? "/config/modules.json", grants: process.env.AIDENHQ_GRANTS_FILE });
 
