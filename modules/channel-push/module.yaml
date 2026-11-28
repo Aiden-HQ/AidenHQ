@@ -16,23 +16,23 @@ settings:
     title: Phone approvals
     default: all
     values: [ all, standard, none ]
-# The board's Settings, "Phone app", is where a device enrols (it calls this service with its own bearer, push_board_token). This
-# flow only gives the board its network to the service and reports whether a device is enrolled.
+# The board's Settings, "Phone app", is where a device enrols; the board calls this service (/devices, /decide) with the flow's
+# pair token (channel_push_pair_token, which compile generates and mounts on the board) as bearer. The flow is done once a device is
+# enrolled: GET /pair reports it.
 contributes:
   board.setup_flows:
     - order: 25
-      title: Phone notifications
-      why: "Get Aiden's questions and approvals on your phone or computer, and approve with one tap."
+      title: Phone app
+      why: "Get notified and approve requests from your phone's home screen."
       effort: about 1 minute, in the board's Settings
       pair_url: http://push:8089/pair
       steps: |
-        Open the board's Settings, **Phone app**, and press **Turn on notifications** on the device that should get them. On an iPhone, add the board to your Home Screen first.
+        1. Open the board on your phone.
+        2. Add it to your Home Screen (iPhone: Share, then Add to Home Screen; Android: the install prompt).
+        3. Open it from the Home Screen, go to Settings, **Phone app**, and press **Turn on notifications**.
 providers:
   channel:
     transport: http://push:8089/transport/send
-# The board's bearer for /devices and /decide.
-board_env:
-  PUSH_BOARD_TOKEN_FILE: ${secrets.push_board_token}
 services:
   data: true
   run:
@@ -47,11 +47,12 @@ services:
         VAPID_FILE: /data/vapid.json
         # Its own token at the kernel, and the kernel's bearer on /transport/send.
         CHANNEL_TOKEN_FILE: ${secrets.channel_push_token}
-        PUSH_BOARD_TOKEN_FILE: ${secrets.push_board_token}
+        # The board's bearer on /devices and /decide: the setup flow's pair token.
+        PAIR_TOKEN_FILE: ${secrets.channel_push_pair_token}
         # The VAPID subject: the owner's email, else the board's address.
         OWNER_EMAIL: "${settings.owner_email}"
         BOARD_LAN_URL: "${BOARD_LAN_URL:-}"
 generated_secrets:
   - channel_push_token
-  - push_board_token
+  - channel_push_pair_token # the board's bearer (compile also adds it for the flow's pair_url)
 data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)

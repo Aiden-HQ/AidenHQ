@@ -18,10 +18,10 @@ const env = (name: string): string => {
 };
 
 const port = Number(process.env.PORT ?? 8089);
-// Its own token at the kernel (and the kernel's bearer on /transport/send); the board's own bearer on /devices and /decide.
+// Its own token at the kernel (and the kernel's bearer on /transport/send); the board's bearer (the setup flow's pair token) on /devices and /decide.
 const inboundToken = env("CHANNEL_TOKEN");
-const boardToken = env("PUSH_BOARD_TOKEN");
-if (!inboundToken || !boardToken) throw new Error("CHANNEL_TOKEN(_FILE) and PUSH_BOARD_TOKEN(_FILE) are required");
+const boardToken = env("PAIR_TOKEN");
+if (!inboundToken || !boardToken) throw new Error("CHANNEL_TOKEN(_FILE) and PAIR_TOKEN(_FILE) are required");
 const kernel = kernelClient(process.env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130", inboundToken);
 const store = openStore(process.env.PUSH_DB ?? "/data/push.sqlite");
 const vapid = loadVapid(process.env.VAPID_FILE ?? "/data/vapid.json", vapidSubject(env("OWNER_EMAIL"), env("BOARD_LAN_URL")));

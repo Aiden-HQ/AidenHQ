@@ -7,7 +7,7 @@ Notifications on your phone and computer (Web Push): Aiden's questions, results 
 
 ## Connect
 
-Board, Settings, **Phone app**: press **Turn on notifications** on each device. On an iPhone, add the board to the Home Screen
+Board, Settings, **Phone app** (also the setup flow of the same name, done once a device is enrolled): press **Turn on notifications** on each device. On an iPhone, add the board to the Home Screen
 first (iOS only allows push for an installed app). Until a device is enrolled the module reports itself off and the router
 uses its next channel.
 
