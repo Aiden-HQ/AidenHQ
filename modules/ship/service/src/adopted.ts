@@ -261,7 +261,7 @@ export function adoptedPass(o: AdoptedOptions) {
      * `ctx.newer`: a newer open PR of that same task; `ctx.recover`: its CI recoveries (ci-recover.ts), run once its task's
      * lifecycle has kept it (a PR about to be closed or left for a successor spends no CI).
      */
-    async open(repo: string, main: { name: string; oid?: string; rollup: Json }, pr: Json, open: Set<number> = new Set([pr.number]), ctx: { opener?: string; newer?: string; stackedOn?: { number: number; base: string }; recover?: () => Promise<Recovery>; bump?: boolean } = {}) {
+    async open(repo: string, main: { name: string; oid?: string; rollup: Json }, pr: Json, open: Set<number> = new Set([pr.number]), ctx: { opener?: string; newer?: string; stackedOn?: { number: number; base: string }; recover?: () => Promise<Recovery>; rerunRed?: () => Promise<boolean>; bump?: boolean } = {}) {
       // When this process first saw the PR's head: a fork's hand-off counts only for a head already there when it was made.
       const k = `${repo.toLowerCase()}#${pr.number}`;
       if (seen.get(k)?.head !== pr.headRefOid) seen.set(k, { head: String(pr.headRefOid), at: new Date().toISOString() });
@@ -333,6 +333,8 @@ export function adoptedPass(o: AdoptedOptions) {
       const v = await o.decision(repo, pr.number, view.head, { pr, main, ...(ctx.stackedOn ? { stackedOn: ctx.stackedOn.number } : {}), ...(commentsFor ? { comments: { ...commentsFor, ...(cs!.ignore_authors.length ? { ignore: cs!.ignore_authors } : {}) } } : {}) });
       // Red checks whose jobs never started are being re-run (ci-recover.ts): no fix is asked for a failure CI never ran.
       if (v.do === "fix_ci" && recovery?.envRed) Object.assign(v, { do: "wait", why: "re-running required checks whose jobs never started" });
+      // A required job red at this head is re-run once before the task is woken to fix it (ci-recover.ts rerunRed): a flake is no fix.
+      else if (v.do === "fix_ci" && recovery && await ctx.rerunRed?.()) Object.assign(v, { do: "wait", why: "re-running a red required check once before asking for a fix" });
       // A check run still pending well after its job finished and was re-run: no push fixes it, so its owner is told once per head.
       if (recovery?.wedgedDue && v.do === "wait" && /still running on its head/.test(v.why ?? "") && a.wedgedTold !== view.head) {
         const how = recovery.wedgedDue === "accepted" ? "after its Actions job completed and the job had been re-run" : "after its Actions job completed, and the request to re-run the job was refused";

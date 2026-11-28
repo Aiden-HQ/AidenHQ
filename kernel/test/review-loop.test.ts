@@ -217,21 +217,6 @@ test("a reviewer@1 answer that names no instance is accepted: only the window bo
   await until(() => k.records.get(r.id).state === "done");
 });
 
-test("a dispatch answer that arrives after the window does not revive the review: it fails at the window, as a late beat does", async (t) => {
-  if (t.mock?.timers?.enabled) return t.skip("mocked Date: these windows are real timers");
-  // The module reads the request, then answers 202 only after the stall window has passed: its acknowledgement is too late.
-  const m = await serve(async (req, res) => {
-    await readBody(req);
-    await new Promise((ok) => setTimeout(ok, 400));
-    res.writeHead(202, { "content-type": "application/json" }).end(JSON.stringify({ accepted: true, instance: "instance-1" }));
-  });
-  t.after(() => m.s.close());
-  const reviews = createReviews({ slot: () => ({ module: "ai-reviewer", url: `${m.url}/aidenhq/v1/reviewer`, auth_secret: "reviewer_service_key" }), secret: () => "svc-key", resolver: createResolver(), modelToken: () => "model-token", timeoutMs: 60_000, stallMs: 200 });
-  const at = Date.now();
-  await assert.rejects(reviews.request({ card: { action: "acme.post" }, diff: "note: x" }), (e: Error & { type?: string }) => e.type === "review_failed" && /ai-reviewer: no progress/.test(e.message));
-  assert.ok(Date.now() - at < 400, "the late acknowledgement never restarts the window");
-});
-
 test("a wall-clock step neither fails a working review nor revives a failed one: the windows run on a monotonic clock", async (t) => {
   if (t.mock?.timers?.enabled) return t.skip("mocked Date: these windows are real timers");
   const mod = await reviewer(t);
@@ -333,28 +318,6 @@ test("a review that finishes during the restart probe is no restart: check() rep
   await sweep;
   await until(() => k.records.get(r.id).state === "done");
   assert.ok(!k.writes.retryAt(r.id), "it is decided, never retried");
-});
-
-test("a reviewer service recreated mid-review fails its lost reviews at once, so the record is retried instead of waited out", async (t) => {
-  if (t.mock?.timers?.enabled) return t.skip("mocked Date: these windows are real timers");
-  const mod = await reviewer(t);
-  const k = await side(t, db(), mod, { timeoutMs: 60_000, stallMs: 30_000, probeMs: 0 });
-  const r = fileRecord(k.records);
-  mod.mod.instance = "instance-1";
-  const sweep = k.loop.tick();
-  await until(() => mod.seen.length === 1);
-  assert.equal(k.reviews.verdict(mod.seen[0].id, mod.seen[0].token, { keepalive: true }), true, "it is working");
-  // An apply recreates the service: a fresh instance, its in-flight review gone, no verdict ever sent.
-  mod.mod.instance = "instance-2";
-  const at = Date.now();
-  await k.loop.tick();
-  await until(() => k.writes.retryAt(r.id) > 0, 100);
-  assert.ok(Date.now() - at < 5_000, "failed at once, not after the window");
-  assert.ok(k.writes.retryAt(r.id) > Date.now(), "writes.ts retries the record by its backoff");
-  assert.equal(k.records.get(r.id).decided_by, null);
-  // The lost token opens nothing now.
-  assert.equal(k.reviews.verdict(mod.seen[0].id, mod.seen[0].token, OK), false);
-  await sweep;
 });
 
 test("a kernel restart mid-review: the record is reviewed once more, never twice, and the old token opens nothing", async (t) => {

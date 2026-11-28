@@ -124,7 +124,7 @@ test("a Dependabot PR becomes one task once its checks finish and closes with it
 
 // The behaviours ported from the runner, against one fake GitHub and kernel: each case is one agent PR (acme/app#N, task ACME-N).
 const redChecks = (extra = {}) => ({ state: "FAILURE", contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", databaseId: 77, name: "test", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { workflowRun: { databaseId: 500 } }, ...extra }] } });
-async function rig(t, { taskStatus = "in_progress", behind = 0, steps = [{ name: "Build" }], job, jobRerun = () => 201, update = 202, updateBody, updateByMethod, wakeFails = 0, closeFails = 0, commentFails = 0, refTip, branchUses, tasks, records = [], merge = () => [422, { message: "refused" }], record = () => ({}), settings, reviewGate = undefined, mainBefore, mainChecks, rerun = () => 204, restRuns, jobRead = () => undefined, gigRun, listingStatus, listingThrow } = {}) {
+async function rig(t, { taskStatus = "in_progress", behind = 0, steps = [{ name: "Build" }], job, jobRerun = () => 201, update = 202, updateBody, updateByMethod, wakeFails = 0, closeFails = 0, commentFails = 0, refTip, branchUses, tasks, records = [], merge = () => [422, { message: "refused" }], record = () => ({}), settings, reviewGate = undefined, mainBefore, mainChecks, rerun = () => 204, restRuns, jobRead = () => undefined, gigRun, listingStatus, listingThrow, redRerun = false } = {}) {
   const woke = [], gh = [], merges = [];
   const kernel = await listen(async (req, res) => {
     let body = "";
@@ -182,7 +182,10 @@ async function rig(t, { taskStatus = "in_progress", behind = 0, steps = [{ name:
     }
     if (path.startsWith("/repos/acme/app/compare/")) return { status: 200, body: { behind_by: behind } };
     if (method === "POST" && /^\/repos\/acme\/app\/actions\/jobs\/\d+\/rerun$/.test(path)) {
-      const status = jobRerun();
+      // A red completed job's one re-run (ci-recover.ts rerunRed) is refused here unless the test is about it, so the round wakes at once.
+      const id = Number(path.split("/").at(-2));
+      const redJob = open.some((p) => (p.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? []).some((n) => n.databaseId === id && n.status === "COMPLETED" && n.conclusion === "FAILURE" && n.name !== "policy"));
+      const status = redJob && !redRerun ? 403 : jobRerun();
       if (status < 300) reran.add(Number(path.split("/").at(-2)));
       return { status, body: {} };
     }
@@ -456,6 +459,28 @@ test("red checks whose job never started are re-run once at the head, with no wa
   await c.watch.tick(); await c.watch.tick();
   assert.equal(c.gh.filter((g) => g === "POST /repos/acme/app/actions/runs/500/rerun-failed-jobs").length, 1);
   assert.equal(c.woke.length, 0);
+});
+
+// A required job red on a fresh head is re-run once (a flake fails the same commit twice rarely): no wake while it is reposted, and the
+// fix wake only when the check is still red after that one re-run.
+test("a red required job is re-run once per head before its task is woken; still red after the re-run, the fix wake follows", async (t) => {
+  const c = await rig(t, { redRerun: true });
+  c.set([c.agentPr(6, redPr(6))]);
+  await c.watch.tick(); await c.watch.tick();
+  const asks = () => c.gh.filter((g) => g === "POST /repos/acme/app/actions/jobs/77/rerun").length;
+  assert.equal(asks(), 1, "the red job is re-run once at the head");
+  assert.equal(c.woke.length, 0, "no wake while the re-run is being reposted");
+  // GitHub reposted nothing within the grace: the job is red after its one re-run. Age the ask past the grace.
+  const file = join(c.cacheDir, "loop.json");
+  const db = JSON.parse(readFileSync(file, "utf8"));
+  const key = "acme/app:h6";
+  assert.ok(db["acme/app"].redReran[key].asked, "the re-run is recorded per head");
+  db["acme/app"].redReran[key].at = new Date(Date.now() - 10 * 60_000).toISOString();
+  writeFileSync(file, JSON.stringify(db));
+  await c.watch.tick(); await c.watch.tick();
+  assert.equal(asks(), 1, "never re-run twice at one head");
+  assert.equal(c.woke.length, 1, "still red after the re-run: the task is woken to fix it");
+  assert.match(c.woke[0].text, /pull\/6: required checks are red at head h6: `test`/);
 });
 
 // A check run GitHub left in_progress while its Actions job finished: the job is re-run at its source, once per head, so

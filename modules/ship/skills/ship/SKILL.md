@@ -25,6 +25,7 @@ side of generated paths and regenerating them. Its wake says what it left.
 - Commit the merge and push it with the wake's `aidenhq ship push …` line.
 
 **Red required checks.** Read each failed job's failing step with `github_job_log` (`full: true` pages the whole log).
+- A red required job has already been re-run once at this head by the time you are woken: a failure that is still there is not a flake, so read its log and fix it.
 - Ship marks which checks also fail on the base. If a failure is the same there, it is pre-existing. Post on the task the run
   you compared, and change nothing for it.
 - When a required check fails on a test the PR didn't touch and ship doesn't mark it failing on the base, first merge current

@@ -1,5 +1,6 @@
 // CI recoveries for any open same-repo PR (moved from the watch loop): red checks whose Actions jobs never started (GitHub refused
-// them: billing, no runner) are re-run once at the head, never woken for; a check run left not completed while its Actions job
+// them: billing, no runner) are re-run once at the head, never woken for; a required job red at a head the round would wake a fix
+// for is re-run once first (`rerunRed`); a check run left not completed while its Actions job
 // finished is re-run at its job, once per head and check, so GitHub reposts it. What each asked is kept in the loop's state per
 // repo. The answer tells the round: `envRed` (the head's red checks are the environment's, being re-run: no fix wake), and
 // `wedgedDue` (a check run still pending 20 minutes after its re-run was asked: no push fixes it, its owner is told).
@@ -33,9 +34,46 @@ const NEVER_STARTED_RESERVE = 2;
  * "refused" (it refused it), or false. */
 export type Recovery = { envRed: boolean | "unknown"; wedgedDue: "accepted" | "refused" | false; again?: true };
 
+/** The head's latest check runs from REST, every page: `runs` and whether GitHub's own `total_count` was all read (a
+ * partly read list never stands in for the head's). Null when the read itself failed. */
+async function listRuns(gh: Gh, repo: string, pr: Json): Promise<{ runs: Json[]; complete: boolean } | null | "permanent"> {
+  const head = pr.headRefOid;
+  // The rollup's check runs: a snapshot the feed read before one of them appeared can't answer for this head (a whole rollup only).
+  const rollup = rollupOf(pr);
+  const covers = rollup?.contexts?.pageInfo?.hasNextPage ? undefined : (rollup?.contexts?.nodes ?? []).filter((n: Json) => n.__typename === "CheckRun" && n.id).map((n: Json) => String(n.id));
+  const runs: Json[] = [];
+  let total = 0;
+  try {
+    for (let page = 1; page <= 5; page++) {
+      // The listing is the recovery paths' first read, so it carries the same read deadline as a job probe: waiting out the
+      // owner's quota here would hold this serial scan (every later PR's merge) just as a probe would.
+      const listed: { status: number; body: any } = await gh("GET", `/repos/${repo}/commits/${head}/check-runs?filter=latest&per_page=100&page=${page}`, undefined, { deadline: Date.now() + PROBE_DEADLINE_MS, ...(covers ? { covers } : {}) });
+      // A permanent refusal (no Checks permission, the head is gone) can never clear: not this rule's, so the red-head rules
+      // decide. A transient refusal (a 5xx, a quota) is unjudged: the next tick reads it again.
+      if (permanentRefusal(listed.status)) return "permanent";
+      if (listed.status >= 300 || !Array.isArray(listed.body?.check_runs)) return null;
+      runs.push(...listed.body.check_runs);
+      total = Number(listed.body.total_count ?? 0);
+      if (runs.length >= total || listed.body.check_runs.length < 100) break;
+    }
+  } catch (e) {
+    // The client answers a refused listing (a 404 for a head it cannot see, a 403 without Checks read) as a typed need, not a
+    // status, so a permanent one is "not this rule's" here too rather than an unread head deferred on every tick.
+    const cause = (e as { need?: { cause?: string } }).need?.cause ?? (e as { cause?: string }).cause;
+    // A `scope` refusal (the credential is not granted Checks read) is as permanent as a 404: the red-head rules report the
+    // failure rather than the head deferring on every tick.
+    return cause === "unreachable" || cause === "scope" ? "permanent" : null;
+  }
+  return { runs, complete: !total || runs.length >= total };
+}
+/** The REST check run a rollup node names: REST's `node_id` is the rollup's `id`, its numeric `id` the rollup's `databaseId`. */
+const runOf = (runs: Json[], n: Json) => runs.find((c: Json) => (n.id ? c.node_id === n.id : Number(c.id) === Number(n.databaseId)));
+/** The full Actions job id a check run's `details_url` names: the rollup's 32-bit `databaseId` no longer holds one. */
+const jobIdOf = (run: Json) => String(run.details_url ?? "").match(/\/job\/(\d+)(?:[?#].*)?$/)?.[1];
+
 export function ciRecover(o: { gh: Gh; log(msg: string, f?: Record<string, unknown>): void }) {
   const log = o.log;
-  return async function recover(repo: string, pr: Json, state: Json, save: () => void): Promise<Recovery> {
+  async function recover(repo: string, pr: Json, state: Json, save: () => void): Promise<Recovery> {
     if (pr.isCrossRepository !== false) return { envRed: false, wedgedDue: false };
     const gh = o.gh;
     let probes = 0;
@@ -47,43 +85,7 @@ export function ciRecover(o: { gh: Gh; log(msg: string, f?: Record<string, unkno
     if (stamp && stamp.head === pr.headRefOid && stamp.seen === seen && Date.now() - stamp.at < PROBE_EVERY_MS) return stamp.result;
     let deferred = false, read = false; // a listing failed or the job budget ran out (the next pass resumes: not stamped, `again`); and whether any REST read was made (else nothing to suppress)
     state.reran ??= {}; state.wedged ??= {}; state.wedgedAt ??= {}; state.neverStartedJudged ??= {};
-    /** The head's latest check runs from REST, every page: `runs` and whether GitHub's own `total_count` was all read (a
-     * partly read list never stands in for the head's). Null when the read itself failed. */
-    async function latestRuns(pr: Json): Promise<{ runs: Json[]; complete: boolean } | null | "permanent"> {
-      const head = pr.headRefOid;
-      // The rollup's check runs: a snapshot the feed read before one of them appeared can't answer for this head (a whole rollup only).
-      const rollup = rollupOf(pr);
-      const covers = rollup?.contexts?.pageInfo?.hasNextPage ? undefined : (rollup?.contexts?.nodes ?? []).filter((n: Json) => n.__typename === "CheckRun" && n.id).map((n: Json) => String(n.id));
-      read = true;
-      const runs: Json[] = [];
-      let total = 0;
-      try {
-        for (let page = 1; page <= 5; page++) {
-          // The listing is the recovery paths' first read, so it carries the same read deadline as a job probe: waiting out the
-          // owner's quota here would hold this serial scan (every later PR's merge) just as a probe would.
-          const listed: { status: number; body: any } = await gh("GET", `/repos/${repo}/commits/${head}/check-runs?filter=latest&per_page=100&page=${page}`, undefined, { deadline: Date.now() + PROBE_DEADLINE_MS, ...(covers ? { covers } : {}) });
-          // A permanent refusal (no Checks permission, the head is gone) can never clear: not this rule's, so the red-head rules
-          // decide. A transient refusal (a 5xx, a quota) is unjudged: the next tick reads it again.
-          if (permanentRefusal(listed.status)) return "permanent";
-          if (listed.status >= 300 || !Array.isArray(listed.body?.check_runs)) return null;
-          runs.push(...listed.body.check_runs);
-          total = Number(listed.body.total_count ?? 0);
-          if (runs.length >= total || listed.body.check_runs.length < 100) break;
-        }
-      } catch (e) {
-        // The client answers a refused listing (a 404 for a head it cannot see, a 403 without Checks read) as a typed need, not a
-        // status, so a permanent one is "not this rule's" here too rather than an unread head deferred on every tick.
-        const cause = (e as { need?: { cause?: string } }).need?.cause ?? (e as { cause?: string }).cause;
-        // A `scope` refusal (the credential is not granted Checks read) is as permanent as a 404: the red-head rules report the
-        // failure rather than the head deferring on every tick.
-        return cause === "unreachable" || cause === "scope" ? "permanent" : null;
-      }
-      return { runs, complete: !total || runs.length >= total };
-    }
-    /** The REST check run a rollup node names: REST's `node_id` is the rollup's `id`, its numeric `id` the rollup's `databaseId`. */
-    const runOf = (runs: Json[], n: Json) => runs.find((c: Json) => (n.id ? c.node_id === n.id : Number(c.id) === Number(n.databaseId)));
-    /** The full Actions job id a check run's `details_url` names: the rollup's 32-bit `databaseId` no longer holds one. */
-    const jobIdOf = (run: Json) => String(run.details_url ?? "").match(/\/job\/(\d+)(?:[?#].*)?$/)?.[1];
+    const latestRuns = (pr: Json) => { read = true; return listRuns(o.gh, repo, pr); };
     /** One Actions job read, charged to this PR's budget: undefined once it is spent, so the rest of this PR's checks (and
      * every later PR's merge) are not held behind a head with many unfinished jobs. The next tick asks the rest. `reserve`
      * keeps that many reads free for the other recovery path, so a head of still-running jobs cannot use the whole budget
@@ -329,5 +331,45 @@ export function ciRecover(o: { gh: Gh; log(msg: string, f?: Record<string, unkno
     if (envRed === false && wedgedDue === false && read && !retrying && !deferred && !wedged.length) { stamps[pr.url.toLowerCase()] = { head: pr.headRefOid, seen, at: Date.now(), result }; save(); }
     else delete stamps[pr.url.toLowerCase()];
     return result;
-  };
+  }
+  /**
+   * A required job red at a head is re-run once before anyone is woken to fix it (a flaky test fails the same commit twice
+   * rarely, a real break always). Called by the round only when its verdict is `fix_ci`; the one re-run per head is kept in the
+   * loop's state, and the red `policy` job is left to the round's own re-run. True: the re-run was asked (or is still being
+   * reposted), so the round waits; false: nothing to re-run, the re-run was refused, or the job is red again after it: wake.
+   */
+  async function rerunRed(repo: string, pr: Json, state: Json, save: () => void): Promise<boolean> {
+    if (pr.isCrossRepository !== false) return false;
+    const rollup = rollupOf(pr);
+    if (rollup?.contexts?.pageInfo?.hasNextPage) return false;
+    const nodes: Json[] = rollup?.contexts?.nodes ?? [];
+    const failed = (n: Json) => n.__typename === "CheckRun" ? n.status === "COMPLETED" && n.conclusion === "FAILURE" : ["FAILURE", "ERROR"].includes(n.state) && n.context !== CODE_REVIEW_STATUS;
+    const red = nodes.filter((n) => failed(n) && (n.name ?? n.context) !== GATE_CHECK && (n.name ?? n.context) !== "policy");
+    // A red status (no job behind it) can't be re-run: the fix is the code's.
+    if (!red.length || red.some((n) => n.__typename !== "CheckRun")) return false;
+    const ids = red.map((n) => String(n.id ?? n.databaseId));
+    const key = `${repo.toLowerCase()}:${pr.headRefOid}`;
+    const kept: Record<string, { at: string; ids: string[]; asked: boolean }> = state.redReran ??= {};
+    const prior = kept[key];
+    // Asked at this head already: it waits only while GitHub still shows the very check runs it re-ran (not yet reposted); a red
+    // that is new, or one still there after the grace, is red after its one re-run.
+    if (prior) return prior.asked && Date.now() - Date.parse(prior.at) < WEDGED_GRACE_MS && ids.every((i) => prior.ids.includes(i));
+    const listed = await listRuns(o.gh, repo, pr);
+    if (!listed || listed === "permanent") return false;
+    let asked = false;
+    for (const n of red) {
+      const run = runOf(listed.runs, n), job = run && run.app?.slug === "github-actions" ? jobIdOf(run) : undefined;
+      if (!job) continue;
+      try {
+        const r = await o.gh("POST", `/repos/${repo}/actions/jobs/${job}/rerun`, {}, { deadline: Date.now() + RECOVERY_WRITE_DEADLINE_MS });
+        log(r.status < 300 ? "red job re-run" : "red job re-run refused", { pr: pr.url, head: pr.headRefOid, job, status: r.status });
+        asked ||= r.status < 300;
+      } catch (e) { log("red job re-run failed to send", { pr: pr.url, head: pr.headRefOid, job, err: String((e as Error).message).slice(0, 200) }); }
+    }
+    // Once per head whatever GitHub answered: a refusal is not asked again, the fix is woken for.
+    kept[key] = { at: new Date().toISOString(), ids, asked };
+    save();
+    return asked;
+  }
+  return Object.assign(recover, { rerunRed });
 }
