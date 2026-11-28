@@ -132,8 +132,9 @@ export function createIngest(o: {
 
   /** One message through the filter and, when kept, into the outbox, exactly once. */
   function ingestOne(d: Msg, history: boolean): boolean {
+    if (dropped(stripDevice(d.chat)) || !d.id) return false;
+    aliases.learn(d.chat, d.chat_alt);
     const chat = canon(d.chat);
-    if (dropped(chat) || !d.id) return false;
     aliases.learn(d.sender, d.sender_alt);
     const aiden = store.getKv("aiden_chat");
     if (aiden && chat === aiden) {
@@ -217,7 +218,7 @@ export function createIngest(o: {
       case "history": {
         const floor = now() / 1000 - settings.backfillDays * DAY;
         for (const m of (Array.isArray(d.messages) ? d.messages : []) as Msg[]) if (secs(m.ts) >= floor) ingestOne(m, true);
-        progress = d.progress;
+        if (d.progress !== undefined) progress = d.progress;
         return;
       }
       case "mute": {

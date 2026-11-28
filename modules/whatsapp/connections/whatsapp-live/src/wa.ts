@@ -31,6 +31,8 @@ export interface WaClient {
   close(): Promise<void>;
 }
 
+/** The events wa holds until they are acknowledged; mute, archive, contact and push_name are not acked. */
+const DURABLE = new Set(["message", "history", "receipt"]);
 const CALL_TIMEOUT_MS = 60_000;
 
 export function openWa(o: { bin: string; args?: string[]; dataDir: string; onFatal: (why: string) => void }): WaClient {
@@ -39,11 +41,13 @@ export function openWa(o: { bin: string; args?: string[]; dataDir: string; onFat
   let handler: (e: WaEvent) => Promise<void> | void = () => undefined;
   let n = 0;
   let closed = false;
+  let broken = false; // a handler failed or the child is gone: no later event is handled or acked
   let chain = Promise.resolve();
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
 
   const write = (obj: unknown) => void child.stdin.write(`${JSON.stringify(obj)}\n`);
   const fail = (why: string) => {
+    broken = true;
     for (const p of pending.values()) {
       clearTimeout(p.timer);
       p.reject(new WaError("closed", why));
@@ -66,13 +70,14 @@ export function openWa(o: { bin: string; args?: string[]; dataDir: string; onFat
       // Events are handled one at a time, in order; the ack follows the handler.
       const ev = m as WaEvent;
       chain = chain.then(async () => {
+        if (broken) return;
         try {
           await handler(ev);
         } catch (err) {
           // Not acked: wa keeps it, and the restart this triggers makes WhatsApp deliver it again.
           return fail(`handling ${ev.event} failed: ${String((err as Error)?.message ?? err).slice(0, 200)}`);
         }
-        if (typeof ev.seq === "number") write({ call: "ack", args: { seq: ev.seq } });
+        if (typeof ev.seq === "number" && DURABLE.has(ev.event)) write({ call: "ack", args: { seq: ev.seq } });
       });
       return;
     }

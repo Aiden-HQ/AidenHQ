@@ -104,7 +104,8 @@ export function createSummon(d: { wa: () => WaClient | undefined; store: Store; 
     if (!emoji || mid === undefined) return reply(400, { error: 'send { resource, message, emoji: "eyes" }' });
     const id = newId();
     db.prepare(`INSERT OR IGNORE INTO agent_sent (chat, id) VALUES (?, ?)`).run(c.chat, id);
-    await c.wa.call("react", { chat: c.chat, id, target: mid, emoji });
+    const t = db.prepare(`SELECT sender, from_me FROM message WHERE chat = ? AND id = ?`).get(c.chat, mid) as { sender?: string; from_me?: number } | undefined;
+    await c.wa.call("react", { chat: c.chat, id, target: mid, emoji, ...(t?.sender ? { target_sender: t.sender } : {}), target_from_me: t?.from_me === 1 });
     return reply(200, {});
   }
 

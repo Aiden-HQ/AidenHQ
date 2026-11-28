@@ -172,7 +172,9 @@ export function sender(d: {
     const title = a.chat_title ?? titleOf(chat);
     try {
       if (a.action === "react") {
-        await wa.call("react", { chat, id, target: a.message_id, emoji: a.emoji });
+        // A group reaction needs the target's author (wa fails sender_required without it).
+        const target = msg.get(chat, a.message_id!) as { sender?: string; from_me?: number } | undefined;
+        await wa.call("react", { chat, id, target: a.message_id, emoji: a.emoji, ...(target?.sender ? { target_sender: target.sender } : {}), target_from_me: target?.from_me === 1 });
         return finish(rec.id, "done", `Reacted ${a.emoji} in ${title}.`, a.message_id);
       }
       if (a.action === "edit") {
@@ -180,10 +182,10 @@ export function sender(d: {
         return finish(rec.id, "done", `Edited message ${a.message_id} in ${title}.`, a.message_id);
       }
       if (a.action === "delete") {
-        await wa.call("revoke", { chat, target: a.message_id });
+        await wa.call("revoke", { chat, target: a.message_id }); // our own message: wa's default sender
         return finish(rec.id, "done", `Deleted message ${a.message_id} in ${title}.`, a.message_id);
       }
-      if (a.action === "forward") await wa.call("forward", { chat, id, from_chat: canon(a.from_chat_id!), target: a.message_id });
+      if (a.action === "forward") await wa.call("forward", { chat, id, from_chat: canon(a.from_chat_id!), target: a.message_id, text: bodyOf(canon(a.from_chat_id!), a.message_id!)?.text ?? "" }); // wa keeps no store: the text goes with it
       else {
         const quoted = a.action === "reply" ? a.reply_to_message_id : undefined;
         const quotedSender = quoted ? (msg.get(chat, quoted) as { sender?: string } | undefined)?.sender : undefined;

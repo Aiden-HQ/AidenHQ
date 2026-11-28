@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1.28@sha256:bb22d9815c728170f72750f4e5b0d672e06176142e1d602c7e66c050100b7e5b
 # `wa`, the whatsmeow child (wa/, Go, JSON lines over stdio): one static binary, built here and copied into the Node runtime below.
-FROM golang:1.25-bookworm@sha256:3b4a11519ad929d1e1d261a12cff056f0c85b735253d7d861346b9c6f8b36437 AS wa
-WORKDIR /src/wa
+FROM golang:1.26-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS wa
+WORKDIR /src
 COPY wa/go.mod wa/go.sum ./
 RUN go mod download
-COPY wa ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /usr/local/bin/wa .
+COPY wa/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/wa .
 
 FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS build
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
@@ -34,7 +34,7 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
 RUN mkdir -p /data && chown 1000:1000 /data
-COPY --from=wa /usr/local/bin/wa /usr/local/bin/wa
+COPY --from=wa /out/wa /usr/local/bin/wa
 USER 1000:1000
 EXPOSE 8090
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:8090/healthz').then(r=>process.exit(r.status<600?0:1)).catch(()=>process.exit(1))"]

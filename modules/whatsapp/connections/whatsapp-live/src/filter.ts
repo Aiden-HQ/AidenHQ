@@ -68,7 +68,7 @@ export interface FilterCtx {
 }
 
 export type Msg = {
-  chat: string; id: string; sender: string; sender_alt?: string; from_me: boolean; ts: number; text?: string | null; quoted_id?: string | null;
+  chat: string; chat_alt?: string; id: string; sender: string; sender_alt?: string; from_me: boolean; ts: number; text?: string | null; quoted_id?: string | null;
   mentions?: string[]; media_kind?: string | null; is_edit?: boolean; edit_target?: string | null; is_revoke?: boolean; revoke_target?: string | null;
   reaction?: { target: string; emoji: string } | null;
 };
