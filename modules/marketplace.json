@@ -126,6 +126,10 @@
       "source": "./model-tools"
     },
     {
+      "name": "models-claude",
+      "source": "./models-claude"
+    },
+    {
       "name": "models-openrouter",
       "source": "./models-openrouter"
     },
@@ -212,6 +216,7 @@
     "meetings",
     "memory",
     "model-tools",
+    "models-claude",
     "models-openrouter",
     "owner-channel",
     "platform",

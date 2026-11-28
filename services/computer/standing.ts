@@ -178,3 +178,54 @@ export class Standing {
     for (const l of lapsed) if (l.lease) void this.stop(l.container, l.lease);
   }
 }
+
+/**
+ * The claude box (lib.ts CLAUDE_BOX): runs while the instance's provider is `claude` (the launcher reads the kernel's
+ * provider state every minute), and on demand for the model step's sign-in (POST /claude/start), which keeps it up for
+ * ON_DEMAND_MS whatever the provider. It holds no pool slot and no job record, so eviction, the idle reaper and the startup
+ * sweep never touch it. Removing it keeps its login folder (a host folder).
+ */
+export const ON_DEMAND_MS = 30 * 60_000;
+export class ClaudeBox {
+  #docker: Docker;
+  #runArgs: () => Promise<string[]>;
+  #log: (...a: unknown[]) => void;
+  #name: string;
+  #until = 0;
+  #tail: Promise<unknown> = Promise.resolve();
+  constructor(o: { docker: Docker; name: string; runArgs: () => Promise<string[]>; log: (...a: unknown[]) => void }) {
+    this.#docker = o.docker; this.#runArgs = o.runArgs; this.#log = o.log; this.#name = o.name;
+  }
+  #serial<T>(fn: () => Promise<T>): Promise<T> {
+    const p = this.#tail.then(fn);
+    this.#tail = p.then(() => {}, () => {});
+    return p;
+  }
+  async #state() {
+    const r = await this.#docker(["inspect", "-f", "{{.State.Status}}", this.#name], { timeoutMs: 15_000 });
+    return r.exitCode === 0 ? r.stdout.trim() : /no such (object|container)/i.test(r.stderr) ? "missing" : "unknown";
+  }
+  /** Up, started if it isn't (a stopped or dead one is replaced). `now`: the model step asked, so it stays up a while. */
+  ensure(now?: number) {
+    if (now !== undefined) this.#until = now + ON_DEMAND_MS;
+    return this.#serial(async () => {
+      const state = await this.#state();
+      if (state === "running") return { box: this.#name, state };
+      if (state === "unknown") throw Object.assign(new Error(`the claude box's state is unknown; ask again`), { status: 503 });
+      if (state !== "missing") await this.#docker(["rm", "-f", this.#name], { timeoutMs: 30_000 });
+      const r = await this.#docker(await this.#runArgs());
+      if (r.exitCode !== 0) throw Object.assign(new Error(`docker run failed: ${r.stderr.trim()}`), { status: 500 });
+      this.#log("claude box started", this.#name);
+      return { box: this.#name, state: "started" };
+    });
+  }
+  /** The minute's check: up while the provider is claude or the model step asked lately; else gone. */
+  async tick(provider: string | undefined, now: number) {
+    if (provider === "claude" || now < this.#until) return void (await this.ensure());
+    await this.#serial(async () => {
+      if ((await this.#state()) === "missing") return;
+      const r = await this.#docker(["rm", "-f", this.#name], { timeoutMs: 30_000 });
+      if (r.exitCode === 0) this.#log("claude box removed (the provider isn't claude)", this.#name);
+    });
+  }
+}

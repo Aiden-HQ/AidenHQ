@@ -1,0 +1,13 @@
+name: models-claude
+description: "Claude as the model provider, on your own Claude plan: Claude Code (the unmodified, pinned `claude` binary) signed in with your Claude login on your server, in its own box. No API key."
+license: MIT
+# The gateway's provider (config/providers.json): its adapter runs every model call as a `claude` process in the claude box
+# (services/computer/standing.ts ClaudeBox), and its sign-in is the model step's "Continue with Claude". The vault keeps only
+# the signed-in account's address (claude_account), written by the sign-in; Claude Code keeps the login itself, in
+# data/claude-login.
+providers:
+  models:
+    - id: claude
+      label: Claude
+      adapter: src/adapter.ts
+      signin: src/signin.ts

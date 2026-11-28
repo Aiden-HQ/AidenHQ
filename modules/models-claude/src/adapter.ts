@@ -1,0 +1,225 @@
+// Claude as the gateway's provider (kernel/src/gateway/providers.ts Adapter), on the owner's own Claude plan: every call runs
+// the unmodified `claude` binary in the claude box (services/computer/standing.ts ClaudeBox), signed in there with the
+// owner's login (signin.ts). Nothing here reads, copies or forwards that login, and nothing calls Anthropic's API itself.
+// One Responses request becomes one stream-json user message to a tool-free `claude -p` (envelope.ts), whose stream becomes
+// a Responses stream: plain text as it arrives, a structured answer (function calls, or the caller's schema) when done.
+// Usage and its API-equivalent cost come from claude's own result. Plan limits are claude's documented messages.
+import { randomUUID } from "node:crypto";
+import type { Adapter, AdapterDeps } from "../../../kernel/src/gateway/providers.ts";
+import { ProviderError, STATUS, type CatalogModel, type ErrorKind, type Picks } from "../../../kernel/sdk/src/provider.ts";
+import { envelopeSchema, outputItems, readAnswer, schemaFor, userContent, finalStreamer, type Answer, type Ask, type Block } from "./envelope.ts";
+import { claudeArgv, createWarm, proc, type Proc, type Shape } from "./warm.ts";
+
+/** The claude box's container (services/computer/lib.ts CLAUDE_BOX). */
+export const CLAUDE_BOX = "aidenhq-claude";
+/** Where the owner manages the plan's usage (the quota notice links it). */
+export const MANAGE_URL = "https://claude.ai/settings/usage";
+
+/**
+ * The models Claude Code takes by alias on a plan, at the API's list prices as the estimate (USD per million tokens). Never
+ * Haiku: it can't drive the envelope's function calls (spike 2026-11-28: 0/3), and any id not listed here is refused.
+ */
+const MODELS: CatalogModel[] = [
+  { id: "sonnet", name: "Claude Sonnet", provider: "anthropic", created: 0, context: 1_000_000, output: 32_000, in: 2, cached_in: 0.1, out: 10, tools: true, reasoning: true },
+  { id: "opus", name: "Claude Opus", provider: "anthropic", created: 0, context: 1_000_000, output: 32_000, in: 4, cached_in: 0.2, out: 20, tools: true, reasoning: true },
+  { id: "fable", name: "Claude Fable", provider: "anthropic", created: 0, context: 1_000_000, output: 32_000, in: 8, cached_in: 0.2, out: 40, tools: true, reasoning: true },
+];
+export const PICKS: Picks = {
+  default: { model: "sonnet", effort: "medium" },
+  checker: { model: "sonnet", effort: "medium" },
+  advisor: { model: "opus", effort: "high" },
+};
+const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
+const effortOf = (e: unknown) => (e === "minimal" || e === "none" ? "low" : typeof e === "string" && EFFORTS.has(e) ? e : undefined);
+
+/** claude's own words for a failure → its kind (documented message prefixes; anything else passes and is tried again). */
+export function kindOf(text: string): ErrorKind {
+  if (/You've hit your\b|\b(session|weekly|Opus|usage) limit\b/i.test(text)) return "quota";
+  if (/Request rejected \(429\)|overloaded|rate.?limit/i.test(text)) return "unavailable";
+  if (/Not logged in|Invalid API key|\/login\b|OAuth token (has )?(expired|revoked)|invalid_grant|authentication_error/i.test(text)) return "auth";
+  if (/\bmodel\b.{0,60}\b(not (available|found|supported)|isn't available|invalid)|invalid model/i.test(text)) return "unsupported";
+  return "unavailable";
+}
+
+type Done = { text: string; structured?: unknown; model: string; input: number; cached: number; output: number; cost: number };
+
+/** One request to one process: its message written, its stream read to the result. Throws a ProviderError on failure. */
+async function drive(p: Proc, content: Block[], o: { signal: AbortSignal; onText?(t: string): void; onJson?(f: string): void }): Promise<Done> {
+  const kill = () => { if (!p.exited) p.child.kill("SIGKILL"); };
+  o.signal.addEventListener("abort", kill, { once: true });
+  try {
+    p.child.stdin.end(JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n");
+    let model = "", resetAt: string | undefined;
+    let result: Record<string, unknown> | undefined;
+    for (;;) {
+      const r = await p.lines.next();
+      if (r.done) break;
+      let e: Record<string, any>;
+      try { e = JSON.parse(r.value); } catch { continue; }
+      if (e.type === "stream_event") {
+        const d = e.event?.type === "content_block_delta" ? e.event.delta : undefined;
+        if (d?.type === "text_delta" && typeof d.text === "string") o.onText?.(d.text);
+        else if (d?.type === "input_json_delta" && typeof d.partial_json === "string") o.onJson?.(d.partial_json);
+      } else if (e.type === "assistant" && typeof e.message?.model === "string") model = e.message.model;
+      else if (e.type === "rate_limit_event" && e.rate_limit_info?.status === "rejected" && Number(e.rate_limit_info.resetsAt) > 0) resetAt = new Date(Number(e.rate_limit_info.resetsAt) * 1000).toISOString();
+      else if (e.type === "result") result = e;
+    }
+    if (o.signal.aborted) throw new ProviderError("unavailable", "the call was cut off");
+    if (!p.exited) await new Promise((ok) => { p.child.once("exit", ok); setTimeout(ok, 5000).unref(); });
+    if (!result || result.is_error || result.subtype !== "success") {
+      const said = typeof result?.result === "string" && result.result ? result.result : Array.isArray(result?.errors) ? (result!.errors as unknown[]).join("; ") : "";
+      const why = (said || p.stderr.trim() || `claude exited with ${p.child.exitCode ?? "a signal"}`).slice(0, 1000);
+      const kind = kindOf(why);
+      throw new ProviderError(kind, `Claude: ${why}`, kind === "quota" && resetAt ? { resetAt } : {});
+    }
+    const u = (result.usage ?? {}) as Record<string, number>;
+    const cached = Number(u.cache_read_input_tokens) || 0;
+    return {
+      text: typeof result.result === "string" ? result.result : "", structured: result.structured_output, model: model || "",
+      input: (Number(u.input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0), cached, output: Number(u.output_tokens) || 0,
+      cost: Number(result.total_cost_usd) || 0,
+    };
+  } finally {
+    o.signal.removeEventListener("abort", kill);
+    kill();
+  }
+}
+
+/** A Responses body → what it asks; a form the envelope can't carry (a hosted tool, an unknown model) is `unsupported`. */
+export function askOf(body: Record<string, unknown>): { ask: Ask; shape: Shape } {
+  const model = String(body.model ?? "");
+  if (!MODELS.some((m) => m.id === model)) throw new ProviderError("unsupported", `Claude on a plan runs ${MODELS.map((m) => m.id).join(", ")}, not ${model}`, { param: "model" });
+  const tools = (Array.isArray(body.tools) ? body.tools : []) as Record<string, unknown>[];
+  if (tools.some((t) => t.type !== "function" || typeof t.name !== "string")) throw new ProviderError("unsupported", "Claude on a plan takes function tools only", { param: "tools" });
+  const fmt = ((body.text as { format?: Record<string, unknown> } | undefined)?.format ?? {}) as { type?: string; schema?: object };
+  const ask: Ask = {
+    instructions: typeof body.instructions === "string" ? body.instructions : "",
+    input: typeof body.input === "string" ? [{ role: "user", content: body.input }] : Array.isArray(body.input) ? (body.input as Record<string, unknown>[]) : [],
+    tools: tools.map((t) => ({ name: String(t.name), description: typeof t.description === "string" ? t.description : "", parameters: t.parameters })),
+    ...(fmt.type === "json_schema" && fmt.schema && typeof fmt.schema === "object" ? { schema: fmt.schema } : {}),
+  };
+  const schema = schemaFor(ask);
+  const effort = effortOf((body.reasoning as { effort?: unknown } | undefined)?.effort);
+  return { ask, shape: { model, ...(effort ? { effort } : {}), ...(schema ? { schema: JSON.stringify(schema) } : {}) } };
+}
+
+/** Requests over claude processes: one cold process each, or the warm slot's when it fits. */
+export function createRunner(deps: Pick<AdapterDeps, "boxSpawn" | "now" | "log">, o: { warm?: boolean } = {}) {
+  const spawn = (s: Shape) => deps.boxSpawn(CLAUDE_BOX, claudeArgv(s));
+  const warm = o.warm ? createWarm(spawn, deps.now) : undefined;
+  // Until a chat request says otherwise: the default pick with functions and no schema of its own.
+  warm?.learn({ model: PICKS.default.model, effort: PICKS.default.effort, schema: JSON.stringify(envelopeSchema()) });
+  /** One request: its answer and what it used. `onText` sees a plain-text answer (or an envelope's text final) as it arrives. */
+  async function run(ask: Ask, shape: Shape, signal: AbortSignal, onText: (t: string) => void = () => {}) {
+    // The owner chat's shape: functions, no schema of its own. The warm slot keeps the last such request's shape.
+    if (warm && ask.tools.length && !ask.schema) warm.learn(shape);
+    const live = !ask.tools.length && !ask.schema;
+    let streamed = false;
+    const text = (t: string) => { if (t) { streamed = true; onText(t); } };
+    const once = (content: Block[], p: Proc) => {
+      const fin = ask.tools.length && !ask.schema ? finalStreamer() : undefined;
+      return drive(p, content, { signal, ...(live ? { onText: text } : {}), ...(fin ? { onJson: (f: string) => text(fin(f)) } : {}) });
+    };
+    const taken = warm?.take(shape);
+    // The warm process is this request's now: the slot is filled again at once.
+    if (taken) warm!.fill();
+    let content = userContent(ask);
+    const first = await once(content, taken ?? proc(spawn(shape), deps.now()));
+    let done = first, ans = readAnswer(ask, first);
+    if ("invalid" in ans) {
+      // One repair turn (a fresh process, told what was wrong), unless text already went out.
+      if (streamed) throw new ProviderError("unavailable", `Claude's answer wasn't valid: ${ans.invalid}`);
+      deps.log("claude: invalid envelope, one repair turn", { why: ans.invalid });
+      const [head, ...rest] = content;
+      content = [{ type: "text", text: `${(head as { text: string }).text}\n\nYour last reply wasn't valid: ${ans.invalid}. Reply again, following <reply>.` }, ...rest];
+      const second = await once(content, proc(spawn(shape), deps.now()));
+      done = { ...second, input: first.input + second.input, cached: first.cached + second.cached, output: first.output + second.output, cost: first.cost + second.cost };
+      ans = readAnswer(ask, second);
+      if ("invalid" in ans) throw new ProviderError("unavailable", `Claude's answer wasn't valid after one repair: ${ans.invalid}`);
+    }
+    warm?.fill();
+    return { ans: ans as Answer, done: { ...done, model: done.model || shape.model } };
+  }
+  /** One short call on the route the fleet uses: true, or why not. */
+  async function probe(model: string): Promise<true | ProviderError> {
+    try {
+      const { ans } = await run({ instructions: "", input: [{ role: "user", content: "Reply with the single word OK." }], tools: [] }, { model, effort: "low" }, AbortSignal.timeout(120_000));
+      return ans.text.trim() ? true : new ProviderError("unavailable", "Claude answered with nothing");
+    } catch (e) {
+      return e instanceof ProviderError ? e : new ProviderError("unavailable", `Claude: ${(e as Error).message}`);
+    }
+  }
+  return { run, probe, warm, close: () => warm?.close() };
+}
+
+const sse = (e: Record<string, unknown>) => `event: ${String(e.type)}\ndata: ${JSON.stringify(e)}\n\n`;
+/** A failure before any output: the gateway classifies its body (`classify` below). */
+const failed = (e: ProviderError) => new Response(JSON.stringify({ error: { code: e.kind, message: e.message, ...(e.resetAt ? { reset_at: e.resetAt } : {}), ...(e.param ? { param: e.param } : {}) } }), { status: e.status, headers: { "content-type": "application/json" } });
+
+export function createAdapter(deps: AdapterDeps): Adapter {
+  const runner = createRunner(deps, { warm: true });
+  return {
+    id: "claude",
+    billing: "plan",
+    engine: "claude",
+    routes: ["responses"],
+    concurrency: { max: 3, interactive: 1 },
+    manageUrl: MANAGE_URL,
+    // Signed in: the account the model step recorded (signin.ts); a login lost since shows as an `auth` failure.
+    unready: () => (deps.secret("claude_account") ? undefined : "Claude isn't signed in (the model step)"),
+    catalog: async () => MODELS,
+    async price(route, ids) {
+      if (route !== "responses") return { unavailable: true };
+      const missing = ids.filter((id) => !MODELS.some((m) => m.id === id));
+      if (missing.length) return { missing };
+      return { prices: ids.map((id) => { const m = MODELS.find((x) => x.id === id)!; return { in: m.in, cached_in: m.cached_in ?? m.in, out: m.out, max_output: m.output }; }) };
+    },
+    suggest: () => PICKS,
+    async invoke(route, body, { signal }) {
+      let parsed;
+      try {
+        if (route !== "responses") throw new ProviderError("unsupported", `Claude on a plan serves Responses only, not ${route}`);
+        parsed = askOf(body);
+      } catch (e) { return failed(e as ProviderError); }
+      const id = `resp_${randomUUID()}`, model = parsed.shape.model;
+      const enc = new TextEncoder();
+      const cut = new AbortController();
+      signal.addEventListener("abort", () => cut.abort(), { once: true });
+      let ctl!: ReadableStreamDefaultController<Uint8Array>;
+      const stream = new ReadableStream<Uint8Array>({ start(c) { ctl = c; }, cancel() { cut.abort(); } });
+      const push = (e: Record<string, unknown>) => { try { ctl.enqueue(enc.encode(sse(e))); } catch {} };
+      // The answer is held back until its first output (or its failure), so a failure before any output is a plain error answer.
+      let open!: (r: Response) => void;
+      const first = new Promise<Response>((ok) => { open = ok; });
+      let opened = false;
+      const start = () => {
+        if (opened) return;
+        opened = true;
+        open(new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } }));
+        push({ type: "response.created", response: { id, object: "response", model, status: "in_progress", output: [] } });
+      };
+      runner.run(parsed.ask, parsed.shape, cut.signal, (delta) => { start(); push({ type: "response.output_text.delta", delta }); }).then(({ ans, done }) => {
+        start();
+        const output = outputItems(ans);
+        for (const item of output) push({ type: "response.output_item.done", item });
+        push({ type: "response.completed", response: { id, object: "response", model: done.model, status: "completed", output, usage: { input_tokens: done.input + done.cached, input_tokens_details: { cached_tokens: done.cached }, output_tokens: done.output, cost: done.cost } } });
+        try { ctl.close(); } catch {}
+      }, (e: unknown) => {
+        const err = e instanceof ProviderError ? e : new ProviderError("unavailable", `Claude: ${(e as Error).message}`);
+        if (!opened) { opened = true; open(failed(err)); return; }
+        push({ type: "error", code: err.kind, message: err.message, ...(err.resetAt ? { reset_at: err.resetAt } : {}) });
+        try { ctl.close(); } catch {}
+      });
+      return first;
+    },
+    classify(_status, text) {
+      let e: { code?: unknown; message?: unknown; reset_at?: unknown; param?: unknown } = {};
+      try { const j = JSON.parse(text) as { error?: typeof e } & typeof e; e = j.error && typeof j.error === "object" ? j.error : j; } catch {}
+      const said = typeof e.message === "string" ? e.message : text;
+      const kind = typeof e.code === "string" && e.code in STATUS ? (e.code as ErrorKind) : kindOf(said);
+      return new ProviderError(kind, said.slice(0, 500), { ...(typeof e.reset_at === "string" ? { resetAt: e.reset_at } : {}), ...(typeof e.param === "string" ? { param: e.param } : {}) });
+    },
+    probe: (model) => runner.probe(model),
+    close: () => runner.close(),
+  };
+}

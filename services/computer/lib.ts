@@ -1,7 +1,7 @@
 // The computer launcher's logic, kept free of Docker so it can be tested: kernel jobs' boxes, the Codex config a box gets,
 // the `docker run` line and the model call's hand-off to the gateway. launcher.ts wires it up.
 import { createHash } from "node:crypto";
-import { mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { MODEL_BODY_MAX } from "../../kernel/src/gateway/token.ts";
@@ -423,6 +423,37 @@ export function reapLapsed(jobs: Jobs, now = Date.now()) {
 export const JOB_ROUTES = ["/job", "/job/renew", "/job/release"];
 /** The kernel's check boxes (kernel/src/checkbox.ts): only launcher_kernel_key opens it; /job/release ends one. */
 export const CHECK_ROUTES = ["/check"];
+/** The claude box on demand (the model step's Claude sign-in, modules/models-claude): only launcher_kernel_key opens it. */
+export const CLAUDE_ROUTES = ["/claude/start"];
+
+/**
+ * The claude box (modules/models-claude): one standing box, outside the pool, where the unmodified `claude` binary is signed
+ * in with the owner's own Claude login and the kernel's Claude adapter runs every `claude` process (`docker exec -i`). Its
+ * login folder (the host's data/claude-login) is its CLAUDE_CONFIG_DIR, read-write: Claude Code keeps and refreshes the
+ * login there itself; nothing of ours reads it. The image's own env turns auto-update and non-essential traffic off.
+ */
+export const CLAUDE_BOX = "aidenhq-claude";
+export const CLAUDE_DIR = "/claude";
+export function claudeBoxArgs({ image, network, limits, resolvConf, loginDir, user }: { image: string; network: string; limits: { memory: string; cpus: number | string; shm: string; pids: number | string }; resolvConf: string; loginDir: string; user?: string }) {
+  mkdirSync(loginDir, { recursive: true, mode: 0o700 });
+  const args = dockerRunArgs({ name: CLAUDE_BOX, image, agentId: "claude", network, limits, mounts: [`${resolvConf}:/etc/resolv.conf:ro`, `${loginDir}:${CLAUDE_DIR}`], user, labels: ["aidenhq.claude=1"], home: CLAUDE_DIR, workdir: "/tmp" });
+  // CLAUDE_CONFIG_DIR before the image name (dockerRunArgs ends with `<image> sleep infinity`).
+  args.splice(args.indexOf(image), 0, "-e", `CLAUDE_CONFIG_DIR=${CLAUDE_DIR}`);
+  return args;
+}
+
+/**
+ * A job or check box asked for with `claudeLogin` (an engine-claude job, code review's Claude Code on the plan): the claude
+ * box's login folder at /claude-login, read-write. Claude Code refreshes a plan login by writing a new file in place of the
+ * old (the refresh token rotates), which neither a read-only nor a single-file mount takes, and a refresh it couldn't keep
+ * would sign the claude box out (owner decision 5). Refused while nobody has signed in: Docker would make the missing source
+ * as root.
+ */
+export const CLAUDE_LOGIN_IN_BOX = "/claude-login";
+export function claudeLoginMount(loginDir: string) {
+  if (!existsSync(path.join(loginDir, ".credentials.json"))) throw Object.assign(new Error("Claude isn't signed in on this server (the model step)"), { status: 409 });
+  return `${loginDir}:${CLAUDE_LOGIN_IN_BOX}`;
+}
 
 /**
  * A check box's bind mounts: the check's snapshot at /workspace (read-only for the reviewer eval), its out folder, and the
@@ -439,7 +470,7 @@ export function checkMounts({ resolvConf, workspace, out, readOnly, supplyChain 
  */
 export function controlAllowed(bearer: string | undefined, method: string | undefined, url: string | undefined, { kernel, progress }: { kernel?: string; progress?: string }) {
   if (method !== "POST" || !bearer) return false;
-  if ([...JOB_ROUTES, ...CHECK_ROUTES].includes(url as string)) return Boolean(kernel) && bearer === kernel;
+  if ([...JOB_ROUTES, ...CHECK_ROUTES, ...CLAUDE_ROUTES].includes(url as string)) return Boolean(kernel) && bearer === kernel;
   return url === "/progress" && Boolean(progress) && bearer === progress;
 }
 

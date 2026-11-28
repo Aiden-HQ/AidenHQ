@@ -92,8 +92,8 @@ the project never trusted. The run's token (the check's own `check` token, time-
 secret; a command can still read it from the engine's process, which the owner accepted, and every engine's output has it and
 any key-shaped text (`ahq*_`, `sk-`) redacted before it is mapped (`review.ts` scrub).
 
-The box image (`services/computer/images/agent-base`) pins `@anthropic-ai/claude-code` 2.1.323 and `@0xsequence/codegenie`
-0.7.0, dependencies resolved as of 2026-11-13. Repo context is the repo's own `REVIEW.md`, `AGENTS.md` and `CLAUDE.md` at the
+The box image (`services/computer/images/agent-base`) pins `@anthropic-ai/claude-code` 2.1.330 and `@0xsequence/codegenie`
+0.7.0, dependencies resolved as of 2026-11-21 and 2026-11-13. Repo context is the repo's own `REVIEW.md`, `AGENTS.md` and `CLAUDE.md` at the
 root and above each changed file, read from the **base** commit, never the PR; guidance grants no authority.
 
 Config is one authority: the board and Aiden write it through the normal settings change. The owner's own save on the board
