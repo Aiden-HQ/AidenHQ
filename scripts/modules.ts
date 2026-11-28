@@ -1389,7 +1389,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     // after the overrides, which may set schedules).
     if (r.trial !== undefined && (r.trial !== true || r.schedules?.length || r.event != null)) fail(`routine ${key}: trial is true, on a routine with no schedules and no event (it runs once when its teammate is set up)`);
     if (r.event != null) eventRoutine(key, r, paperclip); // else Paperclip runs it in UTC
-    if (r.schedules !== undefined) r.schedules = expandSchedules(key, r.schedules, r.tier === "local" || scheduleOverrides.has(key), settings.timezone, warnings);
+    if (r.schedules !== undefined) r.schedules = expandSchedules(key, r.schedules, r.tier !== "official" || scheduleOverrides.has(key), settings.timezone, warnings);
     // Its status when setup creates it (docs/design/quiet-start.md); after that, Paperclip owns pause and resume. A local
     // module's routines are the owner's and the agents' own, whichever agent they run as: active. An imported (declared)
     // module's start paused. An official module's routine that declares `status: paused` starts paused whatever quiet start says (the owner resumes it); its scheduled and event routines that declare no status start paused under quiet start (a heartbeat
@@ -2211,7 +2211,8 @@ const HEARTBEAT_TOOLS = ["task_list", "task_comments", "task_approvals", "task_c
 /**
  * A routine's schedules as Paperclip's triggers: each `{ schedule: "<English or cron>", timezone?, label? }` is parsed (services/shared/schedule.ts)
  * into one trigger per cron line, labelled `<label>#<n>` when a schedule needs several, and the union of all of them runs at most every
- * 15 minutes. `cron:` was the key before `schedule:`: an instance's override or local module may still say it once, with a warning.
+ * 15 minutes (read as times of day, whatever the days and zones: conservative). `cron:` was the key before `schedule:`: an instance's
+ * override, local module or imported (pinned) module may still say it, with a warning; the bundled modules say `schedule:`.
  */
 function expandSchedules(key: string, list: unknown, legacyOk: boolean, tz: string, warnings: string[]): Obj[] {
   if (list === undefined || list === null) return [];
@@ -2230,7 +2231,7 @@ function expandSchedules(key: string, list: unknown, legacyOk: boolean, tz: stri
     if (typeof text !== "string") fail(`${at} needs \`schedule:\`, e.g. "every weekday at 8am"`);
     const p = parseSchedule(text);
     if (isRefusal(p)) return fail(`${at}: ${refusalText(p)}`);
-    const label = typeof sc.label === "string" && sc.label ? sc.label : "schedule";
+    const label = typeof sc.label === "string" && sc.label ? sc.label : list.length === 1 ? "schedule" : `schedule-${i + 1}`;
     p.crons.forEach((cron, n) => out.push({ cron, timezone: sc.timezone ?? tz, label: p.crons.length > 1 ? `${label}#${n + 1}` : label }));
   }
   const labels = out.map((o) => o.label);

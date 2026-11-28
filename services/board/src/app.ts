@@ -1276,12 +1276,20 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
     }
   }
   async function recurringFromChat(ref: string, req: IncomingMessage, body: unknown) {
-    const { text, parsed } = await ownerSchedule(req, body);
+    const { text } = await ownerSchedule(req, body);
+    const { comment_id } = parse(OwnerWordsSchema, body);
     const { ctx, issue } = await editableIssue(ref);
+    // The task must have been filed from this very message (task_create's marker), and a message sets its repeat once: a replay after the
+    // owner changed the time, repositories or stopped it finds the binding and leaves what they did.
+    if (!String(issue.description ?? "").includes(`<!-- source:owner-words:${comment_id} -->`)) throw new HttpError(403, "that task wasn't filed from the owner's message");
+    const bound = `owner-words:${comment_id}`;
+    if (!store.meta(bound)) {
+      await changeRecurring(pc, store, { me: ctx.me, labels: ctx.labels, assistant: ctx.assignees.find((a) => a.kind === "assistant")?.key }, issue, { action: "set", schedule: text, repos: [] }, opts.timezone, timeFormat(), log);
+      store.setMeta(bound, issue.id);
+    }
     const have = store.recurring(issue.id);
-    // The comment's id is the idempotency key: a retry finds the repeat already made.
-    const recurring = have?.schedule === text ? recurringView(have, await pc.routine(have.routineId).catch(() => undefined), timeFormat()) : await changeRecurring(pc, store, { me: ctx.me, labels: ctx.labels, assistant: ctx.assignees.find((a) => a.kind === "assistant")?.key }, issue, { action: "set", schedule: text, repos: [] }, opts.timezone, timeFormat(), log);
-    return { identifier: issue.identifier, schedule: { words: parsed.words, nextRunAt: recurring?.nextRunAt ?? null }, recurring };
+    const recurring = have ? recurringView(have, await pc.routine(have.routineId).catch(() => undefined), timeFormat()) : null;
+    return { identifier: issue.identifier, schedule: recurring ? { words: recurring.summary, nextRunAt: recurring.nextRunAt } : null, recurring };
   }
 
   // The tasks bridge (agents' tools, with the agent's own credential) and the runner (its key), behind the internal token.

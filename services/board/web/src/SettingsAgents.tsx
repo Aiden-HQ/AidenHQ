@@ -175,11 +175,11 @@ const scheduleText = (cron: string) => {
   const p = parseSchedule(words);
   return !isRefusal(p) && p.crons.length === 1 && p.crons[0] === cron ? words : cron;
 };
-/** The cron lines a list of schedules (a module's, as written: `schedule`; or the compiled triggers: `cron`) comes to. */
-const cronsOf = (list: unknown): string[] =>
-  (Array.isArray(list) ? list : []).flatMap((x: { schedule?: string; cron?: string }) => {
+/** The triggers a list of schedules (a module's, as written: `schedule`; or the compiled ones: `cron`) comes to: each cron line with its zone. */
+const triggersOf = (list: unknown, zone: string): string[] =>
+  (Array.isArray(list) ? list : []).flatMap((x: { schedule?: string; cron?: string; timezone?: string }) => {
     const p = parseSchedule(x.schedule ?? x.cron ?? "");
-    return isRefusal(p) ? [x.schedule ?? x.cron ?? ""] : p.crons;
+    return (isRefusal(p) ? [x.schedule ?? x.cron ?? ""] : p.crons).map((c) => `${c} ${x.timezone || zone}`);
   });
 
 /**
@@ -207,7 +207,7 @@ function RoutineField({ r, models, agentModel, zone, reload }: { r: Routine; mod
   const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
   if (!same(sched, initial)) (items.push({ kind: "routine", routine: r.key, field: "schedules", value: sched.map((s) => ({ schedule: s.schedule.trim(), ...(s.timezone.trim() ? { timezone: s.timezone.trim() } : {}), ...(s.label ? { label: s.label } : {}) })) }), was.push(initial.map((s) => ({ schedule: s.schedule, timezone: s.timezone }))));
   if (model.trim() !== (r.model ?? "")) (items.push({ kind: "routine", routine: r.key, field: "model", value: model.trim() || null }), was.push(r.model ?? null));
-  const diff = Object.keys(own).filter((f) => !same(f === "schedules" ? cronsOf(own[f]) : own[f], f === "schedules" ? cronsOf(r.schedules) : (r as unknown as Record<string, unknown>)[f] ?? null) && own[f] !== null);
+  const diff = Object.keys(own).filter((f) => !same(f === "schedules" ? triggersOf(own[f], zone) : own[f], f === "schedules" ? triggersOf(r.schedules, zone) : (r as unknown as Record<string, unknown>)[f] ?? null) && own[f] !== null);
   const busy = Boolean(filed && IN_FLIGHT.includes(filed.stage));
   const tz = r.schedules[0]?.timezone || zone; // the cadence and the next run read in the schedule's own zone
   const w = typeof r.wakes === "object" ? r.wakes : null;

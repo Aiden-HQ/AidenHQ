@@ -54,7 +54,7 @@ test("the crons fire when the words say (a day of the month and a weekday both m
 });
 
 test("what it refuses names the reason and gives two working examples", () => {
-  for (const bad of ["every 10 minutes", "every 90 minutes", "every other day", "the last day of the month", "at 8:00 and 8:05", "23:55 and 00:05", "every 3 days", "sometime soon", "* * * * *"]) {
+  for (const bad of ["every Monday at 8 and every Friday at 9", "every 10 minutes", "every 90 minutes", "every other day", "the last day of the month", "at 8:00 and 8:05", "23:55 and 00:05", "every 3 days", "sometime soon", "* * * * *"]) {
     const p = parseSchedule(bad);
     assert.ok(isRefusal(p), `${bad} should be refused`);
     assert.ok(p.error.length > 10);
@@ -73,6 +73,9 @@ test("a schedule inside a chat message", () => {
   assert.equal(findSchedule('Aiden said "every day at 8" earlier'), null);
   assert.equal(findSchedule("> every day at 8\nthanks"), null);
   assert.equal(findSchedule("summarise every PR"), null);
+  assert.equal(findSchedule("every other Monday at 9"), null, "never the shorter weekly schedule");
+  assert.equal(findSchedule("every weekday at 8am and 8:05am"), null, "never the first time alone");
+  assert.equal(findSchedule("every weekday at 8 and summarise my PRs")?.text, "every weekday at 8");
 });
 
 test("cron lines in words, including the ones the board's old cadences made", () => {

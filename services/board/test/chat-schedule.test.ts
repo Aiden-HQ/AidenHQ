@@ -95,6 +95,7 @@ describe("task_create recurring.owner_words", () => {
 
   it("sets the task's repeat from the owner's own words, once per message", async () => {
     const c = say(chat, "[telegram] every weekday at 8, summarise my GitHub PRs");
+    task.description = `Summarise my PRs.\n\n<!-- source:owner-words:${c.id} -->`;
     const first = await both(c.id);
     expect(first.check.json.schedule.words).toBe("Mon–Fri at 8:00 AM");
     expect(first.set!.status).toBe(200);
@@ -104,6 +105,19 @@ describe("task_create recurring.owner_words", () => {
     expect(again.set!.status).toBe(200);
     expect(routines.size).toBe(1);
     expect(store.recurring(task.id)?.schedule).toBe("every weekday at 8");
+    // A replay of the original filing leaves what the owner did since: stopped stays stopped.
+    store.stopRecurring(task.id);
+    const replay = await both(c.id);
+    expect(replay.set!.json).toMatchObject({ schedule: null, recurring: null });
+    expect(store.recurring(task.id)).toBeUndefined();
+    expect(routines.size).toBe(1);
+  });
+
+  it("refuses a task that wasn't filed from that message", async () => {
+    const c = say(chat, "every weekday at 8, summarise my PRs");
+    task.description = "Another task.";
+    expect((await both(c.id)).set!.status).toBe(403);
+    expect(routines.size).toBe(0);
   });
 
   it("refuses a message that cancels or quotes a schedule, one that isn't the owner's, and one the caller can't use", async () => {

@@ -80,6 +80,7 @@ test("a local agent compiles like today's instance agent, with no trial", () => 
   const at = (routines) => compile(product, withAgents({ x: { routines } })).paperclip.routines["x-sweep"].schedules;
   assert.deepEqual(at(sweep([{ schedule: "every 15 minutes", label: "q" }])).map((t) => t.cron), ["*/15 * * * *"], "every 15 minutes is allowed");
   assert.deepEqual(at(sweep([{ schedule: "every 30 minutes on weekdays between 5:30 and 18:00", label: "w" }])).map((t) => [t.cron, t.label]), [["30 5 * * 1-5", "w#1"], ["*/30 6-17 * * 1-5", "w#2"]], "one schedule, two labelled triggers");
+  assert.deepEqual(at(sweep([{ schedule: "every Monday at 9" }, { schedule: "every Friday at 9" }])).map((t) => t.label), ["schedule-1", "schedule-2"], "unlabeled schedules get distinct trigger labels");
   const legacy = compile(product, withAgents({ x: { routines: sweep([{ cron: "0 9 * * 1", label: "m" }]) } }));
   assert.equal(legacy.paperclip.routines["x-sweep"].schedules[0].cron, "0 9 * * 1");
   assert.ok(legacy.warnings.some((w) => /routine x-sweep: schedule 1: `cron:` is now `schedule:`/.test(w)), "a legacy cron key carries over with a warning");

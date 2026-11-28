@@ -239,11 +239,14 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h"): Parsed | 
   }
 
   let s = ` ${raw.toLowerCase().replace(/\s+/g, " ").replace(/[–—]/g, "-")} `;
+  // A match is blanked to spaces of its own length, so the places of the days and the times stay comparable.
   const take = (re: RegExp): RegExpExecArray | null => {
     const m = re.exec(s);
-    if (m) s = `${s.slice(0, m.index)} ${s.slice(m.index + m[0].length)}`;
+    if (m) s = `${s.slice(0, m.index)}${" ".repeat(m[0].length)}${s.slice(m.index + m[0].length)}`;
     return m;
   };
+  const dayAt: number[] = [];
+  const timeAt: number[] = [];
 
   if (/\b(?:other|alternate|alternating|fortnight\w*|bi-?weekly|bi-?monthly|fortnightly)\b/.test(s)) return refuse("alternate days and weeks can't be said exactly in a schedule; pick every day, a weekday list, or a day of the month");
   if (/\blast\b/.test(s)) return refuse("the last day or weekday of a month can't be said exactly (months differ in length); pick the 1st to the 28th, or the first to fourth weekday");
@@ -284,17 +287,19 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h"): Parsed | 
 
   // Days: "every weekday", "Mondays and Thursdays", "Mon-Fri", "daily".
   let dow: number[] | null = null;
-  if (take(/\bweekdays?\b/)) dow = [1, 2, 3, 4, 5];
-  else if (take(/\bweekends?\b/)) dow = [0, 6];
-  else if (take(/\b(?:every\s?day|each\s+day|daily)\b/)) dow = [0, 1, 2, 3, 4, 5, 6];
+  let named: RegExpExecArray | null;
+  if ((named = take(/\bweekdays?\b/))) (dow = [1, 2, 3, 4, 5]), dayAt.push(named.index);
+  else if ((named = take(/\bweekends?\b/))) (dow = [0, 6]), dayAt.push(named.index);
+  else if ((named = take(/\b(?:every\s?day|each\s+day|daily)\b/))) (dow = [0, 1, 2, 3, 4, 5, 6]), dayAt.push(named.index);
   else {
     const range = take(new RegExp(`\\b(${DAY})\\s*(?:to|through|-)\\s*(${DAY})\\b`));
     if (range) {
+      dayAt.push(range.index);
       const [a, b] = [dayIndex(range[1]!), dayIndex(range[2]!)];
       dow = a <= b ? Array.from({ length: b - a + 1 }, (_, i) => a + i) : null;
       if (!dow) return refuse(`${range[1]} to ${range[2]} wraps past the end of the week; list the days instead`);
     }
-    for (let m; (m = take(new RegExp(`\\b(${DAY})\\b`))); ) dow = [...(dow ?? []), dayIndex(m[1]!)];
+    for (let m; (m = take(new RegExp(`\\b(${DAY})\\b`))); ) (dow = [...(dow ?? []), dayIndex(m[1]!)]), dayAt.push(m.index);
   }
   take(/\bweekly\b/);
 
@@ -304,7 +309,10 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h"): Parsed | 
     const t = clockOf(m[0]);
     if (t === null) return refuse(`"${m[0].trim()}" isn't a time of day`);
     at.push(t);
+    timeAt.push(m.index);
   }
+  // Days on both sides of a time ("every Monday at 8 and every Friday at 9"): one schedule has one set of days, so it would run each time on each day.
+  if (dayAt.some((d) => timeAt.some((t) => t < d)) && dayAt.some((d) => timeAt.some((t) => t > d))) return refuse("one schedule has one set of days and times; give each its own schedule ('every Monday at 8', then 'every Friday at 9')");
 
   const left = s.replace(/\b(?:every|each|on|at|the|of|and|or|from|to|then|a|day|days|month|monthly|weekly|daily)\b/g, " ").replace(/[,;&-]/g, " ").replace(/\s+/g, " ").trim();
   if (left) return refuse(`I didn't understand "${left}"`);
@@ -381,6 +389,14 @@ export function nextRuns(crons: string[], tz: string, from: Date, count = 3): Da
 // ------------------------------------------------------------------ a schedule inside a message
 
 const ANCHOR = new RegExp(`^(?:every|each|daily|hourly|weekly|monthly|weekdays?|weekends?|${DAY}|the|on)$`, "i");
+const DAY_WORD = new RegExp(`^${DAY}$`, "i");
+/** Whether the words after a found schedule go on with it ("and 8:05", "at 9", "on Fridays"): then the schedule was cut short, not complete. */
+function continues(next: string[]): boolean {
+  const [n0, n1] = next;
+  if (!n0) return false;
+  const more = (w: string) => /^(?:at|on|every|each|between|from|through|until|except|other|plus|weekdays?|weekends?|noon|midnight)$/.test(w) || DAY_WORD.test(w) || /^\d/.test(w);
+  return /^(?:and|or|&)$/.test(n0) ? n1 !== undefined && more(n1) : more(n0);
+}
 const NEGATION = /\b(?:don'?t|do\s+not|doesn'?t|never|stop|stopping|cancel(?:l?ing)?|no\s+longer|not\s+anymore|without|remove|delete|disable|pause|instead\s+of)\b/i;
 
 /**
@@ -396,8 +412,12 @@ export function findSchedule(message: string, fmt: ClockFormat = "12h"): { text:
     for (let j = Math.min(tokens.length, i + 24); j > i; j--) {
       const text = body.slice(tokens[i]!.at, tokens[j - 1]!.at + tokens[j - 1]!.word.length).replace(/[.,;:!?)"'`”]+$/, "");
       if (/[\n]/.test(text)) continue;
+      const word = (t?: { word: string }) => (t?.word ?? "").toLowerCase().replace(/^[("'`“]+|[,.;:!?)"'`”]+$/g, "");
+      if (/^(?:and|or|&|at|on|every|each|the|of|from|to|between|then)$/.test(word(tokens[j - 1]))) continue; // a schedule doesn't end on a connector
       const parsed = parseSchedule(text, fmt);
       if (isRefusal(parsed)) continue;
+      // A schedule cut short by one the parser refuses ("every other Monday at 9", "at 8am and 8:05am") is that refusal, never the shorter one.
+      if (continues(tokens.slice(j, j + 2).map(word)) || tokens.slice(Math.max(0, i - 2), i).some((t) => /^(?:other|alternate|alternating|last)$/.test(word(t)))) return null;
       const before = body.slice(0, tokens[i]!.at);
       const clause = before.split(/[.;!?\n]|\bbut\b/i).at(-1) ?? "";
       if (NEGATION.test(clause)) return null;
