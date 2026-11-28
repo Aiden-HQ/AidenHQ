@@ -251,6 +251,17 @@ test("an instance that still sets a removed setting fails compile, naming it", (
   assert.throws(() => compile(product, pinst([], { ...owner, notify_daily_cap: 10 })), /settings\.notify_daily_cap was removed.*Delete it from instance\.yaml/);
   assert.throws(() => compile(product, pinst([], { ...owner, upstream: "off" })), /settings\.upstream was removed/);
 });
+test("a retired key an enabled module still declares is that module's: compile keeps it", () => {
+  // A marketplace module may still declare and use a name this release retired from an official module (history_days, say):
+  // the retired-key check is scoped to what is enabled, so that module's instance compiles with its own history_days, and the
+  // key is refused only when nothing enabled declares it.
+  const dir = market((m) => ({ ...m, plugins: [...m.plugins, { name: "mdays", source: "./mdays" }] }));
+  mkdirSync(join(dir, "modules", "mdays"));
+  writeFileSync(join(dir, "modules", "mdays", "module.yaml"), "name: mdays\ndescription: d\nsettings:\n  # How far back it reads.\n  history_days: { default: 365 }\n");
+  const declared = { ...owner, history_days: 90 };
+  assert.equal(compile(dir, finst(["mdays"], declared)).catalog.find((m) => m.name === "mdays").settings.history_days.default, 365);
+  assert.throws(() => compile(dir, finst([], declared)), /settings\.history_days was removed/);
+});
 
 test("a saved grant override under a renamed connection follows the rename, with a warning", () => {
   // The board's grants editor writes overrides.agents.<key>.connections.<connection>; a connection renamed in a release must

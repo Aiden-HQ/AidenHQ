@@ -392,7 +392,7 @@ const settingMock = { filed: [] as { at: number; n: number; items: { kind: strin
 const settingChanges = () => settingMock.filed.map((f) => { const age = Date.now() - f.at; return { identifier: `WOR-${f.n}`, title: "Settings change", createdAt: new Date(f.at).toISOString(), items: f.items, stage: age < 1_500 ? "working" : age < 6_000 ? "applying" : "applied", tier: 2 }; });
 const applied = (key: string, value: unknown) => settingMock.filed.filter((f) => Date.now() - f.at >= 6_000).flatMap((f) => f.items).filter((i) => i.kind === "setting" && i.key === key).at(-1)?.value ?? value;
 const settingsData = () => ({
-  compiled: true, owner: { name: "Alex" },
+  compiled: true, owner: { name: "Alex", account: { email: "alex@acme.example", name: "Alex" } },
   instance: { product: "9c1496b", instance: "acme", lastChangeAt: ago(300), boardTimezone: "Asia/Dubai", node: "v24.11.0" },
   settings: ([
     { key: "owner_name", module: "kernel", title: "Your name", value: "Alex", set: true, known: true, required: true, doc: "The owner's name: handbooks say \"the owner\", and one line names them." },
@@ -400,13 +400,13 @@ const settingsData = () => ({
     { key: "timezone", module: "kernel", title: "Timezone", value: "Asia/Dubai", set: true, known: true, required: true, doc: "The instance's timezone (schedules and the owner's day)." },
     { key: "time_format", module: "kernel", title: "Time format", value: null, set: false, known: true, default: "12h", values: ["12h", "24h"], doc: "How times read to the owner, on the board and in what the agents say." },
     { key: "autonomy", module: "kernel", title: "Autonomy", value: "full", set: true, known: true, default: "off", values: ["off", "tier0", "full"], live: "full", doc: "Tiered approvals: off = every write is the owner's card; tier0 = Tier 0 runs at once; full = the reviewer decides Tier 1." },
-    { key: "spend_day_usd", module: "kernel", title: "Daily spend limit", value: 50, set: true, known: true, default: 50, doc: "The most the whole install may spend on models in a day (midnight in the owner's timezone)." },
-    { key: "spend_month_usd", module: "kernel", title: "Monthly spend limit", value: 1000, set: true, known: true, default: 1000, doc: "The most the whole install may spend on models in a calendar month." },
-    { key: "task_usd", module: "kernel", title: "Per-task spend limit", value: 20, set: true, known: true, default: 20, doc: "The most one task may spend on models, whichever agents work on it." },
+    { key: "spend_day_usd", module: "kernel", title: "Daily spend limit", value: 50, set: true, known: true, default: 50, min: 0, max: 100_000, exclusiveMin: true, doc: "The most the whole install may spend on models in a day (midnight in the owner's timezone)." },
+    { key: "spend_month_usd", module: "kernel", title: "Monthly spend limit", value: 1000, set: true, known: true, default: 1000, min: 0, max: 100_000, exclusiveMin: true, doc: "The most the whole install may spend on models in a calendar month." },
+    { key: "task_usd", module: "kernel", title: "Per-task spend limit", value: 20, set: true, known: true, default: 20, min: 0, max: 100_000, exclusiveMin: true, doc: "The most one task may spend on models, whichever agents work on it." },
     { key: "auto_update", module: "kernel", title: "Install updates automatically", value: "on", set: false, known: true, default: "on", values: ["on", "off"], doc: "Install a newer release at night." },
     { key: "exposure", module: "kernel", title: "Board access", value: "tailscale", set: true, known: true, values: ["public", "tailscale", "cloudflare", "local"], doc: "How the board is reached from outside the server." },
     { key: "backup_repository", module: "kernel", title: "Off-host backup", value: null, set: false, known: true, doc: "Off-host backup: a restic repository, e.g. sftp://u12345@u12345.your-storagebox.de:23/aidenhq. Unset = no off-host backup." },
-    { key: "computers_max", module: "kernel", title: "Computers for agent jobs", value: 32, set: true, known: true, doc: "How many computers agent jobs run at once, 1 to 64. Unset: the host's RAM in GB divided by 1.5." },
+    { key: "computers_max", module: "kernel", title: "Computers for agent jobs", value: 32, set: true, known: true, min: 1, max: 64, whole: true, doc: "How many computers agent jobs run at once, 1 to 64. Unset: the host's RAM in GB divided by 1.5." },
     { key: "quiet_start", module: "kernel", title: "Quiet start", value: mock.welcome, set: true, known: true, default: "off", values: ["on", "off"], install: true, doc: "Nothing runs on a schedule until you turn it on." },
     { key: "notify_transports", module: "owner-channel", title: "Message channels", value: null, set: false, known: true, default: ["slack", "channel-telegram"], doc: "The channels a message tries, in order: the first one set up that delivers it gets it." },
     { key: "notify_fyi", module: "owner-channel", title: "FYI messages", value: null, set: false, known: true, default: "send", values: ["send", "mute"], doc: "FYI messages (news to read later): send, or mute." },

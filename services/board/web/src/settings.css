@@ -268,3 +268,6 @@ button.st-row-hit:hover { background: var(--hover); }
   .st-bar-actions { justify-content: flex-end; }
   .st-bar-text > span { white-space: normal; }
 }
+/* A row's own control (a fieldset, so a save in flight disables its buttons, selects and inputs): no frame of its own. */
+.st-ctl-set { border: 0; padding: 0; margin: 0; min-width: 0; width: 100%; display: grid; gap: 6px; }
+.st-ctl-set > * { min-width: 0; }

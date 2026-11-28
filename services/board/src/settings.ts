@@ -26,6 +26,11 @@ export interface SettingDef {
   doc?: string;
   /** Written once at install: the board never shows it. */
   install?: boolean;
+  /** A number's allowed range (shared/number-setting.ts): the board checks it before filing, as compile does. */
+  min?: number;
+  max?: number;
+  whole?: boolean;
+  exclusiveMin?: boolean;
   /** An anchored regex a text value must match; `when`: it applies only while these settings hold. */
   pattern?: string;
   when?: Record<string, unknown>;
@@ -132,6 +137,8 @@ export interface Sources {
   pendingApprovals: number;
   /** Release updates (kernel/src/updates.ts's display copy, updates.json beside the generations): null when this instance has none. */
   updates?: UpdatesView | null;
+  /** The signed-in owner account's sign-in email: what the Profile page shows as the login (settings.owner_email only constrains setup). */
+  ownerAccount?: { email: string; name?: string } | null;
 }
 
 /** What the release updater recorded (kernel/src/updates.ts writeState), as the board shows it. Display only. */
@@ -206,6 +213,10 @@ export function settingsView(s: Sources) {
         ...(d?.def.type ? { type: d.def.type } : {}),
         ...(d?.def.host ? { host: d.def.host } : {}),
         ...(d?.def.install ? { install: true } : {}),
+        ...(d?.def.min !== undefined ? { min: d.def.min } : {}),
+        ...(d?.def.max !== undefined ? { max: d.def.max } : {}),
+        ...(d?.def.whole ? { whole: true } : {}),
+        ...(d?.def.exclusiveMin ? { exclusiveMin: true } : {}),
         ...(d?.def.pattern ? { pattern: d.def.pattern } : {}),
         ...(d?.def.when ? { when: d.def.when } : {}),
         ...(live !== undefined ? { live } : {}),
@@ -252,7 +263,7 @@ export function settingsView(s: Sources) {
   const revision = s.catalog.find((m) => m.revision)?.revision ?? s.lastRev?.product_sha ?? null;
   return {
     compiled: Boolean(s.compiled),
-    owner: { name: c.owner_name ?? (effective.owner_name?.value as string | undefined) ?? null },
+    owner: { name: c.owner_name ?? (effective.owner_name?.value as string | undefined) ?? null, ...(s.ownerAccount ? { account: { email: s.ownerAccount.email, ...(s.ownerAccount.name ? { name: s.ownerAccount.name } : {}) } } : {}) },
     instance: { product: revision, instance: s.lastRev?.instance_sha ?? null, lastChangeAt: s.lastRev?.at ?? null, boardTimezone: s.boardTimezone, node: process.version },
     settings,
     agents,

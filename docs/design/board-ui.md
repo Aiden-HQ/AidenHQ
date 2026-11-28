@@ -42,8 +42,11 @@ and type, grids that add columns, never a narrow column in the middle of a big s
   **Connect** (Connections, Accounts) and **System** (Updates, Board access, Backups). Each settings page is one card
   (`SettingsCard`, `SettingsForm.tsx`): a row per setting with its `title`, a one-line help and one control flush right at the card's
   one control width (a collapsed Advanced row holds the rarely changed ones: Board access has the computers limit; a segmented choice for two to four values, on/off included), a local draft, and one Save/Discard bar that files
-  one settings change. A module's own settings are never here: they are edited on its feature page or its Settings tab, which uses the
-  same card.
+  one settings change. While that change is being applied every control is disabled, so no edit is typed that the reload would
+  drop; when a change touching the card's settings goes live (from any tab) the card reads its settings again. A number's
+  declared range is checked on the card before Save, exactly as compile checks it. Profile shows the signed-in account's real
+  sign-in email read-only: `owner_email` constrains setup, it does not rename an account. A module's own settings are never
+  here: they are edited on its feature page or its Settings tab, which uses the same card.
 
 A new board page: add its view to `NavView`/`ITEMS` in `Shell.tsx` and to a section in `SECTIONS` (an existing one
 unless it is daily work), its route in `App.tsx` (`parseRoute`, `viewOf`), and a `VIEW_CHUNKS` entry in `queries.ts` so

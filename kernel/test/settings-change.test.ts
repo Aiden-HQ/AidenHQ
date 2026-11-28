@@ -145,6 +145,16 @@ test("a setting its module declares `entry:` takes a list of names or maps carry
   checkTyped({ kind: "setting", key: "code_review", value: { repos: [{ repo: "acme/app", by_tier: { standard: { on_open: [reviewer], on_push: [reviewer], push_rounds: 1 } } }] } }, review);
 });
 
+test("a number is refused outside its declared range here, as compile refuses it: 0 above a strict min, a fraction of a whole count", () => {
+  const src = { compiled: { settings: {} }, catalog: [{ name: "kernel", enabled: true, settings: { spend_day_usd: { min: 0, max: 100_000, exclusiveMin: true }, computers_max: { min: 1, max: 64, whole: true } } }] };
+  checkTyped({ kind: "setting", key: "spend_day_usd", value: 25 }, src);
+  checkTyped({ kind: "setting", key: "computers_max", value: 8 }, src);
+  assert.throws(() => checkTyped({ kind: "setting", key: "spend_day_usd", value: 0 }, src), /above 0/);
+  assert.throws(() => checkTyped({ kind: "setting", key: "spend_day_usd", value: 100_001 }, src), /at most 100,000/);
+  assert.throws(() => checkTyped({ kind: "setting", key: "computers_max", value: 1.5 }, src), /whole number/);
+  assert.throws(() => checkTyped({ kind: "setting", key: "computers_max", value: 0 }, src), /1 to 64/);
+});
+
 test("an agent writes a structured setting its module names its role a writer of, on its own task, and nothing else", async () => {
   const { apply, filed, at } = setup();
   const manager = { agent: "a1", key: "reviewer-manager", name: "Reviewer Manager", roles: ["reviewer-manager"], kind: "run", task: OTHER };

@@ -182,7 +182,12 @@ function Pane({ cat, data, conns, session, onSignIn, can, checking, check }: { c
         <Page title="Profile" sub={data.owner.name ? `This AidenHQ belongs to ${data.owner.name}. The board's own Today and Tomorrow use ${data.instance.boardTimezone}.` : `Who this AidenHQ belongs to. The board's own Today and Tomorrow use ${data.instance.boardTimezone}.`}>
           {card("profile", {
             owner_name: { sub: "Handbooks say “the owner”; one line names you." },
-            owner_email: { sub: "The board account setup created: you sign in with it." },
+            // `owner_email` constrains setup (kernel/src/accounts.ts), it does not rename an existing account: shown read-only as
+            // the account's real sign-in email, never an editable row whose save changes nothing about the login.
+            owner_email: {
+              sub: "Your board sign-in: the account setup created. To change it, make a new account and reset setup (ops/setup.sh --reset).",
+              readonly: data.owner.account?.email ?? (typeof find(["owner_email"])[0]?.value === "string" ? String(find(["owner_email"])[0]!.value) : "—"),
+            },
             timezone: { sub: "Schedules, spend limits and your day reset at midnight here.", control: (v, set) => <TimezoneInput value={String(v ?? "")} set={set} /> },
             time_format: { sub: "How times read on the board and in what the agents say.", labels: { "12h": "8:00 PM", "24h": "20:00" } },
           })}

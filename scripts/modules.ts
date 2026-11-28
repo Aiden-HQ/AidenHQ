@@ -10,6 +10,7 @@ import { validateImages } from "./computers.ts";
 import { validate } from "../kernel/src/writes.ts";
 import { AUTH_PORT, checkPorts, edgeConfig, GATE_PORT, TEST_LISTENER_PORT } from "./edge.ts";
 import { urlSettingProblem } from "../services/shared/url-setting.ts";
+import { numberProblem } from "../services/shared/number-setting.ts";
 import { teammateNameProblem } from "../services/shared/teammate-name.ts";
 import { faceKitProblem, type FaceKit } from "../services/shared/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";
@@ -305,6 +306,15 @@ function requireDocs(name: string, file: string, def: Obj) {
   if (bare.length) fail(`module ${name}: settings ${bare.join(", ")} need a comment above them in module.yaml (it is their help on the board)`);
 }
 
+/** A number's allowed range as a setting declares it (`min`, `max`, `whole`, `exclusiveMin`): what the board checks before filing. */
+export interface NumberBounds { min?: number; max?: number; whole?: boolean; exclusiveMin?: boolean }
+/** The range a setting declares (`min`, `max`, `whole`, `exclusiveMin`), for the catalog and the board; undefined when none. */
+export function numberBounds(d: Obj | undefined): NumberBounds | undefined {
+  if (!d) return undefined;
+  const b: NumberBounds = { ...(typeof d.min === "number" ? { min: d.min } : {}), ...(typeof d.max === "number" ? { max: d.max } : {}), ...(d.whole === true ? { whole: true } : {}), ...(d.exclusiveMin === true ? { exclusiveMin: true } : {}) };
+  return Object.keys(b).length ? b : undefined;
+}
+
 /**
  * A setting's `pattern` (an anchored regex its value must match) and `when` ({ <setting of this module>: <value> }: it applies
  * only in that mode), checked as module.yaml is read.
@@ -312,6 +322,9 @@ function requireDocs(name: string, file: string, def: Obj) {
 function settingRules(name: string, def: Obj) {
   for (const [key, d] of Object.entries<Obj>(def.settings ?? {})) {
     const where = `module ${name}: settings.${key}`;
+    for (const n of ["min", "max"]) if (d?.[n] != null && (typeof d[n] !== "number" || !Number.isFinite(d[n]))) fail(`${where}: ${n} is a number`);
+    if (d?.min != null && d?.max != null && d.min > d.max) fail(`${where}: min is at most max`);
+    for (const f of ["whole", "exclusiveMin"]) if (d?.[f] != null && typeof d[f] !== "boolean") fail(`${where}: ${f} is true or false`);
     if (d?.pattern != null) {
       if (typeof d.pattern !== "string" || !/^\^.*\$$/.test(d.pattern)) fail(`${where}: pattern is an anchored regex (^…$)`);
       try { new RegExp(d.pattern); } catch { fail(`${where}: pattern is not a regex`); }
@@ -331,7 +344,7 @@ export const defaultComputersMax = (totalBytes = totalmem()) => Math.min(64, Mat
 /** A module's settings for the board: default, allowed values, required, pattern, when, and the comment above each key as its `doc`. */
 function settingDefs(file: string, def: Obj) {
   const docs = settingDocs(file);
-  return Object.fromEntries(Object.entries(def.settings ?? {}).filter(([k]) => !/token|secret|password/i.test(k)).map(([k, d]: [string, any]) => [k, { ...(d && "default" in d ? { default: d.default } : {}), ...(d?.values ? { values: d.values } : {}), ...(d?.required ? { required: true } : {}), ...(d?.type ? { type: d.type } : {}), ...(d?.host ? { host: d.host } : {}), ...(d?.pattern ? { pattern: d.pattern } : {}), ...(d?.entry ? { entry: String(d.entry) } : {}), ...(d?.when ? { when: d.when } : {}), ...(d?.writers ? { writers: [d.writers].flat().map(String) } : {}), ...(d?.title ? { title: String(d.title) } : {}), ...(docs[k] ? { doc: docs[k] } : {}) }]));
+  return Object.fromEntries(Object.entries(def.settings ?? {}).filter(([k]) => !/token|secret|password/i.test(k)).map(([k, d]: [string, any]) => [k, { ...(d && "default" in d ? { default: d.default } : {}), ...(d?.values ? { values: d.values } : {}), ...(d?.required ? { required: true } : {}), ...(d?.type ? { type: d.type } : {}), ...(d?.host ? { host: d.host } : {}), ...(d?.pattern ? { pattern: d.pattern } : {}), ...(d?.entry ? { entry: String(d.entry) } : {}), ...(d?.when ? { when: d.when } : {}), ...(d?.writers ? { writers: [d.writers].flat().map(String) } : {}), ...(d?.title ? { title: String(d.title) } : {}), ...numberBounds(d), ...(docs[k] ? { doc: docs[k] } : {}) }]));
 }
 
 /**
@@ -476,8 +489,8 @@ export const REMOVED_SETTINGS: Record<string, string> = {
   fleet_ops_interval_minutes: "a fixed 10 minutes",
   release_window_minutes: "a fixed 60 minutes",
   churn_exclude: "a fixed list of ignored paths",
-  upstream: "always on: the agents that name the product-issue tools get them",
-  telegram_decide: "always all: Telegram decides every card it is sent",
+  upstream: "always on: the agents that name the product-issue tools get them (an install that had it off now files product issues upstream; take `github: write` off the chief of staff's grant, or delete the product-issue tools from it, to keep them off)",
+  telegram_decide: "always all: Telegram decides every card it is sent (an install that had `standard` or `none` now sends applies there too; unpair Telegram, or keep its token out of the vault, to keep installs on the board)",
   notify_attention: "gone: routine messages are digested, nothing is capped",
   notify_daily_cap: "gone: routine messages are digested, nothing is capped",
   notify_blocked: "gone: routine messages are digested, nothing is muted per agent",
@@ -485,12 +498,17 @@ export const REMOVED_SETTINGS: Record<string, string> = {
   telegram_backfill_days: "a fixed 30 days",
   hubspot_history_days: "a fixed 365 days",
   history_days: "a fixed 365 days",
-  monitoring_retention: "a fixed 30 days",
+  monitoring_retention: "a fixed 30 days (a Prometheus volume kept longer than 30 days loses the blocks past 30 days on its next start: raise the flag in modules/monitoring/module.yaml first if that history matters)",
   ci_review_models: "a fixed model list (the review model is `ci_review_model`)",
 };
-/** Fails on a removed setting (REMOVED_SETTINGS) the instance still sets, naming it. */
-function removedSettings(instance: Obj) {
-  for (const [k, now] of Object.entries(REMOVED_SETTINGS)) if (instance.settings?.[k] !== undefined) fail(`settings.${k} was removed: it is now ${now}. Delete it from instance.yaml`);
+/**
+ * Fails on a removed setting (REMOVED_SETTINGS) the instance still sets, naming it. A key an enabled module declares is that
+ * module's, not the retired one (a marketplace module may still declare and use `history_days`): only a key nothing enabled
+ * declares is refused, so a valid module setting never blocks the instance.
+ */
+function removedSettings(instance: Obj, declared: [string, Obj][]) {
+  const live = new Set(declared.flatMap(([, defs]) => Object.keys(defs ?? {})));
+  for (const [k, now] of Object.entries(REMOVED_SETTINGS)) if (instance.settings?.[k] !== undefined && !live.has(k)) fail(`settings.${k} was removed: it is now ${now}. Delete it from instance.yaml`);
 }
 
 /** Fails on a spend setting this release removed (SPEND_GONE), naming it. */
@@ -861,7 +879,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   for (const [, defs] of declaredSettings) for (const [k, d] of Object.entries(defs)) if (d && "default" in d) settings[k] = d.default;
   Object.assign(settings, instance.settings ?? {});
   spendGone(instance);
-  removedSettings(instance);
+  removedSettings(instance, declaredSettings);
   settings.computers_max ??= defaultComputersMax();
   setupFlows(enabledDefs, compiled, settings);
   const orgs = organisations(readMarketplace(productDir).organisations, known, enabledDefs);
@@ -909,9 +927,15 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     }
   }
 
+  // A number's declared range (`min`, `max`, `whole`, `exclusiveMin`: kernel/settings.json, a module.yaml): the same rule the
+  // board checks before filing (numberProblem), so a value the card lets through never fails the apply. computers_max's own
+  // declaration is 1 to 64 whole; spent limits are above 0, at most $100,000.
+  for (const [k, d] of Object.entries<Obj>(Object.fromEntries(declaredSettings.flatMap(([, defs]) => Object.entries<Obj>(defs ?? {}))))) {
+    const b = numberBounds(d);
+    if (b && settings[k] != null) { const problem = numberProblem(settings[k], b); if (problem) fail(`settings.${k}: ${problem}`); }
+  }
   // settings.exposure: one mode, never a list; unset is tailscale, the mode of every install made before the setting.
   if (Array.isArray(settings.exposure)) fail("settings.exposure: one of public, tailscale, cloudflare or local, not a list");
-  if (!(Number.isInteger(settings.computers_max) && settings.computers_max >= 1 && settings.computers_max <= 64)) fail("settings.computers_max: a whole number, 1 to 64");
   settings.exposure ??= "tailscale";
   // instance_name: a DNS label (agents commit as <key>@<instance_name>.aidenhq.ai).
   if (settings.instance_name != null && !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(String(settings.instance_name))) fail("settings.instance_name: lowercase letters, digits and - (a DNS label)");
@@ -1467,7 +1491,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   const profile = profileOf(instanceDir, warnings);
   if (profile) paperclip.owner_profile = profile;
   // The kernel first, always on (the board's Settings lists its settings as the kernel's), then every module.
-  const kernelEntry: Obj = { name: "kernel", description: "The kernel: the settings every instance has.", enabled: true, chosen: false, requires: [], agents: [], teammates: [], routines: [], connections: [], apps: [], ...(revision ? { revision } : {}), settings: Object.fromEntries(Object.entries(KERNEL_SETTINGS).map(([k, d]) => [k, { ...("default" in d ? { default: d.default } : {}), ...(d.values ? { values: d.values } : {}), ...(d.required ? { required: true } : {}), ...(d.title ? { title: d.title } : {}), ...(d.install ? { install: true } : {}), ...(d.doc ? { doc: d.doc } : {}) }])) };
+  const kernelEntry: Obj = { name: "kernel", description: "The kernel: the settings every instance has.", enabled: true, chosen: false, requires: [], agents: [], teammates: [], routines: [], connections: [], apps: [], ...(revision ? { revision } : {}), settings: Object.fromEntries(Object.entries(KERNEL_SETTINGS).map(([k, d]) => [k, { ...("default" in d ? { default: d.default } : {}), ...(d.values ? { values: d.values } : {}), ...(d.required ? { required: true } : {}), ...(d.title ? { title: d.title } : {}), ...(d.install ? { install: true } : {}), ...numberBounds(d), ...(d.doc ? { doc: d.doc } : {}) }])) };
   const catalog = [kernelEntry, ...[...all.values()].map(({ name, root, def, marketplace, tier, sha, source, pinned }) => ({
     name, description: def.description ?? "", enabled: enabled.includes(name), chosen: chosen.includes(name), requires: def.requires ?? [],
     ...(def.replaces ? { replaces: [def.replaces].flat().map(String) } : {}),
@@ -1521,7 +1545,6 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   if (sessionEngines.size > 1) fail(`session agents share one standing box, so one engine: got ${[...sessionEngines].sort().join(", ")}`);
   // The model gateway's CI review and spend limits (config/gateway.json, re-read per call; prices come from OpenRouter itself):
   // the install's day and month on every model call, and one cap per task.
-  for (const k of ["spend_day_usd", "spend_month_usd", "task_usd"]) if (!(typeof settings[k] === "number" && settings[k] > 0 && settings[k] <= 100_000)) fail(`settings.${k}: USD, above 0`);
   const gateway = { ...(enabled.includes("ci") ? { ci: ciReview(settings, settings.code_review) } : {}), timezone: settings.timezone, install_day_usd: settings.spend_day_usd, install_month_usd: settings.spend_month_usd, task_usd: settings.task_usd };
   // Last, after the specific checks above: nothing may be left dangling (spec §5.7.1): an agent's engine, grants, jobcaps and roles, a module's requires, grants,
   // joins and shares, the instance's reviewer and write floors all name something an enabled module declares.
