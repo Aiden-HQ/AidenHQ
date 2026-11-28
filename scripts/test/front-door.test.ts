@@ -19,7 +19,8 @@ test("front door: the board on 443, the admin listener on 8446 with the edge sec
   assert.match(board, /header_up -X-AidenHQ-Edge/);
   assert.match(file, /profile shortlived\n\t\t\tdisable_http_challenge/);
   assert.match(file, /admin off/);
-  assert.match(file, /\t\?Referrer-Policy no-referrer\n/); // a default: the admin listener's own same-origin wins (no-referrer posts forms with Origin: null)
+  assert.match(admin, /\theader \?Referrer-Policy no-referrer$/); // a default: the admin listener's own same-origin wins (no-referrer posts forms with Origin: null)
+  assert.match(board, /\theader >Referrer-Policy no-referrer$/);
   assert.match(file, /auto_https disable_redirects/);
   assert.doesNotMatch(file, /\bdir /); // Let's Encrypt production unless a directory is named
   assert.match(caddyfile("203.0.113.7", "https://acme-staging-v02.api.letsencrypt.org/directory"), /dir https:\/\/acme-staging-v02/);
