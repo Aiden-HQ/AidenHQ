@@ -1,13 +1,13 @@
 // channel-telegram: the owner's Telegram (spec §3.3.4 channel@1). The owner's chat comes in through the bot (long polling) and
-// goes to the kernel as owner messages; approval cards come from the kernel with this channel's single-use decision tokens;
-// and it is a transport of the owner's router (owner-channel): the kernel sends it one owner message at a time
-// (POST /transport/send, send.ts). This service holds only the bot token and its own kernel token: no control-plane key,
+// goes to the kernel as owner messages; and it is a transport of the owner's router (owner-channel): the kernel sends it one
+// owner message at a time (POST /transport/send, send.ts), an approval card among them, shown with this channel's
+// single-use decision tokens (approvals.ts). This service holds only the bot token and its own kernel token: no control-plane key,
 // no decide key.
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import pino from "pino";
-import { applyButtons, sendBatch, sendOutcomes, syncCards } from "./approvals.js";
+import { applyButtons, forgetGone, sendOutcomes, showCard } from "./approvals.js";
 import { makeChat, startTelegramPoll } from "./chat.js";
 import { quickCommand } from "./commands.js";
 import { kernelClient } from "./kernel.js";
@@ -44,6 +44,10 @@ const cfg: TgConfig & { telegramToken: string; telegramChatId: string } = {
   boardUrl: env("BOARD_LAN_URL"),
 };
 const chat = makeChat(cfg, store, kernel, log);
+const withButtons = async (text: string, markup: unknown) => {
+  const out: { id?: number } = {};
+  return (await postTelegram(cfg, text, markup, undefined, undefined, undefined, out)) && (out.id ?? true);
+};
 
 function authorized(req: IncomingMessage, token = inboundToken): boolean {
   const presented = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
@@ -92,7 +96,9 @@ const http = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
     const m = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-    if (typeof m.text !== "string" || !m.text) return json(res, 400, { error: "send {kind, text, head?, actions?, asks?}" });
+    if (typeof m.text !== "string" || !m.text) return json(res, 400, { error: "send {kind, text, head?, actions?, asks?, card?}" });
+    // An approval card routed here: shown with this chat's own tokens (off when no bot or no paired chat, as any message).
+    if (typeof m.card?.id === "string") return json(res, 200, !cfg.telegramToken || !cfg.telegramChatId ? { sent: false, off: true } : { sent: await showCard(kernel, store, m.card.id, withButtons, (id, text) => editTelegram(cfg, id, text)) });
     return json(res, 200, await transportSend(cfg, store, m));
   } catch (err) {
     log.error({ err: (err as Error).message }, "transport send failed");
@@ -106,26 +112,20 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => http.clo
 if (!cfg.telegramToken) log.warn("TELEGRAM_NOTIFY_BOT_TOKEN not set; the Telegram chat is off (owner messages go to the board and other channels)");
 else {
   if (!cfg.telegramChatId) log.info("no Telegram chat is paired yet: a private message is answered with how to pair");
-  const withButtons = async (text: string, markup: unknown) => {
-    const out: { id?: number } = {};
-    return (await postTelegram(cfg, text, markup, undefined, undefined, undefined, out)) && (out.id ?? true);
-  };
-  // Cards: pending cards and their tokens from the kernel (fresh tokens for all of them once, at start), the list for
-  // Approve all, and each card's outcome.
-  let resync = true;
-  const cards = async () => {
+  // Cards shown here: each one's outcome edits its message, and the tokens of cards no longer pending are forgotten. Cards
+  // themselves arrive only routed (POST /transport/send).
+  const outcomes = async () => {
     if (!cfg.telegramChatId) return; // nothing is taken from the kernel until a chat is paired
     try {
-      const r = await syncCards(kernel, store, withButtons, resync);
-      resync = false;
-      await sendBatch(r.cards, store, withButtons, (id, text) => editTelegram(cfg, id, text)).catch((err) => log.warn({ err: String(err) }, "approval batch list failed"));
+      const r = await kernel.cards();
+      forgetGone(store, r.cards);
       await sendOutcomes(r.finished, store, (id, text) => editTelegram(cfg, id, text), r.ended);
     } catch (err) {
-      log.warn({ err: String(err) }, "approval cards failed");
+      log.warn({ err: String(err) }, "approval outcomes failed");
     }
   };
-  void cards();
-  setInterval(cards, 20_000).unref();
+  void outcomes();
+  setInterval(outcomes, 20_000).unref();
   const whisperUrl = process.env.WHISPER_URL ?? "";
   // A plain message to one chat (pairing's answers, which may go to a chat that isn't the owner's).
   const sendTo = (chatId: string, text: string) =>

@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { buildServer } from "../src/mcp.js";
-import { notify, retry, type Deps, type Message } from "../src/notify.js";
+import { notify, order, retry, type Deps, type Message } from "../src/notify.js";
 import { openStore } from "../src/store.js";
 
 const agent = (id: string) => ({ id, name: id, key: id, assertion: "jwt", roles: [] as string[] });
@@ -159,4 +159,22 @@ describe("notify", () => {
     expect((await client.callTool({ name: "notify", arguments: { kind: "done", text: "hi", "questions:": [] } })).isError).toBe(true);
     expect(sent).toHaveLength(1);
   });
+});
+
+describe("order", () => {
+  const all = ["slack", "channel-telegram", "channel-push", "whatsapp"];
+  it("tries a silent channel last for a decision, even the one the owner last wrote from", () => {
+    expect(order(all, "whatsapp", "decision", new Set(["whatsapp"]))).toEqual(["slack", "channel-telegram", "channel-push", "whatsapp"]);
+  });
+  it("keeps the owner's last channel first for routine messages", () => {
+    expect(order(all, "whatsapp", "fyi", new Set(["whatsapp"]))).toEqual(["whatsapp", "slack", "channel-telegram", "channel-push"]);
+  });
+});
+
+it("a card the kernel queued reaches the transport with its card, the silent channel last", async () => {
+  const sent: { to: string; m: Message }[] = [];
+  const d: Deps = { store: openStore(":memory:"), transports: ["whatsapp", "channel-telegram"], silent: () => new Set(["whatsapp"]), send: async (to, m) => { sent.push({ to, m }); return { sent: true }; } };
+  const card = { id: "k-0123456789abcdef", identifier: "WOR-2", sentence: "Push x.", url: "https://board.example/#/approvals/k-0123456789abcdef" };
+  expect((await notify(d, { kind: "decision", text: "Approval needed · WOR-2: Push x.", dedupe_key: `card:${card.id}:d`, card })).sent).toBe(true);
+  expect(sent).toEqual([{ to: "channel-telegram", m: { kind: "decision", text: "Approval needed · WOR-2: Push x.", card } }]);
 });

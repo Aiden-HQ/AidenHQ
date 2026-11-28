@@ -13,7 +13,9 @@ export interface TgConfig {
 /** What owner-channel sends (its Message): the text as the agent wrote it, and the chat it belongs to. */
 export type Message = { kind: string; text: string; head?: { agent: string; task: string; issue: string }; actions?: string[]; asks?: boolean; answer?: { options: string[]; since: string };
   /** The push test's buttons (the kernel's /v1/notify/test): shown, and a press only answers "Test received". */
-  inert?: string[] };
+  inert?: string[];
+  /** An approval card newly waiting for the owner (main.ts shows it with this chat's tokens). */
+  card?: { id: string; identifier: string; sentence: string; url: string } };
 
 // A reply sent soon after another, with no new message from the owner in between (two wakes answering the same question,
 // "working on it" then "done"), replaces the earlier Telegram message instead of stacking a second one. It goes as a

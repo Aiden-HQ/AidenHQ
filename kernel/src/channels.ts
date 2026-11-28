@@ -15,9 +15,10 @@ import { fail } from "./proxy.ts";
 import { actionOf, type RecDetail, type RecRow, type Records } from "./records.ts";
 import type { Writes } from "./writes.ts";
 import type { SummonDecl, Teammate } from "./summon.ts";
+import type { Notice } from "./notify.ts";
 
 /** config/kernel/modules.json (compile): modules with kernel roles, a privileged entry, a token of their own or a channel. */
-export type ModuleInfo = { label?: string; roles?: string[]; privileged?: string[]; token?: string; channel?: { transport?: string }; settings?: Record<string, unknown>; facts?: Record<string, { subject?: string; reasons?: string[] }>; stages?: StageDecl[]; journeys?: JourneyDecl[]; subscribes?: Record<string, { kinds: string[]; resources: string[] | "*" }>; summon?: SummonDecl };
+export type ModuleInfo = { label?: string; roles?: string[]; privileged?: string[]; token?: string; channel?: { transport?: string; silent?: boolean }; settings?: Record<string, unknown>; facts?: Record<string, { subject?: string; reasons?: string[] }>; stages?: StageDecl[]; journeys?: JourneyDecl[]; subscribes?: Record<string, { kinds: string[]; resources: string[] | "*" }>; summon?: SummonDecl };
 export type ModulesFile = { modules?: Record<string, ModuleInfo>; teammates?: Teammate[]; summon?: { on?: boolean; signature?: string }; owner?: { name?: string; email?: string; timezone?: string }; commit_domain?: string; repos?: { orgs?: string[]; listed?: string[]; fleet_org?: string; review_code?: string; code_review_mandatory?: string[] } };
 export type Api = (method: string, path: string, body?: unknown) => Promise<{ status: number; json: any }>;
 type Log = (msg: string, f?: Record<string, unknown>) => void;
@@ -64,7 +65,8 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
 }) {
   db.exec(`CREATE TABLE IF NOT EXISTS channel_tokens (hash TEXT PRIMARY KEY, card TEXT NOT NULL, digest TEXT NOT NULL, channel TEXT NOT NULL, decision TEXT NOT NULL, created_at TEXT NOT NULL, kind TEXT NOT NULL DEFAULT '', panel INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS channel_tokens_card ON channel_tokens (card, channel);
-    CREATE TABLE IF NOT EXISTS channel_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);`);
+    CREATE TABLE IF NOT EXISTS channel_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS channel_noticed (card TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (card, digest));`);
   const kv = { get: (k: string) => (db.prepare("SELECT v FROM channel_kv WHERE k = ?").get(k) as { v: string } | undefined)?.v, set: (k: string, v: string) => db.prepare("INSERT INTO channel_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(k, v) };
   const ok = async (p: Promise<{ status: number; json: any }>, what: string) => {
     const r = await p;
@@ -203,29 +205,49 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
 
   return {
     /**
-     * The pending cards (Tier 2: the owner's), with fresh tokens on each card not yet issued to this channel (resync: on every
-     * card, burning the channel's earlier ones), and recent outcomes. Tokens of cards no longer pending are burned here.
+     * The pending cards (Tier 2: the owner's) and recent outcomes, without tokens. With `card`: that one card, with fresh tokens
+     * for this channel (its earlier ones for the card burn), unless the channel's decide setting withholds it; 404 once it no
+     * longer waits. Tokens of cards no longer pending are burned here.
      */
-    async cards(module: string, resync = false) {
+    async cards(module: string, card?: string) {
       const m = channelOf(module);
       const { live, finished } = await ownerCards();
       db.prepare(`DELETE FROM channel_tokens WHERE card NOT IN (SELECT value FROM json_each(?))`).run(JSON.stringify(live.map((a) => a.id)));
-      const cards = live.map((a) => {
-        const issued = db.prepare("SELECT 1 FROM channel_tokens WHERE card = ? AND channel = ? AND digest = ?").get(a.id, module, a.digest);
-        let tokens: { approve: string; reject: string } | undefined;
-        // A card the channel's decide setting withholds gets no tokens (it shows it as a link, or not at all).
-        if (!decides(m, { kind: a.action })) db.prepare("DELETE FROM channel_tokens WHERE card = ? AND channel = ?").run(a.id, module);
-        else if (!issued || resync) {
-          db.prepare("DELETE FROM channel_tokens WHERE card = ? AND channel = ?").run(a.id, module);
-          tokens = mint(a.id, a.digest, module, String(a.action ?? ""));
-        }
-        return { id: a.id, identifier: a.identifier, kind: a.action, tier: a.tier, digest: a.digest, sentence: a.sentence, changes: a.changes, reads: a.reads, cost: a.cost,
-          requestedBy: a.requestedBy, replaced: Boolean(a.replaced), ...(a.reason ? { reason: a.reason } : {}), ...(a.review ? { review: a.review } : {}), ...(tokens ? { tokens } : {}) };
-      });
+      const view = (a: (typeof live)[number], tokens?: { approve: string; reject: string }) => ({ id: a.id, identifier: a.identifier, kind: a.action, tier: a.tier, digest: a.digest, sentence: a.sentence, changes: a.changes, reads: a.reads, cost: a.cost,
+        requestedBy: a.requestedBy, replaced: Boolean(a.replaced), ...(a.reason ? { reason: a.reason } : {}), ...(a.review ? { review: a.review } : {}), ...(tokens ? { tokens } : {}) });
+      if (card !== undefined) {
+        const a = live.find((x) => x.id === card);
+        if (!a) throw fail(404, "not_found", "that card no longer waits for the owner");
+        db.prepare("DELETE FROM channel_tokens WHERE card = ? AND channel = ?").run(a.id, module);
+        // A card the channel's decide setting withholds gets no tokens (it shows it as a link).
+        return { cards: [view(a, decides(m, { kind: a.action }) ? mint(a.id, a.digest, module, String(a.action ?? "")) : undefined)] };
+      }
       // Owner cards that ended without running (rejected anywhere, replaced or expired): a channel edits the message it sent for them.
       const ended = records.list(["rejected", "stale", "cancelled"], 50, { reviewed: true, light: true }).filter((r) => r.tier === 2).map((r) => ({ id: r.id, identifier: r.identifier ?? r.task, state: r.state }));
-      return { cards, finished: finished.map((a) => ({ id: a.id, identifier: a.identifier, state: a.state, outcome: a.outcome ?? null, outcomeText: a.outcomeText ?? null, sentence: a.sentence })), ended };
+      return { cards: live.map((a) => view(a)), finished: finished.map((a) => ({ id: a.id, identifier: a.identifier, state: a.state, outcome: a.outcome ?? null, outcomeText: a.outcomeText ?? null, sentence: a.sentence })), ended };
     },
+
+    /**
+     * One `decision` owner message per card newly waiting for the owner (Tier 2), for the owner's router to route once: kept by
+     * card and digest, so a card is announced once and a changed one again. The cards already waiting when this first runs
+     * are taken as announced (a channel showed them before cards were routed).
+     */
+    notices(url: (id: string) => string): Notice[] {
+      const live = records.list(["owner"], 200).reverse();
+      db.prepare("DELETE FROM channel_noticed WHERE card NOT IN (SELECT value FROM json_each(?))").run(JSON.stringify(live.map((r) => r.id)));
+      const seeding = !kv.get("card_notices");
+      if (seeding) kv.set("card_notices", "1");
+      const mark = db.prepare("INSERT OR IGNORE INTO channel_noticed (card, digest) VALUES (?, ?)");
+      return live.flatMap((r) => {
+        if (!mark.run(r.id, r.digest).changes || seeding) return [];
+        const identifier = r.identifier ?? r.task;
+        const sentence = r.card.sentence.slice(0, 1000);
+        return [{ kind: "decision" as const, text: `Approval needed · ${identifier}: ${sentence}\nDecide it: ${url(r.id)}`, dedupe_key: `card:${r.id}:${r.digest}`, card: { id: r.id, identifier, sentence, url: url(r.id) } }];
+      });
+    },
+
+    /** Whether a card still waits for the owner. */
+    pending: (id: string) => KERNEL_ID.test(id) && records.get(id)?.state === "owner",
 
     decideCard,
 

@@ -1,8 +1,10 @@
-// Approvals in Telegram (spec §5.5): the kernel sends this channel each pending card once with two single-use decision
-// tokens (approve, reject) bound to the card's digest and this channel. They are kept here (this service's store) and never
-// leave it: a card's buttons carry random callback ids that map to the card and decision, and the token is looked up on the
-// press. An exact typed reply ("apply WOR-184") decides the one card held for that task; Approve all decides each listed card
-// on its own, with its own token. A card the kernel sent no tokens for comes as text with a pointer to the board. Only the owner chat reaches here (the poll checks the chat id).
+// Approvals in Telegram (spec §5.5): owner-channel routes each card newly waiting for the owner to one channel; when that is
+// this one, it fetches the card's two single-use decision tokens (approve, reject), bound to the card's digest and this
+// channel (GET /v1/channel/cards?card=<id>). They are kept here (this service's store) and never leave it: a card's buttons
+// carry random callback ids that map to the card and decision, and the token is looked up on the press. An exact typed reply
+// ("apply WOR-184") decides the one card waiting on that task, shown here, with tokens fetched for it then; Approve all decides
+// each listed card on its own, with its own token. A card the kernel sent no tokens for comes as text with a pointer to the
+// board. Only the owner chat reaches here (the poll checks the chat id).
 import { randomBytes } from "node:crypto";
 import type { Card, Decided, Ended, Finished, Kernel } from "./kernel.js";
 import type { Store } from "./store.js";
@@ -52,11 +54,11 @@ function button(store: Kv, text: string, ids: string[], decision: "approve" | "r
 export const cardButtons = (store: Kv, id: string) => ({ inline_keyboard: [[button(store, "Approve", [id], "approve"), button(store, "Reject", [id], "reject")]] });
 
 /**
- * /waiting's Apply buttons: one per task whose single pending card was sent here and is decidable here, bound to that card's id
+ * /waiting's Apply buttons: one per task whose single pending card was shown here and is decidable here, bound to that card's id
  * (a press decides that card with its own token, and is refused once it is no longer pending). A task with no such card gets none.
  */
 export async function applyButtons(kernel: Pick<Kernel, "cards">, store: Kv, tasks: string[]): Promise<{ inline_keyboard: { text: string; callback_data: string }[][] } | undefined> {
-  const { cards } = await syncCards(kernel, store, async () => false);
+  const { cards } = await kernel.cards();
   const rows = tasks.flatMap((task) => {
     const open = cards.filter((c) => c.identifier === task && held(store, c.id));
     return open.length === 1 && store.getKv(`card:${open[0]!.id}`) ? [[button(store, `Apply ${task}`, [open[0]!.id], "approve")]] : [];
@@ -77,27 +79,39 @@ export function approvalPress(update: unknown, ownerChatId: string, store: Kv): 
   return { ids, decision, chatId, messageId: Number(cb.message?.message_id), cb: cb.data };
 }
 
+/** Keeps a card's tokens as the kernel sent them (none: the channel's decide setting keeps it for the board). */
+function keep(store: Kv, c: Card): void {
+  if (!c.tokens) return void store.setKv(`tok:${c.id}`, "");
+  store.setKv(`tok:${c.id}`, JSON.stringify({ ...c.tokens, identifier: c.identifier, replaced: c.replaced } satisfies Held));
+  const ids = JSON.parse(store.getKv("held") ?? "[]") as string[];
+  if (!ids.includes(c.id)) store.setKv("held", JSON.stringify([...ids, c.id]));
+}
+
+/** Forgets the tokens of cards no longer pending (the outcome poll). */
+export function forgetGone(store: Kv, pending: Card[]): void {
+  const now = new Set(pending.map((c) => c.id));
+  const ids = JSON.parse(store.getKv("held") ?? "[]") as string[];
+  for (const id of ids) if (!now.has(id)) store.setKv(`tok:${id}`, "");
+  store.setKv("held", JSON.stringify(ids.filter((id) => now.has(id))));
+}
+
 /**
- * Takes the pending cards from the kernel: keeps the tokens of cards new to this channel, forgets the ones no longer pending,
- * and sends a card for each one not sent yet (a replaced request is a new card). Returns the pending cards and outcomes.
+ * A card owner-channel routed here (its message's `card`): shown once, with fresh tokens for this chat (fetched by its id) as
+ * its buttons, or as a pointer to the board when this chat's decide setting keeps it there. A card that no longer waits is
+ * answered as sent: there is nothing to show. Then the Approve-all list, when 2 or more cards shown here wait.
  */
-export async function syncCards(kernel: Pick<Kernel, "cards">, store: Kv, send: (text: string, markup: unknown) => Promise<boolean | number>, resync = false): Promise<{ cards: Card[]; finished: Finished[]; ended: Ended[] }> {
-  const r = await kernel.cards(resync);
-  for (const c of r.cards) if (c.tokens) store.setKv(`tok:${c.id}`, JSON.stringify({ ...c.tokens, identifier: c.identifier, replaced: c.replaced } satisfies Held));
-  const now = new Set(r.cards.map((c) => c.id));
-  for (const id of JSON.parse(store.getKv("held") ?? "[]") as string[]) if (!now.has(id)) store.setKv(`tok:${id}`, "");
-  store.setKv("held", JSON.stringify([...now]));
-  for (const c of r.cards) {
-    if (store.getKv(`card:${c.id}`)) continue;
-    const h = held(store, c.id);
-    const can = Boolean(h);
-    const sent = await send(cardText(c, can), can ? cardButtons(store, c.id) : undefined);
-    if (sent) {
-      store.setKv(`card:${c.id}`, String(Date.now()));
-      if (typeof sent === "number") store.setKv(`cardmsg:${c.id}`, String(sent)); // so the outcome can edit the card itself
-    }
-  }
-  return r;
+export async function showCard(kernel: Pick<Kernel, "card" | "cards">, store: Kv, id: string, send: (text: string, markup: unknown) => Promise<boolean | number>, edit?: (messageId: number, text: string) => Promise<unknown>): Promise<boolean> {
+  if (store.getKv(`card:${id}`)) return true;
+  const c = await kernel.card(id);
+  if (!c) return true;
+  keep(store, c);
+  const sent = await send(cardText(c, Boolean(c.tokens)), c.tokens ? cardButtons(store, c.id) : undefined);
+  if (!sent) return false;
+  store.setKv(`card:${c.id}`, String(Date.now()));
+  if (typeof sent === "number") store.setKv(`cardmsg:${c.id}`, String(sent)); // so the outcome can edit the card itself
+  const { cards } = await kernel.cards().catch(() => ({ cards: [] as Card[] }));
+  await sendBatch(cards, store, send, edit).catch(() => false);
+  return true;
 }
 
 /** One card decided with its own token: the kernel checks the token, the card's digest and that it still waits. */
@@ -110,20 +124,22 @@ export async function decideCard(kernel: Pick<Kernel, "decide">, store: Kv, id: 
 }
 
 /**
- * An exact typed reply: the one card held for that task (sent here, decidable here). Approving a request that replaced an
- * earlier one needs a tap on its own card; rejecting is always allowed.
+ * An exact typed reply: the one card waiting on that task, shown in this chat, decided with tokens fetched for it now.
+ * Approving a request that replaced an earlier one needs a tap on its own card; rejecting is always allowed.
  */
-export async function decideByReply(kernel: Pick<Kernel, "decide" | "cards">, store: Kv, task: string, decision: "approve" | "reject", sender: string): Promise<Decided> {
-  const { cards } = await syncCards(kernel, store, async () => false);
-  const open = cards.filter((c) => c.identifier === task && held(store, c.id));
-  if (!open.length) {
-    const unseen = cards.some((c) => c.identifier === task && !store.getKv(`card:${c.id}`));
-    return { ok: false, reason: unseen ? `the card for ${task} hasn't reached you yet. Read it when it arrives, then tap Approve` : `nothing on ${task} is waiting for your decision here` };
-  }
-  if (open.some((c) => !store.getKv(`card:${c.id}`))) return { ok: false, reason: `the card for ${task} hasn't reached you yet. Read it when it arrives, then tap Approve` };
+export async function decideByReply(kernel: Pick<Kernel, "decide" | "cards" | "card">, store: Kv, task: string, decision: "approve" | "reject", sender: string): Promise<Decided> {
+  const { cards } = await kernel.cards();
+  const open = cards.filter((c) => c.identifier === task);
+  if (!open.length) return { ok: false, reason: `nothing on ${task} is waiting for your decision` };
   if (open.length > 1) return { ok: false, reason: `several approvals wait on ${task}; tap the one you mean` };
-  if (decision === "approve" && open[0]!.replaced) return { ok: false, reason: `the request on ${task} changed after it was first shown; look at the new card and tap Approve there` };
-  return decideCard(kernel, store, open[0]!.id, decision, sender, true);
+  const c = open[0]!;
+  if (!store.getKv(`card:${c.id}`)) return { ok: false, reason: `the card for ${task} wasn't sent to this chat: decide it where it reached you, or on the board` };
+  if (decision === "approve" && c.replaced) return { ok: false, reason: `the request on ${task} changed after it was first shown; look at the new card and tap Approve there` };
+  const fresh = await kernel.card(c.id);
+  if (!fresh) return { ok: false, reason: `nothing on ${task} is waiting for your decision` };
+  keep(store, fresh);
+  if (!fresh.tokens) return { ok: false, reason: `this chat's decide setting keeps ${task} for the board` };
+  return decideCard(kernel, store, c.id, decision, sender, true);
 }
 
 /** Approve all / Reject all: each listed card decided on its own, with its own token. Returns the line the owner reads. */

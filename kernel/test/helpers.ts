@@ -151,7 +151,7 @@ export async function kernel(t, { agents = {}, grants = {}, settings = {}, conne
     const i = agentPosts.findIndex((p) => p.job === job);
     return { id: `ac-${(i >= 0 ? i : agentPosts.push({ agent, task, job, body }) - 1) + 1}` };
   } });
-  const notify = createNotify({ db: records.db, modules: modulesFile, secret, resolver: createResolver(), testHosts: true });
+  const notify = createNotify({ db: records.db, modules: modulesFile, secret, resolver: createResolver(), testHosts: true, pending: channels.pending, extra: () => channels.notices((id) => `https://board.example/#/approvals/${id}`) });
   let taskStates, wakes;
   if (connect) {
     const facts = openFacts(records.db);

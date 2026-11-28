@@ -276,9 +276,7 @@ function AutonomyPage({ data, card }: { data: SettingsData; card: React.ReactNod
   );
 }
 
-const TRANSPORT_NAMES: Record<string, string> = { slack: "Slack", "channel-telegram": "Telegram" };
-// Which key of a channel module's health says a transport has its tokens (channel-telegram: telegram; channel-slack: slack).
-const TRANSPORT_HEALTH: Record<string, string> = { slack: "slack", "channel-telegram": "telegram" };
+const TRANSPORT_NAMES: Record<string, string> = { slack: "Slack", "channel-telegram": "Telegram", "channel-push": "Phone app", whatsapp: "WhatsApp" };
 const transportName = (id: string) => TRANSPORT_NAMES[id] ?? id.replace(/^channel-/, "").replace(/^./, (c) => c.toUpperCase());
 
 /** The channels a message tries, in order: move one up or down, take one out, add one back. */
@@ -307,10 +305,11 @@ function OrderControl({ value, set, candidates, ready }: { value: string[]; set:
 }
 
 function NotificationsPage({ rows, all, conns }: { rows: SettingRow[]; all: SettingRow[]; conns: ConnectionsData | null }) {
-  // Each channel module's health says which of its channels have tokens (channel-telegram: telegram, voice; channel-slack: slack).
-  const probes = (conns?.connections ?? []).filter((c) => c.name === "telegram" || c.name === "slack_live").map((c) => c.probe?.channels).filter(Boolean);
+  // Each channel module's health says which of its channels are set up, by channel id (the module name minus `channel-`:
+  // channel-telegram: telegram, voice; slack: slack).
+  const probes = (conns?.connections ?? []).map((c) => c.probe?.channels).filter(Boolean);
   const channels = probes.length ? (Object.assign({}, ...probes) as Record<string, boolean>) : undefined;
-  const ready = (id: string) => (channels ? Boolean(channels[TRANSPORT_HEALTH[id] ?? id]) : undefined);
+  const ready = (id: string) => (channels ? Boolean(channels[id.replace(/^channel-/, "")]) : undefined);
   const [perm, setPerm] = useState(() => (notificationsSupported() ? Notification.permission : "unsupported"));
   const transports = rows.find((r) => r.key === "notify_transports");
   const candidates = [...new Set([...[transports?.default].flat(), ...[transports?.value].flat()].filter((x): x is string => typeof x === "string"))];
