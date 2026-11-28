@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { SignInRequired, api } from "./api";
 import { SkeletonLines } from "./Skeleton";
 import { cronText } from "./settings-format";
+import { clockOpts } from "./util";
 import type { ScheduledRow } from "./types";
 import { EmptyState, Field, Input, PageHeader, Tag } from "./ui";
 import { usePoll } from "./settings-ui";
@@ -15,7 +16,7 @@ import "./modules.css";
 import "./library.css";
 
 export const wordsOf = (r: ScheduledRow) => r.words ?? (r.crons ?? []).map(cronText).join(" and ");
-const at = (iso: string) => new Date(iso).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const at = (iso: string) => new Date(iso).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", ...clockOpts() });
 const ago = (iso: string) => {
   const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60_000));
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 48 * 60 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;

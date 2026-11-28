@@ -1274,6 +1274,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
 
   // The tasks bridge (agents' tools, with the agent's own credential) and the runner (its key), behind the internal token.
   const internal: typeof routes = [
+    // Aiden's `fleet_catalog` library section reads the same rows the Library page does.
+    { method: "GET", path: /^\/internal\/library$/, handle: async (_m, _b, _u, req) => (await requireAgentTool(req, "fleet_catalog"), { library: await libraryRows() }) },
     // Fleet tools of the Chief of Staff: the kernel's caller assertion names the caller, who must be the CoS.
     // The status read also takes fleet-read (the Fleet Steward).
     { method: "POST", path: /^\/internal\/fleet\/status$/, handle: async (_m, body, _u, req) => fleetCall(req, async (pc) => {
@@ -1565,11 +1567,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const byId = new Map(live.filter((x) => x.status !== "archived").map((x) => [x.id, x]));
     const idOf = new Map(Object.entries(routineKeys()).map(([id, key]) => [key, id]));
     const routinesOf = new Map((catalog as unknown as { name: string; marketplace?: string; routines?: string[] }[]).map((m) => [moduleId(m), m.routines ?? []]));
-    const jobs = new Map<string, Promise<AgentJob[]>>();
+    const jobs = new Map<string, Promise<AgentJob[] | null>>();
     const jobsOf = (agentKey: string) => {
       const id = agents.find((a) => a.metadata?.setupKey === `aidenhq:${agentKey}`)?.id;
-      if (!id) return Promise.resolve([]);
-      if (!jobs.has(id)) jobs.set(id, work.agent(id).catch(() => []));
+      if (!id) return Promise.resolve(null);
+      if (!jobs.has(id)) jobs.set(id, work.agent(id).catch(() => null));
       return jobs.get(id)!;
     };
     // Whether each need is connected now is the Library's own reading of it: a failed run offers to repair the one that isn't.
@@ -1580,13 +1582,14 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           const live1 = byId.get(idOf.get(key) ?? "");
           if (!spec || !live1) return null;
           const needs: LibraryNeed[] = await Promise.all((r.needs ?? []).map(async (n) => ({ ...n, ...(await flowTitle(n.module).then((title) => (title ? { title } : {}))) })));
-          const list = (await jobsOf(spec.agent ?? "")).filter((j) => j.routine === key);
+          // The kernel's runs unread: no result is shown, rather than a guess from the trigger alone.
+          const list = (await jobsOf(spec.agent ?? ""))?.filter((j) => j.routine === key);
           return {
             id: live1.id, kind: "recipe", title: r.name, ref: key, routine: live1.id,
             crons: (spec.schedules ?? []).map((x) => x.cron ?? "").filter(Boolean),
             timezone: spec.schedules?.[0]?.timezone ?? null,
             nextRunAt: nextRunOf(live1) ?? null, paused: live1.status === "paused",
-            last: lastOf({ triggeredAt: live1.lastTriggeredAt, jobs: list, needs }),
+            last: list ? lastOf({ triggeredAt: live1.lastTriggeredAt, jobs: list, needs }) : null,
           };
         }),
       ),
@@ -1599,7 +1602,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const v = recurringView(rec, r, timeFormat());
         const trigger = r.triggers?.find((t) => t.kind === "schedule" && t.label === "repeats");
         // A repeat's run is a task the routine files; the kernel ties no outcome to it, so only that it ran.
-        return { id: r.id, kind: "repeat", title: r.title.replace(ROUTINE_PREFIX, ""), ref: issue.identifier, routine: r.id, words: v.summary, timezone: trigger?.timezone ?? null, nextRunAt: nextRunOf(r) ?? null, paused: v.paused, last: r.lastTriggeredAt ? { at: r.lastTriggeredAt, ok: null, summary: "Ran" } : null };
+        return { id: r.id, kind: "repeat", title: issue.title, ref: issue.identifier, routine: r.id, words: v.summary, timezone: trigger?.timezone ?? null, nextRunAt: nextRunOf(r) ?? null, paused: v.paused, last: r.lastTriggeredAt ? { at: r.lastTriggeredAt, ok: null, summary: "Ran" } : null };
       }),
     );
     return [...recipes, ...repeats].filter((x): x is ScheduledRow => x !== null).sort((a, b) => Number(a.paused) - Number(b.paused) || (a.nextRunAt ?? "9").localeCompare(b.nextRunAt ?? "9"));
@@ -2422,8 +2425,6 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // Browse, marketplaces and an agent's grants (lane E, src/marketplace.ts), read from the compiled catalog and config.
     { method: "GET", path: /^\/api\/modules\/browse$/, handle: async (_m, _b, url) => browseModules(readSources(settingsFiles()).catalog, url.searchParams.get("q") ?? "", url.searchParams.get("kind") ?? "") },
     { method: "GET", path: /^\/api\/scheduled$/, handle: async () => ({ scheduled: await scheduledData() }) },
-    // Aiden's `fleet_catalog` library section reads the same rows the Library page does.
-    { method: "GET", path: /^\/internal\/library$/, handle: async (_m, _b, _u, req) => (await requireAgentTool(req, "fleet_catalog"), { library: await libraryRows() }) },
     { method: "GET", path: /^\/api\/marketplaces$/, handle: async () => marketplacesOf(readSources(settingsFiles()).catalog, resolveCommit) },
     // The commit a marketplace would be pinned at (the newest 7+ days old), for the owner to see before filing add or update.
     { method: "POST", path: /^\/api\/marketplaces\/resolve$/, handle: async (_m, body) => resolveCommit(parse(z.object({ repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/) }).strict(), body).repo).catch((e) => Promise.reject(e instanceof CommitUnreadable ? new HttpError(422, e.message) : e)) },

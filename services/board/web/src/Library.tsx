@@ -67,7 +67,14 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
   const load = useCallback(() => void api.browse("", "").then((r) => (setRows(r.modules), setError("")), fail), [fail]);
   useEffect(load, [load]);
   // A link's entry opens its dialog, and again when the link changes.
-  useEffect(() => setOpen(entry ?? null), [entry]);
+  // Coming back from Connect (the link's entry changes) reads the catalog again: the connection is up now.
+  useEffect(() => (setOpen(entry ?? null), load()), [entry, load]);
+  // Setup opens over this page: the dialog steps aside so the setup's controls work.
+  useEffect(() => {
+    const away = () => location.hash.startsWith("#/setup/") && setOpen(null);
+    window.addEventListener("hashchange", away);
+    return () => window.removeEventListener("hashchange", away);
+  }, []);
   const stages = useMemo(() => new Map((rows ?? []).map((m) => [m.id, stageOf(m, local[m.id])] as const)), [rows, local]);
   // While an install is under way the page follows it.
   const busy = [...stages.values()].some((s) => s && STAGE_TONE[s.state] === "working");
@@ -213,8 +220,11 @@ export function sourceLink(t: LibraryPlan["tuple"]): string | undefined {
 
 type PlanState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; plan: LibraryPlan };
 
-function InstallDialog({ m, stage, onClose, onFiled, onSignIn }: { m: BrowseModule; stage?: Install; onClose: () => void; onFiled: (identifier: string) => void; onSignIn: () => void }) {
+function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: BrowseModule; stage?: Install; onClose: () => void; onFiled: (identifier: string) => void; onSignIn: () => void }) {
   const title = useNeedTitle();
+  // After a failed install the owner can try again: a fresh plan, read and confirmed again.
+  const [retrying, setRetrying] = useState(false);
+  const stage = retrying ? undefined : shown;
   const [state, setState] = useState<PlanState>({ kind: "loading" });
   const [ticked, setTicked] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
@@ -260,7 +270,7 @@ function InstallDialog({ m, stage, onClose, onFiled, onSignIn }: { m: BrowseModu
   };
   const when = whenOf(m);
   return (
-    <Dialog open onClose={onClose} title={`${m.installed || stage ? "" : "Install "}${titleOf(m.name)}`} wide actions={<Footer m={m} stage={stage} busy={busy} ready={ready} missing={missing[0]} title={title} onClose={onClose} install={install} />}>
+    <Dialog open onClose={onClose} title={`${m.installed || stage ? "" : "Install "}${titleOf(m.name)}`} wide actions={<Footer m={m} stage={stage} onRetry={shown?.state === "failed" && !retrying ? () => setRetrying(true) : undefined} busy={busy} ready={ready} missing={missing[0]} title={title} onClose={onClose} install={install} />}>
       <div className="lib-dialog">
         <div className="lib-dialog-meta">
           <Tag tone={TIER_TONE[m.tier]}>{TIER_WORD[m.tier]}</Tag>
@@ -329,8 +339,8 @@ function InstallDialog({ m, stage, onClose, onFiled, onSignIn }: { m: BrowseModu
   );
 }
 
-function Footer({ m, stage, busy, ready, missing, title, onClose, install }: { m: BrowseModule; stage?: Install; busy: boolean; ready: boolean; missing?: LibraryNeed; title: (n: LibraryNeed) => string; onClose: () => void; install: () => void }) {
-  if (stage || m.installed) return <button className="btn primary" autoFocus onClick={onClose}>{stage && STAGE_TONE[stage.state] === "working" ? "Close: it keeps going" : "Done"}</button>;
+function Footer({ m, stage, onRetry, busy, ready, missing, title, onClose, install }: { m: BrowseModule; stage?: Install; onRetry?: () => void; busy: boolean; ready: boolean; missing?: LibraryNeed; title: (n: LibraryNeed) => string; onClose: () => void; install: () => void }) {
+  if (stage || m.installed) return <>{onRetry && <button className="btn" onClick={onRetry}>Try again</button>}<button className="btn primary" autoFocus onClick={onClose}>{stage && STAGE_TONE[stage.state] === "working" ? "Close: it keeps going" : "Done"}</button></>;
   return (
     <>
       <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>

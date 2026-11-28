@@ -2078,15 +2078,18 @@ function hireable(st: Json): { teammates: Json[]; modules: Json[] } {
 function libraryOf(rows: Json[]): Json[] {
   const foreign = (r: Json) => r.tier !== "official";
   const text = (r: Json, v: unknown) => (foreign(r) ? fence(String(v ?? ""), `library:${r.marketplace ?? "library"}`) : String(v ?? ""));
-  return rows
+  const listed = rows
     .map((r) => ({
       id: r.id, name: r.name, kind: r.kind, tier: r.tier, installed: Boolean(r.installed),
       summary: text(r, r.description), ...(r.sample ? { sample: text(r, r.sample) } : {}), ...(r.author ? { author: text(r, r.author) } : {}),
-      needs: (Array.isArray(r.needs) ? r.needs : []).map((n: Json) => ({ name: n.name, optional: Boolean(n.optional), connected: Boolean(n.connected) })),
+      needs: (Array.isArray(r.needs) ? r.needs : []).map((n: Json) => ({ module: n.module, optional: Boolean(n.optional), connected: Boolean(n.connected) })),
       ...(foreign(r) ? { untrusted: true } : {}),
     }))
     .sort((a, b) => Number(b.kind === "recipe") - Number(a.kind === "recipe"));
+  // A reply the engine would cut is bounded here instead: whole entries, with how many are left (a `query` finds the rest).
+  return listed.length > LIBRARY_MAX ? [...listed.slice(0, LIBRARY_MAX), { note: `${listed.length - LIBRARY_MAX} more entries: use \`query\` to find them` }] : listed;
 }
+const LIBRARY_MAX = 60;
 
 Object.assign(TOOLS, {
   fleet_status: {
@@ -2173,12 +2176,13 @@ Object.assign(TOOLS, {
         out.apps = { note: "apps-mcp is not reachable" };
       }
       const { teammates, modules } = hireable(out.static);
-      // The board's live projection, read only when asked for: the other sections are the static catalog's.
-      const library = !section || section === "library" ? await boardApi("/internal/library").then((r) => libraryOf(Array.isArray(r?.library) ? r.library : []), () => ({ note: "the board's library is not reachable" })) : [];
+      // The board's live projection (the other sections are the static catalog's).
+      const library = section === "library" ? await boardApi("/internal/library").then((r) => libraryOf(Array.isArray(r?.library) ? r.library : []), () => ({ note: "the board's library is not reachable" })) : [];
       const all: Args = { agents: out.static.agents, mcp_servers: out.static.mcp_servers, apps: out.apps, teammates, modules, library };
       const q = String(query ?? "").trim().toLowerCase();
       const keep = (v: Json) => (!q || !Array.isArray(v) ? v : v.filter((x) => JSON.stringify(x).toLowerCase().includes(q)));
-      const sections = section ? [section] : Object.keys(all);
+      // The library's rows are read only when asked for (section: "library"): they are the long part of the catalog.
+      const sections = section ? [section] : Object.keys(all).filter((k) => k !== "library");
       return Object.fromEntries(sections.map((k) => [k, keep(all[k])]));
     },
   },
