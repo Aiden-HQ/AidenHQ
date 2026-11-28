@@ -11,7 +11,8 @@ export interface Vapid { publicKey: string; privateKey: string; subject: string 
 export type Push = (sub: Subscription, body: string, o: { ttl: number; urgency: "high" | "normal" }) => Promise<unknown>;
 
 export const TTL_SECONDS = 86400;
-export const webPush = (v: Vapid): Push => (sub, body, o) => webpush.sendNotification(sub, body, { vapidDetails: v, TTL: o.ttl, urgency: o.urgency });
+const PUSH_TIMEOUT_MS = 10_000; // each device, so one slow push service never holds the rest past the router's 30 s
+export const webPush = (v: Vapid): Push => (sub, body, o) => webpush.sendNotification(sub, body, { vapidDetails: v, TTL: o.ttl, urgency: o.urgency, timeout: PUSH_TIMEOUT_MS });
 
 // The badge is the Needs-you count; a read that fails keeps the last count rather than clearing the phone's badge.
 let lastBadge = 0;
@@ -34,17 +35,19 @@ export async function transportSend(store: Store, kernel: Pick<Kernel, "card" | 
   if (!payload) return { sent: false };
   const body = JSON.stringify(payload);
   const urgency = m.kind === "decision" || m.kind === "alert" ? "high" : "normal";
-  let sent = false;
-  for (const { id, sub } of subs) {
+  // Every device at once: each answer is its own (a 404 or 410 deletes that device).
+  const results = await Promise.all(subs.map(async ({ id, sub }) => {
     try {
       await push(sub, body, { ttl: TTL_SECONDS, urgency });
       store.markOk(id);
-      sent = true;
+      return true;
     } catch (err) {
       const status = (err as { statusCode?: number }).statusCode;
       if (status === 404 || status === 410) store.removeDevice(id);
       else log("push failed", { status, err: (err as Error).message });
+      return false;
     }
-  }
+  }));
+  const sent = results.some(Boolean);
   return { sent };
 }

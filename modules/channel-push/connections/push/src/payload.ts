@@ -17,6 +17,7 @@ const SILENT = new Set(["done", "fyi", "digest"]);
 const TITLES: Record<string, string> = { alert: "Needs you now", decision: "Needs you", done: "Done", fyi: "FYI", digest: "Digest" };
 const size = (p: Payload) => Buffer.byteLength(JSON.stringify(p), "utf8");
 /** Markdown as plain notification text: links keep their words, emphasis marks go, runs of space collapse. */
+// (a card's sentence is never changed: it sits beside the buttons that act on exactly what it names)
 const plain = (s: string) => s.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
 const clip = (s: string, n: number) => { const a = Array.from(s); return a.length > n ? `${a.slice(0, n - 1).join("")}…` : s; };
 
@@ -26,7 +27,7 @@ export function build(m: Message, badge: number, tokens?: Tokens): Payload | nul
   if (m.card) {
     const url = `/#/approvals/${m.card.id}`;
     const base = { url, tag: `card:${m.card.id}`, silent, badge };
-    const full: Payload = { title: `${m.card.identifier}: approval needed`, body: plain(m.card.sentence), ...base,
+    const full: Payload = { title: `${m.card.identifier}: approval needed`, body: m.card.sentence, ...base,
       ...(tokens ? { actions: [{ action: "approve", title: "Approve" }, { action: "reject", title: "Reject" }], tokens } : {}) };
     if (size(full) <= MAX_BYTES) return full;
     return { title: "A request needs you", body: "Open it to read and decide.", ...base };
