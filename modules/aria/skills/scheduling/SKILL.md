@@ -51,7 +51,7 @@ Code does the date math, the model the judgement: use the tool with the least gu
 - Book the top slot. If it falls in someone's stretch window, the confirmation may say so politely ("early for you, I know;
   happy to move it"). Show each person the time in their own zone.
 - Colleagues' free/busy is visible once Google is connected with the free/busy scope. When `attendee_freebusy` or a person's
-  freebusy state is `not_granted`, tell the owner once, in one line, that colleagues' calendars are not visible yet (the
+  freebusy state is `not_granted`, tell the owner once, in a line, that colleagues' calendars are not visible yet (the
   free/busy permission is missing), then carry on.
 - `window_start` and `window_end` carry an explicit UTC offset (`2026-12-01T09:00:00+01:00`) and span at most 62 days.
 - Never do date arithmetic in your head ("next Thursday plus two"): use the tool's timestamps, or ask with a wider window.
@@ -74,9 +74,9 @@ Code does the date math, the model the judgement: use the tool with the least gu
   retry makes one event. Look for the event you already made before making another.
 - Create and move refuse a taken time; `allow_conflict` is only for a double booking the owner asked for. A move passes the
   `etag` from `calendar_list_events` or `calendar_get_event` and is refused if the event changed since: read it again and
-  decide afresh. Report a refused time as a conflict, never override it.
-- Give every booked meeting a real title and a line on what it is about. A change within 8 hours of the start is also
-  told to the other attendees in the same conversation.
+  decide afresh. Report a refused time as a conflict.
+- Give every booked meeting a real title and a line on its purpose. In a conversation you were summoned into, a
+  change within 8 hours of the start is also told to the other attendees there.
 - A request about an existing meeting is never booked as a new one: change it when the owner organises it, otherwise say who
   organises it (who can move it).
 
