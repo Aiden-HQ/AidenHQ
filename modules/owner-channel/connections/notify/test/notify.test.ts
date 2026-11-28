@@ -25,6 +25,17 @@ function world(up: Record<string, "up" | "down" | "off"> = { "slack": "up", "cha
 }
 
 describe("notify", () => {
+  it("a summoned job (its verified task) sends nothing to the owner's channels, with or without a task argument", async () => {
+    const { d, sent } = world();
+    d.summoned = async (task) => task === "t-summoned";
+    for (const a of [{ kind: "fyi" as const, text: "Reply filed, awaiting review." }, { kind: "fyi" as const, text: "Done.", task: "WOR-1" }]) {
+      const r = await notify(d, a, { ...agent("aiden"), task: "t-summoned" });
+      expect(r.sent).toBe(false);
+      expect(r.note).toMatch(/conversation_reply/);
+    }
+    expect(sent).toEqual([]);
+    expect((await notify(d, { kind: "alert", text: "Other work." }, { ...agent("aiden"), task: "t-other" })).sent).toBe(true);
+  });
   it("a job's reply the kernel relays goes once, only to the channel the owner wrote from, headed by its agent; never re-posted", async () => {
     const { d, sent, posted } = world();
     const relay = { via: "telegram" as const, agentName: "Aiden", issueId: "i-1" };

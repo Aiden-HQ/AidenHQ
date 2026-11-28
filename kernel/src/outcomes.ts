@@ -15,7 +15,7 @@ import { createOnce } from "./once.ts";
 import { wrote } from "./cplimit.ts";
 import { signature } from "../../services/paperclip-events/sign.js";
 import { heldRoles } from "./identity.ts";
-import { sanitizeReply } from "../sdk/src/model-text.ts";
+import { sanitizeReply, silentReply } from "../sdk/src/model-text.ts";
 
 const PLUGIN = "aidenhq.events";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -108,7 +108,8 @@ export function createOutcomes({ db, plugin, delegates, finish, relay, facts, ag
     // markup at the back) never reaches the comment or the owner's channel. The sanitized body is the one `once` keys, posts
     // and relays, so a retry reads the same reply the first call did.
     if (typeof req.body !== "string") throw new OutcomeError(400, "bad-request", "send {kind, body}");
-    const body = req.kind === "reply" ? sanitizeReply(req.body) : req.body;
+    // A reply ending in a NO_REPLY line is the run's note: posted on the task without the sentinel, never relayed to a channel.
+    const { text: body, silent } = req.kind === "reply" ? silentReply(sanitizeReply(req.body)) : { text: req.body, silent: false };
     // Only model-format markup leaves a reply with no words: no comment and no channel copy, as an empty final. A status the
     // caller asked for alongside it (`done`, `blocked`) is still the write, so it is not dropped with the body.
     const wordless = req.kind === "reply" && req.body.trim() !== "" && body.trim() === "";
@@ -159,7 +160,7 @@ export function createOutcomes({ db, plugin, delegates, finish, relay, facts, ag
     });
     // A reply also goes to the channel the owner wrote from: its own once, after the post. A read that fails now fails this call
     // (a 502), so the dispatcher's retry, which gets the post back as it was, relays it then; a 4xx is final.
-    if (req.kind === "reply" && relay && !wordless) {
+    if (req.kind === "reply" && relay && !wordless && !silent) {
       await once(`${key}:relay`, async () => {
         try {
           await relay(job, body);

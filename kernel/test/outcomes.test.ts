@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { createOutcomes, createPluginPost, tag } from "../src/outcomes.ts";
+import { createReplyRelay } from "../src/relay.ts";
 import { SELF_TAG } from "../src/wakes.ts";
 import { post } from "../../services/paperclip-events/post.js";
 import { signature } from "../../services/paperclip-events/sign.js";
@@ -248,4 +249,26 @@ test("a reply of only markup still carries its requested status; an empty reply 
   assert.equal(pc.seen().length, before, "no write for a reply with no words and nothing else to say");
   // An empty reply body is still refused: that is not model markup, it is a caller mistake.
   await assert.rejects(o.post({ ...JOB, id: "j-0123456789abcde4" }, { kind: "reply", body: "   " }), { status: 400, code: "bad-request" });
+});
+
+test("a reply ending in a NO_REPLY line stays on the task as the run's note, without the sentinel, and is never relayed", async (t) => {
+  const pc = await paperclip(t);
+  let relayed = 0;
+  const o = kernelOf(pc.url, { relay: async () => void relayed++ });
+  await o.post(JOB, { kind: "reply", body: "Filed the reply; waiting on its review.\n\nNO_REPLY" });
+  assert.equal(pc.comments.length, 1);
+  assert.match(pc.comments[0].body, /^Filed the reply; waiting on its review\./);
+  assert.doesNotMatch(pc.comments[0].body, /NO_REPLY/);
+  assert.equal(relayed, 0, "nothing to the owner's channel");
+});
+
+test("a summoned task's reply is never relayed to the owner's channel, even when their words there carry a channel label", async () => {
+  const queued = [];
+  const issue = (description) => ({ id: TASK, identifier: "WOR-9", description, createdByUserId: null, createdByAgentId: null });
+  const comments = [{ body: "[telegram] Which are the latest deals we have closed? cc Aiden\n\n<!-- summon-ask:1 -->", authorUserId: "u-1" }];
+  for (const [description, n] of [["Summoned.\n\n<!-- source:summon:abc123:aiden -->", 0], ["A chat.", 1]]) {
+    const owner = async (_m, p) => ({ status: 200, json: p.endsWith("/comments?order=desc&limit=50") ? comments : p.startsWith("/api/agents/") ? { name: "Aiden" } : issue(description) });
+    await createReplyRelay({ owner, queue: (n) => void queued.push(n) })({ agent: AGENT, task: TASK }, "Latest deals: …");
+    assert.equal(queued.length, n, description);
+  }
 });

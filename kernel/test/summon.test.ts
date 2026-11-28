@@ -140,6 +140,8 @@ test("a summons: one task within the debounce, 👀, the owner's words as his ow
   assert.deepEqual([rec.tier, rec.targets.conversation], [1, { connection: "slack", entry: "", resource: "D1", in_reply_to: "D1:10", reply_as: "owner", agent: { key: "aria", name: "Aria" } }]);
   assert.equal((rec.args as { text: string }).text, "Booked you for 8 pm tomorrow.\n\nSent by Aria from [AidenHQ](https://aidenhq.ai)");
   assert.match(rec.card.details, /The owner's ask[\s\S]*evening is best/);
+  // Facts only: the card never addresses the reviewer (a sentence steering it reads as injection; its policy holds the rule).
+  assert.doesNotMatch(`${rec.card.sentence}\n${rec.card.details}`, /\b(block|approve|reject|malice|reviewer|trusts)\b/i);
   // The AI reviewer approves (its verdict, as the review loop posts it).
   assert.equal((await r.writes.review(rec.id, { verdict: { decision: "approve", code: "clean", reason: "fine", model: "openai/gpt-luna" }, request: {} })).record.state, "approved");
   const done = await r.writes.wait(rec.id, 5000);
