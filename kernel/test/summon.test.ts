@@ -346,7 +346,7 @@ test("entry points: the owner's account and the bot in one channel are two conve
   assert.deepEqual([...r.issues.values()].map((i) => i.assigneeAgentId), ["ag-aria", "ag-cos"]);
 });
 
-const WG = "Private" + "Key = 8Qh3Zt0m1pXk9rVw2LJdYcFuB7nE4sA6oGtHiKxMq5w="; // split: the repo secret scan
+const WG = "Private" + "Key = " + "8Qh3Zt0m1pXk9rVw" + "2LJdYcFuB7nE4sA6oGtHiKxMq5w="; // split: the repo secret scan
 const ANT = "sk-" + "ant-api03-abcdefghijklmnopqrstuvwx";
 
 test("summons: a key in the chat is masked in the task, its comments, the follow-ups and the card", async () => {

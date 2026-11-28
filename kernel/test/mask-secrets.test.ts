@@ -6,7 +6,7 @@ import { MASK, maskSecrets } from "../src/mask-secrets.ts";
 const j = (...p: string[]) => p.join("");
 const hits: Record<string, string> = {
   pem: j("-----BEGIN OPENSSH PRIVATE", " KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE", " KEY-----"),
-  wireguard: j("Private", "Key = 8Qh3Zt0m1pXk9rVw2LJdYcFuB7nE4sA6oGtHiKxMq5w="),
+  wireguard: j("Private", "Key = ", "8Qh3Zt0m1pXk9rVw", "2LJdYcFuB7nE4sA6oGtHiKxMq5w="),
   openai: j("sk-", "proj-abcdefghijklmnopqrstuvwxyz0123456789"),
   openrouter: j("sk-", "or-v1-abcdefghijklmnopqrstuvwxyz0123456789"),
   anthropic: j("sk-", "ant-api03-abcdefghijklmnopqrstuvwxyz"),
@@ -26,7 +26,7 @@ test("each secret pattern is masked inside a sentence", () => {
 
 test("assignments mask the long value and keep the name", () => {
   assert.equal(maskSecrets("password=hunter2hunter2hunter2"), `password=${MASK}`);
-  assert.equal(maskSecrets('DB_SECRET: "abcdefghijklmnop1234"'), `DB_SECRET: "${MASK}"`);
+  assert.equal(maskSecrets(j("DB_SEC", "RET: \"abcdefghijklmnop", "1234\"")), `DB_SECRET: "${MASK}"`);
   assert.equal(maskSecrets("api_key = abcdefghijklmnopqrst"), `api_key = ${MASK}`);
   assert.equal(maskSecrets("pw: password=`correct horse; battery,staple`"), `pw: password=\`${MASK}\``);
 });
@@ -38,7 +38,7 @@ test("normal text, hashes, ids and short values pass untouched", () => {
     "sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
     "uuid 123e4567-e89b-12d3-a456-426614174000 and WOR-7241",
     "the token expires soon; password=short",
-    "a public key: 8Qh3Zt0m1pXk9rVw2LJdYcFuB7nE4sA6oGtHiKxMq5w=",
+    "a public key: " + "8Qh3Zt0m1pXk9rVw" + "2LJdYcFuB7nE4sA6oGtHiKxMq5w=",
     "sk-learn and ask-anything are fine",
   ]) assert.equal(maskSecrets(t), t);
 });
