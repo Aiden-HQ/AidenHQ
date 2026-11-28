@@ -30,7 +30,7 @@ IF="${PUBLIC_IF:?set PUBLIC_IF to the public interface}"
 
 mode="${EXPOSURE:-tailscale}"
 case "$mode" in
-  public) open="tcp/22 tcp/443 tcp/8446"; [ "$(head -c 8 "${DOOR_FILE:-/nonexistent}" 2>/dev/null | tr -d '[:space:]')" != open ] || open+=" tcp/8447" ;;
+  public) open="tcp/22 tcp/443 tcp/8446"; { [ -f "${DOOR_FILE:-}" ] && [ ! -L "${DOOR_FILE:-}" ] && [ "$(timeout 2 head -c 8 "$DOOR_FILE" 2>/dev/null | tr -d '[:space:]')" = open ]; } && open+=" tcp/8447" ;;
   tailscale) open="tcp/22 udp/41641" ;;
   cloudflare|local) open="tcp/22" ;;
   *) echo "EXPOSURE '$mode' is not public, tailscale, cloudflare or local: SSH only" >&2; mode=unknown; open="tcp/22" ;;

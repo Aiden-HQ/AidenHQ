@@ -130,6 +130,8 @@ export interface PairingDeps {
   botToken?: string;
   /** The HTTP client (tests replace it). */
   fetch?: typeof fetch;
+  /** Called when a code attempt was rejected as wrong or expired. */
+  onRejected?: () => void;
 }
 
 /**
@@ -178,6 +180,7 @@ export async function handlePairingDm(
   // The decision is durable now; ack before posting, so a slow reply never makes Slack redeliver it.
   await deps.ack?.().catch(() => undefined);
   if (!r.ok) {
+    deps.onRejected?.();
     await say(ev.channel, "That code didn't work. Make a new one on the AidenHQ board.").catch(() => undefined);
     return true;
   }

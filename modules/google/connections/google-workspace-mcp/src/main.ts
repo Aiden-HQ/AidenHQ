@@ -385,7 +385,7 @@ async function handleAuth(req: IncomingMessage, path: string): Promise<[number, 
     if (fixturesDir) return [200, { accounts: [] }];
     return [200, { accounts: multi?.authStatus() ?? [], client: reconnect.hasClient(), ...(authError ? { error: authMessage() } : {}) }];
   }
-  if (path === "/auth/check" && req.method === "GET") return [200, await checkGoogle(fixturesDir ? undefined : multi, authError, reconnect.clientId())];
+  if (path === "/auth/check" && req.method === "GET") return [200, await (() => { const p = fixturesDir ? undefined : multi?.primaryProbe(); return checkGoogle(p?.ws, authError, p?.clientId); })()];
   if (req.method !== "POST") return [405, { error: "method not allowed" }];
   try {
     if (path === "/auth/start") {

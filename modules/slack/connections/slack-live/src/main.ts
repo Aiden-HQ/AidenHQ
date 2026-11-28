@@ -135,6 +135,8 @@ const slackApps = appsOf(store);
 const bot = Boolean(appToken && cfg.botToken);
 // The socket's real state (socket.ts reports every connect and disconnect); "off" is no app token to listen with.
 let socketState: "connected" | "disconnected" = "disconnected";
+// Why the socket was not started: the two tokens failed the app check (proveTokens).
+let listenError: string | undefined;
 
 /** The distinct facts a misconfigured or half-working Slack shows: a token, a live socket, a paired owner. Only `channels.slack` is
  * "it is set up" (the board and the kernel read that boolean); `socket` and `paired` say whether it can actually carry a DM. `ok`
@@ -152,7 +154,7 @@ const health = async () => {
   const idle = !bot && !ownerNow;
   const missing = idle ? [] : [
     ...(bot ? [] : ["Bot not set up: Slack triage and 📌 tasks need it. Add it on the Slack setup page (Slack with Aiden's bot)."]),
-    ...(socket === "connected" ? [] : [socket === "off" ? "Socket not running: no app-level token (SLACK_APP_TOKEN)." : "Socket not connected: reconnecting to Slack."]),
+    ...(socket === "connected" ? [] : [listenError ? `Socket not running: ${listenError}.` : socket === "off" ? "Socket not running: no app-level token (SLACK_APP_TOKEN)." : "Socket not connected: reconnecting to Slack."]),
     ...(paired ? [] : ["Not paired: DM the bot the code on the Slack setup page."]),
   ];
   const detail = missing.length ? missing.join(" ") : undefined;
@@ -184,13 +186,14 @@ const proveTokens = async () => {
   }
 };
 // What reached the bot since the code was shown (counts only, from the socket's ingress lines).
-let pairWatch: { at: number; events: number; dms: number } | undefined;
+let pairWatch: { at: number; events: number; dms: number; rejected: number } | undefined;
 const STALL_MS = 60_000;
 /** Shown only when pairing stalls: what we observe (apart from) what to check, since a missing event can't name its cause. */
 const stalled = async (): Promise<{ stalled?: { observed: string[]; check: string[] } }> => {
   if (!pairWatch || pairing.paired() || Date.now() - pairWatch.at < STALL_MS) return {};
   const token = await proveTokens().then((p) => `Slack accepts the bot token (@${p.handle}, workspace ${p.team_id}) and it matches the app-level token`, (e: Error) => e.message);
-  const events = pairWatch.dms ? "A DM reached the bot, but not with a valid code: make a new code and paste it alone, exactly as shown" : pairWatch.events ? `${pairWatch.events} Slack event${pairWatch.events === 1 ? "" : "s"} reached the bot since the code was shown, none of them a DM` : "No Slack event has reached the bot since the code was shown";
+  const seen = `${pairWatch.events} Slack event${pairWatch.events === 1 ? "" : "s"} (${pairWatch.dms} DM${pairWatch.dms === 1 ? "" : "s"}) reached the bot since the code was shown`;
+  const events = pairWatch.rejected ? "The bot got a code that didn't work: make a new code and paste it alone, exactly as shown" : pairWatch.events ? seen : "No Slack event has reached the bot since the code was shown";
   return {
     stalled: {
       observed: [token, socketState === "connected" ? "The socket to Slack is connected" : "The socket to Slack is not connected", events],
@@ -214,7 +217,7 @@ const http = createServer(async (req, res) => {
       const proven = bot ? await proveTokens().catch((err: Error) => err) : undefined;
       if (proven instanceof Error) return json(400, { error: proven.message });
       const code = pairing.mint();
-      pairWatch = { at: Date.now(), events: 0, dms: 0 };
+      pairWatch = { at: Date.now(), events: 0, dms: 0, rejected: 0 };
       return json(200, { code, ...(proven ? { link: `https://slack.com/app_redirect?app=${proven.app_id}&team=${proven.team_id}&tab=messages`, link_label: `Open the DM with @${proven.handle}` } : {}) });
     }
     if (req.method === "GET") return json(200, { paired: pairing.paired(), ...(pairing.pairedAt() ? { paired_at: pairing.pairedAt() } : {}), ...(await stalled()) });
@@ -326,7 +329,7 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void Pro
 // The owner's own messages in their command channel: chat with Aiden, posted by the kernel as the owner, stamped [slack].
 const chat = { owner: pairing.owner, deliver: async (text: string) => void (await kernel("/v1/channel/owner-message", { sender: "owner", text }, channelToken)) };
 const pair = (body: unknown, ack?: () => Promise<void>) =>
-  handlePairingDm(pairing, body, (channel, text) => postMessage(cfg, { channel, text }), (o) => void (cfg.ownerId = o.user), { botToken: cfg.botToken, ...(ack ? { ack } : {}) });
+  handlePairingDm(pairing, body, (channel, text) => postMessage(cfg, { channel, text }), (o) => void (cfg.ownerId = o.user), { botToken: cfg.botToken, onRejected: () => { if (pairWatch) pairWatch.rejected++; }, ...(ack ? { ack } : {}) });
 
 // src_slack (shared sources): every event teed to the warehouse, and a gap sync read as the owner through slack-mcp's relay.
 // Off until the warehouse password (WAREHOUSE_PASSWORD_FILE) is there.
@@ -370,8 +373,23 @@ const deliver = async (event: SourceEvent) => {
   if (!res.ok) log.warn({ status: res.status }, "the kernel refused an event; passed");
 };
 
-if (appToken) socket = startSocket({ appToken, store, onIngress: (l) => { if (pairWatch) (pairWatch.events++, l.type === "message" && l.channel_type === "im" && pairWatch.dms++); }, chat, pair, route, learnDm, ...(binding ? { bind: binding } : {}), ...(tee ? { tee } : {}), ...(channelToken ? { forward } : {}), onState: (s) => void (socketState = s), log });
-else log.warn("SLACK_APP_TOKEN not set; not listening to Slack");
+// Socket Mode starts only once the bot and app-level tokens are proven one app (a token from another running app would split its events).
+const listen = async () => {
+  if (socket) return;
+  try {
+    await proveTokens();
+  } catch (err) {
+    listenError = (err as Error).message;
+    log.warn({ err: listenError }, "not listening to Slack: the tokens aren't proven one app; retrying");
+    return;
+  }
+  listenError = undefined;
+  clearInterval(listenRetry);
+  socket = startSocket({ appToken, store, onIngress: (l) => { if (pairWatch) (pairWatch.events++, l.type === "message" && l.channel_type === "im" && pairWatch.dms++); }, chat, pair, route, learnDm, ...(binding ? { bind: binding } : {}), ...(tee ? { tee } : {}), ...(channelToken ? { forward } : {}), onState: (s) => void (socketState = s), log });
+};
+let listenRetry: ReturnType<typeof setInterval> | undefined;
+if (appToken && cfg.botToken) { void listen(); listenRetry = setInterval(() => void listen(), 30_000).unref(); }
+else log.warn("SLACK_APP_TOKEN or SLACK_BOT_TOKEN not set; not listening to Slack");
 // The bot's own user id (so a mention of it is known) and the agents' own apps, checked and started on a timer.
 if (cfg.botToken) { retryIdentity(); setInterval(retryIdentity, 30_000).unref(); }
 agentApps.run();

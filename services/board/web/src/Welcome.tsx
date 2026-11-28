@@ -3,7 +3,7 @@
 // board's own page (Onboarding, in the app shell): start with one teammate, set up with TeammateSetup, everyone else Aiden
 // can bring in, where the team reaches you (with a real test message), and Home on day one.
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { SignInRequired, admin, api, type Session, type SetupFlowView, type WelcomeState } from "./api";
+import { HttpStatusError, SignInRequired, admin, api, type Session, type SetupFlowView, type WelcomeState } from "./api";
 import { openAsk } from "./AskAiden";
 import { Markdown } from "./markdown";
 import { OrganisationPicker } from "./Organisation";
@@ -177,7 +177,7 @@ export function Onboarding({ session, onSignIn }: { session: Session | null; onS
       {top(screen === "first" ? 0 : 1)}
       {error && <p className="tms-error" role="alert">{error}</p>}
       {screen === "first" && !asked ? (
-        <AskFirst hello={session?.account?.name?.split(/\s+/)[0]} onDone={() => (write(ASKED, "done"), setAsked(true))} fail={fail} />
+        <AskFirst hello={session?.account?.name?.split(/\s+/)[0]} onDone={() => (write(ASKED, "done"), setAsked(true))} fail={fail} onSignIn={onSignIn} />
       ) : screen === "first" ? (
         <FirstScreen rows={rows} row={row} queue={queue} save={save} hello={session?.account?.name?.split(/\s+/)[0]} onNext={() => setScreen("reach")} onSignIn={onSignIn} />
       ) : (
@@ -192,12 +192,15 @@ const ASKED_CHAT = "aidenhq.welcome.askedChat";
 const STARTER = "What can you help me with before I connect anything?";
 
 /** Where onboarding leads: Aiden answers one question before anything is connected. The chat is the board's own (Ask Aiden). */
-function AskFirst({ hello, onDone, fail }: { hello?: string; onDone: () => void; fail: (e: unknown) => void }) {
+function AskFirst({ hello, onDone, fail, onSignIn }: { hello?: string; onDone: () => void; fail: (e: unknown) => void; onSignIn: () => void }) {
   const [chat, setChat] = useState(() => read(ASKED_CHAT));
   const [reply, setReply] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The saved chat can't be read any more: gone (404) or the session ended (401/403). A blip is retried by the poll.
+  const [lost, setLost] = useState<"gone" | "signin" | null>(null);
+  const track = (id: string) => (write(ASKED_CHAT, id), setChat(id), setLost(null));
   useEffect(() => {
-    if (!chat || reply !== null) return;
+    if (!chat || reply !== null || lost) return;
     let live = true;
     const look = () =>
       api.chat(chat, true).then(
@@ -205,18 +208,21 @@ function AskFirst({ hello, onDone, fail }: { hello?: string; onDone: () => void;
           const r = c.messages.find((m): m is Extract<ChatMessage, { kind: "reply" }> => m.kind === "reply");
           if (live && r) setReply(r.text);
         },
-        () => undefined,
+        (e: unknown) => {
+          if (!live) return;
+          if (e instanceof SignInRequired || (e instanceof HttpStatusError && (e.status === 401 || e.status === 403))) setLost("signin");
+          else if (e instanceof HttpStatusError && e.status === 404) setLost("gone");
+        },
       );
     void look();
     const t = setInterval(() => void look(), 2500);
     return () => (live = false, clearInterval(t));
-  }, [chat, reply]);
+  }, [chat, reply, lost]);
   const send = async () => {
     setBusy(true);
     try {
       const { identifier } = await api.newChat(STARTER);
-      write(ASKED_CHAT, identifier);
-      setChat(identifier);
+      track(identifier);
     } catch (e) {
       fail(e);
     }
@@ -233,7 +239,15 @@ function AskFirst({ hello, onDone, fail }: { hello?: string; onDone: () => void;
             <blockquote className="wl-quote">{STARTER}</blockquote>
             <div className="wl-actions">
               <Button variant="primary" className="press" disabled={busy} onClick={() => void send()}>{busy ? "Sending…" : "Send it to Aiden"}</Button>
-              <Button variant="quiet" className="press" onClick={() => openAsk({ text: STARTER })}>Write my own</Button>
+              <Button variant="quiet" className="press" onClick={() => openAsk({ text: STARTER, onChat: track })}>Write my own</Button>
+            </div>
+          </>
+        ) : lost ? (
+          <>
+            <p className="wl-empty" role="alert">{lost === "signin" ? "You've been signed out, so Aiden's answer can't be read." : "That chat is gone."}</p>
+            <div className="wl-actions">
+              {lost === "signin" ? <Button variant="primary" className="press" onClick={onSignIn}>Sign in</Button> : null}
+              <Button variant={lost === "signin" ? "quiet" : "primary"} className="press" onClick={() => (write(ASKED_CHAT, null), setChat(null), setLost(null))}>Ask again</Button>
             </div>
           </>
         ) : reply === null ? (

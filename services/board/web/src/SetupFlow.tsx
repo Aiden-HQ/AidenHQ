@@ -108,10 +108,17 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
       setWayId((cur) => cur ?? pick);
     });
   }, [flow.module, allWays]);
+  // The step a repair link asks for (`?step=<id>`): shown by switching to the way whose instructions have it.
+  const [want, setWant] = useState(requestedStep);
   useEffect(() => {
-    window.addEventListener("hashchange", focusStep);
-    return () => window.removeEventListener("hashchange", focusStep);
+    const on = () => (setWant(requestedStep()), focusStep());
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
   }, []);
+  useEffect(() => {
+    const has = want && allWays?.find((w) => w.steps?.includes(`{#${want}}`));
+    if (has && (!has.organisation || orgListed)) setWayId(has.id);
+  }, [want, allWays, orgListed]);
   const ways = allWays?.filter((w) => !w.organisation || orgListed);
   const way = ways?.find((w) => w.id === wayId);
   const viaOrg = org !== null && !ownApp && fields.length > 0 && secretsDone;
@@ -153,6 +160,7 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
         {viaOrg ? (
           <Step n={n++} title={`Using ${org}'s app`} state="done">
             <p className="setup-hint">{org} runs this app for you, so there is nothing to make. Connect with your {org} account.</p>
+            {want && <p className="setup-hint">Google reported a problem with {org}'s app: ask your admin to redo its "{want}" step.</p>}
             <button className="link-btn setup-own-app" onClick={() => setOwnApp(true)}>
               Use my own app instead
             </button>
@@ -370,9 +378,11 @@ function copy(el: HTMLElement, text: string, button: HTMLButtonElement) {
   else select();
 }
 
+const requestedStep = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("step");
+
 /** Scrolls to the step a link or an error named (`#/setup/<module>?step=<id>`) and marks it until the next one. */
 function focusStep() {
-  const id = new URLSearchParams(location.hash.split("?")[1] ?? "").get("step");
+  const id = requestedStep();
   document.querySelector(".setup-hit")?.classList.remove("setup-hit");
   const li = id ? document.getElementById(`step-${id}`) : null;
   li?.classList.add("setup-hit");

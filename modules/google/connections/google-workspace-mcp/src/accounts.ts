@@ -166,6 +166,7 @@ export class MultiWorkspace {
   private readonly clients = new Map<string, GoogleClient>();
   /** Each account's granted scopes, as stored at its sign-in. */
   private readonly scopes = new Map<string, string[]>();
+  private readonly clientIds = new Map<string, string>();
 
   constructor(path: string, calendarId = "primary", fetchImpl: typeof fetch = fetch, private readonly reach: { claims: (account: string) => Promise<readonly { address: string; from: number }[]>; ledger: SendLedger } = { claims: async () => [], ledger: new SendLedger(new ReachState()) }) {
     const { primary, accounts } = loadAccounts(path);
@@ -174,6 +175,7 @@ export class MultiWorkspace {
       const client = new GoogleClient(creds, fetchImpl);
       this.clients.set(email, client);
       this.scopes.set(email, creds.scopes ?? []);
+      this.clientIds.set(email, creds.client_id);
       this.ws.set(email, new Workspace(client, calendarId, () => this.reach.claims(email)));
     }
   }
@@ -209,6 +211,11 @@ export class MultiWorkspace {
   /** One account's workspace (its Gmail, for reach.ts); undefined when it isn't connected. */
   workspace(account: string): Workspace | undefined {
     return this.ws.get(account);
+  }
+
+  /** The primary account's own workspace and OAuth client, for the board's Test (the multi-account reads turn API failures into rows). */
+  primaryProbe(): { ws: Workspace; clientId: string } {
+    return { ws: this.one()[1], clientId: this.clientIds.get(this.primary)! };
   }
 
   private one(account?: string): [string, Workspace] {

@@ -1000,6 +1000,10 @@ switchOver() {
   node scripts/host-serve.ts prune
   # In tailscale exposure the host's name also carries the module door (8447 → the gate; docs/design/app-doors.md).
   [ "$(cat config/exposure 2>/dev/null)" != tailscale ] || node scripts/host-serve.ts door
+  # The root-owned firewall files are installed only by ops/vm/setup.sh (the installer's rerun): an older one has no door flag.
+  if [ -e /etc/systemd/system/aidenhq-public-fw.service ] && [ ! -e /etc/systemd/system/aidenhq-public-fw.path ]; then
+    echo "NOTICE: this host's public firewall predates the module-door flag (8447 stays open): rerun the installer (https://get.aidenhq.ai) or 'sudo bash ops/vm/setup.sh' to update it"
+  fi
   lap compose # the kernel unit, data moves, then compose: recreates what changed
   stepRun setup setupInputs node scripts/paperclip-setup.ts
   lap setup
