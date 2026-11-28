@@ -28,7 +28,7 @@ test("matchSummons: cc, cc:, @ and Name@AidenHQ, word-bounded; a plain mention o
   assert.deepEqual(m("cc Ariana"), []);
 });
 
-function rig(o: { on?: boolean } = {}) {
+function rig(o: { on?: boolean; ctx?: string } = {}) {
   let t = Date.parse("2026-11-28T10:00:00Z");
   const grants = { agents: { "ag-aria": { key: "aria" }, "ag-cos": { key: "chief-of-staff", roles: ["fleet-admin"] }, "ag-tri": { key: "triage", tools: { slack: ["read"] } } } as Record<string, any>,
     routine_events: { r1: { key: "slack-triage", agent: "ag-tri", connection: "slack", resource: "*", filter: { kind: ["message"] } } } as Record<string, any> };
@@ -63,7 +63,7 @@ function rig(o: { on?: boolean } = {}) {
   const call = async (_d: unknown, op: string, body: any) => {
     calls.push({ op, body });
     if (excluded) return { status: 403, json: { error: "excluded" } };
-    if (op === "context") return { status: 200, json: { messages: [{ id: "D1:1", author: "U-BO", is_owner: false, text: "can we talk tomorrow?", ts: "2026-11-28T09:59:00Z" }] } };
+    if (op === "context") return { status: 200, json: { messages: [{ id: "D1:1", author: "U-BO", is_owner: false, text: o.ctx ?? "can we talk tomorrow?", ts: "2026-11-28T09:59:00Z" }] } };
     if (op === "prepare") return prepare ? prepare(body) : { status: 404, json: { error: "unknown call" } };
     if (op === "reply") { if (!posted.has(body.key)) posted.set(body.key, `D1:${++nextId}`); return { status: 200, json: { id: posted.get(body.key) } }; }
     return { status: 200, json: {} };
@@ -439,4 +439,40 @@ test("entry points: the owner's account and the bot in one channel are two conve
   r.tick(6000);
   await r.summon.pump();
   assert.deepEqual([...r.issues.values()].map((i) => i.assigneeAgentId), ["ag-aria", "ag-cos"]);
+});
+
+const WG = "Private" + "Key = " + "8Qh3Zt0m1pXk9rVw" + "2LJdYcFuB7nE4sA6oGtHiKxMq5w="; // split: the repo secret scan
+const ANT = "sk-" + "ant-api03-abcdefghijklmnopqrstuvwx";
+
+test("summons: a key in the chat is masked in the task, its comments, the follow-ups and the card", async () => {
+  const r = rig({ ctx: `[Interface]\n${WG}\nAddress = 10.0.0.2/32` });
+  r.owner("D1:10", `cc Aria, ${WG}`);
+  r.tick(6000);
+  await r.summon.pump();
+  r.other("D1:12", `also ${ANT}`);
+  await r.summon.pump();
+  const task = [...r.issues.values()][0];
+  const all = [task.description, ...r.comments.map((c) => c.body)].join("\n");
+  assert.doesNotMatch(all, /8Qh3Zt0m|sk-ant-api03/);
+  assert.match(task.description, /\[secret masked\][\s\S]*Address = 10\.0\.0\.2\/32/);
+  assert.match(task.description, /read it with the source's own read tools/);
+  assert.match(all, /cc Aria, \[secret masked\]/);
+  const job = { kind: "run" as const, agent: "ag-aria", key: "aria", name: "Aria", roles: [], task: task.id, job: "j1", tools: { conversation: ["conversation_reply"] } };
+  const rec = await r.writes.request(job as never, { kind: SUMMON_REPLY, args: { text: "Done." } });
+  assert.doesNotMatch(JSON.stringify(rec.card), /8Qh3Zt0m|sk-ant-api03/);
+  assert.match(rec.card.details, /\[secret masked\]/);
+});
+
+test("summons: a secret the source froze into its preview is masked before the reviewer reads it", async () => {
+  const r = rig();
+  r.reach("G1:1", "Can Aria find us a slot?", { resource: "thread-1", to_agent: "aria", entry: "gmail:me@x.com:aria@x.com" });
+  r.tick(6000);
+  await r.summon.pump();
+  const task = [...r.issues.values()][0];
+  // A Gmail subject carrying a key: the source echoes it in what it will send, and the card is what the reviewer reads.
+  r.onPrepare((b) => ({ status: 200, json: { preview: `From: aria@x.com\nSubject: re ${WG}\n\nsee you at noon`, payload: { account: "me@x.com", from: "aria@x.com", anchor: b.in_reply_to, to: ["bo@y.com"] } } }));
+  const job = { kind: "run" as const, agent: "ag-aria", key: "aria", name: "Aria", roles: [], task: task.id, job: "j1", tools: { conversation: ["conversation_reply"] } };
+  const rec = await r.writes.request(job as never, { kind: SUMMON_REPLY, args: { text: "Thursday 10 am?" } });
+  assert.doesNotMatch(JSON.stringify(rec.card), /8Qh3Zt0m/);
+  assert.match(rec.card.details, /Subject: re \[secret masked\][\s\S]*see you at noon/);
 });
