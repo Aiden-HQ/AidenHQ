@@ -2,8 +2,8 @@
 # The public interface's firewall. On a host with a public address, everything that arrives on that interface is dropped
 # except replies, the ICMP that keeps connections working, DHCP replies and the ports the exposure mode needs
 # (settings.exposure, docs/design/access.md):
-#   public      tcp 22, 443, 8446, 8447 (Caddy, the HTTPS front door: the board on 443, sign-in on 8446, the module door on
-#               8447; 80 stays closed)
+#   public      tcp 22, 443, 8446 (Caddy, the HTTPS front door: the board on 443, sign-in on 8446; 80 stays closed), and 8447,
+#               the module door, only while DOOR_FILE (the checkout's config/module-door, compiled) says `open`
 #   tailscale   tcp 22, udp 41641 (Tailscale's direct connections); also when EXPOSURE is unset, as before the setting
 #   cloudflare  tcp 22 (the tunnel dials out)
 #   local       tcp 22 (an SSH tunnel to loopback)
@@ -12,8 +12,8 @@
 # bridges are never touched. The forward hook is covered too: Docker-published ports are DNATed and forwarded, so an
 # input-only rule would leave every 0.0.0.0:<port> mapping open.
 # Our own nft table, replaced as a whole like ops/vm/computer-net.sh's; never `nft flush ruleset` (it deletes Docker's
-# tables and ours). Installed by ops/vm/setup.sh as aidenhq-public-fw.service, with PUBLIC_IF and EXPOSURE in
-# /etc/default/aidenhq-public-fw.
+# tables and ours). Installed by ops/vm/setup.sh as aidenhq-public-fw.service, with PUBLIC_IF, EXPOSURE and DOOR_FILE in
+# /etc/default/aidenhq-public-fw; aidenhq-public-fw.path reruns it when the door file changes.
 #   PUBLIC_IF=eth0 EXPOSURE=public ops/vm/public-fw.sh            apply
 #   ops/vm/public-fw.sh --remove                                  take the table away
 #   PUBLIC_IF=eth0 EXPOSURE=public ops/vm/public-fw.sh --check    dry run: nft parses the ruleset and applies nothing
@@ -30,7 +30,7 @@ IF="${PUBLIC_IF:?set PUBLIC_IF to the public interface}"
 
 mode="${EXPOSURE:-tailscale}"
 case "$mode" in
-  public) open="tcp/22 tcp/443 tcp/8446 tcp/8447" ;;
+  public) open="tcp/22 tcp/443 tcp/8446"; [ "$(head -c 8 "${DOOR_FILE:-/nonexistent}" 2>/dev/null | tr -d '[:space:]')" != open ] || open+=" tcp/8447" ;;
   tailscale) open="tcp/22 udp/41641" ;;
   cloudflare|local) open="tcp/22" ;;
   *) echo "EXPOSURE '$mode' is not public, tailscale, cloudflare or local: SSH only" >&2; mode=unknown; open="tcp/22" ;;

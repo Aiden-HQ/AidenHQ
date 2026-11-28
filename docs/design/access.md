@@ -25,7 +25,7 @@ lets in. Everything else on that interface is dropped, and 80 is closed in every
 
 | Mode | Front door | Open on the public interface |
 |---|---|---|
-| `public` | Caddy with a Let's Encrypt certificate for the host's public IPv4: the board on 443, the admin listener on 8446, the module door on 8447 | tcp 22, 443, 8446, 8447 |
+| `public` | Caddy with a Let's Encrypt certificate for the host's public IPv4: the board on 443, the admin listener on 8446, the module door on 8447 only while a module door exists | tcp 22, 443, 8446, and 8447 while a module door exists |
 | `tailscale` | `tailscale serve` to 127.0.0.1:3121 | tcp 22, udp 41641 |
 | `cloudflare` | a Cloudflare tunnel that dials out (`cloudflared`, see Shared apps below): the host opens nothing inbound. It serves shared apps and the My apps page only, so the board itself is reached over SSH (or the tailnet), not through it | tcp 22 |
 | `local` | none: an SSH tunnel to 127.0.0.1:3121 | tcp 22 |
@@ -61,7 +61,7 @@ lets in. Everything else on that interface is dropped, and 80 is closed in every
 `instance.yaml`, which agents can change through an apply):
 
 - **Sites on one name:** `https://<ip>` to the board (3121), `https://<ip>:8446` to the kernel's admin listener
-  (3120), which needs its own origin for its forms, `https://<ip>:8447` to the gate as the module door, and an
+  (3120), which needs its own origin for its forms, `https://<ip>:8447` to the gate as the module door (only while one exists), and an
   app door's `<app>.<ip-with-dashes>.sslip.io` hosts ([app-doors.md](app-doors.md)). `.env` holds both URLs (`BOARD_LAN_URL`, `AIDENHQ_ADMIN_URL`), which
   the kernel reads for its hosts, origins and the board's handoff origin; compile refuses a `.env` that disagrees with the IP.
 - **Certificate.** Let's Encrypt, the `shortlived` profile (160 hours), over TLS-ALPN-01 on 443: no listener on 80, no

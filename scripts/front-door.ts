@@ -4,7 +4,8 @@
 //   https://<ip>       → the board (127.0.0.1:3121)
 //   https://<ip>:8446  → the kernel's admin listener (127.0.0.1:3120): sign-in, links, approvals. Its own origin, as the
 //                        kernel's forms require; Caddy names the client there (X-AidenHQ-Client-IP) beside the edge secret.
-//   https://<ip>:8447  → the gate (127.0.0.1:3130): the module door (docs/design/app-doors.md), e.g. the self-hosted Primer.
+//   https://<ip>:8447  → the gate (127.0.0.1:3130): the module door (docs/design/app-doors.md), e.g. the self-hosted Primer;
+//                        only while a module door exists (hasFrontDoor, scripts/edge.ts).
 //   https://<app>.<ip-with-dashes>.sslip.io → the gate (127.0.0.1:3130), with an app door (docs/design/app-doors.md): one
 //                        certificate per name, ordered on demand only for a name the gate's door-ask approves.
 // The IP comes from the host's .env (AIDENHQ_PUBLIC_IP, which ops/setup.sh writes), never from instance.yaml: agents can
@@ -50,11 +51,11 @@ export function detectPublicIPv4() {
 }
 
 /**
- * The Caddyfile for `ip` (and, with `doorBase`, the gate's app doors under it). Only `set` for the headers Caddy owns: a header_up delete of a name it also sets runs after the
+ * The Caddyfile for `ip` (and, with `doorBase`, the gate's app doors under it; with `moduleDoor`, the module door's site). Only `set` for the headers Caddy owns: a header_up delete of a name it also sets runs after the
  * set and removes it. The deletes are for forwarding headers Caddy doesn't set, so the listeners only see Caddy's own.
  * `directory`: another ACME directory (Let's Encrypt staging, for the exit check); unset is Let's Encrypt production.
  */
-export function caddyfile(ip: string | undefined, directory?: string, doorBase?: string) {
+export function caddyfile(ip: string | undefined, directory?: string, doorBase?: string, moduleDoor = false) {
   const problem = publicIPv4Problem(ip);
   if (problem) fail(problem);
   const site = (port: number, upstream: string, edge: boolean) => `https://${ip}${port ? `:${port}` : ""} {
@@ -120,7 +121,7 @@ ${directory ? `			dir ${directory}\n` : ""}			profile shortlived
 		-Via
 	}
 }
-${site(0, "127.0.0.1:3121", false)}${site(ADMIN_PORT, "127.0.0.1:3120", true)}${site(DOOR_PORT, `127.0.0.1:${GATE_PORT}`, false)}${doorBase ? `# App doors: each one name under ${doorBase} (one label), its own certificate, then the gate. No sign-in passes here.
+${site(0, "127.0.0.1:3121", false)}${site(ADMIN_PORT, "127.0.0.1:3120", true)}${moduleDoor ? site(DOOR_PORT, `127.0.0.1:${GATE_PORT}`, false) : ""}${doorBase ? `# App doors: each one name under ${doorBase} (one label), its own certificate, then the gate. No sign-in passes here.
 https://*.${doorBase} {
 	tls {
 		on_demand
