@@ -249,7 +249,7 @@ export function makeLane(d: LaneDeps) {
         if (!first) d.store.firstSent(turnId, now());
         first = true;
         const why = e.kind === "quota" ? "the plan's usage limit was reached" : "the model sign-in needs to be reconnected";
-        await send(agent, `t${turnId}`, `${partial.trim() ? `${partial.trim()}\n\n` : ""}Interrupted: ${why}. ${wake === undefined ? 'Reply "Resume" and I\'ll run it again.' : ""}`.trim(), telegram);
+        await send(agent, `t${turnId}`, `${partial.trim() ? `${partial.trim()}\n\n` : ""}Interrupted: ${why}. ${wake === undefined ? 'Reply "Resume" and I\'ll run it again.' : ""}`.trim(), telegram, answered);
         d.log.warn({ agent: agent.key, kind: e.kind }, "lane turn interrupted by the plan");
         return;
       }

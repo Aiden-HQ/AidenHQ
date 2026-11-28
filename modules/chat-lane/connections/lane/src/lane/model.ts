@@ -3,7 +3,7 @@
 // gateway accepts it for a capped agent call only). The model is a role id (`role:chat`) or an agent's own model id; a plan
 // limit (`quota`, `auth`) reaches the caller as a ModelError at once, never retried here.
 import { createHmac } from "node:crypto";
-import { ModelError, respond, respondLoop } from "../aidenhq-sdk/responses.js";
+import { respond, type Item } from "../aidenhq-sdk/responses.js";
 
 export type ChatMsg = { role: "system" | "user" | "assistant"; content: string };
 export interface ToolDef { type: "function"; function: { name: string; description?: string; parameters: unknown } }
@@ -34,7 +34,7 @@ export async function complete(o: { gatewayUrl: string; token: string; body: { m
 
 /**
  * The tool loop: call the model; run any tool calls (through `callTool`); repeat until it answers in text or `maxSteps`
- * model calls are spent (a model still asking for tools then has no answer: `text` is empty).
+ * model calls are spent (the last call is sent without tools, so it must answer).
  */
 export async function runLoop(o: {
   gatewayUrl: string;
@@ -50,20 +50,25 @@ export async function runLoop(o: {
 }): Promise<{ text: string; steps: number; tools: string[] }> {
   const used: string[] = [];
   const max = o.maxSteps ?? 6;
-  const { instructions, input } = asInput(o.messages);
-  try {
-    const r = await respondLoop({
+  const { instructions, input: first } = asInput(o.messages);
+  let input: Item[] = first;
+  for (let step = 1; step <= max; step++) {
+    const last = step === max;
+    const r = await respond({
       url: apiOf(o.gatewayUrl), headers: { authorization: `Bearer ${o.token}` }, model: o.model, effort: o.reasoning === "low" ? "low" : "none",
-      ...(instructions ? { instructions } : {}), input, maxTurns: max,
-      tools: o.tools.map((t) => ({
-        name: t.function.name, description: t.function.description ?? "", parameters: t.function.parameters as object,
-        run: (args) => (used.push(t.function.name), o.callTool(t.function.name, args).catch((e: Error) => `error: ${e.message}`)),
-      })),
+      ...(instructions ? { instructions } : {}), input,
+      ...(!last && o.tools.length ? { tools: o.tools.map((t) => ({ name: t.function.name, description: t.function.description ?? "", parameters: t.function.parameters as object, run: () => "" })) } : {}),
       ...(o.signal ? { signal: o.signal } : {}), ...(o.onText ? { onText: o.onText } : {}),
     });
-    return { text: r.text.trim(), steps: r.turns, tools: used };
-  } catch (e) {
-    if (e instanceof ModelError && e.kind === "other" && e.message.startsWith("max_turns")) return { text: "", steps: max, tools: used };
-    throw e;
+    if (!r.calls.length || last) return { text: r.text.trim(), steps: step, tools: used };
+    const results = await Promise.all(r.calls.map(async (c) => {
+      o.signal?.throwIfAborted(); // an expired turn starts no more tools
+      used.push(c.name);
+      let args: Record<string, unknown> = {};
+      try { args = JSON.parse(c.arguments || "{}"); } catch { return { type: "function_call_output", call_id: c.id, output: "error: the arguments were not valid JSON" }; }
+      return { type: "function_call_output", call_id: c.id, output: await o.callTool(c.name, args).catch((e: Error) => `error: ${e.message}`) };
+    }));
+    input = [...input, ...r.output, ...results];
   }
+  return { text: "", steps: max, tools: used };
 }
