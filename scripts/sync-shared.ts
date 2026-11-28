@@ -121,7 +121,8 @@ export function sharedCopies(root = repo) {
     "modules/warehouse/search/src",
     "services/board/src",
     "services/computer/images/agent-base/ui-review",
-  ].map((d) => `${d}/aidenhq-sdk/${f}`)])),
+    // A check recipe's folder is flat (compile reads regular files only), so the planner's copies sit beside plan.ts.
+  ].map((d) => `${d}/aidenhq-sdk/${f}`).concat(`modules/code-review/recipe/${f}`)])),
   // How GitHub check results are read: the merge gate and the PR watcher.
   "kernel/sdk/src/checks.ts": ["modules/github/service/src/aidenhq-sdk/checks.ts", "modules/ship/service/src/aidenhq-sdk/checks.ts"],
   // The one parser of maintainer_repos (per-repo duties): github-mcp's Maintainer tools and the Maintainer's page.

@@ -151,8 +151,8 @@ export type BatchRow = {
 };
 /** A batch's area plan, as recipe/plan.ts gives it. */
 export type Plan = { eligible: number; lines: number; planned_by: "one" | "model" | "folders"; note: string | null; areas: { id: string; name: string; tags: string[]; files: Record<string, string[]>; count: number; lines: number }[] };
-/** The area planner's model (cheap: it reads only paths and line counts) and its check job. */
-const PLAN_MODEL = "anthropic/claude-haiku-5.5", PLAN = "code-review-plan";
+/** The area planner's model (the provider's default role: it reads only paths and line counts) and its check job. */
+const PLAN_MODEL = "role:default", PLAN = "code-review-plan";
 /** Tree runs running at once: each fetches its snapshot before it waits for one of the kernel's check computers (the fixed check pool's
  * size), so more would only hold snapshots to wait. */
 const TREE_RUNNING = 32;

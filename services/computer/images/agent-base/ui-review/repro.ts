@@ -10,7 +10,7 @@ import type { BrowserContext, Page as PwPage } from "playwright-core";
 import { heightOf, initScript, launch, ready } from "./browser.ts";
 import { type Mode, modeOf, pageOf } from "./guard.ts";
 import { readSession, type SessionMeta, signedOut } from "./login.ts";
-import { ask, DEFAULT_MODEL, spend } from "./model.ts";
+import { ask, DEFAULT_MODEL, spend, VisionUnavailable, visionVerdict } from "./model.ts";
 import { saveReport } from "./report.ts";
 import type { Blocked, Bug, Click, Report, Step } from "./types.ts";
 
@@ -160,7 +160,7 @@ export async function repro(base: string, clicksFile: string, o: ReproOptions): 
           if (c.kind === "bug") {
             if (over()) { dropped.push(`${c.title}: the --max-usd budget was reached`); verified = false; break; }
             try { if (!(await judge(c, r, o.out, o))) { dropped.push(`${c.title}: replay ${k} did not show it`); disproved.add(`${c.page}|${c.title}`); verified = false; break; } }
-            catch (e) { dropped.push(`${c.title}: judging failed: ${(e as Error).message.split("\n")[0]}`); verified = false; break; }
+            catch (e) { if (e instanceof VisionUnavailable) throw e; dropped.push(`${c.title}: judging failed: ${(e as Error).message.split("\n")[0]}`); verified = false; break; }
           }
         }
         if (!verified || !runs.length) continue;
@@ -208,6 +208,8 @@ export async function reproCommand(argv: string[]): Promise<number> {
     console.log(`${r.bugs.length} verified bugs, ${r.friction} friction items, ${r.dropped.length} not reported${r.dropped.length ? `:\n${r.dropped.map((d) => `  - ${d}`).join("\n")}` : ""}`);
     return 0;
   } catch (e) {
+    const verdict = visionVerdict(e);
+    if (verdict) console.log(verdict);
     console.error(`ui-review repro: ${(e as Error).message}`);
     return (e as Error).message.startsWith("candidates have no steps") ? 2 : 1;
   }

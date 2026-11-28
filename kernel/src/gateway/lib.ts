@@ -64,7 +64,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { addDays, dayStart, ownerDay, ownerMonth, zone } from "../../sdk/src/owner-day.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
-import { CI_KIND, CI_PREFIX, ciBodyProblem, githubKeys, verifyGithubOidc } from "./ci.ts";
+import { CI_KIND, CI_PREFIX, ciBodyProblem, ciModels, githubKeys, verifyGithubOidc } from "./ci.ts";
 import { CALLS_KEPT_MS, costReports, costRollup, pruneCalls, type CostReport } from "./costs.ts";
 import { defaultState, providerFile, resolveRole, type Adapter, type ProviderState, type Route } from "./providers.ts";
 import { ProviderError, STATUS, type Price } from "../../sdk/src/provider.ts";
@@ -87,7 +87,7 @@ type GatewayError = Error & { status?: number; type?: string; extra?: Record<str
 /** config/grants/grants.json `agents`, by Paperclip id (setup writes it). */
 type Grants = Record<string, { rev?: string; key?: string; profile?: string }>;
 /** config/gateway.json `ci` (compile writes it from the ci module's settings). */
-type CiConf = { orgs?: unknown; models?: unknown; review?: unknown; tiers?: Record<string, unknown> };
+type CiConf = { orgs?: unknown; review?: { model?: unknown; effort?: unknown }; tiers?: Record<string, unknown> };
 /** A run key's settled identity (the runs table), or the same fields resolved for one call. */
 type RunRow = { run_key: string; agent_id: string | null; run_id: string | null; issue_id: string | null; rev: string | null; perpetual: number; at: string };
 type RunIdentity = Pick<RunRow, "agent_id" | "run_id" | "issue_id" | "rev"> & { perpetual: number | boolean };
@@ -935,6 +935,9 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     }
   }
 
+  /** The models CI may use now and its review model: the active provider's picks and the instance's `ci_review_model` when listed (ci.ts). */
+  const ciReview = (c: CiConf) => ciModels(state(), async (id) => (await Promise.race([active().catalog(), new Promise<never[]>((ok) => setTimeout(() => ok([]), 5_000).unref())])).some((m) => m.id === id), c.review);
+
   /** The CI settings, when CI is on; else a 403 (taking the module out refuses every CI token at once). */
   function ciOn(): CiConf {
     const c = ciConf();
@@ -953,6 +956,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     const claims = await verifyGithubOidc(bearer(req), { orgs: Array.isArray(c.orgs) ? c.orgs : [], keyFor, now });
     let body: { head?: unknown } = {};
     try { body = JSON.parse((await readBody(req, 4096)) || "{}") ?? {}; } catch (e) { if ((e as GatewayError).status) throw e; }
+    // The review model is settled before the token row exists: a slow list never leaves a traded run without its token.
+    const { review } = await ciReview(c);
     // No await from here on.
     const minute = Math.floor(now() / 60_000);
     if (issued.minute !== minute) issued = { minute, byRepo: new Map() };
@@ -970,7 +975,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     log("ci token issued", { repo: claims.repo, pr: claims.pr, run: claims.runId });
     // The repo's risk tier rules and class (its code review entry; none: the template's default rules) and the instance App's login.
     const entry = (c.tiers ?? {})[claims.repo.toLowerCase()] as { rules?: unknown; repo_class?: unknown } | undefined;
-    send(res, 200, { token, expires_at: exp, review: c.review ?? null, tiers: { rules: entry?.rules ?? null, repo_class: entry?.repo_class, self: await appLogin().catch(() => undefined) } });
+    send(res, 200, { token, expires_at: exp, review, tiers: { rules: entry?.rules ?? null, repo_class: entry?.repo_class, self: await appLogin().catch(() => undefined) } });
   }
 
   /**
@@ -1033,7 +1038,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       // CI's own gates: the models and fields it may use. A refusal is a 403 or 402 (codegenie and the workflow read those as
       // permanent: no retry).
       const c = ciOn();
-      const problem = ciBodyProblem(body, Array.isArray(c.models) ? c.models : [], path);
+      const problem = ciBodyProblem(body, (await ciReview(c)).models, path);
       if (problem) throw fail(403, "not_allowed", problem);
     }
     if (path === "messages") {

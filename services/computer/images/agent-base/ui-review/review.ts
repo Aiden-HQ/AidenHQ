@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { crossPage } from "./measure.ts";
-import { ask, DEFAULT_MODEL, spend } from "./model.ts";
+import { ask, DEFAULT_MODEL, spend, VisionUnavailable, visionVerdict } from "./model.ts";
 import { readRun, saveReport } from "./report.ts";
 import type { Capture, Improvement, Motion, MotionRow, PageKind, Report } from "./types.ts";
 
@@ -209,7 +209,7 @@ export async function runReview(dir: string, opts: ReviewOptions = {}): Promise<
   const skipped: string[] = [];
   await pool([...byPage], n, async ([page, caps]) => {
     if (over()) { skipped.push(page); return; }
-    try { perPage.set(page, await reviewPage(x, page, caps)); reviewed++; } catch (e) { notes.push(`design review of ${page} failed: ${(e as Error).message}`); }
+    try { perPage.set(page, await reviewPage(x, page, caps)); reviewed++; } catch (e) { if (e instanceof VisionUnavailable) throw e; notes.push(`design review of ${page} failed: ${(e as Error).message}`); }
   });
   // The clicking pass's friction (`ui-review repro` writes friction.json beside the report): ease candidates with their own captures.
   const friction = readFriction(dir);
@@ -263,5 +263,5 @@ export async function reviewCommand(argv: string[]): Promise<number> {
     const r = await runReview(positionals[0], { model: v.model, effort: v.effort as ReviewOptions["effort"], taste: v.taste, refs: v.refs, brand: v.brand, top: v.top ? Number(v.top) : undefined, maxUsd: v["max-usd"] ? Number(v["max-usd"]) : undefined });
     console.log(`${join(positionals[0], "report.md")}: ${r.improvements.length} improvements, ${r.motion.length} motion rows, $${r.cost_usd.toFixed(2)}`);
     return 0;
-  } catch (e) { console.error(`ui-review review: ${(e as Error).message}`); return 1; }
+  } catch (e) { const v = visionVerdict(e); if (v) console.log(v); console.error(`ui-review review: ${(e as Error).message}`); return 1; }
 }

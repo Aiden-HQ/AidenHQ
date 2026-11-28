@@ -545,19 +545,18 @@ function spendGone(instance: Obj) {
 
 /**
  * The gateway's CI code review switches (config/gateway.json `ci`, kernel/src/gateway/ci.ts): only the agents org's app repos;
- * models as the gateway sees them (codegenie's `openrouter/` provider and `:<reasoning>` suffix dropped); the review model and
- * effort the code-review job gets with its CI token (always one of the allowed models); and each code review entry's tier rules and class.
+ * the instance's review model as the gateway sees it (codegenie's `openrouter/` provider and `:<reasoning>` suffix dropped) and
+ * its effort, which the gateway offers when the active provider lists the model (else the provider's default pick; the allowed
+ * models are the provider's default and checker plus that one, read per call); and each code review entry's tier rules and class.
  */
-/** Models a CI token may call besides `ci_review_model`: repos still on the older template (codegenie's; OpenRouter ids). */
-const CI_LEGACY_MODELS = ["~deepseek/deepseek-flash-latest"];
 function ciReview(settings: Obj, codeReview: unknown) {
   const want = String(settings.ci_review_model ?? "~deepseek/deepseek-flash-latest:high").trim(), bare = (m: unknown) => String(m).trim().replace(/^openrouter\//, "").replace(/:(minimal|low|medium|high|xhigh|max)$/, "");
-  const review = { model: bare(want), effort: /:(minimal|low|medium|high|xhigh)$/.exec(want)?.[1] ?? "high" }, models = [...new Set([...CI_LEGACY_MODELS, review.model])];
+  const review = { model: bare(want), effort: /:(minimal|low|medium|high|xhigh)$/.exec(want)?.[1] ?? "high" };
   // Each code review entry's risk tier rules and class, for the CI template's own classification (kernel/src/gateway/lib.ts /ci/token).
   const entries = readCodeReview(JSON.stringify(codeReview ?? {}));
   if (entries.errors.length) fail(`settings.code_review: ${entries.errors.join("; ")}`);
   const tiers = Object.fromEntries(entries.repos.map((e) => [e.repo, { rules: e.rules, repo_class: e.repo_class }]));
-  return { orgs: [settings.agents_org].filter(Boolean), models, review, tiers };
+  return { orgs: [settings.agents_org].filter(Boolean), review, tiers };
 }
 
 /**

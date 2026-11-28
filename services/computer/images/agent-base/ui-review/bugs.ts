@@ -4,7 +4,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { ask, DEFAULT_MODEL, spend } from "./model.ts";
+import { ask, DEFAULT_MODEL, spend, visionVerdict } from "./model.ts";
 import { readReport, readRun } from "./report.ts";
 import type { Capture, Theme } from "./types.ts";
 
@@ -68,5 +68,5 @@ export async function bugsCommand(argv: string[]): Promise<number> {
     const r = await bugs(positionals[0], { model: v.model });
     console.log(`${join(positionals[0], "candidates.json")}: ${r.candidates.length} candidates (leads to turn into clicks.json steps, never bugs yet), $${r.usd.toFixed(2)}`);
     return 0;
-  } catch (e) { console.error(`ui-review bugs: ${(e as Error).message}`); return 1; }
+  } catch (e) { const v = visionVerdict(e); if (v) console.log(v); console.error(`ui-review bugs: ${(e as Error).message}`); return 1; }
 }

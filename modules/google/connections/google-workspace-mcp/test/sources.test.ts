@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
 import type { SourceStore } from "../src/source-store.js";
-import { syncDrive } from "../src/sources.js";
+import { gatewaySummarise, syncDrive } from "../src/sources.js";
 
 // The writer side against a fake store (the SQL is the shared source-store's): what lands, with which baseline flag.
 function fakeStore(due: Record<string, unknown>[] = []) {
@@ -40,4 +40,19 @@ it("src_docs: a pass that hits the file cap resumes the same query at its page t
   await syncDrive(store, drive, now);
   expect(pages.at(-1)).toEqual(["2026-10-12T00:00:00.000Z", "2"]);
   expect(scopes.get("drive")).toEqual({ baselined: true, cursor: same });
+});
+
+it("summary uses role:default over responses", async () => {
+  let seen: { url: string; auth: string | null; body: Record<string, any> } | undefined;
+  const fetchFn = (async (url: string, init: { headers: Record<string, string>; body: string }) => {
+    seen = { url, auth: init.headers.authorization ?? null, body: JSON.parse(init.body) };
+    const done = { type: "response.completed", response: { model: "gpt-6-luna", output: [], usage: { input_tokens: 5, output_tokens: 3 } } };
+    return new Response(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: "A spec." })}\n\ndata: ${JSON.stringify(done)}\n\n`, { headers: { "content-type": "text/event-stream" } });
+  }) as unknown as typeof fetch;
+  process.env.OPENROUTER_BASE_URL = "http://gw/api/v1";
+  expect(await gatewaySummarise("src-key", fetchFn)("Plan", "the text")).toBe("A spec.");
+  expect(seen!.url).toBe("http://gw/api/v1/responses");
+  expect(seen!.auth).toBe("Bearer src-key");
+  expect(seen!.body).toMatchObject({ model: "role:default", stream: true, store: false });
+  expect(JSON.stringify(seen!.body.input)).toContain("<document>");
 });

@@ -100,7 +100,7 @@ test("a plan of several areas files each per-area option per area, a stack optio
   await engine.tick();
   // deepsec (whole repo) and the plan start at once; the rest wait for the plan.
   assert.deepEqual(started.map((s) => s.profile === "code-review-plan" ? "plan" : s.option), ["sec.deepsec", "plan"]);
-  assert.deepEqual([started[1].combo.model, Object.keys(started[1].stacks).sort()], ["anthropic/claude-haiku-5.5", ["react", "solidity"]]);
+  assert.deepEqual([started[1].combo.model, Object.keys(started[1].stacks).sort()], ["role:default", ["react", "solidity"]]);
   // The plan is the run's kept file; its result only the summary.
   const plan = { version: 1, repo: REPO, head: sha("1"), eligible: 3, lines: 40, planned_by: "model", note: null };
   kept.set("c-2", Buffer.from(JSON.stringify({ ...plan, areas: AREAS })));
