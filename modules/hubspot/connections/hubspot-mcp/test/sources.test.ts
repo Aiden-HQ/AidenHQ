@@ -290,3 +290,9 @@ it("the deals view names the pipeline and deals_won keeps only won stages", () =
   expect(DDL).toMatch(/p\.label AS pipeline_label/);
   expect(DDL).toMatch(/VIEW src_hubspot\.deals_won AS[\s\S]*?WHERE s\.is_won;/);
 });
+
+it("a pipelines answer without a results array fails the reference pass instead of recording nothing", async () => {
+  const { store } = fakeStore();
+  const call = async (tool: string) => (tool === "search_owners" ? json({ owners: [] }) : json({ pipelineResults: {} }));
+  await expect(syncReference(store, call, ["deals"])).rejects.toThrow(/GET_PIPELINES/);
+});

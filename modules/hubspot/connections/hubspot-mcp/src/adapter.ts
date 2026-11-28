@@ -149,7 +149,8 @@ export async function dealPipelines(call: CallHubSpot): Promise<{ pipelines: Dea
   const num = (v: unknown) => (v != null && v !== "" && Number.isFinite(Number(v)) ? Number(v) : null);
   const pipelines: DealPipeline[] = [];
   const stages: DealStage[] = [];
-  for (const p of o?.pipelineResults?.results ?? []) {
+  if (!Array.isArray(o?.pipelineResults?.results)) throw new Error(`unexpected GET_PIPELINES answer: ${JSON.stringify(o).slice(0, 200)}`);
+  for (const p of o.pipelineResults.results) {
     if (p?.id == null) continue;
     pipelines.push({ id: String(p.id), label: String(p.label ?? p.id), order: num(p.displayOrder) });
     for (const s of p.stages ?? []) {
