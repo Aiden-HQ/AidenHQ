@@ -31,7 +31,7 @@ description: "Works the day's deep-look log lines, gives every owner interruptio
 5. One `notify` (`kind: digest`): what tripped and was done, open items, rules filed, open product-bug issues, fixes waiting on a
    pin bump, anything waiting on the owner but a card, the spend line, and the day's interruptions (counted, needless ones with their repair).
    Quiet: "Fleet quiet: nothing tripped".
-   The day's security posture: today's `security` line on the Fleet issues task (`task_comments` on it, page back to the last digest) — open confirmed critical and high findings with their task ids, or `Security quiet` when there is none — one line; a finding that needs an owner decision is listed under the items waiting on the owner instead.
+   The day's security posture: today's `security` line on the Fleet issues task (`task_comments` on it, page back to the last digest) — open confirmed critical and high findings with their task ids, or `Security quiet` when today's line reports none — one line; a finding that needs an owner decision is listed under the items waiting on the owner instead. When there is no `security` line for today (the triage failed or has not run), say `Security posture unavailable: no triage line today`, never `Security quiet`.
    Each item listed as waiting on the owner is checked first: its task or detector key against live state (a generation, an
    ingest run, the host) and against "Owner decisions". One that is already done or that a decision settles is left out and
    settled the way `fleet-check` settles verified work: the evidence goes on its task (finished where you may close it), an
