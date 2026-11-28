@@ -31,6 +31,8 @@ const community = commit([{ name: "twin", source: "./twin", author: "acme" }]);
 const verified = commit([{ name: "twin", source: "./twin", author: "acme", tier: "verified" }]);
 // Still listed, but its source is no longer valid (a remote source with no sha).
 const malformed = commit([{ name: "twin", source: { source: "github", repo: "acme/twin" }, author: "acme" }]);
+// A refused source type for the pinned module, and an entry with no valid name beside it.
+const refused = commit([{ name: "twin", source: { source: "npm", package: "twin" } }, { name: "Bad Name", source: "./twin" }]);
 const empty = commit([]);
 const gitconfig = join(index, ".gitconfig-test");
 writeFileSync(gitconfig, `[url "${index}"]\n\tinsteadOf = ${LIBRARY_URL}\n`);
@@ -76,7 +78,7 @@ test("an empty index still lists the library marketplace (the kernel row's marke
 
 test("an install pinned with its source keeps compiling at its own commit after an index bump or a removal", () => {
   const installed = [{ id: "twin@library", sha: community, source: { url: LIBRARY_URL, path: "library/twin" } }];
-  for (const [index, why] of [[verified, "the index lists a newer commit"], [empty, "the index dropped it"], [malformed, "the index's listing is malformed now"]] as const) {
+  for (const [index, why] of [[verified, "the index lists a newer commit"], [empty, "the index dropped it"], [malformed, "the index's listing is malformed now"], [refused, "the index refuses to parse"]] as const) {
     const twin = twinOf(compile(product(index), instance(installed), { fetch: fetch() }));
     assert.deepEqual([(twin.at as { sha: string }).sha, twin.tier, twin.author], [community, "unlisted", undefined], why);
   }
@@ -84,4 +86,5 @@ test("an install pinned with its source keeps compiling at its own commit after 
   assert.equal(twinOf(compile(product(community), instance(installed), { fetch: fetch() })).tier, "community");
   // A pin with no saved source still reads its folder from the listing, so a removal fails loudly.
   assert.throws(() => compile(product(empty), instance([{ id: "twin@library", sha: community }]), { fetch: fetch() }), /lists no module twin/);
+  assert.throws(() => compile(product(refused), instance(["twin@library"]), { fetch: fetch() }), /npm sources are refused/);
 });

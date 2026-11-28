@@ -401,12 +401,21 @@ export function remoteModules(instance: Dict, f: Fetch & { parse: (s: string) =>
     const dir = checkout(at, f);
     const file = join(dir, "marketplace.json");
     if (!existsSync(file)) throw new Error(`marketplace ${mkt}: no marketplace.json at ${at.url}@${at.sha}${at.path ? `:${at.path}` : ""}`);
-    const entries = marketplaceEntries(JSON.parse(readFileSync(file, "utf8")), `marketplace ${mkt}`, isLibrary(at));
+    // A malformed index (or entry) fails only the modules that still follow it: a saved pin reads the entries that parse.
+    let entries: ReturnType<typeof marketplaceEntries> = [];
+    let broken: Error | undefined;
+    try { entries = marketplaceEntries(JSON.parse(readFileSync(file, "utf8")), `marketplace ${mkt}`, isLibrary(at)); } catch (err) {
+      broken = err as Error;
+      const json = (() => { try { return JSON.parse(readFileSync(file, "utf8")) as Dict; } catch { return undefined; } })();
+      const plugins = isMap(json) && Array.isArray(json.plugins) ? json.plugins : [];
+      entries = plugins.flatMap((p) => { try { return marketplaceEntries({ plugins: [p] }, `marketplace ${mkt}`, isLibrary(at)); } catch { return []; } });
+    }
     for (const name of names) {
       const e = entries.find((x) => x.name === name);
       const fork = forks.find((x) => x.target === name);
       const pin = pins.find((x) => x.name === name && x.marketplace === mkt);
       // An install's own tuple (a pin with its source) stays put: the listing only decides its tier, and may have dropped it.
+      if (broken && !pin?.source) throw broken;
       if (!e && !pin?.source) throw new Error(`marketplace ${mkt} lists no module ${name}`);
       // A listing a saved pin no longer matches may even be malformed now: then it only loses the tier.
       const listing = () => sourceOf(e!.source, `marketplace ${mkt}: ${name}`, at);
