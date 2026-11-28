@@ -1,6 +1,6 @@
 // An agent's handbook (a kernel job's instructions file, config/handbooks/<id>.md), as named parts: setup joins them, and
 // `node scripts/compile.ts --sizes` prints their bytes per agent.
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { section } from "./prompts.ts";
 import { frontmatter, sourcesSection } from "./modules.ts";
@@ -115,16 +115,58 @@ export function handbookParts(cfg: Obj, key: string, a: Obj, { repo, instanceDir
   return parts.filter(([, text]) => text);
 }
 
+/** The kinds of run an agent has, and so the handbooks it gets (kernel/src/boxes.ts `runOf`): a task's, a routine's, a heartbeat's. */
+export const RUNS = ["task", "routine", "heartbeat"] as const;
+export type Run = (typeof RUNS)[number];
+const RUNS_MARK = /^<!-- runs: ([a-z ]+) -->\n/;
+
+/**
+ * A handbook for one kind of run. A `## ` section whose first line is `<!-- runs: task routine -->` is kept only in the
+ * handbooks of those runs (a chat's sections stay out of a heartbeat's, the heartbeat's out of a chat's); a section without
+ * the line is in every one. `run` undefined keeps every section (what Paperclip shows). The line itself never reaches an agent.
+ */
+export function forRun(text: string, run?: Run) {
+  return text.split(/^(?=## )/m).filter((block) => {
+    const runs = RUNS_MARK.exec(block.replace(/^## .*\n/, ""))?.[1]?.split(" ");
+    return !run || !runs || runs.includes(run);
+  }).join("").replace(/^(## .*\n)<!-- runs: [a-z ]+ -->\n/gm, "$1");
+}
+
+/**
+ * Every crew agent's handbook per kind of run, as config/handbooks/<agent id>.<run>.md, the files a kernel job's engine home gets
+ * (kernel/src/boxes.ts `handbookFrom`). Setup writes them once it has the agents' Paperclip ids; an apply also writes them before
+ * it restarts the kernel, from the ids its running grants table holds (scripts/compile.ts), so a job admitted in the window
+ * before setup runs reads the current text rather than fail with `no-handbook`. `by` names each agent's file; a handbook that
+ * cannot be built (a section needs a task this run does not know: the fleet's `fleet_issues`) is skipped, and setup, which has
+ * it, writes it. A file whose text is unchanged is not rewritten.
+ */
+export function publishHandbooks(cfg: Obj, opt: { configDir: string; by: (key: string) => string; repo: string; instanceDir?: string; fleetIssues?: string }) {
+  const dir = join(opt.configDir, "handbooks");
+  mkdirSync(dir, { recursive: true });
+  for (const [key, a] of Object.entries<Obj>(cfg.agents ?? {})) {
+    if (!["crew", "engineer", "session"].includes(String(a.profile ?? ""))) continue;
+    const name = opt.by(key);
+    if (!/^[\w-]+$/.test(name)) continue;
+    let text: string;
+    try { text = handbookParts(cfg, key, a, { repo: opt.repo, instanceDir: opt.instanceDir, fleetIssues: opt.fleetIssues }).map(([, t]) => t).join(""); } catch { continue; }
+    for (const run of RUNS) {
+      const file = join(dir, `${name}.${run}.md`), value = forRun(text, run);
+      if (!existsSync(file) || readFileSync(file, "utf8") !== value) writeFileSync(file, value);
+    }
+  }
+}
+
 /** The fast chat lane's prompt: the agent's own handbook, how the owner works, the untrusted-text rule and the lane's sections. */
 export function laneHandbook(cfg: Obj, a: Obj, opts: { repo: string; instanceDir?: string; fleetIssues?: string }) {
   return readInstructions(cfg, a, opts) + profileSection(cfg) + UNTRUSTED_SECTION + promptParts(cfg, a, { ...opts, lane: true }).map(([, t]) => t).join("");
 }
 
-/** `compile --sizes`: bytes per handbook part per crew agent, largest handbook first. A local report. */
+/** `compile --sizes`: bytes per handbook part per crew agent, largest handbook first, and its size for each kind of run. A local report. */
 export function sizesReport(cfg: Obj, opts: { repo: string; instanceDir?: string; engines?: unknown }) {
   const rows = Object.entries<Obj>(cfg.agents ?? {}).filter(([, a]) => a.profile === "crew").map(([key, a]) => {
     const parts = handbookParts(cfg, key, a, { ...opts, fleetIssues: "WOR-0" });
-    return { key, total: parts.reduce((n, [, t]) => n + Buffer.byteLength(t), 0), parts };
+    const text = parts.map(([, t]) => t).join("");
+    return { key, total: Buffer.byteLength(text), runs: RUNS.map((r) => `${r} ${Buffer.byteLength(forRun(text, r))}`).join(", "), parts };
   }).sort((x, y) => y.total - x.total);
-  return rows.map(({ key, total, parts }) => `${key} ${total}\n${parts.map(([id, t]) => `  ${String(Buffer.byteLength(t)).padStart(6)}  ${id}`).join("\n")}`).join("\n");
+  return rows.map(({ key, total, runs, parts }) => `${key} ${total} (${runs})\n${parts.map(([id, t]) => `  ${String(Buffer.byteLength(t)).padStart(6)}  ${id}`).join("\n")}`).join("\n");
 }

@@ -21,7 +21,10 @@ export function codexCommand(spec: JobSpec, jobDir: string, base: NodeJS.Process
   const argv = [...exec, "--json", "--skip-git-repo-check", "-o", join(jobDir, "last.md"),
     "-c", 'sandbox_mode="danger-full-access"', "-c", 'approval_policy="never"', ...model, "-c", `web_search="${search}"`, ...provider,
     // The box's env holds only the run's own revocable token and its read-only gh token, which its shell tools need.
-    "-c", "shell_environment_policy.ignore_default_excludes=true", ...off, "-"];
+    "-c", "shell_environment_policy.ignore_default_excludes=true", ...off,
+    // Codex's bundled skills (imagegen, openai-docs, skill-creator, skill-installer) are off: their listing is prompt text every
+    // call. The agent's own skills are in its Codex home, a separate mechanism.
+    "-c", "skills.bundled.enabled=false", "-"];
   return { argv, env: { ...base, ...(spec.state ? { CODEX_HOME: spec.state } : {}) } };
 }
 

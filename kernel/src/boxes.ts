@@ -7,8 +7,9 @@
 // generation's (the row's box `gen`), so a late release of one job never touches the next one's. A kernel restart changes
 // nothing: the renewals and releases are driven from the job rows.
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, normalize } from "node:path";
+import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, normalize } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { jobServers, mcpBlock, unemittedServers } from "../../services/computer/lib.ts";
 import type { Admitted } from "./admission.ts";
@@ -62,6 +63,49 @@ export type Clones = {
   may: (module: string, repo: string) => boolean;
 };
 const MAX_CLONES = 5;
+/** A session's frozen handbook, in the kernel's state root (never the box's engine home: the job writes there, and a link it left
+ * would have the next launch copy host-only data into AGENTS.md or overwrite a host file). */
+const FROZEN_HANDBOOK = "frozen-handbooks";
+/**
+ * The handbook a session started with, kept as one file per (engine, agent, task) under the state root the kernel alone writes,
+ * outside every engine home. Read before the box can touch it. A link or a directory at the path is refused: the kernel placed a
+ * regular file, so anything else is not its copy. `undefined` when there is none (a state root swept, or an upgrade from the older
+ * name): the caller starts a fresh session rather than hand a resumed one today's text under it.
+ */
+function readFrozen(stateRoot: string, name: string): string | undefined {
+  const file = join(stateRoot, FROZEN_HANDBOOK, name);
+  let st;
+  try { st = lstatSync(file); } catch { st = undefined; }
+  if (!st) return undefined;
+  if (!st.isFile()) throw new JobError(500, "frozen-handbook-refused", `the session's frozen handbook ${file} is not a regular file (a link or a directory), so it is not the kernel's copy`);
+  return readFileSync(file, "utf8");
+}
+/**
+ * A file written whole at `file`, through a temporary name beside it that cannot be predicted or pre-planted: a random suffix and
+ * `wx` (exclusive create, so an existing file or link fails instead of being followed), then a rename that replaces the entry. The
+ * home is the job's to write, so a fixed staging name would let a job leave a link for the kernel to write through.
+ */
+function writeWhole(file: string, text: string) {
+  for (let n = 0; ; n++) {
+    const tmp = join(dirname(file), `.${basename(file)}.${randomBytes(8).toString("hex")}.tmp`);
+    try {
+      writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
+      renameSync(tmp, file);
+      return;
+    } catch (e) {
+      if ((e as { code?: string }).code !== "EEXIST" || n >= 4) throw e;
+    }
+  }
+}
+/** Keep a session's handbook as the text its first job placed: a directory the kernel owns (never a link), the file mode 0600, replaced whole. */
+function writeFrozen(stateRoot: string, name: string, book: string) {
+  const dir = join(stateRoot, FROZEN_HANDBOOK);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!lstatSync(dir).isDirectory()) throw new JobError(400, "frozen-handbook-refused", `${dir} is not a directory, so the session's handbook can't be kept`);
+  writeWhole(join(dir, name), book);
+}
+/** Jobs one Codex session serves on a task before the next starts fresh (its handbook is frozen for the session). */
+const MAX_SESSION_JOBS = 20;
 /** The in-box `aidenhq`'s exit code when the kernel or the code host can't answer now (a 5xx, or unreachable). */
 export const CLONE_UNAVAILABLE = 75;
 
@@ -102,7 +146,7 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
   /** The MCP servers the agent's compiled config declares (config/paperclip.yaml, by its Paperclip id): undefined skips the check. */
   declaredServers?: (agentId: string) => string[] | undefined;
   /** The agent's compiled handbook (setup writes config/handbooks/<agent id>.md), or undefined. */
-  handbook: (agent: string) => string | undefined;
+  handbook: (agent: string, run: Run) => string | undefined;
   log: (msg: string, fields?: Record<string, unknown>) => void;
   now?: () => number;
   /** The kernel is draining (main.ts): a launch that got its box gives it back instead of starting the run. */
@@ -119,10 +163,27 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     const workspace = join(root, job.identifier);
     const state = engineState(cfg, a.engine, `${job.agent}/${job.task}`, a.skills, stateNeed);
     if (!state) throw new JobError(400, "no-engine-home", `the ${a.engine} engine keeps no state folder, so the job can't have its own home`);
-    // The agent's compiled handbook is the engine's instructions file (what Paperclip delivered to crew runs).
-    const book = handbook(job.agent);
-    if (!book) throw new JobError(500, "no-handbook", `agent ${job.agent} has no compiled handbook (config/handbooks; apply writes it)`);
-    writeFileSync(join(state, "AGENTS.md"), book, { mode: 0o600 });
+    // The session to resume, or none. A session's handbook is frozen: the text its first job placed is kept in kernel-only storage
+    // under the state root (the engine's reset clears AGENTS.md every launch), read there and placed again, byte for byte, for each
+    // resumed job, because Codex appends a changed instructions file to the session's history again, whole. The job never writes the
+    // frozen copy: it lives outside the box's home and the kernel owns it, so a link the job leaves can't reach the host. Memory,
+    // rules and deploys take effect at the next session, which MAX_SESSION_JOBS bounds.
+    const stateRoot = normalize(cfg.stateDir);
+    const frozenName = `${a.engine}/${job.agent}/${job.task}`.replace(/[^\w.-]/g, "_");
+    let resumed = job.fresh ? undefined : lastSession(job.agent, job.task, a.engine);
+    let book = resumed ? readFrozen(stateRoot, frozenName) : undefined;
+    // The text is gone (a swept state root, a host upgraded from the older frozen file beside the home): the session is not
+    // resumed onto today's handbook, it starts fresh with it, as a task's 20th job does.
+    if (resumed && book === undefined) resumed = undefined;
+    if (book === undefined) {
+      // The agent's compiled handbook for this kind of run is the engine's instructions file (what Paperclip delivered to crew runs).
+      book = handbook(job.agent, runOf(db, job.id));
+      if (!book) throw new JobError(500, "no-handbook", `agent ${job.agent} has no compiled handbook (config/handbooks; apply writes it)`);
+      writeFrozen(stateRoot, frozenName, book);
+    }
+    // Placed by a rename, not written in place: the home is the job's to write, and a link it left at AGENTS.md would have the
+    // write land on the link's target on the host. A rename replaces the directory entry itself.
+    writeWhole(join(state, "AGENTS.md"), book);
     const token = mintToken(secret("gateway_job_secret"), { kind: "job", job: job.id, agentId: job.agent, issueId: job.task, ttlMs: session ? SESSION_TOKEN_TTL_MS : (cfg.timeout_minutes + 60) * 60_000 }, now());
     // The box's connections: exactly what this job's token resolves to (its frozen authority), never the grants table.
     const tools = (await whoami(token)).tools;
@@ -168,7 +229,7 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
       // A kernel that began draining while the tools were listed (its backplane closing) starts no session on that listing.
       if (code && stopping()) throw new JobError(503, "draining", "the kernel is restarting; the job starts on the next one");
       const notes = a.profile === "engineer" ? await cloneNamed(job, box) : [];
-      const session = job.fresh ? undefined : lastSession(job.agent, job.task, a.engine);
+      const session = resumed;
       const withNotes = (text: string) => (notes.length ? `(Kernel note: ${notes.join(" ")})\n\n${text}` : text);
       const prompt = withNotes(session ? job.prompt : job.fullPrompt ?? job.prompt);
       jobs.runAdmitted(job.id, { box: spec as Box, worktree: workspace, prompt, session, fullPrompt: withNotes(job.fullPrompt ?? job.prompt), label: job.identifier });
@@ -211,7 +272,11 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
    */
   const lastSession = (agent: string, task: string, engine: string) => {
     const r = db.prepare("SELECT session, offset FROM jobs WHERE agent = ? AND task = ? AND engine = ? AND authority IS NOT NULL AND NOT (offset = 0 AND session IS NULL) AND state NOT IN ('admitted', 'running') ORDER BY at DESC LIMIT 1").get(agent, task, engine) as { session: string | null; offset: number } | undefined;
-    return r && r.offset > 0 ? r.session ?? undefined : undefined;
+    if (!r || r.offset <= 0 || !r.session) return undefined;
+    // A long-lived task (the owner's chat) starts a new session after MAX_SESSION_JOBS turns: the task and its comments stay, the
+    // fresh session reads them through the job's full prompt and gets the current handbook and memory.
+    const turns = (db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE agent = ? AND task = ? AND engine = ? AND session = ?").get(agent, task, engine, r.session) as { n: number }).n;
+    return turns >= MAX_SESSION_JOBS ? undefined : r.session;
   };
 
   /**
@@ -316,8 +381,19 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
 }
 export type Boxes = ReturnType<typeof createBoxes>;
 
-/** The compiled handbook setup wrote for an agent (config/handbooks/<id>.md). */
-export const handbookFrom = (configDir: string) => (agent: string) => {
+/** What kind of run a job is, which picks its handbook: a heartbeat routine's, another routine's (the brief, a scan), or a task's (a chat, a delegation, a request). */
+export type Run = "task" | "routine" | "heartbeat";
+export const runOf = (db: DatabaseSync, job: string): Run => {
+  const routine = (db.prepare("SELECT routine FROM jobs WHERE id = ?").get(job) as { routine: string | null } | undefined)?.routine;
+  return routine ? (routine.startsWith("heartbeat-") ? "heartbeat" : "routine") : "task";
+};
+
+/**
+ * The compiled handbook for an agent's kind of run, config/handbooks/<id>.<run>.md: setup writes it, and compile writes it too,
+ * under each agent's id from the running grants table, before an apply restarts the kernel (scripts/handbook.ts
+ * publishHandbooks). So a job admitted in the window between the restart and setup finds the current text, not a `no-handbook`.
+ */
+export const handbookFrom = (configDir: string) => (agent: string, run: Run) => {
   if (!/^[\w-]+$/.test(agent)) return undefined;
-  try { return readFileSync(join(configDir, "handbooks", `${agent}.md`), "utf8"); } catch { return undefined; }
+  try { return readFileSync(join(configDir, "handbooks", `${agent}.${run}.md`), "utf8"); } catch { return undefined; }
 };

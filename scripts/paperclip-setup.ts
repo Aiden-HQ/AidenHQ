@@ -21,7 +21,7 @@ import { ensureBackupRetention, ensureChatTasks, ensureFleetIssues, ensureReview
 import { busyRemovedMembers, retireUnconfigured } from "./retire-agents.ts";
 import { routinePlan, syncAgents, syncRoutines } from "./paperclip-diff.ts";
 import { ensureAgentKeys, ensureEventsPlugin } from "./paperclip-events.ts";
-import { agentSkills, handbookParts, laneHandbook, readInstructions as readHandbook } from "./handbook.ts";
+import { agentSkills, forRun, handbookParts, laneHandbook, publishHandbooks, readInstructions as readHandbook } from "./handbook.ts";
 import { recoverStalePid } from "./paperclip-recover.ts";
 
 /** Paperclip rows, the compiled config and the module catalog: JSON read at run time, used field by field. */
@@ -291,13 +291,11 @@ async function ensureAgents(companyId: string, fleetIssues: string) {
   // Only the agents whose record or handbook differ from Paperclip's are written (scripts/paperclip-diff.ts).
   // Paperclip's copy is what people read (handbook_read, the board's "What it reads"): its `{{memory}}` names what fills it.
   const shown = (t: string) => t.replaceAll("{{memory}}", "_(This agent's memory, filled in when each run starts; the board's Memory tab shows it.)_");
-  const live = await syncAgents({ api, companyId, rows: agents, plans: plans.map((p) => ({ key: p.key, name: p.a.name, agent: p.agent, body: p.body, instructions: shown(p.instructions) })), step });
-  // The kernel's copy: a kernel job's engine home gets it as its instructions file (kernel/src/boxes.ts).
-  mkdirSync(join(configDir, "handbooks"), { recursive: true });
-  for (const p of plans) {
-    const file = join(configDir, "handbooks", `${live[p.key]!.id}.md`);
-    if (!existsSync(file) || readFileSync(file, "utf8") !== p.instructions) writeFileSync(file, p.instructions);
-  }
+  const live = await syncAgents({ api, companyId, rows: agents, plans: plans.map((p) => ({ key: p.key, name: p.a.name, agent: p.agent, body: p.body, instructions: shown(forRun(p.instructions)) })), step });
+  // The kernel's copy: a kernel job's engine home gets it as its instructions file (kernel/src/boxes.ts), one file per kind of
+  // run, under each agent's Paperclip id. Compile already wrote these for the agents the running grants table knew before the
+  // switch, so a job admitted in the upgrade window reads the current handbook (scripts/handbook.ts publishHandbooks).
+  publishHandbooks(cfg, { configDir, by: (key) => live[key]!.id, repo, instanceDir, fleetIssues });
   return live;
 }
 

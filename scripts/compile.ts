@@ -34,7 +34,7 @@ import { checkIngress } from "./edge.ts";
 import { caddyfile, caddyService, publicUrls } from "./front-door.ts";
 import { ensureIdentityKeys } from "./identity.ts";
 import { report, staticCheck } from "./agent-check.ts";
-import { sizesReport } from "./handbook.ts";
+import { publishHandbooks, sizesReport } from "./handbook.ts";
 import { checkDataVersion } from "./compiler/data-version.ts";
 import { hostFetch } from "./compiler/sources.ts";
 import { readRelease } from "./compiler/release.ts";
@@ -63,6 +63,17 @@ if (process.argv.includes("--sizes")) {
 }
 // The pre-launch agent check (scripts/agent-check.ts): before anything is written, so a failing agent never launches.
 if (report("agent-check", staticCheck(out.paperclip))) die("the agent check failed (above); fix the agent");
+// Each agent's handbooks per kind of run, for a job admitted in the window after the switch restarts the kernel and before setup
+// writes them (scripts/handbook.ts publishHandbooks). Named by the Paperclip id the running grants table holds, which the live
+// config has and this compile rewrites; an agent new to this instance has none yet, and no job can name it before setup writes
+// its row, so setup's own publish covers it. A staged compile writes nothing: the switch's real compile, before the kernel
+// restart, is what publishes.
+if (!stage) {
+  const liveConfig = resolve(repo, env("AIDENHQ_CONFIG_DIR") || "config");
+  const live = (() => { try { return JSON.parse(readFileSync(join(liveConfig, "grants", "grants.json"), "utf8")) as { agents?: Record<string, { key?: string }>; fleet_issues?: string }; } catch { return {}; } })();
+  const idOfKey = new Map(Object.entries(live.agents ?? {}).map(([id, g]) => [g.key, id]));
+  publishHandbooks(out.paperclip, { configDir: liveConfig, by: (key) => idOfKey.get(key) ?? "", repo, instanceDir, fleetIssues: live.fleet_issues });
+}
 
 // Host paths come from the host's .env, never from instance.yaml (agents can edit that through apply): ops-mcp's config and routing rules,
 // transcripts, vault folders and knowledge bases. A module can't declare a host mount; these are the host's own.
