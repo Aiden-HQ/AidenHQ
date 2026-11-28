@@ -12,9 +12,9 @@ import { admit, bindings, binder, slashCommand } from "./bind.js";
 import { buildServer } from "./mcp.js";
 import { memoryWriter } from "./memory.js";
 import { BOT_ENTRY, type Route, type SourceEvent } from "./map.js";
-import { appIdOf, identity, namer, once, readTokens, reach } from "./reach.js";
+import { appIdOf, identity, namer, once, proveApp, readTokens, reach, slackWeb } from "./reach.js";
 import { poster } from "./post.js";
-import { startSocket } from "./socket.js";
+import { startSocket, type Listener } from "./socket.js";
 import { createPairing, handlePairingDm } from "./pair.js";
 import { openStore } from "./store.js";
 import { postMessage, transportSend, type SlackConfig } from "./send.js";
@@ -164,6 +164,41 @@ const health = async () => {
   return JSON.stringify({ ok, summon_scopes: app.part === "advanced" && app.current, ...(detail ? { detail } : {}), channels, socket, paired, agent_apps: agentApps.status(), ...(paired && pairedAt ? { paired_at: pairedAt } : {}) });
 };
 
+// The pair of tokens proven one app, and the app made here (one Socket Mode consumer per token: a pair from another app is not ours to start).
+const slackCall = slackWeb();
+let proof: { at: number; ok: boolean; value: Awaited<ReturnType<typeof proveApp>> | Error } | undefined;
+const proveTokens = async () => {
+  if (proof && Date.now() - proof.at < (proof.ok ? 10 * 60_000 : 15_000)) {
+    if (proof.value instanceof Error) throw proof.value;
+    return proof.value;
+  }
+  try {
+    const value = await proveApp(slackCall, { app_token: appToken, bot_token: cfg.botToken });
+    const made = slackApps.status().app_id;
+    if (made && made !== value.app_id) throw new Error(`the tokens are from app ${value.app_id}, but the app made here is ${made}: paste the two tokens of that app`);
+    proof = { at: Date.now(), ok: true, value };
+    return value;
+  } catch (err) {
+    proof = { at: Date.now(), ok: false, value: err as Error };
+    throw err;
+  }
+};
+// What reached the bot since the code was shown (counts only, from the socket's ingress lines).
+let pairWatch: { at: number; events: number; dms: number } | undefined;
+const STALL_MS = 60_000;
+/** Shown only when pairing stalls: what we observe (apart from) what to check, since a missing event can't name its cause. */
+const stalled = async (): Promise<{ stalled?: { observed: string[]; check: string[] } }> => {
+  if (!pairWatch || pairing.paired() || Date.now() - pairWatch.at < STALL_MS) return {};
+  const token = await proveTokens().then((p) => `Slack accepts the bot token (@${p.handle}, workspace ${p.team_id}) and it matches the app-level token`, (e: Error) => e.message);
+  const events = pairWatch.dms ? "A DM reached the bot, but not with a valid code: make a new code and paste it alone, exactly as shown" : pairWatch.events ? `${pairWatch.events} Slack event${pairWatch.events === 1 ? "" : "s"} reached the bot since the code was shown, none of them a DM` : "No Slack event has reached the bot since the code was shown";
+  return {
+    stalled: {
+      observed: [token, socketState === "connected" ? "The socket to Slack is connected" : "The socket to Slack is not connected", events],
+      check: ["App Home: Messages Tab is on and \"Allow users to send Slash commands and messages from the messages tab\" is ticked", "Event Subscriptions lists message.im (an app made before this page needs \"Update my app\" and a reinstall)", "A workspace admin has approved the install"],
+    },
+  };
+};
+
 const http = createServer(async (req, res) => {
   let url: URL;
   try { url = new URL(req.url ?? "/", "http://localhost"); } catch { return void res.writeHead(400).end(); }
@@ -173,9 +208,16 @@ const http = createServer(async (req, res) => {
     const presented = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
     const expected = Buffer.from(pairToken);
     if (!pairToken || presented.length !== expected.length || !timingSafeEqual(presented, expected)) return void res.writeHead(401).end();
-    const json = (body: unknown) => void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
-    if (req.method === "POST") return json({ code: pairing.mint() });
-    if (req.method === "GET") return json({ paired: pairing.paired(), ...(pairing.pairedAt() ? { paired_at: pairing.pairedAt() } : {}) });
+    const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
+    if (req.method === "POST") {
+      // The two tokens are proven one app before a code is made: a pair from different apps never receives a DM, so say so now.
+      const proven = bot ? await proveTokens().catch((err: Error) => err) : undefined;
+      if (proven instanceof Error) return json(400, { error: proven.message });
+      const code = pairing.mint();
+      pairWatch = { at: Date.now(), events: 0, dms: 0 };
+      return json(200, { code, ...(proven ? { link: `https://slack.com/app_redirect?app=${proven.app_id}&team=${proven.team_id}&tab=messages`, link_label: `Open the DM with @${proven.handle}` } : {}) });
+    }
+    if (req.method === "GET") return json(200, { paired: pairing.paired(), ...(pairing.pairedAt() ? { paired_at: pairing.pairedAt() } : {}), ...(await stalled()) });
     return void res.writeHead(405).end();
   }
   if (url.pathname === "/setup/app") {
@@ -277,7 +319,9 @@ const http = createServer(async (req, res) => {
 });
 
 http.listen(port, "0.0.0.0", () => log.info({ port }, "slack-live listening"));
-for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => http.close(() => process.exit(0)));
+// Both sockets close before the process ends: a replacement started after this one must be the only consumer of the token.
+let socket: Listener | undefined;
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void Promise.race([Promise.all([socket?.stop(), agentApps.stop()]), new Promise((r) => setTimeout(r, 5_000))]).finally(() => process.exit(0)));
 
 // The owner's own messages in their command channel: chat with Aiden, posted by the kernel as the owner, stamped [slack].
 const chat = { owner: pairing.owner, deliver: async (text: string) => void (await kernel("/v1/channel/owner-message", { sender: "owner", text }, channelToken)) };
@@ -326,7 +370,7 @@ const deliver = async (event: SourceEvent) => {
   if (!res.ok) log.warn({ status: res.status }, "the kernel refused an event; passed");
 };
 
-if (appToken) startSocket({ appToken, store, chat, pair, route, learnDm, ...(binding ? { bind: binding } : {}), ...(tee ? { tee } : {}), ...(channelToken ? { forward } : {}), onState: (s) => void (socketState = s), log });
+if (appToken) socket = startSocket({ appToken, store, onIngress: (l) => { if (pairWatch) (pairWatch.events++, l.type === "message" && l.channel_type === "im" && pairWatch.dms++); }, chat, pair, route, learnDm, ...(binding ? { bind: binding } : {}), ...(tee ? { tee } : {}), ...(channelToken ? { forward } : {}), onState: (s) => void (socketState = s), log });
 else log.warn("SLACK_APP_TOKEN not set; not listening to Slack");
 // The bot's own user id (so a mention of it is known) and the agents' own apps, checked and started on a timer.
 if (cfg.botToken) { retryIdentity(); setInterval(retryIdentity, 30_000).unref(); }

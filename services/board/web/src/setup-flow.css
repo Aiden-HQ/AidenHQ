@@ -120,6 +120,8 @@
 /* A pairing link as a QR code beside its Open button. */
 .setup-pair-link { display: flex; gap: 14px; align-items: center; }
 .setup-pair-link > div { display: grid; gap: 8px; justify-items: start; }
+.setup-stalled { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); font-size: var(--text-md); }
+.setup-stalled ul { margin: 0 0 6px; padding-left: 18px; display: grid; gap: 2px; }
 .setup-qr { flex: none; width: 132px; height: 132px; border-radius: var(--radius-md); border: 1px solid var(--border); }
 
 /* A device sign-in (Connect.tsx DeviceSignIn): the code, large and spaced to read off, and that the board is waiting. */
