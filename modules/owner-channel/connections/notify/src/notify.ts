@@ -157,6 +157,8 @@ async function deliver(d: Pick<Deps, "send">, m: Message, to: string[]): Promise
 export async function notify(d: Deps, a: NotifyArgs, caller?: Caller, now = Date.now()): Promise<Result> {
   try {
     const text = stripPlaceholder(a.text);
+    // A reply the kernel relays to the phone app alone (the owner wrote on the board): nothing to do without that transport.
+    if (a.relay?.via === "push" && !d.transports.includes(PUSH)) return { sent: false, reason: "error", note: "The phone app isn't set up." };
     if (!text && !a.questions?.length) return { sent: false, reason: "error", note: "The message is empty." };
     // A summoned job (its verified task) answers only in the conversation it was summoned in: nothing reaches the owner's channel.
     if (caller?.task && d.summoned && (await d.summoned(caller.task).catch(() => false))) return { sent: false, reason: "error", note: "This task was summoned from a conversation: answer there with conversation_reply. Nothing was sent to the owner." };

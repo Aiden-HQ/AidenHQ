@@ -45,6 +45,16 @@ describe("notify", () => {
     expect(posted).toEqual([]);
   });
 
+  it("a final reply the kernel relays for a board chat goes to the phone app only (nothing re-posted), and nowhere without that transport", async () => {
+    const { d, sent, posted } = world({ "slack": "up", "channel-telegram": "up", "channel-push": "up" });
+    const relay = { via: "push" as const, agentName: "Aiden", issueId: "i-1" };
+    expect(await notify(d, { kind: "done", text: "All set.", task: "WOR-1", relay })).toMatchObject({ sent: false, reason: "error" });
+    expect(sent).toEqual([]);
+    d.transports = ["slack", "channel-telegram", "channel-push"];
+    expect(await notify(d, { kind: "done", text: "All set too.", task: "WOR-1", relay })).toEqual({ sent: true });
+    expect(sent.map((x) => x.to)).toEqual(["channel-push"]);
+    expect(posted).toEqual([]);
+  });
   it("a reply on a chat the owner is having on the board goes only to the phone app, never queued", async () => {
     const { d, sent, posted } = world({ "slack": "up", "channel-telegram": "up", "channel-push": "up" });
     d.transports = ["slack", "channel-telegram", "channel-push"];

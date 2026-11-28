@@ -236,7 +236,9 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
      */
     notices(url: (id: string) => string): Notice[] {
       const live = records.list(["owner"], 200).reverse();
-      db.prepare("DELETE FROM channel_noticed WHERE card NOT IN (SELECT value FROM json_each(?))").run(JSON.stringify(live.map((r) => r.id)));
+      // A mark goes once its card stopped waiting (by the record's own state: the list holds only the newest 200).
+      const gone = (db.prepare("SELECT card FROM channel_noticed").all() as { card: string }[]).filter((n) => records.get(n.card)?.state !== "owner").map((n) => n.card);
+      if (gone.length) db.prepare("DELETE FROM channel_noticed WHERE card IN (SELECT value FROM json_each(?))").run(JSON.stringify(gone));
       const mark = db.prepare("INSERT OR IGNORE INTO channel_noticed (card, digest) VALUES (?, ?)");
       return live.flatMap((r) => {
         if (!mark.run(r.id, r.digest).changes) return [];

@@ -6,26 +6,33 @@ const card = (sentence: string) => ({ kind: "decision", text: sentence, card: { 
 
 describe("payload", () => {
   it("a card carries Approve and Reject with its tokens, tagged by card", () => {
-    const p = build(card("Merge #12?"), 3, tokens)!;
+    const p = build(card("Merge #12?"), tokens)!;
     expect(p.tag).toBe("card:c1");
     expect(p.url).toBe("/#/approvals/c1");
     expect(p.actions?.map((a) => a.action)).toEqual(["approve", "reject"]);
     expect(p.tokens).toEqual(tokens);
-    expect(p.badge).toBe(3);
   });
   it("a card sentence that doesn't fit goes link-only: no actions, no tokens, within the cap", () => {
-    const p = build(card("x".repeat(5000)), 1, tokens)!;
+    const p = build(card("x".repeat(5000)), tokens)!;
     expect(p.actions).toBeUndefined();
     expect(p.tokens).toBeUndefined();
     expect(p.title).toBe("A request needs you");
     expect(Buffer.byteLength(JSON.stringify(p))).toBeLessThanOrEqual(MAX_BYTES);
   });
+  it("a card's body carries the sentence and its changes, reads and cost; details that don't fit go link-only", () => {
+    const p = build(card("Send a message?"), tokens, { requestedBy: "Aiden", changes: "slack.send to #ops: hello", reads: "none", cost: "$0" })!;
+    expect(p.body).toBe("Send a message?\nFrom: Aiden\nChanges: slack.send to #ops: hello\nReads: none\nCost: $0");
+    expect(p.actions).toHaveLength(2);
+    const big = build(card("Send?"), tokens, { changes: "y".repeat(5000) })!;
+    expect(big.actions).toBeUndefined();
+    expect(big.tokens).toBeUndefined();
+  });
   it("fyi, done and digest are silent; a decision and an alert are not", () => {
-    expect(build({ kind: "fyi", text: "news" }, 0)!.silent).toBe(true);
-    expect(build({ kind: "digest", text: "x" }, 0)!.silent).toBe(true);
-    expect(build({ kind: "alert", text: "down" }, 0)!.silent).toBe(false);
+    expect(build({ kind: "fyi", text: "news" })!.silent).toBe(true);
+    expect(build({ kind: "digest", text: "x" })!.silent).toBe(true);
+    expect(build({ kind: "alert", text: "down" })!.silent).toBe(false);
   });
   it("a message about a task links to it", () => {
-    expect(build({ kind: "done", text: "Shipped", head: { agent: "Eng", task: "WOR-9", issue: "i" } }, 0)!.url).toBe("/#/t/WOR-9");
+    expect(build({ kind: "done", text: "Shipped", head: { agent: "Eng", task: "WOR-9", issue: "i" } })!.url).toBe("/#/t/WOR-9");
   });
 });

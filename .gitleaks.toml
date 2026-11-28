@@ -12,6 +12,7 @@ regexes = [
   '''^0123456789abcdef0123456789abcdef$''',
   '''^abcdef0123456789$''',
   '''^AIDENHQ_MCP_B64$''',
+  '''^BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U$''',
 ]
 
 [[allowlists]]

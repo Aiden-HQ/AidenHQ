@@ -7,8 +7,6 @@ license: MIT
 # with this module's own token.
 privileged: [ speaks-as-owner ]
 requires: [ board ] # the board is where devices turn notifications on and where a tap is decided
-roles:
-  requests: [ kernel.flow-read ] # the badge: the Needs-you count (GET /v1/tasks/state)
 settings:
   # What the phone's buttons may decide: all, standard (everything but applies: installs, settings, agents), or none (the
   # notification only opens the card on the board).

@@ -205,7 +205,7 @@ authenticator), the same exposure as `public` mode, with no Cloudflare Access in
   `AIDENHQ_ADMIN_URL` (`https://<admin_hostname>`), and routes both names to the tunnel (`cloudflared tunnel route dns`;
   without the owner's Cloudflare login it prints the two commands). One-time links last 24 hours, as in public mode.
 - The admin listener believes `CF-Connecting-IP` (Cloudflare overwrites any client copy) only from the host's loopback,
-  where cloudflared dials, and never beside the front door's secret header (`cloudflarePeer`, `kernel/src/auth-rules.ts`).
+  where cloudflared dials (a verified front-door secret names the address first; `cloudflarePeer`, `kernel/src/auth-rules.ts`).
   The address feeds the same limits as public mode's named address (lockout, bans); a request carrying it is never the
   tailnet peer, so sending `Tailscale-User-Login` picks no limits. Every client-sent `x-aidenhq-*` header is dropped.
   The board listener reads only `X-Forwarded-Proto` (Cloudflare sets it) and its host allowlist (`BOARD_LAN_HOSTS`).

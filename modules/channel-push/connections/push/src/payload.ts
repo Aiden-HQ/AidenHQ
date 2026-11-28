@@ -8,7 +8,7 @@ import type { Tokens } from "./store.js";
 export type Message = { kind: string; text: string; head?: { agent: string; task: string; issue: string }; actions?: string[]; asks?: boolean;
   card?: { id: string; identifier: string; sentence: string; url: string }; inert?: string[] };
 export type Payload = {
-  title: string; body: string; url: string; tag: string; silent: boolean; badge: number;
+  title: string; body: string; url: string; tag: string; silent: boolean;
   actions?: { action: "approve" | "reject"; title: string }[]; tokens?: Tokens;
 };
 
@@ -21,13 +21,17 @@ const size = (p: Payload) => Buffer.byteLength(JSON.stringify(p), "utf8");
 const plain = (s: string) => s.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
 const clip = (s: string, n: number) => { const a = Array.from(s); return a.length > n ? `${a.slice(0, n - 1).join("")}…` : s; };
 
-/** The message as a payload, or null when there is nothing to show. `tokens`: this channel's decision tokens for the routed card, when the kernel issued them. */
-export function build(m: Message, badge: number, tokens?: Tokens): Payload | null {
+/** What the card shows beside Approve: its sentence and the details Telegram's card carries (changes, reads, cost). */
+export type Details = { requestedBy?: string; changes?: string; reads?: string; cost?: string };
+const cardBody = (sentence: string, d?: Details) => [sentence, d?.requestedBy && `From: ${d.requestedBy}`, d?.changes && `Changes: ${d.changes}`, d?.reads && `Reads: ${d.reads}`, d?.cost && `Cost: ${d.cost}`].filter(Boolean).join("\n");
+
+/** The message as a payload, or null when there is nothing to show. `tokens`: this channel's decision tokens for the routed card, when the kernel issued them; `d`: that card's details. */
+export function build(m: Message, tokens?: Tokens, d?: Details): Payload | null {
   const silent = SILENT.has(m.kind);
   if (m.card) {
     const url = `/#/approvals/${m.card.id}`;
-    const base = { url, tag: `card:${m.card.id}`, silent, badge };
-    const full: Payload = { title: `${m.card.identifier}: approval needed`, body: m.card.sentence, ...base,
+    const base = { url, tag: `card:${m.card.id}`, silent };
+    const full: Payload = { title: `${m.card.identifier}: approval needed`, body: cardBody(m.card.sentence, d), ...base,
       ...(tokens ? { actions: [{ action: "approve", title: "Approve" }, { action: "reject", title: "Reject" }], tokens } : {}) };
     if (size(full) <= MAX_BYTES) return full;
     return { title: "A request needs you", body: "Open it to read and decide.", ...base };
@@ -39,6 +43,6 @@ export function build(m: Message, badge: number, tokens?: Tokens): Payload | nul
     body: clip(text, 300),
     url: m.head ? `/#/t/${m.head.task}` : "/#/",
     tag: `msg:${createHash("sha256").update(`${m.kind}\n${m.head?.task ?? ""}\n${m.text}`).digest("hex").slice(0, 16)}`,
-    silent, badge,
+    silent,
   };
 }

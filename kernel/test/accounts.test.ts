@@ -173,7 +173,7 @@ test("every kernel page refuses a frame (A7); unidentified guessing hits its cei
   assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "198.51.100.4" }), "admin"), "198.51.100.4");
   assert.equal(cloudflarePeer(req("198.51.100.9", { "cf-connecting-ip": "198.51.100.4" }), "admin"), "");
   assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "198.51.100.4" }), "signin"), "");
-  assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "198.51.100.4", "x-aidenhq-edge": "x" }), "admin"), "");
+  assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "198.51.100.4", "x-aidenhq-edge": "x" }), "admin"), "198.51.100.4");
   assert.equal(cloudflarePeer(req("127.0.0.1", { "cf-connecting-ip": "not-an-ip" }), "admin"), "");
 
   // An unidentified stranger (a forged client address and a forged tailnet login, both beside the front door's header):

@@ -21,7 +21,7 @@ self.addEventListener("push", (event) => {
         actions,
       });
       try {
-        if (typeof p.badge === "number") await (p.badge > 0 ? navigator.setAppBadge?.(p.badge) : navigator.clearAppBadge?.());
+        await navigator.setAppBadge?.(); // a plain dot: Home clears it once the owner has looked
       } catch {}
     })(),
   );

@@ -3,7 +3,7 @@ import { transportSend, type Push } from "../src/send.js";
 import { openStore } from "../src/store.js";
 
 const sub = (n: number) => ({ endpoint: `https://push.example/${n}`, keys: { p256dh: "p", auth: "a" } });
-const kernel = { card: async () => ({ id: "c1", identifier: "WOR-1", sentence: "Merge?", tokens: { approve: "ap", reject: "rj" } }), needsYou: async () => 2 };
+const kernel = { card: async () => ({ id: "c1", identifier: "WOR-1", sentence: "Merge?", tokens: { approve: "ap", reject: "rj" } }) };
 const gone = (statusCode: number) => Object.assign(new Error("gone"), { statusCode });
 
 describe("send", () => {
@@ -19,16 +19,15 @@ describe("send", () => {
     expect(await transportSend(store, kernel, push, { kind: "done", text: "ok" })).toEqual({ sent: true });
     expect(store.devices().map((d) => d.label)).toEqual(["new"]);
   });
-  it("a card's tokens are fetched once and reused", async () => {
+  it("a card's first tokens are kept and reused", async () => {
     const store = openStore(":memory:");
     store.addDevice(sub(1), "p");
     const bodies: string[] = [];
-    let fetched = 0;
-    const k = { ...kernel, card: async () => (fetched++, kernel.card()) };
+    let n = 0;
+    const k = { card: async () => ({ ...(await kernel.card()), tokens: { approve: `ap${n++}`, reject: "rj" } }) };
     const m = { kind: "decision", text: "Merge?", card: { id: "c1", identifier: "WOR-1", sentence: "Merge?", url: "u" } };
     await transportSend(store, k, async (_s, b) => void bodies.push(b), m);
     await transportSend(store, k, async (_s, b) => void bodies.push(b), m);
-    expect(fetched).toBe(1);
-    expect(JSON.parse(bodies[1]!).tokens).toEqual({ approve: "ap", reject: "rj" });
+    expect(JSON.parse(bodies[1]!).tokens).toEqual({ approve: "ap0", reject: "rj" });
   });
 });

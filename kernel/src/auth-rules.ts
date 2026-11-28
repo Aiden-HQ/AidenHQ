@@ -176,13 +176,14 @@ export function tailnetPeer(req: Pick<IncomingMessage, "headers" | "socket">, li
 /**
  * Cloudflare exposure (settings.exposure cloudflare): the visitor's address on the admin listener, named by Cloudflare in
  * CF-Connecting-IP (it overwrites any client copy) and passed on by cloudflared, which dials this listener from the host's
- * loopback. Believed only there (a socket that isn't loopback names nobody) and never beside the front door's secret header;
+ * loopback. Believed only there (a socket that isn't loopback names nobody). A verified front-door secret (`trusted`) names the
+ * address first, so a request with an unverified copy of that header still takes Cloudflare's address, never the unnamed path;
  * a request that carries it is never the tailnet peer, so a client can't pick the limits that apply by sending
  * Tailscale-User-Login. Anything else on the host's loopback could name an address too, as with the tailnet peer: it decides
  * which limits apply, never who is signed in.
  */
 export function cloudflarePeer(req: Pick<IncomingMessage, "headers" | "socket">, listener: Listener): string {
-  if (listener !== "admin" || req.headers[EDGE_HEADER] !== undefined) return "";
+  if (listener !== "admin") return "";
   const peer = String(req.socket?.remoteAddress ?? "").replace(/^::ffff:/, "");
   if (peer !== "127.0.0.1" && peer !== "::1") return "";
   return ipOr(req.headers["cf-connecting-ip"]);

@@ -16,11 +16,11 @@ uses its next channel.
 A routed approval card arrives with its id. The module fetches that card's approve and reject tokens (bound to this channel
 and the card's digest) and keeps them from the first issue, so a resend reuses them. A tap sends the token to the board, which
 calls `/decide`; the kernel stamps the decision `via: push`. `push_decide` (`all`, `standard`, `none`) limits what the buttons
-may decide. A card whose sentence does not fit the 3,993-byte push payload is sent link-only (no buttons, never truncated).
+may decide. A card whose text does not fit the 3,993-byte push payload is sent link-only (no buttons, never truncated).
 
 ## Details
 
 - Silent (no sound): done, fyi and digest. Decisions and alerts are high urgency. TTL 24 hours.
-- The badge is the Needs-you count (`GET /v1/tasks/state?open=1`, role `kernel.flow-read`), the number Home shows.
+- Each push sets the app icon's plain badge (no count); Home clears it. The approval push carries the same text as Telegram's card (sentence, changes, reads, cost).
 - A push service answering 404 or 410 deletes that device.
 - VAPID keys are made on first start in the data dir (`vapid.json`); delete the file and every device must enrol again.
