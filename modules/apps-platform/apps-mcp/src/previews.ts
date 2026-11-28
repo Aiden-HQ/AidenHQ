@@ -14,9 +14,8 @@
 // changes. Tailnet apps' previews are served by the apps' tailnet node at <APPS_URL_BASE>:<port>. A shared app's is at
 // https://pr-<n>.<share.host> through the gate, with the app's own access, once the instance sets settings.edge.previews
 // (scripts/edge.ts); apps-mcp tells the gate which previews run (platform.ts).
-import { randomBytes } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
-import { put } from "./database.js";
+import { placeholders } from "./database.js";
 import { PREVIEW_NAME, PREVIEW_PORTS, type App } from "./registry.js";
 import type { Engine } from "./deploy.js";
 import type { CodeHostOps } from "./codehost.js";
@@ -101,12 +100,6 @@ function freePort(d: PreviewDeps, rows: PreviewRow[]): number | undefined {
   return undefined;
 }
 
-/** Every declared secret but the database URLs (the preview's own login writes those) gets a random placeholder. */
-function placeholders(d: PreviewDeps, app: App): void {
-  for (const k of app.secrets.filter((k) => !k.endsWith("DATABASE_URL")))
-    if (!existsSync(`${d.secretsDir}/${app.name}/${k}`)) put(`${d.secretsDir}/${app.name}`, k, randomBytes(24).toString("hex"));
-}
-
 /**
  * The PR's one comment on its preview, posted or edited. One never posted is tried again next tick; a failed edit is left
  * (the comment there still has the preview's URL, which doesn't change).
@@ -140,7 +133,8 @@ async function deployOne(d: PreviewDeps, app: App, pr: OpenPr): Promise<void> {
   d.store.putPreview(base);
   let r: { ok: boolean; why?: string };
   try {
-    placeholders(d, pa);
+    // Every declared secret but the database URLs (the preview's own login writes those) gets a random placeholder.
+    placeholders(d.secretsDir, pa);
     r = await d.engine.preview(pa, pr.sha);
   } catch (e) {
     r = { ok: false, why: `it couldn't be prepared (${short(e)})` };
