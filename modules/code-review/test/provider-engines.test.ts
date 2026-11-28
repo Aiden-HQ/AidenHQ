@@ -17,6 +17,8 @@ test("recipe invalid on target is listed", () => {
   const c = readConfig(text, "chatgpt");
   assert.ok(c.swaps.some((s) => s.at === "acme/app standard on_open[0]" && /codegenie/.test(s.from) && s.to.startsWith("codex · role:checker")), JSON.stringify(c.swaps));
   assert.deepEqual(c.repos[0]!.tiers.standard.on_open.map((x) => [x.engine, x.model]), [["codex", "role:checker"]]);
-  // Claude: Codex is another harness; the swap is Claude Code.
-  assert.ok(readConfig(text, "claude").repos[0]!.tiers.sensitive.on_open.every((x) => x.engine === "claude-code"));
+  // Claude: no claude binary in a check box, so Claude Code and Codex review swap to Codex through the gateway.
+  const cl = readConfig(text, "claude");
+  assert.ok(cl.repos[0]!.tiers.sensitive.on_open.every((x) => x.engine === "codex"));
+  assert.ok(cl.swaps.some((w) => /claude-code/.test(w.from)));
 });

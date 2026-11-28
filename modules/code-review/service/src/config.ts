@@ -12,9 +12,9 @@ import { DEFAULT_RULES, parseRules, REPO_CLASSES, selectable, TIERS, type RepoCl
 // `accepts`: which of OpenRouter's models the engine can run, which filters the picker's full list: `provider` one vendor's
 // models only, `tools` models that call tools. The gateway refuses an id OpenRouter doesn't list.
 export const ENGINES = {
-  codex: { label: "Codex", providers: ["openrouter", "chatgpt"], accepts: { tools: true }, efforts: ["minimal", "low", "medium", "high", "xhigh"],
+  codex: { label: "Codex", providers: ["openrouter", "chatgpt", "claude"], accepts: { tools: true }, efforts: ["minimal", "low", "medium", "high", "xhigh"],
     models: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "~openai/gpt-sol-latest", "deepseek/deepseek-v4-pro", "z-ai/glm-5.3"] },
-  "claude-code": { label: "Claude Code", providers: ["openrouter", "claude"], accepts: { provider: "anthropic" }, efforts: ["low", "medium", "high", "xhigh", "max"],
+  "claude-code": { label: "Claude Code", providers: ["openrouter"], accepts: { provider: "anthropic" }, efforts: ["low", "medium", "high", "xhigh", "max"],
     models: ["anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5", "anthropic/claude-haiku-5.5"] },
   codegenie: { label: "Codegenie", providers: ["openrouter"], accepts: { tools: true }, efforts: ["low", "medium", "high", "xhigh", "max"],
     models: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "~openai/gpt-sol-latest", "z-ai/glm-5.3"] },
@@ -133,8 +133,9 @@ export function misfit(c: Pick<Combo, "engine" | "model">, provider: string): st
   if (provider !== "openrouter" && /[/~]/.test(c.model)) return `${c.model} is an OpenRouter model, not one of ${provider}'s`;
 }
 
-/** The combo a provider runs where a saved one doesn't fit it: its own harness on its checker model (the effort kept where the harness has it). */
-const HARNESS: Record<string, Engine> = { openrouter: "codex", chatgpt: "codex", claude: "claude-code" };
+/** The combo a provider runs where a saved one doesn't fit it: Codex on its checker model (the effort kept where the harness has it). */
+// On Claude too it is Codex: a check box never holds the owner's Claude login, so review runs the Responses harness through the gateway (its Claude adapter serves it).
+const HARNESS: Record<string, Engine> = { openrouter: "codex", chatgpt: "codex", claude: "codex" };
 export const fitted = (c: Combo, provider: string): Combo => {
   const engine = HARNESS[provider] ?? "codex";
   const model = provider === "openrouter" ? DEFAULT_MODEL : "role:checker";
