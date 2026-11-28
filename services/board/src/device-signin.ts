@@ -9,7 +9,7 @@ import type { McpAuth } from "./mcpauth.js";
 import { McpAuthFailed, vendorWords } from "./mcpauth.js";
 import type { SetupRoute } from "./setup-flows.js";
 
-export interface DeviceSignIn { id: string; label: string; mode?: "redirect" | "device" | "qr"; disconnect?: boolean; auth: McpAuth }
+export interface DeviceSignIn { id: string; label: string; mode?: "redirect" | "device" | "qr"; disconnect?: boolean; phone?: boolean; auth: McpAuth }
 
 export function deviceRoutes(d: { signIns: DeviceSignIn[]; onSignedIn: (id: string) => void; now?: () => number }): SetupRoute[] {
   const now = d.now ?? Date.now;
@@ -108,6 +108,29 @@ export function deviceRoutes(d: { signIns: DeviceSignIn[]; onSignedIn: (id: stri
           throw new AccountError(502, `Couldn't reach the ${s.label} sign-in`);
         }
         return { ok: true };
+      },
+    },
+    {
+      // A qr sign-in with `phone`: the same pending sign-in, linked by a code typed in the vendor's app for this number instead.
+      method: "POST",
+      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/device\/phone$/,
+      handle: async (m, b, who) => {
+        const s = signIn(m[1]!);
+        if (!s.phone) throw new AccountError(404, `${s.label} can't be linked by phone number`);
+        const parsed = z.object({ phone: z.string().regex(/^\+[1-9][0-9]{6,14}$/) }).strict().safeParse(b);
+        if (!parsed.success) throw new AccountError(400, "an international number is needed, like +14155550123");
+        const p = pending.get(s.id);
+        if (p && p.account !== who.account.id && p.expires > now()) throw new AccountError(409, `Another admin is signing in to ${s.label} right now. Try again when they finish, or in a few minutes.`);
+        let r;
+        try {
+          r = await s.auth.devicePhone(parsed.data.phone);
+        } catch (e) {
+          if (e instanceof McpAuthFailed) throw new AccountError(400, e.message);
+          throw new AccountError(502, `Couldn't get a ${s.label} code: ${String((e as Error).message).slice(0, 300)}`);
+        }
+        if (typeof r?.code !== "string" || !/^[A-Z0-9-]{6,12}$/.test(r.code)) throw new AccountError(502, `${s.label} answered with a code that isn't a link code`);
+        pending.set(s.id, { account: who.account.id, expires: now() + r.expires_in * 1000 });
+        return { code: r.code, expires_in: r.expires_in };
       },
     },
     {

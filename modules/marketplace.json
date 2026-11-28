@@ -184,6 +184,10 @@
     {
       "name": "warehouse",
       "source": "./warehouse"
+    },
+    {
+      "name": "whatsapp",
+      "source": "./whatsapp"
     }
   ],
   "bundle": [
@@ -222,7 +226,8 @@
     "slack",
     "tasks",
     "telegram",
-    "warehouse"
+    "warehouse",
+    "whatsapp"
   ],
   "organisations": [
     {
