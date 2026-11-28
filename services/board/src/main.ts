@@ -97,6 +97,8 @@ const common = { terminals, reach, grading, views, adminUrl: cfg.accounts.adminU
 // The board's https address (the front door) and phones on the home network; 3120 is the kernel's admin listener.
 const lan = createApp({ ...common, allowedHosts: cfg.lan.hosts, mode: "lan" });
 lan.listen(cfg.lan.port, "0.0.0.0", () => log.info({ port: cfg.lan.port, hosts: cfg.lan.hosts }, "LAN board listening"));
+// Recipes that fit connections made while the board was down are offered once, after the first minute (library.ts suggest).
+setTimeout(() => void lan.suggestRecipes(), 60_000).unref();
 // Open boards hear what agents change in their chats (watch.ts): one look at Paperclip every 2s while any board listens. The
 // watch also runs the board's sweep (new tasks placed, crew parts closed, settled tasks back), once at start-up as catch-up.
 const watchedActivity = cachedActivity(work);

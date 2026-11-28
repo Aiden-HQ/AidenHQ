@@ -184,8 +184,9 @@ function LibraryCard({ m, stage, onOpen }: { m: BrowseModule; stage?: Install; o
       <p className="ui-tile-desc">{m.description}</p>
       {m.sample && <blockquote className="lib-sample" aria-label="A sample of what you would receive">{m.sample}</blockquote>}
       {m.kind === "recipe" && <NeedChips m={m} />}
+      {m.kind === "recipe" && whenOf(m) && <span className="lib-card-when">{whenOf(m)}</span>}
       <div className="ui-tile-foot">
-        <span className="ui-tile-foot-text">{[m.author ? `by ${m.author}` : m.tier === "official" ? "by AidenHQ" : m.marketplace, whenOf(m)].filter(Boolean).join(" · ")}</span>
+        <span className="ui-tile-foot-text">{m.author ? `by ${m.author}` : m.tier === "official" ? "by AidenHQ" : m.marketplace}</span>
         <span className="ui-tile-action">
           {stage && <span className={`lib-stage ${STAGE_TONE[stage.state]}`} role="status">{STAGE_WORD[stage.state]}</span>}
           {action}
