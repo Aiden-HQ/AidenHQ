@@ -81,7 +81,7 @@ const DAY = 86_400_000;
 /** The since window's oldest start: the ledger's age. */
 const MAX_WINDOW = 14 * DAY;
 const TODAY_MS = 5 * 60_000;
-/** Kinds of ledger rows Home tells again (decisions and alerts are needs or already seen). */
+/** Kinds of ledger rows Home tells again (decisions and alerts are needs or already seen; a report is told once, for the record). */
 const SINCE_KINDS = ["done", "fyi", "digest", "report"];
 /** The most since items one response carries ("All N" says when it shows fewer than the total). */
 const SINCE_ITEMS = 200;
