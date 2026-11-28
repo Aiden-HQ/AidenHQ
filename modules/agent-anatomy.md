@@ -1,0 +1,47 @@
+# Agent anatomy
+
+Part of [AGENTS.md](AGENTS.md) (building a module). Read this and [the spec](../docs/superpowers/specs/2026-11-22-agent-anatomy-design.md) before changing an agent, skill,
+routine or memory.
+
+- **Parts.** `module.yaml` declares the agents, routines, connections and grants. `agents/<key>/AGENTS.md` is the mission
+  only; `skills/<name>/SKILL.md` is the how-to. An agent grants a connection as `connection: read|write|[tools]`.
+- **Skills.** Each agent lists every skill it uses in `skills:`; the effective list is
+  `(skills ∪ overrides.agents.<key>.skills.add) − overrides.agents.<key>.skills.remove`.
+  A skill that calls connection tools declares them in its SKILL.md frontmatter (`tools: [ <connection>.<tool> ]`); compile
+  fails for an agent that lists the skill without a grant reaching each.
+- **Teammates.** See "Teammates" below.
+- **Moving work between agents** changes both agents' `skills:` lists and grants. The skill text stays where it is.
+- **Routines** run on a schedule or on events: `event: { connection, resource, filter }`. The run reads its batch with
+  `routine_events(batch)` (the kernel's `events.ts` queues and fires it). A connection adds an event kind by listing it in
+  its `events: { kinds: [...] }` (modules/slack/module.yaml) and mapping the vendor event to a router event in its service
+  (slack-live `map.ts` `toSourceEvent`, which sends the owner's `reaction_added` and `reaction_removed` for the task
+  emoji); a routine's `filter.kind` then names it.
+- **Scheduled work is a declared routine, never a service clock.** A module that runs something on a schedule declares a
+  routine in module.yaml: `schedules: [{ cron, timezone: "${settings.timezone}", label }]`. Paperclip runs the clock,
+  so the run happens even while the module's service is down.
+  - A schedule the owner switches on starts `status: paused` (and quiet start pauses every scheduled routine on a new
+    install). On/off is the routine's live Resume/Pause, and the time is the `overrides.routines.<key>.schedules` field.
+  - User-written instructions reach the run through `${settings.<key>}` in the routine's `description`.
+  - Limits such as "at most N a night" go in that prompt or the skill, not in a code counter.
+  - A service runs its own scheduler only for many dynamic slots that one fixed routine can't express: server-manager's
+    per-machine windows, design's always-on passes per app.
+- **One output path per run type.** A run's words go to one place, and code routes them:
+  - an owner's chat or task: the final message is the reply, relayed to the channel the owner wrote from
+    (`kernel/src/relay.ts`);
+  - a summoned task: `conversation_reply` only. Its final message is a run note on the task and never reaches the owner's
+    own channel;
+  - a routine, heartbeat or delegated task: a report on its task. The owner hears of it only through `notify`;
+  - a fast-lane chat: the lane's reply on the agent's chat task, or `chat_send` from a background run.
+
+  A run with nothing to say ends with exactly `NO_REPLY` as its whole final message. Empty messages are never sent
+  (`kernel/src/notify.ts`). A new run type names its one path here and in code.
+- **Required reading fits under the cut.** A skill, prompt or doc agents are told to read stays under 10,000 characters;
+  detail goes in a reference file it links. Compile fails for an official module's longer SKILL.md or prompt, and warns for a local or marketplace module's.
+- **Designing an agent:** the agent-builder's `agent-design` skill.
+- **Memory** is the kernel's, one file per agent at `data/kernel/memory/agents/<key>.json`; the repo and the instance hold
+  no memory files. An agent uses `memory_note`, `memory_forget`, `memory_read` and `memory_rewrite`.
+- **Self-change.** An agent edits its own handbook, skill list, `library` skills and `library` routines with `self_change`;
+  each change is a Tier 1 card.
+- **Sharing.** The owner publishes a local module (`github.publish_module`): its `module.yaml`, agents' `AGENTS.md` and
+  skills go out, memory never.
+

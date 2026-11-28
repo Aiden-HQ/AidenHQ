@@ -121,7 +121,7 @@ only thing in the fleet that holds a server's private key or talks to a server.
   task_approvals ]`, `server_manager: [ server_manager_config, server_manager_status, server_manager_check ]`,
   `apps: [ web_view, app_view ]`, and `heartbeat: 4` as the backstop for a
   missed wake. Its `teammate:` block lives in its `AGENTS.md` frontmatter, not here: a product module's teammate is
-  declared there (`modules/AGENTS.md` "Teammates").
+  declared there (`modules/teammates.md`).
 
 ## 4. The SSH service
 

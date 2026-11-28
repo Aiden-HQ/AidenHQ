@@ -47,7 +47,7 @@ line here. Docs say how the product works now: no history notes; history goes to
 - Configuring and running: `docs/configuration.md` (`module.yaml` fields, the instance repo, settings, teams, grants,
   app access, host `.env`), `docs/setup.md` (manual install), `docs/USAGE.md` (day to day), `docs/operations.md` and
   `docs/operations/` (apply, backups, retention, moving hosts, hand-pinned releases), `ops/vault/README.md` (the vault).
-- Building modules: `modules/AGENTS.md` (how modules, connections, agents, teammates, settings pages are built),
+- Building modules: `modules/AGENTS.md` (how modules, connections, settings pages and tools are built; `modules/agent-anatomy.md` and `modules/teammates.md` cover agents, routines, teammates and local modules),
   `modules/README.md` (every module, the default bundle), `modules/<name>/README.md` (what it does, connect, what agents
   get; in step with its `module.yaml`), `docs/modules.md` (kernel routes a module service calls), `kernel/sdk/README.md`,
   `docs/design/sharing.md` (publishing one of the instance's own modules). Module internals live in the module's README
@@ -111,11 +111,11 @@ before changing code.
 
 One line per pair: when the left changes, update the right in the same PR (the rules live on the right; don't restate them).
 
-- The teammate block or agent fields (`scripts/modules.ts` `teammateOf`, `LOCAL_AGENT_FIELDS`) → `modules/AGENTS.md`
-  "Teammates", `docs/configuration.md` "teammate", `modules/agent-builder/` (the Architect's `AGENTS.md`, its skills,
+- The teammate block or agent fields (`scripts/modules.ts` `teammateOf`, `LOCAL_AGENT_FIELDS`) → `modules/teammates.md`,
+  `docs/configuration.md` "teammate", `modules/agent-builder/` (the Architect's `AGENTS.md`, its skills,
   `modules/agent-builder/templates/README.md` and every template).
 - Routine fields (`trial`, `event`, schedules) or catalog/browse rows (`config/modules.json`) → `docs/configuration.md`,
-  `modules/AGENTS.md`, `fleet_catalog` (`modules/tasks/connections/tasks-mcp/src/tools.ts`).
+  `modules/agent-anatomy.md`, `modules/teammates.md`, `fleet_catalog` (`modules/tasks/connections/tasks-mcp/src/tools.ts`).
 - The board's IA, onboarding (`Welcome.tsx`, `TeammateSetup.tsx`, `Hire.tsx`) or Home → `docs/design/board-ui.md`,
   `docs/design/guided-setup.md`, the distro repo's site pages (`site/workspace`, `site/start`, `site/install`), and an owner
   MCP tool for each onboarding step (the MCP finishes setup for the install prompt).

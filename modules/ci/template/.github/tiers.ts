@@ -23,8 +23,10 @@ export const MANIFESTS = ["**/package.json", "**/go.mod", "**/Cargo.toml", "**/p
 const RISKY = ["auth", "secur", "token", "session", "permission"].flatMap((w) => [w, w[0]!.toUpperCase() + w.slice(1)]).flatMap((w) => [`**/*${w}*`, `**/*${w}*/**`]);
 /** Prose: the docs folder's documents (plans, specs, designs). A change that is only these is judged by what it says, not by a keyword in a path. */
 export const PROSE = ["docs/**/*.md", "docs/**/*.rst"]; // not mdx: it can run code
+/** Rule files a folder's AGENTS.md links to (`modules/AGENTS.md`): a change to one steers an agent as much as the guide does. */
+export const FOLDER_RULES = ["modules/agent-anatomy.md", "modules/teammates.md"];
 /** The files that steer an agent (a reviewer reads them as guidance): prose, but never demoted. */
-export const INSTRUCTIONS = ["**/AGENTS.md", "**/AGENTS.override.md", "**/CLAUDE.md", "**/REVIEW.md", "docs/conventions-*.md"];
+export const INSTRUCTIONS = ["**/AGENTS.md", "**/AGENTS.override.md", "**/CLAUDE.md", "**/REVIEW.md", "docs/conventions-*.md", ...FOLDER_RULES];
 /** The default sensitive paths: what CI's critical-path regex and ship's safe.deny meant, in one list. */
 export const SENSITIVE = [
   ".github/**", "**/Dockerfile*", "**/package.json", ...INSTRUCTIONS, "**/.codex/**", "**/codex.toml", ...RISKY,
