@@ -223,10 +223,12 @@ const http = createServer(async (req, res) => {
       // An app made before users:read can't be matched (ScopeUnproven): it listens, so it pairs too (health says to update it).
       const result = bot ? await proveTokens().catch((err: Error) => err) : undefined;
       if (result instanceof Error && !(result instanceof ScopeUnproven)) return json(400, { error: result.message });
-      const proven = result instanceof ScopeUnproven ? result.known : result instanceof Error ? undefined : result;
+      // Legacy: the link opens the app-level token's app (the one listening); its bot's handle is unproven, so the label names none.
+      const legacy = result instanceof ScopeUnproven;
+      const proven = legacy ? result.known : result instanceof Error ? undefined : result;
       const code = pairing.mint();
       pairWatch = { at: Date.now(), events: 0, dms: 0, rejected: 0 };
-      return json(200, { code, ...(proven ? { link: `https://slack.com/app_redirect?app=${proven.app_id}&team=${proven.team_id}&tab=messages`, link_label: `Open the DM with @${proven.handle}` } : {}) });
+      return json(200, { code, ...(proven ? { link: `https://slack.com/app_redirect?app=${proven.app_id}&team=${proven.team_id}&tab=messages`, link_label: legacy ? "Open the bot's DM" : `Open the DM with @${proven.handle}` } : {}) });
     }
     if (req.method === "GET") return json(200, { paired: pairing.paired(), ...(pairing.pairedAt() ? { paired_at: pairing.pairedAt() } : {}), ...(await stalled()) });
     return void res.writeHead(405).end();
