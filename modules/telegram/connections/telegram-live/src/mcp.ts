@@ -4,7 +4,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { fence } from "./aidenhq-sdk/fence.js";
-import { chatKind, isMuted, SCOPE_TD, scopeOf, type Scope } from "./filter.js";
+import { chatKind, formatted, isMuted, SCOPE_TD, scopeOf, type Scope } from "./filter.js";
 import { renderTelegram } from "./format.js";
 import type { Store } from "./store.js";
 import type { Me, TdClient } from "./td.js";
@@ -21,7 +21,7 @@ const msgId = z.string().regex(/^[0-9]{1,20}$/);
 const text4096 = z.string().min(1).max(4096);
 
 const iso = (s: number) => new Date(s * 1000).toISOString();
-const contentText = (c: any): string => c?.text?.text ?? c?.caption?.text ?? "";
+const contentText = (c: any): string => (c ? formatted(c)?.text ?? "" : "");
 
 function fmtMsg(m: Msg) {
   const sender = m.sender_id?.user_id ?? m.sender_id?.chat_id ?? null;
