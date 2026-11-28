@@ -71,11 +71,13 @@ export function createLibrary(d: {
       throw new InstallBusy(`${entry} is already being installed`);
     }
     if (inflight.get(entry)) return { change: await inflight.get(entry)! };
-    await d.ready(entry);
-    if (inflight.get(entry)) return { change: await inflight.get(entry)! };
     const at = now();
-    keep(entry, { at });
-    const p = d.file({ kind: "install", entry, digest, ...(settings && Object.keys(settings).length ? { settings } : {}) }, (t) => keep(entry, { at, task: t.id, identifier: t.identifier }));
+    // Readiness is asked inside the reservation, so a second click while it runs waits on this one instead of filing again.
+    const p = (async () => {
+      await d.ready(entry);
+      keep(entry, { at });
+      return d.file({ kind: "install", entry, digest, ...(settings && Object.keys(settings).length ? { settings } : {}) }, (t) => keep(entry, { at, task: t.id, identifier: t.identifier }));
+    })();
     inflight.set(entry, p);
     try {
       const change = await p;
