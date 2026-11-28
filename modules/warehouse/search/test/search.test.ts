@@ -8,7 +8,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { PER_SIDE, createSearch, gatewayModels, type Issue, type Models } from "../src/search.ts";
 
-async function setup({ issues, failEmbed = () => false, listFails = () => false, hang = () => false, recent = () => [], summarize, slowEmbed, reconcileTimeoutMs }: { issues: Map<string, Issue>; failEmbed?: (texts: string[]) => boolean; listFails?: (offset: number) => boolean; hang?: () => boolean; reconcileTimeoutMs?: number; recent?: () => Issue[]; summarize?: () => Models["summarize"]; slowEmbed?: () => Promise<void> }) {
+async function setup({ issues, failEmbed = () => false, listFails = () => false, hang = () => false, recent = () => [], summarize, slowEmbed, reconcileTimeoutMs, embeddings = { on: true } }: { embeddings?: { on: boolean }; issues: Map<string, Issue>; failEmbed?: (texts: string[]) => boolean; listFails?: (offset: number) => boolean; hang?: () => boolean; reconcileTimeoutMs?: number; recent?: () => Issue[]; summarize?: () => Models["summarize"]; slowEmbed?: () => Promise<void> }) {
   const pg = new PGlite({ extensions: { vector } });
   await pg.exec("CREATE EXTENSION vector; CREATE SCHEMA src_meta; CREATE SEQUENCE src_meta.seq; CREATE SCHEMA src_tasks;");
   const db = new DatabaseSync(":memory:");
@@ -21,7 +21,7 @@ async function setup({ issues, failEmbed = () => false, listFails = () => false,
     embed: async (texts) => { embeds.push(texts); await slowEmbed?.(); if (failEmbed(texts)) throw new Error("upstream down"); return texts.map(axis); },
   };
   const search = createSearch({
-    db, facts: async () => ({ facts: [], tail: 0 }), sql: () => pg as never, migrate: (ddl) => pg.exec(ddl).then(() => undefined), models: () => ({ ...models, ...(summarize?.() ? { summarize: summarize() } : {}) }), now: () => t, reconcileTimeoutMs,
+    db, facts: async () => ({ facts: [], tail: 0 }), sql: () => pg as never, migrate: (ddl) => pg.exec(ddl).then(() => undefined), embeddings: () => embeddings.on, models: () => ({ ...models, ...(summarize?.() ? { summarize: summarize() } : {}) }), now: () => t, reconcileTimeoutMs,
     cp: {
       company: async () => "co-1",
       issue: async (id) => issues.get(id) ?? null,
@@ -107,6 +107,23 @@ test("keyword and meaning hits come back together with summaries off; a failed q
   const words = await search.search("lenses review");
   assert.deepEqual({ semantic: words.semantic, hits: words.hits.map((h) => h.identifier) }, { semantic: false, hits: ["WOR-05"] });
   assert.deepEqual((await search.search("WOR-0")).hits.map((h) => h.identifier).sort(), ["WOR-05", "WOR-06", "WOR-07"], "a half-typed identifier is a prefix");
+});
+
+test("keyword mode: no embed, no requeue, later pages served", async () => {
+  const issues = new Map([["t-05", issue("t-05", "Code-review lenses")], ["t-06", issue("t-06", "Critique module for pull requests")]]);
+  for (let i = 10; i < 14; i++) issues.set(`t-${i}`, issue(`t-${i}`, `Review item ${i}`, { status: "done", completedAt: `2026-11-0${i - 9}T00:00:00Z` }));
+  const emb = { on: false };
+  const { search, drain, embeds, pg } = await setup({ issues, embeddings: emb });
+  for (const id of issues.keys()) search.mark(id);
+  await drain();
+  assert.equal(search.pending(), 0, "a missing vector never requeues");
+  const first = await search.search("review", { closedBefore: "2026-12-01T00:00:00Z", limit: 2 });
+  const later = await search.search("review", { closedBefore: "2026-12-01T00:00:00Z", limit: 2, after: first.next! });
+  assert.deepEqual({ embeds: embeds.length, semantic: first.semantic, later: later.semantic, served: later.done.length }, { embeds: 0, semantic: false, later: false, served: 2 });
+  emb.on = true;
+  await drain();
+  assert.equal(embeds.length, issues.size, "when an embedding model appears the rows get vectors");
+  assert.equal((await pg.query("SELECT 1 FROM src_tasks.task_search WHERE embedding IS NULL")).rows.length, 0);
 });
 
 test("tasks closed before the window page out newest first by a cursor", async () => {
