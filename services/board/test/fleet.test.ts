@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { Refused, assertOwnerWords, fleetControl, pick, unfenced } from "../src/fleet.js";
+import { Refused, assertOwnerWords, boundedFleetStatus, fleetControl, fleetStatusPage, pick, unfenced } from "../src/fleet.js";
 import type { Agent, Paperclip } from "../src/paperclip.js";
 import { Store } from "../src/store.js";
 
@@ -117,3 +117,64 @@ describe("fleet owner-words gate", () => {
   });
 });
 
+
+describe("fleet_status: a cut list pages on with its continuation, whole rows and nothing dropped", () => {
+  // A busy day: enough shipped tasks and failed outcomes to push a 4k brief past its limit several times over.
+  const shipped = Array.from({ length: 60 }, (_, n) => ({ identifier: `WOR-${n}`, title: `Task ${n}`, agent: "Kai", link: `#/t/WOR-${n}` }));
+  const failed = Array.from({ length: 30 }, (_, n) => ({ id: `c${n}`, action: "apply", target: "acme/x main", task: `WOR-${n}`, text: "the card was rejected: the lockfile moved without package.json" }));
+  const reply = { runs: [], approvals: [], agents: [], routines: [], stuck: [], summary: { window: "24h", shipped: { tasks: shipped, landed: [] }, failed: { outcomes: failed, runs: 0 }, waiting: { cards: [], blocked: [] }, spend: { yesterdayUsd: 0, avg7dUsd: 0, top: [] }, quality: { line: "", reverted: [] } } };
+  it("names a cursor for each cut list and no cursor for one that is whole", () => {
+    const cut = boundedFleetStatus(reply, 4_000);
+    expect(cut.truncated?.some((t) => t.startsWith("summary.shipped.tasks: "))).toBe(true);
+    expect(cut.continues?.["summary.shipped.tasks"]).toBeTruthy();
+    const wide = boundedFleetStatus(reply, 1_000_000);
+    expect(wide.continues).toBeUndefined();
+  });
+  it("pages a cut list with whole rows, ending on the last one", () => {
+    const cut = boundedFleetStatus(reply, 4_000);
+    const seen = new Set();
+    let cursor = cut.continues!["summary.shipped.tasks"]!, pages = 0;
+    for (;;) {
+      const page = fleetStatusPage(reply, cursor);
+      expect(page.path).toBe("summary.shipped.tasks");
+      expect(page.total).toBe(60);
+      for (const r of page.rows) seen.add((r as { identifier: string }).identifier);
+      expect(JSON.stringify(page.rows).length).toBeLessThanOrEqual(4_000 * 2);
+      pages++;
+      if (!page.more) break;
+      cursor = page.more;
+      expect(pages).toBeLessThan(60);
+    }
+    // Kept on the first page and paged after it: every shipped task is reachable, none twice (a big list may keep none).
+    const kept = (cut.summary!.shipped.tasks as unknown[]).length;
+    expect(seen.size).toBe(60 - kept);
+    expect(kept + seen.size).toBe(60);
+  });
+  it("pages a list that changed between calls without skipping or repeating a row", () => {
+    // The first page's cursor was made from this reply; then a blocked task is resolved and a card leaves before the next call.
+    const cut = boundedFleetStatus(reply, 4_000);
+    const first = fleetStatusPage(reply, cut.continues!["summary.shipped.tasks"]!);
+    const servedFirst = first.rows.map((r) => (r as { identifier: string }).identifier);
+    // The cut reply itself served the rows it kept (they are in `continues` as already read), then this page continued after them.
+    const seen = new Set([...(cut.summary!.shipped.tasks as { identifier: string }[]).map((r) => r.identifier), ...servedFirst]);
+    let cursor = first.more;
+    // The live list shrank at its head: its first row is gone from this read, and one new task was added at the front.
+    const changed = { ...reply, summary: { ...reply.summary, shipped: { ...reply.summary.shipped, tasks: [{ identifier: "WOR-new", title: "New", agent: "Kai", link: "#/t/WOR-new" }, ...shipped.slice(1)] } } };
+    for (let n = 0; cursor && n < 60; n++) {
+      const page = fleetStatusPage(changed, cursor);
+      for (const r of page.rows) {
+        const id = (r as { identifier: string }).identifier;
+        expect(seen.has(id)).toBe(false);
+        seen.add(id);
+      }
+      cursor = page.more!;
+    }
+    // Every row is reached exactly once across the cut reply and its pages, and the task added after the first call is read too: the
+    // row that left the list is still in `seen` from where it was served, and nothing is served twice.
+    expect([...seen].sort()).toEqual([...shipped.map((t) => t.identifier), "WOR-new"].sort());
+  });
+  it("refuses a cursor that is not one from a cut reply", () => {
+    expect(() => fleetStatusPage(reply, "7")).toThrow(/not one from a fleet_status/);
+    expect(() => fleetStatusPage(reply, Buffer.from(JSON.stringify({ p: "nope", n: 0 })).toString("base64url"))).toThrow(/names no list/);
+  });
+});

@@ -25,7 +25,7 @@ import { AddAgentSchema, BadRequest, BRIEF_LABEL, CreateSchema, HandOverSchema, 
 import { FOR_OTHERS, RELAY_MARKER, closedIssue, crewOf, deliveredFrom, deliveredText, foldedChildren, fromMarker, handOverText, mentionedAgents, withHandle, partsToClose, summaryOf, waitsOnItsOwn, type DeliveredFrom } from "./crew.js";
 import { AccountError, forwardedProto, type AccountSession, type KernelAuth } from "./kernel-auth.js";
 import { INLINE_TYPES, MAX_UPLOAD_BODY, UploadSchema, decode, fileType, fileViews, isPdf, pdfText, safeName } from "./files.js";
-import { ControlSchema, CostsSchema, RelaySchema, OpenChatSchema, Refused, holdsRole, agentIdByKey, requireAgentCaller, setRoutinePaused, appsApi, assertMeantTask, boundedFleetStatus, STATUS_BRIEF, fleetControl, fleetCosts, fleetStatus, recordedOpening, CHAT_OPENING, relayableWords, requireAgent, requireFleetRole } from "./fleet.js";
+import { ControlSchema, CostsSchema, RelaySchema, OpenChatSchema, Refused, holdsRole, agentIdByKey, requireAgentCaller, setRoutinePaused, appsApi, assertMeantTask, boundedFleetStatus, fleetStatusPage, STATUS_BRIEF, fleetControl, fleetCosts, fleetStatus, recordedOpening, CHAT_OPENING, relayableWords, requireAgent, requireFleetRole } from "./fleet.js";
 import { metricsText } from "./monitoring.js";
 import { isLive, kernelRecords, shownWait, type Approval, type Records, type SettingsCredential } from "./records.js";
 import { gatherFacts, scorecard, statusSummary } from "./fleet-stats.js";
@@ -1264,10 +1264,14 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void> }
       const window = (body as { window?: string } | null)?.window === "7d" ? "7d" : "24h";
       const status = await fleetStatus(pc, records, kernelActivity);
       const summary = await statusSummary(pc, recentRuns, report, records, window, opts.timezone).catch((err) => (log.warn({ err: String(err) }, "fleet summary failed"), null));
-      // A bounded reply: the lists are what get long, and a cut-off payload is unreadable.
-      // About 4k characters unless the caller asks for `full` (an agent's prompt carries every read).
+      // A cursor pages a list a truncated reply cut: the caller passes the same window, so the rows are its own read's again (never a
+      // cache), and it gets whole rows with a `more` cursor for the rest. About 4k characters a page, like the default reply.
+      const cursor = (body as { cursor?: unknown } | null)?.cursor;
+      if (typeof cursor === "string" && cursor) return fleetStatusPage({ ...status, summary }, cursor);
+      // A bounded reply: the lists are what get long, and a cut-off payload is unreadable. About 4k characters unless the caller asks
+      // for `full` (an agent's prompt carries every read); `truncated` and `continues` say what was cut and how to page it.
       const reply = boundedFleetStatus({ ...status, summary }, (body as { full?: boolean } | null)?.full === true ? undefined : STATUS_BRIEF);
-      return reply.truncated ? { ...reply, truncated: [...reply.truncated, "call fleet_status with full: true for the whole reply"] } : reply;
+      return reply.truncated ? { ...reply, truncated: [...reply.truncated, "call fleet_status with the `continues` cursor of a cut list to read its rows, or full: true for up to 24k at once"] } : reply;
     }, ["fleet-admin", "fleet-read"]) },
     { method: "POST", path: /^\/internal\/fleet\/costs$/, handle: async (_m, body, _u, req) => fleetCall(req, (pc) => fleetCosts(pc, report, opts.timezone, parse(CostsSchema, body ?? {}).days)) },
     { method: "POST", path: /^\/internal\/fleet\/control$/, handle: async (_m, body, _u, req) => fleetCall(req, async (pc, cos) => fleetControl(pc, cos, parse(ControlSchema, body), store)) },

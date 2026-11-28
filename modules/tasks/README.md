@@ -20,7 +20,10 @@ The `paperclip_tasks` connection (22 read, 23 write).
   answer a repeat read in the same job whose result has not changed with "unchanged since <time>"; `full: true` reads it
   again, and `task_comments` takes `since` for the comments after the last one read. `task_list`, `fleet_status`
   and apps-mcp's `warehouse_query` answer about 4k characters of whole rows or entries, with a `more` note
-  naming the `cursor` of the next page (`notify_recent` pages 8 at a time by `before`); `fleet_status` takes `full: true` for the whole reply.
+  naming the `cursor` of the next page (`notify_recent` pages 8 at a time by `before`). A `cursor` is opaque: pass it back
+  unchanged, and the next page starts after the last row served however the list moved in between (a `task_list` cursor
+  carries the last row's order key, not an offset). `fleet_status` cuts its long lists from the tail and returns a `continues`
+  map, one cursor per cut list, to page its dropped rows; `full: true` reads the whole reply.
 - Write: `task_create`, `task_delegate`, `task_comment`, `task_update`, `task_finish`, `task_wait`, `task_block`,
   `task_cancel`, `task_schedule`, `task_recurring`, `fleet_control` and more.
 - By default crew agents hold `task_wait`, `advisor_ask` (with `model-tools`) and `memory_note` (with `memory`).

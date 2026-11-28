@@ -20,7 +20,7 @@
 //
 // Each folder is checked and renamed into its root's .trash in one synchronous step (no admission can slip in between),
 // and the trash is then removed off the event loop, so a 100 GB first pass never stalls the gateway.
-import { lstatSync, mkdirSync, readdirSync, renameSync, statfsSync, statSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, renameSync, statfsSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { npmCacheDir } from "../../services/computer/lib.ts";
@@ -34,6 +34,11 @@ const DAY = 86_400_000, HOUR = 3_600_000;
 const CLOSED = new Set(["done", "cancelled"]);
 /** engineState's folder name for an agent's task (sandbox.ts; the launcher checks the same). */
 const homeName = (agent: string, task: string) => `${agent}/${task}`.replace(/[^\w.-]/g, "_").replace(/^\.*$/, "_");
+/** A session's frozen handbook for that engine and pair (boxes.ts FROZEN_HANDBOOK/readFrozen, which reads the same name). */
+const removeFrozen = (stateDir: string, kind: string, agent: string, task: string) => {
+  const f = join(stateDir, "frozen-handbooks", `${kind}/${agent}/${task}`.replace(/[^\w.-]/g, "_"));
+  try { lstatSync(f).isFile() && unlinkSync(f); } catch { /* gone, or never kept: nothing to remove */ }
+};
 
 /** The fraction of each filesystem used (as `df` and the DiskSpaceLow rule count it), the fullest one. */
 export const diskUsed = (paths: string[]) => Math.max(...paths.map((p) => { try { const s = statfsSync(p); return 1 - s.bavail / s.blocks; } catch { return 0; } }));
@@ -84,7 +89,9 @@ export function createDiskSweep({ db, workDir, stateDir, engines, stillClosed, l
       { root: join(workDir, "checks"), use: () => undefined, busy: (n) => running().has(n) },
       ...engines().map((kind) => ({
         root: join(stateDir, kind), use: useHome(kind), busy: (n: string) => pairsOf(kind, n, LIVE()).length > 0,
-        gone: (u: Use) => fresh(u, kind),
+        // Its sessions went with it: the next job starts fresh, and the session's frozen handbook goes too (boxes.ts, one file per
+        // engine/agent/task, in kernel-only storage under the state root).
+        gone: (u: Use) => { fresh(u, kind); for (const { agent, task } of u.pairs) removeFrozen(stateDir, kind, agent, task); },
       })),
     ];
     let removed = 0, unreachable = false;

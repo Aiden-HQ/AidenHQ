@@ -98,6 +98,68 @@ test("task_list(state=\"done\") returns a done row behind a first page of open r
   assert.deepEqual(out.out.tasks.map((t) => t.id), ["done-1"]);
 });
 
+test("a task_list continuation is anchored, so a task closed between pages cannot skip an unread one", async () => {
+  // Ten rows, long titles so each page holds one; the list is read again from its top on every call.
+  const rows = Array.from({ length: 10 }, (_, n) => ({ ...row(`t-${n}`, "todo"), title: "x".repeat(4000), createdAt: "2026-01-01T00:00:00Z", updatedAt: `2026-01-01T00:00:0${9 - n}Z` }));
+  const board = issueBoard({ rows });
+  const { call } = bridge({ handler: board });
+  const first = parse(await call("task_list", { limit: 10 }));
+  assert.equal(first.out.tasks.length, 1);
+  assert.equal(first.out.tasks[0].id, "t-0");
+  assert.ok(first.out.cursor && first.out.more, JSON.stringify(first));
+  // The task the first page served is closed before the second call: an offset would now drop the next unread row into the gap.
+  rows.splice(rows.findIndex((r) => r.id === "t-0"), 1);
+  const second = parse(await call("task_list", { limit: 10, cursor: first.out.cursor }));
+  assert.equal(second.out?.tasks[0]?.id, "t-1", `the row after the served one: ${JSON.stringify(second)}`);
+});
+
+test("a task_list cursor serves neither a served task again nor skips one that moved or was added", async () => {
+  const rows = Array.from({ length: 5 }, (_, n) => ({ ...row(`t-${n}`, "todo"), title: "x".repeat(4000), createdAt: "2026-01-01T00:00:00Z", updatedAt: `2026-01-01T00:00:0${9 - n}Z` }));
+  const board = issueBoard({ rows });
+  const { call } = bridge({ handler: board });
+  const first = parse(await call("task_list", { limit: 10 }));
+  assert.deepEqual(first.out.tasks.map((t) => t.id), ["t-0"]);
+  // A task read between pages moves to the top on its new activity, and a new one lands ahead of the rest: a position or a row-key
+  // cursor either repeats t-0 (moved past the mark) or skips it; both must come back exactly once across the pages.
+  const moved = rows.find((r) => r.id === "t-3");
+  Object.assign(moved, { lastActivityAt: "2026-01-01T00:00:20Z" });
+  rows.unshift({ ...row("t-new", "todo"), title: "x".repeat(4000), createdAt: "2026-01-01T00:00:30Z", updatedAt: "2026-01-01T00:00:30Z" });
+  const seen = [];
+  let cursor = first.out.cursor;
+  for (let n = 0; cursor; n++) {
+    const next = parse(await call("task_list", { limit: 10, cursor }));
+    seen.push(...next.out.tasks.map((t) => t.id));
+    cursor = next.out.cursor;
+    if (n > 10) throw new Error("the continuation never ended");
+  }
+  assert.deepEqual(seen, ["t-new", "t-3", "t-1", "t-2", "t-4"]);
+});
+
+test("task_comments with `since` reads every comment after the mark, past one page of newer ones", async () => {
+  // 60 comments, newest first as Paperclip serves them; the caller read up to comment 40, so 41-60 are new (more than one 20-row page).
+  const comments = Array.from({ length: 60 }, (_, n) => ({ id: `c-${n}`, body: `note ${n}`, authorType: "agent", authorAgentId: "me", createdAt: `2026-01-01T00:${String(n).padStart(2, "0")}:00Z` })).reverse();
+  const board = async (req, res) => {
+    for await (const _ of req) void _;
+    const send = (x) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(x));
+    const url = new URL(req.url ?? "", "http://x");
+    if (url.pathname === "/api/agents/me") return send({ id: "me", companyId: "co" });
+    if (url.pathname.endsWith("/comments")) {
+      const offset = Number(url.searchParams.get("offset") ?? 0), limit = Number(url.searchParams.get("limit") ?? 100);
+      return send(comments.slice(offset, offset + limit));
+    }
+    send([]);
+  };
+  const { call } = bridge({ handler: board, states: {} });
+  const out = parse(await call("task_comments", { issue: "WOR-1", since: comments.find((c) => c.id === "c-40").createdAt }));
+  assert.deepEqual(out.out.comments.map((c) => c.id), Array.from({ length: 19 }, (_, n) => `c-${41 + n}`));
+});
+
+test("a task_list cursor that is not one from a `more` note is refused, never read as an offset", async () => {
+  const { call } = bridge({ handler: issueBoard({ rows: [row("a-1", "todo")] }) });
+  const out = parse(await call("task_list", { limit: 10, cursor: "3" }));
+  assert.match(out.error, /cursor is not one from a task_list `more` note/);
+});
+
 test("task_list still lists a task the kernel has no state for, when no state is named", async () => {
   const rows = [row("known-1", "todo"), row("unseen-1", "todo")];
   const { call } = bridge({ handler: issueBoard({ rows }), states: { "known-1": noAttention("working") } });

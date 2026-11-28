@@ -239,14 +239,34 @@ const STATUS_LISTS = [["routines"], ["stuck"], ["summary", "shipped", "tasks"], 
 const STATUS_FIELDS = ["truncated", "runs", "approvals", "agents", "routines", "stuck", "summary"];
 
 /**
- * The reply as fleet_status returns it, the cut notice first. Over `max`, the long lists lose their tails and `truncated` names
- * each one cut as `path: kept of total`. A reader gets whole JSON and knows what it did not get, instead of a document cut off
- * part-way.
+ * A cut list's continuation: the name of the list and the ids of the rows served so far, as one opaque string a caller passes
+ * back. The ids are carried, not a position: the list is rebuilt on every read, so a card resolved or a task blocked between page
+ * calls shifts an offset and would skip the next unread row, while dropping the rows already served cannot.
  */
-export function boundedFleetStatus<T extends Record<string, unknown>>(reply: T, max = STATUS_MAX): T & { truncated?: string[] } {
-  const out: Record<string, unknown> = { ...reply };
+const continues = (path: string, served: string[]) => Buffer.from(JSON.stringify({ p: path, s: served })).toString("base64url");
+/** A row's identity in a continuation, from the fields these lists carry (a task's identifier, a card's id, an agent's name). */
+const rowId = (r: unknown) => {
+  const row = (r ?? {}) as Record<string, unknown>;
+  return String(row.id ?? row.identifier ?? row.link ?? row.agent ?? row.title ?? JSON.stringify(r));
+};
+
+/** The list a continuation cursor names, in a full fleet_status reply (undefined for one that isn't there, or isn't a list). */
+function listAt(reply: Record<string, unknown>, path: string): unknown[] | undefined {
+  const xs = path.split(".").reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined), reply);
+  return Array.isArray(xs) ? xs : undefined;
+}
+
+/**
+ * The reply as fleet_status returns it, the cut notice first. Over `max`, the long lists lose their tails and `truncated` names
+ * each one cut as `path: kept of total`, while `continues` names the `cursor` that pages that list's dropped rows (each a whole
+ * row, so nothing is lost: a busy day's shipped tasks and failed outcomes stay reachable page by page, not only in a reply that
+ * can't hold them). A reader gets whole JSON and knows what it did not get, instead of a document cut off part-way.
+ */
+export function boundedFleetStatus<T extends Record<string, unknown>>(reply: T, max = STATUS_MAX): T & { truncated?: string[]; continues?: Record<string, string> } {
+  // A copy of the lists this cuts, so the caller's reply is never written under it: the same read may be asked for twice.
+  const out: Record<string, unknown> = structuredClone(reply);
   const at = (path: string[]) => path.slice(0, -1).reduce<Record<string, unknown> | undefined>((o, k) => (o?.[k] as Record<string, unknown> | undefined), out)?.[path.at(-1)!];
-  const cut: string[] = [];
+  const cut: string[] = [], next: Record<string, string> = {};
   const lists = STATUS_LISTS.map((path) => ({ path, list: at(path) as unknown[] | undefined })).filter((x): x is { path: string[]; list: unknown[] } => Array.isArray(x.list) && x.list.length > 0);
   // The longest list first: it is the one making the reply too big, and this way the smaller ones stay whole.
   lists.sort((a, b) => JSON.stringify(b.list).length - JSON.stringify(a.list).length);
@@ -259,17 +279,47 @@ export function boundedFleetStatus<T extends Record<string, unknown>>(reply: T, 
       keep = Math.floor(keep / 2);
       parent[field] = list.slice(0, keep);
     }
-    if (keep < list.length) cut.push(`${path.join(".")}: ${keep} of ${list.length}`);
+    if (keep < list.length) {
+      const name = path.join(".");
+      cut.push(`${name}: ${keep} of ${list.length}`);
+      next[name] = continues(name, list.slice(0, keep).map(rowId));
+    }
   }
   // Still too long (one very long entry): the summary is the extra, so it goes and the notice says so.
   if (JSON.stringify(out).length > max && "summary" in out) {
     delete out.summary;
     cut.push("summary: dropped");
   }
-  const ordered: Record<string, unknown> = { ...(cut.length ? { truncated: cut } : {}) };
-  for (const k of STATUS_FIELDS) if (k in out && k !== "truncated") ordered[k] = out[k];
+  const ordered: Record<string, unknown> = { ...(cut.length ? { truncated: cut } : {}), ...(Object.keys(next).length ? { continues: next } : {}) };
+  for (const k of STATUS_FIELDS) if (k in out && k !== "truncated" && k !== "continues") ordered[k] = out[k];
   for (const k of Object.keys(out)) if (!(k in ordered)) ordered[k] = out[k];
-  return ordered as T & { truncated?: string[] };
+  return ordered as T & { truncated?: string[]; continues?: Record<string, string> };
+}
+
+/**
+ * One page of a list a truncated reply cut: the rows after those a `continues` cursor records as served, about `max` characters of
+ * whole rows (at least one), `more` naming the cursor for the page after. The caller passes the same list and window it read, so the
+ * rows are the ones the cut reply had: nothing is served from a cache though, the caller's own read runs again and its rows are
+ * matched by id, so one resolved or blocked between calls cannot shift the page.
+ */
+export function fleetStatusPage<T extends Record<string, unknown>>(reply: T, cursor: string, max = STATUS_BRIEF): { path: string; rows: unknown[]; total: number; more?: string } {
+  let named: { p?: unknown; s?: unknown };
+  try { named = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")); } catch { throw new Refused("refused: `cursor` is not one from a fleet_status `truncated` reply; pass a value from its `continues`, or leave it out"); }
+  const path = typeof named?.p === "string" ? named.p : "", served = Array.isArray(named?.s) && named.s.every((x: unknown) => typeof x === "string") ? (named.s as string[]) : undefined;
+  const rows = listAt(reply, path);
+  if (!path || !served || !rows) throw new Refused("refused: `cursor` names no list in this reply; read fleet_status again for a current `continues`, or leave it out");
+  // Rows are dropped by id, not position: a row that left the list between calls is simply not there to drop, and the rows after
+  // it are not shifted into a gap. A row is served once even if the list grew ahead of it.
+  const seen = new Set(served.map(String));
+  const rest = rows.filter((r) => !seen.has(rowId(r)));
+  const out: unknown[] = [];
+  let size = 0;
+  for (const row of rest) {
+    size += JSON.stringify(row).length;
+    if (out.length && size > max) break;
+    out.push(row);
+  }
+  return { path, rows: out, total: rows.length, ...(out.length < rest.length ? { more: continues(path, [...seen, ...out.map(rowId)]) } : {}) };
 }
 
 /** What a fleet_costs row counts, said in the reply: `runs` is the model gateway's calls, and costCents only what OpenRouter priced. */
