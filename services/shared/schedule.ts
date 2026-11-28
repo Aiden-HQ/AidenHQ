@@ -15,6 +15,8 @@ export type ClockFormat = "12h" | "24h";
 const EXAMPLES: [string, string] = ["every weekday at 8am", "every 30 minutes on weekdays between 9:00 and 17:00"];
 const refuse = (error: string, examples: [string, string] = EXAMPLES): Refusal => ({ error, examples });
 export const isRefusal = (r: Parsed | Refusal): r is Refusal => "error" in r;
+/** A refusal as one message that carries its examples (a tool error or a 400 is a string): "<why>. Try "<a>" or "<b>"." */
+export const refusalText = (r: Refusal) => `${r.error.replace(/[.\s]+$/, "")}. Try "${r.examples[0]}" or "${r.examples[1]}".`;
 
 // ------------------------------------------------------------------ words
 
@@ -136,6 +138,12 @@ function timesOf(crons: string[]): number[] | null {
 
 /** The smallest gap between consecutive times of day, wrapping past midnight. */
 const gapOf = (times: number[]) => (times.length < 2 ? 1440 : Math.min(...times.map((t, i) => (i === times.length - 1 ? times[0]! + 1440 - t : times[i + 1]! - t))));
+
+/** The smallest gap, in minutes, between the times of day a set of cron lines fires at (null when one isn't a valid cron line). */
+export function minGapOf(crons: string[]): number | null {
+  const times = timesOf(crons);
+  return times?.length ? gapOf(times) : null;
+}
 
 function measured(crons: string[], words: string): Parsed | Refusal {
   const times = timesOf(crons);
