@@ -47,8 +47,8 @@ test("a card that is gone shows nothing, and a changed membership suspends deliv
   s.store.setKv("aiden_chat", AIDEN);
   expect(await s.channel.transport({ kind: "decision", text: "x", card: { id: "gone", identifier: "WOR-2", sentence: "s", url: "u" } })).toEqual({ sent: true });
   expect(s.wa.calls).toHaveLength(0);
-  await s.ingest.handle({ event: "group_members", data: { jid: AIDEN, members: ["111@s.whatsapp.net", "888@s.whatsapp.net"] } });
+  await s.ingest.handle({ event: "group_members", data: { jid: AIDEN, members: [{ jid: "111@s.whatsapp.net", lid: "222@lid", admin: true }, { jid: "888@s.whatsapp.net" }] } });
   expect(await s.channel.transport({ kind: "fyi", text: "hi" })).toEqual({ sent: false, off: true });
-  await s.ingest.handle({ event: "group_members", data: { jid: AIDEN, members: ["111@s.whatsapp.net"] } });
+  await s.ingest.handle({ event: "group_members", data: { jid: AIDEN, members: [{ jid: "222@lid", phone: "111@s.whatsapp.net" }] } });
   expect(await s.channel.transport({ kind: "fyi", text: "hi" })).toEqual({ sent: true });
 });

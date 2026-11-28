@@ -11,6 +11,10 @@ const server = (jid: string) => jid.slice(jid.indexOf("@") + 1);
 const isLid = (jid: string) => server(jid) === "lid";
 const isPhone = (jid: string) => server(jid) === "s.whatsapp.net";
 
+/** A group member as wa reports it ({jid, lid, phone, admin}); a bare JID string is accepted too. Every address the member goes by. */
+export const memberIds = (m: unknown): string[] =>
+  typeof m === "string" ? [m] : m && typeof m === "object" ? [(m as any).jid, (m as any).lid, (m as any).phone].filter((j): j is string => typeof j === "string" && j !== "") : [];
+
 /** Status updates, broadcast lists and channels (newsletters): never stored. */
 export const dropped = (jid: string): boolean => jid === "status@broadcast" || /@(broadcast|newsletter)$/.test(jid) || !jid.includes("@");
 export const kindOf = (jid: string): ChatKind => (server(jid) === "g.us" ? "group" : "dm");

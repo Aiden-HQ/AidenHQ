@@ -4,7 +4,7 @@
 // warehouse upserts, the kernel's event ids, the owner-message path), so a crash never loses or double-fires a message.
 // Nothing here marks anything read: wa has no call for it.
 import type { Logger } from "pino";
-import { classify, dropped, kindOf, stripDevice, storesChat, type Aliases, type Excluded, type Me, type Msg } from "./filter.js";
+import { classify, dropped, kindOf, memberIds, stripDevice, storesChat, type Aliases, type Excluded, type Me, type Msg } from "./filter.js";
 import type { Kernel, SourceEvent } from "./kernel.js";
 import { messageRow, reactionRow, userRow, tombstone, editedRow, DDL, writeRow, type StoredMessage, type WarehouseItem } from "./sources.js";
 import { SourceStore, type Row } from "./source-store.js";
@@ -252,10 +252,10 @@ export function createIngest(o: {
       }
       case "group_members": {
         const chat = canon(String(d.jid));
-        const members = (Array.isArray(d.members) ? d.members : []).map(String);
+        const members: unknown[] = Array.isArray(d.members) ? d.members : [];
         store.tx(() => {
           q.setMembers.run(chat, members.length);
-          if (chat === store.getKv("aiden_chat")) store.setKv("aiden_suspended", members.every((j: string) => owner().has(canon(j))) ? "" : "1");
+          if (chat === store.getKv("aiden_chat")) store.setKv("aiden_suspended", members.every((m) => memberIds(m).some((j) => owner().has(canon(j)))) ? "" : "1");
           else writeChat(chat);
         });
         return;

@@ -228,6 +228,15 @@ export function createAuth(o: {
     async phone(number) {
       const digits = number.replace(/^\+/, "");
       if (!/^[1-9][0-9]{6,14}$/.test(digits)) throw new AuthInputError("Enter your number in international format, digits only (for example 447700900123).");
+      // wa makes a code only on a client that has not started a QR channel: a QR already shown is dropped for a fresh client.
+      if (state === "pairing" && client) {
+        const old = client;
+        client = undefined;
+        qr = undefined;
+        ours = true;
+        await old.close();
+        ours = false;
+      }
       const c = begin();
       try {
         const r = await c.call<{ code: string }>("pair_phone", { phone: digits });

@@ -5,7 +5,7 @@
 // card's token; a quoted number answers a question's option. Only the owner's own JID counts (from_me, or their canonical
 // JID), and delivery is suspended while anyone else is in the group. Personal WhatsApp has no buttons, hence the replies.
 import type { Aliases, Me, Msg } from "./filter.js";
-import { stripDevice } from "./filter.js";
+import { memberIds, stripDevice } from "./filter.js";
 import { markAgentSend } from "./ingest.js";
 import { newId } from "./send.js";
 import type { Card, Kernel } from "./kernel.js";
@@ -168,8 +168,8 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
       if (existing) {
         // Fail closed: until WhatsApp confirms the group still holds only the owner, nothing private is delivered to it.
         store.setKv("aiden_suspended", "1");
-        const info = await wa.call<{ members?: string[] }>("group_info", { jid: existing });
-        const only = Array.isArray(info.members) && info.members.every((j) => owner().has(canon(j)));
+        const info = await wa.call<{ members?: unknown[] }>("group_info", { jid: existing });
+        const only = Array.isArray(info.members) && info.members.every((m) => memberIds(m).some((j) => owner().has(canon(j))));
         store.setKv("aiden_suspended", only ? "" : "1");
         return;
       }

@@ -140,7 +140,8 @@ const http = createServer(async (req, res) => {
   }
   if (url.pathname === "/healthz") {
     const s = auth.status();
-    return json(res, 200, { ok: true, state: s.state, ...(s.state === "expired" && s.detail ? { detail: s.detail } : {}) });
+    // channels: what Settings reads (probe.channels, keyed by channel id): linked, and the Aiden chat bound.
+    return json(res, 200, { ok: true, state: s.state, channels: { whatsapp: s.state === "ok" && !!store.getKv("aiden_chat") }, ...(s.state === "expired" && s.detail ? { detail: s.detail } : {}) });
   }
   if (url.pathname.startsWith("/auth/")) return authRoute(req, res, url.pathname);
   if (url.pathname === "/transport/send") {
