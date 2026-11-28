@@ -931,13 +931,17 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           return send(res, 200, events.log(w.module!, String(p.get("connection") ?? ""), after === null ? undefined : Number(after), Number.isFinite(limit) ? limit : 200));
         } catch (e) { if (e instanceof EventsError) throw fail(e.status, "refused", e.message); throw e; }
       }
+      if (hit?.path === "/v1/provider") {
+        // Any module's: which provider its work runs on (code review maps its recipes to it).
+        await moduleOf(req);
+        return send(res, 200, { provider: activeProvider() });
+      }
       if (hit?.path.startsWith("/v1/events")) {
         const w = await moduleOf(req);
         if (!w.roles.includes("kernel.events")) throw fail(403, "forbidden", `${w.module} may not reach the event router (role kernel.events)`);
         if (!events) throw fail(503, "unavailable", "events are off");
         try {
           if (hit.path === "/v1/events") return send(res, 200, events.ingest(w.module!, await json(req, 64_000)));
-          if (hit.path === "/v1/provider") return send(res, 200, { provider: activeProvider() });
           if (hit.path === "/v1/events/sources") return send(res, 200, { resources: events.resources(w.module!, String(new URLSearchParams(q ?? "").get("connection") ?? "")) });
           // A kernel job's routine_events call in flight: the job, its task, agent and routine from its own token and row.
           const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);

@@ -7,7 +7,7 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import type { AdapterDeps } from "../../../kernel/src/gateway/providers.ts";
 import type { ProviderError } from "../../../kernel/sdk/src/provider.ts";
-import { CLAUDE_BOX, createRunner, MANAGE_URL, PICKS } from "./adapter.ts";
+import { CLAUDE_BOX, createRunner, MANAGE_URL, PICKS, startClaudeBox } from "./adapter.ts";
 
 /**
  * The model step's sign-in (task 0.7: kernel/src/gateway/providers.ts Signin, SigninResult and SigninDeps, which the kernel
@@ -35,10 +35,7 @@ export function createSignin(deps: AdapterDeps & { probe?(): Promise<true | Prov
   const probe = deps.probe ?? (() => createRunner(deps).probe(PICKS.default.model));
   const pending = new Map<string, { child: ChildProcessWithoutNullStreams; out: string; at: number; exited: boolean; code: number | null }>();
   /** The claude box up, through the launcher (only the kernel's key opens it). */
-  const startBox = o.startBox ?? (async () => {
-    const r = await fetch(`${deps.env("AIDENHQ_LAUNCHER_URL", "http://10.231.0.1:8199")}/claude/start`, { method: "POST", headers: { authorization: `Bearer ${deps.secret("launcher_kernel_key")}`, "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(120_000) });
-    if (!r.ok) throw new Error(`the claude box didn't start: ${String(await r.json().then((j: { error?: string }) => j.error, () => r.status)).slice(0, 300)}`);
-  });
+  const startBox = o.startBox ?? (() => startClaudeBox(deps));
   const exited = (p: { child: ChildProcessWithoutNullStreams; exited: boolean }, ms: number) =>
     p.exited ? Promise.resolve() : new Promise<void>((ok) => { p.child.once("exit", () => ok()); setTimeout(ok, ms).unref(); });
   /** A short claude command in the box → its stdout. */

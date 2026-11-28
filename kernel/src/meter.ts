@@ -49,6 +49,11 @@ export function createMeter({ db, cfg, gateway, log, holdUsd = METERED_HOLD_USD 
       const err = e as { status?: number; type?: string; message: string };
       throw new JobError(err.status === 402 ? 429 : 503, err.status === 402 ? "over-cap" : "spend-held", err.message);
     }
+    // The engine's budget is in whole cents: a hold below one would start the run without one. The rest of the limit is too little.
+    if (h.usd < 0.01) {
+      g.settleHold(h.key, { input: 0, cached: 0, output: 0, costUsd: 0, model });
+      throw new JobError(429, "over-cap", "less than a cent is left under the spend limits");
+    }
     const hold: Hold = { key: h.key, usd: h.usd, model, who, base };
     db.prepare("UPDATE jobs SET hold = ? WHERE id = ?").run(JSON.stringify(hold), id);
     return hold;
@@ -131,7 +136,8 @@ export function createMeter({ db, cfg, gateway, log, holdUsd = METERED_HOLD_USD 
       if (!r) return;
       if (r.hold) settle(id, (h, rr) => (rr.log ? since(h, rr) : "zero"));
       // Whether or not a hold was left (a session's failed turn settled at its result), the vendor's own error decides a pause.
-      if (!r.vendor_error) return;
+      // Only an engine that calls its vendor itself reports one: a gateway engine's vendor errors reach the gateway directly.
+      if (!r.vendor_error || !metered(String(r.engine))) return;
       try {
         const k = gateway()?.classify(r.vendor_error);
         if (k && (k.kind === "quota" || k.kind === "auth")) gateway()!.pause(k.kind, k.resetAt);

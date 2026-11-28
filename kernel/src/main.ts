@@ -684,7 +684,8 @@ const wakeCutOff = (sinceMs: number) => wakeParked(records.db, (b) => wakes.open
 const providerSwitch = createProviderSwitch({
   db: records.db, adapters: () => adapters,
   gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: () => gw.unpause(), inflight: () => gw.inflight() },
-  stop: (job) => void jobs.stopRunning({ job }, "provider-switch"),
+  // The machinery's stop (no account): dispatch starts the session again, fresh, on the new provider once it is up.
+  stop: (job) => void jobs.stopRunning({ job }, ""),
   busy: () => checkJobs.inflight(),
   parked: wakeCutOff,
   restart: () => process.kill(process.pid, "SIGUSR2"),

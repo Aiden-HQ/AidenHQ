@@ -15,6 +15,14 @@ export const CLAUDE_BOX = "aidenhq-claude";
 /** Where the owner manages the plan's usage (the quota notice links it). */
 export const MANAGE_URL = "https://claude.ai/settings/usage";
 
+/** The claude box up, through the launcher (only the kernel's key opens it): the sign-in, and a probe of a login kept while another provider ran. */
+export async function startClaudeBox(deps: Pick<AdapterDeps, "env" | "secret">) {
+  const r = await fetch(`${deps.env("AIDENHQ_LAUNCHER_URL", "http://10.231.0.1:8199")}/claude/start`, { method: "POST", headers: { authorization: `Bearer ${deps.secret("launcher_kernel_key")}`, "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(120_000) });
+  if (!r.ok) throw new Error(`the claude box didn't start: ${String(await r.json().then((j: { error?: string }) => j.error, () => r.status)).slice(0, 300)}`);
+}
+/** Docker's words for a box that isn't up (the launcher stops it while another provider is active). */
+const BOX_DOWN = /No such container|is not running/i;
+
 /**
  * The models Claude Code takes by alias on a plan, at the API's list prices as the estimate (USD per million tokens). Never
  * Haiku: it can't drive the envelope's function calls (spike 2026-11-28: 0/3), and any id not listed here is refused.
@@ -192,8 +200,9 @@ export function createAdapter(deps: AdapterDeps): Adapter {
   return {
     id: "claude",
     billing: "plan",
-    // engine-claude: one turn per job, and a live session (live input, connections as code) for the session profile.
-    engine: { default: "claude", session: "claude-session" },
+    // engine-claude: one turn per job, and a live session (live input, connections as code) for the session profile. A check job
+    // is credential-free, so it never gets the plan login: it runs Codex through the gateway, which this adapter serves.
+    engine: { default: "claude", session: "claude-session", check: "codex-openrouter" },
     routes: ["responses"],
     concurrency: { max: 3, interactive: 1 },
     manageUrl: MANAGE_URL,
@@ -264,7 +273,13 @@ export function createAdapter(deps: AdapterDeps): Adapter {
       const kind = typeof e.code === "string" && e.code in STATUS ? (e.code as ErrorKind) : kindOf(said);
       return new ProviderError(kind, said.slice(0, 500), { ...(typeof e.reset_at === "string" ? { resetAt: e.reset_at } : {}), ...(typeof e.param === "string" ? { param: e.param } : {}) });
     },
-    probe: (model) => runner.probe(model),
+    // Switching back to a kept login: the launcher stopped the box while another provider ran, so it is started, then probed again.
+    async probe(model) {
+      const r = await runner.probe(model);
+      if (r === true || !BOX_DOWN.test(r.message)) return r;
+      try { await startClaudeBox(deps); } catch (e) { return new ProviderError("unavailable", (e as Error).message); }
+      return runner.probe(model);
+    },
     close: () => runner.close(),
   };
 }

@@ -171,6 +171,8 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
    */
   async function launch(job: Admitted) {
     const metered = meter?.metered(job.authority.engine) === true;
+    // A check job is credential-free (it runs a change's code): an engine that needs the plan login never runs one.
+    if (metered && job.profile === "check") throw new JobError(500, "check-engine", `a check job never runs on ${job.authority.engine}: it would need the owner's login (its provider names a gateway engine for checks)`);
     if (metered) {
       if (job.profile !== "session" && meter!.live(job.id) >= METERED_JOBS_MAX) throw new JobError(503, "metered-busy", `${METERED_JOBS_MAX} jobs on engines that call their vendor themselves are running; the job starts when one ends`);
       meter!.hold({ id: job.id, agent: job.agent, task: job.task, perpetual: job.perpetual, model: job.authority.model });
@@ -198,7 +200,7 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     // rules and deploys take effect at the next session, which MAX_SESSION_JOBS bounds.
     const stateRoot = normalize(cfg.stateDir);
     const frozenName = `${a.engine}/${job.agent}/${job.task}`.replace(/[^\w.-]/g, "_");
-    let resumed = job.fresh ? undefined : lastSession(job.agent, job.task, a.engine);
+    let resumed = job.fresh ? undefined : lastSession(job.agent, job.task, a.engine, (db.prepare("SELECT session_key FROM jobs WHERE id = ?").get(job.id) as { session_key: string | null } | undefined)?.session_key ?? null);
     // An Engineer's session ends at a landed publish: the round after it (review findings, a red check, a comment on its PR)
     // starts a fresh session, so each round has the whole context window. Before a publish it resumes as ever.
     const pubs = a.profile === "engineer" ? published(job.task) : [];
@@ -309,9 +311,12 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
    * not the session's newest word: skip it. A row that did resume but died before any event keeps its session and still
    * starts the next job fresh, as before.
    */
-  const lastSession = (agent: string, task: string, engine: string) => {
-    const r = db.prepare("SELECT session, offset FROM jobs WHERE agent = ? AND task = ? AND engine = ? AND authority IS NOT NULL AND NOT (offset = 0 AND session IS NULL) AND state NOT IN ('admitted', 'running') ORDER BY at DESC LIMIT 1").get(agent, task, engine) as { session: string | null; offset: number } | undefined;
+  const lastSession = (agent: string, task: string, engine: string, key: string | null) => {
+    const r = db.prepare("SELECT session, offset, session_key FROM jobs WHERE agent = ? AND task = ? AND engine = ? AND authority IS NOT NULL AND NOT (offset = 0 AND session IS NULL) AND state NOT IN ('admitted', 'running') ORDER BY at DESC LIMIT 1").get(agent, task, engine) as { session: string | null; offset: number; session_key: string | null } | undefined;
     if (!r || r.offset <= 0 || !r.session) return undefined;
+    // Another provider's or account's conversation (sessionKey) is never resumed: the same provider signed in again as someone else
+    // starts fresh. A row from before keys were kept was OpenRouter's, which a switch clears.
+    if (key && r.session_key && r.session_key !== key) return undefined;
     // A long-lived task (the owner's chat) starts a new session after MAX_SESSION_JOBS turns: the task and its comments stay, the
     // fresh session reads them through the job's full prompt and gets the current handbook and memory.
     const turns = (db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE agent = ? AND task = ? AND engine = ? AND session = ?").get(agent, task, engine, r.session) as { n: number }).n;
