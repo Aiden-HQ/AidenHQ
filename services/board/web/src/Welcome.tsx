@@ -336,7 +336,7 @@ export function TrialResult({ row, trial }: { row: Pick<HireRow, "name">; trial:
 }
 
 type Reach = "channel-telegram" | "slack" | "board";
-const TEST = { text: "Test from AidenHQ: this is how a decision reaches you. The buttons do nothing.", buttons: ["Looks good", "Not now"] };
+const TEST = { text: "Test from AidenHQ: this is how messages from AidenHQ reach you. The buttons do nothing.", buttons: ["Looks good", "Not now"] };
 
 /** Screen 2: where the team reaches the owner, set up inline, with a real test message through the picked transport only. */
 function ReachScreen({ row, settings, onFinish, onSignIn, fail }: { row?: HireRow; settings: SettingRow[]; onFinish: () => Promise<void>; onSignIn: () => void; fail: (e: unknown) => void }) {
@@ -345,7 +345,7 @@ function ReachScreen({ row, settings, onFinish, onSignIn, fail }: { row?: HireRo
   const [pick, setPick] = useState<Reach>(() => (current && current.length === 0 ? "board" : current?.[0] === "slack" ? "slack" : "channel-telegram"));
   const [flows, setFlows] = useState<SetupFlowView[] | null>(null);
   // Each channel's own test: an answer that arrives after the owner picked another channel stays with the one it tested.
-  type Test = { busy: boolean; sent?: boolean; reason?: string };
+  type Test = { busy: boolean; sent?: boolean; reason?: string; note?: string };
   const [tests, setTests] = useState<Partial<Record<Reach, Test>>>({});
   const test: Test = tests[pick] ?? { busy: false };
   const [busy, setBusy] = useState(false);
@@ -362,7 +362,7 @@ function ReachScreen({ row, settings, onFinish, onSignIn, fail }: { row?: HireRo
     set({ busy: true });
     try {
       const r = await api.notifyTest(to);
-      set({ busy: false, sent: r.sent, reason: r.sent ? undefined : r.off ? "not set up yet" : (r.reason ?? "it wasn't delivered") });
+      set({ busy: false, sent: r.sent, reason: r.sent ? undefined : r.off ? "not set up yet" : (r.reason ?? "it wasn't delivered"), ...(r.note ? { note: r.note } : {}) });
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
       set({ busy: false, sent: false, reason: (e as Error).message });
@@ -422,7 +422,7 @@ function ReachScreen({ row, settings, onFinish, onSignIn, fail }: { row?: HireRo
               <div className="wl-msg-buttons">{TEST.buttons.map((b) => <span key={b}>{b}</span>)}</div>
             </div>
           </div>
-          <p className="wl-hint">{test.sent ? `Sent through ${title}: check your ${pick === "slack" ? "Slack DMs" : "phone"}.` : "Press “Send a test” to see how a decision arrives."}</p>
+          <p className="wl-hint">{test.sent ? `Sent through ${title}: check your ${pick === "slack" ? "Slack DMs" : "phone"}.${test.note ? ` ${test.note}` : ""}` : "Press “Send a test” to see how a message arrives."}</p>
         </aside>
       )}
     </div>

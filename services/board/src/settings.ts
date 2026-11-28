@@ -38,6 +38,8 @@ export interface SettingDef {
 interface CatalogEntry {
   name: string;
   enabled: boolean;
+  /** A channel module (`providers.channel`): what the Message channels picker offers. */
+  channel?: { transport?: boolean; silent?: boolean };
   chosen?: boolean;
   connections?: string[];
   revision?: string;
@@ -271,6 +273,9 @@ export function settingsView(s: Sources) {
     choices: { heartbeatHours: HEARTBEAT_HOURS, models: [...new Set([...Object.values(c.agents ?? {}).flatMap((a) => [a.model, ...(a.models ?? [])]), ...Object.values(c.routines ?? {}).map((r) => r.model)].filter((m): m is string => Boolean(m)))].sort() },
     approvals: { pending: s.pendingApprovals },
     updates: s.updates ?? null,
+    // The owner's Message channels can list any installed channel module by its module id; the default order is a starting
+    // point, not a catalog, so a channel saved off the order (an installed `channel-sms`) is still offered.
+    channels: s.catalog.filter((m) => m.enabled && m.channel?.transport).map((m) => m.name),
   };
 }
 

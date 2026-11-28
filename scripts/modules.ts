@@ -1519,6 +1519,10 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     // The board's Settings: each setting's default, allowed values and the comment above it in module.yaml; `setup`, how to set
     // up a module that serves the runner rather than agents' connections (Grafana, ClickHouse).
     settings: settingDefs(join(root, "module.yaml"), def), ...(def.setup ? { setup: String(def.setup).trim() } : {}),
+    // A channel module (`providers.channel`) with a transport: an id the owner's Message channels may list, and whether it
+    // never rings the owner. One declaring `{}` has nowhere to send, so it is no choice; and never the default order, which
+    // is a starting point, not a catalog.
+    ...(def.providers?.channel?.transport != null ? { channel: { transport: true, ...(def.providers.channel.silent === true ? { silent: true } : {}) } } : {}),
     // For the board's module and agent pages: what the module may write (kind → floor, the instance's raise included), the
     // secret names it mounts, its handbook sections, the start of its README, and its own defaults for every agent and
     // routine it declares (module.yaml as written, before instance overrides: what "reset to default" goes back to).
