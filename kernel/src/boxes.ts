@@ -15,6 +15,7 @@ import { jobServers, mcpBlock, unemittedServers } from "../../services/computer/
 import type { Admitted } from "./admission.ts";
 import { mintToken } from "./gateway/token.ts";
 import type { Whoami } from "./identity.ts";
+import { fenced } from "./writes.ts";
 import { JobError, insideNoLinks, type Jobs } from "./jobs.ts";
 import type { Once } from "./once.ts";
 import { outFiles } from "./outfiles.ts";
@@ -104,6 +105,10 @@ function writeFrozen(stateRoot: string, name: string, book: string) {
   if (!lstatSync(dir).isDirectory()) throw new JobError(400, "frozen-handbook-refused", `${dir} is not a directory, so the session's handbook can't be kept`);
   writeWhole(join(dir, name), book);
 }
+/** A code host's `pr` write on a task that landed (`done`): what a handoff names. `filed`: when its job filed it; `landed`: when it was done (ISO). */
+export type Published = { agent: string; branches: { repo: string; branch: string; sha: string }[]; outcome: string; filed: string; landed: string };
+/** Branches a handoff names at most, newest first. */
+const HANDOFF_BRANCHES = 5;
 /** Jobs one Codex session serves on a task before the next starts fresh (its handbook is frozen for the session). */
 const MAX_SESSION_JOBS = 20;
 /** The in-box `aidenhq`'s exit code when the kernel or the code host can't answer now (a 5xx, or unreachable). */
@@ -127,7 +132,7 @@ export type Attachments = {
 /** A launcher that can't answer now (a 5xx, a timeout, unreachable): the launch is deferred to the next tick, never failed. */
 const unavailable = (e: Error): never => { throw new JobError(503, "launcher-unavailable", `the computer launcher can't answer now (${String(e.message).slice(0, 200)})`); };
 
-export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, declaredServers, handbook, cleanup, clones, identity, attachments, once, log, boxExec = dockerExec, now = Date.now, stopping = () => false, stateNeed, kernelUrl, toolsClient }: {
+export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, declaredServers, handbook, cleanup, clones, identity, attachments, once, published, log, boxExec = dockerExec, now = Date.now, stopping = () => false, stateNeed, kernelUrl, toolsClient }: {
   /** The kernel's own backplane (its tool proxy at /c/<connection>/mcp): where a code-mode engine's tools are listed at launch. */
   kernelUrl?: string;
   /** The box's MCP client as generated wrappers import it (codemode.ts CLIENT_IN_BOX; a test's host path). */
@@ -141,6 +146,8 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
   boxExec?: BoxExec;
   /** Whether a job asked for its workspace to go when it ends (jobtools.ts). */
   cleanup: (job: string) => boolean;
+  /** The task's landed PR publishes (each code host's `pr` writes in state done), newest landed first (main.ts: the records). */
+  published: (task: string) => Published[];
   /** config/computers.json `connections`: each connection's tool timeout, for the box's Codex config. */
   connections: () => Record<string, { tool_timeout_sec?: number }>;
   /** The MCP servers the agent's compiled config declares (config/paperclip.yaml, by its Paperclip id): undefined skips the check. */
@@ -171,6 +178,10 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     const stateRoot = normalize(cfg.stateDir);
     const frozenName = `${a.engine}/${job.agent}/${job.task}`.replace(/[^\w.-]/g, "_");
     let resumed = job.fresh ? undefined : lastSession(job.agent, job.task, a.engine);
+    // An Engineer's session ends at a landed publish: the round after it (review findings, a red check, a comment on its PR)
+    // starts a fresh session, so each round has the whole context window. Before a publish it resumes as ever.
+    const pubs = a.profile === "engineer" ? published(job.task) : [];
+    if (resumed && pubs.some((p) => Date.parse(p.landed) >= sessionStart(job.agent, job.task, a.engine, resumed!))) resumed = undefined;
     let book = resumed ? readFrozen(stateRoot, frozenName) : undefined;
     // The text is gone (a swept state root, a host upgraded from the older frozen file beside the home): the session is not
     // resumed onto today's handbook, it starts fresh with it, as a task's 20th job does.
@@ -231,8 +242,11 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
       const notes = a.profile === "engineer" ? await cloneNamed(job, box) : [];
       const session = resumed;
       const withNotes = (text: string) => (notes.length ? `(Kernel note: ${notes.join(" ")})\n\n${text}` : text);
-      const prompt = withNotes(session ? job.prompt : job.fullPrompt ?? job.prompt);
-      jobs.runAdmitted(job.id, { box: spec as Box, worktree: workspace, prompt, session, fullPrompt: withNotes(job.fullPrompt ?? job.prompt), label: job.identifier });
+      // Any fresh Engineer session on a task with a landed publish (after one, the 20th turn, a reset, a stale resume's retry,
+      // which runs the full prompt) leads with the handoff; a resumed one already holds it.
+      const full = pubs.length ? `${handoff(job.task, pubs)}\n\n${job.fullPrompt ?? job.prompt}` : job.fullPrompt ?? job.prompt;
+      const prompt = withNotes(session ? job.prompt : full);
+      jobs.runAdmitted(job.id, { box: spec as Box, worktree: workspace, prompt, session, fullPrompt: withNotes(full), label: job.identifier });
     } catch (e) {
       await release(job.id).catch(() => {});
       throw e;
@@ -278,6 +292,42 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     const turns = (db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE agent = ? AND task = ? AND engine = ? AND session = ?").get(agent, task, engine, r.session) as { n: number }).n;
     return turns >= MAX_SESSION_JOBS ? undefined : r.session;
   };
+
+  /** When a session began: its first job on the task (ms). */
+  const sessionStart = (agent: string, task: string, engine: string, session: string) =>
+    (db.prepare("SELECT MIN(at) AS at FROM jobs WHERE agent = ? AND task = ? AND engine = ? AND session = ?").get(agent, task, engine, session) as { at: number }).at;
+
+  /**
+   * The handoff a fresh session after a publish starts from, all of it facts the kernel holds: each published branch's newest
+   * landed publish (the sha pushed, and the code host's outcome, which names the PR and, on GitHub, the head it landed at),
+   * and the reply the publishing job wrote (the publish skill ends it with the decisions made and why). Review findings,
+   * checks and comments since reach the job as its wake's notices and the task's thread, which follow.
+   */
+  function handoff(task: string, pubs: Published[]): string {
+    const seen = new Set<string>(), lines: string[] = [];
+    for (const p of pubs) {
+      const mine = p.branches.filter((b) => !seen.has(`${b.repo} ${b.branch}`)).slice(0, HANDOFF_BRANCHES - seen.size);
+      if (!mine.length) continue;
+      for (const b of mine) seen.add(`${b.repo} ${b.branch}`);
+      lines.push(`- ${mine.map((b) => `\`${b.repo}\` branch \`${b.branch}\` pushed at \`${b.sha}\``).join("; ")} (landed ${p.landed}). The code host said: ${p.outcome.replace(/\s+/g, " ").slice(0, 1000)}`);
+      if (seen.size >= HANDOFF_BRANCHES) break;
+    }
+    // The newest publish's job: the agent's job on the task running when it was filed (one job runs on a task at a time).
+    const last = pubs[0]!;
+    const text = String((db.prepare("SELECT final FROM jobs WHERE task = ? AND agent = ? AND at <= ? ORDER BY at DESC LIMIT 1").get(task, last.agent, Date.parse(last.filed)) as { final?: string } | undefined)?.final ?? "").trim();
+    // Its decisions come last: a long reply keeps its start and its end.
+    const reply = text.length > 4000 ? `${text.slice(0, 1000)}\n…\n${text.slice(-3000)}` : text;
+    return [
+      "## Handoff: the published work on this task",
+      "Work on this task was published in an earlier session; this session starts fresh with what the kernel recorded. Read the PR's live state (open or merged, its head, open findings, checks) and the workspace before you change anything.",
+      "",
+      "Published:",
+      ...lines,
+      ...(reply ? ["", "The publishing job's reply (its agent's words, kept as data):", fenced(reply)] : []),
+      "",
+      "What woke you follows, with the task's conversation.",
+    ].join("\n");
+  }
 
   /**
    * What an engineer job made in <workspace>/.aidenhq/out/ is attached to its task, once per job (the once-key), before its

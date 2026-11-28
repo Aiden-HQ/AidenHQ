@@ -16,5 +16,4 @@ aidenhq publish <org/repo> agent/<old-task>/topic --title "…" --body-file <fil
 A branch outside your own `agent/<your-task>/…` is normally refused. On the product repo and outside the agents org, the
 planner grants exactly that branch as a **handoff**, at the reviewer's tier, once the PR's recorded task is no longer
 open (`handoff-pr`/`handoff-push`); the push records your task as the PR's. It never relaxes the default-branch or
-`.github/` rules, and it refuses when that PR's task is live again (another successor got there first): then make your
-own branch.
+`.github/` rules, and it refuses when that PR's task is live again: then make your own branch.

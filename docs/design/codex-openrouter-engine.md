@@ -28,7 +28,8 @@ which sections serve which run: `docs/configuration.md` `prompts:`) and is froze
 its first job had, kept one file per engine, agent and task under the kernel's own state root (`<state>/frozen-handbooks/`, never
 in the writable engine home, so a link a job leaves there can't reach the host; a link or a directory at that path is refused,
 and a copy that is gone starts a fresh session rather than resume one onto changed text), so Codex never sees its instructions
-change; a task's 20th job starts a fresh session (its prompt is the full one) with the current handbook and memory.
+change; a task's 20th job starts a fresh session (its prompt is the full one) with the current handbook and memory, and
+so does an Engineer's first job after a landed publish, led by a handoff ([conversational-engineers.md](conversational-engineers.md)).
 Connections are MCP servers in the Codex home at the box's `/c/<connection>/mcp`; there are no
 local stdio servers. Codex's own bundled skills (imagegen, openai-docs, skill-creator, skill-installer) are off
 (`skills.bundled.enabled=false`): their listing is prompt text on every call, and the agent's own skills are separate.
