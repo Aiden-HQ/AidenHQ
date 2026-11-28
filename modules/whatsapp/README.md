@@ -13,7 +13,7 @@ a read receipt, so your phone keeps its notifications and nobody sees you read a
 ## The risk, plainly
 
 WhatsApp has no official way to link a personal account to software like this, and **WhatsApp may restrict accounts that use
-unofficial clients**. AidenHQ reads, and sends only what you or your reviewed agents do, at human pace: at most 30 sends an
+unofficial clients**. AidenHQ reads, and sends only what you or your reviewed agents do, at human pace: at most 30 agent sends an
 hour across chats and a short gap per chat, no bulk sends, no joining chats, no adding contacts. The risk is not zero. Connect
 is your opt-in: the setup page asks you to read this first.
 

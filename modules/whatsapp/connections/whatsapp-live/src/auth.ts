@@ -5,7 +5,7 @@
 // the owner's Connect. Our own close (SIGTERM) and Disconnect are never a halt.
 import { existsSync, rmSync } from "node:fs";
 import type { Logger } from "pino";
-import type { Me } from "./filter.js";
+import { stripDevice, type Me } from "./filter.js";
 import type { Kernel } from "./kernel.js";
 import { ACCOUNT_TABLES, type Store } from "./store.js";
 import { WaError, type WaClient, type WaEvent } from "./wa.js";
@@ -56,6 +56,8 @@ export function createAuth(o: {
   hasSession: () => boolean;
   /** Everything but the sign-in's own events (messages, mute, contacts…): ingest. */
   dispatch: (e: WaEvent) => Promise<void>;
+  /** Deletes the warehouse copy (src_whatsapp) on Disconnect or when another account links. */
+  purgeWarehouse?: () => Promise<void>;
   /** The Aiden chat, once, after pairing. */
   onPaired: () => Promise<void>;
   store: Store;
@@ -120,6 +122,7 @@ export function createAuth(o: {
     switch (e.event) {
       case "qr":
         qr = String(e.data?.code ?? "");
+        for (const w of waiters) w();
         return;
       case "paired":
       case "connected": {
@@ -132,6 +135,13 @@ export function createAuth(o: {
         setState("connected");
         const who = await client?.call<{ jid: string; lid?: string; phone?: string; push_name?: string }>("me").catch(() => undefined);
         if (who?.jid) {
+          // Another account than the one this store holds: nothing of the old one stays readable or sendable.
+          if (me?.jid && stripDevice(me.jid) !== stripDevice(who.jid)) {
+            store.tx(() => {
+              for (const t of ACCOUNT_TABLES) store.db.exec(`DELETE FROM ${t}`);
+            });
+            void o.purgeWarehouse?.().catch((err) => log.warn({ err: String(err).slice(0, 200) }, "warehouse copy of the old account not cleared"));
+          }
           me = who;
           store.setKv("me", JSON.stringify(who));
         }
@@ -249,6 +259,7 @@ export function createAuth(o: {
         await c.close();
       }
       rmSync(`${o.dataDir}/wa`, { recursive: true, force: true });
+      await o.purgeWarehouse?.().catch((err) => log.warn({ err: String(err).slice(0, 200) }, "warehouse copy not cleared"));
       store.tx(() => {
         for (const t of ACCOUNT_TABLES) store.db.exec(`DELETE FROM ${t}`);
       });

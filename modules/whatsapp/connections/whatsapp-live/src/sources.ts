@@ -86,3 +86,9 @@ export async function writeRow(store: SourceStore, item: WarehouseItem): Promise
   if (item.t === "tombstone")
     await store.pool.query(`UPDATE src_whatsapp.change SET old_value = NULL, new_value = NULL WHERE entity = 'message' AND entity_id = $1 AND field = 'text' AND (old_value IS NOT NULL OR new_value IS NOT NULL)`, [`${row.chat_jid}/${row.message_id}`]);
 }
+
+/** Disconnect (or a different account linking): the warehouse copy of the account goes too. */
+export async function purge(store: SourceStore): Promise<void> {
+  await store.migrate(DDL);
+  for (const t of ["message", "chat", "reaction", "users", "change"]) await store.pool.query(`DELETE FROM src_whatsapp.${t}`);
+}

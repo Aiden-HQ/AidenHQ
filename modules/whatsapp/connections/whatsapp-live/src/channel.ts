@@ -163,7 +163,16 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
     /** On pairing: the "Aiden" group, created once (never again, even if the owner deletes it), and a welcome. */
     async ensureChat(): Promise<void> {
       const wa = o.wa();
-      if (!wa || store.getKv("aiden_chat")) return;
+      if (!wa) return;
+      const existing = store.getKv("aiden_chat");
+      if (existing) {
+        // Fail closed: until WhatsApp confirms the group still holds only the owner, nothing private is delivered to it.
+        store.setKv("aiden_suspended", "1");
+        const info = await wa.call<{ members?: string[] }>("group_info", { jid: existing });
+        const only = Array.isArray(info.members) && info.members.every((j) => owner().has(canon(j)));
+        store.setKv("aiden_suspended", only ? "" : "1");
+        return;
+      }
       const { jid } = await wa.call<{ jid: string }>("group_create", { name: "Aiden" });
       store.setKv("aiden_chat", canon(jid));
       await post("Hi, I'm Aiden. Write to me here and I'll answer. Approval requests and messages for you land in this chat too: reply *yes* or *no* to an approval request to decide it.");

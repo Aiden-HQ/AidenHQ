@@ -21,6 +21,7 @@ import { openWa } from "./wa.js";
 import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.js";
 import { serveExecutor } from "./aidenhq-sdk/executor.js";
 import { SourceStore } from "./source-store.js";
+import { purge } from "./sources.js";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "whatsapp-live" }, redact: ["authorization", "*.authorization"] });
 // Secrets come from NAME_FILE (a compose secret) or NAME, read when needed.
@@ -55,6 +56,10 @@ const auth = createAuth({
   hasSession: () => sessionExists(dataDir),
   dispatch: (e) => ingest.handle(e),
   onPaired: () => channel.ensureChat(),
+  purgeWarehouse: async () => {
+    const wh = SourceStore.fromEnv("whatsapp");
+    if (wh) await purge(wh);
+  },
   store, dataDir, kernel, log,
 });
 const channel = createChannel({ store, kernel, wa: auth.wa, aliases: names, me: auth.me, log });

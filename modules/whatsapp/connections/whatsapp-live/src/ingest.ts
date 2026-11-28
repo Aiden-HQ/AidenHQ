@@ -134,8 +134,8 @@ export function createIngest(o: {
   function ingestOne(d: Msg, history: boolean): boolean {
     if (dropped(stripDevice(d.chat)) || !d.id) return false;
     aliases.learn(d.chat, d.chat_alt);
-    const chat = canon(d.chat);
     aliases.learn(d.sender, d.sender_alt);
+    const chat = canon(d.chat);
     const aiden = store.getKv("aiden_chat");
     if (aiden && chat === aiden) {
       // The chat with Aiden is not a source: what the owner writes there is a channel message (channel.ts).
@@ -155,7 +155,12 @@ export function createIngest(o: {
     if (d.is_edit && d.edit_target) {
       if (!isIngested(chat, d.edit_target)) return false;
       const text = d.text ?? null;
-      return store.tx(() => (q.edit.run(text, d.ts, chat, d.edit_target, d.ts), pushRow({ t: "message", row: editedRow(chat, d.edit_target!, text, d.ts) }), true));
+      return store.tx(() => {
+        // A stale edit, or one to a revoked message, changes nothing here and must not reach the warehouse either.
+        if (!q.edit.run(text, d.ts, chat, d.edit_target, d.ts).changes) return false;
+        pushRow({ t: "message", row: editedRow(chat, d.edit_target!, text, d.ts) });
+        return true;
+      });
     }
     if (isIngested(chat, d.id)) return false;
 
@@ -223,13 +228,13 @@ export function createIngest(o: {
       }
       case "mute": {
         const chat = canon(String(d.chat));
-        if (dropped(chat)) return;
+        if (dropped(chat) || !storesChat(chat, settings.exclude, canon)) return;
         store.tx(() => (q.setMute.run(chat, kindOf(chat), Number(d.until) || 0), writeChat(chat)));
         return;
       }
       case "archive": {
         const chat = canon(String(d.chat));
-        if (dropped(chat)) return;
+        if (dropped(chat) || !storesChat(chat, settings.exclude, canon)) return;
         store.tx(() => (q.setArchive.run(chat, kindOf(chat), d.on ? 1 : 0), writeChat(chat)));
         return;
       }
