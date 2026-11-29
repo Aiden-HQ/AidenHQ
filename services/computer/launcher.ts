@@ -87,9 +87,9 @@ const CFG = {
   computersFile: path.join(configDir, "computers.json"),
   composeProject: env("COMPOSE_PROJECT_NAME", "aidenhq"),
   // The host's work and state dirs (computers.json work_dir and state_dir, from config/runner.yaml at compile): the task
-  // folders, the clones' guard hooks and the per-task Codex homes.
-  runnerWork: readJson(path.join(configDir, "computers.json")).work_dir,
-  runnerState: readJson(path.join(configDir, "computers.json")).state_dir,
+  // folders, the clones' guard hooks and the per-task Codex homes. Read at each use: an apply that moves them does not restart the launcher.
+  get runnerWork(): string { return readJson(path.join(configDir, "computers.json")).work_dir; },
+  get runnerState(): string { return readJson(path.join(configDir, "computers.json")).state_dir; },
 };
 const GATEWAY_URL = `http://${CFG.gateway.host}:${CFG.gateway.port}`;
 // The kernel's data folder: its provider state (which provider the instance runs on).

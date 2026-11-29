@@ -65,7 +65,7 @@ main() {
   # The instance checkout fetches with the owner's GitHub sign-in: ops/git-credential-github.mjs reads the token file
   # directly (no container needed) and answers for the instance repo alone. Set per checkout, written only when it differs;
   # a failing step stops the apply (set -e), as the fetch below would without a credential.
-  local helper="!node $product_dir/ops/git-credential-github.mjs" have_helper have_http origin_url
+  local helper="!node $(printf '%q' "$product_dir/ops/git-credential-github.mjs")" have_helper have_http origin_url
   # All values: an empty first entry clears helpers inherited from the global config (an older setup wrote one).
   have_helper="$(git -C "$inst" config --local --get-all credential.helper || true)"
   have_http="$(git -C "$inst" config --get credential.useHttpPath || true)"
@@ -220,7 +220,7 @@ main() {
   # Before anything stops: the claimed records of the modules this apply removes or replaces are settled through their
   # executors' status while they still run, and their open records cancelled (spec §5.7.1 step 4; kernel/src/reconcile.ts).
   if [ "$staged" = 1 ] && [ -f kernel/src/reconcile.ts ]; then
-    node kernel/src/reconcile.ts config/modules.json config.next/modules.json || { why="the records of the modules it removes could not be reconciled"; refuseGeneration; }
+    node kernel/src/reconcile.ts "${AIDENHQ_CONFIG_DIR:-config}/modules.json" config.next/modules.json || { why="the records of the modules it removes could not be reconciled"; refuseGeneration; }
     lap reconcile
   fi
   # 2. Snapshot the data of the modules this apply touches (spec §6.4.1), their containers stopped; no room = refused, and
@@ -577,17 +577,18 @@ applyGeneration() {
   local applied="${AIDENHQ_DATA_DIR:-$PWD/data}/applied-product"
   local plan="" mod k at tar
   if [ -z "${AIDENHQ_REVERT_OF:-}" ]; then plan="$(genJs plan "$gen" "$(genDataDir)")" || exit 1; fi
-  while read -r mod k at tar; do
-    [ -n "$mod" ] || continue
-    genRestore "$mod" "$tar" || { echo "refusing: putting $mod's data back from $tar failed" >&2; exit 1; }
-    echo "rollback: $mod's data is back to $at (the snapshot before generation $k)"
-  done <<< "$plan"
   git -C "$inst" checkout --quiet --detach "$instance"
   git checkout --quiet --detach "$product"
   for d in scripts kernel; do
     if [ ! -d "$d/node_modules" ] || ! git diff --quiet "$before" "$product" -- "$d/bun.lock" "$d/package-lock.json"; then installDeps "$d"; fi
   done
   materializeModules || { echo "refusing: the official modules of generation $gen could not be fetched" >&2; exit 1; }
+  # Last before the ledger row: nothing after a restore can fail and leave a module stopped with no record.
+  while read -r mod k at tar; do
+    [ -n "$mod" ] || continue
+    genRestore "$mod" "$tar" || { echo "refusing: putting $mod's data back from $tar failed" >&2; exit 1; }
+    echo "rollback: $mod's data is back to $at (the snapshot before generation $k)"
+  done <<< "$plan"
   local m; m="$(genAppend "$product" "$instance" pending "" "${AIDENHQ_REVERT_OF:-}" "$gen")"
   local log="$GEN_DIR/apply-$m.log"
   logTo "$log"
@@ -817,10 +818,10 @@ warehouseInputs() {
 # The generated files: the staged copy must be exactly what the real compile wrote.
 GENERATED=(paperclip.yaml apps.modules.yaml modules.json computers.json gateway.json jobcaps.json kernel/connections.json kernel/writes.json engines.json providers.json gate.json cloudflared.yml module-data.json Caddyfile module-door)
 sameAsStaged() {
-  local f
+  local f live="${AIDENHQ_CONFIG_DIR:-config}"
   cmp -s compose.modules.next.yaml compose.modules.yaml || { echo "compose.modules.yaml differs from the validated one" >&2; return 1; }
   for f in "${GENERATED[@]}"; do
-    if [ -e "config.next/$f" ] || [ -e "config/$f" ]; then cmp -s "config.next/$f" "config/$f" || { echo "config/$f differs from the validated one" >&2; return 1; }; fi
+    if [ -e "config.next/$f" ] || [ -e "$live/$f" ]; then cmp -s "config.next/$f" "$live/$f" || { echo "config/$f differs from the validated one" >&2; return 1; }; fi
   done
 }
 

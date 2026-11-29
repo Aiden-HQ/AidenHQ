@@ -96,7 +96,7 @@ async function api(method: string, path: string, body?: unknown, { auth = "board
   if (auth === "session") headers.cookie = sessionCookie;
   // Better Auth and the board-mutation guard both check Origin for browser-style calls.
   if (auth !== "board") headers.origin = origin;
-  const res = await fetch(new URL(path, baseUrl), { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const res = await fetch(new URL(path, baseUrl), { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
   const text = await res.text();
   let json: any;
   try {
@@ -316,7 +316,7 @@ async function ensureOpsKey(agent: Obj) {
   // moved) is replaced.
   const existing = readSecret(`paperclip_ops_key${companySuffix}`);
   if (existing) {
-    const res = await fetch(new URL("/api/agents/me", baseUrl), { headers: { authorization: `Bearer ${existing}` } });
+    const res = await fetch(new URL("/api/agents/me", baseUrl), { headers: { authorization: `Bearer ${existing}` }, signal: AbortSignal.timeout(30_000) });
     if (res.ok && (await res.json()).id === agent.id) {
       step("ops-mcp agent key is valid");
       return false;

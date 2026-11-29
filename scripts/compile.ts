@@ -47,7 +47,9 @@ const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const env = hostEnv(repo);
 const die: (msg: string) => never = (msg) => { console.error(`compile: ${msg}`); process.exit(1); };
 const stage = process.argv.includes("--stage") || process.env.AIDENHQ_COMPILE_STAGE === "1";
-const cfgOut = join(repo, stage ? "config.next" : "config");
+// The live config dir (what setup, the launcher and the kernel read), resolved once.
+const liveConfig = resolve(repo, env("AIDENHQ_CONFIG_DIR") || "config");
+const cfgOut = stage ? join(repo, "config.next") : liveConfig;
 const composeOut = join(repo, stage ? "compose.modules.next.yaml" : "compose.modules.yaml");
 if (stage) { rmSync(cfgOut, { recursive: true, force: true }); mkdirSync(cfgOut, { recursive: true }); }
 
@@ -58,7 +60,7 @@ const bundleFile = join(repo, "data", "bundle-state.json");
 const inputs = loadInputs(repo, env);
 let out!: ReturnType<typeof compile>, computers!: ReturnType<typeof computersConfig> & { pull?: ReturnType<typeof computerPulls> };
 // The host apply alone reads every marketplace's listing (browse); every other compile (tests, the kernel's checks) skips the remote reads.
-try { out = compile(repo, instanceDir, { ...inputs, browse: true }); computers = computersConfig(out.paperclip, repo, out.computersMax, out.checkComputersMax, Object.keys(out.providers)); } catch (e) { die((e as Error).message); }
+try { out = compile(repo, instanceDir, { ...inputs, browse: true }); computers = computersConfig(out.paperclip, repo, out.computersMax, out.checkComputersMax, Object.keys(out.providers), Boolean(out.kernelModules.check_jobs)); } catch (e) { die((e as Error).message); }
 if (!stage) { mkdirSync(dirname(bundleFile), { recursive: true }); writeFileSync(bundleFile, JSON.stringify(out.bundleState)); }
 if (process.argv.includes("--sizes")) {
   try { console.log(sizesReport(out.paperclip, { repo, instanceDir, engines: out.engines })); } catch (e) { die((e as Error).message); }
@@ -72,7 +74,6 @@ if (report("agent-check", staticCheck(out.paperclip))) die("the agent check fail
 // its row, so setup's own publish covers it. A staged compile writes nothing: the switch's real compile, before the kernel
 // restart, is what publishes.
 if (!stage) {
-  const liveConfig = resolve(repo, env("AIDENHQ_CONFIG_DIR") || "config");
   const live = (() => { try { return JSON.parse(readFileSync(join(liveConfig, "grants", "grants.json"), "utf8")) as { agents?: Record<string, { key?: string }>; fleet_issues?: string }; } catch { return {}; } })();
   const idOfKey = new Map(Object.entries(live.agents ?? {}).map(([id, g]) => [g.key, id]));
   publishHandbooks(out.paperclip, { configDir: liveConfig, by: (key) => idOfKey.get(key) ?? "", repo, instanceDir, fleetIssues: live.fleet_issues });
@@ -85,7 +86,7 @@ if (ops) {
   // The config directory, not its files: a file saved by rename (an editor, setup.sh) would stay the old inode in a single-file bind mount.
   const own = ["${AIDENHQ_CONFIG_DIR:-./config}:/config:ro", "${TRANSCRIPTS_DIR:?set TRANSCRIPTS_DIR in .env}:/sources/transcripts"];
   // A bind source that is missing becomes a directory: an install from before routing.yaml was mounted gets the example's empty rules (scripts/bootstrap.sh does the same).
-  const routing = join(resolve(repo, env("AIDENHQ_CONFIG_DIR") || "config"), "routing.yaml");
+  const routing = join(liveConfig, "routing.yaml");
   if (!stage && !existsSync(routing)) { writeFileSync(routing, readFileSync(join(repo, "config", "routing.example.yaml"))); console.log(`  created ${routing}`); }
   try { ops.volumes = [...(ops.volumes ?? []), ...own, ...hostMounts({ VAULT_DIR: env("VAULT_DIR"), VAULT_FOLDERS: env("VAULT_FOLDERS"), KNOWLEDGE_BASES: env("KNOWLEDGE_BASES") })]; } catch (e) { die((e as Error).message); }
 }
@@ -111,9 +112,9 @@ if (secretsDir && !stage) {
 if (secretsDir && !stage) for (const d of new Set(out.stateDirs)) mkdirSync(join(secretsDir, d), { recursive: true, mode: 0o700 });
 
 // The grants table's directory exists before compose mounts it (Docker would create a root-owned one setup can't write).
-if (!stage) mkdirSync(join(resolve(repo, env("AIDENHQ_CONFIG_DIR") ?? "config"), "grants"), { recursive: true });
+if (!stage) mkdirSync(join(liveConfig, "grants"), { recursive: true });
 // Likewise the teammates' faces the board serves (GET /api/faces/<key>; compose.yaml mounts the directory).
-if (!stage) mkdirSync(join(resolve(repo, env("AIDENHQ_CONFIG_DIR") ?? "config"), "faces"), { recursive: true });
+if (!stage) mkdirSync(join(liveConfig, "faces"), { recursive: true });
 // Likewise the apps node's state and serve config (compose.yaml apps-edge; apps-mcp writes the serve config), and the
 // on-server code host's repos (apps-mcp mounts them read-only; the runner, as the host user, creates repos in them). Here,
 // not in apply-config.sh: the apply that brings this in still runs the old script, which then runs this compile.
