@@ -214,8 +214,10 @@ export function readAccepted(text: string, now = Date.now()): { entries: Accepte
     const m = /^\s*-\s*\{\s*id:\s*([^,\s]+),\s*image:\s*([^,\s]+),\s*expires:\s*(\d{4}-\d{2}-\d{2}),\s*reason:\s*"[^"]{12,}"\s*\}\s*$/.exec(l);
     if (!m || !ADVISORY.test(m[1]!) || !PINNED.test(m[2]!) || Number.isNaN(Date.parse(m[3]!)))
       throw new Error(`accepted risk ${show(l.trim())} is not { id: <GHSA-…, CVE-… or GO-…>, image: <name[:tag]@sha256:…>, expires: <YYYY-MM-DD>, reason: "…" }`);
-    if (Date.parse(m[3]!) - now > 14 * 86_400_000) throw new Error(`accepted risk ${show(l.trim())}: expires at most 14 days ahead`);
-    (now < Date.parse(m[3]!) + 86_400_000 ? entries : expired).push({ id: m[1]!, image: m[2]!, expires: m[3]! });
+    // The entry stays in force through the end of its expiry date, so the 14-day cap is measured to that same instant.
+    const until = Date.parse(m[3]!) + 86_400_000;
+    if (until - now > 14 * 86_400_000) throw new Error(`accepted risk ${show(l.trim())}: expires at most 14 days ahead`);
+    (now < until ? entries : expired).push({ id: m[1]!, image: m[2]!, expires: m[3]! });
   }
   return { entries, expired };
 }
