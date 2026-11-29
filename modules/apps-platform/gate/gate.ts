@@ -284,6 +284,13 @@ const localPath = (p: unknown) => {
   }
 };
 
+/**
+ * An app's Cache-Control made private: `public`, `private` (any qualified form) and the shared-cache `s-maxage` go, a bare
+ * `private` leads, the rest is kept as sent (split on commas outside quoted values).
+ */
+export const privateCache = (v: string | undefined) =>
+  ["private", ...(String(v ?? "").match(/(?:[^,"]|"[^"]*")+/g) ?? []).map((d) => d.trim()).filter((d) => d && !["public", "private", "s-maxage"].includes(d.split("=")[0]!.trim().toLowerCase()))].join(", ");
+
 /** A host's origin as browsers name it: the module door's own, else cfg.origin (scheme and port; default https on 443). */
 export const originOf = (cfg: Pick<GateConfig, "origin">, host: string, site?: Site) => site?.origin ?? `${cfg.origin?.scheme ?? "https"}://${host}${cfg.origin?.port ? `:${cfg.origin.port}` : ""}`;
 
@@ -944,6 +951,11 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
       const h = { ...r.headers };
       for (const k of HOP) delete h[k];
       delete h["set-auth-token"]; // Better Auth's bearer header: the session token never leaves through the gate
+      // Every answer here is one signed-in person's: private, so no shared cache (Cloudflare's caches by extension, ignoring
+      // cookies) keeps it; the app's own directives (max-age, no-store) still guide the browser.
+      h["cache-control"] = privateCache(h["cache-control"]);
+      delete h["cdn-cache-control"]; // Cloudflare honours these ahead of Cache-Control
+      delete h["cloudflare-cdn-cache-control"];
       // An app can't set (or overwrite) any auth cookie; the auth listener's must be host-only (no Domain).
       let cur = cfg;
       if (h["set-cookie"]) {

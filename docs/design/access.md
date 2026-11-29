@@ -27,7 +27,7 @@ lets in. Everything else on that interface is dropped, and 80 is closed in every
 |---|---|---|
 | `public` | Caddy with a Let's Encrypt certificate for the host's public IPv4: the board on 443, the admin listener on 8446, the module door on 8447 only while a module door exists | tcp 22, 443, 8446, and 8447 while a module door exists |
 | `tailscale` | `tailscale serve` to 127.0.0.1:3121 | tcp 22, udp 41641 |
-| `cloudflare` | a Cloudflare tunnel that dials out (`cloudflared`, see Shared apps below): the host opens nothing inbound. It serves shared apps and the My apps page through the gate, and the board and the admin sign-in listener at their own hostnames (`board_hostname`, `admin_hostname`): board sign-in (password and authenticator) with no Cloudflare Access in front, the same exposure as public mode | tcp 22 |
+| `cloudflare` | a Cloudflare tunnel that dials out (`cloudflared`) on the owner's domain (`settings.domain`): the host opens nothing inbound. The board at `board.<domain>` and the admin sign-in listener at `signin.<domain>`, behind board sign-in (password and authenticator) with no Cloudflare Access in front, the same exposure as public mode; My apps at `apps.<domain>`, the module door at `door.<domain>` and every app's door at `<app>.<domain>`, through the gate | tcp 22 |
 | `local` | none: an SSH tunnel to 127.0.0.1:3121 | tcp 22 |
 
 - **Admin and board listeners stay loopback** (the kernel's 3120 and 3129; the board's 3121, 3122); the front door
@@ -36,7 +36,7 @@ lets in. Everything else on that interface is dropped, and 80 is closed in every
 - **443 and 8446 open only once a Caddy front door is compiled** (a `caddy` service in `compose.modules.yaml`). Until
   then `public` keeps the firewall at `local`, and setup says so. An active ufw gets `allow 443/tcp` and `8446/tcp` only
   then.
-- **Choosing a mode.** `ops/setup.sh` (and the installer) take `--exposure public|tailscale|cloudflare|local` (`cloudflare` also needs the instance's tunnel, `settings.edge`, made first: setup asks for `BOARD_HOSTNAME` and `ADMIN_HOSTNAME`, writes `board_hostname` and `admin_hostname`, routes their DNS to the tunnel and renders the firewall). Without it, a new
+- **Choosing a mode.** `ops/setup.sh` (and the installer) take `--exposure public|tailscale|local`, or `--exposure cloudflare --domain <domain>` (one Cloudflare sign-in link; see below). Without it, a new
   install takes `tailscale` on a tailnet (or with `TS_AUTHKEY`), else `public`, else (no public IPv4 of its own: behind
   NAT, a Mac's VM) `local`; a rerun keeps the mode it has.
 - **Switching is a rerun:** `sudo ops/setup.sh --unattended --exposure <mode>` over SSH, which stays open in every mode,
@@ -190,20 +190,42 @@ then a 404), and apply refuses any ingress rule whose target is not the gate, ex
 
 Anything the gate cannot read or verify (keys, accounts, sessions) refuses with a 503.
 
-### Cloudflare: the board through the tunnel
+### Cloudflare: everything on the owner's domain
 
-Owner ruling (2026-11-28): in `cloudflare` mode the board gets its own tunnel hostname behind board sign-in (password and
-authenticator), the same exposure as `public` mode, with no Cloudflare Access in front. Local mode stays desktop-only.
+Owner rulings (2026-11-28, 2026-11-29): in `cloudflare` mode the board gets its own tunnel hostname behind board sign-in
+(password and authenticator), the same exposure as `public` mode, with no Cloudflare Access in front; setup is one link
+and a domain, and every feature (module door, app doors) works there as in the other modes.
 
-- `scripts/edge.ts` sends every tunnel hostname to the gate except two validated exceptions, ahead of the gate's rules:
-  `board_hostname` to `127.0.0.1:3121` and `admin_hostname` to `127.0.0.1:3120` (cloudflared runs on the host's network).
-  The admin listener comes along because board sign-in hands off to it. Both are set together, only in `cloudflare` mode,
-  with `settings.edge`; a hostname an app, My apps or (with previews) a preview host already uses is refused, and with
-  neither set the ingress is unchanged. `edge.ts check` accepts exactly these two rules (only when `config/exposure` says cloudflare, both together, an exact hostname), once each, carrying only
-  `httpHostHeader` (the public Host passes through; Cloudflare's edge adds `X-Forwarded-Proto: https`).
-- `ops/setup.sh --exposure cloudflare` writes `BOARD_LAN_HOSTS`, `BOARD_LAN_URL` (`https://<board_hostname>`) and
-  `AIDENHQ_ADMIN_URL` (`https://<admin_hostname>`), and routes both names to the tunnel (`cloudflared tunnel route dns`;
-  without the owner's Cloudflare login it prints the two commands). One-time links last 24 hours, as in public mode.
+- **Setup.** `sudo ops/setup.sh --unattended --exposure cloudflare --domain example.com` (or `AIDENHQ_DOMAIN`) prints
+  Cloudflare's sign-in link (after checking the domain is a zone apex: it has NS records);
+  the owner picks the domain and clicks Authorize. Setup runs `cloudflared` from the pinned
+  image as the service user in a private folder: it makes the tunnel (or reuses the instance's), writes its credentials to
+  the vault (`cloudflared_credentials.json`) before any DNS record, and routes `board`, `signin`, `apps`, `door` and `*`
+  under the domain to it (one proxied CNAME each; a record already pointing there is kept, one pointing elsewhere stops
+  setup naming it; the names cloudflared reports prove the authorised zone is the domain). The login (`cert.pem`, which can
+  make tunnels and DNS records) is deleted when that step ends. It writes `domain`, `board_hostname`, `admin_hostname`,
+  `app_login: password` and (when the instance has none) `edge: { tunnel_id, my_apps: { host: apps.<domain> } }`, applies,
+  and waits until the board's API refuses without a session (401 on `/api/board`), `signin.<domain>/healthz` says ok and My apps and the
+  module door send a visitor to sign in, all through the tunnel. Until provisioning succeeds nothing is applied, and the
+  firewall keeps a host that came from `public` open on 443 and 8446, so a provisioning failure stays on its public address
+  (the ports close once `cloudflared` is compiled); a failure after the apply, or on any other host, falls back to `local`
+  loudly, as public mode does. A lock serialises runs; a rerun resumes from the vault. An instance with Access audiences
+  keeps them (password mode still checks a host's `aud`).
+- **Routing.** `scripts/edge.ts` sends `board_hostname` to `127.0.0.1:3121` and `admin_hostname` to `127.0.0.1:3120`
+  (cloudflared runs on the host's network; the admin listener comes along because board sign-in hands off to it), then
+  My apps, shared hosts and `door.<domain>` to the gate, then previews' `*.<host>`, then one `*.<domain>` to the gate, then
+  404. The gate's live doors file decides which app names answer, so creating or removing an app needs no DNS write or
+  apply. Names that are the instance's own hosts under the domain (`board`, `signin`, `apps`, `door`) never get an app
+  door (gate.json `doors.reserved`; apps-mcp leaves them out and the kernel won't mint a code for them). `edge.ts check`
+  accepts the two portal rules once each (only in cloudflare, carrying only `httpHostHeader`), the domain's wildcard only
+  last, without Access, with `app_login: password`, and any other wildcard only over an exact gate host above it.
+- **Leaving it.** Another mode removes `domain`, `board_hostname` and `admin_hostname` (so the board routes, the module
+  door and the wildcard go) and keeps `edge`: My apps and shared apps stay on the tunnel, and with `app_login: password`
+  the new mode's own module door still opens.
+- `ops/setup.sh` writes `BOARD_LAN_HOSTS`, `BOARD_LAN_URL` (`https://board.<domain>`) and `AIDENHQ_ADMIN_URL`
+  (`https://signin.<domain>`). One-time links last 24 hours, as in public mode. The gate makes every proxied answer
+  `Cache-Control: private` (the app's `public` and `s-maxage` dropped, its other directives kept) and drops `CDN-Cache-Control`
+  and `Cloudflare-CDN-Cache-Control`: Cloudflare caches by file extension and ignores cookies.
 - The admin listener believes `CF-Connecting-IP` (Cloudflare overwrites any client copy) only from the host's loopback,
   where cloudflared dials (a verified front-door secret names the address first; `cloudflarePeer`, `kernel/src/auth-rules.ts`).
   The address feeds the same limits as public mode's named address (lockout, bans); a request carrying it is never the

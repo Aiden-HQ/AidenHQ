@@ -32,7 +32,7 @@ import YAML from "yaml";
 import type { Obj } from "./modules.ts";
 import { compile, composeSecretFiles, ensureMountedSecrets, ensureOptionalSecrets, hostMounts, hostDirs, migrateSettings } from "./modules.ts";
 import { computersConfig } from "./computers.ts";
-import { checkIngress, hasFrontDoor } from "./edge.ts";
+import { checkCompiled, hasFrontDoor } from "./edge.ts";
 import { caddyfile, caddyService, publicUrls } from "./front-door.ts";
 import { ensureIdentityKeys } from "./identity.ts";
 import { report, staticCheck } from "./agent-check.ts";
@@ -199,7 +199,7 @@ writeFileSync(join(cfgOut, "module-data.json"), JSON.stringify(out.dataModules, 
 mkdirSync(join(cfgOut, "points"), { recursive: true });
 for (const [m, p] of Object.entries(out.points)) writeFileSync(join(cfgOut, "points", `${m}.json`), JSON.stringify(p, null, 2) + "\n");
 if (out.edge) {
-  if (out.edge.cloudflared) try { checkIngress(out.edge.cloudflared, { login: out.edge.gate.login, exposure: out.exposure }); } catch (e) { die((e as Error).message); }
+  if (out.edge.cloudflared) try { checkCompiled(out.edge.cloudflared, out.edge.gate, out.exposure); } catch (e) { die((e as Error).message); }
   // The kernel's account map for the gate: the kernel rewrites it on every account change. It starts
   // empty so compose can bind it (a missing bind source becomes a directory); the gate refuses everyone it can't read.
   const accounts = join(resolve(repo, env("AIDENHQ_DATA_DIR") ?? "./data"), "gate", "accounts.json");

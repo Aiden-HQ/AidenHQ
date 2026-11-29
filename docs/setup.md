@@ -173,6 +173,11 @@ cd ~/aidenhq
 sudo ops/setup.sh --config ~/person.env          # [human] sudo
 ```
 
+**Choosing a mode** (how you reach the board; [design/access.md](design/access.md#exposure-modes)): `--exposure tailscale`
+(the default on a tailnet), `public` (HTTPS on the server's IP, the default otherwise), `local` (an SSH tunnel), or
+`--exposure cloudflare --domain example.com` for everything on your own domain with nothing open inbound (see
+[Cloudflare](#cloudflare-your-own-domain-exposure-cloudflare)). A rerun with another mode switches.
+
 `ops/setup.sh --config ~/person.env --dry-run` prints every step and changes nothing. It needs no Node and no sudo, so
 run it first; a missing OpenRouter key shows as `would fail`.
 
@@ -226,6 +231,7 @@ printed:
 - `public`: `https://<server's public IP>`, from any device. The one-time link lasts 24 hours.
 - `tailscale`: `https://<board-host>`, from devices on your tailnet (install Tailscale on your laptop and phone and join
   it first). The link lasts 72 hours.
+- `cloudflare`: `https://board.<your domain>`, from any device. The link lasts 24 hours.
 - `local`: `http://localhost:3121` through the SSH tunnel setup printed (`ssh -N -L 3121:... -L 3120:...`). The link lasts
   72 hours.
 
@@ -568,7 +574,8 @@ pause the account on the gate's sign-in only, never on the board.
 Optional. Colleagues open a shared app at `https://<app>.<domain>` in a browser, signed in through the organisation's
 Cloudflare Access and identity provider (design: [design/access.md](design/access.md)). The VM keeps
 zero inbound ports: `cloudflared` dials out, and the gate (`modules/apps-platform/gate`, reached by `cloudflared` on its unix socket, and on `127.0.0.1:3130`) verifies every request
-before it reaches the app. Paperclip is never reachable this way. The board is, only in [exposure `cloudflare`](#the-board-through-the-tunnel-exposure-cloudflare).
+before it reaches the app. Paperclip is never reachable this way. The board is, only in [exposure `cloudflare`](#cloudflare-your-own-domain-exposure-cloudflare),
+whose setup also makes the tunnel and `settings.edge` for you; the steps below are for an organisation's tunnel with Access.
 
 ### What the organisation's Cloudflare admins create
 
@@ -614,15 +621,28 @@ and `cloudflared` services; apply refuses any ingress rule that targets anything
 Adding `share` to an app that is already running doesn't redeploy it (only a new commit does): run `app_deploy <app>`
 once after the apply, so it stops taking anonymous tailnet callers (`AIDENHQ_ANONYMOUS`) before people reach it. A changed ingress recreates `cloudflared` on apply (a hash label on the service).
 
-### The board through the tunnel (exposure cloudflare)
+### Cloudflare: your own domain (exposure cloudflare)
 
-With the tunnel above made and `settings.edge` set, `sudo ops/setup.sh --unattended --exposure cloudflare` with
-`BOARD_HOSTNAME=board.<domain>` and `ADMIN_HOSTNAME=signin.<domain>` (environment or `--config`; a rerun reads the instance's
-`board_hostname` and `admin_hostname`) puts the board and its sign-in on the tunnel, behind password and authenticator, with no
-Cloudflare Access in front ([design/access.md](design/access.md#cloudflare-the-board-through-the-tunnel)). Setup writes both
-settings, `BOARD_LAN_HOSTS`, `BOARD_LAN_URL` and `AIDENHQ_ADMIN_URL`, and routes the two names to the tunnel; without your
-Cloudflare login on this host (`cloudflared tunnel login`) it prints the two `cloudflared tunnel route dns <UUID> <hostname>`
-commands to run yourself. Apply, then open `https://board.<domain>`. Switching back is a rerun with another `--exposure`.
+You need a domain whose DNS is on your Cloudflare account (any plan). Then:
+
+```sh
+sudo ops/setup.sh --unattended --exposure cloudflare --domain example.com
+```
+
+Setup prints Cloudflare's sign-in link. Open it in any browser, pick `example.com` and click **Authorize**; setup does the
+rest: the tunnel (its credentials in the vault), DNS for `board`, `signin`, `apps`, `door` and `*` under the domain, the
+settings, the apply, and a check that the board answers at `https://board.example.com` through the tunnel. Nothing to
+paste. The board and its sign-in (`https://signin.example.com`) are behind your password and authenticator with no
+Cloudflare Access in front ([design/access.md](design/access.md#cloudflare-everything-on-the-owners-domain)); apps open for
+admins at `https://<app>.example.com`, the module door (Primer) at `https://door.example.com`.
+
+If a DNS record already exists for one of those names and points elsewhere, setup stops and names it: remove it on
+Cloudflare's DNS page (or pick another domain) and run setup again; it resumes with the same tunnel. A switch from a
+working `public` install is kept reachable there until Cloudflare's provisioning (the sign-in, the tunnel, the DNS)
+succeeds: nothing is applied before it, and its 443 and 8446 stay open, so a provisioning failure leaves the board on its
+public address, not on `local`. Once the apply has run and the tunnel still doesn't answer within 5 minutes, the switch
+falls back to `local` loudly (Caddy is gone by then); on any other host a failed switch falls back to `local` too.
+Switching away is a rerun with another `--exposure`; the tunnel keeps serving My apps and shared apps.
 
 ### Accounts and sign-in mode
 

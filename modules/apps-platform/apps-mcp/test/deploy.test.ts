@@ -300,6 +300,25 @@ describe("deploy engine", () => {
     await expect(engine.deploy(app({ stateful: true }), { sha: "v1", by: "t" })).rejects.toThrow(/stateful/);
   });
 
+  it("redeploys a stateful app at the commit it runs, never another, with its routes withheld until healthy", async () => {
+    const good = ["v1"];
+    const { engine, st, store } = setup(good);
+    const a = app({ stateful: true });
+    await engine.deploy(a, { sha: "v1", by: "t", allowStateful: true });
+    // Not the running commit: refused under the lock, nothing checked out.
+    st.out = "";
+    await expect(engine.redeploy(a, { sha: "v0", by: "reconcile" })).rejects.toThrow(/runs v1, not v0/);
+    expect(st.out).toBe("");
+    expect(await engine.redeploy(a, { sha: "v1", by: "reconcile" })).toMatchObject({ sha: "v1", status: "healthy" });
+    expect(store.withheld("demo")).toBeUndefined();
+    // A failed redeploy rolls back to nothing: v1 stays what runs, and its routes stay withheld.
+    good.length = 0;
+    expect(await engine.redeploy(a, { sha: "v1", by: "reconcile" })).toMatchObject({ sha: "v1", status: "failed" });
+    expect(st.running).toBe("v1");
+    expect(store.withheld("demo")).toMatch(/anonymous setting is unverified/);
+    expect(store.publishable("demo")).toBe(false);
+  });
+
   it("a module app's missing declared secrets are generated in the vault, and a later deploy keeps the same values", async () => {
     const secretsDir = mkdtempSync(`${tmpdir()}/vault-`);
     const lines: { o: object; m: string }[] = [];

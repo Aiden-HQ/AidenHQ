@@ -83,6 +83,57 @@ test("unattended local: one loopback caveat line immediately before the setup li
   assert.match(out[url]!, /AIDENHQ_SETUP_URL=(<url>|https?:\/\/[^\s"]+\/setup\?token=[A-Za-z0-9_-]+)$/);
 });
 
+test("unattended cloudflare: one sign-in link, then the tunnel, its DNS and the board on the domain, never an SSH tunnel", () => {
+  const out = dry(conf(local), "--unattended", "--exposure", "cloudflare", "--domain", "Example.com");
+  for (const want of [
+    "env AIDENHQ_EXPOSURE=cloudflare AIDENHQ_NO_TAILSCALE=1", // the firewall: tcp 22 only
+    "cloudflared tunnel login (prints Cloudflare's sign-in link: pick example.com, click Authorize)",
+    "cloudflared tunnel create aidenhq-alice-<random>; its credentials into /home/alice/.config/aidenhq/cloudflared_credentials.json",
+    ...["board", "signin", "apps", "door", "*"].map((n) => `cloudflared tunnel route dns <tunnel> ${n}.example.com`),
+    "instance.yaml: exposure cloudflare, domain example.com, board_hostname board.example.com, admin_hostname signin.example.com, app_login password, edge { tunnel_id, my_apps: { host: apps.example.com } }",
+    ".env: BOARD_LAN_URL=https://board.example.com",
+    ".env: AIDENHQ_ADMIN_URL=https://signin.example.com",
+    "wait until https://board.example.com, https://signin.example.com, My apps and the module door answer through the tunnel",
+    "AIDENHQ_BOARD_URL=https://board.example.com",
+  ]) assert.ok(out.includes(want), `missing: ${want}\n${out}`);
+  assert.doesNotMatch(out, /ssh -N|AIDENHQ_SSH_TUNNEL|loopback-only/);
+  assert.throws(() => dry(conf(local), "--unattended", "--exposure", "cloudflare"), /needs your domain/);
+  assert.throws(() => dry(conf(local), "--unattended", "--exposure", "public", "--domain", "example.com"), /--domain is for --exposure cloudflare/);
+});
+
+// Account recovery asks the kernel for a link or a reset and exits; it configures no exposure. An instance upgraded from the
+// previous release has board_hostname/admin_hostname but no `domain`, and the owner must still be able to get in.
+test("--link and --reset run in cloudflare mode without a domain, on an instance upgraded before `domain`", () => {
+  const plan = (extra: string[]) => execFileSync("bash", [setup, "--dry-run", "--config", conf(local), "--exposure", "cloudflare", "--unattended", ...extra], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const link = plan(["--link"]);
+  assert.match(link, /kernel: the first-run page's one-time link/);
+  const reset = plan(["--reset", "alice@example.com"]);
+  assert.match(reset, /kernel: reset alice@example.com/);
+  assert.doesNotMatch(reset, /cloudflared tunnel login/); // recovery never provisions the tunnel
+});
+
+// A host switching a working public install to cloudflare keeps its public firewall (443, 8446) until provisioning has
+// succeeded; the ports close only after the apply compiled cloudflared. A host with no public front door keeps tcp 22 only.
+test("switching public to cloudflare keeps the public firewall until provisioning succeeds", () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
+  const repo = mkdtempSync(join(tmpdir(), "setup-checkout-"));
+  for (const name of readdirSync(root)) if (name !== ".env" && name !== "config") symlinkSync(join(root, name), join(repo, name));
+  // A config dir of its own: `config/exposure` is what this checkout last compiled, and it must not land in the real one.
+  mkdirSync(join(repo, "config"));
+  writeFileSync(join(repo, "config", "exposure"), "public\n");
+  const out = execFileSync("bash", [setup, "--dry-run", "--config", conf(local), "--checkout", repo, "--unattended", "--exposure", "cloudflare", "--domain", "example.com"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  assert.ok(out.includes("env AIDENHQ_EXPOSURE=public AIDENHQ_NO_TAILSCALE=1"), `closed the public firewall before the tunnel worked\n${out}`);
+  // And a cloudflare switch that fails keeps that front door rather than flipping the instance to local when it can.
+  assert.match(readFileSync(setup, "utf8"), /cf_provision \|\| cf_fallback /);
+  // Once the apply has compiled cloudflared, the machine step runs again for cloudflare and closes them (a live step: the
+  // dry run stops at the plan of the pre-apply one).
+  const src = readFileSync(setup, "utf8");
+  assert.match(src, /if \[ "\$EXPOSURE" = cloudflare \] && \[ "\$DRY" = 0 \] && ! grep -qx 'EXPOSURE=cloudflare'/);
+  // A failure after the apply can't restore Caddy, so the tunnel wait still lands on local (the docs and comments say so).
+  const wait = src.slice(src.indexOf('"$SRC/scripts/edge.ts" wait "$CF_BOARD"'));
+  assert.match(wait.slice(0, 600), /fall_back_local "[^"]*tunnel within 5 minutes[^"]*"[\s\S]{0,40}back_to_local/, `the post-apply tunnel wait must fall back to local, as documented\n${wait.slice(0, 600)}`);
+});
+
 // A --link rerun prints only the link, so where it opens comes from the URL the kernel returned: a loopback one gets the
 // caveat and the tunnel command (built from the SSH destination the owner reached the host by), a tailnet one the
 // "on the tailnet" note and no caveat.

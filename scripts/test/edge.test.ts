@@ -8,7 +8,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { compile } from "../modules.ts";
-import { checkIngress, AUTH_PORT, GATE_PORT, GATE_SOCKET_URL, GATE_URL, TEST_LISTENER_ADDRESS, TEST_LISTENER_PORT } from "../edge.ts";
+import { checkCompiled, checkIngress, edgeConfig, hasFrontDoor, AUTH_PORT, GATE_PORT, GATE_SOCKET_URL, GATE_URL, TEST_LISTENER_ADDRESS, TEST_LISTENER_PORT } from "../edge.ts";
 
 const mods = join(dirname(fileURLToPath(import.meta.url)), "fixtures/mods");
 const TUNNEL = "6ff42ae2-765d-4adf-8112-31c55c1551ef";
@@ -112,4 +112,39 @@ test("without board_hostname and admin_hostname the ingress is unchanged", () =>
   const plain = compile(mods, inst({ edge }, [roadmap]));
   const cf = compile(mods, inst({ edge, exposure: "cloudflare" }, [roadmap]));
   assert.deepEqual(cf.edge.cloudflared, plain.edge.cloudflared);
+});
+
+test("setup's cloudflare domain: board, sign-in, My apps and the module door exact, every other name to the gate, then 404", () => {
+  const cf = { exposure: "cloudflare", domain: "acme.com", board_hostname: "board.acme.com", admin_hostname: "signin.acme.com", app_login: "password", owner_email: "owner@acme.com", edge: { tunnel_id: TUNNEL, my_apps: { host: "apps.acme.com" } } };
+  const primer = { name: "primer", service: "primer", port: 3141, share: {} };
+  const out = edgeConfig(cf, [primer], [])!;
+  assert.deepEqual(out.cloudflared!.ingress.slice(2), [
+    { hostname: "apps.acme.com", service: GATE_SOCKET_URL },
+    { hostname: "door.acme.com", service: GATE_SOCKET_URL },
+    { hostname: "*.acme.com", service: GATE_SOCKET_URL },
+    { service: "http_status:404" },
+  ]);
+  assert.deepEqual(out.gate.hosts, { "door.acme.com": { app: "primer", port: 3141, door: true, origin: "https://door.acme.com" } });
+  assert.deepEqual(out.gate.doors, { base: "acme.com", file: "/previews/doors.json", reserved: ["apps", "board", "door", "signin"] });
+  assert.equal(out.gate.signin, "https://signin.acme.com");
+  assert.equal(out.urls.primer, "https://door.acme.com");
+  assert.ok(!hasFrontDoor(out.gate)); // no 8447 anywhere
+  assert.ok(out.compose.services.gate.volumes.includes("${AIDENHQ_DATA_DIR:-./data}/previews:/previews:ro")); // the doors file
+  const opts = { login: "password", exposure: "cloudflare", domain: "acme.com" };
+  checkCompiled(out.cloudflared, out.gate, "cloudflare"); // compile's and apply's own check
+  assert.deepEqual(edgeConfig(cf, [], [])!.gate.doors.reserved, ["apps", "board", "door", "signin"]); // door is setup's name, module or not
+  // Exactly this shape: the domain's wildcard last, without Access, password, cloudflare; any other wildcard covers an exact host.
+  const ing = out.cloudflared!.ingress;
+  const swap = [...ing.slice(0, 2), ing[4], ing[2], ing[3], ing[5]];
+  assert.throws(() => checkIngress({ ...out.cloudflared, ingress: swap }, opts), /last rule/);
+  assert.throws(() => checkIngress(out.cloudflared, { ...opts, login: "access" }), /Access|last rule/);
+  assert.throws(() => checkIngress(out.cloudflared, { ...opts, domain: "" }), /covers an exact gate host/);
+  assert.throws(() => checkIngress({ ...out.cloudflared, ingress: [...ing.slice(0, 4), { hostname: "*.com", service: GATE_SOCKET_URL }, ing[5]] }, opts), /hostname \*\.com/);
+  assert.throws(() => edgeConfig({ ...cf, app_login: "access", edge: { ...cf.edge, team_domain: "acme.cloudflareaccess.com", my_apps: { host: "apps.acme.com", aud: "a" } } }, [primer], []), /app_login password/);
+  assert.throws(() => edgeConfig({ ...cf, exposure: "public" }, [primer], []), /exposure cloudflare/);
+  // The fallback to local keeps the tunnel's My apps and the module door (the gate's own port), with no domain routes.
+  const local = edgeConfig({ ...cf, exposure: "local", domain: undefined, board_hostname: undefined, admin_hostname: undefined }, [primer], [])!;
+  assert.deepEqual(local.cloudflared!.ingress, [{ hostname: "apps.acme.com", service: GATE_SOCKET_URL }, { service: "http_status:404" }]);
+  assert.deepEqual(local.gate.hosts, { localhost: { app: "primer", port: 3141, door: true, origin: `http://localhost:${GATE_PORT}` } });
+  assert.equal(local.gate.doors, undefined); // local app doors' http origin would be every shared host's too
 });
