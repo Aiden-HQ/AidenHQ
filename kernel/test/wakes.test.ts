@@ -1270,3 +1270,19 @@ test("a wait made due by the owner's move to todo starts the one job: the move's
   await w.wakes.poll();
   assert.deepEqual(w.rows("t1"), ["wait:t1:due claimed", "wait:t1:9:1 dropped"]);
 });
+
+test("reassigning a task whose agent has an armed wait files the new agent's wake and ends the old wait, with no note", async () => {
+  const w = world();
+  w.join(OTHER);
+  w.issue("t1", { status: "in_progress", assigneeAgentId: AGENT });
+  w.wakes.open({ key: "wait:t1:9:1", task: "t1", agent: AGENT, cause: "wait: owner answer", at: Date.parse("2026-11-19T10:00:00Z") });
+  await w.wakes.poll();
+  w.tick();
+  // The owner hands the task to another agent (status todo, as the board's hand-off leaves it): no comment is written.
+  Object.assign(w.issues.t1, { assigneeAgentId: OTHER, status: "todo", updatedAt: iso(w.tick()) });
+  await w.wakes.event({ issueId: "t1" });
+  await w.wakes.poll();
+  const claimed = w.wakes.claim("dispatch");
+  assert.deepEqual(claimed.map((x) => x.agent), [OTHER], "one wake, for the new holder");
+  assert.ok(w.rows("t1").includes("wait:t1:9:1 dropped"), "the old agent's wait is over");
+});

@@ -16,18 +16,18 @@ const STOP = new Set(["the", "and", "for", "with", "that", "this", "your", "from
 const stem = (w: string) => (w.length > 4 ? w.replace(/(ing|es|ed|s)$/, "") : w);
 const wordsOf = (s: string) => new Set((s.toLowerCase().match(/[a-z][a-z0-9]{3,}/g) ?? []).filter((w) => !STOP.has(w)).map(stem));
 
-/** The agent whose routing description shares the most words with the task's title, and the word: a hint, never a decision. */
-export function suggestFor(title: string, agents: Assignee[]): { agent: Assignee; hit: string } | undefined {
+/** The agent whose routing description shares the most words with the task's title, a hint, never a decision. */
+export function suggestFor(title: string, agents: Assignee[]): { agent: Assignee } | undefined {
   const t = wordsOf(title);
-  let best: { agent: Assignee; hit: string; n: number } | undefined;
+  let best: { agent: Assignee; n: number } | undefined;
   for (const agent of agents) {
     const hits = [...wordsOf(agent.role ?? "")].filter((w) => t.has(w));
-    if (hits.length && (!best || hits.length > best.n)) best = { agent, hit: hits[0]!, n: hits.length };
+    if (hits.length && (!best || hits.length > best.n)) best = { agent, n: hits.length };
   }
-  return best && { agent: best.agent, hit: best.hit };
+  return best && { agent: best.agent };
 }
 
-interface Opt { key: string; who: Assignee; role: string; active: number; current: boolean; why?: string }
+interface Opt { key: string; who: Assignee; role: string; active: number; current: boolean }
 
 export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }: {
   card: Card;
@@ -57,10 +57,10 @@ export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }:
     for (const c of board.work) if (c.assignee && !c.closedAt && laneOf(c) === "working") active.set(c.assignee, (active.get(c.assignee) ?? 0) + 1);
     const q = query.trim().toLowerCase();
     const found = (a: Assignee) => !q || a.name.toLowerCase().includes(q) || (a.role ?? "").toLowerCase().includes(q);
-    const opt = (a: Assignee, why?: string): Opt => ({ key: a.key, who: a, role: a.role ?? "", active: active.get(a.key) ?? 0, current: a.key === card.assignee, why });
+    const opt = (a: Assignee): Opt => ({ key: a.key, who: a, role: a.role ?? "", active: active.get(a.key) ?? 0, current: a.key === card.assignee });
     const hint = q ? undefined : suggestFor(card.title, agents.filter((a) => a.key !== card.assignee));
     return {
-      suggested: hint && [opt(hint.agent, `Matches “${hint.hit}”${hint.agent.role ? ` · ${hint.agent.role}` : ""}`)],
+      suggested: hint && [opt(hint.agent)],
       you: me && card.assignee !== "me" && (!q || "you".includes(q) || "back on your list".includes(q)) ? [opt(me)] : [],
       agents: agents.filter((a) => found(a) && a.key !== hint?.agent.key).map((a) => opt(a)),
     };
@@ -81,13 +81,9 @@ export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }:
   const row = (o: Opt) => {
     const on = !o.current && pickable[at]?.key === o.key;
     return (
-      <button key={o.key} type="button" role="menuitem" className={`ap-opt${o.why ? " sugg" : ""}`} disabled={o.current} data-hi={on || undefined} onMouseMove={() => !o.current && setHi(pickable.indexOf(o))} onClick={() => pick(o)}>
+      <button key={o.key} type="button" role="menuitem" className="ap-opt" disabled={o.current} data-hi={on || undefined} onMouseMove={() => !o.current && setHi(pickable.indexOf(o))} onClick={() => pick(o)}>
         <Person who={o.who} size={22} />
-        {o.why ? (
-          <span className="ap-two"><b>{shortName(o.who)}</b><small>{o.why}</small></span>
-        ) : (
-          <span className="ap-line"><b>{shortName(o.who)}</b><small>{o.who.kind === "me" ? "Back on your list" : o.role}</small></span>
-        )}
+        <span className="ap-line"><b>{shortName(o.who)}</b><small>{o.who.kind === "me" ? "Back on your list" : o.role}</small></span>
         {o.current ? <span className="ap-tick" aria-label="Current assignee"><Icon name="check" size={14} /></span> : o.active > 0 ? <span className="ap-meta">{o.active} active</span> : <span />}
       </button>
     );
@@ -138,7 +134,7 @@ export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }:
   return mobile ? (
     <Sheet title={`${reassign ? "Reassign" : "Assign"} ${card.identifier}`} onClose={onClose}>{body}</Sheet>
   ) : (
-    <Popover anchor={anchor} onClose={onClose} className="ap">{body}</Popover>
+    <Popover anchor={anchor} onClose={onClose} className="ap" align="start">{body}</Popover>
   );
 }
 

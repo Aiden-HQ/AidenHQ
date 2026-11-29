@@ -236,7 +236,7 @@ export function SortableCard(props: CardProps & { disabled?: boolean }) {
  * column's scroll box used to cut it off. Clicks inside still reach the button's own handlers (a portal
  * keeps React's event tree), so a card doesn't open when you pick something.
  */
-export function Popover({ anchor, onClose, className, children }: { anchor: HTMLElement | null; onClose: () => void; className?: string; children: ReactNode }) {
+export function Popover({ anchor, onClose, className, align = "end", children }: { anchor: HTMLElement | null; onClose: () => void; className?: string; /** Which edge of the button the menu lines up with (it stays inside the window either way). */ align?: "start" | "end"; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const close = useRef(onClose);
@@ -249,7 +249,7 @@ export function Popover({ anchor, onClose, className, children }: { anchor: HTML
       if (!a.width && !a.height) return; // the button is hidden for a moment: stay put
       const { width, height } = el.getBoundingClientRect();
       const m = 8;
-      const left = Math.max(m, Math.min(a.right - width, innerWidth - width - m));
+      const left = Math.max(m, Math.min(align === "start" ? a.left : a.right - width, innerWidth - width - m));
       const below = a.bottom + 4;
       const above = a.top - 4 - height;
       const top = below + height <= innerHeight - m ? below : above >= m ? above : Math.max(m, innerHeight - height - m);
@@ -265,7 +265,7 @@ export function Popover({ anchor, onClose, className, children }: { anchor: HTML
       removeEventListener("resize", place);
       removeEventListener("scroll", place, true);
     };
-  }, [anchor]);
+  }, [anchor, align]);
   // A menu opened from the keyboard takes focus (the drawer's Tab trap would otherwise keep it on the button).
   useEffect(() => {
     const el = ref.current;
