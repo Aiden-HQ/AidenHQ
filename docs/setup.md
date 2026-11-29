@@ -638,10 +638,11 @@ admins at `https://<app>.example.com`, the module door (Primer) at `https://door
 
 If a DNS record already exists for one of those names and points elsewhere, setup stops and names it: remove it on
 Cloudflare's DNS page (or pick another domain) and run setup again; it resumes with the same tunnel. A switch from a
-working `public` install is kept reachable there until Cloudflare works: nothing is applied until provisioning (the sign-in,
-the tunnel, the DNS) succeeds, so a failure leaves the board on its public address, not on `local`. On any other host a
-failed switch falls back to `local` loudly. Switching away is a rerun with another `--exposure`; the tunnel keeps serving My
-apps and shared apps.
+working `public` install is kept reachable there until Cloudflare's provisioning (the sign-in, the tunnel, the DNS)
+succeeds: nothing is applied before it, and its 443 and 8446 stay open, so a provisioning failure leaves the board on its
+public address, not on `local`. Once the apply has run and the tunnel still doesn't answer within 5 minutes, the switch
+falls back to `local` loudly (Caddy is gone by then); on any other host a failed switch falls back to `local` too.
+Switching away is a rerun with another `--exposure`; the tunnel keeps serving My apps and shared apps.
 
 ### Accounts and sign-in mode
 

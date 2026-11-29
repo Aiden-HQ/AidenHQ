@@ -207,10 +207,10 @@ and a domain, and every feature (module door, app doors) works there as in the o
   `app_login: password` and (when the instance has none) `edge: { tunnel_id, my_apps: { host: apps.<domain> } }`, applies,
   and waits until the board's API refuses without a session (401 on `/api/board`), `signin.<domain>/healthz` says ok and My apps and the
   module door send a visitor to sign in, all through the tunnel. Until provisioning succeeds nothing is applied, and the
-  firewall keeps a host that came from `public` open on 443 and 8446: a switch that fails there stays on its public address
-  (the ports close once `cloudflared` is compiled), and on any other host it falls back to `local` loudly, as public mode
-  does. A lock serialises runs; a rerun resumes from the vault. An instance with Access audiences keeps them (password
-  mode still checks a host's `aud`).
+  firewall keeps a host that came from `public` open on 443 and 8446, so a provisioning failure stays on its public address
+  (the ports close once `cloudflared` is compiled); a failure after the apply, or on any other host, falls back to `local`
+  loudly, as public mode does. A lock serialises runs; a rerun resumes from the vault. An instance with Access audiences
+  keeps them (password mode still checks a host's `aud`).
 - **Routing.** `scripts/edge.ts` sends `board_hostname` to `127.0.0.1:3121` and `admin_hostname` to `127.0.0.1:3120`
   (cloudflared runs on the host's network; the admin listener comes along because board sign-in hands off to it), then
   My apps, shared hosts and `door.<domain>` to the gate, then previews' `*.<host>`, then one `*.<domain>` to the gate, then

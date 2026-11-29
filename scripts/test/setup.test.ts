@@ -127,7 +127,11 @@ test("switching public to cloudflare keeps the public firewall until provisionin
   assert.match(readFileSync(setup, "utf8"), /cf_provision \|\| cf_fallback /);
   // Once the apply has compiled cloudflared, the machine step runs again for cloudflare and closes them (a live step: the
   // dry run stops at the plan of the pre-apply one).
-  assert.match(readFileSync(setup, "utf8"), /if \[ "\$EXPOSURE" = cloudflare \] && \[ "\$DRY" = 0 \] && ! grep -qx 'EXPOSURE=cloudflare'/);
+  const src = readFileSync(setup, "utf8");
+  assert.match(src, /if \[ "\$EXPOSURE" = cloudflare \] && \[ "\$DRY" = 0 \] && ! grep -qx 'EXPOSURE=cloudflare'/);
+  // A failure after the apply can't restore Caddy, so the tunnel wait still lands on local (the docs and comments say so).
+  const wait = src.slice(src.indexOf('"$SRC/scripts/edge.ts" wait "$CF_BOARD"'));
+  assert.match(wait.slice(0, 600), /fall_back_local "[^"]*tunnel within 5 minutes[^"]*"[\s\S]{0,40}back_to_local/, `the post-apply tunnel wait must fall back to local, as documented\n${wait.slice(0, 600)}`);
 });
 
 // A --link rerun prints only the link, so where it opens comes from the URL the kernel returned: a loopback one gets the

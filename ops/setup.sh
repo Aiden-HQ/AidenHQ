@@ -29,8 +29,9 @@
 #                a rerun reads the instance's `domain`) names a zone on your Cloudflare account. Setup prints Cloudflare's
 #                sign-in link: open it, pick the domain, click Authorize. Setup then makes the tunnel, keeps its credentials
 #                in the vault, writes the settings, routes the DNS (one record per name plus *.<domain>), applies and checks
-#                the board answers through the tunnel. Nothing is applied until provisioning succeeds, so a switch that fails
-#                keeps a public install on its public address; on any other host, a loud fallback to local, as for public.
+#                the board answers through the tunnel. Nothing is applied until provisioning succeeds, so a failure there
+#                keeps a public install on its public address (its ports stay open until cloudflared is compiled); once the
+#                apply has run and the tunnel still doesn't answer, it falls back to local, as public mode does.
 #     local      the board on loopback, reached through the SSH tunnel it prints (AIDENHQ_SSH_TUNNEL=...).
 #     Unset: a rerun keeps the mode it has; a new install takes tailscale when this host is on a tailnet (or TS_AUTHKEY
 #     is given), else public, else (no public IPv4) local. Given on a rerun, it switches the instance to that mode.
@@ -560,9 +561,10 @@ cf_provision() {
   rm -rf "$CF_DIR"; trap - EXIT
   CF_TUNNEL="$id"
 }
-# A switch that fails on a host whose public front door works keeps that front door: the machine step left its ports open,
-# no apply has run (so Caddy was never replaced) and .env and the instance still say public. There is no working address to
-# return to only when the previous mode was not public, or its IP is gone: then local, loudly, as public mode does.
+# A switch whose cloudflare provisioning fails, on a host whose public front door works, keeps that front door: the machine
+# step left its ports open, no apply has run (so Caddy was never replaced) and .env and the instance still say public. There
+# is no working address to return to when the previous mode was not public, or its IP is gone: then local, loudly, as public
+# does. (A failure after the apply, when the tunnel doesn't answer, lands on local too: Caddy is gone and 443/8446 are shut.)
 cf_fallback() { # WHY
   local ip="${PUBLIC_IP:-$(sed -n 's/^AIDENHQ_PUBLIC_IP=//p' "$ENVF" 2>/dev/null | tail -1 || true)}"
   if [ "${FW_PREV:-}" != public ] || [ -z "$ip" ]; then fall_back_local "$1"; return 0; fi
