@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse } from "yaml";
-import { bases, ignored, plan } from "../supply-chain/image-scan.ts";
+import { bases, ignored, plan, readAccepted } from "../supply-chain/image-scan.ts";
 
 const root = join(import.meta.dirname, "../..");
 // The product's CI: its `find` step selects the service images a module.yaml-only change re-pins (an app repo's template has
@@ -142,4 +142,17 @@ test("the image-scan reader passes grype digest-pinned references only, and refu
     ["FROM 0\n", /pinned by digest/], // FROM never takes a stage index: an image named 0
     ["RUN id\n", /before the first FROM/],
   ]) assert.throws(() => bases(bad), why, bad);
+});
+
+test("an accepted risk's 14-day cap is measured to the end of its expiry date, not its start", () => {
+  const d = "@sha256:" + "a".repeat(64);
+  const entry = (date: string) => `- { id: CVE-2026-1234, image: postgres${d}, expires: ${date}, reason: "no release fixes it yet" }\n`;
+  // Renewed 2026-11-29 12:00 UTC: the entry is in force through the end of its date, so 2026-12-13 would last 14.5 days.
+  const renewed = Date.parse("2026-11-29T12:00:00Z");
+  assert.throws(() => readAccepted(entry("2026-12-13"), renewed), /expires at most 14 days ahead/);
+  // 2026-12-12 ends exactly 14 days out: the furthest a renewal at that instant may reach.
+  assert.deepEqual(readAccepted(entry("2026-12-12"), renewed).entries.length, 1);
+  // And the day the cap accepts is exactly the day the entry stays in force: it expires at 2026-12-13 00:00 UTC.
+  assert.deepEqual(readAccepted(entry("2026-12-12"), Date.parse("2026-12-12T23:59:59Z")).entries.length, 1);
+  assert.deepEqual(readAccepted(entry("2026-12-12"), Date.parse("2026-12-13T00:00:00Z")).expired.length, 1);
 });
