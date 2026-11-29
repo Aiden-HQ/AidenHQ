@@ -43,11 +43,13 @@ COPY --chmod=755 git-credential-aidenhq gh /opt/aidenhq/bin/
 # to /opt/aidenhq/bin/aidenhq, so the import finds /opt/aidenhq/lib). `chromium` and `google-chrome` run the browser's pinned Chrome with the box's launch flags
 # (missing in 8 and 8 runs), headless among them: a box has no display server, so without `--headless` Chrome exits before it opens a
 # debugging port an agent would attach a CDP client to. `--headless=new` is the engine's own headless mode (ui-review and
-# design-eval pass it too); a caller keeps its other flags.
+# design-eval pass it too). Chrome's own sandbox stays on: under gVisor it gives each renderer its pid and user namespace and a
+# seccomp filter, and starts and serves CDP without `--no-sandbox`; only `--disable-dev-shm-usage` (the box's /dev/shm may be
+# read-only) and the headless flag are the box's, and a caller keeps its other flags.
 COPY lib/tools.ts /opt/aidenhq/lib/tools.ts
 COPY --chmod=755 bin/aidenhq /opt/aidenhq/bin/aidenhq
 RUN ln -s /opt/aidenhq/bin/aidenhq /usr/local/bin/aidenhq \
-    && for c in chromium google-chrome; do printf '#!/bin/sh\nexec /opt/chrome/chrome --headless=new --no-sandbox --disable-dev-shm-usage --disable-gpu "$@"\n' > /opt/aidenhq/bin/$c && chmod 755 /opt/aidenhq/bin/$c; done
+    && for c in chromium google-chrome; do printf '#!/bin/sh\nexec /opt/chrome/chrome --headless=new --disable-dev-shm-usage --disable-gpu "$@"\n' > /opt/aidenhq/bin/$c && chmod 755 /opt/aidenhq/bin/$c; done
 COPY gitconfig /etc/gitconfig
 # Installs a job makes itself land under its own HOME, with no root: uv 0.13.8 (checksummed) for Python tools and venvs, and the
 # package-age defaults as config files, so npm, pnpm, bun, uv and pip take only versions published 7+ days ago (Go modules

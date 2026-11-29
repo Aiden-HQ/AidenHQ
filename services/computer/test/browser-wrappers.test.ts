@@ -1,8 +1,9 @@
 // The box's `chromium` and `google-chrome` wrappers (images/agent-base/Dockerfile): each runs the pinned Chrome with the box's
 // launch flags, headless among them. A job box has no display server, so a wrapper without `--headless` starts Chrome, which
-// then exits before opening the debugging port an agent attaches a CDP client to. The step that writes the wrappers is run as
-// Docker runs it (its line continuations joined, through `sh -c`), with `/opt/aidenhq/bin` and `/opt/chrome/chrome` pointed at a
-// temp dir, then each written wrapper is executed and the flags it hands Chrome are read off a stub.
+// then exits before opening the debugging port an agent attaches a CDP client to. Chrome's own sandbox stays on: under gVisor it
+// gives each renderer its pid and user namespace and a seccomp filter, and the wrapper must not bypass it. The step that writes
+// the wrappers is run as Docker runs it (its line continuations joined, through `sh -c`), with `/opt/aidenhq/bin` and
+// `/opt/chrome/chrome` pointed at a temp dir, then each written wrapper is executed and the flags it hands Chrome are read off a stub.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -23,7 +24,7 @@ function wrappersStep() {
   return runs[0]!.slice(4);
 }
 
-test("the box's browser wrappers hand Chrome the launch flags and the caller's own, headless first", () => {
+test("the box's browser wrappers hand Chrome the launch flags and the caller's own, headless and sandboxed", () => {
   const dir = mkdtempSync(join(tmpdir(), "browser-wrappers-"));
   try {
     const bin = join(dir, "bin");
@@ -49,8 +50,11 @@ test("the box's browser wrappers hand Chrome the launch flags and the caller's o
       const flags = r.stdout.split("\n").filter(Boolean);
       // Headless, or Chrome exits at once in a box with no display and never opens the debugging port.
       assert.ok(flags.includes("--headless=new"), `${name} runs Chrome headless: ${flags.join(" ")}`);
+      // Chrome's sandbox is not bypassed: the box is gVisor, not the reason a launch needs `--no-sandbox`, and the flag would
+      // drop the renderer's pid/user namespace and seccomp filter.
+      assert.ok(!flags.includes("--no-sandbox"), `${name} leaves Chrome's sandbox on: ${flags.join(" ")}`);
       // The box's other flags stay, and the caller's arguments come through unchanged after them.
-      for (const f of ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]) assert.ok(flags.includes(f), `${name} keeps ${f}`);
+      for (const f of ["--disable-dev-shm-usage", "--disable-gpu"]) assert.ok(flags.includes(f), `${name} keeps ${f}`);
       assert.deepEqual(flags.slice(-args.length), args, `${name} passes the caller's arguments last`);
     }
   } finally {
