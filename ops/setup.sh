@@ -742,12 +742,13 @@ else set_env APPS_TS_HOSTNAME ""; set_env APPS_URL_BASE ""; fi
 set_env AIDENHQ_EXPOSURE "$EXPOSURE"
 grep -q '^WORK_COMPANY_ID=.' "$ENVF" 2>/dev/null || set_env WORK_COMPANY_ID pending   # known after Paperclip's setup
 # The product repo (owner/name) and the instance repo applies land on. The origin names it only when it is a github.com
-# URL; a mirror or archive checkout has a file path there, so the product this script ships from is the fallback.
+# URL; a mirror or archive checkout has a file path there, so the product this script ships from is the fallback. A fork
+# cloned with credentials in its URL (https://user:token@github.com/...) still names its own owner/name.
 if ! grep -q '^AIDENHQ_PRODUCT_REPO=.' "$ENVF" 2>/dev/null; then
   origin="$(ugit -C "$REPO" remote get-url origin 2>/dev/null || true)"
   origin="${origin%/}"; origin="${origin%.git}"
-  if [[ "$origin" =~ ^(git@|https?://|ssh://git@)github\.com[/:]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
-    set_env AIDENHQ_PRODUCT_REPO "${BASH_REMATCH[2]}"
+  if [[ "$origin" =~ ^(git@|https?://|ssh://)([^/@]+@)?github\.com[/:]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
+    set_env AIDENHQ_PRODUCT_REPO "${BASH_REMATCH[3]}"
   else
     set_env AIDENHQ_PRODUCT_REPO Aiden-HQ/AidenHQ
   fi

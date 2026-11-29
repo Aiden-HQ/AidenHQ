@@ -51,6 +51,8 @@ test("a github.com origin names the product repo, over https and git@", () => {
     ["https://github.com/some-org/some-repo.git", "some-org/some-repo"],
     ["https://github.com/some-org/some-repo/", "some-org/some-repo"],
     ["ssh://git@github.com/some-org/some-repo.git", "some-org/some-repo"],
+    ["https://alice@github.com/some-org/some-repo.git", "some-org/some-repo"], // a fork cloned with credentials
+    ["https://x-access-token:abc@github.com/some-org/some-repo.git", "some-org/some-repo"],
   ];
   for (const [url, want] of cases) {
     const out = originPlan(url);
