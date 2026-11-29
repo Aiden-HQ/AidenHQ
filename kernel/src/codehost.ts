@@ -400,7 +400,7 @@ export function createCodehost({ grants, repos, kind, secret, resolver, local = 
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id }));
         return;
       }
-      res.writeHead(r.statusCode ?? 502, { "content-type": String(r.headers["content-type"] ?? "application/json"), ...(r.headers["x-aidenhq-commit"] ? { "x-aidenhq-commit": String(r.headers["x-aidenhq-commit"]) } : {}) });
+      res.writeHead(r.statusCode ?? 502, { "content-type": String(r.headers["content-type"] ?? "application/json"), ...(r.headers["x-aidenhq-commit"] ? { "x-aidenhq-commit": String(r.headers["x-aidenhq-commit"]) } : {}), ...(r.headers["x-aidenhq-outside"] ? { "x-aidenhq-outside": String(r.headers["x-aidenhq-outside"]) } : {}) });
       if (body) return void res.end(body);
       // The caller's answer is streamed, and the op settles when the response or the answer closes: a caller that hangs up
       // mid-answer destroys the source, so an oversized body parked on a full pipe stops the upstream read rather than

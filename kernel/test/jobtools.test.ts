@@ -65,3 +65,26 @@ test("a clone of a head from outside the repo marks the task untrusted, so the j
   assert.equal(r.status, 200, await r.clone().text().catch(() => ""));
   assert.throws(() => tools.gitToken(token, { repo: "acme/widgets" }), { status: 403, message: /code from outside the repository/ });
 });
+
+// `repo-checkout` of a fork's head: the code host's snapshot names it (`x-aidenhq-outside`), and the checkout route marks the box's
+// task untrusted, so the job's git token is refused after it. The same defect the clone test above covers, on the snapshot path.
+test("a checkout snapshot of a head from outside the repo marks the task untrusted, so the job gets no token", async (t) => {
+  const { createBackplane } = await import("../src/backplane.ts");
+  const { serve } = await import("./helpers.ts");
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, module TEXT, agent TEXT, task TEXT, state TEXT, authority TEXT)");
+  db.exec("CREATE TABLE task_filers (task TEXT PRIMARY KEY, filer TEXT NOT NULL, source TEXT, untrusted INTEGER NOT NULL DEFAULT 0)");
+  const a = JSON.stringify({ profile: "engineer", roles: ["repo-checkout"] });
+  db.prepare("INSERT INTO jobs (id, module, agent, task, state, authority) VALUES ('j-a', 'dispatch', 'ag1', 'task-a', 'running', ?)").run(a);
+  const tools = createJobTools({ db, secret: () => "s", engines: () => [], reach: () => true, orgs: () => ["acme"] });
+  const whoami = async () => ({ kind: "run", job: "j-a", task: "task-a", agent: "ag1", roles: [] });
+  const repoSnapshot = async () => Object.assign(new (await import("node:stream")).Readable({ read() { this.push(Buffer.from("snapshot")); this.push(null); } }), { statusCode: 200, headers: { "content-type": "application/gzip", "x-aidenhq-commit": "a".repeat(40), "x-aidenhq-outside": "1" } });
+  const bp = createBackplane({ whoami, asserter: { jwks: {} }, proxy: async () => {}, cp: async () => {}, grantsFile: () => ({}), jobTools: tools, repoSnapshot } as never);
+  const { s, url } = await serve(bp);
+  t.after(() => s.close());
+  const token = mintToken("s", { kind: "job", job: "j-a", agentId: "ag1", issueId: "task-a" });
+  assert.deepEqual(tools.gitToken(token, { repo: "acme/widgets" }), { repo: "acme/widgets" }, "before the checkout, a token");
+  const r = await fetch(`${url}/v1/checkout`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ repo: "acme/widgets", sha: "a".repeat(40) }) });
+  assert.equal(r.status, 200, await r.clone().text().catch(() => ""));
+  assert.throws(() => tools.gitToken(token, { repo: "acme/widgets" }), { status: 403, message: /code from outside the repository/ });
+});

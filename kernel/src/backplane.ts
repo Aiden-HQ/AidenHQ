@@ -371,7 +371,7 @@ function flowRead(flow: Flow, p: URLSearchParams) {
   return flow.summary({ since, to, by: by as By, scope: p.get("scope")?.slice(0, 100) || undefined, journey: p.get("insights")?.slice(0, 100) || undefined });
 }
 
-export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, appToken, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, views, log = () => {} }: {
+export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, views, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
   /** Projects (projects.ts): a code host's new PR fills in its task's project. */
@@ -438,6 +438,8 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
   appToken?: (repo: string) => Promise<{ token: string; expires_at: string }>;
   /** A repo's bundle for a job's `aidenhq clone`, under its dispatcher's clone grant (codehost.ts bundle): the code host's answer. */
   repoBundle?: (module: string, repo: string, head?: string) => Promise<Answer>;
+  /** The code host's snapshot of `repo` at `ref`, the answer as it came: the checkout route reads its outside header before serving. */
+  repoSnapshot?: (module: string, repo: string, ref: string) => Promise<Answer>;
   /** The host's health probes (health.ts), and the key the host's healthcheck asks with (health_probe_key, held by no container). */
   healthProbe?: (b: Record<string, unknown>) => Promise<{ ok: boolean; ms: number; error?: string }>;
   healthKey?: () => string;
@@ -647,14 +649,31 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           return send(res, 200, await healthProbe(await json(req)));
         }
         case "POST /v1/checkout": {
-          if (!jobTools || !codehost) throw fail(503, "unavailable", "repo-checkout is off");
+          if (!jobTools || !repoSnapshot) throw fail(503, "unavailable", "repo-checkout is off");
           let snap;
           try { snap = jobTools.checkout(bearer(req), await json(req)); } catch (e) {
             const j = e as { name?: string; status?: number; code?: string; message: string };
             if (j.name === "JobToolError") throw fail(j.status!, j.code!, j.message);
             throw e;
           }
-          return await codehost(hostOf(snap.repo), "snapshot", snap, res);
+          const out = await repoSnapshot(hostOf(snap.repo), snap.repo, snap.ref).catch((e: { status?: number; message: string }) => { throw fail(e.status ?? 500, "no-repo", e.message); });
+          if ((out.statusCode ?? 502) >= 300) {
+            let said = "";
+            for await (const x of out) said += x;
+            try { said = String((JSON.parse(said) as { error?: string }).error ?? said); } catch {}
+            throw fail(out.statusCode ?? 502, "no-repo", said.slice(0, 300) || `the code host answered ${out.statusCode}`);
+          }
+          // A snapshot of a commit from outside the repository (a fork PR's head) is that code in the box now: the task's jobs get
+          // no GitHub token (jobtools.ts gitToken `untrust`), as for a clone of it (the route below).
+          if (String(out.headers?.["x-aidenhq-outside"] ?? "") === "1") {
+            try { jobTools.untrust(bearer(req)); } catch (e) {
+              const j = e as { name?: string; status?: number; code?: string; message: string };
+              if (j.name === "JobToolError") throw fail(j.status!, j.code!, j.message);
+              throw e;
+            }
+          }
+          res.writeHead(200, { "content-type": "application/gzip", ...(out.headers["x-aidenhq-commit"] ? { "x-aidenhq-commit": String(out.headers["x-aidenhq-commit"]) } : {}) });
+          return void (await pipeline(out, res).catch(() => {}));
         }
         case "POST /v1/jobtools/module/:module/:cmd": {
           if (!moduleTool) throw fail(503, "unavailable", "module job tools are off");

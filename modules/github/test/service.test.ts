@@ -950,6 +950,17 @@ test("a bundle names a fork PR's head as code from outside the repo, and a same-
   const forkBundle = await raw("/ops/bundle", { repo: "acme-agents/widget", ref: forkSha });
   assert.equal(forkBundle.status, 200);
   assert.equal(forkBundle.headers.get("x-aidenhq-outside"), "1");
+  // A snapshot carries the same rule: a job's `repo-checkout` of a fork's head is code from outside the repo (the kernel marks
+  // its task untrusted from this header), while the same-repo PR's head and a branch's tip are trusted.
+  const mainSnap = await raw("/ops/snapshot", { repo: "acme-agents/widget", ref: "HEAD" });
+  assert.equal(mainSnap.status, 200);
+  assert.equal(mainSnap.headers.get("x-aidenhq-outside"), "0");
+  const ownSnap = await raw("/ops/snapshot", { repo: "acme-agents/widget", ref: ownSha });
+  assert.equal(ownSnap.status, 200);
+  assert.equal(ownSnap.headers.get("x-aidenhq-outside"), "0");
+  const forkSnap = await raw("/ops/snapshot", { repo: "acme-agents/widget", ref: forkSha });
+  assert.equal(forkSnap.status, 200);
+  assert.equal(forkSnap.headers.get("x-aidenhq-outside"), "1");
 });
 
 test("the apply read refuses what it can't read whole", async (t) => {
