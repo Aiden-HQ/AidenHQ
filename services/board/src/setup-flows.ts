@@ -305,9 +305,10 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
       })),
     };
   };
-  /** The one completion rule, the setup page's: a connection's real state when the flow has one (sign-in, connect path or pairing), else its secrets (`present`, unknown without a session: not done). */
+  /** The one completion rule, the setup page's: a connection's real state when the flow has one (sign-in, connect path or pairing), else its secrets (`present` is read with the owner's session, so the setup page's read stores the answer for the reads without one). */
   const flowDone = (f: SetupFlowPoint, signedIn: boolean, paired: boolean | undefined, present: Record<string, boolean> = {}) =>
     f.signin || f.connect_url || f.pair_url ? signedIn && (f.pair_url ? paired === true : true) : (f.secrets ?? []).every((x) => present[x]);
+  const secretsKey = (module: string) => `setup_secrets:${module}`;
   const signedInOf = async (f: SetupFlowPoint, connected?: boolean) => (f.signin ? await d.signedIn(f.signin) : f.connect_url ? connected === true : true);
   /** Each flow's done and dismissed state as the setup page counts it: the owner MCP's `status` lists the open ones, `connect` marks the done ones. */
   const states = async (module?: string) => {
@@ -320,7 +321,8 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
           // reporting the flow as unpaired.
           const pairing = await pairedOf(f);
           const shown = pairing ?? confirmedPairing(f.module);
-          return { module: f.module, title: f.title, done: flowDone(f, await signedInOf(f, f.connect_url ? await d.connected(f.connect_url) : undefined), shown?.paired), dismissed: gone.has(f.module) };
+          const stored = d.store.meta(secretsKey(f.module)) === "true";
+          return { module: f.module, title: f.title, done: flowDone(f, await signedInOf(f, f.connect_url ? await d.connected(f.connect_url) : undefined), shown?.paired, Object.fromEntries((f.secrets ?? []).map((x) => [x, stored]))), dismissed: gone.has(f.module) };
         }),
     );
   };
@@ -346,6 +348,7 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
             // A connection's real state decides when it has one (an upgraded instance keeps values outside the vault and works);
             // only a flow with no sign-in, connect path or pairing is done by its secrets.
             const done = flowDone(full, signedIn, pairing?.paired, present);
+            if (!f.signin && !connect_url && !f.pair_url && f.secrets?.length) d.store.setMeta(secretsKey(f.module), String(done));
             const adv = advanced && (({ pair_token: _a, ...a }) => ({ ...a, done: (a.secrets ?? []).every((s) => present[s]) && (a.pair_url ? pairing?.paired === true : true) }))(advanced);
             const redirect_url = f.signin ? d.redirectUrl(f.signin, host) : undefined;
             const choose = full.choose ? { choose: chooseView(full.choose, f.module) } : {};

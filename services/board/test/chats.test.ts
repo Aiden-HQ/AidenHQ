@@ -29,6 +29,10 @@ describe("askedQuestions", () => {
     expect(askedQuestions([ask], "a1")?.id).toBe("1");
     expect(askedQuestions([ask, note], "a1")).toBeUndefined(); // a newer reply of its own retires the form
     expect(askedQuestions([ask], "a2")).toBeUndefined();
+    // A notice posted with the owner's key is not the owner's answer.
+    const notice = c("3", { authorType: "user", authorAgentId: null, body: "[wake] ... <!-- aidenhq-wake -->" });
+    expect(askedQuestions([ask, notice], "a1")?.id).toBe("1");
+    expect(askedQuestions([ask, c("4", { authorType: "user", authorAgentId: null, body: "Source build" })], "a1")).toBeUndefined();
   });
 });
 

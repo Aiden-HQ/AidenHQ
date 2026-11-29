@@ -215,13 +215,25 @@ function Describe({ data, chat: chatId, owner, onBack, reload, onSignIn }: { dat
       return null;
     }
   });
-  const clearNext = () => {
+  // A finished install is remembered too: a reload then opens the new teammate instead of the look that is over (the answered form no longer shows).
+  const markInstalled = (ref: string) => {
     try {
-      sessionStorage.removeItem(nextKey);
+      sessionStorage.setItem(nextKey, JSON.stringify({ kind: "installed", ref }));
     } catch {
       /* nothing kept */
     }
   };
+  useEffect(() => {
+    try {
+      const saved = chatId ? (JSON.parse(sessionStorage.getItem(nextKey) ?? "null") as { kind?: string; ref?: string } | null) : null;
+      const row = saved?.kind === "installed" && saved.ref ? data.rows.find((r) => r.ref === saved.ref) : undefined;
+      if (row) location.replace(`#/team/${row.key}`);
+    } catch {
+      /* nothing kept */
+    }
+    // Only on arrival: the same visit shows its own result.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const setNext = (n: Next) => {
     setNextState(n);
     try {
@@ -324,7 +336,7 @@ function Describe({ data, chat: chatId, owner, onBack, reload, onSignIn }: { dat
               <p>{next.row.description}</p>
             </div>
           </div>
-          {owner ? <TeammateSetup row={next.row} nameStep onDone={(r) => (setTrial(r.trial), clearNext(), reload())} onSignIn={onSignIn} /> : <p className="hire-pane-note">Only the owner of this instance can hire a teammate. Ask them to set up {next.row.name}.</p>}
+          {owner ? <TeammateSetup row={next.row} nameStep onDone={(r) => (setTrial(r.trial), markInstalled(next.row.ref), reload())} onSignIn={onSignIn} /> : <p className="hire-pane-note">Only the owner of this instance can hire a teammate. Ask them to set up {next.row.name}.</p>}
           {trial && (
             <>
               <TrialResult row={next.row} trial={trial} />

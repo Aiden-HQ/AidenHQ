@@ -165,10 +165,12 @@ export async function change(pc: Paperclip, store: Store, ctx: Ctx, issue: Issue
         env: null,
       });
       routineId = created.id;
+      // Recorded before the triggers: a routine the board can't archive stays known, so a retry of "set" finishes it instead of making a second.
+      store.setRecurring(issue.id, { routineId, schedule: input.schedule, crons, repos });
       try {
         await reconcile(pc, routineId, crons, tz);
       } catch (err) {
-        await pc.request("PATCH", `/api/routines/${routineId}`, { status: "archived" }).catch(() => {});
+        await pc.request("PATCH", `/api/routines/${routineId}`, { status: "archived" }).then(() => store.stopRecurring(issue.id), () => {});
         throw err;
       }
     }

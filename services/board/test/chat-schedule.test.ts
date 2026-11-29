@@ -139,3 +139,11 @@ describe("task_create recurring.owner_words", () => {
     expect(routines.size).toBe(0);
   });
 });
+
+describe("a count is not a time", () => {
+  it("finds no schedule in a counted noun phrase", async () => {
+    const { findSchedule } = await import("../src/schedule.js");
+    for (const m of ["Review the 3 open PRs", "fix the 5 failing tests", "run it on the 2 repos and summarise"]) expect(findSchedule(m)).toBeNull();
+    expect(findSchedule("summarise my PRs every weekday at 8")?.parsed).toMatchObject({ words: "Mon–Fri at 8:00 AM" });
+  });
+});

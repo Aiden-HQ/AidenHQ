@@ -417,8 +417,8 @@ export const api = {
   aside: (ref: string, messages: AsideMessage[]) => call<{ answer: string }>("POST", `/api/issues/${encodeURIComponent(ref)}/aside`, { messages }),
   update: (ref: string, u: Update) => call<IssueView>("PATCH", `/api/issues/${encodeURIComponent(ref)}`, u),
   /** `brief`: the chat's send, which refetches the chat itself; the board then skips building the whole task view. */
-  comment: (ref: string, body: string, answer = false, brief = false) =>
-    call<IssueView>("POST", `/api/issues/${encodeURIComponent(ref)}/comments`, { body, ...(answer ? { answer: true } : {}), ...(brief ? { brief: true } : {}) }),
+  comment: (ref: string, body: string, answer = false, brief = false, sendId?: string) =>
+    call<IssueView>("POST", `/api/issues/${encodeURIComponent(ref)}/comments`, { body, ...(answer ? { answer: true } : {}), ...(brief ? { brief: true } : {}), ...(sendId ? { send_id: sendId } : {}) }),
   /** An answer to the task's open question, bound to the wait it answers (`waitSince`): refused when that wait is no longer the open one or was answered. */
   answer: (ref: string, body: string, waitSince: string) => call<{ identifier: string; message: string }>("POST", `/api/issues/${encodeURIComponent(ref)}/answer`, { body, wait_since: waitSince }),
   attach: async (ref: string, file: File) =>

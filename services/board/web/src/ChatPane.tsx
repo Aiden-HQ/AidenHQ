@@ -75,6 +75,33 @@ function inTurn(ref: string, run: () => Promise<void>): Promise<void> {
 const subscribeOutbox =(l: () => void) => (outbox.listeners.add(l), () => void outbox.listeners.delete(l));
 const useOutbox = (ref: string) => useSyncExternalStore(subscribeOutbox, () => outbox.byChat.get(ref) ?? NOTHING_PENDING);
 
+/**
+ * Words on their way are also kept in this browser until the send is confirmed, so a reload, a closed tab or a sleeping laptop
+ * mid-send doesn't lose them: the next time the chat opens they come back into its box (files can't be kept). `liveSends` are
+ * this page's own sends, still tracked by the outbox: those are never restored.
+ */
+const liveSends = new Set<string>();
+const draftKeyOf = (chatId: string) => `draft:${chatId}`;
+function unsentEdit(draftKey: string, fn: (m: Record<string, string>) => Record<string, string>): Record<string, string> {
+  try {
+    const k = `${draftKey}:unsent`;
+    const next = fn(JSON.parse(localStorage.getItem(k) ?? "{}") as Record<string, string>);
+    if (Object.keys(next).length) localStorage.setItem(k, JSON.stringify(next));
+    else localStorage.removeItem(k);
+    return next;
+  } catch {
+    return {};
+  }
+}
+const lostWords = (draftKey: string) => {
+  try {
+    const m = JSON.parse(localStorage.getItem(`${draftKey}:unsent`) ?? "{}") as Record<string, string>;
+    return Object.entries(m).filter(([id]) => !liveSends.has(id)).map(([, t]) => t).join("\n\n");
+  } catch {
+    return "";
+  }
+};
+
 type Ask = ChatDetail["asks"][number];
 type Item = { at: string; key: string } & ({ type: "message"; m: ChatMessage } | { type: "approval"; a: Approval } | { type: "ask"; q: Ask });
 
@@ -149,6 +176,9 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
     const id = Date.now() + Math.random();
     const queued = live;
     const q = chatQuery(refId);
+    const sendId = String(id);
+    const dk = chat ? draftKeyOf(chat.id) : undefined;
+    const settled = () => (liveSends.delete(sendId), dk && unsentEdit(dk, (m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== sendId))));
     const attempt = async () => {
       setOutbox(refId, (p) => p.map((x) => (x.id === id ? { ...x, state: "sending", error: undefined } : x)));
       try {
@@ -159,10 +189,12 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
         }
         if (text.trim()) {
           const body = names.length ? `${text.trimEnd()}\n\nAttached: ${names.map((n) => `\`${n.replace(/`/g, "")}\``).join(", ")}` : text;
-          const view = await api.comment(refId, body, answer, true);
-          if (view.movedTo) toast(`Sent to ${view.movedTo}`);
-          setOutbox(refId, (p) => p.map((x) => (x.id === id ? { ...x, text: body, state: "sent" } : x)));
-        } else setOutbox(refId, (p) => p.filter((x) => x.id !== id));
+          const view = await api.comment(refId, body, answer, true, sendId);
+          settled();
+          // A message that went to another agent's chat never shows in this one: its placeholder has nothing to wait for.
+          if (view.movedTo) (toast(`Sent to ${view.movedTo}`), setOutbox(refId, (p) => p.filter((x) => x.id !== id)));
+          else setOutbox(refId, (p) => p.map((x) => (x.id === id ? { ...x, text: body, state: "sent" } : x)));
+        } else (settled(), setOutbox(refId, (p) => p.filter((x) => x.id !== id)));
       } catch (e) {
         if (e instanceof SignInRequired) onSignIn();
         setOutbox(refId, (p) => p.map((x) => (x.id === id ? { ...x, state: "failed", error: (e as Error).message } : x)));
@@ -172,6 +204,8 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
       // Through the cache, not this view: it may have closed by now.
       await Promise.all([loadCached(q.key, q.fetch, false, true), reloadList()]).catch(() => {});
     };
+    liveSends.add(sendId);
+    if (dk && text.trim()) unsentEdit(dk, (m) => ({ ...m, [sendId]: text }));
     setOutbox(refId, (p) => [...p, { id, text, files: files.map((f) => f.name), state: "sending", queued, retry: () => void inTurn(refId, attempt) }]);
     (stick.current = true), setAtEnd(true);
     void inTurn(refId, attempt);
@@ -412,7 +446,7 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
         <LiveRow chat={chat} retry={() => void send("Please try again.", [], true)} stop={stop} />
         <Composer
           placeholder={`Message ${chat.agent.name}${chat.open ? "" : " (this reopens the chat)"}`}
-          draftKey={`draft:${chat.id}`}
+          draftKey={draftKeyOf(chat.id)}
           mobile={mobile}
           crew={crew}
           autoFocus={!mobile}
@@ -783,11 +817,14 @@ export function Composer({ initialText, placeholder, draftKey, mobile, crew = []
   const [text, setText] = useState(() => {
     if (initialText) return initialText;
     try {
-      return localStorage.getItem(draftKey) ?? "";
+      // Words whose send never finished (the page went away mid-send) come back ahead of the draft.
+      return [lostWords(draftKey), localStorage.getItem(draftKey)].filter(Boolean).join("\n\n");
     } catch {
       return "";
     }
   });
+  // Restored words now live in the draft below: forget the stored copies of sends this page doesn't track.
+  useEffect(() => void unsentEdit(draftKey, (m) => Object.fromEntries(Object.entries(m).filter(([id]) => liveSends.has(id)))), [draftKey]);
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");

@@ -323,10 +323,17 @@ export function createMcp(d: McpDeps) {
       { identifier: z.string(), id: z.string() },
       "write",
       async (a) => {
+        // Resolved before the task exists: an unknown key must not leave a task behind for the retry to duplicate.
+        const agentId = a.agent ? (await agentRef(a.agent)).id : undefined;
         const t = await call("POST", "/api/issues", { title: a.title, description: a.description, bucket: a.bucket });
-        if (a.agent) await call("POST", `/api/issues/${t.id}/agents`, { agent: (await agentRef(a.agent)).id, instructions: a.instructions ?? (a.description || a.title) });
-        if (a.date) await call("POST", `/api/issues/${t.id}/schedule`, { date: a.date, bucket: a.bucket });
-        if (a.recurring) await call("POST", `/api/issues/${t.id}/recurring`, a.recurring);
+        try {
+          if (a.agent) await call("POST", `/api/issues/${t.id}/agents`, { agent: agentId, instructions: a.instructions ?? (a.description || a.title) });
+          if (a.date) await call("POST", `/api/issues/${t.id}/schedule`, { date: a.date, bucket: a.bucket });
+          if (a.recurring) await call("POST", `/api/issues/${t.id}/recurring`, a.recurring);
+        } catch (e) {
+          // The task exists: say so, and the retry changes it (update_task) instead of filing a second one.
+          throw Object.assign(new Error(`${t.identifier} was created, but a later step failed: ${(e as Error).message}. Change that task instead of creating another.`), { errors: (e as { errors?: unknown }).errors });
+        }
         return out(`Created ${t.identifier}.`, { identifier: t.identifier, id: t.id });
       },
     );

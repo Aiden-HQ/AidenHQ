@@ -735,31 +735,34 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   async function addToCrew(ctx: Awaited<ReturnType<typeof context>>, parent: Issue, agent: Assignee, instructions: string, executor: { model?: string; effort?: string }, marker = "") {
     // The user's words lose any hidden markers; only the board's own (where a message came from) stay.
     const text = marker ? `${displayText(instructions)}\n\n${marker}` : displayText(instructions);
-    const existing = (await pc.children(parent.id)).find((k) => k.assigneeAgentId === agent.key && !["done", "cancelled"].includes(k.status));
-    if (existing) {
-      const posted = await pc.addComment(existing.id, text, true);
-      log.info({ issue: parent.identifier, part: existing.identifier, agent: agent.name }, "instructions to the crew");
-      return { ...existing, message: posted.id };
-    }
-    const assign = paperclipUpdate(
-      { ...parent, assigneeAgentId: null, assigneeAdapterOverrides: null },
-      { assignee: agent.key, ...(agent.kind === "engineer" && executor.model ? { model: executor.model } : {}), ...(agent.kind === "engineer" && executor.effort ? { effort: executor.effort } : {}) },
-      ctx,
-    );
-    // Every part carries the task's title, which Paperclip would take for a duplicate of the first one.
-    const part = await pc.createIssue({
-      title: parent.title,
-      description: text,
-      status: "todo",
-      priority: parent.priority,
-      parentId: parent.id,
-      allowDuplicate: true,
-      ...assign,
+    // Checked and created under the task's lock: two deliveries at once must not give one agent two parts.
+    return exclusive(parent.id, async () => {
+      const existing = (await pc.children(parent.id)).find((k) => k.assigneeAgentId === agent.key && !["done", "cancelled"].includes(k.status));
+      if (existing) {
+        const posted = await pc.addComment(existing.id, text, true);
+        log.info({ issue: parent.identifier, part: existing.identifier, agent: agent.name }, "instructions to the crew");
+        return { ...existing, message: posted.id };
+      }
+      const assign = paperclipUpdate(
+        { ...parent, assigneeAgentId: null, assigneeAdapterOverrides: null },
+        { assignee: agent.key, ...(agent.kind === "engineer" && executor.model ? { model: executor.model } : {}), ...(agent.kind === "engineer" && executor.effort ? { effort: executor.effort } : {}) },
+        ctx,
+      );
+      // Every part carries the task's title, which Paperclip would take for a duplicate of the first one.
+      const part = await pc.createIssue({
+        title: parent.title,
+        description: text,
+        status: "todo",
+        priority: parent.priority,
+        parentId: parent.id,
+        allowDuplicate: true,
+        ...assign,
     });
     if ((part as Issue & { deduplicated?: boolean }).deduplicated) throw new HttpError(409, `Paperclip returned ${part.identifier} instead of a new task`);
     store.markSeen(part.id, new Date(Date.now() + 5_000).toISOString());
     log.info({ issue: parent.identifier, part: part.identifier, agent: agent.name }, "agent joined");
     return { ...part, message: `${part.id}:opening` };
+    });
   }
 
   /** The user's task a chat belongs to: the task itself, or the task an agent's part is part of. */
@@ -1568,8 +1571,15 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // A message already delivered here keeps pointing at the chat it was written in.
         const origin = deliveredFrom(c.body) ?? { identifier: issue.identifier, commentId: c.id };
         const sender = by ? withHandle(ctx.assignees, by)[0] : undefined;
-        const part = await deliver(ctx, task, agent, displayText(c.body).replace(/\n\n_(Written in|Passed on by) [^\n]*_$/, ""), { ...origin, note: `Passed on by ${sender?.name ?? "an agent"} from ${issue.identifier}.` });
+        // Reserved before the post (a concurrent pass finds it), released if the post fails.
         store.setMeta(key, new Date().toISOString());
+        let part: Awaited<ReturnType<typeof deliver>>;
+        try {
+          part = await deliver(ctx, task, agent, displayText(c.body).replace(/\n\n_(Written in|Passed on by) [^\n]*_$/, ""), { ...origin, note: `Passed on by ${sender?.name ?? "an agent"} from ${issue.identifier}.` });
+        } catch (err) {
+          store.delMeta(key);
+          throw err;
+        }
         return { passed: true, to: agent.name, part: part.identifier };
       },
     },
@@ -2664,7 +2674,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const { ctx, issue: asked } = await editableIssue(dec(m[1]!));
         const issue = asked;
         // `brief`: the chat's send, which refetches the chat itself, so the reply skips building the whole task view.
-        const { body: text, brief } = parse(z.object({ body: z.string().trim().min(1).max(30_000), answer: z.boolean().optional(), brief: z.boolean().optional() }).strict(), body);
+        // `send_id`: the browser's id for this message; a retry of a send whose first try was stored does not post it again.
+        const { body: text, brief, send_id: sendId } = parse(z.object({ body: z.string().trim().min(1).max(30_000), answer: z.boolean().optional(), brief: z.boolean().optional(), send_id: z.string().min(1).max(64).optional() }).strict(), body);
+        const sentKey = sendId ? `sent:${issue.id}:${sendId}` : undefined;
         // `message`: the id of the message this request created, which a caller waiting on its reply follows.
         const view = async (message?: string) => ({ ...(brief ? { identifier: issue.identifier } : await issueView(issue.id)), ...(message ? { message } : {}) });
         // @-mentions: the agents named, other than the one this chat is with, get the message on their part.
@@ -2678,10 +2690,15 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const named = task ? mentionedAgents(text, ctx.assignees.filter((a) => a.kind !== "me" && is({ id: a.key }))) : [];
         const others = named.filter((a) => a.key !== own);
         // Hidden markers are machine-only: the runner ignores comments that carry its marker.
-        let posted;
-        if (!others.length || named.length > others.length) posted = await pc.addComment(issue.id, displayText(text), true);
-        // On the user's own task the message stays in the team chat; the Researcher leaves it to the others.
-        else if (issue.id === task!.id) posted = await pc.addComment(issue.id, `${displayText(text)}\n\n${FOR_OTHERS}`, true);
+        let posted: { id: string } | undefined;
+        const before = sentKey ? store.meta(sentKey) : undefined;
+        if (before) posted = before === "-" ? undefined : { id: before };
+        else {
+          if (!others.length || named.length > others.length) posted = await pc.addComment(issue.id, displayText(text), true);
+          // On the user's own task the message stays in the team chat; the Researcher leaves it to the others.
+          else if (issue.id === task!.id) posted = await pc.addComment(issue.id, `${displayText(text)}\n\n${FOR_OTHERS}`, true);
+          if (sentKey) store.setMeta(sentKey, posted?.id ?? "-");
+        }
         log.info({ issue: issue.identifier, mentions: named.map((a) => a.name) }, "comment added");
         // A message to a finished chat reopens it.
         // A chat keeps its agent: a message to a chat the agent handed back goes to that agent again.
@@ -2690,7 +2707,17 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         }
         const where = issue.id === task?.id ? "the team chat" : `${ctx.assignees.find((a) => a.key === issue.assigneeAgentId)?.name ?? "another agent"}'s chat`;
         const parts = [];
-        for (const a of others) parts.push(await deliver(ctx, task!, a, text, { identifier: issue.identifier, commentId: posted?.id, note: `Written in ${where} on ${issue.identifier}.` }));
+        for (const a of others) {
+          const dk = sentKey && `${sentKey}:${a.key}`;
+          const done = dk ? store.meta(dk) : undefined;
+          if (done) {
+            parts.push(JSON.parse(done));
+            continue;
+          }
+          const part = await deliver(ctx, task!, a, text, { identifier: issue.identifier, commentId: posted?.id, note: `Written in ${where} on ${issue.identifier}.` });
+          parts.push(part);
+          if (dk) store.setMeta(dk, JSON.stringify({ identifier: part.identifier, message: part.message }));
+        }
         // A message that left this chat for another agent's: the board opens that one.
         return { ...(await view(posted?.id ?? parts[0]?.message)), ...(!posted && parts[0] ? { movedTo: parts[0].identifier } : {}) };
       },

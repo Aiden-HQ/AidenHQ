@@ -658,14 +658,17 @@ export function App() {
     }
   }
 
-  async function addTask(title: string, bucket: Bucket) {
+  /** Whether the task was added: a failed add hands the typed title back to the quick-add. */
+  async function addTask(title: string, bucket: Bucket): Promise<boolean> {
     try {
       const t = await api.create(title, bucket);
       toast(`Added ${t.identifier} to ${BUCKET_NAMES[bucket]}`);
-      await refresh(true);
     } catch (e) {
       toast(`Couldn't add: ${(e as Error).message}`);
+      return false;
     }
+    await refresh(true);
+    return true;
   }
 
   // ---------------------------------------------------------------- drag and drop
@@ -1230,7 +1233,7 @@ interface ColumnProps {
   onSnooze: (c: Card, date: string) => void;
   onMerge: (c: Card, into: Card) => void;
   mergeTargets: Card[];
-  onAdd: (title: string) => Promise<void>;
+  onAdd: (title: string) => Promise<boolean>;
   onCarried?: (action: "keep" | "tomorrow" | "later") => void;
   addRef?: React.RefObject<HTMLInputElement | null>;
   /** The quick-add draft, kept by the board so it survives this column unmounting. */
@@ -1248,7 +1251,7 @@ function Column({ bucket, cards, total, board, selected, dragDisabled, onOpen, o
     const t = draft.trim();
     if (!t) return;
     onDraft("");
-    await onAdd(t);
+    if (!(await onAdd(t))) onDraft(t);
   }
   return (
     <section className={`column column-${bucket}${isOver ? " over" : ""}${bucket === "triage" && total ? " has-items" : ""}`}>

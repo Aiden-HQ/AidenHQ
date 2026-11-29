@@ -48,7 +48,9 @@ export function AppsView({ app, onSignIn }: { app?: string; onSignIn: () => void
     return (
       <Page>
         <PageHeader crumb={<><a href="#/apps">Apps</a> / {app}</>} title={app} />
-        {data ? <EmptyState action={<LinkButton href="#/apps">All apps</LinkButton>}>No app named {app} runs here.</EmptyState> : <div className="apps-skeleton" aria-busy="true" />}
+        {error && !data && <Banner tone="danger">Couldn't load apps: {error}</Banner>}
+        {data?.error && <Banner tone="warn">The apps platform didn't answer: {data.error}</Banner>}
+        {data ? !data.error && <EmptyState action={<LinkButton href="#/apps">All apps</LinkButton>}>No app named {app} runs here.</EmptyState> : !error && <div className="apps-skeleton" aria-busy="true" />}
       </Page>
     );
   }
