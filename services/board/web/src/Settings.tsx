@@ -363,15 +363,18 @@ function UpdatesPage({ data }: { data: SettingsData }) {
   const run: { name: string | null; product: string } | null = u?.running ?? (u?.current && eff ? { name: u.current.name, product: eff } : null);
   const differs = !!run && !!eff && run.product !== eff;
   const pinned = u?.current && run?.name !== u.current.name ? u.current.name : "The pinned update";
-  // The pin's own failure, said in the banner when its reason is a short sentence (an apply's outcome with its log is not).
-  const why = differs && u?.last?.outcome === "failed" && u.last.release === u.current?.name && u.last.why && !/[`*\n]|[0-9a-f]{9}/.test(u.last.why) ? u.last.why.replace(/\.$/, "") : null;
-  const name = run?.name ?? u?.current?.name;
+  // "Didn't install" only when the pin's own apply failed (a rollback also leaves it behind); its reason when that is a short
+  // sentence (an apply's outcome with its log is not).
+  const failed = differs && u?.last?.outcome === "failed" && u.last.release === u.current?.name;
+  const why = failed && u?.last?.why && !/[`*\n]|[0-9a-f]{9}/.test(u.last.why) ? u.last.why.replace(/\.$/, "") : null;
+  const state = failed ? "didn't install" : "isn't running here";
+  const name = differs ? run?.name : (run?.name ?? u?.current?.name);
   const sha = run?.product ?? i.product;
   return (
     <Page title="Updates" sub={u ? `Checked ${when(u.checkedAt)}.` : "This server's product is pinned by hand: a newer one is a change to instance.yaml's product: pin."}>
       {differs && (
         <Banner tone="warn" action={<LinkButton variant="primary" size="sm" href={`${admin.url}/updates`}>{pinned === "The pinned update" ? "Re-apply" : `Re-apply ${pinned}`}</LinkButton>}>
-          {pinned} didn't install{why ? ` (${why})` : ""}. This server is still on {run?.name ?? "an earlier version"}.
+          {pinned} {state}{why ? ` (${why})` : ""}. This server is still on {run?.name ?? "an earlier version"}.
         </Banner>
       )}
       {u && a && !differs && (
@@ -402,7 +405,7 @@ function UpdatesPage({ data }: { data: SettingsData }) {
         all={data.settings}
         opts={{ auto_update: { sub: "New releases install by themselves overnight; turn it off to install when you choose.", labels: { on: "On", off: "Off" } } }}
         lead={
-          <FieldRow title="Version" help={!u ? "Pinned by hand." : u.error ? `Update check: ${u.error}` : differs ? `${pinned} didn't install.` : a ? `${a.name} is available.` : "Up to date."}>
+          <FieldRow title="Version" help={!u ? "Pinned by hand." : u.error ? `Update check: ${u.error}` : differs ? `${pinned} ${state}.${a ? ` ${a.name} is available.` : ""}` : a ? `${a.name} is available.` : "Up to date."}>
             <span className="st-versions">
               {name && <b>{name}</b>}
               {sha ? <code title={sha}>{sha.slice(0, 12)}</code> : <span className="muted">unknown</span>}
