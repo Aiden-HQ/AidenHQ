@@ -123,9 +123,16 @@ export class Projects {
     const out: Item[] = [];
     for (const i of ((r.body.items ?? []) as Item[])) {
       if (String(i.body ?? "").includes(fingerprint)) { out.push(i); continue; }
-      const c = await this.access.rest("GET", `/repos/${owner}/${repo}/issues/${i.number}/comments?per_page=100`);
-      const comments = c.status === 200 && Array.isArray(c.body) ? (c.body as { body?: string | null }[]) : [];
-      if (comments.some((x) => String(x?.body ?? "").includes(fingerprint))) out.push(i);
+      // Every page of its comments (the fingerprint may be on any of them); a failed read fails the file rather than reopen.
+      let found = false;
+      for (let page = 1; page <= 20 && !found; page++) {
+        const c = await this.access.rest("GET", `/repos/${owner}/${repo}/issues/${i.number}/comments?per_page=100&page=${page}`);
+        if (c.status !== 200 || !Array.isArray(c.body)) throw new Error(`GitHub couldn't read #${i.number}'s comments (${c.status})`);
+        const comments = c.body as { body?: string | null }[];
+        found = comments.some((x) => String(x?.body ?? "").includes(fingerprint));
+        if (comments.length < 100) break;
+      }
+      if (found) out.push(i);
     }
     return out;
   }

@@ -26,6 +26,7 @@ it("product issue files as owner without agent-fix: deduped by fingerprint, stat
     }
     if (url.endsWith("/repos/acme/product/issues") && init.method === "POST") return filed.push({ number: 12, state: "open", body: body.body, labels: body.labels }), json(201, { number: 12, html_url: "u12" });
     if (url.endsWith("/issues/12/comments")) return json(201, { id: 77, html_url: "u12#c77" });
+    if (/\/issues\/\d+\/comments\?per_page=100&page=\d+$/.test(url)) return json(200, []);
     if (url.includes("/issues/12/events")) return json(200, [{ event: "referenced", commit_id: "a".repeat(40) }, { event: "closed", commit_id: "c".repeat(40) }]);
     return json(404, {});
   }));
