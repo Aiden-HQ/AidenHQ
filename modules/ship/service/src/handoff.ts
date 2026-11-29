@@ -235,7 +235,7 @@ async function adopt(d: HandoffDeps, pr: PrView, was: Kept | undefined, trigger:
 
 /**
  * A member's hand-off is answered the moment it is adopted, with the PR's one report comment (the round's later status edits it in
- * place): nobody waits on a round to learn Ship saw it. A failed post is only logged; the first round posts it.
+ * place): nobody waits on a round to learn Ship saw it. A failed post is kept as a stale report, which the next pass posts again.
  */
 async function acknowledge(d: HandoffDeps, pr: PrView, a: Kept): Promise<Kept> {
   try {
@@ -244,8 +244,10 @@ async function acknowledge(d: HandoffDeps, pr: PrView, a: Kept): Promise<Kept> {
     d.state.put(next);
     return next;
   } catch (e) {
-    d.log("hand-off acknowledgement failed; the first round posts it", { pr: pr.url, err: String((e as Error).message).slice(0, 200) });
-    return a;
+    d.log("hand-off acknowledgement failed; posted again next pass", { pr: pr.url, err: String((e as Error).message).slice(0, 200) });
+    const next: Kept = { ...a, reportStale: { head: pr.head, facts: { kind: "active" } } };
+    d.state.put(next);
+    return next;
   }
 }
 
