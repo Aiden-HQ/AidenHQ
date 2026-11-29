@@ -331,6 +331,12 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     try { data = JSON.parse(f.data) as typeof data; } catch { /* a wait with no readable words: its time still stands */ }
     return { w, seq: f.seq, reason: String(data.reason ?? ""), on: typeof data.on === "string" ? data.on : "" };
   };
+  /** Whether the task has a recorded wait (a `work.waiting` on `wait:<task>`) that no `work.resumed` has ended yet: the wait its
+   *  facts carry, whether or not its wake is still open (dispatch may have claimed it). */
+  const waitingRecorded = (task: string) => {
+    const last = q("SELECT type FROM facts WHERE subject = ? AND type IN ('work.waiting', 'work.resumed') ORDER BY seq DESC LIMIT 1").get(`wait:${task}`) as { type: string } | undefined;
+    return last?.type === "work.waiting";
+  };
   /** The wait's own wake, due now (`why` leads its cause, which dispatch shows the agent): the job it starts ends the wait. */
   const due = (w: OpenWait, why: string) => {
     const t = now();
@@ -569,11 +575,14 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
      */
     reopened(task: string) {
       const x = waitOf(task);
-      if (!x) return;
-      // The wait ends here without being answered: task state reads this as the end of an answer wait too (work.resumed).
-      const t = now();
-      facts?.record({ type: "work.resumed", subject: `wait:${task}`, version: `resumed@${t}`, at: iso(t), actor: "kernel", task, data: { reason: "owner_reopened" } });
-      due(x.w, "the owner moved this task to todo");
+      // A recorded wait ends here without being answered: task state reads this as the end of an answer wait too (work.resumed),
+      // and that must not depend on its wake still being open: dispatch may have claimed the wake (an answer wait is often due at
+      // its deadline) before the owner's move landed, and the task would then stay in owner_wait and hold its next question.
+      if (waitingRecorded(task)) {
+        const t = now();
+        facts?.record({ type: "work.resumed", subject: `wait:${task}`, version: `resumed@${t}`, at: iso(t), actor: "kernel", task, data: { reason: "owner_reopened" } });
+      }
+      if (x) due(x.w, "the owner moved this task to todo");
     },
     /**
      * One task's reconcile, from its own issue as Paperclip just reported it (wakes.ts event): a task put back into a scanned
