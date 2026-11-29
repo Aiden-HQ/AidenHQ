@@ -201,14 +201,15 @@ const DDL = `CREATE TABLE IF NOT EXISTS jobs (
   box TEXT, session TEXT, offset INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, exit INTEGER, final TEXT NOT NULL DEFAULT '',
   why TEXT NOT NULL DEFAULT '{}', usage TEXT, progress TEXT NOT NULL DEFAULT '{}', ended INTEGER, full_prompt TEXT, resumed INTEGER)`;
 
-export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => true, onBegin = () => "taken" as const, beforeEnd = () => {} }: {
+export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, beforeEnd = () => {} }: {
   /** A run is over, before its job.ended fact reads the ledger: a metered job's hold settles (meter.ts end). */
   beforeEnd?: (id: string) => void;
   /** A metered job's budget (meter.ts: its hold with headroom), passed on to its engine; undefined for any other job. */
   budget?: (id: string) => number | undefined;
   /** A run reported a result's cost (an engine that calls its vendor itself): a session's turn settles (meter.ts turn), and a
-   * turn already queued is held for. False: no room for its next turn, and the job stops. */
-  onTurn?: (id: string, more?: boolean) => boolean;
+   * turn already queued is held for. `over`: no room under the cap, and the job stops; `wait`: a transient refusal, so the hold is
+   * retried on a later tick and the session lives for its queued turn. */
+  onTurn?: (id: string, more?: boolean) => "taken" | "over" | "wait";
   /** A session is asked a new turn (send, before the comment reaches its inbox): its hold, taken now in that turn's spend period
    * (meter.ts begin). `over`: the cap has no room, so the job stops; `wait`: a transient refusal, so the comment is not taken and
    * the session lives for the next one. */
@@ -357,6 +358,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     // Turns asked for and results reported (an engine that reports each result's cost, meter.ts). The run's prompt is the first ask
     // (this run resumed the session: its turn begins now).
     let asked = 1, answered = 0;
+    // A queued turn's hold a transient spend refusal kept from being taken: the tick retries it (meter.ts turn's `wait`).
+    let holdDue = false;
     // A session engine's own turn boundary (`turn` events): the run's prompt starts one, and an idle session adopted across a restart
     // says it is not in one, so a provider switch waits for a real turn's end rather than assuming one from the watcher's start.
     let turnSeen = typeof progress.turn === "boolean", turnBusy = progress.turn !== false;
@@ -400,8 +403,11 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
             (usage.cost += e.cost_usd), (usage.n += 1);
             answered += 1;
             save();
-            // `more`: a turn was asked after this one began (a queued comment), so the session holds again for it now.
-            if (!onTurn(id, asked > answered) && !cancelled) (cancelled = true), kill();
+            // `more`: a turn was asked after this one began (a queued comment), so the session holds again for it now. Only the cap
+            // stops the session; a transient refusal (calls in flight, the gateway not up) leaves it alive and the hold retries.
+            const held = onTurn(id, asked > answered);
+            if (held === "over" && !cancelled) (cancelled = true), kill();
+            else if (held === "wait") holdDue = true;
           }
         }
         if (e.t === "turn" && typeof e.busy === "boolean") turnSeen = true, turnBusy = progress.turn = e.busy;
@@ -505,6 +511,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     const tick = () => {
       read();
       if (exitStatus(exitFile) || !alive(pid)) return done();
+      // A queued turn's hold a transient refusal kept from being taken (meter.ts turn): retried here, cheaper than every event.
+      // begin()'s hold (a comment that arrived meanwhile) covers the same queued turn, so the flag is already cleared then.
+      if (holdDue) { holdDue = false; const held = onTurn(id, asked > answered); if (held === "over" && !cancelled) { (cancelled = true), kill(); } else if (held === "wait") holdDue = true; }
       if (!timedOut && Date.now() > deadline) (timedOut = true), kill();
     };
     // A box job's dir is the launcher's out folder, mounted in its box: the inbox reaches it the same way.
@@ -518,6 +527,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
           const began = onBegin(id);
           if (began === "over") { (cancelled = true), kill(); return false; }
           if (began === "wait") return false;
+          // A hold taken now covers any queued turn the tick was still retrying (the same row), so the tick has nothing left.
+          holdDue = false;
           try {
             appendLine(join(jobDir, "inbox.jsonl"), { t: "comment", from, text });
             asked += 1;

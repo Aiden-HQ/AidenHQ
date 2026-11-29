@@ -39,6 +39,10 @@ export function createMeter({ db, cfg, gateway, log, holdUsd = METERED_HOLD_USD 
   const metered = (engine: string) => { const e = readEngines(cfg)[engine]; return Boolean(e && e.gateway !== true); };
   const row = (id: string) => db.prepare("SELECT state, log, profile, agent, task, engine, authority, vendor_error, usage, hold FROM jobs WHERE id = ?").get(id) as Record<string, string | null> | undefined;
   const usageOf = (r: { usage?: string | null }): Usage => ({ input: 0, cached: 0, output: 0, cost: 0, n: 0, ...(r.usage ? JSON.parse(r.usage) : {}) });
+  /** A turn's hold a transient refusal (calls in flight, the gateway not up) kept from being taken at its turn's end: jobs.ts
+   * retries begin() on a later tick, and its base is the settled turn's, so the spend since that settlement still lands in the
+   * ledger. Only the cap's own refusal (over) discards it. */
+  const pending = new Map<string, Hold>();
 
   /** A new hold for the job (refused: 402 at a spend limit, 503 when calls in flight hold the rest), kept on its row. */
   function take(id: string, who: Who, model: string, base: Usage): Hold {
@@ -108,23 +112,27 @@ export function createMeter({ db, cfg, gateway, log, holdUsd = METERED_HOLD_USD 
      * A session's turn ended (jobs.ts, on its result): settled at what it cost. A turn already asked for (`more`: a comment the
      * engine queued while this one ran) is held again now, for the turn about to start; an idle session holds nothing, so the
      * rest of the limit stays spendable and the next message is held in its own spend period (begin). A session stopped mid-turn
-     * reports nothing, so that turn settles at the hold.
+     * reports nothing, so that turn settles at the hold. Only the cap's refusal (over) stops the session: a transient one (wait)
+     * leaves it alive and the hold is retried on a later tick, like begin's.
      */
-    turn(id: string, more = false): boolean {
+    turn(id: string, more = false): "taken" | "over" | "wait" {
       const r = row(id);
-      if (!r?.hold || r.profile !== "session") return true;
+      if (!r?.hold || r.profile !== "session") return "taken";
       const h = JSON.parse(r.hold) as Hold;
       const d = since(h, r);
-      if (!d || !settle(id, () => d)) return true;
+      if (!d || !settle(id, () => d)) return "taken";
       // A turn that cost nothing is the session going idle for good (the engine says so as it stops between turns), and an idle
       // session holds nothing until it is asked again (begin).
-      if (!more || !(d.cost || d.input || d.cached || d.output)) return true;
+      if (!more || !(d.cost || d.input || d.cached || d.output)) return "taken";
       try {
         take(id, h.who, h.model, usageOf(r));
-        return true;
+        return "taken";
       } catch (e) {
-        log("a session's next turn has no room under the spend limits: its job stops", { job: id, err: (e as Error).message });
-        return false;
+        // Only the cap itself (a 429 from take's 402) stops the session; a 503 is "for now", so its hold waits for a later tick.
+        const over = (e as { code?: string }).code === "over-cap";
+        if (over) pending.delete(id); else pending.set(id, { ...h, base: usageOf(r) });
+        log(over ? "a session's next turn has no room under the spend limits: its job stops" : "a session's next turn is held up for now: its hold is retried", { job: id, err: (e as Error).message });
+        return over ? "over" : "wait";
       }
     },
     /**
@@ -137,12 +145,16 @@ export function createMeter({ db, cfg, gateway, log, holdUsd = METERED_HOLD_USD 
       const r = row(id);
       if (!r || r.profile !== "session" || r.hold || !metered(String(r.engine ?? ""))) return "taken";
       const model = (() => { try { return String((JSON.parse(String(r.authority ?? "{}")) as { model?: unknown }).model ?? ""); } catch { return ""; } })();
+      // A turn whose hold a transient refusal delayed keeps the base it was first asked with, so the spend since then is settled.
+      const due = pending.get(id);
       try {
-        take(id, { runKey: `job:${id}`, agentId: String(r.agent ?? ""), runId: id, issueId: String(r.task ?? ""), perpetual: true }, model, usageOf(r));
+        take(id, due?.who ?? { runKey: `job:${id}`, agentId: String(r.agent ?? ""), runId: id, issueId: String(r.task ?? ""), perpetual: true }, due?.model ?? model, due?.base ?? usageOf(r));
+        pending.delete(id);
         return "taken";
       } catch (e) {
         // Only the cap itself (a 429 from take's 402) means the job should stop; a 503 is "for now" and settles on a retry.
         const over = (e as { code?: string }).code === "over-cap";
+        if (over) pending.delete(id);
         log(over ? "a session's next turn has no room under the spend limits: its job stops" : "a session's next turn is held up for now: the comment waits", { job: id, err: (e as Error).message });
         return over ? "over" : "wait";
       }
@@ -157,6 +169,7 @@ export function createMeter({ db, cfg, gateway, log, holdUsd = METERED_HOLD_USD 
     end(id: string) {
       const r = row(id);
       if (!r) return;
+      pending.delete(id);
       if (r.hold) settle(id, (h, rr) => (rr.log ? since(h, rr) : "zero"));
       // Whether or not a hold was left (a session's failed turn settled at its result), the vendor's own error decides a pause.
       // Only an engine that calls its vendor itself reports one: a gateway engine's vendor errors reach the gateway directly.

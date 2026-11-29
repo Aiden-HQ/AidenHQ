@@ -51,7 +51,7 @@ test("an idle session holds nothing: a turn's hold is taken at its start and set
   assert.equal(r.meter.begin("s1"), "taken");
   assert.equal(r.row()?.usd, full, "the new turn holds before it runs");
   r.cost(1);
-  assert.equal(r.meter.turn("s1", false), true);
+  assert.equal(r.meter.turn("s1", false), "taken");
   assert.equal(r.row(), null, "settled, and no hold stands while it sits idle");
   assert.deepEqual(r.holds()[0]!.settled, 1);
 });
@@ -60,10 +60,10 @@ test("a queued turn holds at once for the next turn; a message after midnight is
   const r = rig({ room: 12 });
   assert.equal(r.meter.begin("s1"), "taken");
   r.cost(1);
-  assert.equal(r.meter.turn("s1", true), true, "a turn is already queued: it holds for it");
+  assert.equal(r.meter.turn("s1", true), "taken", "a turn is already queued: it holds for it");
   assert.equal(r.row()?.usd, 11, "the next turn holds the rest of the day's room, not the whole hold");
   r.cost(2);
-  assert.equal(r.meter.turn("s1", false), true);
+  assert.equal(r.meter.turn("s1", false), "taken");
   assert.equal(r.row(), null);
 });
 
@@ -80,6 +80,24 @@ test("a transient hold (calls in flight) is a wait, not a stop: the session live
   r.busy(false);
   assert.equal(r.meter.begin("s1"), "taken", "the next ask holds once the in-flight call settles");
   assert.ok((r.row()?.usd ?? 0) > 0);
+});
+
+test("a queued turn whose hold is refused only for now waits, and its spend still settles at the retry", () => {
+  const r = rig({ room: 100 });
+  assert.equal(r.meter.begin("s1"), "taken");
+  r.cost(1);
+  // The queued turn's end lands while another call holds the rest: the turn settles, the next hold waits, the session lives.
+  r.busy(true);
+  assert.equal(r.meter.turn("s1", true), "wait", "only the cap stops a session at its turn's end");
+  assert.equal(r.row(), null, "the finished turn is settled; the queued turn's hold is not taken yet");
+  // A later tick retries it: it holds, and its base is the settled turn's, so a cost reported since then still reaches the ledger.
+  r.busy(false);
+  r.cost(2);
+  assert.equal(r.meter.begin("s1"), "taken", "the retry takes the queued turn's hold");
+  r.cost(3);
+  assert.equal(r.meter.turn("s1", false), "taken");
+  const settled = r.holds().map((h) => h.settled);
+  assert.deepEqual(settled, [1, 5], "the delayed turn's hold settled the 2+3 spent since the previous turn");
 });
 
 test("a gateway engine's session is not metered here", () => {
