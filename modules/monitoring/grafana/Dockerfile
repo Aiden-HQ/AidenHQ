@@ -8,9 +8,10 @@ RUN apk upgrade --no-cache
 # Fail the build unless the upgrade actually installed the fixed versions (openssl's runtime is libcrypto3/libssl3; this base
 # has no `openssl` package of its own): a stale apk index can let `apk upgrade` succeed while leaving the old packages, and the
 # base image's package DB is what the image-scan exception suppresses. `apk version -t` is apk's own version comparison.
+# `apk info -e -v` prints `<pkg>-<version>` on apk-tools 2 and 3 (3 prints the description for plain `-v`).
 RUN for p in zlib:1.4-r0 libcrypto3:3.5.9-r1 libssl3:3.5.9-r1; do \
       pkg="${p%%:*}" want="${p#*:}"; \
-      line="$(apk info -v "$pkg" 2>/dev/null | head -1)"; \
+      line="$(apk info -e -v "$pkg" 2>/dev/null)"; \
       have="${line#"${pkg}-"}"; \
       [ -n "$line" ] && [ "$have" != "$line" ] \
         || { echo "apk: $pkg is not installed" >&2; exit 1; }; \
