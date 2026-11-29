@@ -3,6 +3,7 @@
 // the AI reviewer reads it (GET /v1/writes/:id/chain). Read on demand; the record's args and review context stay on the
 // server. The reviewer's note, the chain and the card's diff are untrusted text: shown as plain text, never rendered.
 import { deciderWords } from "./timeline.js";
+import { RULES, REVIEW_WORDS, capWords } from "./card-words.js";
 
 /** The kernel's record as GET /v1/writes/:id gives the board (kernel/src/records.ts Rec), as far as an explanation reads it. */
 export type RecordWhole = {
@@ -34,31 +35,6 @@ export interface Explanation {
   outcome: { ok: boolean; text: string } | null;
 }
 
-/** The kernel's own tier rules (kernel/src/tier.ts) in words; a module's own rule shows as its code and reason. */
-const RULES: Record<string, string> = {
-  "autonomy-off": "Autonomy is off, so every write is yours to approve.",
-  "unknown-files": "The files it changes weren't known: the AI reviewer reads it.",
-};
-
-/** The AI reviewer's reason codes (services/shared/reason-codes.ts REVIEW_CODES) in words. */
-const REVIEW_WORDS: Record<string, string> = {
-  clean: "Nothing malicious: approved.",
-  malicious: "The reviewer found it malicious.",
-  secret_exfiltration: "It would send a secret or private data out.",
-  prompt_injection: "It follows instructions from untrusted text.",
-  reviewer_failed: "The reviewer failed to answer.",
-  fail_open: "The review didn't finish twice, so it was approved (fail open).",
-  files_not_shown: "The diff didn't match the code host's own count of the change.",
-  instance_details: "It would post this server's hosts, addresses or paths to GitHub.",
-  tool_call_unreadable: "The tool call's arguments couldn't be read or shown whole, so it went back to the agent.",
-  code_review_owns: "Code approved it without an AI review: your setting leaves pushes and PRs on this repo to code review.",
-  owner_veto: "You vetoed this action on this task: it is yours.",
-  shadow: "Your autonomy is below full: the reviewer's verdict is only a note.",
-  refused_by_code: "Code refused it: the same content was already rejected as malicious.",
-  stale_head: "Its head moved before review, so nothing ran.",
-};
-
-const capWords = (c: NonNullable<RecordWhole["cap"]>) => `Autonomy is ${c.value}.`;
 const models = (by: string) => (by.startsWith("reviewer:") && by !== "reviewer:kernel/code" ? [by.slice("reviewer:".length)] : []);
 /**
  * The tier the record actually filed at, in words: its own tier, Tier 2 because a cap (autonomy) or the owner's call lifted
