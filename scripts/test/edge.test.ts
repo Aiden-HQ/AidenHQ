@@ -8,7 +8,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { compile } from "../modules.ts";
-import { checkIngress, edgeConfig, hasFrontDoor, AUTH_PORT, GATE_PORT, GATE_SOCKET_URL, GATE_URL, TEST_LISTENER_ADDRESS, TEST_LISTENER_PORT } from "../edge.ts";
+import { checkCompiled, checkIngress, edgeConfig, hasFrontDoor, AUTH_PORT, GATE_PORT, GATE_SOCKET_URL, GATE_URL, TEST_LISTENER_ADDRESS, TEST_LISTENER_PORT } from "../edge.ts";
 
 const mods = join(dirname(fileURLToPath(import.meta.url)), "fixtures/mods");
 const TUNNEL = "6ff42ae2-765d-4adf-8112-31c55c1551ef";
@@ -131,7 +131,8 @@ test("setup's cloudflare domain: board, sign-in, My apps and the module door exa
   assert.ok(!hasFrontDoor(out.gate)); // no 8447 anywhere
   assert.ok(out.compose.services.gate.volumes.includes("${AIDENHQ_DATA_DIR:-./data}/previews:/previews:ro")); // the doors file
   const opts = { login: "password", exposure: "cloudflare", domain: "acme.com" };
-  checkIngress(out.cloudflared, opts);
+  checkCompiled(out.cloudflared, out.gate, "cloudflare"); // compile's and apply's own check
+  assert.deepEqual(edgeConfig(cf, [], [])!.gate.doors.reserved, ["apps", "board", "door", "signin"]); // door is setup's name, module or not
   // Exactly this shape: the domain's wildcard last, without Access, password, cloudflare; any other wildcard covers an exact host.
   const ing = out.cloudflared!.ingress;
   const swap = [...ing.slice(0, 2), ing[4], ing[2], ing[3], ing[5]];

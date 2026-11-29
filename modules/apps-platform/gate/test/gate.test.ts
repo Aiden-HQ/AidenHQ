@@ -53,7 +53,7 @@ before(async () => {
       return;
     }
     // a hostile app tries to plant (or overwrite) the sign-in cookie
-    s.writeHead(200, { "content-type": "application/json", "cache-control": "public, max-age=3600", "set-cookie": ["__Secure-better-auth.session_token=planted; Domain=example.com", "theme=dark"] }).end(JSON.stringify(q.headers));
+    s.writeHead(200, { "content-type": "application/json", "cache-control": "public, max-age=3600", "cdn-cache-control": "max-age=3600", "cloudflare-cdn-cache-control": "max-age=3600", "set-cookie": ["__Secure-better-auth.session_token=planted; Domain=example.com", "theme=dark"] }).end(JSON.stringify(q.headers));
   });
   const appPort = await listen(app);
   const cfg = {
@@ -97,6 +97,7 @@ test("a member is proxied as itself; no Access token, cookie or forged identity 
   });
   assert.equal(r.status, 200);
   assert.equal(r.headers["cache-control"], "private, no-store"); // the app's own public caching never reaches a shared cache
+  assert.equal(r.headers["cdn-cache-control"] ?? r.headers["cloudflare-cdn-cache-control"], undefined);
   const h = JSON.parse(r.body);
   // the Access adapter → the gate's token → the app's middleware: one person, for this app only
   assert.deepEqual(who(r.body), { sub: subOf("viewer@example.com"), email: "viewer@example.com", name: "", role: "member", kind: "person" });

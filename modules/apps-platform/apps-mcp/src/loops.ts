@@ -1,5 +1,5 @@
 import { failed, summary } from "./checks.js";
-import { NOTE, type Result } from "./deploy.js";
+import { NOTE, SAME_COMMIT, type Result } from "./deploy.js";
 import { remoteHead } from "./git.js";
 import type { Platform } from "./platform.js";
 import type { App } from "./registry.js";
@@ -95,7 +95,6 @@ async function watchRollback(p: Platform, app: App, last: Deploy, s: Streak, now
 }
 
 const paged = new Set<string>(); // app@sha already paged for a failure before anything started
-const REDEPLOY = "same-commit redeploy of"; // the incident a failed redeploy for the apps node's sign-in opens
 
 /** The most attempts at one commit while every one of them fails to build (one per poll, then it counts as deployed). */
 export const BUILD_ATTEMPTS = 3;
@@ -162,15 +161,20 @@ export async function reconcileTick(p: Platform, log: Log): Promise<void> {
   for (const app of all) {
     const last = p.store.lastDeploy(app.name);
     const sha = p.store.running(app.name);
-    if (!exposes(app) || app.host !== "local" || last?.status !== "healthy" || !sha || p.engine.locked(app) || !p.engine.deployed(app)) continue;
+    // A same-commit redeploy that never got running (a build or host error) is tried again, BUILD_ATTEMPTS in all; its prepare
+    // already rewrote the Compose file, so the anonymous comparison below can't tell it apart.
+    let built = 0;
+    for (const d of p.store.recentDeploys(app.name, BUILD_ATTEMPTS)) if (d.status === "build_failed" && d.sha === sha && d.detail.startsWith(SAME_COMMIT)) built++; else break;
+    const retry = built > 0 && built < BUILD_ATTEMPTS;
+    if (!exposes(app) || app.host !== "local" || !(last?.status === "healthy" || retry) || !sha || p.engine.locked(app) || !p.engine.deployed(app)) continue;
     const anonymous = Object.values<any>(p.engine.compose(app).services ?? {}).some((svc) => svc.environment?.AIDENHQ_ANONYMOUS);
-    if (anonymous === p.node()) continue;
-    const what = `${REDEPLOY} ${sha.slice(0, 8)} for the apps node's sign-in`;
+    if (!retry && anonymous === p.node()) continue;
+    const what = `${SAME_COMMIT} of ${sha.slice(0, 8)} for the apps node's sign-in`;
     let detail: string;
     try {
       const r = await p.engine.redeploy(app, { sha, by: "reconcile" });
       if (r.status === "healthy") {
-        if (p.store.openIncident(app.name)?.detail.startsWith(REDEPLOY)) p.store.closeIncident(app.name);
+        if (p.store.openIncident(app.name)?.detail.startsWith(SAME_COMMIT)) p.store.closeIncident(app.name);
         continue;
       }
       detail = `${what} ${r.status}${r.checks && failed(r.checks).length ? `: ${summary(r.checks)}` : ""}; its routes stay withheld until a deploy is healthy`;

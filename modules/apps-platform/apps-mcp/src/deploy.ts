@@ -56,6 +56,8 @@ export const TEARDOWN_FAILED = "teardown failed: it may still be serving";
 export const STOPPED_UNCONFIRMED = "stopped: its identity could not be confirmed";
 
 export const NOTE = "code only was redeployed; volumes and data were not restored";
+/** A same-commit redeploy's records start with this (loops.ts retries a build failure of one and names its incident). */
+export const SAME_COMMIT = "same-commit redeploy";
 /** Why a same-commit redeploy (redeploy) withholds the app's routes until it is recorded healthy. */
 export const ANONYMOUS_PENDING = "redeploying for the apps node's sign-in: its anonymous setting is unverified";
 
@@ -320,14 +322,16 @@ export function createEngine(d: Deps) {
     return exclusive(app, async () => {
       const running = d.store.running(app.name);
       if (!o.sha || running !== o.sha) throw new Error(`${app.name} runs ${running?.slice(0, 8) ?? "nothing"}, not ${o.sha.slice(0, 8)}`);
-      if (d.store.withhold(app.name, ANONYMOUS_PENDING)) await d.expose?.(app).catch(() => {});
+      // Every attempt re-reads the edge (a retry too): the hold, not an earlier sync, is what closes the routes.
+      d.store.withhold(app.name, ANONYMOUS_PENDING);
+      await d.expose?.(app).catch(() => {});
       const next = await apply(app, o.sha);
       const checks = next.built ? await verify(app, next.ok, next.declared) : undefined;
       if (next.ok && checks && failed(checks).length) Object.assign(next, { ok: false, err: summary(checks) });
       const r: Result = { sha: next.sha, status: next.ok ? "healthy" : next.built ? "failed" : "build_failed", images: next.images, ...(checks ? { checks } : {}) };
       // What is up now, in words generated here: a failed `up` may have left some of the old containers running.
       const up = next.ok ? "" : `; containers: ${(await containers(app).catch(() => [])).map((c) => `${String(c.Service).replace(/[^\w.-]/g, "").slice(0, 30)} ${String(c.State).replace(/\W/g, "").slice(0, 15)}`).join(", ") || "none"}; routes withheld`;
-      await record(app, r, o.by, `same-commit redeploy; ${next.ok ? summary(checks!) : (next.err ?? "not healthy")}${up}`);
+      await record(app, r, o.by, `${SAME_COMMIT}; ${next.ok ? summary(checks!) : (next.err ?? "not healthy")}${up}`);
       return r;
     });
   }

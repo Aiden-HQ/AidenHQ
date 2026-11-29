@@ -218,7 +218,7 @@ export function edgeConfig(settings: Obj, instanceApps: Obj[], moduleApps: Obj[]
   // App names that are this instance's own hosts under the doors' base (board, signin, apps, door): never an app door.
   if (doors?.doors) {
     const base = doors.doors.base;
-    const reserved = [...gateHosts.map(([h]) => h), ...portal.map((p) => p.hostname), ...Object.keys(doors.hosts)].filter((h) => h.endsWith(`.${base}`) && !h.slice(0, -base.length - 1).includes(".")).map((h) => h.slice(0, -base.length - 1));
+    const reserved = [...gateHosts.map(([h]) => h), ...portal.map((p) => p.hostname), ...Object.keys(doors.hosts), ...(domain ? [`door.${domain}`] : [])].filter((h) => h.endsWith(`.${base}`) && !h.slice(0, -base.length - 1).includes(".")).map((h) => h.slice(0, -base.length - 1));
     if (reserved.length) doors.doors.reserved = [...new Set(reserved)].sort();
   }
   const anyAud = gateHosts.some(([, h]) => h.aud);
@@ -390,21 +390,21 @@ export function checkIngress(cfg: Obj | undefined, { login = "access", exposure 
   if (portal.size === 1) bad("the board and the sign-in listener go together (both rules or neither)");
 }
 
+/** checkIngress with the login mode and doors base the compiled gate config has (compile, and apply's `check`). */
+export const checkCompiled = (cfg: Obj | undefined, gate: Obj | undefined, exposure: string) =>
+  checkIngress(cfg, { login: gate?.login === "password" ? "password" : "access", exposure, domain: typeof gate?.doors?.base === "string" ? gate.doors.base : "" });
+
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "check") {
   const file = process.argv[3] ?? "config/cloudflared.yml";
   if (!existsSync(file)) process.exit(0); // edge off
   // The login mode and doors base come from the gate's config beside it; anything unreadable means the strict (access) check.
-  let login = "access", exposure = "", domain = "";
+  let exposure = "", gate: Obj | undefined;
   try { exposure = readFileSync(join(dirname(file), "exposure"), "utf8").trim(); } catch {}
-  try {
-    const g = JSON.parse(readFileSync(join(dirname(file), "gate.json"), "utf8"));
-    login = g.login === "password" ? "password" : "access";
-    domain = typeof g.doors?.base === "string" ? g.doors.base : "";
-  } catch {}
+  try { gate = JSON.parse(readFileSync(join(dirname(file), "gate.json"), "utf8")); } catch {}
   try {
     // Loaded here only: setup.sh runs front-door.ts from a root copy that has no node_modules, and imports this file for DOOR_PORT.
     const { default: YAML } = await import("yaml");
-    checkIngress(YAML.parse(readFileSync(file, "utf8")), { login, exposure, domain });
+    checkCompiled(YAML.parse(readFileSync(file, "utf8")), gate, exposure);
   } catch (e) {
     console.error((e as Error).message);
     process.exit(1);

@@ -535,8 +535,8 @@ cf_provision() {
     cf tunnel --origincert "$cert" create --credentials-file /cf/tunnel.json "aidenhq-$U-$(head -c 3 /dev/urandom | od -An -tx1 | tr -d ' \n')" >&2 || die "cloudflared couldn't make the tunnel (above)"
     id="$(jq -r '.TunnelID // empty' "$CF_DIR/tunnel.json")"
     [[ "$id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || die "cloudflared made no tunnel credentials"
-    as_user mkdir -p -m 700 "$SECRETS"
-    write_user_file "$CF_CREDS" 600 < "$CF_DIR/tunnel.json"
+    as_user mkdir -p -m 700 "$SECRETS" || die "can't make $SECRETS"
+    write_user_file "$CF_CREDS" 600 < "$CF_DIR/tunnel.json" || die "can't keep the tunnel's credentials in $CF_CREDS (nothing was routed: run setup again)"
     say "Cloudflare: tunnel $id (its credentials are in the vault)"
   fi
   # board first: the name cloudflared reports proves the zone authorised is $CF_DOMAIN (a name outside it lands in that zone).
@@ -545,7 +545,7 @@ cf_provision() {
     printf '%s\n' "$out" | grep -qE "(^|[[:space:]])$(printf '%s' "$n.$CF_DOMAIN" | sed 's/[.*]/\\&/g') (which will route|is already configured)" \
       || die "Cloudflare routed $n.$CF_DOMAIN somewhere else: you authorised another domain. Remove what cloudflared made there ($(printf '%s' "$out" | tail -1)), then run setup again and pick $CF_DOMAIN"
   done
-  printf '%s %s %s\n' "$id" "$CF_DOMAIN" "${CF_NAMES[*]}" | write_user_file "$CF_ROUTED" 600
+  printf '%s %s %s\n' "$id" "$CF_DOMAIN" "${CF_NAMES[*]}" | write_user_file "$CF_ROUTED" 600 || die "can't write $CF_ROUTED"
   rm -rf "$CF_DIR"; trap - EXIT
   CF_TUNNEL="$id"
 }
