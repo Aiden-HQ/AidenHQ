@@ -196,10 +196,13 @@ The rules:
 - Updates are handled one at a time.
 - Each kept update commits its rows and its kernel event to an outbox in one transaction. The outbox drains to the
   kernel, so a crash never loses or double-fires an event.
-- Each chat keeps a durable checkpoint: the last ingested message id.
+- Each chat in one of the owner's chat lists keeps a durable checkpoint: the last ingested message id. Chats TDLib loads
+  that the owner is not in (a forward's origin, a link preview) get none.
 - On start, on reconnect, and on TDLib's gap signals (for example `updateChatLastMessage` with no message in a
   supergroup), the service reconciles each chat's history from its checkpoint.
-- If a chat can't be reconciled, the owner gets one notice.
+- A chat that answers "Can't access the chat" (left, removed, banned) loses its checkpoint, silently. Any other chat
+  that can't be reconciled after three tries is logged (`reconcile gave up`) and its checkpoint moves on; the owner
+  isn't told (owner, 2026-11-29: not worth an alert).
 - Edits, deletes and reactions that happened during an outage are best effort.
 
 **Backfill**
