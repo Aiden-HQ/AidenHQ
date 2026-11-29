@@ -108,13 +108,16 @@ if (opt("start")) {
 }
 
 // agent-browser and its Chrome get only what they need: never the job's tokens, keys or AidenHQ variables. Their profile,
-// caches, daemon socket and shared memory stay in a temp dir (the job's home and /dev/shm may be read-only). Chrome's own
-// sandbox is off: the job's jail is the sandbox, and nested namespaces aren't there. No version check (no call home).
+// caches, daemon socket and shared memory stay in a temp dir (the job's home and /dev/shm may be read-only). No version check
+// (no call home). Chrome's own sandbox: kept in a job box, where the box's gVisor jail gives each renderer its pid and user
+// namespace and a seccomp filter (the agent-base wrappers and ui-review launch it the same way); off only for the host's own
+// install, where a laptop's user namespace may refuse it and an unsandboxed Chrome is the host user's own choice.
+const inBox = !existsSync(join(DIR, "bin/agent-browser"));
 const home = mkdtempSync(join(tmpdir(), "aidenhq-browse-"));
 const env = {
   PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, XDG_RUNTIME_DIR: home, TMPDIR: home,
   ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k === "LANG" || k === "TZ" || k.startsWith("LC_"))),
-  AGENT_BROWSER_EXECUTABLE_PATH: CHROME, AGENT_BROWSER_ARGS: "--no-sandbox,--disable-dev-shm-usage,--disable-gpu",
+  AGENT_BROWSER_EXECUTABLE_PATH: CHROME, AGENT_BROWSER_ARGS: `${inBox ? "" : "--no-sandbox,"}--disable-dev-shm-usage,--disable-gpu`,
   AGENT_BROWSER_NO_VERSION_CHECK: "1", AGENT_BROWSER_DEFAULT_TIMEOUT: "30000",
 };
 const ab = (...a) => new Promise((ok, no) => execFile(AB, [...a, "--json"], { env, encoding: "utf8", maxBuffer: 64 << 20 }, (e, so) => {

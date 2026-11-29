@@ -41,6 +41,6 @@ granted applies to its jobs.
 
 ## Tools in the box
 
-The `aidenhq` command (`services/computer/images/engineer/bin/aidenhq`) calls the kernel with the job's token. Git writes
+The `aidenhq` command (`services/computer/images/agent-base/bin/aidenhq`) calls the kernel with the job's token. Git writes
 (`publish`, `merge`, `close`, `create-repo`, `apply`) are write records the kernel tiers; see
 [approvals.md](approvals.md).
