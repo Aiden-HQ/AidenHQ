@@ -221,8 +221,9 @@ and a domain, and every feature (module door, app doors) works there as in the o
   door and the wildcard go) and keeps `edge`: My apps and shared apps stay on the tunnel, and with `app_login: password`
   the new mode's own module door still opens.
 - `ops/setup.sh` writes `BOARD_LAN_HOSTS`, `BOARD_LAN_URL` (`https://board.<domain>`) and `AIDENHQ_ADMIN_URL`
-  (`https://signin.<domain>`). One-time links last 24 hours, as in public mode. The gate answers every proxied request
-  `Cache-Control: private, no-store`: Cloudflare caches by file extension and ignores cookies.
+  (`https://signin.<domain>`). One-time links last 24 hours, as in public mode. The gate makes every proxied answer
+  `Cache-Control: private` (the app's `public` and `s-maxage` dropped, its other directives kept) and drops `CDN-Cache-Control`
+  and `Cloudflare-CDN-Cache-Control`: Cloudflare caches by file extension and ignores cookies.
 - The admin listener believes `CF-Connecting-IP` (Cloudflare overwrites any client copy) only from the host's loopback,
   where cloudflared dials (a verified front-door secret names the address first; `cloudflarePeer`, `kernel/src/auth-rules.ts`).
   The address feeds the same limits as public mode's named address (lockout, bans); a request carrying it is never the

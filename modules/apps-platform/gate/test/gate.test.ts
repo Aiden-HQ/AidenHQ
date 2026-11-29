@@ -6,7 +6,7 @@ import { createServer, request } from "node:http";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createGate, mint, signingKey, subOf, verifyToken } from "../gate.ts";
+import { createGate, mint, privateCache, signingKey, subOf, verifyToken } from "../gate.ts";
 import { createIdentity } from "../../starter/aidenhq-identity.mjs";
 import { ensureIdentityKeys } from "../../../../scripts/identity.ts";
 
@@ -96,7 +96,10 @@ test("a member is proxied as itself; no Access token, cookie or forged identity 
     "x-aidenhq-identity": "forged.token.here",
   });
   assert.equal(r.status, 200);
-  assert.equal(r.headers["cache-control"], "private, no-store"); // the app's own public caching never reaches a shared cache
+  assert.equal(r.headers["cache-control"], "private, max-age=3600"); // the browser keeps it; no shared cache does
+  assert.equal(privateCache(undefined), "private");
+  assert.equal(privateCache("no-store"), "private, no-store");
+  assert.equal(privateCache("Public, s-maxage=600, max-age=60, immutable"), "private, max-age=60, immutable");
   assert.equal(r.headers["cdn-cache-control"] ?? r.headers["cloudflare-cdn-cache-control"], undefined);
   const h = JSON.parse(r.body);
   // the Access adapter → the gate's token → the app's middleware: one person, for this app only
