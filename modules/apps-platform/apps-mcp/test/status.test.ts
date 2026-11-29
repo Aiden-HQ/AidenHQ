@@ -148,7 +148,7 @@ describe("doors", () => {
   it("public: the sslip.io URL only after a verified handshake for that name; until then, why", async () => {
     const asked: string[][] = [];
     let ok = false;
-    const { p } = make({ doors: { base: "203-0-113-7.sslip.io", file: "/previews/doors.json", signin: "https://203.0.113.7:8446" } }, async (host: string, ip: string) => (asked.push([host, ip]), ok));
+    const { p } = make({ doors: { base: "203-0-113-7.sslip.io", file: "/previews/doors.json", signin: "https://203.0.113.7:8446" } }, async (host: string, ip?: string) => (asked.push([host, ip!]), ok));
     healthy(p, "notes");
     expect(await p.status(p.find("notes"))).toMatchObject({ url: undefined, unpublished: expect.stringMatching(/certificate.*Ask Aiden/) });
     await new Promise((r) => setTimeout(r, 0));
@@ -159,6 +159,22 @@ describe("doors", () => {
     await later.status(later.find("notes"));
     await new Promise((r) => setTimeout(r, 0));
     expect(await later.status(later.find("notes"))).toMatchObject({ url: "https://notes.203-0-113-7.sslip.io" });
+  });
+
+  it("a Cloudflare domain: the URL once the gate answers there; the instance's own names never get a door", async () => {
+    const asked: (string | undefined)[][] = [];
+    const gate = { doors: { base: "acme.com", file: "/previews/doors.json", reserved: ["notes"] }, signin: "https://signin.acme.com" };
+    const { p, dir } = make(gate, async (host, ip) => (asked.push([host, ip]), true));
+    healthy(p, "notes");
+    expect(await p.status(p.find("notes"))).toMatchObject({ url: undefined, unpublished: expect.stringMatching(/own addresses/) });
+    await p.syncEdge().catch(() => {});
+    expect(JSON.parse(readFileSync(join(dir, "doors.json"), "utf8"))).toEqual({});
+    const open = make({ doors: { ...gate.doors, reserved: [] }, signin: gate.signin }, async (host, ip) => (asked.push([host, ip]), true)).p;
+    healthy(open, "notes");
+    await open.status(open.find("notes"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(asked).toEqual([["notes.acme.com", undefined]]); // the gate's answer through the tunnel, not a handshake with an IP
+    expect(await open.status(open.find("notes"))).toMatchObject({ url: "https://notes.acme.com" });
   });
 });
 

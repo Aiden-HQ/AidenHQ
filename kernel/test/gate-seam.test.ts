@@ -25,7 +25,7 @@ const dir = mkdtempSync(join(tmpdir(), "gate-seam-"));
 const accountsFile = join(dir, "accounts.json");
 const apps = { crm: { host: "crm.example.com" }, wiki: { host: "wiki.example.com" } };
 let password = true;
-const gateInfo = () => ({ password, myAppsHost: MY, appHosts: Object.values(apps).map((a) => a.host), previews: true, apps, door: { base: "localhost", scheme: "http", port: 3130 } });
+const gateInfo = () => ({ password, myAppsHost: MY, appHosts: Object.values(apps).map((a) => a.host), previews: true, apps, door: { base: "localhost", scheme: "http", port: 3130, apps: [], reserved: [] } });
 const manifests = {};
 let accounts, signin, gate, app, gatePort = 0, authPort = 0;
 const seen = [];

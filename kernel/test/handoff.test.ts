@@ -4,7 +4,7 @@
 import { test, after, before, mock } from "node:test";
 import assert from "node:assert/strict";
 import { request } from "node:http";
-import { doorSource, openAccounts, AccountError } from "../src/accounts.ts";
+import { doorHost, doorSource, openAccounts, AccountError } from "../src/accounts.ts";
 import { createAdmin } from "../src/admin.ts";
 import { PASSWORD, authApiServer, jsonBrowser, reqWith, silent, stepListener, totp } from "./auth-helpers.ts";
 import { serve } from "./helpers.ts";
@@ -18,9 +18,9 @@ let accounts, steps, adminSrv, api;
 const apps = { "tok-apps": { kind: "module", module: "apps-platform" }, "tok-board": { kind: "module", module: "board" } };
 before(async () => {
   // An app door on loopback (docs/design/app-doors.md), as compile's gate.json names it.
-  accounts = await openAccounts({ dataDir: ":memory:", hosts: [HOST], adminUrl: `http://${HOST}`, edgeSecret: () => "", notify: () => {}, log: silent, gate: () => ({ password: true, appHosts: [], door: { base: "localhost", scheme: "http", port: 3130 }, moduleDoors: { "https://board.example.com:8447": "board.example.com" } }) });
+  accounts = await openAccounts({ dataDir: ":memory:", hosts: [HOST], adminUrl: `http://${HOST}`, edgeSecret: () => "", notify: () => {}, log: silent, gate: () => ({ password: true, appHosts: [], door: { base: "localhost", scheme: "http", port: 3130, apps: [], reserved: [] }, moduleDoors: { "https://board.example.com:8447": "board.example.com" } }) });
   steps = await stepListener(accounts);
-  adminSrv = await serve(createAdmin({ accounts, ownerMessage: async () => ({ task: { identifier: "WOR-1" } }), owner: async () => ({ status: 200, json: {} }), hosts: () => [HOST], origins: () => [`http://${HOST}`], frameOrigins: () => [], uiOrigins: () => ({ [BOARD]: "board" }), doorSource: () => doorSource({ door: { base: "localhost", scheme: "http", port: 3130 } }) }));
+  adminSrv = await serve(createAdmin({ accounts, ownerMessage: async () => ({ task: { identifier: "WOR-1" } }), owner: async () => ({ status: 200, json: {} }), hosts: () => [HOST], origins: () => [`http://${HOST}`], frameOrigins: () => [], uiOrigins: () => ({ [BOARD]: "board" }), doorSource: () => doorSource({ door: { base: "localhost", scheme: "http", port: 3130, apps: [], reserved: [] } }) }));
   api = await authApiServer(accounts, { whoami: async (t) => apps[t] });
 });
 after(() => { steps.close(); adminSrv.s.close(); api.close(); accounts.close(); });
@@ -159,4 +159,11 @@ test("the backplane: the board's key and a live session token, and nothing else,
   assert.equal((await api.post("/v1/apps/requests", { app: "crm" }, { authorization: "Bearer tok-board" })).status, 401);
   assert.equal((await api.post("/v1/apps/requests", { app: "crm" })).status, 401);
   assert.equal((await api.post("/v1/apps/requests", { app: "crm" }, { authorization: "Bearer tok-apps" })).status, 404); // past the door: no shared app "crm" here
+});
+
+test("an app door's code goes only to a name the doors file serves, never to one of the instance's own hosts", () => {
+  const g = { password: true, appHosts: [], door: { base: "acme.com", scheme: "https" as const, apps: ["crm", "board"], reserved: ["apps", "board", "door", "signin"] } };
+  assert.equal(doorHost(g, "https://crm.acme.com"), "crm.acme.com");
+  assert.equal(doorHost(g, "https://notes.acme.com"), undefined); // not served now
+  assert.equal(doorHost(g, "https://board.acme.com"), undefined); // the board's own host
 });

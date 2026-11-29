@@ -52,8 +52,11 @@ export interface GateInfo {
   previews?: boolean;
   /** The shared apps by name: their host and the registry's default role (share.default_role), if any. */
   apps?: Record<string, SharedApp>;
-  /** App doors (docs/design/app-doors.md): every exposed app at <name>.<base>, named by browsers with this scheme and port. */
-  door?: { base: string; scheme: "http" | "https"; port?: number };
+  /**
+   * App doors (docs/design/app-doors.md): every exposed app at <name>.<base>, named by browsers with this scheme and port.
+   * `apps`: the names apps-mcp's doors file serves now; `reserved`: names that are this instance's own hosts under the base.
+   */
+  door?: { base: string; scheme: "http" | "https"; port?: number; apps: string[]; reserved: string[] };
   /** The module door (docs/design/app-doors.md): its exact origin (the board's host on the door port) → the gate's host for it. */
   moduleDoors?: Record<string, string>;
   /** settings.edge.test_user: the one non-owner account an allowlisted agent may sign in as, for these shared apps only. */
@@ -62,10 +65,14 @@ export interface GateInfo {
   testListener?: { address: string; port: number };
 }
 
-export function readGate(file: string): GateInfo | undefined {
+/** `doorsFile`: apps-mcp's doors file as the host sees it (data/previews/doors.json); absent or unreadable = no app door. */
+export function readGate(file: string, doorsFile?: string): GateInfo | undefined {
   try {
-    const g = JSON.parse(readFileSync(file, "utf8")) as { login?: string; my_apps?: { host?: string }; hosts?: Record<string, { app?: string; default_role?: string; door?: unknown; origin?: unknown }>; previews?: unknown; doors?: { base?: unknown }; origin?: { scheme?: unknown; port?: unknown } };
-    const door = typeof g.doors?.base === "string" && g.doors.base ? { base: g.doors.base.toLowerCase(), scheme: g.origin?.scheme === "http" ? "http" as const : "https" as const, ...(Number.isInteger(g.origin?.port) ? { port: g.origin!.port as number } : {}) } : undefined;
+    const g = JSON.parse(readFileSync(file, "utf8")) as { login?: string; my_apps?: { host?: string }; hosts?: Record<string, { app?: string; default_role?: string; door?: unknown; origin?: unknown }>; previews?: unknown; doors?: { base?: unknown; reserved?: unknown }; origin?: { scheme?: unknown; port?: unknown } };
+    let doorApps: string[] = [];
+    try { doorApps = doorsFile ? Object.keys(JSON.parse(readFileSync(doorsFile, "utf8")) ?? {}) : []; } catch {}
+    const reserved = Array.isArray(g.doors?.reserved) ? g.doors.reserved.filter((r): r is string => typeof r === "string") : [];
+    const door = typeof g.doors?.base === "string" && g.doors.base ? { base: g.doors.base.toLowerCase(), scheme: g.origin?.scheme === "http" ? "http" as const : "https" as const, ...(Number.isInteger(g.origin?.port) ? { port: g.origin!.port as number } : {}), apps: doorApps, reserved } : undefined;
     // A module door is a door, not a shared app: never an app host or a shared app, only an origin a door handoff may name.
     const entries = Object.entries(g.hosts ?? {});
     const shared = entries.filter(([, h]) => h.door !== true);
@@ -99,8 +106,8 @@ export function isAppHost(g: GateInfo | undefined, host: string): boolean {
 
 /**
  * The app host a door origin names (the module door's exact origin, or `<scheme>://<name>.<base>[:<port>]`, exactly, as the
- * gate builds it), or undefined. Only
- * the name's shape is checked here; whether that app runs is the gate's to check, as for previews.
+ * gate builds it), or undefined. An app door's name must be one the doors file serves now and never one of the instance's
+ * own hosts (a domain's board, signin, apps, door): a code is only ever handed to a door the gate opens.
  */
 export function doorHost(g: GateInfo | undefined, origin: string): string | undefined {
   if (g?.moduleDoors && Object.hasOwn(g.moduleDoors, origin)) return g.moduleDoors[origin];
@@ -109,7 +116,7 @@ export function doorHost(g: GateInfo | undefined, origin: string): string | unde
   const prefix = `${d.scheme}://`, suffix = `.${d.base}${d.port ? `:${d.port}` : ""}`;
   if (!origin.startsWith(prefix) || !origin.endsWith(suffix)) return undefined;
   const name = origin.slice(prefix.length, origin.length - suffix.length);
-  return /^[a-z][a-z0-9-]{1,30}$/.test(name) ? `${name}.${d.base}` : undefined;
+  return /^[a-z][a-z0-9-]{1,30}$/.test(name) && d.apps.includes(name) && !d.reserved.includes(name) ? `${name}.${d.base}` : undefined;
 }
 
 /** Every door origin as CSP source expressions (`http://*.localhost:3130`, the module door's origin), or undefined without a door. */

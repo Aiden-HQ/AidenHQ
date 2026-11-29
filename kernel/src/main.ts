@@ -860,7 +860,7 @@ const adminOrigins = [...loopback.map((h) => `http://${h}`), ...(adminUrl ? [adm
 // The sign-in listener's own Host names (the gate calls it at 127.0.0.1:3129), and shared apps' config (scripts/edge.ts).
 const signinHosts = env("AIDENHQ_SIGNIN_HOSTS", "127.0.0.1:3129,localhost:3129").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
 const gateFile = path.join(configDir, "gate.json");
-const gateInfo = () => readGate(gateFile);
+const gateInfo = () => readGate(gateFile, path.join(dataDir, "previews", "doors.json")); // apps-mcp's doors file (compose.yaml)
 const accountLog = { info: (o: object, m: string) => log(m, o as never), warn: (o: object, m: string) => log(m, o as never), error: (o: object, m: string) => log(m, o as never) };
 // apps-mcp's internal API (the apps-platform module's service), with its internal token: a shared app's manifest.
 const appOwners = async (): Promise<string[]> => {

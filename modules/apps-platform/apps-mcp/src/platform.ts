@@ -20,7 +20,7 @@ import { agentSigner, forgedIdentity, IDENTITY_HEADER, memberScope } from "./ide
 import { readonlyPool, type WarehouseDeps } from "./sources.js";
 import { parseChecks, probeFailure, PROBE, withoutSamples, type Quality } from "./quality.js";
 import { previewApp } from "./previews.js";
-import { certificates, doorHost, doorIp, doorUrl, NO_DOOR, WAITING_FOR_NODE, NOT_SERVED, readDoor, tlsCheck, WAITING_FOR_CERTIFICATE, type TlsCheck } from "./doors.js";
+import { certificates, doorHost, doorIp, doorUrl, NO_DOOR, RESERVED_NAME, WAITING_FOR_NODE, WAITING_FOR_TUNNEL, NOT_SERVED, readDoor, tlsCheck, WAITING_FOR_CERTIFICATE, type TlsCheck } from "./doors.js";
 
 const run = promisify(execFile);
 
@@ -177,7 +177,8 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     // Written before any app's generated Compose file is read, so a withheld app's door closes even when a Compose file
     // elsewhere is unreadable (a throw below must not leave a withdrawn route up).
     try {
-      if (cfg.doorsFile) writeAtomic(cfg.doorsFile, `${JSON.stringify(Object.fromEntries(all.filter((a) => exposes(a) && a.host === "local" && store.publishable(a.name)).map((a) => [a.name, a.port])), null, 1)}\n`);
+      const reserved = readDoor(cfg.gateFile)?.reserved ?? [];
+      if (cfg.doorsFile) writeAtomic(cfg.doorsFile, `${JSON.stringify(Object.fromEntries(all.filter((a) => exposes(a) && a.host === "local" && store.publishable(a.name) && !reserved.includes(a.name)).map((a) => [a.name, a.port])), null, 1)}\n`);
     } catch (err) {
       log.warn({ err: String(err) }, "doors file not written");
     }
@@ -246,15 +247,17 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
   const certOk = certificates(cfg.tlsCheck ?? tlsCheck);
   /**
    * The gate's door for an exposed app without the node (doors.ts): its URL once it opens, else why not. Local: once the
-   * app is served (in the doors file). Public: once its certificate verifies too. Never a link that would only be refused.
+   * app is served (in the doors file). Public: once its certificate verifies too. A Cloudflare domain: once the gate answers
+   * there. Never a link that would only be refused.
    */
   const door = (app: App): { url?: string; unpublished?: string } => {
     if (nodeConfigured() && !nodeUp) return { unpublished: WAITING_FOR_NODE };
     const d = readDoor(cfg.gateFile);
     if (!d) return { unpublished: NO_DOOR };
+    if (d.reserved.includes(app.name)) return { unpublished: RESERVED_NAME };
     if (!(app.host === "local" && store.publishable(app.name))) return { unpublished: NOT_SERVED };
     const ip = doorIp(d.base);
-    if (d.scheme === "https" && !(ip && certOk(doorHost(d, app.name), ip))) return { unpublished: WAITING_FOR_CERTIFICATE };
+    if (d.scheme === "https" && !certOk(doorHost(d, app.name), ip)) return { unpublished: ip ? WAITING_FOR_CERTIFICATE : WAITING_FOR_TUNNEL };
     return { url: doorUrl(d, app.name) };
   };
   const url = (app: App): string | undefined => (app.share?.host ? `https://${app.share.host}` : (nodeUrl(app) ?? (exposes(app) ? door(app).url : undefined)));
