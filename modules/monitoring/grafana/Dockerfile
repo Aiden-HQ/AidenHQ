@@ -5,11 +5,21 @@ FROM grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f119
 # the v3.24 repositories. Kept as its own command: image-scan's apk exception matches this RUN's leading words exactly.
 USER root
 RUN apk upgrade --no-cache
-# Fail the build if the upgrade skipped a package the fixes ride on (openssl's runtime is libcrypto3/libssl3; this base has no
-# `openssl` package of its own).
-RUN for p in zlib libcrypto3 libssl3; do \
-      v="$(apk info -v "$p" 2>/dev/null | head -1)" && [ -n "$v" ] \
-        || { echo "apk: $p is not installed" >&2; exit 1; }; \
+# Fail the build unless the upgrade actually installed the fixed versions (openssl's runtime is libcrypto3/libssl3; this base
+# has no `openssl` package of its own): a stale apk index can let `apk upgrade` succeed while leaving the old packages, and the
+# base image's package DB is what the image-scan exception suppresses. `apk version -t` is apk's own version comparison.
+RUN for p in zlib:1.4-r0 libcrypto3:3.5.9-r1 libssl3:3.5.9-r1; do \
+      pkg="${p%%:*}" want="${p#*:}"; \
+      line="$(apk info -v "$pkg" 2>/dev/null | head -1)"; \
+      have="${line#"${pkg}-"}"; \
+      [ -n "$line" ] && [ "$have" != "$line" ] \
+        || { echo "apk: $pkg is not installed" >&2; exit 1; }; \
+      cmp="$(apk version -t "$have" "$want" 2>/dev/null)"; \
+      case "$cmp" in \
+        "="|">") ;; \
+        "<") echo "apk: $pkg $have is older than the fixed $want" >&2; exit 1 ;; \
+        *) echo "apk: cannot compare $pkg $have with $want" >&2; exit 1 ;; \
+      esac; \
     done
 # Back to the image's own identity, grafana (uid 472, gid 0), as the upstream Dockerfile's final USER 472.
 USER 472
