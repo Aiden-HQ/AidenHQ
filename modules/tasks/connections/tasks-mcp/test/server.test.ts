@@ -421,6 +421,8 @@ test("fleet_catalog's library section lists recipes first with what is connected
   assert.deepEqual(library.recipes, ["pr-digest (official): PRs waiting on you.", "chaser@library (community): untrusted: read it by id [connect google first]"]);
   assert.equal(library.modules, "hiring");
   assert.deepEqual(parse(await call("fleet_catalog", { section: "library", query: "github" })).out.library.recipes, ["pr-digest (official): PRs waiting on you."]);
+  assert.deepEqual(parse(await call("fleet_catalog", { section: "library", query: "someone" })).out.library.recipes, ["chaser@library (community): untrusted: read it by id [connect google first]"]);
+  assert.deepEqual(parse(await call("fleet_catalog", { section: "library", query: "3 prs" })).out.library.recipes, ["pr-digest (official): PRs waiting on you."]);
   const digest = parse(await call("fleet_catalog", { section: "library", id: "pr-digest" })).out.library;
   assert.deepEqual([digest.sample, digest.needs, digest.untrusted], ["3 PRs need you.", [{ module: "github", optional: false, connected: true }], undefined]);
   const chaser = parse(await call("fleet_catalog", { section: "library", id: "chaser@library" })).out.library;

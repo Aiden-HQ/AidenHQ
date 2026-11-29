@@ -2118,10 +2118,10 @@ function libraryOf(rows: Json[], query = "", id = ""): Json {
     };
   }
   const q = query.trim().toLowerCase();
-  const hit = (r: Json) => !q || [r.id, r.name, r.kind, r.description, ...needsOf(r).flatMap((n) => [n.module, n.title])].some((v) => String(v ?? "").toLowerCase().includes(q));
+  const hit = (r: Json) => !q || [r.id, r.name, r.kind, r.description, r.author, r.sample, ...needsOf(r).flatMap((n) => [n.module, n.title])].some((v) => String(v ?? "").toLowerCase().includes(q));
   const line = (r: Json) => {
     const missing = needsOf(r).filter((n) => !n.optional && !n.connected).map((n) => n.module);
-    const about = foreign(r) ? "untrusted: read it by id" : String(r.description ?? "").split("\n")[0].slice(0, 100);
+    const about = foreign(r) ? "untrusted: read it by id" : String(r.description ?? "").split("\n")[0]?.slice(0, 100) ?? "";
     return `${r.id} (${r.tier}): ${about}${missing.length ? ` [connect ${missing.join(", ")} first]` : ""}${r.installed ? " [installed]" : ""}`;
   };
   const matched = rows.filter(hit);
