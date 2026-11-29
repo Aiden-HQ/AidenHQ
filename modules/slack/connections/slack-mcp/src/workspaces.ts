@@ -13,7 +13,7 @@ import type { Logger } from "pino";
 import { needsOwner, signedIn } from "./vendor/needs.js";
 import { AuthError, oauth, SignInError, type Auth, type AuthStatus, type OAuthOptions, type SignInFlow, type StoredToken, type TokenStore } from "./vendor/oauth.js";
 import { createVendorProxy, type Hooks, type VendorProxy } from "./vendor/proxy.js";
-import { TOOL_SCOPES } from "./slack.js";
+import { SUMMON_SCOPES, TOOL_SCOPES } from "./slack.js";
 
 export interface Workspace extends StoredToken {
   team_id: string;
@@ -372,7 +372,8 @@ export function workspaces(o: WorkspacesOptions) {
           cause: "scope",
           scope,
           account: id,
-          detail: `The Slack sign-in for ${label(id)} is missing ${scope}, so Slack doesn't serve ${name}; add ${scope} to the app's User Token Scopes and Connect again, or connect with the advanced tier, which includes it.`,
+          // The advanced tier pre-selects only chat:write and reactions:write (SUMMON_SCOPES): it is the alternative just for those.
+          detail: `The Slack sign-in for ${label(id)} is missing ${scope}, so Slack doesn't serve ${name}; add ${scope} to the app's User Token Scopes and Connect again${SUMMON_SCOPES.includes(scope) ? ", or connect with the advanced tier, which includes it" : ""}.`,
         });
       }
       if (!scope) return refusal(`Slack (${label(id)}) doesn't serve ${name} for this sign-in: its user token scopes don't grant the capability ${name} needs; add that scope to the app's User Token Scopes and Connect again.`);
