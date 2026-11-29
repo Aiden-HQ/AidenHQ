@@ -255,18 +255,26 @@ export function AgentHandbook({ agentKey, onSignIn }: { agentKey: string; onSign
   const [data, setData] = useState<HandbookData | null>(null);
   const [error, setError] = useState("");
   const [sub, setSub] = useState<(typeof SUBS)[number][0]>("edit");
-  // Read again each time the editor opens: it starts from this text, and a change that applied since would be written over.
+  // Read again each time the editor opens, and mount it only on that read: it starts from this text, and a change that
+  // applied since would be written over. A failed re-read keeps the text already shown.
+  const [fresh, setFresh] = useState(false);
   useEffect(() => {
-    void api.handbook(agentKey).then(setData, (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)));
+    let stale = false;
+    if (sub === "edit") setFresh(false);
+    void api.handbook(agentKey).then(
+      (d) => stale || (setData(d), setError(""), setFresh(true)),
+      (e) => stale || (e instanceof SignInRequired ? onSignIn() : (setFresh(true), setError((e as Error).message))),
+    );
+    return () => void (stale = true);
   }, [agentKey, onSignIn, sub]);
-  if (error) return <p className="fleet-empty">Couldn't load the handbook: {error}</p>;
+  if (error && !data) return <p className="fleet-empty">Couldn't load the handbook: {error}</p>;
   if (!data) return <SkeletonLines lines={5} />;
   return (
     <ChangesScope onSignIn={onSignIn}>
       <div className="hb-subs">
         <Segmented label="Handbook" options={SUBS} value={sub} onChange={setSub} />
       </div>
-      {sub === "edit" && <Edit key={`${data.rules}\0${data.main.text}`} agentKey={agentKey} data={data} />}
+      {sub === "edit" && (fresh ? <Edit agentKey={agentKey} data={data} /> : <SkeletonLines lines={5} />)}
       {sub === "reads" && <Reads data={data} />}
       {sub === "memory" && <Memory agentKey={agentKey} onSignIn={onSignIn} />}
       {sub === "history" && <History agentKey={agentKey} data={data} onSignIn={onSignIn} />}
