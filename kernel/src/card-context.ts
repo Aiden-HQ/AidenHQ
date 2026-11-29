@@ -52,8 +52,9 @@ export function createCardContext({ owner, now = Date.now }: { owner: Api; now?:
     if (hit && now() - hit.at < TTL_MS) return slow(hit.read);
     const fresh = issue(task).then(async (t) => {
       const p = await requestParts(t, issue);
-      const rolling = String(t.description ?? "").startsWith(ROLLING_CHAT);
-      return { task_title: p.title, asked: !rolling && (p.text || p.parent) ? { text: p.text, ...(p.parent ? { from: p.parent.text } : {}) } : null };
+      // The daily chat's own description is no one's request (the owner's words are its comments): left out, as a task's text or a parent's.
+      const text = p.text.startsWith(ROLLING_CHAT) ? "" : p.text, from = p.parent && !p.parent.text.startsWith(ROLLING_CHAT) ? p.parent.text : "";
+      return { task_title: p.title, asked: text || from ? { text, ...(from ? { from } : {}) } : null };
     }).catch((): Read => ({ task_title: "", asked: null }));
     if (cache.size > 500) for (const [k, v] of cache) if (now() - v.at >= TTL_MS) cache.delete(k);
     cache.set(task, { at: now(), read: fresh });
