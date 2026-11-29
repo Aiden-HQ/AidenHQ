@@ -10,8 +10,10 @@ FROM caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b
 USER root
 RUN apk upgrade --no-cache
 # Fail the build if one of the upgraded packages is missing, rather than shipping an image the scan cannot clear.
+# `apk info -e` is the presence check (exit 0 when installed, non-zero when not): plain `apk info -v` prints the
+# description on apk-tools 3, so it reads non-empty even for a missing package. No version is required here.
 RUN for p in zlib libcrypto3 libssl3; do \
-      v="$(apk info -v "$p" 2>/dev/null | head -1)" && [ -n "$v" ] \
+      apk info -e "$p" >/dev/null 2>&1 \
         || { echo "apk: $p is not installed" >&2; exit 1; }; \
     done
 # The image names no user; the runtime (services/caddy in the compose file) runs it as 1000:100. End non-root anyway.
