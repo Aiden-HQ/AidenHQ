@@ -108,7 +108,9 @@ connections:
       read: [ slack_owner, slack_channel_context ]
       # slack_post: filed as slack.post; granted per agent.
       write: [ slack_post, channel_memory ]
-# Every agent post is a kernel record the AI reviewer reads first; a channel outside slack_post_channels is the owner's too.
+# Every agent post is a kernel record the AI reviewer reads first; a destination outside slack_post_channels is raised on
+# the card (a plan's Tier 2 raise is the AI reviewer's: kernel/src/tier.ts computeTier), and a DM always is, since the setting
+# lists channels only.
 writes:
   post:
     args: schemas/post.json
@@ -157,7 +159,7 @@ settings:
     pattern: '^[a-z][a-z0-9-]{0,63}$'
     writers: [ owner ]
   # Slack channel ids agents may post to at the AI reviewer's word (an agent still needs slack_post granted); any other
-  # channel needs the owner's approval too.
+  # destination, a DM included, is raised on its card. Channel ids only: a DM is never listed here.
   slack_post_channels:
     title: Channels agents may post to
     default: []

@@ -1,7 +1,8 @@
 // slack.post (module.yaml writes.post), the executor side: an agent's slack_post call is a kernel record. plan names
-// the agent (from the kernel's requester, never the args) and raises a channel outside the slack_post_channels setting to the
-// owner (Tier 2); the AI reviewer reads every post first (floor 1). execute posts it from the instance's bot, headed with the
-// agent's name as an AI agent. Never as the owner: only the bot token is used.
+// the agent (from the kernel's requester, never the args) and raises a destination outside the slack_post_channels setting
+// (Tier 2 on its merits; the kernel's computeTier reads a plan's raise as the AI reviewer's, so the raise is shown on the card,
+// never a tap). A DM is always outside it, because the setting lists channels. execute posts from the instance's bot, headed
+// with the agent's name as an AI agent. Never as the owner: only the bot token is used.
 import { createHash } from "node:crypto";
 import type { Executor } from "./aidenhq-sdk/executor.js";
 import { bindings } from "./bind.js";
@@ -33,17 +34,36 @@ async function openDm(botToken: string, userId: string): Promise<string> {
   return r.channel.id;
 }
 
-/** Slack's two refusals that can mean "not a member"; conversations.info tells a private channel from a missing one. */
+/** conversations.info: the channel's shape, and for a DM the user it is with. No channel data, no answer. */
+type Info = { ok?: boolean; channel?: { is_private?: boolean; is_group?: boolean; user?: string } };
+async function channelInfo(botToken: string, channel: string): Promise<Info> {
+  return (await fetch(`https://slack.com/api/conversations.info?${new URLSearchParams({ channel })}`, {
+    headers: { authorization: `Bearer ${botToken}` },
+  }).then((res) => res.json()).catch(() => ({}))) as Info;
+}
+
+/** The user a DM conversation is with, when Slack reports it: what the card names beside the opaque `D…` id. */
+async function dmUser(botToken: string, conversationId: string): Promise<string | undefined> {
+  const user = (await channelInfo(botToken, conversationId)).channel?.user;
+  return typeof user === "string" && /^U[A-Z0-9]{6,}$/.test(user) ? user : undefined;
+}
+
+/**
+ * Slack's two refusals that can mean "not a member". `not_in_channel` is one. `channel_not_found` is one only when
+ * conversations.info shows a private channel, or shows nothing: `groups:read` lists private channels only when the app is a
+ * member, so a channel the bot hasn't joined answers channel_not_found there too. A public channel the bot can see is really
+ * missing, and keeps the plain refusal.
+ */
 const MEMBERSHIP_ERRORS = new Set(["channel_not_found", "not_in_channel"]);
 async function membershipError(botToken: string, channel: string, error: string): Promise<string | undefined> {
   if (!MEMBERSHIP_ERRORS.has(error)) return undefined;
-  let isPrivate = false;
-  const r = (await fetch(`https://slack.com/api/conversations.info?${new URLSearchParams({ channel })}`, {
-    headers: { authorization: `Bearer ${botToken}` },
-  }).then((res) => res.json()).catch(() => ({}))) as { ok?: boolean; channel?: { is_private?: boolean; is_group?: boolean } };
-  if (r.ok && (r.channel?.is_private || r.channel?.is_group)) isPrivate = true;
-  if (!isPrivate && error === "channel_not_found") return undefined;
-  return `Slack refused the post: the bot is not a member of ${isPrivate ? "private " : ""}channel ${channel}; invite it to the channel first`;
+  const r = await channelInfo(botToken, channel);
+  const priv = Boolean(r.ok && (r.channel?.is_private || r.channel?.is_group));
+  if (priv || error === "not_in_channel")
+    return `Slack refused the post: the bot is not a member of ${priv ? "private " : ""}channel ${channel}; invite it to the channel first`;
+  if (!r.ok)
+    return `Slack refused the post: the bot can't see channel ${channel}: it may not exist, or the bot isn't a member of it; invite the bot to the channel first`;
+  return undefined;
 }
 
 /** Posts as the labelled bot; the channel list is the kernel's tier (plan), not a refusal here. */
@@ -98,20 +118,29 @@ export function poster(store: Store, cfg: PostConfig): Executor {
   return {
     async plan(req) {
       const args = normalise(req.args, String(req.requester?.name ?? ""));
-      // A user id is not a conversation: open (or reuse) the bot's DM with them and record the D id the post goes to.
+      // A DM's D id is opaque, so the card names the person too: the user id the call gave, or the one Slack reports for the DM.
+      let dmTo: string | undefined;
       if (args.channel.startsWith("U")) {
         if (!cfg.botToken) throw new Error("no Slack bot is configured on this instance");
-        args.channel = await openDm(cfg.botToken, args.channel);
+        // A user id is not a conversation: open (or reuse) the bot's DM with them and record the D id the post goes to.
+        dmTo = args.channel;
+        args.channel = await openDm(cfg.botToken, dmTo);
+      } else if (args.channel.startsWith("D") && cfg.botToken) {
+        dmTo = await dmUser(cfg.botToken, args.channel);
       }
-      // A channel bound to this agent is its own: the reviewer reads the post, the owner isn't asked about the channel again.
+      // A channel bound to this agent is its own: the reviewer reads the post, and the card doesn't mark it as outside.
       const b = bindings(store).get(args.channel);
       const own = !!b && typeof req.requester?.key === "string" && req.requester.key !== "" && b.agent === req.requester.key;
       const outside = !cfg.allowed.has(args.channel) && !own;
+      const dm = args.channel.startsWith("D");
+      const where = dm
+        ? `the bot's DM${dmTo ? ` with Slack user ${dmTo}` : ""} (conversation ${args.channel})${args.thread_ts ? ", in a thread" : ""}`
+        : args.thread_ts ? `a thread in ${args.channel}` : args.channel;
       return {
         args,
         targets: { channel: args.channel, ...(args.thread_ts ? { thread_ts: args.thread_ts } : {}) },
-        ...(outside ? { raise: { tier: 2 as const, rule: "slack-channel-not-allowed", reason: `channel ${args.channel} isn't in the slack_post_channels setting` } } : {}),
-        card: { where: args.thread_ts ? `a thread in ${args.channel}` : args.channel },
+        ...(outside ? { raise: { tier: 2 as const, rule: "slack-channel-not-allowed", reason: `${dm ? "DM" : "channel"} ${args.channel} isn't in the slack_post_channels setting` } } : {}),
+        card: { where },
       };
     },
     async execute(rec) {
