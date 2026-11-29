@@ -345,8 +345,10 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     for (const ident of new Set(on.match(TASK_REF) ?? [])) {
       const id = (q("SELECT task FROM task_facts_seen WHERE identifier = ?").get(ident) as { task: string } | undefined)?.task;
       if (!id || id === task) continue;
-      const s = q("SELECT json_extract(data, '$.to') AS to_, seq FROM facts WHERE subject = ? AND type = 'task.status_changed' ORDER BY seq DESC LIMIT 1").get(`task:${id}`) as { to_?: string; seq: number } | undefined;
-      if (s && CLOSED.has(String(s.to_)) && s.seq > since) return `${ident} closed (${s.to_})`;
+      // Any closure after the wait counts, not only the latest status: a task that closed and was reopened between two settle
+      // passes still closed, and the reopen leaves the newest fact reading `todo`. Read the newest closure only for its `to`.
+      const s = q("SELECT json_extract(data, '$.to') AS to_, seq FROM facts WHERE subject = ? AND type = 'task.status_changed' AND json_extract(data, '$.to') IN ('done', 'cancelled') AND seq > ? ORDER BY seq DESC LIMIT 1").get(`task:${id}`, since) as { to_?: string; seq: number } | undefined;
+      if (s) return `${ident} closed (${s.to_})`;
     }
     // Deploy facts are the product repo's alone (generations.ts), so a bare #12 can only mean its PR 12.
     const deployed = (where: string, arg: string) => q(`SELECT subject, json_extract(data, '$.generation') AS g FROM facts WHERE type = 'pr.deployed' AND seq > ? AND ${where} ORDER BY seq LIMIT 1`).get(since, arg) as { subject: string; g: unknown } | undefined;

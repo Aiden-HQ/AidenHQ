@@ -1218,6 +1218,22 @@ test("a wait whose `on` names a task is due once that task closes after the wait
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => [r.task, r.cause]), [["t1", "wait: ACME-9 closed (done). You waited: the fix lands"]]);
 });
 
+test("a wait is due for a task that closed and was reopened between settle passes", async (t) => {
+  const w = world(t);
+  const seen = w.db.prepare("INSERT INTO task_facts_seen (task, identifier, status, at) VALUES (?, ?, ?, 0) ON CONFLICT(task) DO UPDATE SET identifier = excluded.identifier");
+  seen.run("t9", "ACME-9", "todo");
+  w.tick(MIN);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "ACME-9 closes" });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "ACME-9 is open: not due");
+  // Both happen before the next pass: the newest status fact is the reopen, the closure is still there behind it.
+  w.tick(MIN);
+  w.add("task.status_changed", "task:t9", "t9", { from: "todo", to: "done" });
+  w.add("task.status_changed", "task:t9", "t9", { from: "done", to: "todo" });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => [r.task, r.cause]), [["t1", "wait: ACME-9 closed (done). You waited: the fix lands"]]);
+});
+
 test("a wait naming a PR or its merge commit is due when a good generation carries it", async (t) => {
   const w = world(t);
   const sha = "0123456789abcdef0123456789abcdef01234567";
