@@ -470,16 +470,17 @@ async function findByMarker(marker: string, statuses = OPEN_STATUSES) {
 /** A task's own and merged source markers, as the board writes them. */
 const SOURCE_MARKER = /<!-- (?:merged-)?source:[^>]*-->/g;
 
+/** A duplicate's source markers in the form a survivor records another task's: `merged-source:`, as the board's merge writes. */
+const mergedSourcesOf = (from: Json) => [...new Set((String(from.description ?? "").match(SOURCE_MARKER) ?? []).map((m) => m.replace(/^<!-- source:/, "<!-- merged-source:")))];
+
 /**
  * A duplicate's source carries onto the survivor the way the board's merge carries a merged task's: as `merged-source:`, so a
  * later answer in that conversation still finds the open task (findByMarker reads both).
  */
-async function carryMergedSource(from: Json, into: Json) {
-  const carried = (String(from.description ?? "").match(SOURCE_MARKER) ?? []).map((m) => m.replace(/^<!-- source:/, "<!-- merged-source:"));
-  if (!carried.length) return;
+async function carryMergedSource(carried: string[], into: Json) {
   const full = await api("GET", `/api/issues/${issueRef(into.id)}`);
   const have = new Set(String(full.description ?? "").match(SOURCE_MARKER) ?? []);
-  const add = [...new Set(carried)].filter((m) => !have.has(m));
+  const add = carried.filter((m) => !have.has(m));
   if (!add.length) return;
   await api("PATCH", `/api/issues/${issueRef(into.id)}`, { description: `${String(full.description ?? "").trimEnd()}\n\n${add.join("\n")}` });
 }
@@ -2085,11 +2086,13 @@ const TOOLS: Record<string, Tool> = {
       const t = issue ? await requireHeld(issue) : await api("GET", `/api/issues/${issueRef(CURRENT())}`);
       await closablePart(t);
       if (duplicate_of) {
-        // The survivor's source is written on it, so it takes the same authority as any task this caller changes.
-        const survivor = await requireHeld(String(duplicate_of));
+        const survivor = await readIfExists(String(duplicate_of));
+        if (!survivor?.id) throw new Error(`unknown task ${duplicate_of} to keep as the duplicate's survivor`);
         if (survivor.id === t.id) throw new Error("a task cannot duplicate itself");
         if (["done", "cancelled"].includes(String(survivor.status))) throw new Error(`${survivor.identifier ?? survivor.id} is ${survivor.status}: a duplicate points at the open task that keeps the ask`);
-        await carryMergedSource(t, survivor);
+        // Only the path that writes the survivor's description needs the caller to hold it; a marker-less duplicate writes nothing.
+        const carried = mergedSourcesOf(t);
+        if (carried.length) await carryMergedSource(carried, await requireHeld(String(duplicate_of)));
       }
       const leading = await postLeadingParts(target, comment);
       return brief(await patchIssue(target, { status: "cancelled", comment: leading, ...(issue && ownerHeld(t) ? { labelIds: await withAutoClosed(t) } : {}) }));

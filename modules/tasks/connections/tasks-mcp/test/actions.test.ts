@@ -15,6 +15,7 @@ function world({ me: meExtra = {} } = {}) {
     sibling: { id: "sibling", identifier: "WOR-7", title: "Child of mine by parent only", status: "in_progress", assigneeAgentId: "eng", parentId: "cur", createdByAgentId: "boss" },
     alien: { id: "alien", identifier: "WOR-6", title: "Not mine", status: "in_progress", assigneeAgentId: "eng", createdByAgentId: "boss" },
     dup: { id: "dup", identifier: "WOR-8", title: "Duplicate", status: "in_progress", assigneeAgentId: "me", description: "Ask\n\n<!-- source:slack:C1:111 -->" },
+    plain: { id: "plain", identifier: "WOR-11", title: "Plain duplicate", status: "in_progress", assigneeAgentId: "me" },
     keep: { id: "keep", identifier: "WOR-10", title: "Fuller", status: "in_progress", assigneeUserId: "u1", description: "Fuller ask\n\n<!-- source:gmail:t1 -->" },
   };
   const byRef = (r) => Object.values(tasks).find((t) => t.id === r || t.identifier === r);
@@ -70,6 +71,12 @@ test("task_cancel refuses to carry a duplicate's source onto another agent's sur
   const r = parse(await call("task_cancel", { issue: "WOR-8", duplicate_of: "WOR-6", comment: "Duplicate of WOR-6" }));
   assert.match(r.error, /neither assigned to you nor one you delegated/);
   assert.deepEqual(writes, [], "nothing is written on the task the caller does not hold");
+});
+
+test("task_cancel still cancels a marker-less duplicate of another agent's task", async () => {
+  const { call, writes } = world();
+  parse(await call("task_cancel", { issue: "WOR-11", duplicate_of: "WOR-6", comment: "Duplicate of WOR-6" }));
+  assert.deepEqual(writes, [["PATCH", "plain", { status: "cancelled", comment: "Duplicate of WOR-6" }]], "nothing needs the survivor's authority when there is no marker to carry");
 });
 
 test("task_cancel on a duplicate carries its source markers onto the survivor first", async () => {
