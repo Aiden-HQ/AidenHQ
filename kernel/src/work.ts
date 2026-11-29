@@ -269,7 +269,7 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
       const w = rows(`SELECT COUNT(*) AS n, MIN(at) AS oldest FROM wakes WHERE ${startable}`, t, t)[0]!;
       const oldest = w.n ? rows(`SELECT cause FROM wakes WHERE ${startable} AND at = ? LIMIT 1`, t, t, w.oldest)[0] : undefined;
       const waiting = { count: w.n as number, oldest_at: w.n ? iso(w.oldest) : null, oldest_cause: (oldest?.cause as string | undefined) ?? null };
-      const last_started_at = iso(rows("SELECT MAX(at) AS at FROM jobs WHERE state != 'admitted'")[0]?.at);
+      const last_started_at = iso(rows("SELECT MAX(at) AS at FROM jobs WHERE state != 'admitted' AND pid > 0")[0]?.at);
       return { running, capacity: capacity(), recent, latest: [...latest].slice(0, 200).map(([task, state]) => ({ task, state })), queued, parked, failing, waiting, last_started_at };
     },
     metrics(now = Date.now()) {

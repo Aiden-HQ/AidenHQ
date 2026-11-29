@@ -1170,6 +1170,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         }
       } finally { clearTimeout(timer); }
     };
+    const hungUp = new Error("the caller hung up");
     try {
       // A transient refusal (rate limit, "high demand" 502, a reset) is retried with backoff before any byte reaches the caller;
       // an answer that failed before any output (incomplete, nothing sent yet) once, when its error is transient.
@@ -1200,7 +1201,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         const failed = peeked?.failed;
         if (up?.status === 429 || (failed && RATE_LIMITED.test(failed.reason))) cool(body.model, up?.headers.get("retry-after") ?? null);
         const transient = err ? !["ECONNREFUSED", "ENOTFOUND"].includes(String(((err as Error).cause as { code?: string } | undefined)?.code)) : failed ? (failed.transient || classified?.kind === "unavailable") && !rerun : RETRY_STATUS.has(up.status) || classified?.kind === "unavailable";
-        if (!transient || n >= retryDelaysMs.length) { if (err) throw err; break; }
+        // A caller that hung up gets no new attempt (a vendor call nobody reads): this answer is the call's.
+        if (!transient || n >= retryDelaysMs.length || res.destroyed) { if (err) throw err; break; }
         if (failed) {
           // The re-run is cap-checked and sized like a new call, in the call's own periods, with the discarded attempt's cost
           // counted (refused: this attempt goes to the caller and settles on the call's own row). The discarded attempt keeps
@@ -1235,8 +1237,11 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
           more += ms;
           await new Promise((r) => setTimeout(r, ms));
         }
+        // Nor one who hung up during the wait: the failed attempt is settled (its own row, when it ran) and nothing more is sent.
+        if (res.destroyed) throw hungUp;
       }
     } catch (e) {
+      if (e === hungUp) { settle("upstream_error", undefined, true); throw fail(503, "unavailable", "the caller hung up"); }
       // Refused before the request left (nothing reached OpenRouter): free. Any other failure may have been billed.
       settle("upstream_error", undefined, ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes(String(((e as Error).cause as { code?: string } | undefined)?.code)));
       throw fail(502, "upstream_error", `${a.id} unreachable (${(e as Error).message})`);

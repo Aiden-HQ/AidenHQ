@@ -296,9 +296,11 @@ const escalateIssue = async (id: string) => {
 const escalate = createEscalate({
   db: records.db, log, reachable: (id) => wakes.polls(id),
   // The newest delegator wait's question and draft (facts.forTask): a re-ask of a settled question keeps its filing.
+  // Only in the current open stretch: an ask from before a reopen (a status leaving done or cancelled) is a new episode's.
   lastAsk: (task) => {
-    const f = facts.forTask(task).filter((x) => x.type === "work.waiting" && x.subject === `wait:${task}` && x.data.reason === "delegator_wait").at(-1);
-    if (!f) return undefined;
+    const all = facts.forTask(task);
+    const f = all.filter((x) => x.type === "work.waiting" && x.subject === `wait:${task}` && x.data.reason === "delegator_wait").at(-1);
+    if (!f || all.some((x) => x.type === "task.status_changed" && ["done", "cancelled"].includes(String(x.data.from)) && !["done", "cancelled"].includes(String(x.data.to)) && Date.parse(x.at) > Date.parse(f.at))) return undefined;
     return { at: f.at, ...(typeof f.data.question === "string" ? { question: f.data.question } : {}), ...(typeof f.data.detail === "string" ? { detail: f.data.detail } : {}) };
   },
   issue: escalateIssue,
@@ -411,7 +413,8 @@ const reviewLoop = createReviewLoop({
   records, writes, reviews, log,
   task: {
     issue: (id) => cpJson(`/api/issues/${encodeURIComponent(id)}`),
-    comments: async (id) => ((await cpJson(`/api/issues/${encodeURIComponent(id)}/comments?order=asc&limit=500`)) as { deletedAt?: string | null }[]).filter((c) => !c.deletedAt),
+    // The newest page (a long thread's latest words are the ones that matter), oldest first as the reviewer reads it.
+    comments: async (id) => ((await cpJson(`/api/issues/${encodeURIComponent(id)}/comments?order=desc&limit=500`)) as { deletedAt?: string | null }[]).filter((c) => !c.deletedAt).reverse(),
     me: async () => (ownerUser ||= String(((await cpJson("/api/cli-auth/me")) as { userId?: string }).userId ?? "")),
     notify: onTask.notify,
     delegator: async (i) => escalate.creatorAgent(i),
@@ -519,7 +522,6 @@ const jobs = createJobs({
     task: async (id) => { const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`); return r.ok ? ((await r.json()) as never) : undefined; },
   },
 });
-jobs.adopt();
 // The wake inbox (wakes.ts): Paperclip events scan their task now; the reconcile poll scans every polled agent's open tasks.
 // Outcomes posted on a job's task as its agent, once (outcomes.ts): the agent's own Paperclip key, setup's paperclip-agents/<id>.
 const plugin = createPluginPost({ controlUrl, agentKey: (id) => secret(`paperclip-agents/${id}`), postKey: () => secret("paperclip_post_key") });
@@ -959,6 +961,10 @@ const gw = createGateway({
   log,
 });
 meterGateway = { hold: gw.hold, settleHold: gw.settleHold, classify: (text) => gw.adapter().classify(0, text), pause: gw.pause };
+// Running jobs are adopted only now, with the meter's gateway up (all of start-up above runs without an await, so nothing starts or
+// stops a job before this): a run that ended or finished a turn while no kernel followed it settles its hold and, on a vendor
+// error, pauses the provider (boxes.ts tend's sweep settles the holds of jobs that ended with none settled).
+jobs.adopt();
 providerSwitch.recover(); // a switch that died with its kernel left a pause nothing probes
 // The previous kernel's check runs are its own until it has exited (it hands their box runs on as it drains); then this one
 // follows those again to their end, and what never reached its box is lost. Asked only after the gateway exists: with no

@@ -209,11 +209,13 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     // The text is gone (a swept state root, a host upgraded from the older frozen file beside the home): the session is not
     // resumed onto today's handbook, it starts fresh with it, as a task's 20th job does.
     if (resumed && book === undefined) resumed = undefined;
+    // Frozen only as the run starts (below): a launch refused before then (no free computer, a clone) leaves no copy a retry would
+    // resume the old session onto.
+    const freeze = book === undefined;
     if (book === undefined) {
       // The agent's compiled handbook for this kind of run is the engine's instructions file (what Paperclip delivered to crew runs).
       book = handbook(job.agent, runOf(db, job.id));
       if (!book) throw new JobError(500, "no-handbook", `agent ${job.agent} has no compiled handbook (config/handbooks; apply writes it)`);
-      writeFrozen(stateRoot, frozenName, book);
     }
     // Placed by a rename, not written in place: the home is the job's to write, and a link it left at AGENTS.md would have the
     // write land on the link's target on the host. A rename replaces the directory entry itself.
@@ -268,12 +270,15 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
       // A kernel that began draining while the tools were listed (its backplane closing) starts no session on that listing.
       if (code && stopping()) throw new JobError(503, "draining", "the kernel is restarting; the job starts on the next one");
       const notes = a.profile === "engineer" ? await cloneNamed(job, box) : [];
+      // Nor on a clone it finished after its drain began: the successor's adopt has already run, so no kernel would follow the run.
+      if (stopping()) throw new JobError(503, "draining", "the kernel is restarting; the job starts on the next one");
       const session = resumed;
       const withNotes = (text: string) => (notes.length ? `(Kernel note: ${notes.join(" ")})\n\n${text}` : text);
       // Any fresh Engineer session on a task with a landed publish (after one, the 20th turn, a reset, a stale resume's retry,
       // which runs the full prompt) leads with the handoff; a resumed one already holds it.
       const full = pubs.length ? `${handoff(job.task, pubs)}\n\n${job.fullPrompt ?? job.prompt}` : job.fullPrompt ?? job.prompt;
       const prompt = withNotes(session ? job.prompt : full);
+      if (freeze) writeFrozen(stateRoot, frozenName, book);
       jobs.runAdmitted(job.id, { box: spec as Box, worktree: workspace, prompt, session, fullPrompt: withNotes(full), label: job.identifier });
     } catch (e) {
       await release(job.id).catch(() => {});

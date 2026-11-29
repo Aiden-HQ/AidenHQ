@@ -29,7 +29,9 @@ export interface ControlPlane {
 /** `replies`: a session's finished turns not yet dropped (the last REPLIES_KEPT), each posted on the task by its dispatcher once. */
 type Progress = { replies?: { id: string; text: string }[]; said?: string; saidAt?: string; plan?: unknown[]; steps?: unknown[]; stepCount?: number; expired?: boolean;
   /** A long-lived session engine's own turn boundary (`turn` events), kept across a restart: an idle session adopted by the next kernel reads as idle. */
-  turn?: boolean };
+  turn?: boolean;
+  /** Turns asked for (the run's prompt, comments since) that no result has answered yet, kept across a restart (meter.ts holds for them). */
+  owed?: number };
 export interface JobView {
   id: string; module: string; agent: string; task: string; state: string; pid: number; log: string; dir: string; at: number;
   jobcaps: string[]; observing: boolean; live_input: boolean; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (null: a row from before admission kept one). */ profile: string | null;
@@ -351,13 +353,15 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     const usage = { input: 0, cached: 0, output: 0, cost: 0, n: 0, seen: false, ...(r.usage ? { ...JSON.parse(r.usage), seen: true } : {}) };
     // A session job lives until it is stopped (its task closed, the owner's Stop, its lease released): no hard deadline.
     const deadline = r.profile === "session" ? Infinity : r.at + cfg.timeout_minutes * 60_000;
-    let timedOut = false, cancelled = false, killed = false, stoppedBy: string | undefined;
+    // A Stop is on the row before its signal (cancel below): a run adopted after one still ends as stopped, by whoever stopped it.
+    const was = JSON.parse(r.why || "{}") as { cancelled?: boolean; by?: string };
+    let timedOut = false, cancelled = was.cancelled === true, killed = false, stoppedBy: string | undefined = was.by;
     let over = false;
     /** Comments appended to the inbox that no step of the engine has followed yet (see read). */
     const pending: string[] = [];
     // Turns asked for and results reported (an engine that reports each result's cost, meter.ts). The run's prompt is the first ask
-    // (this run resumed the session: its turn begins now).
-    let asked = 1, answered = 0;
+    // (this run resumed the session: its turn begins now). An adopted run goes on from what its last kernel owed.
+    let asked = progress.owed ?? 1, answered = 0;
     // A queued turn's hold a transient spend refusal kept from being taken: the tick retries it (meter.ts turn's `wait`).
     let holdDue = false;
     // A session engine's own turn boundary (`turn` events): the run's prompt starts one, and an idle session adopted across a restart
@@ -402,6 +406,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
           if (Number.isFinite(e.cost_usd) && e.cost_usd >= 0) {
             (usage.cost += e.cost_usd), (usage.n += 1);
             answered += 1;
+            progress.owed = asked - answered;
             save();
             // `more`: a turn was asked after this one began (a queued comment), so the session holds again for it now. Only the cap
             // stops the session; a transient refusal (calls in flight, the gateway not up) leaves it alive and the hold retries.
@@ -511,9 +516,10 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     const tick = () => {
       read();
       if (exitStatus(exitFile) || !alive(pid)) return done();
-      // A queued turn's hold a transient refusal kept from being taken (meter.ts turn): retried here, cheaper than every event.
+      // A queued turn's hold a transient refusal kept from being taken (meter.ts turn): retried here, cheaper than every event,
+      // through begin(), which takes it from the settled turn's base (turn() has no hold left to settle, so it would take nothing).
       // begin()'s hold (a comment that arrived meanwhile) covers the same queued turn, so the flag is already cleared then.
-      if (holdDue) { holdDue = false; const held = onTurn(id, asked > answered); if (held === "over" && !cancelled) { (cancelled = true), kill(); } else if (held === "wait") holdDue = true; }
+      if (holdDue) { holdDue = false; const held = onBegin(id); if (held === "over" && !cancelled) { (cancelled = true), kill(); } else if (held === "wait") holdDue = true; }
       if (!timedOut && Date.now() > deadline) (timedOut = true), kill();
     };
     // A box job's dir is the launcher's out folder, mounted in its box: the inbox reaches it the same way.
@@ -532,6 +538,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
           try {
             appendLine(join(jobDir, "inbox.jsonl"), { t: "comment", from, text });
             asked += 1;
+            progress.owed = asked - answered;
+            save();
             if (comment && SAW.test(comment)) pending.push(comment);
             return true;
           } catch {
@@ -544,7 +552,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     // The turn state a provider switch drains on: the engine's own boundaries where it reports them (`seen`, an idle session adopted
     // across a restart included), else asked-since-answered on an engine that reports each result's cost (main.ts decides which
     // engines that fallback applies to).
-    watchers.set(id, { stop: () => (quiet(), save()), send, cancel: (by) => { cancelled = true; if (by) stoppedBy = by; kill(); }, turnState: () => ({ seen: turnSeen, busy: turnSeen ? turnBusy : asked > answered }) });
+    watchers.set(id, { stop: () => (quiet(), save()), send, cancel: (by) => { cancelled = true; if (by) stoppedBy = by; db.prepare("UPDATE jobs SET why = ? WHERE id = ?").run(JSON.stringify({ cancelled, ...(stoppedBy ? { by: stoppedBy } : {}) }), id); kill(); }, turnState: () => ({ seen: turnSeen, busy: turnSeen ? turnBusy : asked > answered }) });
     timer = setInterval(tick, POLL_MS);
     // The deadline on its own timer, so a run is stopped when it runs out, not up to a poll later.
     if (deadline !== Infinity) deadlineTimer = setTimeout(tick, Math.max(0, deadline - Date.now()) + 5);
@@ -557,16 +565,39 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       dirWatch.unref();
     } catch {}
     offExit = onExit(exitFile, nudge);
+    if (cancelled) kill(); // a Stop its last kernel signalled: signalled again, with the SIGKILL that died with that kernel
     tick();
   }
 
   /** The kernel restarted: runs still going (or ended while no kernel followed them) are followed again; the rest are lost. */
+  /** `by`: the account that stopped it; "" for the machinery (a provider switch), whose stop dispatch retries. */
+  function stopRunning(f: { task: string } | { agent: string } | { job: string }, by: string) {
+    const [col, v] = "task" in f ? ["task", f.task] : "agent" in f ? ["agent", f.agent] : ["id", f.job];
+    return (db.prepare(`SELECT * FROM jobs WHERE state IN ('admitted', 'running') AND ${col} = ?`).all(v) as Record<string, any>[]).flatMap((r) => {
+      if (r.state === "admitted") {
+        // Still launching (its computer or clones): ended now, so runAdmitted refuses to start it ("isn't waiting to start").
+        inTx(db, "job_stopped_early", () => {
+          if (!db.prepare("UPDATE jobs SET state = 'cancelled', final = 'Stopped before it started.', why = ?, ended = ? WHERE id = ? AND state = 'admitted'").run(JSON.stringify({ cancelled: true, ...(by ? { by } : {}) }), Date.now(), r.id).changes) return;
+          queued(r);
+          jobFact(r, "job.ended", { state: "cancelled", exit: null, stopped_by: by || null, why: by ? `stopped by ${by}` : "stopped" });
+        });
+        return [view(row(r.id)!)];
+      }
+      const w = watchers.get(r.id);
+      if (!w) return [];
+      w.cancel(by);
+      return [view(r)];
+    });
+  }
+
   function adopt() {
     for (const r of db.prepare("SELECT * FROM jobs WHERE state = 'running'").all() as Record<string, any>[]) {
       const status = exitStatus(`${r.log}.exit`);
       // Killed by a signal (above 128) while no kernel followed it, e.g. a reboot: lost, like a run gone without a status.
       const ended = status !== "" && Number(status) >= 0 && Number(status) <= 128;
-      if (ended || (status === "" && runAlive(r.pid, r.log))) {
+      // A run stopped before its last kernel saw it end is followed to that end too: it ends cancelled, never lost (a retry).
+      const stopped = JSON.parse(r.why || "{}").cancelled === true;
+      if (ended || stopped || (status === "" && runAlive(r.pid, r.log))) {
         log("adopted a running job", { job: r.id, task: r.task, pid: r.pid });
         watch(r.id, adoptRestart(r));
         continue;
@@ -721,33 +752,16 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       return view(row(id)!);
     },
     stop(module: string, id: string) {
-      const r = own(module, id);
-      if (r.state === "running") watchers.get(id)?.cancel();
+      own(module, id);
+      // As every stop: a job still launching ends now, so runAdmitted never starts it on a closed or moved task.
+      stopRunning({ job: id }, "");
       return view(row(id)!);
     },
     /** The owner's Stop (the board, as `by`, an account id): every running job of a task, or of an agent, whatever module runs it; or one job (the Steward's reviewed stop). */
     /** A followed run's turn state: `seen` when its engine reports turn boundaries itself (`turn` events), else asked-since-answered
      * (only meaningful for an engine that reports each result's cost); undefined for a run no watcher follows. */
     turnState: (id: string) => watchers.get(id)?.turnState(),
-    /** `by`: the account that stopped it; "" for the machinery (a provider switch), whose stop dispatch retries. */
-    stopRunning(f: { task: string } | { agent: string } | { job: string }, by: string) {
-      const [col, v] = "task" in f ? ["task", f.task] : "agent" in f ? ["agent", f.agent] : ["id", f.job];
-      return (db.prepare(`SELECT * FROM jobs WHERE state IN ('admitted', 'running') AND ${col} = ?`).all(v) as Record<string, any>[]).flatMap((r) => {
-        if (r.state === "admitted") {
-          // Still launching (its computer or clones): ended now, so runAdmitted refuses to start it ("isn't waiting to start").
-          inTx(db, "job_stopped_early", () => {
-            if (!db.prepare("UPDATE jobs SET state = 'cancelled', final = 'Stopped before it started.', why = ?, ended = ? WHERE id = ? AND state = 'admitted'").run(JSON.stringify({ cancelled: true, ...(by ? { by } : {}) }), Date.now(), r.id).changes) return;
-            queued(r);
-            jobFact(r, "job.ended", { state: "cancelled", exit: null, stopped_by: by || null, why: by ? `stopped by ${by}` : "stopped" });
-          });
-          return [view(row(r.id)!)];
-        }
-        const w = watchers.get(r.id);
-        if (!w) return [];
-        w.cancel(by);
-        return [view(r)];
-      });
-    },
+    stopRunning,
     /** A comment into a live run's inbox.jsonl: false once the run is over, or for an engine that takes none mid-run. */
     input(module: string, id: string, text: string, from = "owner", comment?: string) {
       own(module, id);
