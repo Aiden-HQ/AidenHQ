@@ -377,7 +377,7 @@ test("new-issue triage follows the repo's triage setting alone, and with `new` a
   assert.deepEqual(w.state().repos[R.toLowerCase()].held, [], "with the backlog on, the daily run has an issue held over a day");
 });
 
-test("a long silence bootstraps again, an old mixed-case state is kept, features off clears the valid reports, and a held author's newer issue queues behind", async () => {
+test("a long silence bootstraps again, an old mixed-case state is kept, features off clears the valid reports, and an author's held issues are released oldest first", async () => {
   const w = world({ repos: [repo({ features: true })], bootstrap: { repos: [{ repo: R, issues: [], builds: [], featured: [4] }] } });
   await w.look();
   assert.deepEqual(w.state().repos[R.toLowerCase()].featured, [4]);
@@ -402,5 +402,5 @@ test("a long silence bootstraps again, an old mixed-case state is kept, features
   st.repos[R.toLowerCase()].recent.find((x) => x.issue === 1).at -= 2 * 86_400_000;
   t.store.setMeta("maintainer_issues", JSON.stringify(st));
   await t.look();
-  assert.deepEqual(t.triaged, [1, 2, 3, 4, 5, 6], "the older held issue took the freed slot; the newer one waits behind");
+  assert.deepEqual(t.triaged, [1, 2, 3, 4, 5, 6, 7], "a freed slot releases the held queue oldest first, until the author is back at the cap");
 });
