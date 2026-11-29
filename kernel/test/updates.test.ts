@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -104,11 +104,13 @@ settings:
 
 
 /** The kernel's side over a world: the check runs in-process at `now`; filing and records are fakes the test reads and sets. */
-function kernelSide(w, { lines = [], filed = [], closed = [], now = DAY } = {}) {
+function kernelSide(w, { lines = [], filed = [], closed = [], now = DAY, launched = [], units = {} } = {}) {
   w.records = {};
   let n = 0, due = false;
   const u = createUpdates({
-    db: new DatabaseSync(":memory:"), dir: w.d.dir, board: w.d.board, ownerLine: (t) => lines.push(t),
+    db: new DatabaseSync(":memory:"), dir: w.d.dir, board: w.d.board, inst: w.d.inst, gens: w.d.gens ?? join(w.root, "no-generations.jsonl"), ownerLine: (t) => lines.push(t),
+    launch: async (unit, args) => { launched.push({ unit, args }); units[unit] = { loaded: true, active: "active", sub: "running" }; },
+    unit: async (unit) => units[unit] ?? { loaded: false, active: "inactive", sub: "dead" }, applying: async () => false,
     check: async (asked) => void (await check({ ...w.d, now: () => now }, asked)),
     main: async (to) => { const m = await verifyMain(w.d, git(w.d.inst, "show", "origin/main:instance.yaml"), to); return { sha: m.sha, compare: m.compare }; },
     file: async (r) => { const record = `rec-${++n}`; filed.push({ ...r, record }); w.records[record] = { state: "review" }; return { record, task: `task-${n}` }; },
@@ -394,4 +396,52 @@ test("a refused main move is the answer for that pass: a release-lookup failure 
   // The same discovery failure with no main move asked for is still operational: it must page.
   const r = await check({ ...w.d, now: () => NIGHT, download: async (u) => { if (/\/releases(\?|\/tags)/.test(u)) throw new Error("api.github.com answered 503"); return dl(u); } });
   assert.equal(r.checkFailed, true);
+});
+
+/** The host after 2026.11.3 failed its health check: generation 2 (the pin on main, I2) failed, 3 is the auto-revert's own commit (I3). */
+function failedPin(w) {
+  const i = w.d.inst, text = readFileSync(join(i, "instance.yaml"), "utf8"), I1 = git(i, "rev-parse", "HEAD");
+  writeFileSync(join(i, "instance.yaml"), text.replace(`product: ${w.K1}`, `product: ${w.K2}`).replace('name: "2026.11.2"', 'name: "2026.11.3"').replace(w.D1, w.D2));
+  git(i, "commit", "-qam", "update: 2026.11.3");
+  const I2 = git(i, "rev-parse", "HEAD");
+  git(i, "push", "-q", "origin", "HEAD:main");
+  writeFileSync(join(i, "instance.yaml"), text);
+  git(i, "commit", "-qam", "Revert generation 2's product move (local to this host)");
+  const I3 = git(i, "rev-parse", "HEAD");
+  w.d.gens = join(w.root, "generations.jsonl");
+  const gen = (r) => appendFileSync(w.d.gens, JSON.stringify({ at: "2026-11-18T08:00:00Z", ...r }) + "\n");
+  gen({ n: 1, product: w.K1, instance: I1, health: "good" });
+  gen({ n: 2, product: w.K2, instance: I2, health: "failed", reason: "the board didn't answer its health check" });
+  gen({ n: 3, product: w.K1, instance: I3, health: "good", revert_of: 2, lkg: 1 });
+  return { I1, I2, I3, gen };
+}
+
+test("running is the newest good generation, read at its own instance commit; a failed pin says why", async () => {
+  const w = world();
+  const { gen, I2 } = failedPin(w);
+  const s = await check({ ...w.d, now: () => DAY });
+  assert.equal(s.current.name, "2026.11.3", "current stays the pin on main");
+  assert.deepEqual(s.running, { name: "2026.11.2", product: w.K1, generation: 3, why: "the board didn't answer its health check" });
+  assert.deepEqual(JSON.parse(readFileSync(w.d.board, "utf8")).running, s.running);
+  gen({ n: 4, product: w.K2, instance: I2, health: "pending" });
+  assert.equal((await check({ ...w.d, now: () => DAY })).running.why, null, "an apply under way is not a failure");
+});
+
+test("Re-apply runs the pin again with --force only while it didn't install, and records the outcome", async () => {
+  const w = world();
+  const { gen, I2 } = failedPin(w);
+  const launched = [], units = {}, lines = [];
+  const u = kernelSide(w, { launched, units, lines });
+  await u.tick();
+  assert.match(await u.reapply("account:a1"), /Re-applying 2026\.11\.3 now/);
+  assert.deepEqual(launched.map((l) => l.args), [["--force"]]);
+  await assert.rejects(u.reapply("account:a1"), /already being installed/);
+  gen({ n: 4, product: w.K2, instance: I2, health: "good" });
+  units[launched[0].unit] = { loaded: false, active: "inactive", sub: "dead" };
+  await u.tick();
+  const st = readState(w.d.dir);
+  assert.deepEqual([st.reapply, st.last.outcome, st.last.by, st.running.generation, st.running.why], [undefined, "installed", "account:a1", 4, null]);
+  assert.ok(lines.some((l) => /2026\.11\.3 is re-applied/.test(l)));
+  await assert.rejects(u.reapply("account:a1"), /nothing to re-apply/);
+  assert.equal(launched.length, 1);
 });

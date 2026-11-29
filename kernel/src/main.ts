@@ -395,8 +395,19 @@ const summon = createSummon({
 const pumpSummons = () => void (previousGone() ? summon.pump() : Promise.resolve()).catch((e: Error) => log("summon pass failed", { err: String(e.message).slice(0, 300) }));
 // Once the previous kernel has exited (it may be filing the same rows): at once (claimed rows left by a restart), then every 2 s.
 afterPrevious(() => { pumpSummons(); every(pumpSummons, 2_000); });
+// An apply runs or waits: the host's apply lock is taken (a non-blocking flock fails), or an apply unit is queued
+// (ops/aidenhq-apply's transient units, before they reach the lock). The Steward's rollback and the owner's Re-apply ask it.
+const applying = async () => {
+  const locked = await new Promise<boolean>((ok) => execFile("flock", ["-n", path.join(env("AIDENHQ_DIR", repo), "data", "apply.lock"), "true"], (err) => ok(Boolean(err))));
+  if (locked) return true;
+  const any = (args: string[]) => new Promise<boolean>((ok) => execFile("systemctl", ["--user", ...args, "--no-legend", "aidenhq-apply-*"], (err, out) => ok(Boolean(err) || String(out).trim() !== "")));
+  // A unit starting or running, or a start job still pending for one.
+  return (await any(["list-units", "--type=service", "--state=activating,active"])) || (await any(["list-jobs"]));
+};
 const updates = createUpdates({
   db: records.db, dir: path.join(dataDir, "updates"), inst: env("AIDENHQ_INSTANCE_DIR", path.join(process.env.HOME ?? "", "aidenhq-instance")), board: path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "board/updates.json"),
+  gens: path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "generations.jsonl"),
+  launch: (unit, args) => applyHost.launch(unit, args), unit: (u) => applyHost.unit(u), applying,
   ownerLine: toOwner("done"), alert: toOwner("alert"), check: runCheck(repo), main: runMain(repo), log,
   file: async (r) => {
     const task = await moduleTasks.file("kernel", updateTask(r));
@@ -629,15 +640,7 @@ const fleetOps = createFleetOps({
   note: (j, body) => outcomes.post(j, { kind: "notice", body }),
   generations: () => { const g = work.generations(); return "error" in g ? [] : g.generations; },
   launch: (unit, args) => applyHost.launch(unit, args),
-  // An apply runs or waits: the host's apply lock is taken (a non-blocking flock fails), or an apply unit is queued
-  // (ops/aidenhq-apply's transient units, before they reach the lock).
-  applying: async () => {
-    const locked = await new Promise<boolean>((ok) => execFile("flock", ["-n", path.join(env("AIDENHQ_DIR", repo), "data", "apply.lock"), "true"], (err) => ok(Boolean(err))));
-    if (locked) return true;
-    const any = (args: string[]) => new Promise<boolean>((ok) => execFile("systemctl", ["--user", ...args, "--no-legend", "aidenhq-apply-*"], (err, out) => ok(Boolean(err) || String(out).trim() !== "")));
-    // A unit starting or running, or a start job still pending for one.
-    return (await any(["list-units", "--type=service", "--state=activating,active"])) || (await any(["list-jobs"]));
-  },
+  applying,
   recreate: (services) => composeRecreate({ dir: env("AIDENHQ_DIR", repo), composeFile: env("COMPOSE_FILE", "") })(services),
 });
 const work = createWork({ db: records.db, records, timezone: () => zone(modulesFile().owner?.timezone), sessionAgents: () => Object.entries(grantsTable().agents ?? {}).filter(([, g]) => String((g as { profile?: unknown }).profile) === "session").map(([id]) => id), pauses: () => fleetOps.pauses(), generationsFile: path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "generations.jsonl"), capacity: () => Number(computers().max) || 0 });

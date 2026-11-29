@@ -41,6 +41,7 @@ import type { DatabaseSync } from "node:sqlite";
 import YAML, { Scalar } from "yaml";
 import { pinOwner } from "../sdk/src/pin-owner.ts";
 import { hourWords, NIGHT } from "./clock.ts";
+import { fleetGenerations } from "./generations.ts";
 import { ciRefusal, ciRunsUrl, resolveRelease } from "../../scripts/compiler/release.ts";
 import { OFFICIAL, repoAt, type Fetch, type Where } from "../../scripts/compiler/sources.ts";
 
@@ -99,6 +100,8 @@ export type Deps = {
   /** The updater's state (state.json) and the board's display copy (updates.json), when there is one. */
   dir: string;
   board?: string;
+  /** The host's apply generations (ops/lib/generations.sh): what runs here (`running`). */
+  gens?: string;
   now?: () => Date;
 };
 
@@ -108,9 +111,17 @@ export type Candidate = {
 };
 /** A release prepared for filing: its pin commit on the instance repo's branch; `candidate`: the distro commit of a pre-release the host asked for. */
 export type Ready = { release: string; kernel: string; from: string; branch: string; sha: string; by: string; notes: string[]; compare: string; candidate?: string };
-type Last = { release: string; outcome: "installed" | "failed"; why?: string; at: string; by: string };
+/** `task`: the release task holding the apply's record (its outcome carries the apply log's tail). */
+type Last = { release: string; outcome: "installed" | "failed"; why?: string; at: string; by: string; task?: string };
+/**
+ * What this host runs: the newest `good` generation (apply's last known good), read at its instance commit. `why` is set only
+ * when that isn't the pin on main (`current`) and nothing is being installed: why the pin didn't install.
+ */
+export type Running = { name: string | null; product: string; generation: number; why: string | null };
 export type State = {
+  /** The pin on the instance's main. */
   current?: { name: string; product: string } | null;
+  running?: Running | null;
   auto?: boolean;
   timezone?: string;
   /** The instance's time_format setting. */
@@ -134,6 +145,8 @@ export type State = {
   asking?: { release: string; by: string; tries: number; after: number };
   /** A release the owner asked for that lost its land to another change on main, and how many times (it is prepared again). */
   moved?: { release: string; n: number };
+  /** The owner's Re-apply of the pin that didn't install: its apply unit, followed from the newest generation before it (`mark`). */
+  reapply?: { release: string; by: string; unit: string; mark: number };
 };
 
 const url = (d: Pick<Deps, "base">, repo: string) => `${d.base}/${repo}.git`;
@@ -347,11 +360,33 @@ export async function verifyMain(d: Pick<Deps, "base" | "fetch" | "download">, t
 // ------------------------------------------------------------------------------------------------ state
 
 export const readState = (dir: string): State => { try { return JSON.parse(readFileSync(join(dir, "state.json"), "utf8")) as State; } catch { return {}; } };
-export function writeState(d: Pick<Deps, "dir" | "board">, s: State) {
+/**
+ * `running` from the generations file: the newest good generation's instance.yaml (an auto-revert's commit is this host's own,
+ * so it is read from the checkout, never fetched). Null when there is no generation or its commit can't be read.
+ */
+export function runningOf(gens: string, inst: string, s: State): Running | null {
+  const g = fleetGenerations(gens);
+  if ("error" in g) return null;
+  const rows = g.generations; // newest first
+  const good = rows.find((r) => r.health === "good");
+  if (typeof good?.n !== "number" || !SHA.test(good.instance ?? "")) return null;
+  let text: string;
+  try { text = git(inst, ["show", `${good.instance}:instance.yaml`]); } catch { return null; }
+  const name = followed(text)?.name ?? null, product = String((YAML.parse(text) as Dict | null)?.product ?? "");
+  const off = !!s.current && (product !== s.current.product || name !== s.current.name);
+  // The pin's own failure: the newest normal apply (not an auto-revert or a rollback) since the generation this one stands for.
+  const base = good.lkg ?? good.n;
+  const cause = rows.find((r) => (r.health === "failed" || r.health === "refused") && r.revert_of === null && r.lkg === null && (r.n ?? 0) > base);
+  const busy = s.ready || s.flight || s.reapply || rows[0]?.health === "pending";
+  return { name, product, generation: good.n, why: !off || busy ? null : (cause ? plain(cause.reason, 200) || `the apply ${cause.health}` : "the last apply didn't install it") };
+}
+
+export function writeState(d: Pick<Deps, "dir" | "board" | "gens" | "inst">, s: State) {
+  if (d.gens && d.inst) s.running = runningOf(d.gens, d.inst, s);
   const put = (f: string, v: unknown) => { mkdirSync(join(f, ".."), { recursive: true }); writeFileSync(`${f}.tmp`, `${JSON.stringify(v, null, 2)}\n`); renameSync(`${f}.tmp`, f); };
   put(join(d.dir, "state.json"), s);
   // The board's copy: what it shows, nothing it could act on.
-  if (d.board) put(d.board, { current: s.current ?? null, auto: s.auto ?? null, timezone: s.timezone ?? null, timeFormat: s.timeFormat ?? null, checkedAt: s.checkedAt ?? null, available: s.available ? { name: s.available.name, notes: s.available.notes, compare: s.available.compare } : null, error: s.error ?? null, last: s.last ?? null });
+  if (d.board) put(d.board, { current: s.current ?? null, running: s.running ?? null, auto: s.auto ?? null, timezone: s.timezone ?? null, timeFormat: s.timeFormat ?? null, checkedAt: s.checkedAt ?? null, available: s.available ? { name: s.available.name, notes: s.available.notes, compare: s.available.compare } : null, error: s.error ?? null, last: s.last ?? null });
 }
 /**
  * `fn` holding the state's lock (`state.lock` beside it, made exclusively, holding the holder's pid): every read-modify-write
@@ -441,7 +476,7 @@ async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<St
     }
   }
   const a = s.available;
-  const busy = s.ready ?? s.flight;
+  const busy = s.ready ?? s.flight ?? s.reapply;
   if (asked && isMain(asked.release)) {
     // The owner's main commit, asked for alone: the night's release waits for the next check.
     const why = (m: string) => event(s, `now:${now.toISOString()}`, `Update to ${labelOf(asked.release)} didn't start: ${m}. Nothing changed.`);
@@ -575,10 +610,12 @@ const MOVED_TRIES = 3;
  * The kernel's half: runs the check (hourly, and at once on Update now), files the release it prepared as a kernel.apply and
  * follows that record to its end, tells the owner each event once (kernel.db), and the /updates page reads the state.
  */
-export function createUpdates({ db, dir, board, inst, ownerLine, alert = () => {}, check, main, file, record, close, log = () => {}, now = Date.now }: {
+export function createUpdates({ db, dir, board, inst, gens, ownerLine, alert = () => {}, check, main, file, record, close, launch, unit, applying, log = () => {}, now = Date.now }: {
   db: DatabaseSync; dir: string; board?: string;
   /** The instance checkout: until the first check has run, the page reads the release followed from its instance.yaml. */
-  inst?: string;
+  inst: string;
+  /** The host's generations file (`running`). */
+  gens: string;
   ownerLine: (text: string) => void;
   /** Pages the owner: the check has failed ALERT_AFTER passes in a row (said once; a passing check clears it). */
   alert?: (text: string) => void;
@@ -592,10 +629,14 @@ export function createUpdates({ db, dir, board, inst, ownerLine, alert = () => {
   record: (id: string) => { state: string; outcome?: { text?: string } | null } | undefined;
   /** Closes the release's task with one line and the status the ending earned: done only when it installed. */
   close: (task: string, body: string, status: "done" | "cancelled") => Promise<unknown>;
+  /** Re-apply: queues `aidenhq-apply --unit <unit> <args>` (apply.ts hostApply), reads its unit, and whether an apply runs or waits. */
+  launch: (unit: string, args: string[]) => Promise<void>;
+  unit: (unit: string) => Promise<{ loaded: boolean; active: string; sub: string }>;
+  applying: () => Promise<boolean>;
   log?: (msg: string, f?: Record<string, unknown>) => void; now?: () => number;
 }) {
   db.exec("CREATE TABLE IF NOT EXISTS update_notices (id TEXT PRIMARY KEY, at TEXT NOT NULL)");
-  const d = { dir, board };
+  const d = { dir, board, gens, inst };
   let running: Promise<void> | null = null, checked = 0, asked: Asked = null, failing = 0;
 
   /** The filed record's end: installed, or failed with its reason (the night doesn't file that release again). */
@@ -625,7 +666,7 @@ export function createUpdates({ db, dir, board, inst, ownerLine, alert = () => {
       log("release to prepare again: the instance's main moved", { release: f.release });
     } else {
       const why = !r ? "its record is gone" : r.state === "failed" ? plain(String(r.outcome?.text ?? "").split("\n")[0], 400) || "the apply failed" : `the card was ${r.state}`;
-      s.last = { release: f.release, outcome: "failed", why, at, by: f.by };
+      s.last = { release: f.release, outcome: "failed", why, at, by: f.by, task: f.task };
       s.failed = [...new Set([...(s.failed ?? []), f.release])];
       event(s, `failed:${f.release}:${at}`, `AidenHQ ${labelOf(f.release)} didn't install: ${why}. This server stays on ${f.from}: a failed apply puts the host back on it and holds it there (if that revert fails too, a separate apply alert says so). The night won't file it again; Update now in Settings > Instance does.`);
     }
@@ -640,12 +681,34 @@ export function createUpdates({ db, dir, board, inst, ownerLine, alert = () => {
     await close(f.task, body, status).catch((e: Error) => log("update task not closed", { task: f.task, err: e.message }));
   }
 
+  /** The Re-apply's end: the first normal generation after its mark (it queued with no other apply running or waiting), once settled. */
+  async function followReapply(s: State) {
+    const r = s.reapply!;
+    const settled = () => { const g = fleetGenerations(gens); return "error" in g ? undefined : g.generations.filter((x) => (x.n ?? 0) > r.mark && x.revert_of === null && x.lkg === null && x.health !== "pending").at(-1); };
+    let g = settled();
+    if (!g) {
+      let u;
+      try { u = await unit(r.unit); } catch { return; } // systemd unreadable for a moment: the next pass
+      if (u.loaded && u.active !== "failed" && u.active !== "inactive" && !(u.active === "active" && u.sub === "exited")) return;
+      g = settled();
+    }
+    const at = new Date(now()).toISOString();
+    const why = g ? plain(g.reason, 300) || `the apply ${g.health}` : `its apply ended without a generation (journalctl --user -u ${r.unit})`;
+    s.last = g?.health === "good" ? { release: r.release, outcome: "installed", at, by: r.by } : { release: r.release, outcome: "failed", why, at, by: r.by };
+    event(s, `reapply:${r.unit}`, g?.health === "good" ? `AidenHQ ${labelOf(r.release)} is re-applied: this server runs it now.` : `Re-applying AidenHQ ${labelOf(r.release)} didn't work: ${why}. This server stays on the release it ran (a failed apply puts it back).`);
+    delete s.reapply;
+    log("re-apply ended", { unit: r.unit, outcome: s.last.outcome });
+  }
+
   async function pass() {
     await locked(dir, async () => {
       const s = readState(dir);
       // Update now is kept in the state until a check has run it: a restart, or a check that fails, doesn't drop it.
       if (asked) { s.asking = { ...asked, tries: 0, after: 0 }; asked = null; writeState(d, s); }
       if (s.flight) await follow(s);
+      const ended = s.reapply ? (await followReapply(s), !s.reapply) : false;
+      // What runs here, after any apply (a restart, a revert, someone's shell): written when it changed.
+      if (ended || !isDeepStrictEqual(runningOf(gens, inst, s), s.running ?? null)) writeState(d, s);
     });
     const waiting = readState(dir).asking;
     const ask = waiting && now() >= waiting.after ? waiting : undefined;
@@ -700,7 +763,7 @@ export function createUpdates({ db, dir, board, inst, ownerLine, alert = () => {
     },
     view: (): State => {
       const s = readState(dir);
-      if (s.current || !inst) return s;
+      if (s.current) return s;
       try {
         const text = readFileSync(join(inst, "instance.yaml"), "utf8");
         const instance = (YAML.parse(text) ?? {}) as Dict;
@@ -719,12 +782,41 @@ export function createUpdates({ db, dir, board, inst, ownerLine, alert = () => {
     /** The owner's move to a main commit (`main` or a sha): verified first, so a refusal is the answer; then asked as Update now. */
     async requestMain(to: string, by: string): Promise<string> {
       const s = readState(dir);
-      const busy = s.ready ?? s.flight;
+      const busy = s.ready ?? s.flight ?? s.reapply;
       if (busy) throw new Refused(`${labelOf(busy.release)} is already being installed`);
       const m = await main(to);
       asked = { release: m.sha, by };
       this.tick().catch((e: Error) => log("update pass failed", { err: e.message.slice(0, 300) }));
       return `Verified ${m.sha.slice(0, 12)}: on main, CI green, after what runs now. Filing it as an apply (tiered like any forward product move); you'll get a message when it installs. What changed: ${m.compare}`;
+    },
+    /**
+     * Re-apply: the pin on main that didn't install, applied again at once (`aidenhq-apply --force`: past the hold on a pair that
+     * failed; validation, the health check and the auto-revert all still run). No card: the pin was approved when it landed. Only
+     * while this server runs something else than the pin (read again now), nothing is being installed and no apply runs or waits.
+     */
+    async reapply(by: string): Promise<string> {
+      const r = await locked(dir, async () => {
+        const s = readState(dir);
+        const busy = s.ready ?? s.flight ?? s.reapply;
+        if (busy) throw new Refused(`${labelOf(busy.release)} is already being installed`);
+        if (asked || s.asking) throw new Refused("an Update now is about to start");
+        const run = runningOf(gens, inst, s);
+        if (!s.current || !run?.why) throw new Refused("this server already runs what main pins: there is nothing to re-apply");
+        if (await applying()) throw new Refused("an apply is running or waiting now; try again once it ends");
+        const g = fleetGenerations(gens);
+        // Recorded before the launch, so a restart in between can't lose who asked or let a second tap through.
+        s.reapply = { release: run.name === s.current.name ? s.current.product : s.current.name, by: String(by).slice(0, 100), unit: `aidenhq-apply-reapply-${now()}`, mark: "error" in g ? 0 : (g.generations[0]?.n ?? 0) };
+        writeState(d, s);
+        return s.reapply;
+      }, 10_000).catch((e: Error) => { throw /state is locked/.test(e.message) ? new Refused("the updater is busy checking for a release; try again in a minute") : e; });
+      try {
+        await launch(r.unit, ["--force"]);
+      } catch (e) {
+        await locked(dir, async () => { const s = readState(dir); delete s.reapply; writeState(d, s); });
+        throw e;
+      }
+      log("re-apply launched", { unit: r.unit, release: r.release, by: r.by });
+      return `Re-applying ${labelOf(r.release)} now. The board and this page restart while it installs; you'll get a message when it is done.`;
     },
   };
 }
@@ -745,7 +837,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const d: Deps = {
     base: GITHUB, download, fetch: { cacheDir: process.env.AIDENHQ_SOURCES_DIR ?? join(homedir(), ".cache/aidenhq/sources") },
     inst: process.env.AIDENHQ_INSTANCE_DIR ?? join(homedir(), "aidenhq-instance"), product,
-    dir: join(data, "updates"), board: join(state, "board/updates.json"),
+    dir: join(data, "updates"), board: join(state, "board/updates.json"), gens: join(state, "generations.jsonl"),
   };
   const [cmd, a, b] = process.argv.slice(2);
   // The check's own pass state, read again after the catch so a failure the branch itself doesn't run into (a throw from

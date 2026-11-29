@@ -10,14 +10,14 @@ import { openFacts } from "./facts.ts";
 export const GENERATIONS_KEPT = 20;
 
 export interface Generation {
-  n: number | null; at: string | null; product: string | null; health: string | null; reason: string | null; log: string | null;
+  n: number | null; at: string | null; product: string | null; instance: string | null; health: string | null; reason: string | null; log: string | null;
   revert_of: number | null; lkg: number | null; data_versions: Record<string, number> | null;
 }
 
 const num = (v: unknown) => (typeof v === "number" ? v : null);
 const str = (v: unknown) => (typeof v === "string" ? v : null);
 const one = (r: Record<string, unknown>): Generation => ({
-  n: num(r.n), at: str(r.at), product: str(r.product), health: str(r.health), reason: str(r.reason), log: str(r.log),
+  n: num(r.n), at: str(r.at), product: str(r.product), instance: str(r.instance), health: str(r.health), reason: str(r.reason), log: str(r.log),
   revert_of: num(r.revert_of), lkg: num(r.lkg), data_versions: r.data_versions && typeof r.data_versions === "object" ? (r.data_versions as Record<string, number>) : null,
 });
 
