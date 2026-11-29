@@ -43,9 +43,10 @@ COPY --chmod=755 git-credential-aidenhq gh /opt/aidenhq/bin/
 # to /opt/aidenhq/bin/aidenhq, so the import finds /opt/aidenhq/lib). `chromium` and `google-chrome` run the browser's pinned Chrome with the box's launch flags
 # (missing in 8 and 8 runs), headless among them: a box has no display server, so without `--headless` Chrome exits before it opens a
 # debugging port an agent would attach a CDP client to. `--headless=new` is the engine's own headless mode (ui-review and
-# design-eval pass it too). Chrome's own sandbox stays on: under gVisor it gives each renderer its pid and user namespace and a
-# seccomp filter, and starts and serves CDP without `--no-sandbox`; only `--disable-dev-shm-usage` (the box's /dev/shm may be
-# read-only) and the headless flag are the box's, and a caller keeps its other flags.
+# design-eval pass it too). Chrome's own sandbox stays on: a box runs as the non-root launcher user under gVisor, where Chrome
+# starts with its sandbox and gives each renderer its pid and user namespace and a seccomp filter (ui-review launches Chrome in
+# the box the same way, with no `--no-sandbox`); only `--disable-dev-shm-usage` (the box's /dev/shm may be read-only) and the
+# headless flag are the box's, and a caller keeps its other flags.
 COPY lib/tools.ts /opt/aidenhq/lib/tools.ts
 COPY --chmod=755 bin/aidenhq /opt/aidenhq/bin/aidenhq
 RUN ln -s /opt/aidenhq/bin/aidenhq /usr/local/bin/aidenhq \
