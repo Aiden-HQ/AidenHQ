@@ -365,17 +365,22 @@ function UpdatesPage({ data }: { data: SettingsData }) {
   const pinned = u?.current && run?.name !== u.current.name ? u.current.name : "The pinned update";
   // "Didn't install" only when the pin's own apply failed (a rollback also leaves it behind); its reason when that is a short
   // sentence (an apply's outcome with its log is not).
-  // A re-apply records the pin by its commit, a release apply by its name.
-  const failed = differs && u?.last?.outcome === "failed" && [u.current?.name, u.current?.product].includes(u.last.release);
+  // A re-apply records the pin by its commit, a release apply by its name. A failed main-commit move (or re-apply) is that
+  // commit's, never the release's: the release it moved from was installed, and what waits to be applied again is the commit.
+  const commit = u?.last && /^[0-9a-f]{40}$/.test(u.last.release) && u.current?.product === u.last.release ? u.last.release : null;
+  const failed = differs && u?.last?.outcome === "failed" && (commit !== null || u.last.release === u.current?.name);
   const why = failed && u?.last?.why && !/[`*\n]|[0-9a-f]{9}/.test(u.last.why) ? u.last.why.replace(/\.$/, "") : null;
   const state = failed ? "didn't install" : "isn't running here";
+  const target = commit ? `main commit ${commit.slice(0, 12)}` : pinned;
+  // A move recorded by its commit reads as that commit (no bare 40-character sha in a sentence).
+  const moved = u?.last ? (/^[0-9a-f]{40}$/.test(u.last.release) ? `main commit ${u.last.release.slice(0, 12)}` : u.last.release) : "";
   const name = differs ? run?.name : (run?.name ?? u?.current?.name);
   const sha = run?.product ?? i.product;
   return (
     <Page title="Updates" sub={u ? `Checked ${when(u.checkedAt)}.` : "This server's product is pinned by hand: a newer one is a change to instance.yaml's product: pin."}>
       {differs && (
-        <Banner tone="warn" action={<LinkButton variant="primary" size="sm" href={`${admin.url}/updates`}>{pinned === "The pinned update" ? "Re-apply" : `Re-apply ${pinned}`}</LinkButton>}>
-          {pinned} {state}{why ? ` (${why})` : ""}. This server is still on {run?.name ?? "an earlier version"}.
+        <Banner tone="warn" action={<LinkButton variant="primary" size="sm" href={`${admin.url}/updates`}>{target === "The pinned update" ? "Re-apply" : `Re-apply ${target}`}</LinkButton>}>
+          {target} {state}{why ? ` (${why})` : ""}. This server is still on {run?.name ?? "an earlier version"}.
         </Banner>
       )}
       {u && a && !differs && (
@@ -398,7 +403,7 @@ function UpdatesPage({ data }: { data: SettingsData }) {
       )}
       {u?.last && !differs && (
         <p className="st-note">
-          Last update: {u.last.release} {u.last.outcome === "installed" ? "installed" : "didn't install"}, {when(u.last.at)}.
+          Last update: {moved} {u.last.outcome === "installed" ? "installed" : "didn't install"}, {when(u.last.at)}.
         </p>
       )}
       <SettingsCard
@@ -406,7 +411,7 @@ function UpdatesPage({ data }: { data: SettingsData }) {
         all={data.settings}
         opts={{ auto_update: { sub: "New releases install by themselves overnight; turn it off to install when you choose.", labels: { on: "On", off: "Off" } } }}
         lead={
-          <FieldRow title="Version" help={!u ? "Pinned by hand." : u.error ? `Update check: ${u.error}` : differs ? `${pinned} ${state}.${a ? ` ${a.name} is available.` : ""}` : a ? `${a.name} is available.` : "Up to date."}>
+          <FieldRow title="Version" help={!u ? "Pinned by hand." : u.error ? `Update check: ${u.error}` : differs ? `${target} ${state}.${a ? ` ${a.name} is available.` : ""}` : a ? `${a.name} is available.` : "Up to date."}>
             <span className="st-versions">
               {name && <b>{name}</b>}
               {sha ? <code title={sha}>{sha.slice(0, 12)}</code> : <span className="muted">unknown</span>}
