@@ -154,7 +154,7 @@ export async function reconcileTick(p: Platform, log: Log): Promise<void> {
   // and one that signed out stops taking anonymous callers, with no hand step.
   for (const app of all) {
     const last = p.store.lastDeploy(app.name);
-    if (!exposes(app) || app.stateful || app.host !== "local" || last?.status !== "healthy" || p.engine.locked(app) || !p.engine.deployed(app)) continue;
+    if (!exposes(app) || app.host !== "local" || last?.status !== "healthy" || p.engine.locked(app) || !p.engine.deployed(app)) continue;
     const anonymous = Object.values<any>(p.engine.compose(app).services ?? {}).some((svc) => svc.environment?.AIDENHQ_ANONYMOUS);
     if (anonymous === p.node()) continue;
     await p.engine.deploy(app, { sha: last.sha, by: "reconcile" }).catch((err) => log.warn({ app: app.name, err: String(err) }, "redeploy for the apps node's state failed"));

@@ -352,14 +352,14 @@ export class Maintainer {
   }
 
   /**
-   * A repo's open pull requests (the longest-quiet first, at most PR_CAP: the cap never drops the quiet ones Ship is looking for), each with who wrote it (bot, the fleet, or a human) and, for a
+   * A repo's open pull requests (newest first, at most PR_CAP), each with who wrote it (bot, the fleet, or a human) and, for a
    * human's, the author's latest activity and what is waiting on them. Titles and bodies are a stranger's words and are not
    * returned. Ship's quiet-PR read (prRepos) is its only caller: `slug` is one of the repos it asked for, already checked.
    */
   private async prList(slug: string): Promise<{ repo: string; prs: MaintainerPr[] }> {
     const [owner, name] = slug.split("/") as [string, string];
     const r = { repo: slug, owner, name } as MaintainedRepo;
-    const listed = (await this.readAll(r, "/pulls?state=open&sort=updated&direction=asc")).slice(0, PR_CAP);
+    const listed = (await this.readAll(r, "/pulls?state=open&sort=created&direction=desc")).slice(0, PR_CAP);
     const prs: MaintainerPr[] = [];
     for (const p of listed) {
       const login = String(p.user?.login ?? "");

@@ -1563,7 +1563,7 @@ export function createService(o: Options) {
     if (pr.head?.sha !== a.head) return { ok: false, text: `ship-head-moved: ${url} is at \`${String(pr.head?.sha ?? "").slice(0, 12)}\`, not \`${String(a.head).slice(0, 12)}\`: not approved.` };
     // A dismissal asks ship nothing but the adoption; an approval also asks its final tier check (the tier's approve is `on` and code
     // review passed this head), with the live base and author.
-    const ended = await adoptionEnded(s.slug, n, a.generation, String(a.head), a.dismiss === true ? undefined : { do: "approve", head: a.head, base: String(pr.base?.ref ?? ""), association: String(pr.author_association ?? ""), ...(typeof a.policy === "string" ? { policy: a.policy } : {}) });
+    const ended = await adoptionEnded(s.slug, n, a.generation, String(a.head), a.dismiss === true ? undefined : { do: "approve", head: a.head, base: String(pr.base?.ref ?? ""), association: String(pr.author_association ?? ""), labels: (pr.labels ?? []).map((l: { name?: string }) => String(l?.name)), ...(typeof a.policy === "string" ? { policy: a.policy } : {}) });
     if (ended) return { ok: false, text: ended };
     const who = await approver(s.slug, pr);
     if ("noApp" in who) return { ok: false, text: `ship-no-app: ${url}: approval needs a person (${who.noApp}).` };

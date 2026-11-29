@@ -813,9 +813,9 @@ export function createMerges(d: {
       // newest of a name by.
       const fromRollup = () => contextChecks(rollup);
       const checks = listed && !rollup?.contexts?.pageInfo?.hasNextPage ? fromRollup() : await allChecks(repo, head);
-      const { required: rules, queue, noPlan } = await rulesOf(repo, String(data.repository.defaultBranchRef?.name ?? ""));
+      const { required: rules, queue } = await rulesOf(repo, String(data.repository.defaultBranchRef?.name ?? ""));
       const required = rules ?? fallbackRequired(checks);
-      if (!rules && !required.length && !noPlan) return { do: "wait" as const, why: "no checks have reported on its head yet, and the branch's rules can't be read", failing: [] as string[], redChecks: [] as string[], dirty: false, queue };
+      if (!rules && !required.length) return { do: "wait" as const, why: "no checks have reported on its head yet, and the branch's rules can't be read", failing: [] as string[], redChecks: [] as string[], dirty: false, queue };
       const mine = d.approvals?.(repo, number) ?? [];
       const ctx = { queue, verdict: g, required, checks, mine, ...(view?.stackedOn ? { stackedOn: view.stackedOn } : {}) };
       // Members' open review comments (member-comments.ts), asked for by ship where its `fix` includes review: read only once no earlier

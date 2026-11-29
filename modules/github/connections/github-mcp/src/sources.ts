@@ -139,7 +139,7 @@ export async function syncOrg(store: SourceStore, gh: Gh, org: string, now = Dat
       // boundary can skip one: a walk that saw fewer distinct items than the search counted at its start is walked again.
       for (let attempt = 0; attempt < 3; attempt++) {
         const seen = new Set<number>();
-        let total = 0;
+        let total = 0, raw = 0;
         for (let page = 1; page <= 10; page++) {
           const q = encodeURIComponent(`${acct.user ? "user" : "org"}:${org} is:${kind === "pr" ? "pull-request" : "issue"} updated:>=${since}`);
           const r = await gh.request(org, "GET", `/search/issues?q=${q}&sort=updated&order=asc&per_page=100&page=${page}`);
@@ -149,11 +149,12 @@ export async function syncOrg(store: SourceStore, gh: Gh, org: string, now = Dat
             for (const u of [i.user, ...(i.assignees ?? [])].filter((u: any) => u?.id)) await put(USERS, { user_id: String(u.id), handle: u.login, is_bot: u.type === "Bot" }, false);
             if (i.updated_at > last) last = i.updated_at;
             seen.add(i.id);
+            raw++;
           }
           if ((r.items ?? []).length < 100) break;
         }
-        got = seen.size;
-        if (got >= total || total > 1000) break;
+        got = raw;
+        if (seen.size >= total || total > 1000) break;
       }
       await store.saveScope(scope, last);
       if (got < 1000 || last === since) break; // a full 1000: query again from the newest seen
