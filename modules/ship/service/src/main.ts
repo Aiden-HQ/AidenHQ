@@ -110,7 +110,7 @@ const firePr = contributorPrAct({
 let prPass = false;
 setInterval(() => { if (prPass || paused() || !token()) return; prPass = true; void prTick({ prs, firePr, store: prStore, log: prLog }).catch((e) => log("contributor PR pass failed", { err: String(e) })).finally(() => { prPass = false; }); }, 5 * 60_000).unref();
 
-createServer(async (req, res) => {
+createServer((req, res) => void (async () => {
   if (await mcp(req, res)) return;
   // github's check before each adopted-PR write: the adoption's generation, hold and task, to the github module's token only. A
   // repo switched off reads as paused, so a write already in flight for it (a ship-filed merge too: merges.ts) is refused.
@@ -143,4 +143,4 @@ createServer(async (req, res) => {
     return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...gen, ...(comments ? { comments } : {}), ...(refused ? { refused: refused.why, ...(refused.retry ? { retry: true } : {}) } : {}) }));
   }
   res.writeHead(req.url === "/healthz" ? 200 : 404).end();
-}).listen(8101, "0.0.0.0", () => log("ship listening", { port: 8101 }));
+})().catch((e) => { log("request failed", { err: String(e?.message ?? e).slice(0, 200) }); if (!res.headersSent) res.writeHead(500); res.end(); })).listen(8101, "0.0.0.0", () => log("ship listening", { port: 8101 }));

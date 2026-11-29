@@ -118,7 +118,11 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
   a = await retryReport(d, a, pr);
   // A new head clears a stalled hold and its counters: the push is the answer to what held it (a stop or a hand-back stays).
   if (a.hold?.kind === "stalled" && pr.state === "open" && a.counters && a.counters.head !== pr.head) {
-    a = { ...a, hold: null, counters: undefined };
+    // Ship's own assignee on the stalled PR goes with the hold, as when the gate stops stalling.
+    let undone = true;
+    if (a.assigned?.length) await d.unassign(pr.repo, pr.number, a.assigned).catch((e) => { undone = false; d.log("unassign failed", { pr: pr.url, err: String((e as Error).message).slice(0, 200) }); });
+    const { assigned: kept, ...rest } = a;
+    a = { ...rest, ...(undone ? {} : { assigned: kept }), hold: null, counters: undefined } as typeof a;
     d.state.put(a);
     d.log("hold cleared by a new head", { pr: pr.url });
   }
@@ -402,6 +406,7 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
           catch (e) {
             // A refusal (a 4xx but a rate limit) holds; anything else is asked again next pass.
             const why = String((e as Error).message), status = Number(/: (\d{3})\b/.exec(why)?.[1]);
+            if (status === 422 && /head.*modified|modified.*head/i.test(why)) return "nothing"; // the head moved meanwhile: the next pass reads it again
             if (status >= 400 && status < 500 && status !== 429 && !/rate limit/i.test(why)) return hold(`GitHub refused to update the branch with \`${pr.base}\`: ${why.slice(0, 200)}`, HOLD.github);
             throw e;
           }
