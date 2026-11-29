@@ -106,7 +106,7 @@ const RATE_LIMITED = /rateLimitExceeded|quotaExceeded/i;
 /**
  * The summaries pass: Docs and Slides whose revision (or the model or prompt) differs from their summary's, quiet for
  * QUIET_HOURS. A doc that can't be read for good (gone, forbidden, unsupported type) records summary_error for that revision (not retried until it changes); a transient failure skips that doc for this pass (its revision unstamped, so it is retried next time), the pass goes on, and it ends by reporting the failure; a model
- * failure of that document alone (a 4xx, a cut-off answer) is stamped like an unreadable doc, any other is skipped and retried next time. Summary writes keep the row's baseline flag and log no change.
+ * failure of that document alone (a 400, 413 or 422, a cut-off answer) is stamped like an unreadable doc, any other is skipped and retried next time. Summary writes keep the row's baseline flag and log no change.
  */
 export async function summariseDocs(store: SourceStore, drive: Drive, summarise: Summarise, model: string): Promise<number> {
   await store.migrate(DDL);
@@ -137,8 +137,8 @@ export async function summariseDocs(store: SourceStore, drive: Drive, summarise:
     try {
       summary = capText((await summarise(d.title ?? "", text)).trim(), 2000).text;
     } catch (err) {
-      // This document's own failure (a 4xx refusal, a cut-off answer) is stamped so it can't block the queue; anything else is retried next time.
-      if (!(err instanceof ModelError ? err.kind === "other" && err.status >= 400 && err.status < 500 && err.status !== 429 : /^the summary was cut off/.test(String((err as Error).message)))) {
+      // This document's own failure (a 400, 413 or 422 refusal, a cut-off answer) is stamped so it can't block the queue; anything else is retried next time.
+      if (!(err instanceof ModelError ? err.kind === "other" && [400, 413, 422].includes(err.status) : /^the summary was cut off/.test(String((err as Error).message)))) {
         transient ??= err;
         continue;
       }

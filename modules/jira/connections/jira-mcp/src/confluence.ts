@@ -127,7 +127,7 @@ async function pageText(call: CallJira, id: string): Promise<string> {
 
 /**
  * Pages whose version (or the model or prompt) differs from their summary's, quiet for QUIET_HOURS. A page that can't be read
- * records summary_error for that version (not retried until it changes); a model failure of that page alone (a 4xx, a cut-off answer) is stamped the same way;
+ * records summary_error for that version (not retried until it changes); a model failure of that page alone (a 400, 413 or 422, a cut-off answer) is stamped the same way;
  * any other failure skips that page, ends the pass by reporting it, and is retried next time. Summary writes keep the row's baseline flag and log no change.
  */
 export async function summarisePages(store: SourceStore, call: CallJira, summarise: Summarise, model: string): Promise<number> {
@@ -158,8 +158,8 @@ export async function summarisePages(store: SourceStore, call: CallJira, summari
     try {
       summary = capText((await summarise(d.title ?? "", text)).trim(), 2000).text;
     } catch (err) {
-      // This page's own failure (a 4xx refusal, a cut-off answer) is stamped so it can't block the queue; anything else is retried next time.
-      if (!(err instanceof ModelError ? err.kind === "other" && err.status >= 400 && err.status < 500 && err.status !== 429 : /^the summary was cut off/.test(String((err as Error).message)))) {
+      // This page's own failure (a 400, 413 or 422 refusal, a cut-off answer) is stamped so it can't block the queue; anything else is retried next time.
+      if (!(err instanceof ModelError ? err.kind === "other" && [400, 413, 422].includes(err.status) : /^the summary was cut off/.test(String((err as Error).message)))) {
         transient ??= err;
         continue;
       }

@@ -460,7 +460,7 @@ async function findByMarker(marker: string, statuses = OPEN_STATUSES) {
   const has = (description: unknown) => needles.some((n) => String(description ?? "").includes(n));
   for (const i of list) {
     // A list row cuts a long description, and the source marker sits at its end: the whole task is read to find it.
-    if (has(i.description) || (i.descriptionTruncated && has((await api("GET", `/api/issues/${issueRef(i.id)}`)).description))) return i;
+    if (has(i.description) || (i.descriptionTruncated && has((await readIfExists(String(i.id)))?.description))) return i;
   }
   return undefined;
 }
