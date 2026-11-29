@@ -110,6 +110,13 @@ export type ApplyHost = {
   generations(): Generation[];
   /** Whether instance commit `commit` contains `sha` (false when either is unknown here). */
   contains(sha: string, commit: string): Promise<boolean>;
+  /**
+   * Why this apply may not land: a module it turns off provides the active model provider, so after the restart every model
+   * call would answer 503 no_provider. The planner checks it at filing, but the owner may switch providers before the apply is
+   * approved, so the same rule is read again here, against the live provider, right before the land; it is told both sides so
+   * a module the change never listed (a bundle member) is not mistaken for one it turned off. Absent: no check.
+   */
+  providerRefusal?(headText: string | undefined, baseText: string | undefined): string | undefined;
   /** The unit's last lines (its journal), for the outcome. */
   tail(unit: string): Promise<string>;
 };
@@ -117,7 +124,7 @@ export type ApplyHost = {
 /** A failure worth trying again: no answer, a timeout, a 5xx or a 429 (a 4xx is the code host's answer). */
 const transient = (e: unknown) => { const st = (e as { status?: number }).status; return st === undefined || st >= 500 || st === 429; };
 
-export function createApply({ db, codehost, launch, unit, generations, contains, tail, log = () => {}, pollMs = 5_000, retryMs = [5_000, 30_000, 120_000], unitWaitMs = 30 * 60_000 }: ApplyHost & {
+export function createApply({ db, codehost, launch, unit, generations, contains, tail, providerRefusal, log = () => {}, pollMs = 5_000, retryMs = [5_000, 30_000, 120_000], unitWaitMs = 30 * 60_000 }: ApplyHost & {
   db: DatabaseSync; log?: (msg: string, f?: Record<string, unknown>) => void; pollMs?: number;
   /** The waits between tries of a code host call that failed transiently; `unitWaitMs`: how long systemd may stay unreadable. */
   retryMs?: number[]; unitWaitMs?: number;
@@ -207,12 +214,12 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
       const src: Source = { repo: a.repo, branch: a.branch, sha: a.sha, ...(r.identifier ? { workspace: r.identifier } : {}) };
       // Read, checked and landed as one step, tried again after a transient failure: a land whose answer was lost is read again
       // and found on main.
-      const step = await retried("land", r.id, async (): Promise<Outcome | { landed: string }> => {
+      const step = await retried("land", r.id, async (): Promise<Outcome | { landed: string; already?: true }> => {
         const c = await codehost.read(src);
         // Already on main (a land whose answer was lost, or a restart before it was recorded): its diff against its own merge
         // base is empty by then, so the checks below can't be re-read; the approved commit itself is what landed, and main
         // (however far past it) is what the apply applies.
-        if (c.base === a.sha) return { landed: a.sha };
+        if (c.base === a.sha) return { landed: a.sha, already: true };
         // What lands is what the card showed: the same files, read again from git at the commit, never from the args alone.
         if ([...c.files].sort().join("\n") !== [...a.files].sort().join("\n")) return { ok: false, text: "Not applied: the commit no longer changes the files that were approved; it needs a new approval." };
         // And exactly what was reviewed: every text and the diff, not only the file names.
@@ -221,14 +228,20 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
         if (stray.length) return { ok: false, text: `Not applied: it changes files outside the instance config (${stray.join(", ")}).` };
         const official = officialMove(c.texts.base["instance.yaml"], c.texts.head["instance.yaml"]);
         if ("error" in official) return { ok: false, text: `Not applied: ${official.error}.` };
+        // The provider guard read again against the live provider: the owner may have switched to the very module this turns
+        // off since it was approved (settings-change.ts checks it at filing, but an apply can land later).
+        const provider = providerRefusal?.(c.texts.head["instance.yaml"], c.texts.base["instance.yaml"]);
+        if (provider) return { ok: false, text: `Not applied: ${provider}.` };
         await codehost.land({ ...src, official });
         return { landed: a.sha };
       });
       if (!("landed" in step)) return step;
-      const { landed } = step;
+      const { landed, already } = step;
       // The mark is taken with the landing: an apply that already ran by the time this one is launched applied the commit
-      // too, and its generation is the outcome (an apply of a commit already applied adds none).
-      db.prepare("UPDATE applies SET landed = ?, mark = ? WHERE record = ?").run(landed, generations().reduce((m, g) => Math.max(m, g.n), 0), r.id);
+      // too, and its generation is the outcome (an apply of a commit already applied adds none). A commit found already on
+      // main may have been applied before this record saw it land (a lost answer, a restart): every generation counts then
+      // (only one containing the commit is ever the outcome).
+      db.prepare("UPDATE applies SET landed = ?, mark = ? WHERE record = ?").run(landed, already ? 0 : generations().reduce((m, g) => Math.max(m, g.n), 0), r.id);
       log("apply landed", { record: r.id, sha: landed });
       row = get(r.id)!;
     }
@@ -277,6 +290,8 @@ export function hostApply({ repo, stateDir, instanceDir, resolver, codehost, loc
     return new Promise<T>((resolve, reject) => {
       const req = http.request({ host: to.host, port: to.port, path: to.path, method: "POST", timeout: 180_000, headers: { host: new URL(url).host, authorization: `Bearer ${c.key}`, "content-type": "application/json", "content-length": data.length } }, (res) => {
         let text = "";
+        // A connection that drops mid-body ends neither in 'end' nor in the request's 'error': settled here, for the retry.
+        res.on("error", () => {}).on("close", () => { if (!res.complete) { resolver.forget(url); reject(new Error(`the code host's ${op} answer was cut off`)); } });
         res.setEncoding("utf8").on("data", (d) => { if (text.length < 4_000_000) text += d; }).on("end", () => {
           let j: any;
           try { j = JSON.parse(text); } catch { return reject(Object.assign(new Error(`the code host's ${op} answered ${res.statusCode} with no JSON`), { status: res.statusCode })); }

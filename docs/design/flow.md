@@ -131,7 +131,10 @@ restore: incident task created to the deploy of a PR from it or a task under it,
 Rework rate is the fifth figure (flow-insights.md).
 
 **Bounds.** Views run on the kernel's thread: a waterfall reads at most 5,000 facts, a summary or idle read at most 50,000
-(newest first, `truncated: true` when cut); a summary is reused for 60 s per minute-rounded window.
+(newest first, `truncated: true` when cut); a summary is reused for 60 s per minute-rounded window. The idle read carries that
+`truncated` flag to the board beside its `items`, so the "Idle now" list never presents a partial read as complete. Its window
+reaches 97 days back, so an open task idle longer than that is found outside the window and its own facts read (at most 200
+such tasks, each like a waterfall) rather than being dropped because the window never saw it.
 
 **Churn.** A pass over each repo's default branch (incremental from a stored cursor; `kernel/sdk/src/churn.ts`) tracks each
 added line by identity across later merged diffs, following renames, and emits `code.added` per merged PR and `code.rewritten`

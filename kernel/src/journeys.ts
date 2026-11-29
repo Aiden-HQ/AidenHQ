@@ -40,6 +40,8 @@ export type Ctx = {
   rows: FactRow[]; bySubject: Map<string, FactRow[]>; byTask: Map<string, FactRow[]>; ident: Map<string, string>; now: number;
   /** Tasks known to have filed a write on a subject (lowercase `<subject>:<key>`) that no fact names: the records' own links. */
   links: Map<string, string[]>;
+  /** The subjects of every deploy fact before the window's end (not only in it): which repos deploy at all. */
+  deployed: string[];
   idle: (tasks: string[], subject: string, s: number, e: number) => Record<string, number>;
 };
 
@@ -142,9 +144,9 @@ export function buildItems(j: Journey, c: Ctx): Built[] {
   const phaseOf = (f: FactRow) => j.phases.findIndex((p) => p.from.includes(f.type) && matches(f, p.where));
   const byKey = new Map<string, FactRow[]>();
   for (const f of c.rows) push(byKey, key(f.subject), f);
-  // the repos the log has seen deploy: a merged PR of one waits for its deploy before its item ends
+  // the repos the log has ever seen deploy: a merged PR of one waits for its deploy before its item ends
   const repoOf = (k: string) => k.slice(k.indexOf(":") + 1).replace(/#.*$/, "");
-  const deploys = new Set(c.rows.filter((f) => /\.deployed$/.test(f.type)).map((f) => repoOf(key(f.subject))));
+  const deploys = new Set(c.deployed.map((s) => repoOf(key(s))));
   const out: Built[] = [];
   for (const g of j.subject === "task" ? taskGroups(c, byKey) : subjectGroups(j, c, byKey)) {
     const k = g.k, facts = g.facts;
@@ -173,6 +175,8 @@ export function buildItems(j: Journey, c: Ctx): Built[] {
       ended = d === undefined ? null : Math.max(ended!, d);
       if (ended === null) break;
     }
+    // a merged subject of a repo the log has never seen deploy ends at its merge: no deploy fact will ever come for it
+    if (ended === null && !endFact && mergedOf.has(k) && !deploys.has(repoOf(k))) ended = mergedOf.get(k)!;
     const blocks: { p: number; s: number; rounds: number; seen: Map<string, number>; own: boolean }[] = [];
     for (const f of sorted) {
       const t = at(f);
@@ -197,7 +201,7 @@ export function buildItems(j: Journey, c: Ctx): Built[] {
     const own = k.slice(k.indexOf(":") + 1), hosted = HOSTED.test(own), merged = mergedOf.get(k) ?? null, kind = meta(mine, "author_kind");
     const to = str(endFact?.data.to);
     const state: State = ended === null ? (merged !== null ? "merged" : "open")
-      : /\.deployed$/.test(endFact!.type) ? "deployed" : /\.closed$/.test(endFact!.type) ? (merged !== null ? "merged" : "closed") : to === "cancelled" ? "cancelled" : "done";
+      : !endFact ? "merged" : /\.deployed$/.test(endFact.type) ? "deployed" : /\.closed$/.test(endFact.type) ? (merged !== null ? "merged" : "closed") : to === "cancelled" ? "cancelled" : "done";
     const last = ended ?? c.now;
     const linked = [...new Set(sorted.map((f) => key(f.subject)))].filter((s) => s !== k && /^(pr|issue):/.test(s) && HOSTED.test(s.slice(s.indexOf(":") + 1))).sort();
     out.push({

@@ -435,10 +435,11 @@ export async function openAccounts(o: AccountsOptions) {
      */
     async step(req: IncomingMessage, sub: string, body: Record<string, unknown>): Promise<Step> {
       const changing = sub === "/change-password" ? await accounts.sessionOf(req) : null;
+      // Before Better Auth's sign-out deletes the parent session, which is how its handed-off children are found (as signin.ts does).
+      if (sub === "/sign-out") await accounts.endHandedOff(req);
       const r = await rules.call(auth, req, sub, "admin", { body: Buffer.from(JSON.stringify(body)), ...adminAddress(req), trusted: secretIs(req.headers[EDGE_HEADER], o.edgeSecret()), cookie: cookieOf(req) });
       const json = (await r.json().catch(() => ({}))) as Record<string, any>;
       const cookies = r.headers.getSetCookie().map((c) => outboundCookie(c, https(req), "admin"));
-      if (r.ok && sub === "/sign-out") await accounts.endHandedOff(req);
       if (r.ok && changing) endMcp(changing.account.id);
       return { ok: r.ok, status: r.status, ...(r.headers.get("retry-after") ? { retryAfter: r.headers.get("retry-after")! } : {}), json, cookies, error: r.ok ? "" : String(json.message ?? json.error ?? json.code ?? `refused (${r.status})`) };
     },

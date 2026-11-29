@@ -285,8 +285,8 @@ export function openRecords(file: string, now = () => new Date()) {
     },
     shownState,
     /** The open records of this content on this task (a repeated request returns its own, never a second card). */
-    /** The same request that is running or already ran (done or failed) since `since`: a repeat of it is not a new write. */
-    ran: (task: string, kind: string, digest: string, since: string): Rec[] => rows(db.prepare("SELECT * FROM records WHERE task = ? AND kind = ? AND digest = ? AND state IN ('claimed','done','failed') AND created_at > ? ORDER BY created_at DESC").all(task, kind, digest, since)),
+    /** The same request that is running (however long ago it was filed) or finished (done or failed) since `since`: a repeat of it is not a new write. */
+    ran: (task: string, kind: string, digest: string, since: string): Rec[] => rows(db.prepare("SELECT * FROM records WHERE task = ? AND kind = ? AND digest = ? AND (state = 'claimed' OR (state IN ('done','failed') AND updated_at > ?)) ORDER BY created_at DESC").all(task, kind, digest, since)),
     open: (task: string, kind: string, digest: string): Rec[] => rows(db.prepare("SELECT * FROM records WHERE task = ? AND kind = ? AND digest = ? AND state IN ('review','owner','approved') AND COALESCE(decided_at, created_at) > ?").all(task, kind, digest, cutoff())),
     /** A claimed record of a module its successor absorbed (`replaces`) moves to the successor's kind, so the successor reports its outcome. */
     carry(id: string, kind: string, module: string, executor: Rec["executor"]): boolean {

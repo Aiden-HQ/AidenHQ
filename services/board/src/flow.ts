@@ -114,6 +114,12 @@ export interface IdleItem {
   holder: string | null;
 }
 
+/** The idle read: its items, and whether the read was cut at the kernel's fact bound (some idle tasks may be missing). */
+export interface IdleList {
+  items: IdleItem[];
+  truncated: boolean;
+}
+
 export interface Waterfall {
   task: string;
   root: string;
@@ -133,7 +139,7 @@ export interface FlowQuery {
 /** The kernel's flow reads, with the board's key. */
 export interface Flow {
   summary(q: FlowQuery): Promise<FlowSummary>;
-  idle(): Promise<IdleItem[]>;
+  idle(): Promise<IdleList>;
   item(id: string): Promise<Waterfall | null>;
   /** One task's own facts (the kernel's ?task=), never its descendants'. */
   task(id: string): Promise<Waterfall | null>;
@@ -150,7 +156,7 @@ export function kernelFlow(k: { url: string; token: string }): Flow {
   };
   return {
     summary: async ({ since, to, scope, journey }) => (await get(new URLSearchParams({ since, to, by: "stage", ...(scope && scope !== "all" ? { scope } : {}), ...(journey ? { insights: journey } : {}) }))) as FlowSummary,
-    idle: async () => ((await get(new URLSearchParams({ idle: "1" }))) as { items: IdleItem[] }).items,
+    idle: async () => (await get(new URLSearchParams({ idle: "1" }))) as IdleList,
     task: async (id) => (await get(new URLSearchParams({ task: id }))) as Waterfall | null,
     item: async (id) => (await get(new URLSearchParams({ item: id }))) as Waterfall | null,
     journeys: async () => ((await get(new URLSearchParams({ journeys: "1" }))) as { journeys: JourneyInfo[] } | null)?.journeys ?? [],

@@ -11,7 +11,7 @@ import { isIP } from "node:net";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { hash, verify } from "@node-rs/argon2";
-import { type BetterAuthOptions } from "better-auth";
+import { BASE_ERROR_CODES, type BetterAuthOptions } from "better-auth";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { fromNodeHeaders } from "better-auth/node";
 import { admin, twoFactor } from "better-auth/plugins";
@@ -452,9 +452,22 @@ export function authCore(o: AuthCoreOptions) {
           if (ctx.path === "/sign-in/email") {
             const email = String((ctx.body as { email?: unknown })?.email ?? "").toLowerCase();
             held = await refuseIfLocked(email, ctx, false);
-            const found = (await ctx.context.internalAdapter.findUserByEmail(email))?.user as { role?: string; twoFactorEnabled?: boolean } | undefined;
+            const record = await ctx.context.internalAdapter.findUserByEmail(email, { includeAccounts: true });
+            const found = record?.user as { id?: string; role?: string; twoFactorEnabled?: boolean } | undefined;
             if (listener === "admin" && found && found.role !== "admin") throw new APIError("FORBIDDEN", { message: "this account has no admin access" });
-            if (listener === "signin" && found?.role === "admin" && !found.twoFactorEnabled) throw new APIError("FORBIDDEN", { message: "set up your authenticator on the admin sign-in page first" });
+            // An admin without an authenticator gets the wrong-password answer here: a stranger learns nothing about the account
+            // (the admin listener's own sign-in page leads it through enrolment). The password is verified first, exactly as
+            // Better Auth does for any existing account, so the time taken can't tell this address apart from one whose password
+            // is simply wrong; no session is created either way.
+            if (listener === "signin" && found?.role === "admin" && !found.twoFactorEnabled) {
+              const credential = (record?.accounts as { providerId?: string; accountId?: string; password?: string }[] | undefined)?.find((a) => a.providerId === "credential" && a.accountId === found.id);
+              const password = String((ctx.body as { password?: unknown })?.password ?? "");
+              // The same argon2 work Better Auth does for any existing account: verify its password, or (no credential) hash the
+              // given one, as it does for an address that has no account. Either way the time taken tells nothing apart.
+              if (credential?.password) await ctx.context.password.verify({ hash: credential.password, password }).catch(() => false);
+              else await ctx.context.password.hash(password).catch(() => "");
+              throw APIError.from("UNAUTHORIZED", BASE_ERROR_CODES.INVALID_EMAIL_OR_PASSWORD);
+            }
           }
           if (ctx.path === "/two-factor/verify-totp") {
             const body = ctx.body as { code?: unknown; trustDevice?: unknown };
@@ -515,8 +528,9 @@ export function authCore(o: AuthCoreOptions) {
         } else if (ipOf(ctx) === "tailnet") tailnetBusy.delete(email);
         if (ctx.path === "/two-factor/verify-totp") {
           totpBusy.delete(email);
-          if (!failed) totpBackoff.delete(email);
-          else {
+          // Only a passed step clears the back-off: a refused body (a malformed code, a BAD_REQUEST) is no failure here, but no success either.
+          if (!failed && !(returned instanceof APIError)) totpBackoff.delete(email);
+          else if (failed) {
             const t = totpBackoff.get(email) ?? { fails: [], next: 0 };
             t.fails = [...t.fails.filter((x) => now - x < LOCKOUT.windowMs), now].slice(-50);
             if (t.fails.length >= TOTP_FREE) t.next = now + Math.min(60_000, 1000 * 2 ** (t.fails.length - TOTP_FREE));

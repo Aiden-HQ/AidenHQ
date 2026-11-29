@@ -7,6 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApply, readDigest } from "../src/apply.ts";
+import { providerRemovalRefusal } from "../src/apply-tier.ts";
 import { strayFiles } from "../sdk/src/instance-paths.ts";
 import { openRecords } from "../src/records.ts";
 import { createWrites } from "../src/writes.ts";
@@ -79,6 +80,51 @@ test("an apply lands its commit from the task's workspace, queues its apply once
   assert.deepEqual([h3.lands.length, h3.launches.length], [0, 0]);
 });
 
+test("an apply that would turn off the now-active provider's module is refused at the apply boundary, not landed", async () => {
+  // The owner switched to a provider after this module-removal commit was approved: the same rule the settings write checked
+  // is read again here, against the live provider, so the kernel never restarts without an adapter (503 no_provider).
+  const h = fakeHost();
+  // No generation contains this commit, so a land that went through would wait on its unit; the guard is what stops it first.
+  h.gens = [];
+  h.history = {};
+  const removal = { files: ["instance.yaml"], texts: { base: { "instance.yaml": "modules: [core, models-chatgpt]\n" }, head: { "instance.yaml": "modules: [core]\nmodules_removed: [models-chatgpt]\n" } }, diff: "-models-chatgpt\n" };
+  h.read = removal;
+  const k = kernel(dbFile(), h);
+  const applies = createApply({ db: k.records.db, ...h, pollMs: 5, providerRefusal: (headText) => (String(headText).includes("modules_removed: [models-chatgpt]") ? "models-chatgpt provides the active model provider (chatgpt): switch providers first (Settings, Model), then turn it off" : undefined) });
+  // The record was approved over exactly this commit (its content digest), so the guard, not the digest, is what stops it.
+  const r = k.records.file({
+    kind: "kernel.apply", module: "kernel", args: { repo: "acme/aidenhq-instance", branch: "fleet/edit", sha: SHA, files: ["instance.yaml"] }, targets: { content: readDigest(removal) }, executor: { module: "kernel" }, policy: "p",
+    card: { sentence: "Apply.", changes: "", reads: "", cost: "", details: "" }, requester: { agent: "", key: "", name: "the runner", roles: [], kind: "runner" },
+    task: "TASK-1", identifier: "ACME-1", tier: 1, state: "claimed",
+  });
+  const o = await applies.execute(r);
+  assert.equal(o.ok, false);
+  assert.match(o.text, /Not applied: models-chatgpt provides the active model provider \(chatgpt\)/);
+  assert.deepEqual([h.lands.length, h.launches.length], [0, 0], "nothing landed, nothing applied");
+});
+
+test("an unrelated apply on an instance whose active provider is a bundle member still lands", async () => {
+  // models-openrouter comes from the default bundle: it is enabled in memory and never listed in instance.yaml modules:, so a
+  // head that doesn't list it is not a removal. The live rule is the real one here, not a stand-in.
+  const h = fakeHost();
+  const change = { files: ["instance.yaml"], texts: { base: { "instance.yaml": "modules: [core]\nsettings: { timezone: Dubai }\n" }, head: { "instance.yaml": "modules: [core]\nsettings: { timezone: UTC }\n" } }, diff: "-timezone: Dubai\n+timezone: UTC\n" };
+  h.read = change;
+  const k = kernel(dbFile(), h);
+  const applies = createApply({ db: k.records.db, ...h, pollMs: 5, providerRefusal: (head, base) => providerRemovalRefusal(head, base, "openrouter", "models-openrouter") });
+  const r = k.records.file({
+    kind: "kernel.apply", module: "kernel", args: { repo: "acme/aidenhq-instance", branch: "fleet/edit", sha: SHA, files: ["instance.yaml"] }, targets: { content: readDigest(change) }, executor: { module: "kernel" }, policy: "p",
+    card: { sentence: "Apply.", changes: "", reads: "", cost: "", details: "" }, requester: { agent: "", key: "", name: "the runner", roles: [], kind: "runner" },
+    task: "TASK-1", identifier: "ACME-1", tier: 1, state: "claimed",
+  });
+  const done = applies.execute(r);
+  await until(() => h.launches.length === 1);
+  h.gens.push({ n: 2, instance: SHA, health: "good" });
+  delete h.units[h.launches[0]];
+  const o = await done;
+  assert.equal(o.ok, true, `the unrelated change lands: ${o.text ?? ""}`);
+  assert.equal(h.lands.length, 1);
+});
+
 test("a crash between launching the unit and recording its outcome never starts a second apply", async () => {
   const db = dbFile();
   const h = fakeHost();
@@ -122,7 +168,7 @@ test("an apply is done by the first good generation whose instance contains its 
   const h = fakeHost();
   h.codehost.read = async () => ({ files: [], texts: { base: {}, head: {} }, diff: "", base: SHA, main: F });
   h.history = { [F]: [SHA], [R]: [SHA] };
-  h.gens.push({ n: 2, instance: F, health: "good" }); // before the mark: an apply that ran before this record's
+  h.gens.push({ n: 2, instance: "b".repeat(40), health: "good" }); // an apply of a main from before the commit
   const records = openRecords(dbFile());
   const done = createApply({ db: records.db, ...h, pollMs: 5 }).execute(claimed(records));
   await until(() => h.launches.length === 1);
@@ -141,6 +187,16 @@ test("an apply is done by the first good generation whose instance contains its 
   assert.equal(o.ok, true, o.text);
   assert.match(o.text, /generation 5 runs the instance's main at `fffffffff`, which contains `ddddddddd`/);
   assert.equal(h.launches.length, 1);
+  // Found already on main and already applied (its land's answer was lost, and a queued apply ran main meanwhile): that
+  // generation is the outcome, though it came before this record recorded the landing (its own apply adds none).
+  const h2 = fakeHost();
+  h2.codehost.read = async () => ({ files: [], texts: { base: {}, head: {} }, diff: "", base: SHA, main: F });
+  h2.history = { [F]: [SHA] };
+  h2.gens.push({ n: 2, instance: F, health: "good" });
+  const r2 = openRecords(dbFile());
+  const o2 = await createApply({ db: r2.db, ...h2, pollMs: 5 }).execute(claimed(r2));
+  assert.equal(o2.ok, true, o2.text);
+  assert.match(o2.text, /generation 2 runs/);
 });
 
 test("a failed apply marks the record failed, though the auto-revert left the host healthy", async () => {

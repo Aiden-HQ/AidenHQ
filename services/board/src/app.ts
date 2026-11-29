@@ -2393,7 +2393,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         if (journey !== undefined && !/^[a-z0-9-]{1,63}$/.test(journey)) throw new HttpError(400, "bad journey");
         const now = Date.now();
         const flow = opts.flow;
-        if (!flow) return { summary: null, idle: [] };
+        if (!flow) return { summary: null, idle: { items: [], truncated: false } };
         const [summary, idle] = await Promise.all([flow.summary({ since: new Date(now - days * 864e5).toISOString(), to: new Date(now).toISOString(), scope, journey }), flow.idle()]);
         return { summary, idle };
       },

@@ -21,7 +21,9 @@ export function createBoardApi({ decl, secret, resolver }: { decl: (module: stri
         let n = 0;
         res.on("data", (c: Buffer) => ((n += c.length) <= MAX ? chunks.push(c) : res.destroy()));
         res.on("end", () => ok({ status: res.statusCode ?? 502, body: Buffer.concat(chunks).toString("utf8") }));
-        res.on("error", () => ok({ status: 502, body: JSON.stringify({ error: `${module} broke off its answer` }) }));
+        res.on("error", () => {});
+        // Cut off (too large, or the module dropped it mid-body): no 'end' comes, so it is answered here (ok() settles once).
+        res.on("close", () => { if (!res.complete || n > MAX) ok({ status: 502, body: JSON.stringify({ error: n > MAX ? `${module}'s answer is too large` : `${module} broke off its answer` }) }); });
       });
       req.on("timeout", () => req.destroy(new Error("timed out")));
       req.on("error", (e) => (resolver.forget(url), ok({ status: 502, body: JSON.stringify({ error: `${module} is unreachable (${e.message})` }) })));

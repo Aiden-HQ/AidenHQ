@@ -70,10 +70,15 @@ export function createModelStep(o: {
     };
     let picks: Picks;
     try { picks = { ...sug, default: pick(want.default, sug.default), checker: pick(want.checker, sug.checker) }; } catch (e) { return fail((e as Error).message); }
-    const old = o.gw.provider(), at = new Date(now()).toISOString();
-    const account = accounts.get(id) ?? (old.provider === id ? old.account : undefined);
-    const next: ProviderState = { ...old, provider: id, picks: { ...old.picks, [id]: picks }, ready: at, ...(x.privacy ? { privacy_ack: at } : {}) };
-    if (account) next.account = account; else delete next.account;
+    // The state to save, built on the current one (read again after the probe: a pause may have landed while it ran).
+    const build = (): ProviderState => {
+      const old = o.gw.provider(), at = new Date(now()).toISOString();
+      const account = accounts.get(id) ?? (old.provider === id ? old.account : undefined);
+      const next: ProviderState = { ...old, provider: id, picks: { ...old.picks, [id]: picks }, ready: at, ...(x.privacy ? { privacy_ack: at } : {}) };
+      if (account) next.account = account; else delete next.account;
+      return next;
+    };
+    const next = build();
     if (switching(id)) {
       // The state is written by the switch, once the finite jobs have finished (provider-switch.ts).
       const s = await o.switch!.start(next);
@@ -81,7 +86,11 @@ export function createModelStep(o: {
       accounts.delete(id);
       return { ok: true, switching: true };
     }
-    o.gw.setProvider(next);
+    // Ready means a real reply: the chosen default answers a test call before the step is saved (a sign-in alone proves only
+    // the tokens, not that the account can answer, e.g. a plan with its quota spent). A switch probes in provider-switch.ts.
+    const probe = await a.probe(picks.default.model).catch((e: Error) => ({ message: e.message }));
+    if (probe !== true) return fail(`${x.label} didn't answer a test call with ${picks.default.model}: ${probe.message}`);
+    o.gw.setProvider(build());
     // A reconnect (a lost sign-in, a plan limit that has reset) goes again now, not at the next probe.
     const p = o.gw.paused();
     if (p && p.kind !== "switch") o.gw.unpause();

@@ -127,7 +127,10 @@ export async function exportModule(name: string, d: ExportDeps): Promise<Export>
   return { module: name, source: d.sha, files, notShared, findings: unique, isolation, scripts, grants, digest: digestOf(d.sha, files) };
 }
 
-/** Every value in the vault (its files, at any depth, up to 64 KB each): what the scan looks for. */
+/**
+ * Every value in the vault (its files, at any depth, up to 1 MB each): what the scan looks for. A key map grown by per-key saves
+ * stays well below that; only a module's own state store (a database in its vault dir) is larger, and holds no pasted value.
+ */
 export function vaultValues(dir: string): string[] {
   if (!dir) return [];
   const out: string[] = [];
@@ -139,7 +142,7 @@ export function vaultValues(dir: string): string[] {
       try {
         const st = statSync(p);
         if (st.isDirectory()) walk(p);
-        else if (st.isFile() && st.size <= 65_536) out.push(readFileSync(p, "utf8"));
+        else if (st.isFile() && st.size <= 1_048_576) out.push(readFileSync(p, "utf8"));
       } catch { /* unreadable: nothing to compare */ }
     }
   };
