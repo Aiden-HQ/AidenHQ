@@ -154,6 +154,17 @@ it("a fingerprint recorded by a comments_on filing dedupes a later report to tha
   expect(have).toHaveLength(1);
 });
 
+it("a comment's fingerprint matches whole, not as a prefix of a longer one", async () => {
+  const { p, opened } = repo([{ number: 600, state: "open", comments: [{ id: 1, body: `longer report\n\nproduct-bug:telegram-typing-indicator` }] }]);
+  const shorter = { fingerprint: "product-bug:telegram-typing", title: "typing", body: "typing shows early" };
+  expect(await p.reportIssue("acme", "product", shorter, "Maintainer")).toEqual({ deduplicated: false, number: 90, state: "open", url: "u90" });
+  expect(opened).toHaveLength(1);
+  expect(opened[0]!.body.endsWith(shorter.fingerprint)).toBe(true);
+  const exact = await p.reportIssue("acme", "product", { ...shorter, fingerprint: "product-bug:telegram-typing-indicator", title: "indicator", body: "follow-up" }, "Maintainer");
+  expect(exact).toEqual({ deduplicated: true, number: 600, state: "open", url: "u600#c1002", comment: 1002 });
+  expect(opened).toHaveLength(1);
+});
+
 it("github_issue_link refuses comments_on: a prefilled link can only open a new issue", () => {
   const report = { fingerprint: "product-bug:correction-of-the-design", title: "t", body: "b", evidence: { module: "kernel", version: "1.2.3", reproduction: "1. go", log: "boom" } };
   expect(() => issueLink("acme/product", { ...report, comments_on: "#600" }, [])).toThrow(/comments_on needs GitHub connected/);

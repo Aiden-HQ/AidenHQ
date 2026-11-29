@@ -38,6 +38,15 @@ export function productTarget(roles: readonly string[] | undefined, configured: 
  * The issue a `comments_on` input names: `#600` (the product repo) or `owner/name#600`, which must be the product repo: a report
  * goes nowhere else, and a mistyped repo is refused rather than forked.
  */
+/**
+ * Whether text carries this fingerprint as a whole marker. The slug is `[a-z0-9-]`, so a bare `includes` would let
+ * `product-bug:telegram-typing` match a `product-bug:telegram-typing-indicator` comment.
+ */
+export function carriesFingerprint(text: unknown, fingerprint: string): boolean {
+  const escaped = fingerprint.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^A-Za-z0-9-])${escaped}(?![A-Za-z0-9-])`).test(String(text ?? ""));
+}
+
 export function commentsOnTarget(owner: string, repo: string, raw: string): number {
   const m = raw.trim().match(/^(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)$/);
   if (!m) throw new Error("comments_on is #<number> or <owner>/<repo>#<number>");
@@ -122,16 +131,19 @@ export class Projects {
     type Item = { number: number; html_url: string; state: string; state_reason?: string | null; body?: string | null };
     const out: Item[] = [];
     for (const i of ((r.body.items ?? []) as Item[])) {
-      if (String(i.body ?? "").includes(fingerprint)) { out.push(i); continue; }
+      if (carriesFingerprint(i.body, fingerprint)) { out.push(i); continue; }
       // Every page of its comments (the fingerprint may be on any of them); a failed read fails the file rather than reopen.
       let found = false;
+      let complete = false;
       for (let page = 1; page <= 20 && !found; page++) {
         const c = await this.access.rest("GET", `/repos/${owner}/${repo}/issues/${i.number}/comments?per_page=100&page=${page}`);
         if (c.status !== 200 || !Array.isArray(c.body)) throw new Error(`GitHub couldn't read #${i.number}'s comments (${c.status})`);
         const comments = c.body as { body?: string | null }[];
-        found = comments.some((x) => String(x?.body ?? "").includes(fingerprint));
-        if (comments.length < 100) break;
+        found = comments.some((x) => carriesFingerprint(x?.body, fingerprint));
+        if (comments.length < 100) { complete = true; break; }
       }
+      // Past the cap with no match the scan may just have stopped short: fail rather than open a duplicate.
+      if (!found && !complete) throw new Error(`#${i.number}: more than ${20 * 100} comments to check; cannot tell whether it carries ${fingerprint}`);
       if (found) out.push(i);
     }
     return out;
