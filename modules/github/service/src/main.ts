@@ -102,4 +102,8 @@ const routeCaller = (url = "") => {
 };
 const server = createServer((req, res) => void access.withCaller(routeCaller(req.url), () => ship(req, res).then((done) => done || handle(req, res))));
 server.listen(Number(env.PORT ?? 8100), "0.0.0.0");
-for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => server.close(() => process.exit(0)));
+// Queued Flow facts go to the kernel before exit (a hung kernel never blocks the shutdown past 5 s).
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => {
+  server.close();
+  void Promise.race([handle.flushFacts().catch(() => {}), new Promise((r) => setTimeout(r, 5000))]).finally(() => process.exit(0));
+});

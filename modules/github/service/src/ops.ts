@@ -6,6 +6,7 @@
 import { createReadStream, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { once } from "node:events";
+import { pipeline } from "node:stream/promises";
 import type { Readable } from "node:stream";
 import { join } from "node:path";
 import type { Actor, GitHubAccess } from "../../connections/github-mcp/src/client.ts";
@@ -261,8 +262,7 @@ export async function serveOps(req: IncomingMessage, res: ServerResponse, ctx: O
     const a = await answerOp(op, JSON.parse(raw || "{}"), ctx);
     if (a.stream) {
       res.writeHead(a.status, { "content-type": "application/octet-stream" });
-      a.stream.pipe(res);
-      await once(a.stream, "close");
+      await pipeline(a.stream, res).catch(() => {}); // a client that hangs up destroys the stream too
       return;
     }
     if (a.text !== undefined) res.writeHead(a.status, { "content-type": "text/plain; charset=utf-8" }).end(a.text);

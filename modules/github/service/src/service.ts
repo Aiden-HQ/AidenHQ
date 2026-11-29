@@ -2162,6 +2162,7 @@ export function createService(o: Options) {
       // (`aidenhq clone`): host git never runs in a workspace a box can write. GitHub's objects only (the github cache).
       const stream = await packBundle({ cacheDir: o.cacheDir, git, initBare }, dir, new Map([[`refs/heads/${name}`, sha]]), `refs/heads/${name}`);
       res.writeHead(200, { "content-type": "application/octet-stream", "x-aidenhq-commit": sha });
+      res.on("close", () => stream.destroy());
       stream.pipe(res);
       return;
     }

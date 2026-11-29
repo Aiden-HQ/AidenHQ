@@ -14,7 +14,9 @@ export function approvals(dir: string) {
     record(repo: string, n: number, id: string | number): void {
       const a = all();
       const k = key(repo, n);
-      a[k] = [...new Set([...(a[k] ?? []), String(id)])];
+      const ids = [...new Set([...(a[k] ?? []), String(id)])];
+      delete a[k]; // a re-recorded PR moves to the end: only the oldest are evicted
+      a[k] = ids;
       const kept = Object.fromEntries(Object.entries(a).slice(-2000));
       writeFileSync(`${file}.tmp`, JSON.stringify(kept));
       renameSync(`${file}.tmp`, file);
