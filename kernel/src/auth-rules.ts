@@ -11,7 +11,7 @@ import { isIP } from "node:net";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { hash, verify } from "@node-rs/argon2";
-import { type BetterAuthOptions } from "better-auth";
+import { BASE_ERROR_CODES, type BetterAuthOptions } from "better-auth";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { fromNodeHeaders } from "better-auth/node";
 import { admin, twoFactor } from "better-auth/plugins";
@@ -454,7 +454,9 @@ export function authCore(o: AuthCoreOptions) {
             held = await refuseIfLocked(email, ctx, false);
             const found = (await ctx.context.internalAdapter.findUserByEmail(email))?.user as { role?: string; twoFactorEnabled?: boolean } | undefined;
             if (listener === "admin" && found && found.role !== "admin") throw new APIError("FORBIDDEN", { message: "this account has no admin access" });
-            if (listener === "signin" && found?.role === "admin" && !found.twoFactorEnabled) throw new APIError("FORBIDDEN", { message: "set up your authenticator on the admin sign-in page first" });
+            // An admin without an authenticator gets the wrong-password answer here: a stranger learns nothing about the account
+            // (the admin listener's own sign-in page leads it through enrolment).
+            if (listener === "signin" && found?.role === "admin" && !found.twoFactorEnabled) throw APIError.from("UNAUTHORIZED", BASE_ERROR_CODES.INVALID_EMAIL_OR_PASSWORD);
           }
           if (ctx.path === "/two-factor/verify-totp") {
             const body = ctx.body as { code?: unknown; trustDevice?: unknown };
@@ -515,8 +517,9 @@ export function authCore(o: AuthCoreOptions) {
         } else if (ipOf(ctx) === "tailnet") tailnetBusy.delete(email);
         if (ctx.path === "/two-factor/verify-totp") {
           totpBusy.delete(email);
-          if (!failed) totpBackoff.delete(email);
-          else {
+          // Only a passed step clears the back-off: a refused body (a malformed code, a BAD_REQUEST) is no failure here, but no success either.
+          if (!failed && !(returned instanceof APIError)) totpBackoff.delete(email);
+          else if (failed) {
             const t = totpBackoff.get(email) ?? { fails: [], next: 0 };
             t.fails = [...t.fails.filter((x) => now - x < LOCKOUT.windowMs), now].slice(-50);
             if (t.fails.length >= TOTP_FREE) t.next = now + Math.min(60_000, 1000 * 2 ** (t.fails.length - TOTP_FREE));

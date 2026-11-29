@@ -551,12 +551,19 @@ export function createAdmin(d: Deps) {
         case "GET /oauth/consent": {
           // Better Auth's signed authorize query: its own consent endpoint checks the signature, the client and the session.
           const redirectUri = url.searchParams.get("redirect_uri") ?? "";
-          let to = "";
-          try { to = new URL(redirectUri).origin; } catch { throw new Refusal(400, "this sign-in link is incomplete: start again from your MCP client"); }
+          // Where it goes back: an http(s) client's origin; a native client's custom scheme (cursor://…) has no origin (it is
+          // "null"), so its form-action source is the scheme itself and the page names its scheme and host.
+          let to = "", shown = "";
+          try {
+            const u = new URL(redirectUri);
+            const web = u.protocol === "http:" || u.protocol === "https:";
+            to = web ? u.origin : u.protocol;
+            shown = web ? u.origin : `${u.protocol}//${u.host}`;
+          } catch { throw new Refusal(400, "this sign-in link is incomplete: start again from your MCP client"); }
           const query = url.search.slice(1);
           const choose = (accept: boolean, label: string, cls: string) => form("/oauth/consent", `<input type="hidden" name="oauth_query" value="${esc(query)}"><input type="hidden" name="accept" value="${accept}"><button class="b ${cls}">${label}</button>`, s);
           const name = d.accounts.mcpClientName(url.searchParams.get("client_id") ?? "");
-          return send(res, 200, doc("Connect", `<h1>Connect ${esc(name)}</h1><p><b>${esc(name)}</b> wants to manage AidenHQ as you: read everything you can, and act as you, approvals included.</p><p class="muted">It goes back to ${esc(to)}. Revoke it any time on the board's account page.</p><div style="display:flex;gap:8px">${choose(true, "Allow", "")}${choose(false, "Cancel", "r")}</div>`, s), undefined, {
+          return send(res, 200, doc("Connect", `<h1>Connect ${esc(name)}</h1><p><b>${esc(name)}</b> wants to manage AidenHQ as you: read everything you can, and act as you, approvals included.</p><p class="muted">It goes back to ${esc(shown)}. Revoke it any time on the board's account page.</p><div style="display:flex;gap:8px">${choose(true, "Allow", "")}${choose(false, "Cancel", "r")}</div>`, s), undefined, {
             // Allow and Cancel redirect to the client's own address: browsers hold the whole redirect chain to form-action.
             "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${to}; base-uri 'none'; frame-ancestors 'none'`,
           });

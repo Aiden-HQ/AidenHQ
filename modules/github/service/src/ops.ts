@@ -31,7 +31,8 @@ export type OpsContext = {
   app?: Pick<GitHubApp, "installed" | "mint" | "identity">;
 };
 type Body = Record<string, any>;
-type Answer = { status: number; json?: unknown; text?: string; stream?: Readable };
+/** `actor`: who served a write (header x-aidenhq-actor), so the kernel clears the owner's sign-in need only on the owner's success. */
+type Answer = { status: number; json?: unknown; text?: string; stream?: Readable; actor?: Actor["kind"] };
 
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
 const enc = (path: string) => path.split("/").map(encodeURIComponent).join("/");
@@ -140,7 +141,7 @@ async function commit(ctx: OpsContext, s: ReturnType<typeof slugOf>, b: Body): P
   };
   const r = await actor.mutate("CREATE_COMMIT", { input });
   const sha = r.body?.data?.createCommitOnBranch?.commit?.oid;
-  if (r.status < 300 && !r.body?.errors?.length && sha) return { status: 200, json: { sha: String(sha) } };
+  if (r.status < 300 && !r.body?.errors?.length && sha) return { status: 200, json: { sha: String(sha) }, actor: actor.kind };
   const why = String((r.body?.errors ?? []).map((e: { message?: unknown }) => String(e?.message ?? "")).filter(Boolean).join("; ") || r.body?.message || `HTTP ${r.status}`);
   // A moved branch is the caller's 409 (read again and retry); anything else GitHub's refusal.
   const tip = String((await ok(ctx, "GET", `/repos/${s.slug}/branches/${enc(String(b.branch))}`).catch(() => undefined))?.body?.commit?.sha ?? "");
@@ -177,7 +178,7 @@ export async function answerOp(op: string, b: Body, ctx: OpsContext): Promise<An
       if (r.status === 403 && missingRunnerScope(ctx)) throw Object.assign(fail(403, `GitHub needs the \`admin:org\` permission: reconnect GitHub on the board (Settings, Connections)`), { need: { cause: "scope", scope: "admin:org" } });
       throw fail(r.status === 409 ? 409 : 502, `GitHub POST ${path}: ${r.status} ${r.body?.message ?? ""}`.trim());
     }
-    return { status: 200, json: { token: r.body?.token, expires_at: r.body?.expires_at } };
+    return { status: 200, json: { token: r.body?.token, expires_at: r.body?.expires_at }, actor: "owner" };
   }
   const s = slugOf(b.repo);
   // A session box's git credential: an installation token for this one repo, narrowed to contents and pull requests (each only
@@ -216,7 +217,7 @@ export async function answerOp(op: string, b: Body, ctx: OpsContext): Promise<An
       return r.body?.id;
     });
     commentTails.set(key, run.then(() => {}, () => {}));
-    return { status: 200, json: { id: await run } };
+    return { status: 200, json: { id: await run }, actor: actor.kind };
   }
   if (op === "commit") return commit(ctx, s, b);
   throw fail(404, `no such operation ${op}`);
@@ -265,6 +266,7 @@ export async function serveOps(req: IncomingMessage, res: ServerResponse, ctx: O
       await once(a.stream, "close");
       return;
     }
+    if (a.actor) res.setHeader("x-aidenhq-actor", a.actor);
     if (a.text !== undefined) res.writeHead(a.status, { "content-type": "text/plain; charset=utf-8" }).end(a.text);
     else send(a.status, a.json);
   } catch (e) {

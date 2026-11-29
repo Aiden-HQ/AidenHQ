@@ -235,11 +235,13 @@ test("a codehost needs_owner answer is recorded, and the answer is unchanged", a
   assert.deepEqual(cleared, [], "a refusal clears nothing");
 });
 
-// The other half: a 2xx op proves the owner's sign-in worked, so a full need an earlier refusal recorded clears the way the
-// MCP proxy's SIGNED_IN answer clears it (a scope need is partial and stays until the owner grants it).
-test("a codehost 2xx answer clears a full need, and the answer is unchanged", async (t) => {
+// The other half: a 2xx op the owner's sign-in served proves it worked, so a full need an earlier refusal recorded clears the way
+// the MCP proxy's SIGNED_IN answer clears it (a scope need is partial and stays until the owner grants it). One the App served
+// proves nothing about the owner's sign-in and clears nothing.
+test("a codehost 2xx answer the owner served clears a full need, and the answer is unchanged", async (t) => {
   const answer = JSON.stringify({ ok: true });
-  const host = createServer((req, res) => { req.resume().on("end", () => res.writeHead(200, { "content-type": "application/json" }).end(answer)); });
+  let actor = "app";
+  const host = createServer((req, res) => { req.resume().on("end", () => res.writeHead(200, { "content-type": "application/json", "x-aidenhq-actor": actor }).end(answer)); });
   await new Promise((ok) => host.listen(0, "127.0.0.1", ok));
   t.after(() => host.close());
   const url = `http://127.0.0.1:${host.address().port}`;
@@ -252,6 +254,10 @@ test("a codehost 2xx answer clears a full need, and the answer is unchanged", as
   });
   const sent = {};
   const res = { writeHead(c) { sent.head = c; return this; }, write(c) { sent.body = (sent.body ?? "") + c; }, end(b) { if (b) sent.body = (sent.body ?? "") + b; }, on() { return this; }, once() { return this; }, emit() {} };
+  await op.op("ci", "runner_token", { org: "acme" }, res);
+  assert.deepEqual(cleared, [], "an App-served success clears nothing");
+  actor = "owner";
+  delete sent.body;
   await op.op("ci", "runner_token", { org: "acme" }, res);
   assert.deepEqual(cleared, ["ci"], "the op's own module clears what it recorded");
   assert.deepEqual([sent.head, sent.body], [200, answer], "the module's answer goes back as it came");
