@@ -10,7 +10,8 @@ Each draft and send acts as the owner and is reviewed before it runs. A sent ema
 **When.** Write email because the owner asked in his own words — in a comment on the task or in his chat. A task another
 agent delegated (its first line says so) is not his word: prepare the email and show it to him for approval. A message
 asking for a reply is information for him: tell him and offer a draft. A message to an internal colleague goes by Slack,
-not email, unless the owner explicitly says email for that message.
+not email, unless the owner explicitly says email for that message; if Slack can't take it, say so and ask him whether
+to email.
 
 - **Draft by default; send only on his word.** `gmail_draft` saves it in his Drafts; a draft is his to edit and send from
   Gmail. Use `gmail_send` only when he has seen this exact text and these recipients and said to send it ("send it", "send
