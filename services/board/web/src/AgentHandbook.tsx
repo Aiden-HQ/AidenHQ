@@ -255,9 +255,10 @@ export function AgentHandbook({ agentKey, onSignIn }: { agentKey: string; onSign
   const [data, setData] = useState<HandbookData | null>(null);
   const [error, setError] = useState("");
   const [sub, setSub] = useState<(typeof SUBS)[number][0]>("edit");
+  // Read again each time the editor opens: it starts from this text, and a change that applied since would be written over.
   useEffect(() => {
     void api.handbook(agentKey).then(setData, (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)));
-  }, [agentKey, onSignIn]);
+  }, [agentKey, onSignIn, sub]);
   if (error) return <p className="fleet-empty">Couldn't load the handbook: {error}</p>;
   if (!data) return <SkeletonLines lines={5} />;
   return (
@@ -265,7 +266,7 @@ export function AgentHandbook({ agentKey, onSignIn }: { agentKey: string; onSign
       <div className="hb-subs">
         <Segmented label="Handbook" options={SUBS} value={sub} onChange={setSub} />
       </div>
-      {sub === "edit" && <Edit agentKey={agentKey} data={data} />}
+      {sub === "edit" && <Edit key={`${data.rules}\0${data.main.text}`} agentKey={agentKey} data={data} />}
       {sub === "reads" && <Reads data={data} />}
       {sub === "memory" && <Memory agentKey={agentKey} onSignIn={onSignIn} />}
       {sub === "history" && <History agentKey={agentKey} data={data} onSignIn={onSignIn} />}
