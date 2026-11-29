@@ -372,9 +372,10 @@ export function createFlow({ db, file, stages, journeys = () => [], now = () => 
     const taskIdle = (t: string) => tasksOf.get(t) ?? (tasksOf.set(t, { open: openOf(x, t, t1), idle: idleFor(t).map((i) => ({ s: ms(i.start), e: i.end ? ms(i.end) : t1, reason: i.reason })) }), tasksOf.get(t)!);
     const itemIdle = (tasks: string[], subject: string, s: number, e: number) => idleIn(spans(lower.get(subject) ?? [], "work.waiting", ["work.resumed"], t1), tasks.map(taskIdle), s, e);
     const links = recordLinks(t0 - 90 * DAY);
-    // every deploy fact's subject in the whole log (the window may hold none of a repo that does deploy)
+    // every deploy fact's subject up to the window's end, however old (the window may hold none of a repo that does deploy):
+    // one row per deployed PR, read through the (type, at) index once per cached window
     const deployTypes = (conn.prepare("SELECT DISTINCT type FROM facts").all() as { type: string }[]).map((r) => r.type).filter((t) => /\.deployed$/.test(t));
-    const deployed = deployTypes.flatMap((t) => (conn.prepare("SELECT DISTINCT subject FROM facts WHERE type = ?").all(t) as { subject: string }[]).map((r) => r.subject));
+    const deployed = deployTypes.flatMap((t) => (conn.prepare("SELECT DISTINCT subject FROM facts WHERE type = ? AND at < ?").all(t, iso(t1)) as { subject: string }[]).map((r) => r.subject));
     const built = new Map(journeys().map((j) => [j.name, buildItems(j, { rows, bySubject: x.bySubject, byTask: x.byTask, ident: x.ident, now: t1, links, deployed, idle: itemIdle })]));
     return { rows, truncated, x, occs, idleFor, built, dora: doraOf(rows, x, [...built.values()].flat()) };
   }

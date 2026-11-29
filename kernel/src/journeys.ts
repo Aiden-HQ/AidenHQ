@@ -40,7 +40,7 @@ export type Ctx = {
   rows: FactRow[]; bySubject: Map<string, FactRow[]>; byTask: Map<string, FactRow[]>; ident: Map<string, string>; now: number;
   /** Tasks known to have filed a write on a subject (lowercase `<subject>:<key>`) that no fact names: the records' own links. */
   links: Map<string, string[]>;
-  /** The subjects of every deploy fact in the whole log (not only the window): which repos deploy at all. */
+  /** The subjects of every deploy fact before the window's end (not only in it): which repos deploy at all. */
   deployed: string[];
   idle: (tasks: string[], subject: string, s: number, e: number) => Record<string, number>;
 };
