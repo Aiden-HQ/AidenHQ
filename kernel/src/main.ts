@@ -517,7 +517,7 @@ let meterGateway: MeterGateway | undefined;
 const meter = createMeter({ db: records.db, cfg: sandbox, gateway: () => meterGateway, log });
 const jobs = createJobs({
   db: records.db, cfg: sandbox, log, facts, agentKey, boxWrap: BOX_EXEC_WRAP, onEnd: (id) => boxes?.ended(id), mayDispatch, stateNeed: (e, episode) => warnStateNeed(e, episode),
-  budget: (id) => meter.budget(id), onTurn: (id, more) => meter.turn(id, more), onBegin: (id) => meter.begin(id), beforeEnd: (id) => meter.end(id),
+  budget: (id) => meter.budget(id), onTurn: (id, more) => meter.turn(id, more), onBegin: (id) => meter.begin(id), onDue: (id) => meter.due(id), beforeEnd: (id) => meter.end(id),
   cp: {
     task: async (id) => { const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`); return r.ok ? ((await r.json()) as never) : undefined; },
   },
@@ -960,7 +960,7 @@ const gw = createGateway({
   jobProfile: (id) => admittedJob(records.db, id)?.authority?.profile,
   log,
 });
-meterGateway = { hold: gw.hold, settleHold: gw.settleHold, classify: (text) => gw.adapter().classify(0, text), pause: gw.pause };
+meterGateway = { hold: gw.hold, settleHold: gw.settleHold, charge: gw.charge, classify: (text) => gw.adapter().classify(0, text), pause: gw.pause };
 // Running jobs are adopted only now, with the meter's gateway up (all of start-up above runs without an await, so nothing starts or
 // stops a job before this): a run that ended or finished a turn while no kernel followed it settles its hold and, on a vendor
 // error, pauses the provider (boxes.ts tend's sweep settles the holds of jobs that ended with none settled).

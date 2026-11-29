@@ -1488,5 +1488,17 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     q.settleHeld.run(new Date(now()).toISOString(), u?.model ?? "unknown", u?.input ?? 0, u?.cached ?? 0, u?.output ?? 0, u?.costUsd ?? held, u ? "ok" : "unsettled", key);
   }
 
-  return { handle, hold, settleHold, pause, unpause, paused: () => state().paused, provider: () => state(), setProvider: (s: ProviderState) => states.write(s), adapter: () => active(), catalog: () => active().catalog(), providerView, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };
+  /**
+   * Spend that ran with no hold to settle (a session turn whose delayed hold the cap itself refuses): recorded settled at what it
+   * cost, so the ledger never undercounts spend already made. A turn that already ran can't be un-spent by the cap, so this is
+   * the one write that goes past it; it counts against every later limit as any settled call does.
+   */
+  function charge(w: { runKey: string; agentId: string | null; runId: string | null; issueId: string | null; perpetual: boolean; kind?: string; component?: string }, u: { input: number; cached: number; output: number; costUsd?: number; model: string; key: string }) {
+    const who = { rev: null, kind: "agent", component: "agent", ...w } as unknown as Caller;
+    // `key` is the caller's stable name for the spend (the delayed hold's own): a retry after a crash before the hold was cleared
+    // replaces the row (`INSERT OR REPLACE` on the primary key) rather than recording it twice.
+    record(who, { key: u.key, model: u.model, costUsd: u.costUsd ?? 0, input: u.input, cached: u.cached, output: u.output, status: "ok" });
+  }
+
+  return { handle, hold, settleHold, charge, pause, unpause, paused: () => state().paused, provider: () => state(), setProvider: (s: ProviderState) => states.write(s), adapter: () => active(), catalog: () => active().catalog(), providerView, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };
 }

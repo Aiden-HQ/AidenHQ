@@ -31,7 +31,9 @@ type Progress = { replies?: { id: string; text: string }[]; said?: string; saidA
   /** A long-lived session engine's own turn boundary (`turn` events), kept across a restart: an idle session adopted by the next kernel reads as idle. */
   turn?: boolean;
   /** Turns asked for (the run's prompt, comments since) that no result has answered yet, kept across a restart (meter.ts holds for them). */
-  owed?: number };
+  owed?: number;
+  /** A queued turn's hold a transient spend refusal delayed: kept across a restart, so an adopted session retries it (meter.ts due). */
+  holdDue?: boolean };
 export interface JobView {
   id: string; module: string; agent: string; task: string; state: string; pid: number; log: string; dir: string; at: number;
   jobcaps: string[]; observing: boolean; live_input: boolean; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (null: a row from before admission kept one). */ profile: string | null;
@@ -203,7 +205,7 @@ const DDL = `CREATE TABLE IF NOT EXISTS jobs (
   box TEXT, session TEXT, offset INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, exit INTEGER, final TEXT NOT NULL DEFAULT '',
   why TEXT NOT NULL DEFAULT '{}', usage TEXT, progress TEXT NOT NULL DEFAULT '{}', ended INTEGER, full_prompt TEXT, resumed INTEGER)`;
 
-export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, beforeEnd = () => {} }: {
+export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, onDue = () => "taken" as const, beforeEnd = () => {} }: {
   /** A run is over, before its job.ended fact reads the ledger: a metered job's hold settles (meter.ts end). */
   beforeEnd?: (id: string) => void;
   /** A metered job's budget (meter.ts: its hold with headroom), passed on to its engine; undefined for any other job. */
@@ -216,6 +218,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
    * (meter.ts begin). `over`: the cap has no room, so the job stops; `wait`: a transient refusal, so the comment is not taken and
    * the session lives for the next one. */
   onBegin?: (id: string) => "taken" | "over" | "wait";
+  /** A delayed hold whose turn's result already arrived (a later tick's retry, meter.ts due): taken from its recorded base and
+   * settled, so the turn's spend lands in the ledger. */
+  onDue?: (id: string) => "taken" | "over" | "wait";
   /** Flow's fact log (facts.ts): job.started and job.ended. */
   facts?: Facts;
   /** An agent's key (grants), for the facts' actor. */
@@ -246,7 +251,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         // A kernel-admitted job's columns, added where they are missing: what admission records (the wake, the profile, the
         // job that started it, its frozen authority and routine), and boxes.ts's lease and release.
         const cols = new Set((db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[]).map((c) => c.name));
-        for (const [c, t] of [["wake", "TEXT"], ["profile", "TEXT"], ["parent_job", "TEXT"], ["routine", "TEXT"], ["authority", "TEXT"], ["renewed", "INTEGER"], ["released", "INTEGER"], ["identifier", "TEXT"], ["full_prompt", "TEXT"], ["resumed", "INTEGER"], ["saw", "TEXT"], ["expired", "INTEGER"], ["session_key", "TEXT"], ["hold", "TEXT"], ["vendor_error", "TEXT"]] as const) if (!cols.has(c)) db.exec(`ALTER TABLE jobs ADD COLUMN ${c} ${t}`);
+        for (const [c, t] of [["wake", "TEXT"], ["profile", "TEXT"], ["parent_job", "TEXT"], ["routine", "TEXT"], ["authority", "TEXT"], ["renewed", "INTEGER"], ["released", "INTEGER"], ["identifier", "TEXT"], ["full_prompt", "TEXT"], ["resumed", "INTEGER"], ["saw", "TEXT"], ["expired", "INTEGER"], ["session_key", "TEXT"], ["hold", "TEXT"], ["hold_due", "TEXT"], ["vendor_error", "TEXT"]] as const) if (!cols.has(c)) db.exec(`ALTER TABLE jobs ADD COLUMN ${c} ${t}`);
         db.exec("CREATE INDEX IF NOT EXISTS jobs_task ON jobs (task, state)");
         db.exec("CREATE INDEX IF NOT EXISTS jobs_identifier ON jobs (identifier, state)"); // workspaces.ts: a folder's liveness
         db.exec("CREATE INDEX IF NOT EXISTS jobs_agent_at ON jobs (agent, at DESC)"); // work.ts: an agent's newest jobs first
@@ -362,8 +367,10 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     // Turns asked for and results reported (an engine that reports each result's cost, meter.ts). The run's prompt is the first ask
     // (this run resumed the session: its turn begins now). An adopted run goes on from what its last kernel owed.
     let asked = progress.owed ?? 1, answered = 0;
-    // A queued turn's hold a transient spend refusal kept from being taken: the tick retries it (meter.ts turn's `wait`).
-    let holdDue = false;
+    // A queued turn's hold a transient spend refusal kept from being taken: the tick retries it (meter.ts turn's `wait`), and it is
+    // on the row so a session adopted after a restart retries it too.
+    let holdDue = progress.holdDue === true;
+    const setHoldDue = (v: boolean) => { if (holdDue === v) return; progress.holdDue = holdDue = v; save(); };
     // A session engine's own turn boundary (`turn` events): the run's prompt starts one, and an idle session adopted across a restart
     // says it is not in one, so a provider switch waits for a real turn's end rather than assuming one from the watcher's start.
     let turnSeen = typeof progress.turn === "boolean", turnBusy = progress.turn !== false;
@@ -412,7 +419,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
             // stops the session; a transient refusal (calls in flight, the gateway not up) leaves it alive and the hold retries.
             const held = onTurn(id, asked > answered);
             if (held === "over" && !cancelled) (cancelled = true), kill();
-            else if (held === "wait") holdDue = true;
+            else if (held === "wait") setHoldDue(true);
           }
         }
         if (e.t === "turn" && typeof e.busy === "boolean") turnSeen = true, turnBusy = progress.turn = e.busy;
@@ -519,9 +526,14 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       // A queued turn's hold a transient refusal kept from being taken (meter.ts turn): retried here, cheaper than every event,
       // through begin(), which takes it from the settled turn's base (turn() has no hold left to settle, so it would take nothing).
       // begin()'s hold (a comment that arrived meanwhile) covers the same queued turn, so the flag is already cleared then.
-      // A turn owed no more (the queued turn's result was read meanwhile) holds nothing: the next comment's begin() takes its hold.
-      if (holdDue && asked <= answered) holdDue = false;
-      if (holdDue) { holdDue = false; const held = onBegin(id); if (held === "over" && !cancelled) { (cancelled = true), kill(); } else if (held === "wait") holdDue = true; }
+      if (holdDue) {
+        setHoldDue(false);
+        // A turn still owed: begin() holds for the turn about to run. A turn whose result was read before the hold could be taken:
+        // due() takes and settles it, so that turn's spend still reaches the ledger (a settled hold's base would be lost to begin).
+        const held = asked > answered ? onBegin(id) : onDue(id);
+        if (held === "over" && !cancelled) (cancelled = true), kill();
+        else if (held === "wait") setHoldDue(true);
+      }
       if (!timedOut && Date.now() > deadline) (timedOut = true), kill();
     };
     // A box job's dir is the launcher's out folder, mounted in its box: the inbox reaches it the same way.
@@ -536,7 +548,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
           if (began === "over") { (cancelled = true), kill(); return false; }
           if (began === "wait") return false;
           // A hold taken now covers any queued turn the tick was still retrying (the same row), so the tick has nothing left.
-          holdDue = false;
+          setHoldDue(false);
           try {
             appendLine(join(jobDir, "inbox.jsonl"), { t: "comment", from, text });
             asked += 1;
