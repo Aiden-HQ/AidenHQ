@@ -60,9 +60,9 @@ export function buildServer(store: Store, cfg: SlackConfig, owner: OwnerReader, 
     "slack_post",
     {
       description:
-        "Post a message to a Slack channel from the instance's bot, headed with your name as an AI agent: filed for approval (the AI reviewer reads every post; a channel outside the owner's slack_post_channels setting also needs the owner). Never as the owner, never @channel/@here. The outcome (with the message's ts) lands on your task; read replies with the Slack read tools (thread_ts = that ts). Pass your current task's context in the text.",
+        "Post a message to a Slack channel or a DM from the instance's bot, headed with your name as an AI agent: a channel id, a DM conversation id, or a user id (which the bot opens a DM with). Filed for approval: the AI reviewer reads every post, and one whose destination is outside the owner's slack_post_channels setting is raised as outside it. Never as the owner, never @channel/@here. The outcome (with the message's ts) lands on your task; a reply in a channel is read with the Slack read tools (thread_ts = that ts), a DM reply is not. Pass your current task's context in the text.",
       inputSchema: z.strictObject({
-        channel: z.string().regex(/^[CG][A-Z0-9]{6,}$/).describe("channel id, e.g. C0123ABCD"),
+        channel: z.string().regex(/^[CGDU][A-Z0-9]{6,}$/).describe("channel id (C…), DM conversation id (D…) or user id (U…), e.g. C0123ABCD"),
         text: z.string().min(1).max(3000).describe("Slack mrkdwn"),
         thread_ts: z.string().optional().describe("reply in this thread"),
       }),

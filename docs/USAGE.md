@@ -80,13 +80,14 @@ OAuth sign-in is the supported path. When the sign-in expires, the banner return
 
 ## Let an agent post to Slack
 
-Agents post only to channels you list, from the instance's Slack bot (never your account), each message headed
-"*<Agent>* (AI agent)", with no @channel or @here. Two steps, both reviewed like any change:
+Agents post from the instance's Slack bot (never your account), each message headed "*<Agent>* (AI agent)", with no
+@channel or @here. The channels you list are the ones a post needs no further note for: a post anywhere else, a DM
+included, is raised on its card for the AI reviewer. Two steps, both reviewed like any change:
 
 1. Add the channel ids to `instance.yaml`: `settings: { slack_post_channels: [C0123ABCD] }`.
 2. Grant the agent the tool: `slack_live: [slack_post]`.
 
-Replies in the thread are read with the Slack read tools, using the post's `ts`.
+Replies in the thread are read with the Slack read tools, using the post's `ts`. A DM reply is not among those reads.
 
 ## Habits that make it work
 
