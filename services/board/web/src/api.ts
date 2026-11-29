@@ -1,4 +1,4 @@
-import type { AuthorKind, FlowSummary, IdleItem, IdleList, JourneyInfo, JourneyList, JourneySort, Waterfall } from "../../src/flow";
+import type { AuthorKind, FlowSummary, IdleList, JourneyInfo, JourneyList, JourneySort, Waterfall } from "../../src/flow";
 import type { SecretMapView, AgentProfile, TaskRow, FeatureCost, Features, Advisory, Agents, AsideMessage, Lineage, Home, AppRow, Approval, Board, Bucket, ChatAgent, ChatDetail, LaneAgent, LaneMessage, ChatRow, CostLedger, CostTop, IssueView, Models, ModuleDetail, ModuleRow, NeedsYou, PageRow, RecurringView, RosterAgent, RunTrace, Scorecard, SettingChange, SharePreview, FiledChange, SettingsData, Update, SessionRow } from "./types";
 import type { ConnectionsData } from "./connections";
 import type { TimelineEntry } from "../../src/timeline";
