@@ -116,8 +116,12 @@ export type Summarise = (title: string, text: string) => Promise<string>;
 
 /** A page that has no readable text, for good: stamped, never retried until it changes. Any other read failure is transient. */
 class UnreadablePage extends Error {}
-/** A denial or the page's absence, at the start of the vendor's message or on its own line: an outage that merely mentions "permission service unavailable" is not a denial. */
-const DENIED = /(?:^|[\s:;("'])(?:not found|404|403|forbidden|(?:permission|access) denied|no permission|unauthori[sz]ed)(?:$|[\s.;,)])/i;
+/**
+ * A denial or the page's absence, as a whole word: an outage that merely mentions "permission service unavailable" is not a denial.
+ * A 401 (an expired or invalid login) is account-wide and temporary, so it is never here: the page stays due and is retried after
+ * the sign-in is refreshed.
+ */
+const DENIED = /(?:^|[\s:;("'])(?:not found|404|403|forbidden|(?:permission|access) denied|no permission)(?:$|[\s.;,)])/i;
 
 /** A page's text from getConfluenceContent: a body field in JSON, else the answer's text itself; HTML stripped. */
 async function pageText(call: CallJira, id: string): Promise<string> {

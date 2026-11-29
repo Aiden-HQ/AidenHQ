@@ -85,3 +85,19 @@ it("src_jira: the Confluence summaries pass stops at its deadline and leaves the
   await expect(summarisePages(store, call, async () => "Summary.", "m1", Date.now() - 1)).rejects.toThrow(/deadline/);
   expect(writes).toEqual([]);
 });
+
+it("an expired Atlassian login (401) is transient: the page stays due and its previous summary stands", async () => {
+  const due = [{ page_id: "1", title: "Plan", version: "4" }];
+  const { store, writes } = fakeStore(due);
+  const call = async () => ({ isError: true, content: [{ type: "text", text: "401 Unauthorized" }] });
+  await expect(summarisePages(store, call, async () => "An Atlas plan.", "m1")).rejects.toThrow(/401 Unauthorized/);
+  expect(writes).toEqual([]); // not stamped: a refreshed sign-in retries the same version
+});
+
+it("403 Forbidden still stamps the page: a per-page denial is not retried until it changes", async () => {
+  const due = [{ page_id: "1", title: "Secret", version: "4" }];
+  const { store, writes } = fakeStore(due);
+  const call = async () => ({ isError: true, content: [{ type: "text", text: "403 Forbidden" }] });
+  expect(await summarisePages(store, call, async () => "unused", "m1")).toBe(0);
+  expect(writes[0]!.row).toMatchObject({ page_id: "1", summary: null, summary_error: expect.stringContaining("403") });
+});

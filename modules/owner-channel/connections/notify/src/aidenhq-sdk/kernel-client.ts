@@ -65,13 +65,12 @@ export function factEmitter(client: KernelClient, log: (msg: string, f?: Record<
   // A joined send that failed leaves the batch queued (a 5xx, a reset): the flush waits its end and makes one more attempt, so a
   // shutdown's flush does not resolve with the fact still unsent when the kernel was briefly unavailable.
   const flush = async () => {
-    let first = true;
     for (let attempt = 0; attempt < FLUSH_ATTEMPTS; attempt++) {
+      // The wait sits before a retry, not after the last attempt: a brief outage is waited out, then tried once more.
+      if (attempt > 0) await new Promise((r) => setTimeout(r, RETRY_AFTER_FAIL_MS));
       const run = (inflight ??= send().finally(() => { inflight = undefined; }));
       await run;
       if (!failed || !queue.length) return;
-      if (!first) await new Promise((r) => setTimeout(r, RETRY_AFTER_FAIL_MS));
-      first = false;
     }
   };
   async function send() {
