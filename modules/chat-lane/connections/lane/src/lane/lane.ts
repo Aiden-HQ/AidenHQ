@@ -184,12 +184,13 @@ export function makeLane(d: LaneDeps) {
         role: "user",
         content: `[continue] The lane, not ${d.ownerName}: this ask is still unanswered: "${c.ask}". Do it now with your tools and reply with the full answer. Only if it truly needs a long background run, call task_create now and say so in one line. Don't promise again.`,
       });
-    let first = Boolean(c); // a continuation's "on it" was already said
+    let first = Boolean(c) || wake !== undefined; // a continuation's "on it" was already said, and no owner waits on a wake
+    let ackPost: Promise<void> | undefined;
     const ack = setTimeout(() => {
       if (first) return;
       first = true;
       d.store.firstSent(turnId, now());
-      void send(agent, `t${turnId}-ack`, ACK, telegram).catch((e: Error) => d.log.warn({ agent: agent.key, err: e.message }, "lane ack not posted"));
+      ackPost = send(agent, `t${turnId}-ack`, ACK, telegram).catch((e: Error) => d.log.warn({ agent: agent.key, err: e.message }, "lane ack not posted"));
     }, agent.deadlineS * 1000);
     const abort = new AbortController();
     const limit = setTimeout(() => abort.abort(new Error("the turn took too long")), c ? CONTINUE_LIMIT_MS : TURN_LIMIT_MS);
@@ -242,6 +243,7 @@ export function makeLane(d: LaneDeps) {
       const text = r.text || "I couldn't get to an answer on that one. Could you rephrase, or shall I look into it properly?";
       if (!first) d.store.firstSent(turnId, now());
       first = true;
+      await ackPost; // a late "on it" never lands after the answer
       await send(agent, `t${turnId}`, text, telegram, answered);
       done("ok");
       d.log.info({ agent: agent.key, ms: now() - (c ? c.due_at : wake !== undefined ? now() : lastOwner!.at), steps: r.steps, tools: r.tools, ...(c ? { continued: c.id } : {}) }, "lane turn done");
