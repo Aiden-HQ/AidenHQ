@@ -104,11 +104,16 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
       if (typeof b.input === "string") b.input = [{ role: "user", content: b.input }]; // the preview takes an input array only
       if (Array.isArray(b.input)) b.input = b.input.map((i) => (i && typeof i === "object" && (i as { role?: unknown }).role === "system" ? { ...i, role: "developer" } : i));
       // The preview takes function tools grouped in namespaces or supplied through an `additional_tools` input item, never flat
-      // top-level `tools` (Codex already sends them that way; @ai-sdk/openai does not). The item's tools join the top-level list
+      // top-level `tools` (@ai-sdk/openai sends them flat; Codex groups them already). Only the function entries move, so a
+      // namespace or a hosted tool (web search) stays in `tools` where the preview accepts it. The item's tools join `tools`
       // and keep their names, so the engine's calls still match; it goes first, available for the whole turn.
-      if (Array.isArray(b.tools) && b.tools.length && Array.isArray(b.input) && b.input.length) {
-        b.input = [{ type: "additional_tools", role: "developer", tools: b.tools }, ...b.input];
-        delete b.tools;
+      if (Array.isArray(b.tools) && Array.isArray(b.input) && b.input.length) {
+        const isFunction = (t: unknown) => Boolean(t) && typeof t === "object" && (t as { type?: unknown }).type === "function";
+        const functions = b.tools.filter(isFunction), rest = b.tools.filter((t) => !isFunction(t));
+        if (functions.length) {
+          b.input = [{ type: "additional_tools", role: "developer", tools: functions }, ...b.input];
+          if (rest.length) b.tools = rest; else delete b.tools;
+        }
       }
       b.store = false;
       b.stream = true;

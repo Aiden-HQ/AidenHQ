@@ -119,6 +119,18 @@ describe("models-chatgpt", () => {
     expect(b.input).toEqual([{ type: "additional_tools", role: "developer", tools }, { role: "user", content: "hi" }]);
   });
 
+  test("leaves a namespace or hosted tool in top-level tools, moving only the functions", async () => {
+    write(vault, signedIn());
+    const a = createAdapter(vault, o);
+    const fn = { type: "function", name: "read", parameters: { type: "object", properties: {} } };
+    const ns = { type: "namespace", name: "github", tools: [fn] };
+    const web = { type: "web_search" };
+    await a.invoke("responses", { model: "gpt-6-luna", input: [{ role: "user", content: "hi" }], tools: [fn, ns, web] }, { signal: AbortSignal.timeout(10_000), headers: {} });
+    const b = responses[0]!.body;
+    expect(b.tools).toEqual([ns, web]);
+    expect(b.input).toEqual([{ type: "additional_tools", role: "developer", tools: [fn] }, { role: "user", content: "hi" }]);
+  });
+
   test("errors are classified once", () => {
     const a = createAdapter(vault, o);
     const c = (status: number, code: string, param?: string) => a.classify(status, JSON.stringify({ error: { code, message: "m", ...(param ? { param } : {}) } }));
