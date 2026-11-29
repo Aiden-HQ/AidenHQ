@@ -35,14 +35,37 @@ const has = (o: object, k: string) => Object.hasOwn(o, k);
 const getOwn = <T>(o: Record<string, T>, k: string): T | undefined => (has(o, k) ? o[k] : undefined);
 /**
  * A module's `jobcaps:` entry as a job of an agent holding it gets it: its `tools: read` expanded to the connection's read
- * tools (the ones not `named`, which only a grant names), from the module that declares it. Undefined when the declaration
- * can't be read (an older product's shape): the diff then falls back to the ids alone.
+ * tools (the ones not `named`, which only a grant names), from the module that declares it, the connection, and whether it
+ * reads a secret. Undefined when the declaration can't be read (an older product's shape): the diff then falls back to the
+ * ids alone.
  */
-const jobcapTools = (def: ModuleDef, j: Dict): { connection: string; tools: string[] } | undefined => {
+const jobcapTools = (def: ModuleDef, j: Dict): { connection: string; tools: string[]; secret: boolean } | undefined => {
   if (j.connection == null) return undefined;
   const tools = map(map(getOwn(map(def.connections), String(j.connection))).tools);
   const expanded = j.tools === "read" ? list(tools.read).filter((t) => !list(tools.named).includes(t)) : list(j.tools);
-  return { connection: String(j.connection), tools: expanded.map(String) };
+  return { connection: String(j.connection), tools: expanded.map(String), secret: j.read_secret != null };
+};
+
+/**
+ * How a job capability an agent already holds widened between the two sides, as a card line (undefined: nothing it reaches
+ * changed). Its tools, its connection, or a `read_secret` that only now puts a credential behind it. A new secret read is the
+ * owner's; the rest is the reviewer's. `whose` names the agent or agents the line is about.
+ */
+const jobcapWidening = (caps: Dict, cap: string): { secret: boolean; what: string } | undefined => {
+  const [before, after] = [map(getOwn(map(caps[cap]), "base")), map(getOwn(map(caps[cap]), "head"))];
+  if (!after.connection) return undefined;
+  const had = list(before.tools).map(String);
+  const gained = list(after.tools).map(String).filter((t) => !had.includes(t));
+  const retarget = before.connection != null && before.connection !== after.connection;
+  const secretOpened = after.secret === true && before.secret !== true;
+  if (!gained.length && !retarget && !secretOpened) return undefined;
+  const secret = after.secret === true;
+  const parts = [
+    retarget ? `moves from ${id(before.connection)} to ${id(after.connection)}` : "",
+    gained.length ? `now reads ${gained.map(id).join(", ")}` : "",
+    secretOpened ? "and now carries its read secret" : "",
+  ].filter(Boolean);
+  return { secret, what: `job capability ${id(cap)} ${parts.join(" ")}` };
 };
 
 /** An id as shown: printable, short, no spaces. */
@@ -395,13 +418,9 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
     // card says what access the apply grants.
     const held = (x: Dict) => list(x.jobcaps).map((raw) => String(raw).replace(/\?$/, ""));
     for (const cap of held(was).filter((j) => held(now).includes(j))) {
-      const [before, after] = [map(getOwn(map(caps[cap]), "base")), map(getOwn(map(caps[cap]), "head"))];
-      const had = list(before.tools).map(String);
-      const gained = list(after.tools).map(String).filter((t) => !had.includes(t));
-      if (!gained.length || before.connection !== after.connection) continue;
-      const decl = list(head.jobcaps).map(map).find((d) => d.id === cap);
-      const secret = !decl || decl.read_secret != null;
-      (secret ? owner : review)(`${at}: job capability ${id(cap)} now reads ${gained.map(id).join(", ")}${secret ? " (may read a secret)" : ""}`);
+      const widened = jobcapWidening(caps, cap);
+      if (!widened) continue;
+      (widened.secret ? owner : review)(`${at}: ${widened.what}${widened.secret ? " (may read a secret)" : ""}`);
     }
     const eff = (a: Dict, m: Dict) => a.isolation ?? m.isolation;
     if (iso(eff(now, head)) > iso(has(ba, key) ? eff(was, b) : base ? head.isolation : "untrusted")) owner(`${at}: isolation ${id(eff(now, head) ?? "trusted")}`);
@@ -417,14 +436,11 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
   // module defines are counted in the loop above; name the others (another module's agent), so the card says who gains what.
   for (const j of list(head.jobcaps).filter(isMap)) {
     const cap = String(map(j).id);
-    const [before, after] = [map(getOwn(map(caps[cap]), "base")), map(getOwn(map(caps[cap]), "head"))];
-    const had = list(before.tools).map(String);
-    const gained = list(after.tools).map(String).filter((t) => !had.includes(t));
-    if (!gained.length || before.connection !== after.connection) continue;
-    const elsewhere = list(after.holders).map(String).filter((k) => !has(ha, k) && !has(ba, k));
+    const widened = jobcapWidening(caps, cap);
+    if (!widened) continue;
+    const elsewhere = list(map(getOwn(map(caps[cap]), "head")).holders).map(String).filter((k) => !has(ha, k) && !has(ba, k));
     if (!elsewhere.length) continue;
-    const secret = map(j).read_secret != null;
-    (secret ? owner : review)(`agents ${elsewhere.map(id).join(", ")}: job capability ${id(cap)} now reads ${gained.map(id).join(", ")}${secret ? " (may read a secret)" : ""}`);
+    (widened.secret ? owner : review)(`agents ${elsewhere.map(id).join(", ")}: ${widened.what}${widened.secret ? " (may read a secret)" : ""}`);
   }
   if (base) for (const k of [...PLAIN].filter((k) => !eq(b[k], head[k]) && k !== "name")) review(`changes ${id(k)}`);
   if (codeChanged) review("code changes");
