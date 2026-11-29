@@ -11,8 +11,8 @@ const EDIT = /^(?:Editing|Edit|Write|MultiEdit|NotebookEdit|edit|write|multiedit
 const COMMIT = /\bgit\s+(?:-C\s+\S+\s+)?(?:commit|push)\b/;
 const TEST = /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?(?:test|build|typecheck|lint)\b|\btsc\b|\bvitest\b|\bjest\b|\bbun\s+(?:run\s+)?(?:test|build|typecheck|lint)\b|\bnode\s+(?:--\S+\s+)*--test\b|\bpytest\b|\bgo\s+(?:test|build|vet)\b|\bcargo\s+(?:test|build|check)\b|\bmake\s+(?:test|build|check)\b/;
 const WAIT = /\bsleep\s+\d|--watch\b|\baidenhq[- ]wait\b/;
-// A command that runs a script with node is a call, not a read: code mode's tool calls (docs/design/sessions.md) are such runs.
-const RUN = /\bnode\s/;
+// A command that runs node (as the command, not text in its arguments) is a call, not a read: code mode's tool calls (docs/design/sessions.md) are such runs.
+const RUN = /(?:^(?:Running|Bash|bash|shell)\s+|-l?c\s+['"]|[;&|(]\s*)node\s/;
 const FILE = /[\w@./-]+\.(?:tsx?|mjs|cjs|jsx?|json|md|ya?ml|py|go|rs|sh|css|html)\b/g;
 
 export interface Step { at: string; text: string }
