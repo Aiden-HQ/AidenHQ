@@ -11,8 +11,12 @@ RUN apk add --no-cache libc6-compat device-mapper findutils ndctl thin-provision
     echo 'hosts: files mdns4_minimal [NOTFOUND=return] dns mdns4' >> /etc/nsswitch.conf && \
     rm -rf /var/cache/apk/*
 
-# The runtime files the published image's final stage carries; libipmctl stays off (google/cadvisor#3482).
-COPY --from=upstream /usr/local/lib/libpfm.so* /usr/local/lib/
+# The runtime files the published image's final stage carries; libipmctl stays off (google/cadvisor#3482). libpfm's three
+# files (v0.61.1 has exactly these) are named one by one, not `/usr/local/lib/libpfm.so*`: image-scan can only prove a
+# build-stage exception while every COPY out of the stage names a path that can't hold it, and a glob proves nothing.
+COPY --from=upstream /usr/local/lib/libpfm.so /usr/local/lib/libpfm.so
+COPY --from=upstream /usr/local/lib/libpfm.so.4 /usr/local/lib/libpfm.so.4
+COPY --from=upstream /usr/local/lib/libpfm.so.4.10.1 /usr/local/lib/libpfm.so.4.10.1
 COPY --from=upstream /usr/bin/cadvisor /usr/bin/cadvisor
 COPY --from=upstream /usr/bin/entrypoint.sh /usr/bin/entrypoint.sh
 COPY --from=upstream /usr/bin/healthcheck.sh /usr/bin/healthcheck.sh

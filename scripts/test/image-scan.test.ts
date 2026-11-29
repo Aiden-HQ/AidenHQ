@@ -159,6 +159,26 @@ test("a Dockerfile's apk upgrade step satisfies its RUN exception only as plain 
   assert.ok(bases(df).uses.some((u) => meets(caddy[0]!, u)), "services/caddy/Dockerfile satisfies the caddy RUN apk upgrade exception");
 });
 
+test("a build-stage exception holds only while every COPY out of the stage names a path that can't carry it", () => {
+  const d = "@sha256:" + "c".repeat(64);
+  const ex = readExceptions('- { image: ghcr.io/google/cadvisor, path: /lib/apk/db/installed, when: build-stage, reason: "its Alpine packages never ship" }');
+  const holds = (copy: string) => {
+    const df = `FROM ghcr.io/google/cadvisor:v0.61.1${d} AS upstream\nFROM alpine:3.24.4${d}\n${copy}\n`;
+    return meets(ex[0]!, bases(df).uses[0]!);
+  };
+  assert.equal(holds("COPY --from=upstream /usr/local/lib/libpfm.so.4.10.1 /usr/local/lib/libpfm.so.4.10.1"), true);
+  assert.equal(holds("COPY --from=upstream /usr/local/lib /usr/local/lib"), true); // a directory that can't hold it is fine
+  // A glob anywhere, or a directory that holds the path, out of the stage could carry the package DB: assumed to.
+  assert.equal(holds("COPY --from=upstream /usr/local/lib/libpfm.so* /usr/local/lib/"), false);
+  assert.equal(holds("COPY --from=upstream /lib /lib"), false);
+  assert.equal(holds("COPY --from=upstream /lib/apk/db/installed /lib/apk/db/installed"), false);
+  // The repository's own cadvisor Dockerfile satisfies it: only libpfm's three files and the binaries leave upstream.
+  const cadvisor = readExceptions(readFileSync(join(root, ".github/image-scan-exceptions.yaml"), "utf8")).filter((e) => e.image === "ghcr.io/google/cadvisor");
+  assert.equal(cadvisor.length, 1);
+  assert.ok(bases(readFileSync(join(root, "modules/monitoring/cadvisor/Dockerfile"), "utf8")).uses.some((u) => meets(cadvisor[0]!, u)),
+    "modules/monitoring/cadvisor/Dockerfile satisfies the cadvisor build-stage exception");
+});
+
 test("an accepted risk's 14-day cap is whole calendar days: 14 days out passes, 15 throws", () => {
   const d = "@sha256:" + "a".repeat(64);
   const entry = (date: string) => `- { id: CVE-2026-1234, image: postgres${d}, expires: ${date}, reason: "no release fixes it yet" }\n`;
