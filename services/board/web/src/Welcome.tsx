@@ -136,12 +136,15 @@ export function Onboarding({ session, onSignIn }: { session: Session | null; onS
   const finishing = useRef(false);
   // The queue saves in order, and finishing waits for the last: Aiden's welcome task reads the saved choices.
   const saving = useRef<Promise<unknown>>(Promise.resolve());
+  // The newest save's failure: finishing with a queue that didn't save would lose the owner's picks.
+  const saveError = useRef<unknown>(null);
   const finish = async () => {
     if (finishing.current) return;
     finishing.current = true;
     setError("");
     try {
       await saving.current;
+      if (saveError.current) throw saveError.current;
       await api.welcomeFinish();
       write(STEP, null);
       write(WELCOME_SESSION, "1");
@@ -171,7 +174,7 @@ export function Onboarding({ session, onSignIn }: { session: Session | null; onS
   // The teammate this owner chose (Set up writes it before anything is filed), else the recommended one.
   const ref = queue.first ?? first;
   const row = rows.find((r) => r.ref === ref);
-  const save = (q: TeammateQueue) => (setQueue(q), void (saving.current = saving.current.then(() => api.setTeammateQueue(q)).catch(fail)));
+  const save = (q: TeammateQueue) => (setQueue(q), void (saving.current = saving.current.then(() => api.setTeammateQueue(q)).then(() => (saveError.current = null), (e) => ((saveError.current = e), fail(e)))));
   return (
     <Page className="wl" label="Getting started">
       {top(screen === "first" ? 0 : 1)}

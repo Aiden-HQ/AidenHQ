@@ -26,15 +26,20 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
   const [flow, setFlow] = useState<SetupFlowView | null | undefined>(undefined);
   const [board, setBoard] = useState<Board>({ url: location.origin });
   const [error, setError] = useState("");
+  // Only the newest read lands: an older one that finished late would put back a step already done.
+  const latest = useRef(0);
   const load = useCallback(
-    () =>
-      api.setupFlows().then(
+    () => {
+      const mine = ++latest.current;
+      return api.setupFlows().then(
         (r) => {
+          if (mine !== latest.current) return;
           setBoard({ url: r.board_url });
           setFlow(r.flows.find((f) => f.module === module) ?? null);
         },
         (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)),
-      ),
+      );
+    },
     [module, onSignIn],
   );
   useEffect(() => void load(), [load]);
@@ -84,7 +89,9 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
   const restartFor = Math.max(savedRestart, flow.restarting_for ?? 0) || undefined;
   const fields = flow.fields ?? [];
   // A module with modes: its Connect waits for the pick to be live (the setting holds it).
-  const picked = !flow.choose || flow.done || (flow.choose.chosen != null && flow.choose.chosen === flow.choose.value);
+  // A saved pick that isn't live yet comes before the old mode's connection: its change (or failure) is what the page shows.
+  const changing = flow.choose?.chosen != null && flow.choose.chosen !== flow.choose.value;
+  const picked = !flow.choose || (!changing && (flow.done || flow.choose.chosen === flow.choose.value));
   const secretsDone = (flow.done || fields.every((f) => flow.present[f.secret])) && picked;
   const fail = (e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message));
   // The organisation the owner chose fills this module's client: its app-making steps are done, unless the owner wants their own.
