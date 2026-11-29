@@ -706,6 +706,15 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
               try { said = String((JSON.parse(said) as { error?: string }).error ?? said); } catch {}
               throw fail(out.statusCode ?? 502, "no-repo", said.slice(0, 300) || `the code host answered ${out.statusCode}`);
             }
+            // Code from outside the repository (a fork PR's head no branch holds): the box holds it now, so the task's jobs get
+            // no GitHub token (jobtools.ts gitToken `untrust`, docs/conventions-design.md credential scoping).
+            if (String(out.headers?.["x-aidenhq-outside"] ?? "") === "1") {
+              try { jobTools.untrust(bearer(req)); } catch (e) {
+                const j = e as { name?: string; status?: number; code?: string; message: string };
+                if (j.name === "JobToolError") throw fail(j.status!, j.code!, j.message);
+                throw e;
+              }
+            }
             res.writeHead(200, { "content-type": "application/octet-stream", "x-aidenhq-repo": c.repo });
             // An aborted client ends the pipeline too: the request never hangs and the bundle's stream always closes.
             return void (await pipeline(out, res).catch(() => {}));

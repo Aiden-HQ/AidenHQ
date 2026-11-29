@@ -2160,6 +2160,18 @@ export function createService(o: Options) {
     if (op === "bundle") {
       // The branch alone as a git bundle (its HEAD and refs/heads/<branch>), for a running job's box to clone or fetch itself
       // (`aidenhq clone`): host git never runs in a workspace a box can write. GitHub's objects only (the github cache).
+      // A commit asked for by its sha (a PR's head, `aidenhq ship checkout`) is code from outside this repo when the PR whose
+      // head it is lives in a fork: the kernel marks the box's task untrusted from this header, so the job gets no GitHub token
+      // after the checkout (jobtools.ts gitToken), whatever task it ran on. A same-repo PR's head is trusted even once its
+      // branch has advanced past it (GitHub's `branches-where-head` names only a branch's tip, so it would wrongly read that as
+      // outside). A commit with no PR here, or one this repo can't vouch for (the read fails), is outside: fail safe.
+      let outside = false;
+      if (/^[0-9a-f]{40}$/.test(asked)) {
+        try {
+          const prs = await api("GET", `/repos/${s.slug}/commits/${sha}/pulls`);
+          outside = !(Array.isArray(prs) && prs.some((p: any) => String(p?.head?.repo?.full_name ?? "").toLowerCase() === s.slug.toLowerCase()));
+        } catch { outside = true; }
+      }
       const stream = await packBundle({ cacheDir: o.cacheDir, git, initBare }, dir, new Map([[`refs/heads/${name}`, sha]]), `refs/heads/${name}`);
       // The job may have gone while the bundle was packed: its `close` already fired, so a listener added now would never run and
       // the stream's open descriptor would be left behind.
@@ -2167,7 +2179,7 @@ export function createService(o: Options) {
         stream.destroy();
         return;
       }
-      res.writeHead(200, { "content-type": "application/octet-stream", "x-aidenhq-commit": sha });
+      res.writeHead(200, { "content-type": "application/octet-stream", "x-aidenhq-commit": sha, "x-aidenhq-outside": outside ? "1" : "0" });
       res.on("close", () => stream.destroy());
       stream.pipe(res);
       return;

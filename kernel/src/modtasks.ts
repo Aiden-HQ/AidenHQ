@@ -71,6 +71,8 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
   db.exec("CREATE TABLE IF NOT EXISTS task_filers (task TEXT PRIMARY KEY, filer TEXT NOT NULL)");
   if (!(db.prepare("PRAGMA table_info(task_filers)").all() as { name: string }[]).some((c) => c.name === "source")) db.exec("ALTER TABLE task_filers ADD COLUMN source TEXT");
   // A task whose jobs run outside code (ship's task for a fork's PR): its jobs get no GitHub token (jobtools.ts gitToken).
+  // Ship must say which: an absent flag is untrusted, so a Ship older than the flag (one still running during an apply) files
+  // token-free tasks rather than trusted ones (owner, 2026-11-29; the finding on the apply window).
   if (!(db.prepare("PRAGMA table_info(task_filers)").all() as { name: string }[]).some((c) => c.name === "untrusted")) {
     db.exec("ALTER TABLE task_filers ADD COLUMN untrusted INTEGER NOT NULL DEFAULT 0");
     // Ship's tasks filed before the mark can't say which PRs are forks: all of them stay token-free, as every job was before.
@@ -156,6 +158,9 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
     if (!title || !description || !by || (b.role !== undefined && b.agent !== undefined) || typeof b.source !== "string" || !SOURCE.test(b.source)) throw new TaskError(400, "send {title, description, role | agent, source, parent?, deliverable?, rubric?, quiet?, untrusted?}");
     if (b.quiet !== undefined && typeof b.quiet !== "boolean") throw new TaskError(400, "quiet is true or false");
     if (b.untrusted !== undefined && typeof b.untrusted !== "boolean") throw new TaskError(400, "untrusted is true or false");
+    // Ship's trust decision is recorded with the task, never defaulted: a Ship that doesn't say (one from before the flag, mid-apply)
+    // files an untrusted task, so its jobs get no GitHub token (jobtools.ts gitToken).
+    const untrusted = b.untrusted === true || (module === "ship" && b.untrusted !== false);
     // A rubric goes with its deliverable: both or neither (grading checks their contents).
     const graded = b.deliverable !== undefined || b.rubric !== undefined;
     if (graded && !(b.deliverable && typeof b.deliverable === "object" && Array.isArray(b.rubric) && b.rubric.every((c) => typeof c === "string"))) throw new TaskError(400, "deliverable {kind, ref} and rubric [criteria] go together");
@@ -177,7 +182,7 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
     if (r.status >= 300 || !r.json?.id) throw new TaskError(502, `the control plane answered ${r.status}`);
     // A dedup hit records the filing too when this module made the task (its marker, no agent): a filing whose first answer was
     // lost before the row was written is recorded on its retry.
-    if (!r.json.deduplicated || (!r.json.createdByAgentId && ownTask(module, String(r.json.description ?? "")))) db.prepare("INSERT OR IGNORE INTO task_filers (task, filer, source, untrusted) VALUES (?, ?, ?, ?)").run(String(r.json.id), `module:${module}`, b.source, b.untrusted === true ? 1 : 0);
+    if (!r.json.deduplicated || (!r.json.createdByAgentId && ownTask(module, String(r.json.description ?? "")))) db.prepare("INSERT OR IGNORE INTO task_filers (task, filer, source, untrusted) VALUES (?, ?, ?, ?)").run(String(r.json.id), `module:${module}`, b.source, untrusted ? 1 : 0);
     // The rubric module records its filer (this module, the kernel's word): a retry files the same rubric again, a no-op.
     if (graded) await rubric!({ id: String(r.json.id), identifier: String(r.json.identifier ?? "") }, module, { rubric: b.rubric as string[], deliverable: b.deliverable }).catch((e: { name?: string; status?: number; message: string }) => { throw new TaskError(e.status ?? 502, `the task is filed but its rubric isn't (${e.message}): file it again`); });
     log("module task filed", { module, task: r.json.identifier, agent, source: b.source, deduplicated: Boolean(r.json.deduplicated) });

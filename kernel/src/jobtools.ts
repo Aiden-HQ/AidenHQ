@@ -29,7 +29,7 @@ export class JobToolError extends Error {
 const KIND = /^[a-z][a-z0-9-]{0,40}$/;
 const MODEL = /^~?[\w.-]{1,60}\/[\w.:-]{1,100}$/;
 
-export function createJobTools({ db, secret, engines, orgs = () => [], reach = () => false, autonomy = () => "full", now = Date.now }: {
+export function createJobTools({ db, secret, engines, orgs = () => [], reach = () => false, autonomy = () => "full", isolation = () => undefined, now = Date.now }: {
   db: DatabaseSync;
   /** The kernel's gateway_job_secret, read fresh. */
   secret: () => string;
@@ -41,10 +41,15 @@ export function createJobTools({ db, secret, engines, orgs = () => [], reach = (
   reach?: (repo: string) => boolean;
   /** The owner's autonomy setting: `off` binds agent jobs, so no git token is given then. */
   autonomy?: () => string;
+  /** The isolation an agent's module declared (grants table `isolation`): `untrusted` gets no git token, whatever its task. */
+  isolation?: (agent: string) => string | undefined;
   now?: () => number;
 }) {
   db.exec("CREATE TABLE IF NOT EXISTS jobtools (job TEXT PRIMARY KEY, fresh INTEGER NOT NULL DEFAULT 0, engine TEXT, cleanup INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS jobtool_reviews (job TEXT PRIMARY KEY, n INTEGER NOT NULL)");
+  // Tasks whose jobs fetched code from outside the repository (a fork's PR head, through `aidenhq ship checkout`): the code runs
+  // in that box, so no job on the task gets a git token afterwards (gitToken, backplane.ts `/v1/jobtools/clone`).
+  db.exec("CREATE TABLE IF NOT EXISTS job_untrusted (task TEXT PRIMARY KEY, at INTEGER NOT NULL)");
   if (!(db.prepare("PRAGMA table_info(jobtool_reviews)").all() as { name: string }[]).some((c) => c.name === "refunds")) db.exec("ALTER TABLE jobtool_reviews ADD COLUMN refunds INTEGER NOT NULL DEFAULT 0");
   const save = db.prepare(`INSERT INTO jobtools (job, fresh, engine, cleanup, at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (job) DO UPDATE SET fresh = MAX(fresh, excluded.fresh), engine = COALESCE(excluded.engine, engine), cleanup = MAX(cleanup, excluded.cleanup), at = excluded.at`);
@@ -102,17 +107,23 @@ export function createJobTools({ db, secret, engines, orgs = () => [], reach = (
     },
     /**
      * A live agent job's git credential (`git-credential-aidenhq`, `gh`): the repo to ask the code host's `app_token` for, once it
-     * names a repo the merge rules reach. Never a check job's (it runs a change's code, credential-free), a task's marked untrusted (a
-     * fork's PR: outside code runs there), nor a scoped recipe run's
+     * names a repo the merge rules reach. Never a check job's (it runs a change's code, credential-free), an untrusted agent's (its
+     * module reads outside text: no roles, no write tools), a task's marked untrusted (a fork's PR: outside code runs there) or one
+     * whose box fetched such a head, nor a scoped recipe run's
      * (it gets only the tools its recipe declares). Its writes skip the kernel's records: own agents are trusted (owner, 2026-11-29).
      * The token itself is the code host's, narrowed to that repo, and lasts at most an hour (codehost.ts appToken); the owner's never leaves it.
      */
     gitToken(token: string, b: { repo?: unknown }): { repo: string } {
-      const r = db.prepare("SELECT task, authority FROM jobs WHERE id = ?").get(jobOf(token)) as { task: string; authority: string | null } | undefined;
+      const r = db.prepare("SELECT task, agent, authority FROM jobs WHERE id = ?").get(jobOf(token)) as { task: string; agent: string; authority: string | null } | undefined;
       const a = (r?.authority ? JSON.parse(r.authority) : {}) as { profile?: string; scope?: string };
       if (!a.profile || a.profile === "check") throw new JobToolError(403, "no-role", "a check job gets no git token");
+      // An untrusted module's agent reads outside text by design: the compiler gives it no roles and no write tools, and a git
+      // token is a write reach outside those grants (docs/design/sandboxing.md, module isolation).
+      if (isolation(r!.agent) === "untrusted") throw new JobToolError(403, "untrusted-agent", "this agent's module is untrusted: its jobs get no GitHub token");
       // A task its filer marked as running outside code (ship's task for a fork's PR; modtasks.ts `untrusted`).
       if ((db.prepare("SELECT untrusted FROM task_filers WHERE task = ?").get(r!.task) as { untrusted: number } | undefined)?.untrusted) throw new JobToolError(403, "untrusted", "this job runs a fork's code: GitHub reads go through the github tools");
+      // A job that fetched a head from outside the repository (a fork's PR, on any task): the box has that code in it now.
+      if (db.prepare("SELECT 1 AS x FROM job_untrusted WHERE task = ?").get(r!.task)) throw new JobToolError(403, "untrusted", "this job's box holds code from outside the repository: GitHub reads go through the github tools");
       if (a.scope) throw new JobToolError(403, "no-role", "a scoped recipe run gets no git token: it has only its recipe's tools");
       if (autonomy() === "off") throw new JobToolError(403, "autonomy-off", "autonomy is off: an agent job gets no git token until the owner turns it on");
       const m = /^([\w.-]+)\/([\w.-]+)$/.exec(String(b?.repo ?? "").trim());
@@ -134,6 +145,17 @@ export function createJobTools({ db, secret, engines, orgs = () => [], reach = (
       // `head`: one commit of the repo instead of its default branch (a fork PR's head, reachable as refs/pull/<n>/head).
       if (b?.head !== undefined && !(typeof b.head === "string" && /^[0-9a-f]{40}$/.test(b.head))) throw new JobToolError(400, "bad-head", "head is a 40-character commit sha");
       return { repo: `${m[1]}/${m[2]}`, module: r!.module, ...(typeof b?.head === "string" ? { head: b.head } : {}) };
+    },
+    /**
+     * This live job's box now holds code from outside its repository: the task is marked untrusted, so this job and every later one
+     * on it gets no git token (gitToken). Called by the backplane's clone route when the code host says the fetched head is no
+     * branch's tip of the repo (`x-aidenhq-own: 0`), whatever task the checkout ran on.
+     */
+    untrust(token: string) {
+      const job = jobOf(token);
+      const r = db.prepare("SELECT task FROM jobs WHERE id = ?").get(job) as { task: string } | undefined;
+      if (!r) throw new JobToolError(409, "job-ended", "this job has ended");
+      db.prepare("INSERT OR IGNORE INTO job_untrusted (task, at) VALUES (?, ?)").run(r.task, now());
     },
     /**
      * One of this live job's prechecks, counted before its reviewer call: at most PRECHECKS a job. Returns its refund, for a

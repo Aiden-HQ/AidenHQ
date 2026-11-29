@@ -302,9 +302,13 @@ test("a conflict runs ship's repair job first and wakes the Engineer only for wh
   assert.match(wake, /aidenhq ship title https:\/\/github\.com\/a\/b\/pull\/7 1111111111111111111111111111111111111111 1 /);
   assert.doesNotMatch(wake, /maintainer edits|one commit/);
   assert.equal((t.state.get("a/b", 7) as any).hold, null, "the fork is not held for a title edit");
-  // A fork's Engineer task is filed untrusted: the kernel gives its jobs no GitHub token. A same-repo PR's isn't.
+  // A fork's Engineer task is filed untrusted: the kernel gives its jobs no GitHub token. A same-repo PR's is filed trusted, said
+  // explicitly: the kernel reads a Ship task that omits the flag as untrusted (an older Ship, mid-apply).
   assert.deepEqual(t.of("POST /v1/tasks").filter((c) => !(c.body as any).quiet).map((c) => (c.body as any).untrusted), [true]);
-  assert.ok(w.of("POST /v1/tasks").every((c) => (c.body as any).untrusted === undefined));
+  assert.ok(w.of("POST /v1/tasks").every((c) => (c.body as any).untrusted === false));
+  // A fork's quiet records task is untrusted too; a same-repo PR's is trusted.
+  assert.ok(t.of("POST /v1/tasks").filter((c) => (c.body as any).quiet).every((c) => (c.body as any).untrusted === true));
+  assert.ok(w.of("POST /v1/tasks").filter((c) => (c.body as any).quiet).every((c) => (c.body as any).untrusted === false));
 
   // Unreadable steps: the same fork is told to wait on ship's re-run, not held for its branch's permission.
   const u = world();

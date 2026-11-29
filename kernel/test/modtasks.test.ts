@@ -135,3 +135,40 @@ test("a module lists the open tasks of its own source family, and no other's", a
   assert.equal((await list("github:")).status, 400);
   assert.equal((await list("release:instance:")).status, 400);
 });
+
+/**
+ * A Ship task's trust is recorded explicitly, never defaulted: a Ship that omits the flag (one from before it, still running in
+ * the apply window) files an untrusted task, so its jobs get no GitHub token (jobtools.ts gitToken). A same-repo PR's Ship task
+ * says `untrusted: false` and is trusted.
+ */
+test("a Ship task that omits its trust flag is untrusted; one that says false is trusted", async (t) => {
+  const PE = "22222222-2222-4222-8222-222222222222";
+  const made = new Map();
+  const pe = { id: PE, companyId: "c-1", status: "idle", lifecycleHolds: [] };
+  const owner = async (method, path, body) => {
+    if (method === "GET" && path === `/api/agents/${PE}`) return { status: 200, json: pe };
+    if (method === "POST" && path === "/api/companies/c-1/issues") {
+      const issue = { id: `${made.size + 1}2222222-2222-4222-8222-222222222222`, identifier: `ACME-${made.size + 1}`, ...body };
+      made.set(body.idempotencyKey ?? issue.id, issue);
+      return { status: 201, json: issue };
+    }
+    return { status: 404, json: {} };
+  };
+  const db = new DatabaseSync(":memory:");
+  const tasks = createModuleTasks({ db, owner, agents: () => ({ [PE]: { roles: ["platform-engineer"] } }), plugin: () => ({}) });
+  const who = { ship: { kind: "module", module: "ship", roles: ["kernel.tasks"] } };
+  const bp = createBackplane({ whoami: async (k) => who[k] ?? Promise.reject(new Error("no")), asserter: { jwks: {} }, proxy: async () => {}, cp: async () => {}, grantsFile: () => ({}), tasks });
+  const { s, url } = await serve(bp);
+  t.after(() => s.close());
+  const file = (b) => fetch(`${url}/v1/tasks`, { method: "POST", headers: { authorization: "Bearer ship" }, body: JSON.stringify({ role: "platform-engineer", ...b }) }).then((r) => r.json());
+  const trust = (id) => (db.prepare("SELECT untrusted FROM task_filers WHERE task = ?").get(id) as { untrusted: number } | undefined)?.untrusted;
+  // A Ship that doesn't say: untrusted, so the kernel gives its jobs no token.
+  const old = await file({ title: "Ship a/b#1", description: "a fork", source: "ship:a/b/1:1" });
+  assert.equal(trust(old.id), 1, "an omitted flag is untrusted");
+  // A same-repo PR says so.
+  const trusted = await file({ title: "Ship a/b#2", description: "same repo", source: "ship:a/b/2:1", untrusted: false });
+  assert.equal(trust(trusted.id), 0, "an explicit false is trusted");
+  // A fork says so.
+  const fork = await file({ title: "Ship a/b#3", description: "a fork", source: "ship:a/b/3:1", untrusted: true });
+  assert.equal(trust(fork.id), 1, "an explicit true is untrusted");
+});
