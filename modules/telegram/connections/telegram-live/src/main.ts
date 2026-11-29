@@ -69,7 +69,7 @@ auth.onReady((td) => {
   log.info("signed in");
   // Taken synchronously on Ready, before TDLib's next update: no message update is missed, and every chat with a checkpoint
   // waits for the start reconcile below.
-  ingest = createIngest({ td, store, me: auth.me, settings, kernel, log });
+  ingest = createIngest({ td, store, me: auth.me, settings, log });
   const live = ingest;
   td.onUpdate((u) => void live.handle(u));
   live.startDrains({ warehouse: SourceStore.fromEnv("telegram"), kernel });
