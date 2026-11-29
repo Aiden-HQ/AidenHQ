@@ -34,6 +34,17 @@ export function productTarget(roles: readonly string[] | undefined, configured: 
   return parseProductRepo(configured);
 }
 
+/**
+ * The issue a `comments_on` input names: `#600` (the product repo) or `owner/name#600`, which must be the product repo: a report
+ * goes nowhere else, and a mistyped repo is refused rather than forked.
+ */
+export function commentsOnTarget(owner: string, repo: string, raw: string): number {
+  const m = raw.trim().match(/^(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)$/);
+  if (!m) throw new Error("comments_on is #<number> or <owner>/<repo>#<number>");
+  if (m[1] && m[1].toLowerCase() !== `${owner}/${repo}`.toLowerCase()) throw new Error(`comments_on names ${m[1]}, not the product repo ${owner}/${repo}: a report is filed only there`);
+  return Number(m[2]);
+}
+
 /** The configured product repo (setting product_repo) as [owner, name]. */
 export function parseProductRepo(configured: string): [string, string] {
   const m = configured.trim().match(/^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})$/);
@@ -59,7 +70,9 @@ const TRIM_NOTE = "\n\n[trimmed to fit a link]";
  * prefilled. Owner data is rewritten out of it (scrub.ts scrubText) and the result checked again, as upstreamReport does, and
  * the body is cut (with a note) until the link fits GitHub's URL limit. Nothing is filed: the owner submits it.
  */
-export function issueLink(repo: string, a: Report, terms: string[]): { url: string; trimmed: boolean } {
+export function issueLink(repo: string, a: Report & { comments_on?: string }, terms: string[]): { url: string; trimmed: boolean } {
+  // A link can only ever open a new issue: prefilling one for a comments_on report would fork the follow-up it names.
+  if (a.comments_on) throw new Error("comments_on needs GitHub connected: a prefilled link can only open a new issue, never comment on an existing one; with GitHub connected, github_product_issue files it there");
   const title = scrubText(a.title, terms);
   const full = scrubText(`${reportBody(a)}\n\nFingerprint: ${a.fingerprint}`, terms);
   const hits = scrubProblems(`${title}\n${full}`, terms);
@@ -97,26 +110,51 @@ export class Projects {
   private accounts = new Map<string, { user: boolean; projects: boolean }>();
   constructor(private readonly access: Pick<GitHubAccess, "rest" | "graphql" | "actorFor">) {}
 
-  /** The repo's issues whose body carries the fingerprint (GitHub search is fuzzy: each hit is checked). */
+  /**
+   * The repo's issues whose body or comments carry the fingerprint (GitHub search is fuzzy: each hit is checked, and one matched
+   * only through its comments is confirmed by reading them). A comments_on filing records its fingerprint in its comment, so a
+   * later report with that fingerprint lands here.
+   */
   private async byFingerprint(owner: string, repo: string, fingerprint: string, open: boolean) {
-    const q = `repo:${owner}/${repo} is:issue${open ? " is:open" : ""} in:body "${fingerprint}"`;
+    const q = `repo:${owner}/${repo} is:issue${open ? " is:open" : ""} in:body,comments "${fingerprint}"`;
     const r = await this.access.rest("GET", `/search/issues?q=${encodeURIComponent(q)}&per_page=20`);
     if (r.status !== 200) throw new Error(`GitHub search failed (${r.status} ${r.body?.message ?? ""})`.trim());
-    return ((r.body.items ?? []) as { number: number; html_url: string; state: string; state_reason?: string | null; body?: string | null }[]).filter((i) => String(i.body ?? "").includes(fingerprint));
+    type Item = { number: number; html_url: string; state: string; state_reason?: string | null; body?: string | null };
+    const out: Item[] = [];
+    for (const i of ((r.body.items ?? []) as Item[])) {
+      if (String(i.body ?? "").includes(fingerprint)) { out.push(i); continue; }
+      const c = await this.access.rest("GET", `/repos/${owner}/${repo}/issues/${i.number}/comments?per_page=100`);
+      const comments = c.status === 200 && Array.isArray(c.body) ? (c.body as { body?: string | null }[]) : [];
+      if (comments.some((x) => String(x?.body ?? "").includes(fingerprint))) out.push(i);
+    }
+    return out;
   }
 
   /**
-   * A product-bug report as the owner, signed by the agent (the AidenHQ footer), deduped by its fingerprint: the issue that
-   * carries it (an open one first, else the latest closed one: a verification, or a recurrence after a fix) gets the body as
-   * a comment; only a fingerprint seen nowhere opens a new issue, the fingerprint on its last line. No label: the
-   * Maintainer triages it like any issue (an outside reporter may not be allowed to label).
+   * A product-bug report as the owner, signed by the agent (the AidenHQ footer). With `commentsOn` (`#600` or
+   * `owner/name#600`, the product repo only) the body is a comment on that issue whatever its fingerprint, and the fingerprint
+   * ends that comment so a later report with it dedupes here. Otherwise deduped by its fingerprint: the issue that carries it
+   * (an open one first, else the latest closed one: a verification, or a recurrence after a fix) gets the body as a comment;
+   * only a fingerprint seen nowhere opens a new issue, the fingerprint on its last line. No label: the Maintainer triages it
+   * like any issue (an outside reporter may not be allowed to label).
    */
-  async reportIssue(owner: string, repo: string, input: { fingerprint: string; title: string; body: string }, agent: string) {
+  async reportIssue(owner: string, repo: string, input: { fingerprint: string; title: string; body: string; commentsOn?: string }, agent: string) {
     if (!NAME.test(owner) || !NAME.test(repo)) throw new Error("the repo isn't owner/repo");
-    const all = await this.byFingerprint(owner, repo, input.fingerprint, false);
-    const hit = all.find((i) => i.state === "open") ?? all.sort((a, b) => b.number - a.number)[0];
     const signed = withFooter(input.body, agent);
     const actor = await this.access.actorFor({ repo: `${owner}/${repo}` }, "issue");
+    if (input.commentsOn !== undefined) {
+      const number = commentsOnTarget(owner, repo, input.commentsOn);
+      const t = await this.access.rest("GET", `/repos/${owner}/${repo}/issues/${number}`);
+      if (t.status === 404) throw new Error(`comments_on #${number} names no issue on ${owner}/${repo}`);
+      if (t.status !== 200) throw new Error(`comments_on #${number}: GitHub couldn't read it (${t.status} ${t.body?.message ?? ""})`.trim());
+      if (t.body?.pull_request) throw new Error(`comments_on #${number} is a pull request, not an issue`);
+      if (t.body?.state !== "open") throw new Error(`comments_on #${number} is ${t.body?.state ?? "not open"}: a report goes to an open issue`);
+      const r = await actor.rest("POST", `/repos/${owner}/${repo}/issues/${number}/comments`, { body: `${signed}\n\n${input.fingerprint}` });
+      if (r.status !== 201) throw new Error(`GitHub refused it (${r.status} ${r.body?.message ?? ""})`.trim());
+      return { deduplicated: false, via: "comments_on", number, state: "open", url: (t.body.html_url as string) ?? r.body.html_url, comment: r.body.id as number };
+    }
+    const all = await this.byFingerprint(owner, repo, input.fingerprint, false);
+    const hit = all.find((i) => i.state === "open") ?? all.sort((a, b) => b.number - a.number)[0];
     const r = hit
       ? await actor.rest("POST", `/repos/${owner}/${repo}/issues/${hit.number}/comments`, { body: signed })
       : await actor.rest("POST", `/repos/${owner}/${repo}/issues`, { title: input.title, body: `${signed}\n\n${input.fingerprint}` });

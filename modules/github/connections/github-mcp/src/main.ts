@@ -304,10 +304,15 @@ function buildServer(caller?: Caller): McpServer {
     }
   };
   const FINGERPRINT = z.string().regex(/^product-bug:[a-z0-9][a-z0-9-]{2,79}$/).describe("product-bug:<slug>: the component and the symptom, a few lowercase words");
+  const COMMENTS_ON = z
+    .string()
+    .regex(/^(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#\d+$/)
+    .describe("post this report as a comment on an existing issue instead of deduping or opening one: #600 for an issue on the product repo, or owner/name#600 naming the product repo. The issue must be open on the product repo; its fingerprint is recorded in the comment so a later report with it dedupes here");
   const UPSTREAM_REPORT = {
     fingerprint: FINGERPRINT,
     title: z.string().min(1).max(256),
     body: z.string().min(1).max(20_000),
+    comments_on: COMMENTS_ON.optional(),
     evidence: z.object({
       module: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).describe("the module the defect is in (kernel for the kernel)"),
       version: z.string().regex(/^(?:[0-9a-f]{7,40}|v?\d+(?:\.\d+){1,3})$/).describe("the product sha (instance.yaml product:) or release it was seen at"),
@@ -318,11 +323,11 @@ function buildServer(caller?: Caller): McpServer {
   server.registerTool(
     "github_product_issue",
     {
-      description: `Report a product bug on the product repo (${PRODUCT_REPO || "none configured"}) as AidenHQ's GitHub App where it is installed (else as the owner), signed by you (the AidenHQ footer). Deduped by \`fingerprint\`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment (deduplicated: true, with its state); only a new fingerprint opens an issue with \`title\` (no label: the Maintainer triages it like any issue). Dedupe is the only limiter: every new defect is filed. The report is \`body\` plus \`evidence\` (module, product version, reproduction, log lines), then the instance and agent it came from and the fingerprint. Public to the product repo's readers and can't be edited or deleted from here, so owner data is refused before anything is sent: names, emails, hosts, IPs, account and chat ids, uuids and credentials; redact and file again.`,
+      description: `Report a product bug on the product repo (${PRODUCT_REPO || "none configured"}) as AidenHQ's GitHub App where it is installed (else as the owner), signed by you (the AidenHQ footer). Deduped by \`fingerprint\`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment (deduplicated: true, with its state); only a new fingerprint opens an issue with \`title\` (no label: the Maintainer triages it like any issue). Dedupe is the only limiter: every new defect is filed. \`comments_on\` (\`#600\`, or \`owner/name#600\` naming the product repo) targets an existing open issue: the report is posted there as a comment whatever its fingerprint, and the fingerprint recorded in it so a later report with that fingerprint dedupes to the same issue; a closed, missing or other-repo target is refused and nothing is opened. The result says where it went: \`number\`, \`url\`, the \`comment\` id and, for \`comments_on\`, \`via: "comments_on"\`. The report is \`body\` plus \`evidence\` (module, product version, reproduction, log lines), then the instance and agent it came from and the fingerprint. Public to the product repo's readers and can't be edited or deleted from here, so owner data is refused before anything is sent: names, emails, hosts, IPs, account and chat ids, uuids and credentials; redact and file again.`,
       inputSchema: UPSTREAM_REPORT,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
-    run("github_product_issue", async (a: Parameters<typeof upstreamReport>[0]) => {
+    run("github_product_issue", async (a: Parameters<typeof upstreamReport>[0] & { comments_on?: string }) => {
       const [owner, name] = productRepo();
       let report;
       try {
@@ -330,8 +335,8 @@ function buildServer(caller?: Caller): McpServer {
       } catch (err) {
         throw new GitHubRefused((err as Error).message);
       }
-      const out = await projects.reportIssue(owner, name, report, agent);
-      log.info({ number: out.number, deduplicated: out.deduplicated }, "product issue written");
+      const out = await projects.reportIssue(owner, name, { ...report, ...(a.comments_on ? { commentsOn: a.comments_on } : {}) }, agent);
+      log.info({ number: out.number, deduplicated: out.deduplicated, via: (out as { via?: string }).via }, "product issue written");
       const issue = `github:${owner.toLowerCase()}/${name.toLowerCase()}#${out.number}`;
       // Only what this filing made is ours: the new issue, or the comment on an existing one (maybe a person's).
       return { ...out, objects: ["comment" in out ? `${issue}/comment/${out.comment}` : issue] };
@@ -340,7 +345,7 @@ function buildServer(caller?: Caller): McpServer {
   server.registerTool(
     "github_issue_link",
     {
-      description: `For an install where GitHub isn't connected (nothing can be filed): a report of a product bug as a one-click "new issue" link on the product repo (${PRODUCT_REPO || "none configured"}), title and body prefilled, for the owner to open and submit. Takes what github_product_issue takes. Owner data (names, emails, hosts, IPs, ids, credentials) is rewritten out of it here, and a body too long for a link is cut with a note. Nothing is filed: the issue exists only once the owner submits it, so send them the \`url\` (notify) and don't call it filed.`,
+      description: `For an install where GitHub isn't connected (nothing can be filed): a report of a product bug as a one-click "new issue" link on the product repo (${PRODUCT_REPO || "none configured"}), title and body prefilled, for the owner to open and submit. Takes what github_product_issue takes, except \`comments_on\`: a link can only open a new issue, so a report that names an existing one is refused here rather than prefilled to fork it. Owner data (names, emails, hosts, IPs, ids, credentials) is rewritten out of it here, and a body too long for a link is cut with a note. Nothing is filed: the issue exists only once the owner submits it, so send them the \`url\` (notify) and don't call it filed.`,
       inputSchema: UPSTREAM_REPORT,
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
