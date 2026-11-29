@@ -110,6 +110,12 @@ export type ApplyHost = {
   generations(): Generation[];
   /** Whether instance commit `commit` contains `sha` (false when either is unknown here). */
   contains(sha: string, commit: string): Promise<boolean>;
+  /**
+   * Why this apply may not land: a module it turns off provides the active model provider, so after the restart every model
+   * call would answer 503 no_provider. The planner checks it at filing, but the owner may switch providers before the apply is
+   * approved, so the same rule is read again here, against the live provider, right before the land. Absent: no check.
+   */
+  providerRefusal?(headText: string | undefined): string | undefined;
   /** The unit's last lines (its journal), for the outcome. */
   tail(unit: string): Promise<string>;
 };
@@ -117,7 +123,7 @@ export type ApplyHost = {
 /** A failure worth trying again: no answer, a timeout, a 5xx or a 429 (a 4xx is the code host's answer). */
 const transient = (e: unknown) => { const st = (e as { status?: number }).status; return st === undefined || st >= 500 || st === 429; };
 
-export function createApply({ db, codehost, launch, unit, generations, contains, tail, log = () => {}, pollMs = 5_000, retryMs = [5_000, 30_000, 120_000], unitWaitMs = 30 * 60_000 }: ApplyHost & {
+export function createApply({ db, codehost, launch, unit, generations, contains, tail, providerRefusal, log = () => {}, pollMs = 5_000, retryMs = [5_000, 30_000, 120_000], unitWaitMs = 30 * 60_000 }: ApplyHost & {
   db: DatabaseSync; log?: (msg: string, f?: Record<string, unknown>) => void; pollMs?: number;
   /** The waits between tries of a code host call that failed transiently; `unitWaitMs`: how long systemd may stay unreadable. */
   retryMs?: number[]; unitWaitMs?: number;
@@ -221,6 +227,10 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
         if (stray.length) return { ok: false, text: `Not applied: it changes files outside the instance config (${stray.join(", ")}).` };
         const official = officialMove(c.texts.base["instance.yaml"], c.texts.head["instance.yaml"]);
         if ("error" in official) return { ok: false, text: `Not applied: ${official.error}.` };
+        // The provider guard read again against the live provider: the owner may have switched to the very module this turns
+        // off since it was approved (settings-change.ts checks it at filing, but an apply can land later).
+        const provider = providerRefusal?.(c.texts.head["instance.yaml"]);
+        if (provider) return { ok: false, text: `Not applied: ${provider}.` };
         await codehost.land({ ...src, official });
         return { landed: a.sha };
       });

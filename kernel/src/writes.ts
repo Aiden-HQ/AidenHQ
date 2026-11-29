@@ -184,6 +184,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
   const kindOf_ = (kind: string) => (Object.hasOwn(registry(), kind) ? registry()[kind] : undefined);
 
   const inProcess = (k: Kind | undefined) => (k && Object.hasOwn(executors(), k.module) ? executors()[k.module] : undefined);
+  // The socket errors a connect-level failure reports: the request never reached the module, so it never ran.
+  const CONNECT_FAILURES = new Set(["ECONNREFUSED", "EPIPE", "ECONNRESET", "EHOSTUNREACH", "ENOTFOUND"]);
   async function call(k: Kind, op: "plan" | "execute" | "status", body: unknown): Promise<any> {
     const own = inProcess(k);
     if (own && op === "plan") return own.plan(body as never).catch((e: Error & { status?: number; code?: string }) => { throw e.status && e.status >= 500 ? e : fail(422, "refused", String(e.message).slice(0, 1000), e.code); });
@@ -208,8 +210,18 @@ export function createWrites({ records, registry, connections, secret, resolver,
           resolve(j);
         });
       });
-      req.on("timeout", () => req.destroy(fail(504, "timeout", `${k.module}'s ${op} didn't answer in 30 s`)));
-      req.on("error", (e) => { resolver.forget(k.executor!.url); reject((e as { status?: number }).status ? e : fail(502, "bad_executor", `${k.module}'s executor is unreachable (${e.message})`)); });
+      req.on("timeout", () => req.destroy(fail(504, "timeout", `${k.module}'s ${op} didn't answer in 30 s`, "cut_off")));
+      req.on("error", (e) => {
+        resolver.forget(k.executor!.url);
+        const err = e as { status?: number; code?: string };
+        // A timeout we set ourselves: the request was sent, so the executor may have taken it (cut_off above).
+        if (typeof err.status === "number") return reject(e);
+        // A connect-level failure before the whole body was written: it never reached the module, so it never ran.
+        if (CONNECT_FAILURES.has(String(err.code ?? "")) && !req.writableFinished) return reject(fail(502, "bad_executor", `${k.module}'s executor is unreachable (${e.message})`));
+        // Any other transport failure after dispatch (the socket dropped before the answer's headers arrived): the executor may
+        // have started the write, so it is left to its outcome (or reconcile's status read), never called not executed.
+        reject(fail(502, "bad_executor", `${k.module}'s ${op} answer was lost after the request was sent (${e.message})`, "cut_off"));
+      });
       req.end(data);
     });
   }
@@ -405,9 +417,9 @@ export function createWrites({ records, registry, connections, secret, resolver,
       return void outcomeOf(r.id, o.ok, o.text, (o as { objects?: string[] }).objects);
     }
     await call(k!, "execute", { id: r.id, kind: r.kind, args: r.args, digest: r.digest, idempotency_key: r.id, tier: r.tier, ...(r.task ? { task: r.task } : {}), ...(r.identifier ? { identifier: r.identifier } : {}) }).catch((e: Error & { code?: string }) => {
-      // An acknowledgement cut off mid-body: the executor may have started it, so the record stays claimed for its outcome (or
-      // reconcile's status read), never called not executed.
-      if (e.code === "cut_off") return void log("write's execute answer was cut off: left to its outcome", { record: r.id, kind: r.kind });
+      // The request was sent and its answer was lost (cut off mid-body, headers never arrived, or a timeout): the executor may
+      // have started it, so the record stays claimed for its outcome (or reconcile's status read), never called not executed.
+      if (e.code === "cut_off") return void log("write's execute answer was lost: left to its outcome", { record: r.id, kind: r.kind });
       outcomeOf(r.id, false, `not executed: ${e.message}`);
     });
   }

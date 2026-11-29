@@ -808,11 +808,19 @@ export function runMain(product: string) {
   }));
 }
 
-/** The planner's verification of a release move: the instance.yaml `verify` writes for this base, or null when it refuses or fails. */
+/**
+ * The planner's verification of a release move: the instance.yaml `verify` writes for this base, or null when the release
+ * refuses (the child's exit 3, a Refused: retrying would refuse it again). A temporary failure (a timeout, or the network, git
+ * or the releases API failing) rejects instead, so the planner answers 503 and the updater files the release again next pass
+ * rather than dropping it as failed for good.
+ */
 export function runVerify(product: string) {
-  return (baseText: string, name: string, sha: string) => new Promise<string | null>((ok) => {
-    const c = execFile(process.execPath, ["--disable-warning=ExperimentalWarning", join(product, "kernel/src/updates.ts"), "verify", name, sha], { cwd: product, timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024 }, (e, out) => {
-      if (e) return ok(null);
+  return (baseText: string, name: string, sha: string) => new Promise<string | null>((ok, no) => {
+    const c = execFile(process.execPath, ["--disable-warning=ExperimentalWarning", join(product, "kernel/src/updates.ts"), "verify", name, sha], { cwd: product, timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024 }, (e, out, err) => {
+      if (e) {
+        if ((e as { code?: unknown }).code === 3) return ok(null);
+        return no(new Error(String(err || e.message).trim().split("\n")[0]!.replace(/^update: (refused: )?/, "").slice(0, 300) || "verification failed"));
+      }
       try { const t = (JSON.parse(String(out)) as { text?: unknown }).text; ok(typeof t === "string" ? t : null); } catch { ok(null); }
     });
     c.stdin?.end(baseText);

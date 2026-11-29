@@ -569,14 +569,18 @@ export function createFlow({ db, file, stages, journeys = () => [], now = () => 
       return value;
     },
 
-    /** The open tasks idle right now (their current idle period), longest idle first: the board's "Idle now". */
+    /**
+     * The open tasks idle right now (their current idle period), longest idle first: the board's "Idle now". `truncated` when
+     * the read was cut at ROWS (the newest 50,000 facts), so a task idle since before them and unmentioned since was never
+     * checked: the board says so, never presenting a partial list as complete (flow.md "Bounds").
+     */
     idle() {
       const t1 = now().getTime(), c = context(t1 - 7 * DAY, t1);
       const items = [...c.x.byTask.keys()].flatMap((task) => {
         const i = c.idleFor(task).at(-1);
         return i && i.end === null ? [{ task, identifier: c.x.ident.get(task) ?? null, since: i.start, reason: i.reason, holder: i.holder === "unknown" ? null : i.holder }] : [];
       });
-      return { items: items.sort((a, b) => ms(a.since) - ms(b.since)).slice(0, 100) };
+      return { items: items.sort((a, b) => ms(a.since) - ms(b.since)).slice(0, 100), truncated: c.truncated };
     },
 
     /** The declared journeys and their phases. */

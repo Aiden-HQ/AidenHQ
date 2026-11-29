@@ -85,7 +85,7 @@ import { createSummon, httpCall } from "./summon.ts";
 import { createRouting } from "./routing-tune.ts";
 import { createBoardApi } from "./board-api.ts";
 import { createViews } from "./views.ts";
-import { hostPlanner } from "./apply-tier.ts";
+import { hostPlanner, providerRemovalRefusal } from "./apply-tier.ts";
 import type { Verdict } from "./tier.ts";
 import { logTasks, scopeOf } from "./task-scope.ts";
 import { KERNEL_KINDS, LOCAL_ORG, SUMMON_REPLY } from "./kinds.ts";
@@ -235,10 +235,16 @@ log(baseRepos.product && baseRepos.instance ? "repositories" : "AIDENHQ_PRODUCT_
 const reviews = createReviews({ slot: () => modulesFile().reviewer, secret, resolver, log, modelToken: (component) => mintToken(secret("gateway_job_secret"), { kind: "reviewer", component, ttlMs: 3600_000 }) });
 // kernel.apply's executor (apply.ts): the code host lands the commit, a transient unit runs the apply; a restart resumes it.
 const instanceDir = env("AIDENHQ_INSTANCE_DIR", path.join(process.env.HOME ?? "", "aidenhq-instance"));
+// The module providing a model provider (config/providers.json): read at a settings write and again at an apply, so a provider
+// switched between them still can't leave the gateway without an adapter (settings-change.ts, apply.ts providerRemovalRefusal).
+const providerModuleOf = (id: string): string | undefined => {
+  if (!id) return undefined;
+  try { return (JSON.parse(readFileSync(path.join(configDir, "providers.json"), "utf8")) as Record<string, { module?: string }>)[id]?.module; } catch { return undefined; }
+};
 const applyHost = hostApply({ repo, instanceDir, stateDir: env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), resolver, codehost: () => { const e = moduleKinds()["github.push"]?.executor; return e && { url: e.url, key: secret(e.auth_secret) }; },
   // codehost-local's instance repo: the bare repo setup made on this host (AIDENHQ_INSTANCE_REMOTE).
   local: () => (localHost() && repos().instance?.toLowerCase().startsWith(`${LOCAL_ORG}/`) ? { bare: localCode.bare(repos().instance!), repo: repos().instance!, ingest: (s) => ingest(tasksDir, localScratch, localCode.bare(s.repo), s.workspace, s) } : undefined) });
-const applies = createApply({ db: records.db, log, ...applyHost });
+const applies = createApply({ db: records.db, log, providerRefusal: (headText) => providerRemovalRefusal(headText, gw.provider().provider, providerModuleOf(gw.provider().provider)), ...applyHost });
 // Its planner (apply-tier.ts): the same code host read and the product checkout.
 const applyPlanner = hostPlanner({ repo, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), skills: skillSides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir) }) });
 // The modules' checks (config/kernel/checks.json): the task.rubric ones (module-filed rubrics) and the write.filed ones every filing runs.
@@ -431,6 +437,7 @@ const settingsChange = createSettingsChanges({
   write: applyHost.codehost.write,
   file: (args, task, requester, owner) => writes.fileKernel("kernel.apply", { args, task, requester: requester ?? SETTINGS, ...(owner ? { owner } : {}) }),
   provider: () => gw.provider().provider,
+  providerModule: providerModuleOf,
   credentialAccount: async (c) => {
     if ("mcp" in c) return (await accounts?.mcpGrant(c.mcp.token, c.mcp.resource))?.account.id;
     const who = await accounts?.uiSession("board", c.board);

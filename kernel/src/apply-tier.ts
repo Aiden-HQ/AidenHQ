@@ -266,6 +266,25 @@ export class Refused extends Error {
   status = 422;
   type = "refused";
 }
+/**
+ * Why an instance.yaml that stops enabling `activeModule` (the module providing the active model provider) may not land: after
+ * the restart the gateway keeps that provider selected but has no adapter for it, so every model call answers 503 no_provider.
+ * The same rule read at two moments: settings-change.ts on the change being written, and apply.ts right before a commit lands
+ * (the owner may switch providers between the two). A module a `modules_removed` entry or a dropped `modules:` listing turns
+ * off is off; a module still enabled by `modules:` (or its `requires`, which this cannot resolve) is not named here, so the
+ * two moments agree. Returns the refusal text, or undefined when the change keeps the active module on.
+ */
+export function providerRemovalRefusal(headText: string | undefined, active: string | undefined, activeModule: string | undefined): string | undefined {
+  if (!active || !activeModule || headText === undefined) return undefined;
+  const doc = parse(headText);
+  if (!doc) return undefined;
+  const on = new Set<string>((Array.isArray(doc.modules) ? doc.modules : []).map((m: any) => String(m?.id ?? m).split("@")[0]!));
+  const removed = new Set<string>((Array.isArray(doc.modules_removed) ? doc.modules_removed : []).map((m: any) => String(m?.id ?? m).split("@")[0]!));
+  const off = removed.has(activeModule) || !on.has(activeModule);
+  if (!off) return undefined;
+  return `${activeModule} provides the active model provider (${active}): switch providers first (Settings, Model), then turn it off`;
+}
+
 /** A plan that couldn't be made now (the module side unreadable): a 503, so a caller tries again rather than taking it as a no. */
 export class Unread extends Error {
   status = 503;
@@ -298,12 +317,18 @@ export function createApplyPlanner(h: {
   /** The compiled effective skill lists at the commit's base and head, and its files with each touched skill folder's (settings-change.ts skillSides). */
   skills?(c: Read): Promise<{ before: Record<string, string[]>; after: Record<string, string[]>; files: string[]; enabledTexts?: Record<string, string> }>;
 }) {
-  /** Whether this is the updater's own release move, to exactly the instance.yaml its verification of that release writes. */
+  /**
+   * Whether this is the updater's own release move, to exactly the instance.yaml its verification of that release writes.
+   * `verifyRelease` resolves null when the release refuses (a retry refuses it again), the verified text when it passes, and
+   * rejects when verification is temporarily unavailable (the network, git or a timeout): that is no answer yet, never a
+   * refusal, so it throws `Unread` (503) and the updater files the release again on its next pass.
+   */
   async function updaterMove(requester: Requester | undefined, baseText: string | undefined, headText: string | undefined): Promise<boolean> {
     if (requester?.kind !== UPDATER.kind || requester.name !== UPDATER.name || baseText === undefined || headText === undefined) return false;
     const r = parse(headText)?.release;
     if (typeof r?.name !== "string" || typeof r?.sha !== "string") return false;
-    return (await h.verifyRelease(baseText, r.name, r.sha).catch(() => null)) === headText;
+    const verified = await h.verifyRelease(baseText, r.name, r.sha).catch((e: Error) => { throw new Unread(`couldn't verify the release ${r.name} (${String((e as Error)?.message ?? e).slice(0, 200)}); try again`); });
+    return verified === headText;
   }
   return async function plan({ args, requester, task, workspace }: { args: unknown; requester?: Requester; task?: string; workspace?: string }): Promise<ApplyPlan> {
     const a = (args ?? {}) as { repo?: unknown; branch?: unknown; sha?: unknown };

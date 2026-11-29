@@ -79,6 +79,29 @@ test("an apply lands its commit from the task's workspace, queues its apply once
   assert.deepEqual([h3.lands.length, h3.launches.length], [0, 0]);
 });
 
+test("an apply that would turn off the now-active provider's module is refused at the apply boundary, not landed", async () => {
+  // The owner switched to a provider after this module-removal commit was approved: the same rule the settings write checked
+  // is read again here, against the live provider, so the kernel never restarts without an adapter (503 no_provider).
+  const h = fakeHost();
+  // No generation contains this commit, so a land that went through would wait on its unit; the guard is what stops it first.
+  h.gens = [];
+  h.history = {};
+  const removal = { files: ["instance.yaml"], texts: { base: { "instance.yaml": "modules: [core, models-chatgpt]\n" }, head: { "instance.yaml": "modules: [core]\nmodules_removed: [models-chatgpt]\n" } }, diff: "-models-chatgpt\n" };
+  h.read = removal;
+  const k = kernel(dbFile(), h);
+  const applies = createApply({ db: k.records.db, ...h, pollMs: 5, providerRefusal: (headText) => (String(headText).includes("modules_removed: [models-chatgpt]") ? "models-chatgpt provides the active model provider (chatgpt): switch providers first (Settings, Model), then turn it off" : undefined) });
+  // The record was approved over exactly this commit (its content digest), so the guard, not the digest, is what stops it.
+  const r = k.records.file({
+    kind: "kernel.apply", module: "kernel", args: { repo: "acme/aidenhq-instance", branch: "fleet/edit", sha: SHA, files: ["instance.yaml"] }, targets: { content: readDigest(removal) }, executor: { module: "kernel" }, policy: "p",
+    card: { sentence: "Apply.", changes: "", reads: "", cost: "", details: "" }, requester: { agent: "", key: "", name: "the runner", roles: [], kind: "runner" },
+    task: "TASK-1", identifier: "ACME-1", tier: 1, state: "claimed",
+  });
+  const o = await applies.execute(r);
+  assert.equal(o.ok, false);
+  assert.match(o.text, /Not applied: models-chatgpt provides the active model provider \(chatgpt\)/);
+  assert.deepEqual([h.lands.length, h.launches.length], [0, 0], "nothing landed, nothing applied");
+});
+
 test("a crash between launching the unit and recording its outcome never starts a second apply", async () => {
   const db = dbFile();
   const h = fakeHost();
