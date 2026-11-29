@@ -203,6 +203,26 @@ test("gateway: a Paperclip run JWT, a launcher run token and the old harness key
   }
 });
 
+test("gateway: a charge for spend made with no hold settles in the ledger and counts against the day's limit", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "gw-"));
+  const secrets = { openrouter_key: "sk-real", gateway_job_secret: "job-secret", gateway_board_key: "gw-board" };
+  const grantsFile = join(dir, "grants.json");
+  writeFileSync(grantsFile, JSON.stringify({ agents: { ag1: { key: "aiden" } } }));
+  const settingsFile = join(dir, "gateway.json");
+  writeFileSync(settingsFile, JSON.stringify({ install_day_usd: 1 }));
+  const now = Date.parse("2026-11-18T10:00:00Z");
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile, settingsFile, secret: (n) => secrets[n] ?? "", jobLive: () => true, now: () => now });
+  t.after(() => gw.close());
+  const runKey = createHash("sha256").update("holdless").digest("hex");
+  // Spend whose hold the cap refused: charged settled, never held, and it counts as an agent's spend on the day.
+  gw.charge({ runKey, agentId: "ag1", runId: "j-0123456789abcdef", issueId: "iss1", perpetual: true }, { input: 10, cached: 0, output: 5, costUsd: 0.03, model: "m", key: "charge:h1" });
+  // A retry under the same key (a crash before the hold was cleared) records nothing twice.
+  gw.charge({ runKey, agentId: "ag1", runId: "j-0123456789abcdef", issueId: "iss1", perpetual: true }, { input: 10, cached: 0, output: 5, costUsd: 0.03, model: "m", key: "charge:h1" });
+  assert.equal(gw.spentByKey(runKey), 0.03, "the charge is a settled call against the run's key, recorded once");
+  const rows = gw.db.prepare("SELECT status, cost_usd FROM calls WHERE run_key = ?").all(runKey) as { status: string; cost_usd: number }[];
+  assert.deepEqual(rows.map((r) => [r.status, r.cost_usd]), [["ok", 0.03]], "settled, not reserved");
+});
+
 test("gateway: the install's day and month limits count every call, every caller; the owner is told once per limit; the spend summary", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "gw-"));
   const secrets = { openrouter_key: "sk-real", gateway_job_secret: "job-secret", gateway_board_key: "gw-board", gateway_source_key: "src-key" };

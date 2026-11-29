@@ -1170,6 +1170,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         }
       } finally { clearTimeout(timer); }
     };
+    const hungUp = new Error("the caller hung up");
     try {
       // A transient refusal (rate limit, "high demand" 502, a reset) is retried with backoff before any byte reaches the caller;
       // an answer that failed before any output (incomplete, nothing sent yet) once, when its error is transient.
@@ -1200,7 +1201,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         const failed = peeked?.failed;
         if (up?.status === 429 || (failed && RATE_LIMITED.test(failed.reason))) cool(body.model, up?.headers.get("retry-after") ?? null);
         const transient = err ? !["ECONNREFUSED", "ENOTFOUND"].includes(String(((err as Error).cause as { code?: string } | undefined)?.code)) : failed ? (failed.transient || classified?.kind === "unavailable") && !rerun : RETRY_STATUS.has(up.status) || classified?.kind === "unavailable";
-        if (!transient || n >= retryDelaysMs.length) { if (err) throw err; break; }
+        // A caller that hung up gets no new attempt (a vendor call nobody reads): this answer is the call's.
+        if (!transient || n >= retryDelaysMs.length || res.destroyed) { if (err) throw err; break; }
         if (failed) {
           // The re-run is cap-checked and sized like a new call, in the call's own periods, with the discarded attempt's cost
           // counted (refused: this attempt goes to the caller and settles on the call's own row). The discarded attempt keeps
@@ -1235,8 +1237,13 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
           more += ms;
           await new Promise((r) => setTimeout(r, ms));
         }
+        // Nor one who hung up during the wait: the failed attempt is settled (its own row, when it ran) and nothing more is sent.
+        // An attempt that may have been billed (a transport error) settles as any failure does, its error rethrown; an answered
+        // refusal, or an in-band failure (its own row above), leaves this reservation free.
+        if (res.destroyed) { if (err) throw err; throw hungUp; }
       }
     } catch (e) {
+      if (e === hungUp) { settle("upstream_error", undefined, true); throw fail(503, "unavailable", "the caller hung up"); }
       // Refused before the request left (nothing reached OpenRouter): free. Any other failure may have been billed.
       settle("upstream_error", undefined, ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes(String(((e as Error).cause as { code?: string } | undefined)?.code)));
       throw fail(502, "upstream_error", `${a.id} unreachable (${(e as Error).message})`);
@@ -1481,5 +1488,17 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     q.settleHeld.run(new Date(now()).toISOString(), u?.model ?? "unknown", u?.input ?? 0, u?.cached ?? 0, u?.output ?? 0, u?.costUsd ?? held, u ? "ok" : "unsettled", key);
   }
 
-  return { handle, hold, settleHold, pause, unpause, paused: () => state().paused, provider: () => state(), setProvider: (s: ProviderState) => states.write(s), adapter: () => active(), catalog: () => active().catalog(), providerView, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };
+  /**
+   * Spend that ran with no hold to settle (a session turn whose delayed hold the cap itself refuses): recorded settled at what it
+   * cost, so the ledger never undercounts spend already made. A turn that already ran can't be un-spent by the cap, so this is
+   * the one write that goes past it; it counts against every later limit as any settled call does.
+   */
+  function charge(w: { runKey: string; agentId: string | null; runId: string | null; issueId: string | null; perpetual: boolean; kind?: string; component?: string }, u: { input: number; cached: number; output: number; costUsd?: number; model: string; key: string }) {
+    const who = { rev: null, kind: "agent", component: "agent", ...w } as unknown as Caller;
+    // `key` is the caller's stable name for the spend (the delayed hold's own): a retry after a crash before the hold was cleared
+    // replaces the row (`INSERT OR REPLACE` on the primary key) rather than recording it twice.
+    record(who, { key: u.key, model: u.model, costUsd: u.costUsd ?? 0, input: u.input, cached: u.cached, output: u.output, status: "ok" });
+  }
+
+  return { handle, hold, settleHold, charge, pause, unpause, paused: () => state().paused, provider: () => state(), setProvider: (s: ProviderState) => states.write(s), adapter: () => active(), catalog: () => active().catalog(), providerView, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };
 }

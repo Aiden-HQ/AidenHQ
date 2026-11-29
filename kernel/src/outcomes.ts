@@ -158,6 +158,8 @@ export function createOutcomes({ db, plugin, delegates, finish, snapshot, relay,
       if (r.status === 401 || r.status === 403) plugin.forget(job.agent);
       // A 404 is the plugin's route missing while setup reinstalls the plugin during an apply: retried (a 502), never final.
       if (r.status === 404) throw new OutcomeError(502, "unknown", "the post action isn't there (the plugin is being reinstalled): try again");
+      // A 2xx whose body didn't read (no action result) may have written: unknown, so the retry looks for the tag first.
+      if (r.status < 300 && !data) throw new OutcomeError(502, "unknown", `the post action answered ${r.status} with no result`);
       if (r.status >= 300 || !data || data.refused) throw new OutcomeError(r.status >= 400 && r.status !== 429 ? r.status : r.status >= 300 ? 502 : 422, "refused", data?.refused ?? `the post action answered ${r.status}`);
       log("outcome posted", { job: job.id, kind: req.kind, task: job.task, status: data.status ?? null});
       if (data.comment) fact({ type: "task.commented", subject: `task:${job.task}`, version: String(data.comment), at: iso(Date.now()), actor: `agent:${agentKey(job.agent)}`, task: job.task, data: { kind: req.kind, job: job.id } });

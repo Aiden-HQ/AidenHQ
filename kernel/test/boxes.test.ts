@@ -116,7 +116,8 @@ async function host(t, { metered = false } = {}) {
   const cloned = [];
   const codehostDown = { on: false };
   const clones = {
-    text: async (task) => (task === "task-3" ? "Fix acme/widget (see https://github.com/acme/api/pull/4), not acme/28 or other/thing; acme/gone too." : "Say hello."),
+    // eng-drain: the kernel begins draining while this launch is still cloning.
+    text: async (task) => (task === "eng-drain" && (draining.on = true), task === "task-3" ? "Fix acme/widget (see https://github.com/acme/api/pull/4), not acme/28 or other/thing; acme/gone too." : "Say hello."),
     may: (module, repo) => module === "acme-dispatch" && repo.startsWith("acme/"),
   };
   const boxExec = async (box, argv) => {
@@ -153,6 +154,13 @@ async function host(t, { metered = false } = {}) {
 
 /** The gateway's ledger rows of a job: its holds, as settled. */
 const ledger = (h, job) => h.gw.db.prepare("SELECT status, cost_usd FROM calls WHERE run_id = ?").all(job).map((r) => ({ ...r }));
+
+test("a launch whose clone finishes after the kernel began draining starts no run (no kernel would follow it): its box goes back", async (t) => {
+  const h = await host(t);
+  assert.equal((await h.admit("eng-drain")).state, "deferred"); // its wake goes to the next kernel
+  assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM jobs").get().n, 0);
+  assert.ok(h.calls.some((c) => c.route === "/job/release"), "the box is released");
+});
 
 test("engine-claude settles once: a run whose claude reports total_cost_usd 0.42 leaves one ledger row of 0.42", async (t) => {
   process.env.PATH = `${join(import.meta.dirname, "../../modules/engine-claude/test/bin")}:${process.env.PATH}`;

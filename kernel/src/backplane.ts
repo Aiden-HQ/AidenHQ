@@ -1099,7 +1099,7 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           const r = await wakes.cancelRoutineRun(w.module!, b).catch((e: { name?: string; status?: number; code?: string; message: string }) => {
             throw e.name === "OutcomeError" ? fail(e.status!, e.code!, e.message) : e;
           });
-          if ("error" in r) throw fail(r.status, "bad_request", r.error);
+          if ("error" in r) throw fail(r.status, r.code, r.error);
           return send(res, 200, r);
         }
         if (hit.path === "/v1/wakes/:key/note") {
