@@ -146,10 +146,12 @@ function updatesPage(u: UpdateState, form: (inner: string) => string): string {
   const when = (t?: string | null) => (t ? new Date(t).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "never");
   if (!u.current) return `<h1>Updates</h1><p>This server doesn't follow a release, so it never updates itself: its product is pinned by hand (docs/setup.md, Upgrading the product).</p>`;
   const a = u.available, pin = u.current;
-  const running = u.running ?? { name: pin.name, product: pin.product, generation: null };
+  // What the pin actually runs: its kernel fork when it names one, so an applied fork is not reported as the pin unapplied.
+  const eff = pin.kernel ?? pin.product;
+  const running = u.running ?? { name: pin.name, product: eff, generation: null };
   const run = running.name ? esc(running.name) : `product ${esc(running.product.slice(0, 12))}`;
   const generation = running.generation != null ? ` (generation ${running.generation})` : "";
-  const differs = running.product !== pin.product;
+  const differs = running.product !== eff;
   const state = differs
     ? `This server runs <b>${run}</b>${generation}, not the release pinned on main: the instance follows <b>${esc(pin.name)}</b> (${esc(pin.product.slice(0, 12))}). A failed apply or a rollback leaves this behind; the pin has not been applied here.`
     : `This server runs <b>${run}</b>${generation}, following <b>${esc(pin.name)}</b>.`;

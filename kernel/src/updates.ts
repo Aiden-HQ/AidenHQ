@@ -115,8 +115,9 @@ export type Ready = { release: string; kernel: string; from: string; branch: str
 export type RunningRelease = { name: string | null; product: string; generation: number | null; at: string | null };
 type Last = { release: string; outcome: "installed" | "failed"; why?: string; at: string; by: string };
 export type State = {
-  /** The followed pin: the release in the instance checkout's instance.yaml, which is not necessarily running. */
-  current?: { name: string; product: string } | null;
+  /** The followed pin: the release in the instance checkout's instance.yaml, which is not necessarily running. `kernel` is
+   * the product it actually runs (its `product_fork:` sha) when that is not the pin itself. */
+  current?: { name: string; product: string; kernel?: string } | null;
   /** The release the newest good apply generation runs; null when the ledger has no good generation. */
   running?: RunningRelease | null;
   auto?: boolean;
@@ -148,10 +149,22 @@ const url = (d: Pick<Deps, "base">, repo: string) => `${d.base}/${repo}.git`;
 const at = (d: Pick<Deps, "base">, repo: string, sha: string): Where => ({ url: url(d, repo), path: "", sha, owned: true });
 
 /**
- * The release the host is actually running: the product of the newest `good` generation, falling back to the last known
- * good a newer generation names, or null when the ledger has none. The followed pin's name is used when it is that product.
+ * The product an instance's pin actually runs: the pin, or its kernel fork (`product_fork:`'s sha) when it names one, as
+ * `kernelRun` in ops/apply-config-work.sh selects it. A fork the apply would refuse (a malformed or non-descending one) still
+ * reads as its sha here: that is the apply's refusal, not something this page decides.
  */
-export function runningRelease(file: string | undefined, pin: { name: string; product: string } | null): RunningRelease | null {
+export function effectiveProduct(instance: Dict): string | undefined {
+  const pin = String(instance.product ?? "");
+  const f = instance.product_fork;
+  const sha = isMap(f) ? String(f.sha ?? "") : "";
+  return SHA.test(sha) ? sha : pin;
+}
+/**
+ * The release the host is actually running: the product of the newest `good` generation, falling back to the last known
+ * good a newer generation names, or null when the ledger has none. `effective` is the product the followed pin runs (a
+ * fork's sha), defaulting to the pin itself; the pin's name is used when the running generation is that product.
+ */
+export function runningRelease(file: string | undefined, pin: { name: string; product: string } | null, effective?: string): RunningRelease | null {
   if (!file) return null;
   const g = fleetGenerations(file);
   if ("error" in g) return null;
@@ -160,7 +173,14 @@ export function runningRelease(file: string | undefined, pin: { name: string; pr
   const fallback = good ? undefined : rows.find((r) => r.lkg !== null)?.lkg;
   const row = good ?? (fallback != null ? rows.find((r) => r.n === fallback) : undefined);
   if (!row?.product) return null;
-  return { name: pin && pin.product === row.product ? pin.name : null, product: row.product, generation: row.n, at: row.at };
+  const runs = effective ?? pin?.product;
+  return { name: pin && runs === row.product ? pin.name : null, product: row.product, generation: row.n, at: row.at };
+}
+/** The effective product to compare against when the state predates `current.kernel`: the instance's pin when it is readable. */
+function effectiveRun(inst: string | undefined, pin: { product: string; kernel?: string }): string {
+  if (pin.kernel) return pin.kernel;
+  if (!inst) return pin.product;
+  try { return effectiveProduct((YAML.parse(instanceText(inst)) ?? {}) as Dict) ?? pin.product; } catch { return pin.product; }
 }
 /** git's own per-command settings, from git's config env (GIT_CONFIG_COUNT/KEY_n/VALUE_n) rather than argv: the checkout's credential.* values are not for `ps`. */
 type GitConfig = [key: string, value: string][];
@@ -349,13 +369,15 @@ export async function verifyMain(d: Pick<Deps, "base" | "fetch" | "download" | "
     if (!head) throw new Error(`${KERNEL} has no main`);
     sha = head[1]!;
   }
-  const product = String((YAML.parse(text) as Dict).product ?? "");
+  const instance = (YAML.parse(text) as Dict) ?? {};
+  const product = String(instance.product ?? ""), runs = effectiveProduct(instance) ?? product;
   const kernelRepo = onMain(d, at(d, KERNEL, sha), "commit");
   // The pin already on main is a move only when this host is not running it: re-applying it (after a failed apply or a
-  // rollback) is how the host gets back onto the pin.
+  // rollback) is how the host gets back onto the pin. An instance with `product_fork:` runs the fork, so its generation is
+  // that fork's sha, not the pin's.
   const reapply = sha === product;
   if (reapply) {
-    if (runningRelease(d.generations, { name: cur.name, product })?.product === sha) throw new Refused(`this server already runs ${sha.slice(0, 12)}`);
+    if (runningRelease(d.generations, { name: cur.name, product }, runs)?.product === runs) throw new Refused(`this server already runs ${sha.slice(0, 12)}`);
   } else if (!isAncestor(kernelRepo, product, sha)) throw new Refused(`${sha.slice(0, 12)} doesn't descend from the running product ${product.slice(0, 12)}: downgrades are refused`);
   // Product CI on exactly this commit (release.ts ciRefusal, the one judge; every apply asks it again).
   const ci = ciRefusal(await d.download(ciRunsUrl(sha)), sha);
@@ -429,8 +451,9 @@ async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<St
   const instance = (YAML.parse(text) ?? {}) as Dict;
   const cur = followed(text);
   s.checkedAt = now.toISOString();
-  s.current = cur ? { name: cur.name, product: String(instance.product ?? "") } : null;
-  s.running = cur ? runningRelease(d.generations, s.current) : null;
+  const pinProduct = String(instance.product ?? ""), runProduct = effectiveProduct(instance) ?? pinProduct;
+  s.current = cur ? { name: cur.name, product: pinProduct, ...(runProduct !== pinProduct ? { kernel: runProduct } : {}) } : null;
+  s.running = s.current ? runningRelease(d.generations, s.current, runProduct) : null;
   s.auto = autoOn(instance);
   s.timezone = String((isMap(instance.settings) && instance.settings.timezone) || "UTC");
   s.timeFormat = String((isMap(instance.settings) && instance.settings.time_format) || "12h");
@@ -643,8 +666,9 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
     if (r?.state === "done") {
       s.last = { release: f.release, outcome: "installed", at, by: f.by };
       // A main commit keeps the release it follows: the next one after that commit rejoins.
-      s.current = { name: isMain(f.release) ? f.from : f.release, product: f.kernel };
-      s.running = runningRelease(generations, s.current) ?? { name: s.current.name, product: f.kernel, generation: null, at };
+      const kernel = s.current?.product === f.kernel ? s.current.kernel : undefined;
+      s.current = { name: isMain(f.release) ? f.from : f.release, product: f.kernel, ...(kernel ? { kernel } : {}) };
+      s.running = runningRelease(generations, s.current, kernel) ?? { name: s.current.name, product: f.kernel, generation: null, at };
       if (!isMain(f.release)) s.available = null;
       s.failed = (s.failed ?? []).filter((n) => n !== f.release);
       delete s.moved;
@@ -733,14 +757,18 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
     },
     view: (): State => {
       const s = readState(dir);
-      if (s.current) return s.running === undefined && generations ? { ...s, running: runningRelease(generations, s.current) } : s;
+      // The ledger is re-read on every view: a rollback or a failed apply between checks changes what runs, and the page is
+      // where the owner sees it. The followed pin stays the state's (read from the instance's origin main by the check), never
+      // the local checkout's, which a rollback leaves on the older generation.
+      if (s.current) return generations ? { ...s, running: runningRelease(generations, s.current, s.current.kernel) } : s;
       if (!inst) return s;
       try {
         const text = readFileSync(join(inst, "instance.yaml"), "utf8");
         const instance = (YAML.parse(text) ?? {}) as Dict;
         const cur = followed(text);
-        const current = cur ? { name: cur.name, product: String(instance.product ?? "") } : null;
-        return cur ? { ...s, current, running: runningRelease(generations, current), auto: autoOn(instance) } : s;
+        const product = String(instance.product ?? ""), runs = effectiveProduct(instance) ?? product;
+        const current = cur ? { name: cur.name, product, ...(runs !== product ? { kernel: runs } : {}) } : null;
+        return cur ? { ...s, current, running: runningRelease(generations, current, runs), auto: autoOn(instance) } : s;
       } catch { return s; }
     },
     /** Update now: only the release the page showed, still the one available; it is filed at once (its tier as any release's). */
@@ -755,8 +783,9 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
     async requestPin(by: string): Promise<string> {
       const s = this.view();
       if (!s.current) throw new Refused("this instance doesn't follow a release from the official distro repo: it pins its product by hand");
-      const running = runningRelease(generations, s.current) ?? s.running;
-      if (running?.product === s.current.product) throw new Refused(`this server already runs ${s.current.name}`);
+      const runs = effectiveRun(inst, s.current);
+      const running = runningRelease(generations, s.current, runs) ?? s.running;
+      if (running?.product === runs) throw new Refused(`this server already runs ${s.current.name}`);
       const busy = s.ready ?? s.flight;
       if (busy) throw new Refused(`${labelOf(busy.release)} is already being installed`);
       const m = await main(s.current.product);

@@ -344,8 +344,10 @@ function UpdatesPage({ data }: { data: SettingsData }) {
   const a = u?.available;
   const i = data.instance;
   const auto = data.settings.find((s) => s.key === "auto_update");
-  const run = u?.running ?? (u?.current ? { name: u.current.name, product: u.current.product } : null);
-  const differs = !!run && !!u?.current && run.product !== u.current.product;
+  // What the pin actually runs: its kernel fork when it names one, so an applied fork is not shown as the pin unapplied.
+  const eff = u?.current ? u.current.kernel ?? u.current.product : undefined;
+  const run: { name: string | null; product: string } | null = u?.running ?? (u?.current && eff ? { name: u.current.name, product: eff } : null);
+  const differs = !!run && !!eff && run.product !== eff;
   const runName = run?.name ?? `product ${run?.product.slice(0, 12)}`;
   return (
     <Page title="Updates" sub={u ? differs ? `Running ${runName}; pinned ${u.current?.name}, checked ${when(u.checkedAt)}.` : `Release ${u.current?.name}, checked ${when(u.checkedAt)}.` : "This server's product is pinned by hand: a newer one is a change to instance.yaml's product: pin."}>

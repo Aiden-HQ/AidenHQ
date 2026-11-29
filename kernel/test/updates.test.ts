@@ -180,6 +180,46 @@ test("Re-apply files the pin already on main as the updater's apply", async () =
   assert.deepEqual([filed[0].release, filed[0].reapply], [w.K2, true]);
 });
 
+test("an instance with product_fork runs its fork: the page and Re-apply compare against the fork, not the pin", async () => {
+  const w = world();
+  // The pin is K2, and its kernel fork is the commit the apply installs (the generations ledger records the fork sha).
+  const iw = join(w.root, "fork-src");
+  mkdirSync(iw, { recursive: true });
+  git(iw, "init", "-q"); writeFileSync(join(iw, "f.txt"), "fork"); git(iw, "add", "-A"); git(iw, "commit", "-qm", "fork");
+  const F = git(iw, "rev-parse", "HEAD");
+  const text = YAML.stringify({ ...w.pinned(), product: w.K2, product_fork: { source: "github", repo: "acme/AidenHQ", sha: F }, release: { name: "2026.11.3", source: { source: "github", repo: "Aiden-HQ/aidenhq-distro" }, sha: w.D2 } });
+  writeFileSync(join(w.d.inst, "instance.yaml"), text);
+  git(w.d.inst, "add", "-A"); git(w.d.inst, "commit", "-qm", "pin 2026.11.3 on its fork"); git(w.d.inst, "push", "-q", "origin", "HEAD:main"); git(w.d.inst, "fetch", "-q", "origin");
+  mkdirSync(join(w.root, "state"), { recursive: true });
+  writeFileSync(w.d.generations!, `${JSON.stringify({ n: 7, at: "2026-11-29T08:00:00Z", product: F, instance: "a".repeat(40), health: "good" })}\n`);
+  const s = await check({ ...w.d, now: () => DAY });
+  assert.deepEqual([s.current?.product, s.current?.kernel], [w.K2, F]);
+  assert.deepEqual([s.running?.product, s.running?.name], [F, "2026.11.3"], "the running fork is the pin's release, not reported as unapplied");
+  const u = kernelSide(w, { now: DAY });
+  await assert.rejects(u.requestPin("account:a1"), (e) => e instanceof Refused && /already runs 2026\.11\.3/.test(e.message));
+  const m = git(w.d.inst, "show", "origin/main:instance.yaml");
+  await assert.rejects(verifyMain(w.d, m, w.K2), (e) => e instanceof Refused && /already runs/.test(e.message));
+  // Rolled back to K1's generation: the pin (its fork) genuinely is not running, so Re-apply is offered and files it.
+  writeFileSync(w.d.generations!, `${JSON.stringify({ n: 8, at: "2026-11-29T09:00:00Z", product: w.K1, instance: "b".repeat(40), health: "good" })}\n`);
+  assert.match(await u.requestPin("account:a1"), /Filing it as an apply that reinstalls it/);
+  assert.equal((await verifyMain(w.d, m, w.K2)).reapply, true);
+});
+
+test("view re-reads the ledger: a rollback after the hourly check is shown at once", async () => {
+  const w = world();
+  writeFileSync(join(w.d.inst, "instance.yaml"), YAML.stringify({ ...w.pinned(), product: w.K2, release: { name: "2026.11.3", source: { source: "github", repo: "Aiden-HQ/aidenhq-distro" }, sha: w.D2 } }));
+  git(w.d.inst, "add", "-A"); git(w.d.inst, "commit", "-qm", "pin 2026.11.3"); git(w.d.inst, "push", "-q", "origin", "HEAD:main"); git(w.d.inst, "fetch", "-q", "origin");
+  mkdirSync(join(w.root, "state"), { recursive: true });
+  writeFileSync(w.d.generations!, `${JSON.stringify({ n: 7, at: "2026-11-29T08:00:00Z", product: w.K2, instance: "a".repeat(40), health: "good" })}\n`);
+  const u = kernelSide(w, { now: DAY });
+  await check({ ...w.d, now: () => DAY });
+  assert.equal(u.view().running?.product, w.K2);
+  // The owner rolls back to the K1 generation between checks, without restarting the kernel.
+  writeFileSync(w.d.generations!, `${JSON.stringify({ n: 8, at: "2026-11-29T09:00:00Z", product: w.K1, instance: "b".repeat(40), health: "good" })}\n`);
+  assert.deepEqual([u.view().running?.product, u.view().running?.generation], [w.K1, 8], "the page reads the new generation, not the saved one");
+  assert.match(await u.requestPin("account:a1"), /reinstalls it/, "the pin is not running after the rollback, so it files");
+});
+
 test("verification refuses a mismatched sha, a stamp from another or a failed run, a kernel off main, a module off history and a downgrade", async () => {
   const w = world();
   const text = git(w.d.inst, "show", "HEAD:instance.yaml");
