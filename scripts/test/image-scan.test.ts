@@ -159,6 +159,26 @@ test("a Dockerfile's apk upgrade step satisfies its RUN exception only as plain 
   assert.ok(bases(df).uses.some((u) => meets(caddy[0]!, u)), "services/caddy/Dockerfile satisfies the caddy RUN apk upgrade exception");
 });
 
+test("a build-stage exception proves a COPY glob's literal directory, and assumes a shallow one", () => {
+  const d = "@sha256:" + "c".repeat(64);
+  const ex = readExceptions('- { image: ghcr.io/google/cadvisor, path: /c/d, when: build-stage, reason: "nothing under it is copied out" }');
+  const holds = (copy: string) => {
+    const df = `FROM ghcr.io/google/cadvisor:v0.61.1${d} AS upstream\nFROM alpine:3.24.4${d}\nCOPY --from=upstream ${copy} /dst\n`;
+    return meets(ex[0]!, bases(df).uses[0]!);
+  };
+  // The literal directory before the `*` is two deep and unrelated to /c/d: it proves the path is not carried.
+  assert.equal(holds("/a/b/x*"), true);
+  // The last literal segment is partial (`/a/b*` could complete to a directory under /a) and `*` is the whole filesystem:
+  // neither proves anything, so the exception still assumes the copy may carry /c/d.
+  assert.equal(holds("/a/b*"), false);
+  assert.equal(holds("*"), false);
+  // The repository's own cadvisor Dockerfile holds its build-stage exception: only libpfm and the binaries leave upstream.
+  const cadvisor = readExceptions(readFileSync(join(root, ".github/image-scan-exceptions.yaml"), "utf8")).filter((e) => e.image === "ghcr.io/google/cadvisor");
+  assert.equal(cadvisor.length, 1);
+  assert.ok(bases(readFileSync(join(root, "modules/monitoring/cadvisor/Dockerfile"), "utf8")).uses.some((u) => meets(cadvisor[0]!, u)),
+    "modules/monitoring/cadvisor/Dockerfile satisfies the cadvisor build-stage exception");
+});
+
 test("an accepted risk's 14-day cap is whole calendar days: 14 days out passes, 15 throws", () => {
   const d = "@sha256:" + "a".repeat(64);
   const entry = (date: string) => `- { id: CVE-2026-1234, image: postgres${d}, expires: ${date}, reason: "no release fixes it yet" }\n`;
