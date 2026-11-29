@@ -15,8 +15,7 @@
 //   (scope `settle`): a comment, a status (done only on a task in review, through the finish gate, heard as the task's own
 //   close), and handing the task to any agent; never another task a person made (the owner's own task or chat), a routine run
 //   with no agent, and never a log task. The evidence close (scope
-//   `evidence`): an open task an agent made and handed to the owner is closed by its maker, the maker of a part of it, or a
-//   fleet settler, with a comment (a cited link or task identifier for `done`) and at most a label. Anything else is
+//   `evidence`): an open task an agent made and handed to the owner is closed by any agent, with a comment (a cited link or task identifier for `done`) and at most a label. Anything else is
 //   refused, naming whom to ask. Each write carries a tag (the plugin's once-only key): on the job's own task and the tasks its
 //   grants list the job tag (wakes.ts SELF_TAG: it wakes nobody), elsewhere `aidenhq:op=`, which wakes the task's assignee as any
 //   agent's comment does.
@@ -285,31 +284,20 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, agent
     }
 
     /**
-     * The evidence close: an open task an agent made and handed to the owner is closed (`done` or `cancelled`) by the agent
-     * that made it, the agent that made a part of it (the follow-up chaser on a `waiting-on` task), or a fleet settler, with
-     * a comment; `done` cites its evidence (a link or a task identifier) and still passes the finish gate. A label is the only
+     * The evidence close: an open task an agent made and handed to the owner is closed (`done` or `cancelled`) by any agent
+     * once its source shows it handled (owner, 2026-11-29: usually its filer, but an email agent may close what a Slack agent
+     * filed), with a comment; `done` cites its evidence (a link or a task identifier) and still passes the finish gate. A label is the only
      * other change (`auto-closed`, which Home's Since reads). Never a task the owner made.
      */
     async function evidenceClose(t: Issue, status: unknown, patch: Record<string, unknown>, comment: unknown): Promise<boolean> {
       if (status !== "done" && status !== "cancelled") return false;
       if (!t.assigneeUserId || t.assigneeAgentId || !t.createdByAgentId || t.createdByUserId || ["done", "cancelled"].includes(String(t.status)) || isLogTask(t, logs)) return false;
-      const may = t.createdByAgentId === agent || roles.includes(SETTLE) || (await partMaker(t));
-      if (!may) return false;
       const beyond = Object.keys(patch).filter((k) => k !== "labelIds");
       if (beyond.length) throw fail(403, "forbidden", `closing the owner's task on evidence changes its status, comment and labels only; not ${beyond.join(", ")}`);
       if (typeof comment !== "string" || !comment.trim()) throw fail(400, "bad_request", `closing ${t.identifier ?? t.id} for the owner needs a comment saying why`);
       if (status === "done" && !EVIDENCE.test(comment)) throw fail(400, "bad_request", `closing ${t.identifier ?? t.id} as done for the owner cites its evidence: a link (the reply, the delivery, the merged PR) or a task identifier`);
       return true;
     }
-    /** Whether this job's agent made a part (a child) of task `t`. */
-    async function partMaker(t: Issue): Promise<boolean> {
-      const co = t.companyId ?? (await viaPlugin(() => plugin.company(agent)));
-      const r = await read(`/api/companies/${encodeURIComponent(co)}/issues?${new URLSearchParams({ parentId: t.id, status: "backlog,todo,in_progress,in_review,blocked,done,cancelled", limit: "100" })}`);
-      if (r.status !== 200) return false;
-      const kids = JSON.parse(r.out.toString("utf8")) as Issue[];
-      return Array.isArray(kids) && kids.some((k) => k.parentId === t.id && k.createdByAgentId === agent && k.status !== "cancelled");
-    }
-
     /**
      * A source marker the filer adds to its own owner task (a duplicate ask it matched): the description may only gain
      * `<!-- source:... -->` lines, so the incoming thread stays findable without changing anything else on the task.
@@ -435,7 +423,7 @@ const BOARD_MAX_BODY = 16 * 1024 * 1024;
  * answers pass as they are (an attachment upload is multipart, its content bytes). `X-AidenHQ-Account` names the signed-in
  * admin a write is for (none: the board's own timers and notices); it is logged with the write.
  */
-export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, observe, facts, ownerFiled = () => {}, log = () => {} }: { /** A task the owner filed on the board (admission.ts reads it: platform authority). */ ownerFiled?: (task: string) => void; /** The fact log: the owner's comments are recorded here, whichever agents are polled. */ facts?: Facts; controlUrl: string; key: () => string; fetch?: typeof globalThis.fetch; observe?: (issue: { id: string }, actor: string) => Promise<void>; log?: (msg: string, f?: Record<string, unknown>) => void }) {
+export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, observe, facts, ownerFiled = () => {}, reopened = () => {}, log = () => {} }: { /** A task the owner filed on the board (admission.ts reads it: platform authority). */ ownerFiled?: (task: string) => void; /** A task a signed-in admin moved to todo (idle.ts reopened: its agent's own wait is due now). */ reopened?: (task: string) => void; /** The fact log: the owner's comments are recorded here, whichever agents are polled. */ facts?: Facts; controlUrl: string; key: () => string; fetch?: typeof globalThis.fetch; observe?: (issue: { id: string }, actor: string) => Promise<void>; log?: (msg: string, f?: Record<string, unknown>) => void }) {
   return async function boardCp(req: IncomingMessage, res: ServerResponse, lane: string, path: string, query: string): Promise<void> {
     const method = String(req.method);
     const allowed = lane === "read" ? method === "GET" && BOARD_READ_PATHS.some((re) => re.test(path)) : BOARD_WRITE_PATHS.some(([m, re]) => m === method && re.test(path));
@@ -456,9 +444,12 @@ export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, obser
       try { title = String(JSON.parse(body!.toString("utf8") || "{}").title ?? ""); } catch { /* refused below */ }
       if (!title.startsWith("Repeats: ")) throw fail(403, "forbidden", 'the board makes only recurring tasks\' routines, titled "Repeats: …"');
     }
+    let toTodo = false;
     if (created || changed) {
       let b: Record<string, unknown>;
       try { b = JSON.parse(body!.toString("utf8") || "{}"); } catch { throw fail(400, "bad_request", "the body must be JSON"); }
+      // The owner's own move (a signed-in admin's, never the board's timers): what the owner asked for, not what came back.
+      toTodo = changed && Boolean(account) && b.status === "todo";
       let cur: { status?: string; assigneeAgentId?: string | null; assigneeUserId?: string | null } | undefined;
       if (changed && (b.assigneeAgentId !== undefined || b.assigneeUserId !== undefined)) {
         const r = await fetch(new URL(path, controlUrl), { signal: AbortSignal.timeout(60_000), headers: { authorization: `Bearer ${key()}`, accept: "application/json" } });
@@ -489,6 +480,7 @@ export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, obser
         const issue = JSON.parse(out.toString("utf8")) as { id?: unknown };
         if (typeof issue.id === "string" && created && !(issue as { deduplicated?: unknown }).deduplicated) ownerFiled(issue.id);
         if (typeof issue.id === "string") await observe?.(issue as { id: string }, account ? `account:${account}` : "unknown");
+        if (typeof issue.id === "string" && toTodo) reopened(issue.id);
       } catch (e) { log("observe failed", { path, err: (e as Error).message }); }
     }
     res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/json", "content-length": out.length }).end(out);

@@ -23,6 +23,11 @@
 //   when the wait ends: `in_progress`, or `in_review` for a review task, and only in the `in_review` shape the sweep acts on.
 //   A restore into a scanned status is re-parked at once from the task's own event (wakes.ts event → settleOne), the settle
 //   tick only as a backstop. A hold the loop left is released once, when that is safe.
+// - early ends: a wait is made due now (its own wake, re-dated, so it still starts the one job that ends it) when what it waits
+//   for happens after it was recorded: a task its `on` names by identifier closes (done, cancelled or gone), or a PR or commit
+//   its `on` names is deployed (a good generation carries it: `pr.deployed`, `deploy.applied`), read each settle pass from the
+//   fact log; and an agent's own wait when the owner moves its task to todo on the board (reopened). A ref that resolves to
+//   nothing, or an event from before the wait, changes nothing: the wait keeps its time.
 import type { Api } from "./channels.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { inTx, iso, type Log } from "./factlog.ts";
@@ -53,6 +58,13 @@ const INVOKABLE = new Set(["active", "idle", "running"]);
 /** The status an ended wait goes back to. Never `todo`: that move files a status wake, a second job beside the wait's. */
 const RESUMED = "in_progress";
 const CLOSED = new Set(["done", "cancelled"]);
+/** What a wait's `on` can name that the kernel sees happen: a task identifier, a PR (org/repo#12, its URL, #12), a commit. */
+const TASK_REF = /\b[A-Z][A-Z0-9]{1,9}-\d{1,7}\b/g;
+const PR_REF = /([\w.-]+)\/([\w.-]+)(?:#|\/pull\/)(\d{1,7})\b/g;
+const BARE_PR = /(?<![\w/#])#(\d{1,7})\b/g;
+const SHA_REF = /\b[0-9a-f]{7,40}\b/g;
+/** How far back a merge named by its commit is looked for (the deploy facts' own window). */
+const MERGE_WINDOW = 30 * DAY;
 
 /** A task the kernel parked in backlog while its wait is armed (wait_parks): whose it is, and where the wait's end puts it. */
 type Park = { task: string; agent: string; from_status: string };
@@ -308,9 +320,63 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     log("stale recovery hold resolved", { task: i.id, action: a.id, reparked: rePark });
     return "resolved";
   }
+  type OpenWait = { key: string; task: string; agent: string; cause: string };
+  /** A task's wait still to come (open, not yet due) and the fact that recorded it, or nothing. */
+  const waitOf = (task: string) => {
+    const w = q("SELECT key, task, agent, cause FROM wakes WHERE task = ? AND state = 'open' AND key LIKE 'wait:%' AND until IS NOT NULL ORDER BY at DESC LIMIT 1").get(task) as OpenWait | undefined;
+    const f = w && (q("SELECT at, data FROM facts WHERE subject = ? AND type = 'work.waiting' ORDER BY seq DESC LIMIT 1").get(`wait:${task}`) as { at: string; data: string } | undefined);
+    if (!w || !f) return undefined;
+    let data: { reason?: unknown; on?: unknown } = {};
+    try { data = JSON.parse(f.data) as typeof data; } catch { /* a wait with no readable words: its time still stands */ }
+    return { w, at: f.at, reason: String(data.reason ?? ""), on: typeof data.on === "string" ? data.on : "" };
+  };
+  /** The wait's own wake, due now (`why` leads its cause, which dispatch shows the agent): the job it starts ends the wait. */
+  const due = (w: OpenWait, why: string) => {
+    const t = now();
+    wakes.open({ key: `wait:${w.task}:${t}:due`, task: w.task, agent: w.agent, cause: `wait: ${why}. You waited: ${w.cause.replace(/^wait:\s*/, "")}`.slice(0, 300), at: t, replaces: `wait:${w.task}:`, author: "kernel" });
+    log("task wait due", { task: w.task, why });
+  };
+  /** What happened, after `since`, to something `on` names (see TASK_REF..SHA_REF), as one line; undefined when nothing did. */
+  function happened(task: string, on: string, since: string): string | undefined {
+    for (const ident of new Set(on.match(TASK_REF) ?? [])) {
+      const id = (q("SELECT task FROM task_facts_seen WHERE identifier = ?").get(ident) as { task: string } | undefined)?.task;
+      if (!id || id === task) continue;
+      const s = q("SELECT json_extract(data, '$.to') AS to_, at FROM facts WHERE subject = ? AND type = 'task.status_changed' ORDER BY seq DESC LIMIT 1").get(`task:${id}`) as { to_?: string; at: string } | undefined;
+      if (s && CLOSED.has(String(s.to_)) && s.at > since) return `${ident} closed (${s.to_})`;
+    }
+    const prs = new Set([...on.matchAll(PR_REF)].map((m) => `pr:${m[1]}/${m[2]}#${m[3]}`.toLowerCase()));
+    for (const m of on.matchAll(BARE_PR)) prs.add(`pr:%#${m[1]}`);
+    const live = (pattern: string) => q("SELECT subject, json_extract(data, '$.generation') AS g FROM facts WHERE type = 'pr.deployed' AND at > ? AND lower(subject) LIKE ? ORDER BY seq LIMIT 1").get(since, pattern) as { subject: string; g: unknown } | undefined;
+    for (const p of prs) {
+      const d = live(p);
+      if (d) return `${d.subject.slice(3)} is deployed (generation ${String(d.g)})`;
+    }
+    const after = new Date(Date.parse(since) - MERGE_WINDOW).toISOString();
+    for (const sha of new Set(on.match(SHA_REF) ?? [])) {
+      if (!/\d/.test(sha) || !/[a-f]/.test(sha)) continue;
+      for (const m of q("SELECT subject FROM facts WHERE type = 'pr.merged' AND at > ? AND json_extract(data, '$.sha') LIKE ?").all(after, `${sha}%`) as { subject: string }[]) {
+        const d = live(m.subject.toLowerCase());
+        if (d) return `${sha} (${d.subject.slice(3)}) is deployed (generation ${String(d.g)})`;
+      }
+      const g = q("SELECT json_extract(data, '$.generation') AS g FROM facts WHERE type = 'deploy.applied' AND version = 'good' AND at > ? AND json_extract(data, '$.product') LIKE ? ORDER BY seq LIMIT 1").get(since, `${sha}%`) as { g: unknown } | undefined;
+      if (g) return `generation ${String(g.g)} is deployed at ${sha}`;
+    }
+    return undefined;
+  }
+  /** Each wait still to come whose `on` names something that has happened since it was recorded is made due (happened). */
+  function early() {
+    for (const { task } of q("SELECT DISTINCT task FROM wakes WHERE state = 'open' AND key LIKE 'wait:%' AND until IS NOT NULL").all() as { task: string }[]) {
+      try {
+        const x = waitOf(task);
+        const why = x?.on ? happened(task, x.on, x.at) : undefined;
+        if (x && why) due(x.w, why);
+      } catch (e) { log("task wait early end failed", { task, err: (e as Error).message }); }
+    }
+  }
   /** One reconcile pass over every task with a park row or an armed wait (reconcileOne, each in its own try: one failure never
-   *  hides the others). */
+   *  hides the others). Waits whose event happened are made due first (early). */
   async function settle() {
+    early();
     freshAgents();
     const tasks = new Set<string>([
       ...(q("SELECT DISTINCT task FROM wakes WHERE state = 'open' AND key LIKE 'wait:%'").all() as { task: string }[]).map((r) => r.task),
@@ -494,6 +560,14 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     },
     /** The wait-park reconcile pass (see settle above): exposed for the backplane's tick and its tests. */
     settle,
+    /**
+     * The owner moved `task` to todo on the board (cp.ts createBoardCp): its agent's own wait is due now, as an answer would make
+     * it. A wait on the owner's or the delegator's answer keeps waiting for that answer (task-state ends it only there).
+     */
+    reopened(task: string) {
+      const x = waitOf(task);
+      if (x?.reason === "agent_wait") due(x.w, "the owner moved this task to todo");
+    },
     /**
      * One task's reconcile, from its own issue as Paperclip just reported it (wakes.ts event): a task put back into a scanned
      * status while its wait is armed is parked again at once, not at the next settle tick, so the recovery sweep's own tick
