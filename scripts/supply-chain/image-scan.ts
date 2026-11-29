@@ -9,8 +9,9 @@
 // --only-fixed --fail-on high. Exceptions (.github/image-scan-exceptions.yaml, read from the base commit) ignore one path
 // in one base image, for files a Dockerfile replaces or never copies out, only while every Dockerfile using that image
 // still meets the exception's condition; or one accepted advisory with no fixed release in one image, until it expires.
-// Accepted risks (.github/image-scan-accepted.yaml, read from the base commit, the owner's approval): one finding in one
-// image pinned by digest that no newer upstream release of that image fixes yet, for at most 14 days; an expired entry fails the scan.
+// Accepted risks (.github/image-scan-accepted.yaml, read from the base commit, approved by the PR's review): one finding in one
+// image pinned by digest that no newer upstream release of that image fixes yet, for at most 14 days; an expired entry fails the scan
+// until the Maintainer renews it (after checking no release fixes it) or drops it.
 // No dependencies, Node 22+; a byte-identical copy is in the app CI template.
 //   node image-scan.ts [--exceptions <file>] [--accepted <file>] [--local <name>=<Dockerfile>]... [--service-image <ref>]... -- <Dockerfile>...
 //     (options only before --; everything after it is a path, even one that starts with -)
@@ -204,7 +205,7 @@ const PINNED = new RegExp(`^${REPO}(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha25
 /**
  * Accepted risks, one flow-style line each, every other line a comment, blank or `accepted:`:
  * `- { id: GO-2026-6888, image: grafana/grafana:13.3.0, expires: 2026-11-30, reason: "…" }`. Returns the entries in
- * force and the expired ones (which fail the scan: an owner renews or drops them).
+ * force and the expired ones (which fail the scan: the Maintainer renews or drops them).
  */
 export function readAccepted(text: string, now = Date.now()): { entries: Accepted[]; expired: Accepted[] } {
   const entries: Accepted[] = [], expired: Accepted[] = [];
@@ -351,7 +352,7 @@ function main(argv: string[]): number {
     return 1;
   }
   let status = 0, n = 0;
-  for (const e of accepted.expired) { console.log(`::error::accepted risk ${e.id} in ${e.image} expired on ${e.expires} (.github/image-scan-accepted.yaml): renew it with the owner or drop it`); status = 1; }
+  for (const e of accepted.expired) { console.log(`::error::accepted risk ${e.id} in ${e.image} expired on ${e.expires} (.github/image-scan-accepted.yaml): renew it (after checking no release fixes it) or drop it`); status = 1; }
   const scan = (label: string, target: string, { ignore = [], vulnerabilities = [], risks = [] }: { ignore?: string[]; vulnerabilities?: string[]; risks?: string[] }, ...extra: string[]) => {
     const config = join(cwd, `grype-${++n}.yaml`);
     writeFileSync(config, JSON.stringify({ ignore: [...ignore.map((path) => ({ package: { location: path } })), ...[...vulnerabilities, ...risks].map((vulnerability) => ({ vulnerability }))] }) + "\n");
