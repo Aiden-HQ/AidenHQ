@@ -10,7 +10,7 @@
 //              prompt version it was made from. A model failure never fails the drive pass.
 // The doc text is untrusted: the summariser gets it fenced as data, with no tools.
 import type { Logger } from "pino";
-import { respond } from "./aidenhq-sdk/responses.js";
+import { ModelError, respond } from "./aidenhq-sdk/responses.js";
 import { readFileSync } from "node:fs";
 import type { DriveFile } from "./workspace.js";
 import { capText, type SourceStore, tableDdl, type Table } from "./source-store.js";
@@ -106,7 +106,7 @@ const RATE_LIMITED = /rateLimitExceeded|quotaExceeded/i;
 /**
  * The summaries pass: Docs and Slides whose revision (or the model or prompt) differs from their summary's, quiet for
  * QUIET_HOURS. A doc that can't be read for good (gone, forbidden, unsupported type) records summary_error for that revision (not retried until it changes); a transient failure skips that doc for this pass (its revision unstamped, so it is retried next time), the pass goes on, and it ends by reporting the failure; a model
- * failure stops the pass and is retried next time. Summary writes keep the row's baseline flag and log no change.
+ * failure of that document alone (a 4xx, a cut-off answer) is stamped like an unreadable doc, any other is skipped and retried next time. Summary writes keep the row's baseline flag and log no change.
  */
 export async function summariseDocs(store: SourceStore, drive: Drive, summarise: Summarise, model: string): Promise<number> {
   await store.migrate(DDL);
@@ -133,7 +133,18 @@ export async function summariseDocs(store: SourceStore, drive: Drive, summarise:
       await store.upsert(DOC, { ...stamp, summary: null, summary_error: message.slice(0, 300) }, { baseline: true });
       continue;
     }
-    const summary = capText((await summarise(d.title ?? "", text)).trim(), 2000).text;
+    let summary: string | null;
+    try {
+      summary = capText((await summarise(d.title ?? "", text)).trim(), 2000).text;
+    } catch (err) {
+      // This document's own failure (a 4xx refusal, a cut-off answer) is stamped so it can't block the queue; anything else is retried next time.
+      if (!(err instanceof ModelError ? err.kind === "other" && err.status >= 400 && err.status < 500 && err.status !== 429 : /^the summary was cut off/.test(String((err as Error).message)))) {
+        transient ??= err;
+        continue;
+      }
+      await store.upsert(DOC, { ...stamp, summary: null, summary_error: String((err as Error).message).slice(0, 300) }, { baseline: true });
+      continue;
+    }
     // An empty answer (a refusal) is stamped like an unreadable doc, so one doc can't block the queue pass after pass.
     await store.upsert(DOC, { ...stamp, summary: summary || null, summary_error: summary ? null : "the model returned no summary" }, { baseline: true });
     if (summary) n++;

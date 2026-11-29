@@ -455,7 +455,12 @@ async function findByMarker(marker: string, statuses = OPEN_STATUSES) {
   const list = await api("GET", `/api/companies/${encodeURIComponent(COMPANY())}/issues?${q}`);
   // A task merged into another (the board's merge) left its source there as merged-source.
   const needles = [`<!-- source:${marker} -->`, `<!-- merged-source:${marker} -->`];
-  return list.find((i: Json) => needles.some((n) => String(i.description ?? "").includes(n)));
+  const has = (description: unknown) => needles.some((n) => String(description ?? "").includes(n));
+  for (const i of list) {
+    // A list row cuts a long description, and the source marker sits at its end: the whole task is read to find it.
+    if (has(i.description) || (i.descriptionTruncated && has((await api("GET", `/api/issues/${issueRef(i.id)}`)).description))) return i;
+  }
+  return undefined;
 }
 
 /**

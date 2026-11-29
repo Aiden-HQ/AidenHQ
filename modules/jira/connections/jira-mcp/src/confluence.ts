@@ -11,7 +11,7 @@
 // Page text is untrusted: the summariser gets it fenced as data, with no tools. Deleted pages aren't detected (no signal).
 import { readFileSync } from "node:fs";
 import type { Logger } from "pino";
-import { respond } from "./aidenhq-sdk/responses.js";
+import { ModelError, respond } from "./aidenhq-sdk/responses.js";
 import { BASELINE_DAYS, type CallJira, DAY, DDL, PAGE_T, textsOf, toolJson } from "./sources.js";
 import { capText, type Row, type SourceStore, USERS } from "./source-store.js";
 
@@ -104,24 +104,31 @@ export async function syncConfluence(store: SourceStore, call: CallJira, site: s
 /** Summarises one page's text; resolves the summary. */
 export type Summarise = (title: string, text: string) => Promise<string>;
 
+/** A page that has no readable text, for good: stamped, never retried until it changes. Any other read failure is transient. */
+class UnreadablePage extends Error {}
+const GONE = /not found|404|403|forbidden|permission/i;
+
 /** A page's text from getConfluenceContent: a body field in JSON, else the answer's text itself; HTML stripped. */
 async function pageText(call: CallJira, id: string): Promise<string> {
   const r = await call("getConfluenceContent", CONTENT_ARGS(id));
   const texts = textsOf(r);
-  if (r.isError) throw new Error(`getConfluenceContent failed: ${texts.join(" ").slice(0, 300)}`);
+  if (r.isError) {
+    const message = `getConfluenceContent failed: ${texts.join(" ").slice(0, 300)}`;
+    throw GONE.test(message) ? new UnreadablePage(message) : new Error(message);
+  }
   for (const c of [r.structuredContent, ...texts.map((t) => { try { return JSON.parse(t); } catch { return t; } })]) {
     if (typeof c === "string") return stripHtml(c);
     const o = (c as any)?.data ?? c;
     const b = o?.body?.storage?.value ?? o?.body?.view?.value ?? o?.body?.value ?? o?.body ?? o?.content ?? o?.markdown ?? o?.text;
     if (typeof b === "string") return stripHtml(b);
   }
-  throw new Error("getConfluenceContent returned no page text");
+  throw new UnreadablePage("getConfluenceContent returned no page text");
 }
 
 /**
  * Pages whose version (or the model or prompt) differs from their summary's, quiet for QUIET_HOURS. A page that can't be read
- * records summary_error for that version (not retried until it changes); a model failure stops the pass and is retried next
- * time. Summary writes keep the row's baseline flag and log no change.
+ * records summary_error for that version (not retried until it changes); a model failure of that page alone (a 4xx, a cut-off answer) is stamped the same way;
+ * any other failure skips that page, ends the pass by reporting it, and is retried next time. Summary writes keep the row's baseline flag and log no change.
  */
 export async function summarisePages(store: SourceStore, call: CallJira, summarise: Summarise, model: string): Promise<number> {
   await store.migrate(DDL);
@@ -133,20 +140,37 @@ export async function summarisePages(store: SourceStore, call: CallJira, summari
     [QUIET_HOURS, model, CONFLUENCE_PROMPT_VERSION, MAX_SUMMARIES],
   );
   let n = 0;
+  let transient: unknown;
   for (const d of due.rows as { page_id: string; title: string | null; version: string }[]) {
     const stamp = { page_id: d.page_id, summary_rev: d.version, summary_model: model, summary_prompt: CONFLUENCE_PROMPT_VERSION, summarized_at: new Date().toISOString() };
     let text: string;
     try {
       text = await pageText(call, d.page_id);
     } catch (err) {
-      await store.upsert(PAGE_T, { ...stamp, summary: null, summary_error: String((err as Error).message ?? err).slice(0, 300) }, { baseline: true });
+      if (!(err instanceof UnreadablePage)) {
+        transient ??= err; // a timeout, a 5xx or a rate limit: the page stays due and the previous summary stays
+        continue;
+      }
+      await store.upsert(PAGE_T, { ...stamp, summary: null, summary_error: String(err.message).slice(0, 300) }, { baseline: true });
       continue;
     }
-    const summary = capText((await summarise(d.title ?? "", text)).trim(), 2000).text;
+    let summary: string | null;
+    try {
+      summary = capText((await summarise(d.title ?? "", text)).trim(), 2000).text;
+    } catch (err) {
+      // This page's own failure (a 4xx refusal, a cut-off answer) is stamped so it can't block the queue; anything else is retried next time.
+      if (!(err instanceof ModelError ? err.kind === "other" && err.status >= 400 && err.status < 500 && err.status !== 429 : /^the summary was cut off/.test(String((err as Error).message)))) {
+        transient ??= err;
+        continue;
+      }
+      await store.upsert(PAGE_T, { ...stamp, summary: null, summary_error: String((err as Error).message).slice(0, 300) }, { baseline: true });
+      continue;
+    }
     // An empty answer (a refusal) is stamped like an unreadable page, so one page can't block the queue pass after pass.
     await store.upsert(PAGE_T, { ...stamp, summary: summary || null, summary_error: summary ? null : "the model returned no summary" }, { baseline: true });
     if (summary) n++;
   }
+  if (transient) throw transient;
   return n;
 }
 

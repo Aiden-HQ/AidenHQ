@@ -18,7 +18,7 @@ function world(answer: { id: string; met: string; reason: string }[]) {
   const wakes: any[] = [];
   const kernel = async (method: string, path: string, body?: any) => {
     calls.push(`${method} ${path}`);
-    const m = /^\/v1\/cp\/read\/api\/issues\/([^/]+)(\/comments)?$/.exec(path);
+    const m = /^\/v1\/cp\/read\/api\/issues\/([^/]+)(\/comments)?(\?.*)?$/.exec(path);
     if (m && m[2]) return [{ id: "c1", authorAgentId: "eng", body: "Merged #12. I skipped the test: no time." }];
     if (m) return tasks[decodeURIComponent(m[1]!)] ? { ...tasks[decodeURIComponent(m[1]!)] } : Promise.reject(Object.assign(new Error("no task"), { status: 404 }));
     if (path === "/v1/wakes") return (wakes.push(body), { posted: true });
