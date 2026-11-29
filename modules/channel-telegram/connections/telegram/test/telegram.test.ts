@@ -8,13 +8,15 @@ const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
 
 describe("Telegram buttons", () => {
-  it("a press delivers exactly the label the owner saw, once", () => {
+  it("a press delivers exactly the label the owner saw, until the poll uses it up", () => {
     const store = openStore(":memory:");
     const markup = buttonsMarkup(store, ["Apply WOR-184", "Not now"])!;
     expect(markup.inline_keyboard.flat().map((b) => b.text)).toEqual(["Apply WOR-184", "Not now"]);
     const data = markup.inline_keyboard[0]![0]!.callback_data;
     const press = { callback_query: { id: "cb1", data, message: { message_id: 7, chat: { id: 42 } } } };
     expect(fromTelegramCallback(press, "42", store)).toEqual({ message: { source: "telegram", text: "Apply WOR-184", replyTo: "7" }, chatId: "42", messageId: 7, label: "Apply WOR-184" });
+    expect(fromTelegramCallback(press, "42", store)?.label).toBe("Apply WOR-184"); // still there for a retry until delivered
+    store.setKv(`btn:${data}`, "");
     expect(fromTelegramCallback(press, "42", store)).toBeNull(); // one-shot
   });
 });
@@ -36,20 +38,36 @@ describe("one-tap answers", () => {
   it("delivers on a claim and posts nothing when it was answered or the question changed", async () => {
     const deliver = vi.fn(async () => {});
     const claim = (r: "ok" | "stale" | "taken") => ({ claimAnswer: async () => r, releaseAnswer: vi.fn(async () => {}) });
-    expect(await pressAnswer(setup().press, claim("stale"), openStore(":memory:"), deliver)).toBe("stale");
+    const stale = setup();
+    expect(await pressAnswer(stale.press, claim("stale"), stale.store, deliver)).toBe("stale");
+    expect(stale.store.getKv(`ans:${stale.press.data}`)).toBe(""); // retired
     const held = setup();
     expect(await pressAnswer(held.press, claim("taken"), held.store, deliver)).toBe("taken");
-    expect(held.store.getKv(`ans:${held.press.data}`)).toBe(held.press.stored); // the button works again
+    expect(held.store.getKv(`ans:${held.press.data}`)).toBeTruthy(); // the button still works
     expect(deliver).not.toHaveBeenCalled();
-    expect(await pressAnswer(setup().press, claim("ok"), openStore(":memory:"), deliver)).toBe("sent");
+    const sent = setup();
+    expect(await pressAnswer(sent.press, claim("ok"), sent.store, deliver)).toBe("sent");
+    expect(sent.store.getKv(`ans:${sent.press.data}`)).toBe("");
     expect(deliver).toHaveBeenCalledWith({ source: "telegram", text: "Publish", replyTo: "7", task: "t-1" });
   });
   it("gives the claim and the button back when the delivery fails", async () => {
     const { store, press } = setup();
     const kernel = { claimAnswer: async () => "ok" as const, releaseAnswer: vi.fn(async () => {}) };
     await expect(pressAnswer(press, kernel, store, async () => { throw new Error("down"); })).rejects.toThrow("down");
-    expect(kernel.releaseAnswer).toHaveBeenCalledWith("t-1", SINCE);
-    expect(store.getKv(`ans:${press.data}`)).toBe(press.stored);
+    expect(kernel.releaseAnswer).toHaveBeenCalledWith("t-1", SINCE, undefined);
+    expect(store.getKv(`ans:${press.data}`)).toBeTruthy(); // the button stays for the retry
+  });
+  it("sends the delivery key with the claim, so a retried update resumes its own claim", async () => {
+    const { store, press } = setup();
+    const claimAnswer = vi.fn(async () => "ok" as const);
+    const releaseAnswer = vi.fn(async () => {});
+    // The delivery is the update key the poll passes; a restart after the claim, before the post, retries with the same one.
+    expect(await pressAnswer(press, { claimAnswer, releaseAnswer }, store, async () => {}, "update-7")).toBe("sent");
+    expect(claimAnswer).toHaveBeenCalledWith("t-1", SINCE, "update-7");
+    const failing = { claimAnswer: async () => "ok" as const, releaseAnswer: vi.fn(async () => {}) };
+    const again = setup();
+    await expect(pressAnswer(again.press, failing, again.store, async () => { throw new Error("down"); }, "update-8")).rejects.toThrow("down");
+    expect(failing.releaseAnswer).toHaveBeenCalledWith("t-1", SINCE, "update-8");
   });
 });
 
@@ -92,5 +110,13 @@ describe("toTelegramHtml chat subset", () => {
   });
   it("keeps link addresses and quotes whole lines around inline code", () => {
     expect(toTelegramHtml("> Run `cmd` now [docs](https://a.b/_docs_)")).toBe("<blockquote>Run <code>cmd</code> now docs (https://a.b/_docs_)</blockquote>");
+  });
+});
+
+describe("toTelegramHtml literal escapes", () => {
+  it("shows a backslash-escaped character as itself, never as markup", () => {
+    expect(toTelegramHtml("Fix export \\(rows\\) \\_a\\_ \\*b\\* \\`c\\` \\[x\\]\\(y\\)")).toBe("Fix export (rows) _a_ *b* `c` [x](y)");
+    expect(toTelegramHtml("**Fix \\*export\\***")).toBe("<b>Fix *export*</b>");
+    expect(toTelegramHtml("dir `C:\\x\\` and [l](https://a.b/c\\_d)")).toBe("dir <code>C:\\x\\</code> and l (https://a.b/c_d)");
   });
 });

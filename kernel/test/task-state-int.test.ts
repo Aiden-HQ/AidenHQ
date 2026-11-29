@@ -12,6 +12,7 @@ import { openFacts } from "../src/facts.ts";
 import { createWakes } from "../src/wakes.ts";
 import { createBoardCp } from "../src/cp.ts";
 import { createChannels } from "../src/channels.ts";
+import { createOnce } from "../src/once.ts";
 import { KERNEL_STAGES } from "../src/flow-stages.ts";
 import { createTaskStateRead } from "../src/task-state-read.ts";
 
@@ -72,7 +73,7 @@ function world(t: any) {
     },
     /** The owner writes through a channel (Telegram). */
     viaChannel: async () => {
-      const channels = createChannels({ db, records: {} as any, writes: {} as any, board: cp as any, owner: cp as any, modules: () => ({}) as any, facts, now: () => clock });
+      const channels = createChannels({ db, records: {} as any, writes: {} as any, once: createOnce(db), board: cp as any, owner: cp as any, modules: () => ({}) as any, facts, now: () => clock });
       await channels.ownerMessageAs("telegram", { text: "keep v1", task: "t1" } as any, () => undefined);
     },
   };

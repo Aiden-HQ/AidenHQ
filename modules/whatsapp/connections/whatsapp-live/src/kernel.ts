@@ -26,7 +26,7 @@ export type Card = {
 };
 export type Decided = { ok: true; id: string; identifier: string; sentence: string; state: string } | { ok: false; reason: string };
 /** `forward`: the message is someone else's words the owner passed along; the kernel fences it as information (as for channel-telegram). */
-export type OwnerMessage = { sender: "owner"; text: string; task?: string; forward?: { from: string; date: string } };
+export type OwnerMessage = { sender: "owner"; text: string; task?: string; forward?: { from: string; date: string }; key?: string };
 
 export interface Kernel {
   /** Throws on a 429 or 5xx (the drain retries); any other refusal is logged and dropped. */
@@ -37,8 +37,9 @@ export interface Kernel {
   /** One pending card with tokens minted for this channel; undefined once it is no longer pending (404). */
   card(id: string): Promise<Card | undefined>;
   decide(token: string): Promise<Decided>;
-  claimAnswer(task: string, since: string): Promise<"ok" | "stale" | "taken">;
-  releaseAnswer(task: string, since: string): Promise<void>;
+  /** A retry of the delivery that holds the claim resumes it (its `delivery` is the outbox key), not `taken`. */
+  claimAnswer(task: string, since: string, delivery?: string): Promise<"ok" | "stale" | "taken">;
+  releaseAnswer(task: string, since: string, delivery?: string): Promise<void>;
   ownerMessage(m: OwnerMessage): Promise<void>;
 }
 
@@ -77,14 +78,14 @@ export function createKernel(o: { url: string; token: string; log: Pick<Logger, 
       if (res.status !== 200) return { ok: false, reason: String(j?.error?.message ?? `the kernel said ${res.status}`) };
       return { ok: true, id: String(j.id ?? ""), identifier: String(j.identifier ?? ""), sentence: String(j.sentence ?? ""), state: String(j.state ?? "") };
     },
-    async claimAnswer(task, since) {
-      const res = await call("POST", "/v1/answers/claim", { task, wait_since: since });
+    async claimAnswer(task, since, delivery) {
+      const res = await call("POST", "/v1/answers/claim", { task, wait_since: since, ...(delivery ? { delivery } : {}) });
       if (res.status === 200) return "ok";
       if (res.status === 409) return ((await res.json().catch(() => ({}))) as any)?.error === "taken" ? "taken" : "stale";
       throw new Error(`POST /v1/answers/claim -> ${res.status}`);
     },
-    async releaseAnswer(task, since) {
-      await call("POST", "/v1/answers/release", { task, wait_since: since }).catch(() => undefined);
+    async releaseAnswer(task, since, delivery) {
+      await call("POST", "/v1/answers/release", { task, wait_since: since, ...(delivery ? { delivery } : {}) }).catch(() => undefined);
     },
     async ownerMessage(m) {
       const res = await call("POST", "/v1/channel/owner-message", m);

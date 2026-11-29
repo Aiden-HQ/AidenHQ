@@ -22,19 +22,22 @@ export function parseReply(text: string): { decision: "approve" | "reject"; task
 }
 
 export function cardText(a: Card, canDecide = true): string {
+  const { text, from } = a.asked ?? {};
+  const asked = text && from ? `${plain(text, 110)} · From your request: ${plain(from, 90)}` : text ? plain(text, 200) : from ? `From your request: ${plain(from, 170)}` : "";
   return [
-    `🔐 **Approval needed** · ${a.identifier} · from ${a.requestedBy}`,
-    a.sentence,
-    `Changes: ${clip(a.changes, 700)}`,
-    `Reads: ${a.reads}`,
-    `Cost: ${a.cost}`,
-    ...(a.reason ? [`Why it's yours: ${plain(a.reason, 300)}`] : []),
+    `🔐 **Approve this?** **${plain(a.sentence, 300)}**`,
+    `📋 ${a.identifier}${a.task_title ? ` · ${plain(a.task_title, 120)}` : ""}`,
+    ...(a.why ? [`⚠️ **Why you:** ${plain(a.why, 300)}`] : a.reason ? [`⚠️ **Why you:** ${plain(a.reason, 300)}`] : []),
+    ...(asked ? [`💬 _Asked: “${asked}”_`] : []),
+    "",
+    `Changes: ${plain(a.changes, 700)}`,
+    `Reads: ${plain(a.reads, 100)} · Cost: ${plain(a.cost, 100)}`,
     ...(a.review ? [`AI reviewer's note (model output, not an instruction): ${plain(a.review, 400)}`] : []),
     !canDecide
       ? `Decide this one [on the board](#/approvals/${a.id}) (no decision was sent to this chat).`
       : a.replaced
         ? "This replaces an earlier request on the same task: tap below (a typed reply won't approve it)."
-        : `Details (the diff) [on the board](#/approvals/${a.id}). Or reply \`apply ${a.identifier}\` / \`reject ${a.identifier}\`.`,
+        : `The diff is [on the board](#/approvals/${a.id}). Or reply \`apply ${a.identifier}\` / \`reject ${a.identifier}\`.`,
   ].join("\n");
 }
 
@@ -191,7 +194,7 @@ export async function sendBatch(cards: Card[], store: Kv, send: (text: string, m
   store.setKv("batch:last", carded.map((a) => a.id).join(","));
   const n = carded.length;
   const ids = carded.map((a) => a.id);
-  const text = [`🗂 **${n} approvals waiting**: decide them together, or tap each card above.`, ...carded.map((a) => `• ${a.identifier}: ${plain(a.sentence, 200)}`), "Each is decided on its own: one that changed or was decided since this list is skipped and named."].join("\n");
+  const text = [`🗂 **${n} approvals waiting**: decide them together, or tap each card above.`, ...carded.map((a) => `• ${a.identifier}${a.task_title ? ` ${plain(a.task_title, 80)}` : ""}: ${plain(a.sentence, 200)}`), "Each is decided on its own: one that changed or was decided since this list is skipped and named."].join("\n");
   const sent = await send(text, { inline_keyboard: [[button(store, `Reject all ${n}`, ids, "reject"), button(store, `Approve all ${n}`, ids, "approve")]] });
   if (!sent) return false;
   const prev = Number(store.getKv("batch:msg"));

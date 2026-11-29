@@ -15,16 +15,25 @@ export function createAnswers({ db, states, now = () => Date.now() }: { db: Data
     return s && s.wait_since === waitSince && s.attention.some((a) => a.who === "owner" && a.why === "owner_wait") ? `answer:${s.task ?? task}:${waitSince}` : undefined;
   };
   return {
-    claim(task: string, waitSince: string, by: string): "ok" | "stale" | "taken" {
+    claim(task: string, waitSince: string, by: string, delivery?: string): "ok" | "stale" | "taken" {
       const key = open(task, waitSince);
       if (!key) return "stale";
       const t = now();
+      // A retry of the delivery that holds the claim resumes it, rather than being told `taken` (which would be acknowledged and lost):
+      // `by` is the delivery when the channel has one, so the same update retried after a restart gets its claim back.
+      const holder = delivery ? `${by}:${delivery}` : by;
       db.prepare("DELETE FROM answer_claims WHERE key = ? AND at < ?").run(key, t - LEASE_MS);
-      return db.prepare("INSERT OR IGNORE INTO answer_claims (key, by, at) VALUES (?, ?, ?)").run(key, by, t).changes ? "ok" : "taken";
+      if (db.prepare("INSERT OR IGNORE INTO answer_claims (key, by, at) VALUES (?, ?, ?)").run(key, holder, t).changes) return "ok";
+      // With a delivery, the row that kept this insert out may be this very delivery's (a restart after the claim, before the answer): it
+      // resumes it. Without one, `by` is the caller (a board tab, an owner), not a delivery: a second claim by the same caller is another
+      // answer to the same wait — a double-click, two tabs — and is told `taken`, so only one posts.
+      if (delivery && db.prepare("SELECT 1 FROM answer_claims WHERE key = ? AND by = ?").get(key, holder)) return "ok";
+      return "taken";
     },
-    release(task: string, waitSince: string, by: string): void {
+    release(task: string, waitSince: string, by: string, delivery?: string): void {
       const s = states.read({ ids: [task] }).tasks[0];
-      db.prepare("DELETE FROM answer_claims WHERE key = ? AND by = ?").run(`answer:${s?.task ?? task}:${waitSince}`, by);
+      // The holder is the claim's `by` (the delivery when the channel sent one): release only the caller's own claim.
+      db.prepare("DELETE FROM answer_claims WHERE key = ? AND by = ?").run(`answer:${s?.task ?? task}:${waitSince}`, delivery ? `${by}:${delivery}` : by);
     },
   };
 }

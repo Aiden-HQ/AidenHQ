@@ -8,7 +8,9 @@ export interface ReviewerDecl { contract: "reviewer@1"; url: string; auth: strin
 
 export interface Caller { agent: string; roles: string[]; task?: string; run?: string; job?: string; module?: string }
 export interface CardText { sentence: string; changes: string; reads: string; cost: string; tier: 0 | 1 | 2; panel: boolean;
-                            kind: string; digest: string; requester: string; task: string }
+                            kind: string; digest: string; requester: string; task: string;
+                            /** A card waiting on the owner: its task's title, what was asked (`from`: the owner's own request a delegated task belongs to) and why it is his (kernel/src/card-context.ts). */
+                            task_title?: string; asked?: { text: string; from?: string } | null; why?: string }
 
 // job dir (read-write for the engine), the task folder is the engine's working directory
 export interface JobSpec {     // <job dir>/job.json, written by the runner
@@ -17,7 +19,8 @@ export interface JobSpec {     // <job dir>/job.json, written by the runner
   prompt: string;              // composed by the requesting module
   session?: string;            // resume a prior session id the engine reported
   model: { base_url: string; token_env: string; id: string; effort: string;   // token_env: AIDENHQ_MODEL_TOKEN (a box: its run token)
-           models?: string[] };   // minor: the model ids the agent offers (its frozen authority's)
+           api: "chat" | "responses";   // the gateway route the engine speaks: `chat` (chat/completions) when the active provider serves it, else `responses` (frozen at admission)
+           models?: string[] };   // minor: the model ids the agent offers (its frozen authority's, those the active plan lists)
   // minor (filled): the job's frozen connections, each through the box gateway's proxy with the run token as X-Agent-Key; the
   // proxy enforces the tools, the list only names them
   mcp: { name: string; url: string; token_env: "AIDENHQ_RUN_TOKEN"; tools: string[]; tool_timeout_s?: number }[];

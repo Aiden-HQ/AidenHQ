@@ -1,7 +1,7 @@
 // Ingest: every kept wa event commits, in one SQLite transaction, its warehouse rows, its kernel event (or its Aiden-chat
 // delivery) and the dedupe guard into a local outbox; the caller (wa.ts) acknowledges the event to WhatsApp only after this
 // returns, so WhatsApp redelivers anything lost in a crash. Three drains then empty the outbox into idempotent sinks (keyed
-// warehouse upserts, the kernel's event ids, the owner-message path), so a crash never loses or double-fires a message.
+// warehouse upserts, the kernel's event ids, the owner-message and decide routes' keys), so a crash never loses or double-fires a message.
 // Nothing here marks anything read: wa has no call for it.
 import type { Logger } from "pino";
 import { classify, dropped, kindOf, memberIds, stripDevice, storesChat, type Aliases, type Excluded, type Me, type Msg } from "./filter.js";

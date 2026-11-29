@@ -27,6 +27,7 @@
 //   kernel/sdk/src/owner-day.ts      the owner's day (midnight in the owner's timezone), in the board, fleet-steward, design and code-review (the kernel imports it)
 //   kernel/sdk/src/agent-paused.ts   the one paused rule (lifecycle holds), in the board, the Telegram channel and the Fleet Steward
 //   services/shared/reason-codes.ts  reason codes on approvals and refusals, in the board
+//   services/shared/card-words.ts    a card's tier-rule, reviewer-code and cap words, in the board (the kernel imports the original)
 //   services/shared/schedule.ts      the plain-English schedule parser, in the board (compile and the kernel import the original)
 //   services/shared/url-setting.ts   the URL setting check, in the board (the compiler imports the original)
 //   services/shared/number-setting.ts  a number setting's declared range, in the board (the compiler and kernel import the original)
@@ -173,6 +174,7 @@ export function sharedCopies(root = repo) {
   // A task's state as GET /v1/tasks/state serves it: the kernel computes it, the board reads it (and its web shows it).
   "kernel/sdk/src/task-state-types.ts": ["services/board/src/aidenhq-sdk/task-state-types.ts"],
   "services/shared/reason-codes.ts": ["services/board/src/reason-codes.ts"],
+  "services/shared/card-words.ts": ["services/board/src/card-words.ts"],
   // The plain-English schedule parser: compile and the kernel's change check import the original; the board holds a copy (its server and web).
   "services/shared/schedule.ts": ["services/board/src/schedule.ts"],
   "services/shared/url-setting.ts": ["services/board/src/url-setting.ts"],

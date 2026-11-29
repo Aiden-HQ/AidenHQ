@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { maintainerPump, maintainerTriageWake, maintainerWake } from "../service/src/watcher.ts";
+import { parseFiling } from "../../grading/service/src/store.ts";
 import { parseRepos } from "../service/src/aidenhq-sdk/maintained-repos.ts";
 
 const kv = () => {
@@ -280,6 +281,11 @@ test("a labelled issue files one task for the maintainer role, keyed by its sour
     assert.match(body.description, new RegExp(`^${R}#12\n`));
     assert.doesNotMatch(JSON.stringify(body), /Issue 12/, "the issue's own title never reaches the task");
     assert.deepEqual([body.deliverable, body.rubric.length], [{ kind: "issue", ref: `${R}#12` }, 3], "the labelled-issue task is graded on its issue");
+    // The kernel files the rubric with the grading module, which refuses a criterion over 200 characters: the task was filed and the POST failed.
+    parseFiling(body);
+    await maintainerWake(env)(R, issue(13), "build");
+    parseFiling(JSON.parse(sent[1].init.body));
+    sent.pop();
     assert.deepEqual(await maintainerTriageWake(env)(R, 9), { id: "task-12" });
     assert.equal(JSON.parse(sent[1].init.body).source, `maintainer-triage:${R}#9`);
     assert.equal(JSON.parse(sent[1].init.body).rubric, undefined, "a triage task has its verdict line, not an issue to resolve");
@@ -288,26 +294,37 @@ test("a labelled issue files one task for the maintainer role, keyed by its sour
   }
 });
 
-test("triage runs are capped a day per author, the rest held until a slot frees or left to the daily run", async () => {
+test("triage runs are capped a day per author by the issues rejected, the rest held until a slot frees or left to the daily run", async () => {
   const w = world();
   await w.look();
   const opened = (seq, number, author, o = {}) => ev(seq, "issues.opened", { number, author_kind: "outside", member: false, created_at: new Date().toISOString(), ...o }, { author, labels: [] });
-  // Five a day per outside author (TRIAGE_CAP_PER_AUTHOR_DAY): spam's four earlier issues and #1 fill it, so #2 is held.
-  w.log.push(...[31, 32, 33, 34].map((n, i) => opened(i + 1, n, "spam")));
-  w.log.push(opened(5, 1, "spam"), opened(6, 2, "Spam"), opened(7, 3, "ada"), opened(8, 4, "bob", { author_kind: "agent", member: true }), { ...opened(9, 5, "eve"), labels: ["agent-fix"] });
+  const closed = (seq, number, state_reason) => ev(seq, "issues.closed", { number, state_reason });
+  // Issues nobody has rejected never count: a productive author's sixth issue files.
+  w.log.push(...[31, 32, 33, 34, 35, 36].map((n, i) => opened(i + 1, n, "ada")));
   await w.look();
-  assert.deepEqual(w.triaged, [31, 32, 33, 34, 1, 3, 4], "the fleet's own issue is triaged like any other");
+  assert.deepEqual(w.triaged, [31, 32, 33, 34, 35, 36], "pending and valid issues are not counted");
+  // Five rejections a day (TRIAGE_CAP_PER_AUTHOR_DAY): closed as not planned, a duplicate or labelled invalid; a close as completed is no rejection.
+  w.log.push(...[31, 32].map((n, i) => closed(7 + i, n, "not_planned")), closed(9, 33, "duplicate"), ev(10, "issues.labeled", { number: 34, label: "Invalid" }), closed(11, 35, "completed"));
+  w.log.push(opened(12, 1, "ada"));
+  await w.look();
+  assert.deepEqual(w.triaged.slice(6), [1], "four rejections and a completed close: under the cap");
+  w.log.push(closed(13, 36, "not_planned"), opened(14, 2, "Ada"), opened(15, 3, "bob"), opened(16, 4, "bob", { author_kind: "agent", member: true }), { ...opened(17, 5, "eve"), labels: ["agent-fix"] });
+  await w.look();
+  assert.deepEqual(w.triaged.slice(7), [3, 4], "five rejected: Ada's next issue is held; others are not");
   assert.deepEqual(w.logs.infoLines.filter((l) => /triage limit reached/.test(l.m)).map((l) => l.o.issue), [2]);
   assert.deepEqual(w.state().repos[R.toLowerCase()].held.map((h) => h.number), [2]);
-  // The held issue's author proves valid (a fix label on #1 lands): the slot frees and #2 files on the next look.
-  w.ones["1:agent-fix"] = issue(1);
-  w.log.push(ev(10, "issues.labeled", { number: 1, label: "agent-fix" }));
+  // A rejection ages out of the day: the slot frees and #2 files on the next look.
+  const st = w.state();
+  st.repos[R.toLowerCase()].recent.find((x) => x.issue === 31).at -= 2 * 86_400_000;
+  w.store.setMeta("maintainer_issues", JSON.stringify(st));
   await w.look();
-  assert.deepEqual(w.triaged, [31, 32, 33, 34, 1, 3, 4, 2]);
-  w.log.push(...[10, 11, 12, 13, 14, 15, 16].map((n) => opened(n + 1, n, "member", { author_kind: "owner", member: true })));
+  assert.deepEqual(w.triaged.slice(9), [2]);
+  w.log.push(...[10, 11, 12, 13, 14, 15, 16].map((n) => opened(n + 100, n, "member", { author_kind: "owner", member: true })));
   await w.look();
-  assert.deepEqual(w.triaged.slice(8), [10, 11, 12, 13, 14, 15, 16], "a member past the cap is never held");
-  w.log.push(...[20, 21, 22, 23, 24, 25].map((n) => opened(n, n, "forger", { author_kind: "agent" })));
+  assert.deepEqual(w.triaged.slice(10), [10, 11, 12, 13, 14, 15, 16], "a member past the cap is never held");
+  w.log.push(...[20, 21, 22, 23, 24].map((n) => opened(n + 100, n, "forger", { author_kind: "agent" })));
+  await w.look();
+  w.log.push(...[20, 21, 22, 23, 24].map((n) => closed(n + 200, n, "not_planned")), opened(325, 25, "forger", { author_kind: "agent" }));
   await w.look();
   assert.deepEqual(w.state().repos[R.toLowerCase()].held.map((h) => h.number), [25], "a footer makes author_kind agent, not a member: the cap still holds");
   const off = world({ repos: [repo({ triage: "off" })] });
@@ -315,6 +332,138 @@ test("triage runs are capped a day per author, the rest held until a slot frees 
   off.log.push(opened(1, 1, "ada"));
   await off.look();
   assert.deepEqual(off.triaged, [], "triage off for the repo: no triage task");
+});
+
+test("a rejection stops counting when its label comes off or a trusted fix label lands, while another rejection signal still holds", async () => {
+  const w = world({ ones: { "5:agent-fix": issue(5), "6:agent-fix": issue(5, false) } });
+  await w.look();
+  const opened = (seq, number, author) => ev(seq, "issues.opened", { number, author_kind: "outside", member: false, created_at: new Date().toISOString() }, { author, labels: [] });
+  w.log.push(...[1, 2, 3, 4, 5].map((n) => opened(n, n, "ada")));
+  await w.look();
+  // Five rejections: #1-#4 labelled invalid, #5 closed as not planned.
+  w.log.push(...[1, 2, 3, 4].map((n) => ev(n + 10, "issues.labeled", { number: n, label: "Invalid" })), ev(15, "issues.closed", { number: 5, state_reason: "not_planned" }));
+  w.log.push(opened(16, 6, "ada"));
+  await w.look();
+  assert.deepEqual(w.state().repos[R.toLowerCase()].held.map((h) => h.number), [6], "five rejections hold the sixth");
+  // #1's invalid label is removed (its basis reversed) and #5 is reopened: four rejections, one slot free.
+  w.log.push(ev(20, "issues.unlabeled", { number: 1, label: "invalid" }), ev(21, "issues.reopened", { number: 5 }));
+  await w.look();
+  const recent = w.state().repos[R.toLowerCase()].recent;
+  assert.equal(recent.filter((x) => x.issue === 1)[0].reject_labels, undefined, "a reversed rejection stops counting");
+  assert.equal(recent.filter((x) => x.issue === 5)[0].closed_reject, undefined, "a reopened issue is no longer closed as not planned");
+  assert.deepEqual(w.triaged, [1, 2, 3, 4, 5, 6], "the freed slots release the held sixth and the reopened issue files no new triage");
+  // A report with both signals keeps counting when only one is reversed.
+  w.log.push(ev(30, "issues.labeled", { number: 2, label: "duplicate" }), ev(31, "issues.closed", { number: 2, state_reason: "duplicate" }));
+  await w.look();
+  w.log.push(ev(32, "issues.unlabeled", { number: 2, label: "duplicate" }));
+  await w.look();
+  const two = w.state().repos[R.toLowerCase()].recent.find((x) => x.issue === 2);
+  assert.deepEqual(two.reject_labels, ["invalid"], "the duplicate label came off, the invalid one still stands");
+  assert.equal(two.closed_reject, true, "the duplicate close still stands, so it still counts as a rejection");
+});
+
+test("spam that never gets a verdict still stops at the admission ceiling; accepted reports settle and do not", async () => {
+  const w = world();
+  await w.look();
+  const opened = (seq, number, author) => ev(seq, "issues.opened", { number, author_kind: "outside", member: false, created_at: new Date().toISOString() }, { author, labels: [] });
+  // Twenty pending issues (spam takes no GitHub action, so nothing is ever rejected): each files, up to the ceiling.
+  w.log.push(...Array.from({ length: 20 }, (_, i) => opened(i + 1, i + 1, "spam")));
+  await w.look();
+  assert.equal(w.triaged.length, 20, "a burst under the admission ceiling still files");
+  w.log.push(opened(21, 21, "spam"));
+  await w.look();
+  assert.deepEqual(w.state().repos[R.toLowerCase()].held.map((h) => h.number), [21], "the ceiling holds the twenty-first unanswered issue");
+  assert.equal(w.logs.infoLines.filter((l) => /admission ceiling/.test(l.m)).length, 1);
+  // A productive author's reports settle on their fix label, so the ceiling never counts them.
+  const p = world({ ones: { "1:agent-fix": issue(1), "2:agent-fix": issue(2), "3:agent-fix": issue(3) } });
+  await p.look();
+  p.log.push(...Array.from({ length: 18 }, (_, i) => opened(i + 1, i + 1, "prolific")));
+  await p.look();
+  p.log.push(ev(40, "issues.labeled", { number: 1, label: "agent-fix" }), ev(41, "issues.labeled", { number: 2, label: "agent-fix" }), ev(42, "issues.labeled", { number: 3, label: "agent-fix" }));
+  await p.look();
+  assert.ok(p.state().repos[R.toLowerCase()].recent.filter((x) => x.issue === 1)[0].answered, "a trusted fix label settles the run");
+  p.log.push(opened(50, 40, "prolific"), opened(51, 41, "prolific"));
+  await p.look();
+  assert.ok(p.triaged.includes(40) && p.triaged.includes(41), "15 unanswered plus 2 more stays under the ceiling of 20");
+});
+
+test("a completed close does not clear a standing rejection label, and the run's state does not depend on event order", async () => {
+  const w = world();
+  await w.look();
+  const opened = (seq, number) => ev(seq, "issues.opened", { number, author_kind: "outside", member: false, created_at: new Date().toISOString() }, { author: "ada", labels: [] });
+  w.log.push(...[1, 2, 3, 4, 5].map((n) => opened(n, n)));
+  await w.look();
+  // Five rejections: labelled invalid, then closed as completed (GitHub's default) — the label still stands.
+  w.log.push(...[1, 2, 3, 4, 5].map((n) => ev(n + 10, "issues.labeled", { number: n, label: "invalid" })));
+  w.log.push(...[1, 2, 3, 4, 5].map((n) => ev(n + 20, "issues.closed", { number: n, state_reason: "completed" })));
+  w.log.push(opened(40, 6));
+  await w.look();
+  assert.deepEqual(w.state().repos[R.toLowerCase()].held.map((h) => h.number), [6], "a completed close leaves the standing rejection labels counting");
+  // The same actions in the other order (closed as completed first, then labelled invalid) reach the same result.
+  const t = world();
+  await t.look();
+  t.log.push(...[1, 2, 3, 4, 5].map((n) => opened(n, n)));
+  await t.look();
+  t.log.push(...[1, 2, 3, 4, 5].map((n) => ev(n + 10, "issues.closed", { number: n, state_reason: "completed" })));
+  t.log.push(...[1, 2, 3, 4, 5].map((n) => ev(n + 20, "issues.labeled", { number: n, label: "invalid" })));
+  t.log.push(opened(40, 6));
+  await t.look();
+  assert.deepEqual(t.state().repos[R.toLowerCase()].held.map((h) => h.number), [6], "label after a completed close still holds the cap");
+});
+
+test("a run the previous build rejected stays rejected after the deploy, and counts as neither a new rejection nor an unanswered burst", async () => {
+  const w = world();
+  await w.look();
+  // The state an older build saved: five runs with the single `rejected` flag, none answered.
+  const st = w.state();
+  const at = Date.now() - 3600_000;
+  st.repos[R.toLowerCase()] = { recent: [1, 2, 3, 4, 5].map((issue) => ({ at, author: "ada", issue, rejected: true })) };
+  w.store.setMeta("maintainer_issues", JSON.stringify(st));
+  w.log.push(ev(50, "issues.opened", { number: 6, author_kind: "outside", member: false, created_at: new Date().toISOString() }, { author: "ada", labels: [] }));
+  await w.look();
+  const migrated = w.state().repos[R.toLowerCase()].recent;
+  assert.deepEqual(migrated.map((x) => x.closed_reject), [true, true, true, true, true], "the legacy flag migrates to the close's signal");
+  assert.deepEqual(migrated.map((x) => x.rejected), [undefined, undefined, undefined, undefined, undefined], "the old flag is gone");
+  assert.deepEqual(w.state().repos[R.toLowerCase()].held.map((h) => h.number), [6], "five pre-deploy rejections still hold the sixth");
+});
+
+test("an author who self-closes issues as completed still hits the admission ceiling", async () => {
+  const w = world();
+  await w.look();
+  const opened = (seq, number) => ev(seq, "issues.opened", { number, author_kind: "outside", member: false, created_at: new Date().toISOString() }, { author: "spam", labels: [] });
+  w.log.push(...Array.from({ length: 20 }, (_, i) => opened(i + 1, i + 1)));
+  await w.look();
+  assert.equal(w.triaged.length, 20);
+  // The spammer closes each itself: GitHub records `completed`, which must not settle the run.
+  w.log.push(...Array.from({ length: 20 }, (_, i) => ev(i + 21, "issues.closed", { number: i + 1, state_reason: "completed" })));
+  await w.look();
+  w.log.push(opened(50, 21));
+  await w.look();
+  assert.deepEqual(w.state().repos[R.toLowerCase()].held.map((h) => h.number), [21], "a self-close as completed does not lift the ceiling");
+  assert.ok(w.state().repos[R.toLowerCase()].recent.every((x) => !x.answered), "no run settled on a completed close");
+  // The `fixed` verdict label is a validity signal and does settle it; the hold then frees.
+  w.log.push(ev(51, "issues.labeled", { number: 1, label: "fixed" }));
+  await w.look();
+  assert.deepEqual(w.state().repos[R.toLowerCase()].recent.find((x) => x.issue === 1).answered, true, "the fixed label settles a run");
+});
+
+test("one author's flood never evicts another author's held issue", async () => {
+  const w = world();
+  await w.look();
+  const opened = (seq, number, author) => ev(seq, "issues.opened", { number, author_kind: "outside", member: false, created_at: new Date().toISOString() }, { author, labels: [] });
+  // A legitimate reporter's issue is held first (its author is over the rejection cap).
+  w.log.push(...[1, 2, 3, 4, 5].map((n) => opened(n, n, "legit")));
+  await w.look();
+  w.log.push(...[1, 2, 3, 4, 5].map((n) => ev(n + 10, "issues.closed", { number: n, state_reason: "not_planned" })), opened(20, 100, "legit"));
+  await w.look();
+  assert.deepEqual(w.state().repos[R.toLowerCase()].held.map((h) => h.number), [100], "the legitimate reporter's issue is held");
+  // A spammer floods well past the old KEEP: it must not drop the legitimate hold.
+  w.log.push(...Array.from({ length: 600 }, (_, i) => opened(1000 + i, 1000 + i, "spam")));
+  await w.look();
+  const held = w.state().repos[R.toLowerCase()].held;
+  assert.ok(held.some((h) => h.number === 100), "the other author's hold survives the flood");
+  assert.ok(held.filter((h) => h.author === "spam").length <= 20 + 50, "the spammer's own holds are bounded, past the ceiling plus the per-author cap");
+  assert.equal(w.logs.infoLines.filter((l) => /per-author bound/.test(l.m)).length > 0, true, "an eviction is logged");
 });
 
 test("a filed fix issue emits issue.triaged at its label time, on the filed task", async () => {
@@ -347,9 +496,11 @@ test("new-issue triage follows the repo's triage setting alone, and with `new` a
   const w = world({ repos: [repo({ fixes: false, triage: "new" })] });
   await w.look();
   const old = new Date(Date.now() - 2 * 86_400_000).toISOString();
-  // Five a day per outside author (TRIAGE_CAP_PER_AUTHOR_DAY): the sixth is held.
+  // Five rejected a day per outside author (TRIAGE_CAP_PER_AUTHOR_DAY): the sixth is held.
   for (let n = 1; n <= 5; n++) w.log.push(ev(n, "issues.opened", { number: n, author_kind: "outside", created_at: new Date().toISOString() }, { author: "ada", labels: [] }));
-  w.log.push(ev(6, "issues.opened", { number: 6, author_kind: "outside", created_at: old }, { author: "ada", labels: [] }));
+  await w.look();
+  for (let n = 1; n <= 5; n++) w.log.push(ev(n + 10, "issues.closed", { number: n, state_reason: "not_planned" }));
+  w.log.push(ev(20, "issues.opened", { number: 6, author_kind: "outside", created_at: old }, { author: "ada", labels: [] }));
   await w.look();
   assert.deepEqual(w.triaged, [1, 2, 3, 4, 5]);
   assert.deepEqual(w.state().repos[R.toLowerCase()].held.map((h) => h.number), [6], "held past a day, since `new` has no daily pass to take it");
@@ -358,7 +509,7 @@ test("new-issue triage follows the repo's triage setting alone, and with `new` a
   assert.deepEqual(w.state().repos[R.toLowerCase()].held, [], "with the backlog on, the daily run has an issue held over a day");
 });
 
-test("a long silence bootstraps again, an old mixed-case state is kept, features off clears the valid reports, and a held author's newer issue queues behind", async () => {
+test("a long silence bootstraps again, an old mixed-case state is kept, features off clears the valid reports, and an author's held issues are released oldest first", async () => {
   const w = world({ repos: [repo({ features: true })], bootstrap: { repos: [{ repo: R, issues: [], builds: [], featured: [4] }] } });
   await w.look();
   assert.deepEqual(w.state().repos[R.toLowerCase()].featured, [4]);
@@ -374,10 +525,14 @@ test("a long silence bootstraps again, an old mixed-case state is kept, features
   const t = world();
   await t.look();
   const o = (seq, n) => ev(seq, "issues.opened", { number: n, author_kind: "outside", created_at: new Date().toISOString() }, { author: "ada", labels: [] });
-  t.log.push(...[1, 2, 3, 4, 5, 6].map((n) => o(n, n)));
+  t.log.push(...[1, 2, 3, 4, 5].map((n) => o(n, n)));
   await t.look();
-  t.log.push(ev(7, "issues.labeled", { number: 1, label: "agent-fix" }), o(8, 7));
-  t.ones["1:agent-fix"] = issue(1);
+  t.log.push(...[1, 2, 3, 4, 5].map((n) => ev(n + 10, "issues.closed", { number: n, state_reason: "not_planned" })), o(16, 6), o(17, 7));
   await t.look();
-  assert.deepEqual(t.triaged, [1, 2, 3, 4, 5, 6], "the older held issue took the freed slot; the newer one waits behind");
+  assert.deepEqual(t.state().repos[R.toLowerCase()].held.map((h) => h.number), [6, 7]);
+  const st = t.state();
+  st.repos[R.toLowerCase()].recent.find((x) => x.issue === 1).at -= 2 * 86_400_000;
+  t.store.setMeta("maintainer_issues", JSON.stringify(st));
+  await t.look();
+  assert.deepEqual(t.triaged, [1, 2, 3, 4, 5, 6, 7], "a freed slot releases the held queue oldest first, until the author is back at the cap");
 });

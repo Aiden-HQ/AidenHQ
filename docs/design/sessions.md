@@ -20,7 +20,8 @@ box: one container shared by every session, each with its own folder and lease.
 - **Wakes.** Waiting is a kernel wake (a comment, a timed wait, a watched event), never a loop in the harness; an idle session
   uses no tokens.
 - **Harness.** `engine-opencode` drives `opencode serve` over its HTTP API, with the TUI in tmux behind ttyd and opencode's own
-  web UI for phones. Aiden has no session tools: a session is a task, so it delegates and comments like for any agent.
+  web UI for phones. On a ChatGPT plan a session takes live input like any other: opencode speaks the Responses route through the
+  plan's gateway adapter (the job spec's `model.api`), and the models it offers are the ones the plan lists. Aiden has no session tools: a session is a task, so it delegates and comments like for any agent.
 
 ## Pages
 

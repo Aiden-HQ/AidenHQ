@@ -50,13 +50,21 @@ const agentMade = (i: Issue) => Boolean(i.createdByAgentId && !i.createdByUserId
 /** The owner's own words in a task they wrote themselves (no agent, no generated-task source marker); else nothing. */
 const ownRequest = (i: Issue) => (!i.createdByUserId || i.createdByAgentId || /<!--\s*source:/.test(String(i.description ?? "")) ? "" : stripHidden(i.description).trim());
 
-/** What was asked: the task's title and text, and for an agent's sub-task also the parent the owner wrote. */
-export async function requestChain(task: Issue, issue: (id: string) => Promise<Issue>): Promise<string> {
-  const own = [task.title, stripHidden(task.description).trim()].filter(Boolean).join("\n\n");
+/** What a task asks, in parts: its title and text, and for an agent's sub-task the parent the owner wrote. */
+export type RequestParts = { title: string; text: string; parent?: { title: string; text: string } };
+export async function requestParts(task: Issue, issue: (id: string) => Promise<Issue>): Promise<RequestParts> {
+  const own = { title: String(task.title ?? ""), text: stripHidden(task.description).trim() };
   if (!task.parentId || !agentMade(task)) return own;
   const parent = await issue(task.parentId).catch(() => undefined);
   const text = parent ? ownRequest(parent) : "";
-  return text ? `${own}\n\nThis change is one repository of a larger request (its rules for PR titles and bodies apply):\n\n${parent!.title}\n\n${text}` : own;
+  return text ? { ...own, parent: { title: String(parent!.title ?? ""), text } } : own;
+}
+
+/** What was asked: the task's title and text, and for an agent's sub-task also the parent the owner wrote. */
+export async function requestChain(task: Issue, issue: (id: string) => Promise<Issue>): Promise<string> {
+  const { title, text, parent } = await requestParts(task, issue);
+  const own = [title, text].filter(Boolean).join("\n\n");
+  return parent ? `${own}\n\nThis change is one repository of a larger request (its rules for PR titles and bodies apply):\n\n${parent.title}\n\n${parent.text}` : own;
 }
 
 /** Who wrote a comment, as the request reads it: the owner's own typed words, an agent by its place in the request, or nobody (left out). */

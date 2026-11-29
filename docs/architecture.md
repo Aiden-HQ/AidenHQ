@@ -101,7 +101,11 @@ message once (dedupe, mutes, digest, retry) to the chat on the board and to a ch
 single-use decision tokens that the kernel mints (bound to the card's digest) at `/v1/channel/cards?card=<id>` and
 `/v1/channel/decide`. Each card newly waiting for the owner is queued as one `decision` owner message, so it is routed to
 one channel like any other. Owner messages from a channel go through the kernel's `/v1/channel/owner-message`; only the
-kernel holds the Paperclip board key. The board reaches Paperclip only through the kernel too: its reads at `/v1/cp/read/*`,
+kernel holds the Paperclip board key. A channel retries what it couldn't confirm, so a repeat gets the first answer for
+seven days, through the kernel's one durable once-only write (`once.ts`): an owner message by the `key` the channel sends
+(its own id for the inbound message, such as Telegram's bot and update id or WhatsApp's message id), a decision by its
+token. A write whose outcome was unknown (a 5xx, a timeout) left its key pending; its retry is told so and reconciles
+first — the comment read back on the task, the decision read at the record. The board reaches Paperclip only through the kernel too: its reads at `/v1/cp/read/*`,
 the owner's writes at `/v1/cp/owner/*`, each on the board's own path list, with the admin the write is for.
 
 **Agent computers (`services/computer`).** Every agent job and every check runs in its own isolated gVisor container, started by a launcher

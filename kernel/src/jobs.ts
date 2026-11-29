@@ -681,7 +681,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
   /** Start (or restart, after a stale session) one run of an admitted job in its box, and follow it. */
   function start(id: string, { box, worktree, prompt, session, fullPrompt, label }: Run) {
     const r = row(id)!;
-    const a = JSON.parse(r.authority) as { engine: string; model: string; effort: string; web: boolean; models?: string[] };
+    const a = JSON.parse(r.authority) as { engine: string; model: string; effort: string; web: boolean; models?: string[]; api: "chat" | "responses" };
     const entry = readEngines(cfg)[a.engine];
     if (entry?.box !== true) throw new JobError(400, "not-a-box-engine", `the ${a.engine} engine doesn't run in an agent computer`);
     // An engine that "reads" runs without web search (sandbox.ts observes).
@@ -696,7 +696,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     let logPath = `${stem}.log`;
     for (let n = 2; existsSync(`${logPath}.exit`) || existsSync(logPath); n++) logPath = `${stem}-${n}.log`;
     const jobDir = newJobDir(box.outDir);
-    const built = buildJob({ cfg, engine, worktree, jobDir, sessionId: session, prompt, job: { agentId: r.agent, issueId: r.task, at }, box, boxWrap, models: a.models ?? [], budgetUsd: budget(id) });
+    const built = buildJob({ cfg, engine, worktree, jobDir, sessionId: session, prompt, job: { agentId: r.agent, issueId: r.task, at }, box, boxWrap, models: a.models ?? [], api: a.api, budgetUsd: budget(id) });
     appendFileSync(logPath, `# ${new Date(at).toISOString()} ${engine.kind}${engine.model ? ` (${engine.model})` : ""} in box ${box.container} (${worktree})\n`);
     const pid = spawnDetached(built.argv, logPath);
     // Running and its fact in one transaction; if they can't be written the run is stopped and the start fails (admission's

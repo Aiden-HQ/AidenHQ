@@ -139,3 +139,20 @@ describe("task_create recurring.owner_words", () => {
     expect(routines.size).toBe(0);
   });
 });
+
+describe("a count is not a time", () => {
+  it("finds no schedule in a counted noun phrase", async () => {
+    const { findSchedule } = await import("../src/schedule.js");
+    for (const m of ["Review the 3 open PRs", "fix the 5 failing tests", "run it on the 2 repos and summarise"]) expect(findSchedule(m)).toBeNull();
+    expect(findSchedule("summarise my PRs every weekday at 8")?.parsed).toMatchObject({ words: "Mon–Fri at 8:00 AM" });
+  });
+
+  it("treats `each` as cadence only in a cadence phrase, not in a counted noun phrase", async () => {
+    const { findSchedule } = await import("../src/schedule.js");
+    // "each of the 3" is a count of three PRs, not a daily 3 AM repeat.
+    for (const m of ["Review each of the 3 open PRs.", "check each of the 5 repos", "summarise each of the 2 reports"]) expect(findSchedule(m)).toBeNull();
+    // A real cadence still reads.
+    expect(findSchedule("Review the PRs each day at 9am")?.parsed).toMatchObject({ words: "Every day at 9:00 AM" });
+    expect(findSchedule("summarise each weekday at 8")?.parsed).toMatchObject({ words: "Mon–Fri at 8:00 AM" });
+  });
+});

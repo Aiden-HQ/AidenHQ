@@ -46,7 +46,8 @@ Part 2 of 2; [conventions-design.md](conventions-design.md) comes first.
   of the owner's setup from a fresh install to connected.
 - **Minimal tests.** A few that prove the thing works end to end; no tests for obvious code.
 - **Board UI follows [docs/design/board-ui.md](design/board-ui.md)**: Home first, the frame and kit in
-  `services/board/web/src`, tokens only, both themes, motion tokens. Modules declare what the board and the owner's Claude draw and drive: [modules/AGENTS.md](../modules/AGENTS.md).
+  `services/board/web/src`, tokens only, both themes, motion tokens; board and app UI meet the design-system floors in
+  [guidelines.md](../modules/apps-platform/design-system/guidelines.md#clarity) (plain words, high contrast, one visible primary action, low noise). Modules declare what the board and the owner's Claude draw and drive: [modules/AGENTS.md](../modules/AGENTS.md).
 - **Fluid UI, checked at real sizes.** Board and app pages are fluid at every common resolution: fluid widths with clamp()
   gutters, a clamp() type scale, grids that reflow, never a fixed narrow column floating on a large screen. Before
   calling a UI change done, set the browser viewport explicitly and screenshot it at 1512x982, 1920x1080, 2560x1440,

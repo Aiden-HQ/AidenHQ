@@ -3,7 +3,7 @@
 // Neutral sample data only. Writes answer ok and change nothing (an answer to WOR-821 is refused 409, the "already answered" case). GET /__mock?welcome=1|0 starts or ends onboarding
 // (a fresh install: only Aiden on the team; hiring and onboarding's writes are kept in memory, a module change goes live in 5 s, a trial finds 4 tasks in 3 s,
 // none with ?empty=1); ?connected=1 marks every setup flow done; ?key=1 shows the recovery key screen first;
-// GET /__mock?empty=1 empties every list (empty states, Home's fresh install); ?nocal=1 drops Home's calendar block; ?quiet=1 is Home after the owner has looked (nothing needs him, nothing new); ?slow=<ms> delays every answer (loading states); ?search=keyword|down
+// GET /__mock?empty=1 empties every list (empty states, Home's fresh install); ?nocal=1 drops Home's calendar block; ?quiet=1 is Home after the owner has looked (nothing needs him, nothing new); ?updates=diverged shows a pin that didn't install; ?slow=<ms> delays every answer (loading states); ?search=keyword|down
 // answers task search with keyword hits only, or fails it (its degraded notes). ?email=<address> signs the mock owner in as it;
 // ?org=1 lists an organisation with its own Google app. The Google flow is a short sample of modules/google/module.yaml's `ways`. ?slack=none|signin|org|full|old sets the
 // Slack setup page's state (nothing yet, sign-in only, an organisation's sign-in, sign-in and bot, a bot app that predates the manifest).
@@ -246,8 +246,8 @@ const chatRows = () => mock.empty ? [] : [
 
 const approval = (id: string, over = {}) => ({ id, identifier: "WOR-818", action: "deploy", target: "invoices", digest: "sha256:9f2c", sentence: "Deploy the invoices app at 4e1a9c2", reads: "The warehouse schema app_invoices", changes: "Starts a new container; the app's door opens to admins", cost: "No spend", details: "Commit 4e1a9c2 on acme-agents/invoices: adds CSV export and a monthly total.", requestedBy: "Engineer", state: "pending", tier: 2, reason: "First deploy of a new app", review: "The diff is small and touches only the app's own repo. Sent to you because it is a first deploy.", decidedBy: null, outcome: null, outcomeText: null, createdAt: ago(9), replaced: false, ...over });
 const approvals = () => mock.empty ? [] : [
-  approval("k-00000000000000a1"),
-  approval("k-00000000000000a2", { identifier: "WOR-806", action: "push", target: "acme-agents/aidenhq-instance", sentence: "Raise the Platform Engineer's run timeout to 45 minutes", changes: "One line in instance.yaml", tier: 2, reason: "Changes an agent's limits", review: null, createdAt: ago(50) }),
+  approval("k-00000000000000a1", { taskTitle: "Roadmap app: deploy the new filters", why: "The AI reviewer sent it to you: it widens who can open the app. Engineer filed it.", asked: { text: "Add owner and status filters to the roadmap list.", from: "Make the roadmap usable for the Monday review, with filters by owner and status and a shareable link for the leads." } }),
+  approval("k-00000000000000a2", { identifier: "WOR-806", action: "push", target: "acme-agents/aidenhq-instance", sentence: "Raise the Platform Engineer's run timeout to 45 minutes", changes: "One line in instance.yaml", tier: 2, reason: "Changes an agent's limits", review: null, createdAt: ago(50), taskTitle: "Give the Platform Engineer more time per run", why: "Changes to an agent's limits are yours to approve. Engineer filed it.", asked: { text: "Raise the run timeout." } }),
   approval("k-00000000000000a3", { identifier: "WOR-790", action: "merge", target: "acme-agents/invoices#14", sentence: "Merge “Add CSV export” into main", tier: 1, state: "approved", decidedBy: "reviewer:gpt-luna", review: "Tests pass, change is scoped to the export.", outcome: "applied", outcomeText: "Merged as 4e1a9c2", createdAt: ago(70) }),
   approval("k-00000000000000a4", { identifier: "WOR-777", action: "send", target: "slack:#general", sentence: "Post the weekly update in #general", tier: 1, state: "rejected", decidedBy: "reviewer:gpt-luna", review: "The draft names a customer that isn't public yet.", createdAt: ago(300) }),
   approval("k-00000000000000d1", { identifier: "WOR-770", action: "send", target: "slack:#leads", sentence: "Post the hiring update in #leads", tier: 2, state: "rejected", decidedBy: "account:u1", reason: "Names a candidate", createdAt: ago(900) }),
@@ -275,7 +275,7 @@ const chatDetail = (ref: string) => {
       { kind: "reply", id: "m5", agent: row.agent.name, text: "Got it: Wednesday 14:30 for 30 minutes. Which title should the invite carry?", at: ago(2), run: { id: "j-cccccccccccccccc", seconds: 41, trigger: "Schedule: daily-brief" }, questions: [{ question: "Invite title", options: ["Sam / sync", "Q1 planning", "Catch-up"] }] },
     ],
     working: row.state?.kind === "working" ? { agent: row.agent.name, since: ago(1), queued: false, said: max ? "Reading the repo's settings" : "Checking Sam's calendar", plan: [{ text: "Read both calendars", state: "done" }, { text: "Pick slots", state: "doing" }, { text: "Send the invite", state: "todo" }] } : null,
-    files: [], approvals: ref === "WOR-818" ? [approval("k-00000000000000a1")] : [], handedOut: ref === "WOR-818" ? [{ identifier: "WOR-819", title: "Build the invoices app", agent: "Engineer", state: named("WOR-819", WORKING_CARD), updatedAt: ago(5), working: { agent: "Engineer", since: ago(5), queued: false } }, { identifier: "WOR-821", title: "Design the invoice screens", agent: "UI Designer", state: named("WOR-821", ASK), updatedAt: ago(20), working: null }, { identifier: "WOR-822", title: "Write the export tests", agent: "Engineer", state: named("WOR-822", STATES.blocked), updatedAt: ago(40), working: null }, { identifier: "WOR-823", title: "Seed the demo data", agent: "Engineer", state: named("WOR-823", STATES.done), updatedAt: ago(100), working: null }] : [],
+    files: [], approvals: ref === "WOR-818" ? approvals().filter((x) => x.id === "k-00000000000000a1") : [], handedOut: ref === "WOR-818" ? [{ identifier: "WOR-819", title: "Build the invoices app", agent: "Engineer", state: named("WOR-819", WORKING_CARD), updatedAt: ago(5), working: { agent: "Engineer", since: ago(5), queued: false } }, { identifier: "WOR-821", title: "Design the invoice screens", agent: "UI Designer", state: named("WOR-821", ASK), updatedAt: ago(20), working: null }, { identifier: "WOR-822", title: "Write the export tests", agent: "Engineer", state: named("WOR-822", STATES.blocked), updatedAt: ago(40), working: null }, { identifier: "WOR-823", title: "Seed the demo data", agent: "Engineer", state: named("WOR-823", STATES.done), updatedAt: ago(100), working: null }] : [],
     parent: null, runs: [], asks: [],
   };
 };
@@ -300,7 +300,7 @@ const milestones = () => [
 ];
 const lineage = (identifier: string) => {
   if (identifier !== "WOR-818" || mock.empty) return { identifier, children: [], total: { tasks: 0, running: 0, needs: 0, failed: 0, tokens: 0, usd: 0, ms: 0 } };
-  const children = [kid(819, "Build the invoices app", "Engineer", WORKING_CARD, { children: [kid(824, "Add CSV export", "Engineer", FAILED, { latest: { text: "The export test timed out.", at: ago(8) } })], approvals: [approval("k-00000000000000a1")] }), kid(821, "Design the invoice screens", "UI Designer", ASK), kid(822, "Write the export tests", "Engineer", STATES.blocked), kid(823, "Seed the demo data", "Engineer", STATES.done)];
+  const children = [kid(819, "Build the invoices app", "Engineer", WORKING_CARD, { children: [kid(824, "Add CSV export", "Engineer", FAILED, { latest: { text: "The export test timed out.", at: ago(8) } })], approvals: approvals().filter((x) => x.id === "k-00000000000000a1") }), kid(821, "Design the invoice screens", "UI Designer", ASK), kid(822, "Write the export tests", "Engineer", STATES.blocked), kid(823, "Seed the demo data", "Engineer", STATES.done)];
   return { identifier, children, total: { tasks: 5, running: 1, needs: 2, failed: 1, tokens: 910_000, usd: 2.1, ms: 5_400_000 } };
 };
 
@@ -446,7 +446,9 @@ const settingsData = () => ({
       { title: "Repeats: WOR-790", task: "WOR-790", summary: "Every 2 weeks on Friday 17:00", paused: true },
     ],
   }], choices: { heartbeatHours: [1, 4, 24], models: ["deepseek-flash", "gpt-luna"] }, approvals: { pending: 2 },
-  updates: { current: { name: "2026.11.19", product: "9c1496b" }, auto: true, timezone: "Asia/Dubai", checkedAt: ago(60), available: null, error: null, last: { release: "2026.11.19", outcome: "installed", at: ago(1300), by: "auto" } },
+  updates: homeMock.updates === "diverged"
+    ? { current: { name: "2026.11.29.4", product: "9f3c1a7e5b20d4c8a1f6e2b9d7c3a5e8f1b4d6c2" }, running: { name: null, product: "c71d08b4e92f3a6c5d1e8b7f2a4c9d0e6b3f5a17", generation: 412 }, auto: true, timezone: "Asia/Dubai", checkedAt: ago(60), available: null, error: null, last: { release: "2026.11.29.4", outcome: "failed", why: "the health check failed", at: ago(150), by: "auto-update" } }
+    : { current: { name: "2026.11.19", product: "9c1496b" }, running: { name: "2026.11.19", product: "9c1496b", generation: 410 }, auto: true, timezone: "Asia/Dubai", checkedAt: ago(60), available: null, error: null, last: { release: "2026.11.19", outcome: "installed", at: ago(1300), by: "auto" } },
 });
 
 const connections = () => ({
@@ -664,7 +666,7 @@ const REPORT = "# Repo review: acme/payments\n\n**Verdict:** concerns, at `4e1a9
 
 // Home (GET /api/home), as V3Home shows it. Snoozed rows leave the next read; `nocal` drops the calendar block.
 let lastBody: any = {};
-const homeMock = { snoozed: new Set<string>(), nocal: false, quiet: false, many: false };
+const homeMock = { snoozed: new Set<string>(), nocal: false, quiet: false, many: false, updates: "" };
 const fref = (key: string, state: "idle" | "working" | "needs" = "idle") => {
   const a = roster.find((r) => r.key === key)!;
   return { key, name: a.name, job: a.teammate?.job ?? "", face: a.teammate?.face ?? null, state };
@@ -910,6 +912,7 @@ createServer((req, res) => {
     if (url.searchParams.has("many")) homeMock.many = url.searchParams.get("many") === "1";
     if (url.searchParams.has("nocal")) homeMock.nocal = url.searchParams.get("nocal") === "1";
     if (url.searchParams.has("quiet")) homeMock.quiet = url.searchParams.get("quiet") === "1";
+    if (url.searchParams.has("updates")) homeMock.updates = url.searchParams.get("updates") ?? "";
     if (url.searchParams.has("qr")) mock.qr = url.searchParams.get("qr") ?? "missing";
     if (url.searchParams.has("reach")) mock.reach = url.searchParams.get("reach") ?? "full";
     if (url.searchParams.has("slack")) mock.slack = url.searchParams.get("slack") ?? "none";

@@ -17,6 +17,10 @@ export interface Card {
   replaced: boolean;
   reason?: string;
   review?: string | null;
+  /** The card's task title, what was asked (`from`: the owner's own request a delegated task belongs to) and why it is his (kernel card-context.ts); empty when the task couldn't be read. */
+  task_title?: string;
+  asked?: { text: string; from?: string } | null;
+  why?: string;
   tokens?: { approve: string; reject: string };
 }
 export type Finished = { id: string; identifier: string; state: string; outcome: "applied" | "failed" | null; outcomeText: string | null; sentence: string };
@@ -32,6 +36,8 @@ export interface OwnerMessage {
   agent?: string;
   /** A new @agent chat that went to Aiden instead: why (shown under the message). */
   note?: string;
+  /** This delivery's id: the kernel answers a repeat with the first result instead of posting again. */
+  key?: string;
 }
 
 export function kernelClient(url: string, token: string, f: Fetch = fetch) {
@@ -57,19 +63,21 @@ export function kernelClient(url: string, token: string, f: Fetch = fetch) {
       if (r.status !== 200) return { ok: false, reason: String(r.json?.error?.message ?? `the kernel said ${r.status}`) };
       return { ok: true, id: String(r.json.id ?? ""), identifier: String(r.json.identifier ?? ""), sentence: String(r.json.sentence ?? ""), state: String(r.json.state ?? "") };
     },
-    /** The once-per-wait claim on the owner's answer to `task`'s open question (kernel answers.ts): "stale" when that wait is no longer the open one, "taken" when it was answered. */
-    claimAnswer: async (task: string, since: string): Promise<"ok" | "stale" | "taken"> => {
-      const r = await raw("POST", "/v1/answers/claim", { task, wait_since: since });
+    /** The once-per-wait claim on the owner's answer to `task`'s open question (kernel answers.ts): "stale" when that wait is no longer the open one, "taken" when another delivery answered it. A retry of the delivery that holds it resumes it. */
+    claimAnswer: async (task: string, since: string, delivery?: string): Promise<"ok" | "stale" | "taken"> => {
+      const r = await raw("POST", "/v1/answers/claim", { task, wait_since: since, ...(delivery ? { delivery } : {}) });
       if (r.status === 200) return "ok";
       if (r.status === 409) return r.json?.error === "taken" ? "taken" : "stale";
       throw new Error(`POST /v1/answers/claim -> ${r.status}`);
     },
     /** Gives the claim back after a failed delivery. */
-    releaseAnswer: async (task: string, since: string): Promise<void> => { await call("POST", "/v1/answers/release", { task, wait_since: since }); },
+    releaseAnswer: async (task: string, since: string, delivery?: string): Promise<void> => { await call("POST", "/v1/answers/release", { task, wait_since: since, ...(delivery ? { delivery } : {}) }); },
     ownerMessage: async (m: OwnerMessage): Promise<{ task: { id: string; identifier: string } }> => ok("POST", "/v1/channel/owner-message", m),
     stop: async (task: string): Promise<{ stopped: number }> => ok("POST", "/v1/channel/stop", { task }),
     /** Every open task's one state with the fleet's counts (role kernel.flow-read). */
     openTasks: async (): Promise<any> => ok("GET", "/v1/tasks/state?open=1"),
+    /** One task's state (role kernel.flow-read): `kind` working, or `reason` job_queued / job_held, while its run is live. */
+    taskState: async (id: string): Promise<{ tasks: { kind: string; reason: string }[] }> => ok("GET", `/v1/tasks/state?ids=${encodeURIComponent(id)}`),
     read,
   };
 }

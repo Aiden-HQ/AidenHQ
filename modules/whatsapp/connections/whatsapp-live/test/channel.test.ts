@@ -52,3 +52,18 @@ test("a card that is gone shows nothing, and a changed membership suspends deliv
   await s.ingest.handle({ event: "group_members", data: { jid: AIDEN, members: [{ jid: "222@lid", phone: "111@s.whatsapp.net" }] } });
   expect(await s.channel.transport({ kind: "fyi", text: "hi" })).toEqual({ sent: true });
 });
+
+test("an answer's claim is held by its delivery: a retried row resumes it, not `taken`", async () => {
+  const s = setup();
+  const claimed: { task: string; since: string; delivery?: string }[] = [];
+  const posted: string[] = [];
+  const answer = "ok" as "ok" | "taken";
+  s.kernel.claimAnswer = async (task, since, delivery) => (claimed.push({ task, since, ...(delivery ? { delivery } : {}) }), answer);
+  s.kernel.releaseAnswer = async () => undefined;
+  s.kernel.ownerMessage = async (m) => void posted.push(m.text);
+  const since = "2026-11-24T10:00:00.000Z";
+  // The outbox row keeps the owner's message id as its key; the same row redelivered after a restart is the same delivery.
+  await s.channel.deliver({ t: "answer", task: "t-1", since, text: "Publish", key: "M-77" });
+  expect(claimed).toEqual([{ task: "t-1", since, delivery: "M-77" }]);
+  expect(posted).toEqual(["Publish"]);
+});

@@ -18,9 +18,11 @@ export const VERDICTS = ["duplicate", "invalid", "fixed"] as const;
 export const VERDICT_LABELS: Record<(typeof VERDICTS)[number], string> = { duplicate: "duplicate", invalid: "invalid", fixed: "fixed" };
 /** Labels every automatic close skips, unless the entry names its own list. */
 export const PROTECTED_LABELS = ["roadmap", "wip", "blocked"];
-/** Product constants, not settings: triage runs a day per outside author on invalid issues, closes per resolved-check run, and the days
- * between an inactive issue's notice and its close. */
+/** Product constants, not settings: triage runs a day per outside author on rejected issues, the ceiling on all its unanswered runs
+ * (pending or rejected: without it a stranger's spam, which takes no verdict, runs up the model bill), closes per resolved-check run, and
+ * the days between an inactive issue's notice and its close. */
 export const TRIAGE_CAP_PER_AUTHOR_DAY = 5;
+export const TRIAGE_ADMISSION_PER_AUTHOR_DAY = 20;
 export const RESOLVED_CLOSES_PER_RUN = 10;
 export const INACTIVE_GRACE_DAYS = 14;
 const KEYS = ["repo", "fixes", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "fix_label", "trusted", "protected_labels"];

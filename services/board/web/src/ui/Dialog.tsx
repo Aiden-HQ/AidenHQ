@@ -3,6 +3,8 @@ import { useEffect, useRef } from "react";
 
 export function Dialog({ open, onClose, title, children, actions, wide }: { open: boolean; onClose: () => void; title: string; children: React.ReactNode; actions?: React.ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // Where the press began: a text-selection drag that ends on the scrim is not a click on it, and must not close the dialog.
+  const pressed = useRef<EventTarget | null>(null);
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
@@ -10,7 +12,7 @@ export function Dialog({ open, onClose, title, children, actions, wide }: { open
     if (!open && d.open) d.close();
   }, [open]);
   return (
-    <dialog ref={ref} className={`ui-dialog${wide ? " wide" : ""}`} aria-label={title} onClose={onClose} onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <dialog ref={ref} className={`ui-dialog${wide ? " wide" : ""}`} aria-label={title} onClose={onClose} onPointerDown={(e) => (pressed.current = e.target)} onClick={(e) => e.target === e.currentTarget && pressed.current === e.currentTarget && onClose()}>
       {open && (
         <div className="ui-dialog-body">
           <header className="ui-dialog-head">
