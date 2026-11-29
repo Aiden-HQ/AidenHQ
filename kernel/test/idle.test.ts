@@ -1257,4 +1257,5 @@ test("the owner moving a task to todo makes its agent's wait due, a wait on the 
   w.wakes.open({ key: `wait:t2:${w.now() + 60 * MIN}:${w.now()}`, task: "t2", agent: AGENT, cause: "wait: q", at: w.now() + 60 * MIN });
   w.idle.reopened("t2");
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => [r.task, r.cause]), [["t2", "wait: the owner moved this task to todo. You waited: q"]]);
+  assert.equal((w.db.prepare("SELECT count(*) AS n FROM facts WHERE type = 'work.resumed' AND subject = 'wait:t2'").get() as { n: number }).n, 1, "the explicit resume ends the answer wait in task state");
 });

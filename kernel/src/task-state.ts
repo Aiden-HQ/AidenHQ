@@ -144,7 +144,10 @@ export function taskState(task: string, facts: FactRow[], now: number, stages: S
         if (f.subject === `wait:${task}`) { wait = { f }; if (f.data.reason === "delegator_wait") delegatorWaits.push(f); }
         else if (moduleFact(f)) mwaits.set(f.subject, f);
         break;
-      case "work.resumed": if (moduleFact(f)) mwaits.delete(f.subject); break;
+      case "work.resumed":
+        if (moduleFact(f)) mwaits.delete(f.subject);
+        else if (f.subject === `wait:${task}` && wait && !wait.end) wait.end = ms(f.at); // the owner moved the task to todo (idle.ts reopened)
+        break;
       case "task.commented": {
         if (!wait || wait.end || ms(f.at) <= ms(wait.f.at)) break;
         const r = wait.f.data.reason;

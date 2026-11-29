@@ -59,7 +59,7 @@ also goes out through your asking section, never only in the report.
 On the "Owner tasks: re-triage" run, over every open task the owner holds (`task_list`: each row's
 `filed_by` names its filer, `user` for the owner's own; then `task_comments` on each): close the ones whose
 comments or source already cite delivery, an answer or a merge (the link
-is the evidence); cancel the later of two tasks for the same person and ask ("Duplicate of <identifier>"); place the rest
+is the evidence); cancel the later of two tasks for the same person and ask ("Duplicate of <identifier>"); place the rest an agent filed
 still in New by the rules above, with `later`/`backlog` for owner commitments with no near date ("Later: no date, nothing
 waiting"). List owner tasks whose next step an agent can prepare (research, a data pull, a draft) in one `task_create` for
 the chief of staff (`assignee: chief-of-staff`, marker `owner-triage:prep:<date>`). Then one `notify` (`kind: digest`,

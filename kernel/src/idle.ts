@@ -569,7 +569,11 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
      */
     reopened(task: string) {
       const x = waitOf(task);
-      if (x) due(x.w, "the owner moved this task to todo");
+      if (!x) return;
+      // The wait ends here without being answered: task state reads this as the end of an answer wait too (work.resumed).
+      const t = now();
+      facts?.record({ type: "work.resumed", subject: `wait:${task}`, version: `resumed@${t}`, at: iso(t), actor: "kernel", task, data: { reason: "owner_reopened" } });
+      due(x.w, "the owner moved this task to todo");
     },
     /**
      * One task's reconcile, from its own issue as Paperclip just reported it (wakes.ts event): a task put back into a scanned

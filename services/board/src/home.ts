@@ -258,9 +258,10 @@ export async function buildHome(d: HomeDeps, viewer: { accountId: string }, from
   for (const t of told ?? []) if (SINCE_KINDS.includes(t.kind)) items.push({ teammate: face(t.source === "kernel" ? "" : t.source), text: toldLine(t.text), at: t.at, task: t.task, kind: t.kind as SinceItem["kind"] });
   for (const i of closed) {
     const at = i.completedAt ?? i.cancelledAt;
-    // An agent's own task, or an owner task its filer closed on evidence (label auto-closed, skill owner-triage).
-    const by = i.assigneeAgentId ?? (labelled(i, "auto-closed") ? i.createdByAgentId : null);
-    if (!at || at < since_from || !by || labelled(i, "chat")) continue;
+    // An agent's own task, or an owner task an agent closed on evidence (label auto-closed, skill owner-triage); an owner-made one has no filer to name.
+    const evidence = !i.assigneeAgentId && labelled(i, "auto-closed");
+    const by = i.assigneeAgentId ?? (evidence ? i.createdByAgentId ?? "" : null);
+    if (!at || at < since_from || by === null || labelled(i, "chat")) continue;
     items.push({ teammate: face(keyOfAgent(by)), text: `${i.completedAt ? "Done" : "Cancelled"}: ${i.title}`, at, task: i.identifier, kind: "closed", ...(i.assigneeAgentId ? {} : { reopen: true as const }) });
   }
   items.sort((a, b) => b.at.localeCompare(a.at));
