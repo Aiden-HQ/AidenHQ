@@ -14,18 +14,16 @@ export const TTL_SECONDS = 86400;
 const PUSH_TIMEOUT_MS = 10_000; // each device, so one slow push service never holds the rest past the router's 30 s
 export const webPush = (v: Vapid): Push => (sub, body, o) => webpush.sendNotification(sub, body, { vapidDetails: v, TTL: o.ttl, urgency: o.urgency, timeout: PUSH_TIMEOUT_MS });
 
-/** The card as the kernel has it now, with its tokens kept from their first issue; no tokens when the kernel issued none (this channel may not decide it) or the card is no longer pending. */
-async function cardOf(store: Store, kernel: Pick<Kernel, "card">, id: string) {
+/** The card as the kernel has it now, with the tokens it issued for this send (each read re-mints them, the earlier pair stops working); none when this channel may not decide it or the card is no longer pending. */
+async function cardOf(kernel: Pick<Kernel, "card">, id: string) {
   const card = await kernel.card(id);
-  const tokens = store.cardTokens(id) ?? card?.tokens;
-  if (tokens && !store.cardTokens(id)) store.saveCardTokens(id, tokens);
-  return { tokens, details: card ?? undefined };
+  return { tokens: card?.tokens, details: card ?? undefined };
 }
 
 export async function transportSend(store: Store, kernel: Pick<Kernel, "card">, push: Push, m: Message, log: (msg: string, f?: Record<string, unknown>) => void = () => {}): Promise<{ sent: boolean; off?: true }> {
   const subs = store.subscriptions();
   if (!subs.length) return { sent: false, off: true };
-  const c = m.card ? await cardOf(store, kernel, m.card.id) : undefined;
+  const c = m.card ? await cardOf(kernel, m.card.id) : undefined;
   const payload = build(m, c?.tokens, c?.details);
   if (!payload) return { sent: false };
   const body = JSON.stringify(payload);

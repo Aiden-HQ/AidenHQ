@@ -19,7 +19,7 @@ describe("send", () => {
     expect(await transportSend(store, kernel, push, { kind: "done", text: "ok" })).toEqual({ sent: true });
     expect(store.devices().map((d) => d.label)).toEqual(["new"]);
   });
-  it("a card's first tokens are kept and reused", async () => {
+  it("a retry carries the tokens the kernel just issued (the earlier pair no longer works)", async () => {
     const store = openStore(":memory:");
     store.addDevice(sub(1), "p");
     const bodies: string[] = [];
@@ -28,7 +28,7 @@ describe("send", () => {
     const m = { kind: "decision", text: "Merge?", card: { id: "c1", identifier: "WOR-1", sentence: "Merge?", url: "u" } };
     await transportSend(store, k, async (_s, b) => void bodies.push(b), m);
     await transportSend(store, k, async (_s, b) => void bodies.push(b), m);
-    expect(JSON.parse(bodies[1]!).tokens).toEqual({ approve: "ap0", reject: "rj" });
+    expect(JSON.parse(bodies[1]!).tokens).toEqual({ approve: "ap1", reject: "rj" });
   });
   it("a generic write's push shows its target and arguments beside Approve", async () => {
     const store = openStore(":memory:");
