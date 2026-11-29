@@ -10,12 +10,15 @@ install's exposure:
 | `public` (Caddy on the IP) | Caddy to the gate on loopback | `https://<app>.<ip-with-dashes>.sslip.io` | the admin listener, `https://<ip>:8446` |
 | `tailscale` with `TS_APPS_AUTHKEY` | unchanged: the apps node, joined with the key | `https://<user>-apps.<tailnet>:<port>` | none (anonymous on the tailnet) |
 | `tailscale`, no `TS_APPS_AUTHKEY` | the same apps node, signed in once by the owner through a login link (below) | `https://<user>-apps.<tailnet>:<port>` | none (anonymous on the tailnet) |
-| any, with `settings.edge` | unchanged: the edge (Cloudflare tunnel or header-jwt front door) | `https://<share.host>` | `edge.my_apps.host` |
+| `cloudflare` (setup's `--domain`) | the tunnel's `*.<domain>` rule to the gate | `https://<app>.<domain>` | the admin listener, `https://signin.<domain>` |
+| a shared app (`share.host`, with `settings.edge`) | the edge (Cloudflare tunnel or header-jwt front door) | `https://<share.host>` | `edge.my_apps.host` |
 
 A door serves every exposed app (`expose: true`, a port, no `share.host`; `exposes()` in apps-mcp `tailnet.ts`) and only
 to AidenHQ admins (the owner and admins they made). The module door (below) serves a module's own service the same way in
 every mode, tailscale included. Other people get an app only by sharing it (`share.host` under
-`settings.edge`). Previews have no door. A local door is compiled only when the board is on loopback (not a LAN VM's
+`settings.edge`). Previews have no door. On a Cloudflare domain the app is linked once its door answers there with the
+gate's sign-in redirect (Cloudflare's certificate answers even with the tunnel down); names that are the instance's own
+hosts (`board`, `signin`, `apps`, `door`) get no door. A local door is compiled only when the board is on loopback (not a LAN VM's
 board, where `<app>.localhost` would be the viewer's own machine).
 
 ## How it works
@@ -72,9 +75,8 @@ doesn't (Safari), the row says apps open in Chrome or Firefox on this Mac, with 
 (owner's choice).
 
 **Aiden.** When an app is unpublished with a reason, Aiden offers the two lasting doors: Tailscale (exposure `tailscale`
-with the apps node key) or the owner's own domain. Today an own domain means `settings.edge`, a Cloudflare tunnel with
-`app_login: password` (or Access); `edgeConfig` requires `tunnel_id` unless a header-jwt front door is set. A domain
-served by Caddy itself is not built.
+with the apps node key) or the owner's own domain: `sudo ops/setup.sh --unattended --exposure cloudflare --domain <domain>`
+(access.md, Cloudflare). A domain served by Caddy itself is not built.
 
 **Install (`ops/setup.sh`).** The SSH tunnel line forwards the gate too, on the same port, because the port is part of the
 origin: `ssh -N -L 3121:... -L 3120:... -L 3130:127.0.0.1:3130 <host>`.
@@ -94,8 +96,9 @@ installed firewall keeps 8447 open and apply prints a notice). An active host `u
 
 A module service that declares `share` with no host (`services.run.<svc>.share`; the self-hosted Primer, whose
 `primer_host` is empty unless the owner shares it under `edge`) opens for AidenHQ admins at the board's own host name on
-port 8447, in every exposure mode without `edge`: `https://<tailnet name>:8447` (tailscale), `https://<ip>:8447` (public),
-and on a local install the gate's own port the SSH tunnel already forwards, `http://localhost:3130`. One mechanism, the gate,
+port 8447: `https://<tailnet name>:8447` (tailscale), `https://<ip>:8447` (public), on a local install the gate's own port
+the SSH tunnel already forwards, `http://localhost:3130`, and in `cloudflare` its own name, `https://door.<domain>` (no 8447). A
+retained `edge` keeps it when `app_login` is `password` (a door signs in on the admin listener). One mechanism, the gate,
 behind each mode's existing front door:
 
 | Mode | Front door for 8447 |
@@ -103,14 +106,15 @@ behind each mode's existing front door:
 | `tailscale` | the host's `tailscale serve --https=8447` to the gate (apply, `scripts/host-serve.ts door`, while `config/module-door` says `open`; `prune` turns it off when it says `closed`) |
 | `public` | Caddy's site `https://<ip>:8447` to the gate (the IP certificate the board's site has); the firewall opens tcp 8447; both only while `config/module-door` says `open` |
 | `local` | the SSH tunnel's `-L 3130:127.0.0.1:3130` (unchanged; the door is `localhost:3130`, beside the `<app>.localhost:3130` app doors) |
+| `cloudflare` | the tunnel's exact rule for `door.<domain>` to the gate |
 
 Compile (`scripts/edge.ts`, `doorConfig`) writes the gate a `hosts` entry for the board's host name with `door: true` and
 its own `origin` (scheme, host and port), and `signin` (the admin listener). The gate treats it as a door: admins only,
 sign-in through the admin listener's handoff, its exact origin for writes and upgrades. The kernel's handoff accepts that
 exact origin (`doorHost`, `moduleDoors` from gate.json) and lists it in the admin pages' `form-action`. The service gets the
 address as `AIDENHQ_APP_URL` (with `edge` and a host, `https://<host>` instead), which the self-hosted Primer uses for its
-links. One module door per install: a second module sharing with no host fails compile. With `edge` and no host the
-service has no address and says so when it starts. A LAN VM's board in `local` exposure (not on loopback) gets no door.
+links. One module door per install: a second module sharing with no host fails compile. With `edge` and `app_login`
+`access` or `header-jwt` and no host the service has no address and says so when it starts. A LAN VM's board in `local` exposure (not on loopback) gets no door.
 
 **A shared host name.** The door is the board's and the admin listener's host name on another port, and cookies ignore
 ports, so:
