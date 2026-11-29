@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
+import { buildIdOnce } from "./build.js";
 import { agentPaused } from "./aidenhq-sdk/agent-paused.js";
 import { forOthers } from "./aidenhq-sdk/for-others.js";
 import { readFile, stat } from "node:fs/promises";
@@ -258,6 +259,8 @@ export function checkRequest(req: Pick<IncomingMessage, "method" | "headers" | "
 /** The board's listener, and its sweep (the writes the live watch runs: see `sweep`). */
 export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; suggestRecipes(): Promise<void>; library: Library } {
   const { paperclip: boardPc, store, log } = opts;
+  // Read once: a deploy writes new asset names and restarts the board (build.ts); a tab compares this with its booted build.
+  const build = buildIdOnce(opts.staticDir);
   const mode = opts.mode ?? "lan";
   if (mode !== "internal" && !opts.accounts && !opts.session) throw new Error(`the ${mode} listener needs board accounts`);
   const grading = opts.grading ?? createGrading();
@@ -3204,7 +3207,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const who = await accounts.sessionOf(req);
     if (path === "/api/session" && req.method === "GET") {
       const account = who ? { id: who.account.id, email: who.account.email, name: who.account.name, role: who.account.role, owner: who.account.owner } : null;
-      send(res, 200, JSON.stringify({ mode, account, signInConnect: true, adminUrl: opts.adminUrl ?? null }), "application/json");
+      send(res, 200, JSON.stringify({ mode, account, signInConnect: true, adminUrl: opts.adminUrl ?? null, build }), "application/json");
       return true;
     }
     if (!who) throw new HttpError(401, "sign in");

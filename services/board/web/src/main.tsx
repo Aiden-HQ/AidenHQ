@@ -4,6 +4,7 @@ import { App } from "./App";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { WelcomeGate } from "./Welcome";
 import { preloadBoot } from "./queries";
+import { bootedBuild, watchBuild } from "./build-check";
 // Tokens, then the components, then the older page styles (which may refine a component in place).
 import "./ui/tokens.css";
 import "./ui/ui.css";
@@ -20,6 +21,10 @@ window.addEventListener("vite:preloadError", (e) => {
   e.preventDefault();
   location.reload();
 });
+
+// A tab that came back after a deploy: its cached chunks never 404, so the handler above can't see the new build. Compare
+// the server's build id with the one this page booted with, and reload once when it changed (build-check.ts).
+watchBuild({ booted: bootedBuild() });
 
 /**
  * The last resort around the app. It reads the route itself: when App throws, it unmounts with App's own hashchange
