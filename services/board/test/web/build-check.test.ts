@@ -1,5 +1,5 @@
 // A tab left open across a deploy: its cached chunks never 404, so the preload handler can't see the new build. The build
-// check asks the server's open session for its build id and reloads once when it differs from the booted one.
+// check asks the server's open session for its build id and offers the new build when it differs from the booted one.
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { bootedBuild, serverBuild, watchBuild } from "../../web/src/build-check";
 
@@ -32,46 +32,47 @@ function fakeDoc() {
 }
 
 describe("the board's build check", () => {
-  it("reloads when the server's build id changed from the booted one", async () => {
+  it("offers the new build when the server's id changed from the booted one", async () => {
     const load = vi.fn(async () => response({ build: "new-build" })) as unknown as typeof fetch;
-    const reload = vi.fn();
+    const offer = vi.fn();
     const { doc, show } = fakeDoc();
-    stop = watchBuild({ booted: "old-build", load, reload, doc, every: 60_000 });
+    stop = watchBuild({ booted: "old-build", load, offer, doc, every: 60_000 });
     await show();
     expect(load).toHaveBeenCalledWith("/api/session", expect.objectContaining({ cache: "no-store" }));
-    expect(reload).toHaveBeenCalledTimes(1);
+    expect(offer).toHaveBeenCalledWith("new-build");
+    expect(offer).toHaveBeenCalledTimes(1);
   });
 
   it("does nothing when the server's build id matches the booted one", async () => {
     const load = vi.fn(async () => response({ build: "same-build" })) as unknown as typeof fetch;
-    const reload = vi.fn();
+    const offer = vi.fn();
     const { doc, show } = fakeDoc();
-    stop = watchBuild({ booted: "same-build", load, reload, doc, every: 60_000 });
+    stop = watchBuild({ booted: "same-build", load, offer, doc, every: 60_000 });
     await show();
     expect(load).toHaveBeenCalledTimes(1);
-    expect(reload).not.toHaveBeenCalled();
+    expect(offer).not.toHaveBeenCalled();
   });
 
   it("does nothing while the tab is hidden, and checks once when it comes back", async () => {
     const load = vi.fn(async () => response({ build: "new-build" })) as unknown as typeof fetch;
-    const reload = vi.fn();
+    const offer = vi.fn();
     const { doc, hide, show } = fakeDoc();
-    stop = watchBuild({ booted: "old-build", load, reload, doc, every: 60_000 });
+    stop = watchBuild({ booted: "old-build", load, offer, doc, every: 60_000 });
     hide();
     await show();
     expect(load).toHaveBeenCalledTimes(1);
-    expect(reload).toHaveBeenCalledTimes(1);
+    expect(offer).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the tab when the read fails or answers no build id", async () => {
-    const reload = vi.fn();
+  it("says nothing when the read fails or answers no build id", async () => {
+    const offer = vi.fn();
     const { doc, show } = fakeDoc();
     const load = vi.fn(async () => {
       throw new Error("offline");
     }) as unknown as typeof fetch;
-    stop = watchBuild({ booted: "old-build", load, reload, doc, every: 60_000 });
+    stop = watchBuild({ booted: "old-build", load, offer, doc, every: 60_000 });
     await show();
-    expect(reload).not.toHaveBeenCalled();
+    expect(offer).not.toHaveBeenCalled();
   });
 
   it("takes the booted id from the page's hashed module script, and nothing from a dev server", () => {

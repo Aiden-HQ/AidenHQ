@@ -1,7 +1,8 @@
 /**
  * A tab left open across a deploy keeps running the old build's JavaScript: its cached chunks never 404, so the
  * vite:preloadError path never fires. Ask the server for its build id when the tab comes back and on a timer while it is
- * visible; when it differs from the one this page booted with, reload once into the new build.
+ * visible; when it differs from the one this page booted with, offer the new build instead of reloading under the owner (an
+ * unsaved settings edit lives only in React state, and a reload would drop it). The reload is the owner's.
  */
 
 /** How often a visible tab asks. A deploy is rare; a five-minute check costs one small request. */
@@ -22,13 +23,13 @@ export async function serverBuild(load: typeof fetch = fetch): Promise<string> {
 }
 
 /**
- * Watch for a deploy: check when the tab becomes visible and on a timer while it is. Reload only when the server's id
- * differs from the booted one (a matching id, a failed read or a dev server's empty id does nothing).
+ * Watch for a deploy: check when the tab becomes visible and on a timer while it is. Offer the new build only when the
+ * server's id differs from the booted one (a matching id, a failed read or a dev server's empty id does nothing).
  */
-export function watchBuild(opts: { booted: string; load?: typeof fetch; reload?: () => void; doc?: Document; every?: number }): () => void {
+export function watchBuild(opts: { booted: string; load?: typeof fetch; offer?: (build: string) => void; doc?: Document; every?: number }): () => void {
   const doc = opts.doc ?? document;
   const load = opts.load ?? fetch;
-  const reload = opts.reload ?? (() => location.reload());
+  const offer = opts.offer ?? (() => {});
   const every = opts.every ?? BUILD_CHECK_MS;
   let checking = false;
   const check = async () => {
@@ -36,7 +37,7 @@ export function watchBuild(opts: { booted: string; load?: typeof fetch; reload?:
     checking = true;
     try {
       const now = await serverBuild(load);
-      if (now && now !== opts.booted) reload();
+      if (now && now !== opts.booted) offer(now);
     } catch {
       // A network blip or a signed-out tab: try again on the next check.
     } finally {

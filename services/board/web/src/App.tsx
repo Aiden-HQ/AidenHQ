@@ -30,7 +30,7 @@ import type { ModuleTab } from "./ModulePage";
 import { QUERIES, VIEW_CHUNKS, hashPath, landsOnBoard, useQuery } from "./queries";
 import { HomeView } from "./Home";
 import { AskAiden, closeAsk, openAsk, toggleAsk } from "./AskAiden";
-import { CardView, GoogleBanner, PlusIcon, PoweredBy, SignInBanners, SortableCard } from "./components";
+import { CardView, GoogleBanner, NewBuildBanner, PlusIcon, PoweredBy, SignInBanners, SortableCard } from "./components";
 import { CrewPicker, Drawer } from "./Drawer";
 import { SetupFlow } from "./SetupFlow";
 import { Onboarding } from "./Welcome";
@@ -329,7 +329,7 @@ function cachedBoard(): Board | undefined {
   return b;
 }
 
-export function App() {
+export function App({ updateIn }: { updateIn?: string | null }) {
   // The device's last board (main.tsx adopted its account) paints at once; /api/board, already on its way, replaces it.
   const [board, setBoard] = useState<Board | null>(() => cachedBoard() ?? null);
   // Every view's state words read times in the board's timezone (ui/TaskState.tsx).
@@ -1059,6 +1059,7 @@ export function App() {
       <SignInBanners board={board} canConnect={signInConnect} />
 
       {onBoard && work && board.incomplete && <Banner tone="warn">Showing the newest 2,000 tasks.</Banner>}
+      {updateIn && <NewBuildBanner />}
       {mobile && onBoard && day && (
         <nav className="bucket-tabs" aria-label="Buckets">
           {BUCKETS.map((b) => (
