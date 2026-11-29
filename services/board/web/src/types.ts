@@ -363,6 +363,10 @@ export interface Approval {
   cost: string;
   details: string;
   requestedBy: string;
+  /** A card waiting on the owner: its task's title, what was asked (`from`: the owner's own request a delegated task belongs to) and why it is his (the kernel's card-context.ts). Untrusted text. */
+  taskTitle?: string;
+  asked?: { text: string; from?: string } | null;
+  why?: string;
   /** auto: a Tier 0 run, already made; an audit row only; running: claimed and in flight, with its wait reason in `wait`. */
   state: "pending" | "approved" | "rejected" | "stale" | "expired" | "running" | "used" | "unknown" | "auto";
   /** 0 ran at once, 1 the AI reviewer decides, 2 the owner decides. */

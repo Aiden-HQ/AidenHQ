@@ -5,7 +5,9 @@
 Your Telegram: chat with Aiden (typed, and voice notes with the `voice` module), decide approval cards with single-use
 tokens, and receive owner-channel's notify messages. When 2 or more cards wait, it offers Approve all / Reject all. That
 is all or nothing: if any card was decided, expired or re-filed since the list was shown, nothing is decided and each such
-card is named. Each card stays its own record.
+card is named. Each card stays its own record. After your message is delivered it shows "typing…" in your chat for as long
+as that task's run is live (`src/typing.ts`: a chat action every 4 s, the task's state read every 5 s; it ends with the run, on
+`/stop`, or after 2 h).
 
 ## Connect
 

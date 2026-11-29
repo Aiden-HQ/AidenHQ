@@ -1329,7 +1329,9 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
             const rows = one ? [records.detail(one)].filter((r): r is NonNullable<typeof r> => Boolean(r)) : records.list(list!, Math.min(Number(p.get("limit")) || 100, 1000), { reviewed: p.get("tier0") !== "1", ...(task ? { task } : {}), ...(kinds.length ? { kinds } : {}), ...(after ? { after } : {}) });
             // An open record's card shows the whole diff the reviewer reads (context.diff), so the owner decides on all of it; the
             // reviewer's other input (the files' text) stays in the kernel.
-            return send(res, 200, { records: rows.map(({ diff, ...r }) => ({ ...r, card: diff ? { ...r.card, details: diff } : r.card, state: records.shownState(r), ...(writes.retryAt(r.id) ? { retry_at: writes.retryAt(r.id) } : {}) })) });
+            // A card waiting on the owner also says what its task is, what was asked and why it is his (card-context.ts).
+            const out = await Promise.all(rows.map(async ({ diff, ...r }) => ({ ...r, card: diff ? { ...r.card, details: diff } : r.card, state: records.shownState(r), ...(writes.retryAt(r.id) ? { retry_at: writes.retryAt(r.id) } : {}), ...(r.state === "owner" && channels ? await channels.context(r) : {}) })));
+            return send(res, 200, { records: out });
           }
           case "GET /v1/writes/:id": {
             if (isBoard(req)) return send(res, 200, record(id));
