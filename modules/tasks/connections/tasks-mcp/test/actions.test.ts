@@ -14,6 +14,9 @@ function world({ me: meExtra = {} } = {}) {
     old: { id: "old", identifier: "WOR-5", title: "My done child", status: "done", assigneeAgentId: "eng", parentId: "cur", createdByAgentId: "me" },
     sibling: { id: "sibling", identifier: "WOR-7", title: "Child of mine by parent only", status: "in_progress", assigneeAgentId: "eng", parentId: "cur", createdByAgentId: "boss" },
     alien: { id: "alien", identifier: "WOR-6", title: "Not mine", status: "in_progress", assigneeAgentId: "eng", createdByAgentId: "boss" },
+    dup: { id: "dup", identifier: "WOR-8", title: "Duplicate", status: "in_progress", assigneeAgentId: "me", description: "Ask\n\n<!-- source:slack:C1:111 -->" },
+    plain: { id: "plain", identifier: "WOR-11", title: "Plain duplicate", status: "in_progress", assigneeAgentId: "me" },
+    keep: { id: "keep", identifier: "WOR-10", title: "Fuller", status: "in_progress", assigneeUserId: "u1", description: "Fuller ask\n\n<!-- source:gmail:t1 -->" },
   };
   const byRef = (r) => Object.values(tasks).find((t) => t.id === r || t.identifier === r);
   const handler = (req, res) => {
@@ -61,6 +64,28 @@ test("task_cancel cancels a child the caller delegated, refuses another's task",
   parse(await call("task_cancel", { comment: "Obsolete." }));
   assert.deepEqual(writes.at(-1), ["PATCH", "cur", { status: "cancelled", comment: "Obsolete." }]);
   assert.equal(writes.length, 2);
+});
+
+test("task_cancel refuses to carry a duplicate's source onto another agent's survivor", async () => {
+  const { call, writes } = world();
+  const r = parse(await call("task_cancel", { issue: "WOR-8", duplicate_of: "WOR-6", comment: "Duplicate of WOR-6" }));
+  assert.match(r.error, /neither assigned to you nor one you delegated/);
+  assert.deepEqual(writes, [], "nothing is written on the task the caller does not hold");
+});
+
+test("task_cancel still cancels a marker-less duplicate of another agent's task", async () => {
+  const { call, writes } = world();
+  parse(await call("task_cancel", { issue: "WOR-11", duplicate_of: "WOR-6", comment: "Duplicate of WOR-6" }));
+  assert.deepEqual(writes, [["PATCH", "plain", { status: "cancelled", comment: "Duplicate of WOR-6" }]], "nothing needs the survivor's authority when there is no marker to carry");
+});
+
+test("task_cancel on a duplicate carries its source markers onto the survivor first", async () => {
+  const { call, writes } = world();
+  parse(await call("task_cancel", { issue: "WOR-8", duplicate_of: "WOR-10", comment: "Duplicate of WOR-10" }));
+  assert.deepEqual(writes, [
+    ["PATCH", "keep", { description: "Fuller ask\n\n<!-- source:gmail:t1 -->\n\n<!-- merged-source:slack:C1:111 -->" }],
+    ["PATCH", "dup", { status: "cancelled", comment: "Duplicate of WOR-10" }],
+  ], "the survivor records the duplicate's source before the duplicate is cancelled");
 });
 
 test("task_finish with issue closes a task the caller holds, refuses another's", async () => {

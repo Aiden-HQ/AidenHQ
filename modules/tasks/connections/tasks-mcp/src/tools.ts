@@ -213,7 +213,7 @@ const brief = async (i: Json, s?: Json) => ({
   id: i.id,
   identifier: i.identifier,
   title: i.title,
-  ...(s ? { state: { kind: s.kind, reason: s.reason, ...(s.ref ? { ref: s.ref } : {}), since: s.since, ...(s.note ? { note: s.note } : {}), attention: s.attention } } : {}),
+  ...(s ? { state: { kind: s.kind, reason: s.reason, ...(s.ref ? { ref: s.ref } : {}), since: s.since, ...(s.note ? { note: s.note } : {}), ...(s.reopened_at ? { reopened_at: s.reopened_at } : {}), attention: s.attention } } : {}),
   priority: i.priority,
   labels: (i.labels ?? []).map((l: Json) => l.name),
   ...(await assigneeOf(i)),
@@ -465,6 +465,24 @@ async function findByMarker(marker: string, statuses = OPEN_STATUSES) {
     if (has(i.description) || (i.descriptionTruncated && has((await readIfExists(String(i.id)))?.description))) return i;
   }
   return undefined;
+}
+
+/** A task's own and merged source markers, as the board writes them. */
+const SOURCE_MARKER = /<!-- (?:merged-)?source:[^>]*-->/g;
+
+/** A duplicate's source markers in the form a survivor records another task's: `merged-source:`, as the board's merge writes. */
+const mergedSourcesOf = (from: Json) => [...new Set((String(from.description ?? "").match(SOURCE_MARKER) ?? []).map((m) => m.replace(/^<!-- source:/, "<!-- merged-source:")))];
+
+/**
+ * A duplicate's source carries onto the survivor the way the board's merge carries a merged task's: as `merged-source:`, so a
+ * later answer in that conversation still finds the open task (findByMarker reads both).
+ */
+async function carryMergedSource(carried: string[], into: Json) {
+  const full = await api("GET", `/api/issues/${issueRef(into.id)}`);
+  const have = new Set(String(full.description ?? "").match(SOURCE_MARKER) ?? []);
+  const add = carried.filter((m) => !have.has(m));
+  if (!add.length) return;
+  await api("PATCH", `/api/issues/${issueRef(into.id)}`, { description: `${String(full.description ?? "").trimEnd()}\n\n${add.join("\n")}` });
 }
 
 /**
@@ -1052,7 +1070,7 @@ const TOOLS: Record<string, Tool> = {
     },
   },
   task_get: {
-    description: "Get a Paperclip task by id or identifier (e.g. PEN-12), with its `state`: {kind: working|waiting|idle|done, reason, ref?, since, attention[]} as the kernel computes it. A description over 8000 chars is cut with a marker.",
+    description: "Get a Paperclip task by id or identifier (e.g. PEN-12), with its `state`: {kind: working|waiting|idle|done, reason, ref?, since, reopened_at?, attention[]} as the kernel computes it (`reopened_at`: when it was last reopened; a close needs evidence newer than that). A description over 8000 chars is cut with a marker.",
     inputSchema: { type: "object", properties: { issue: { type: "string" }, ...FULL }, required: ["issue"], additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async ({ issue, full }: Args) => {
@@ -2059,14 +2077,23 @@ const TOOLS: Record<string, Tool> = {
     },
   },
   task_cancel: {
-    description: "Cancel a task that is no longer needed, with a `comment` saying why: the current run's task, or with `issue` another task assigned to you or one you delegated (a fleet settler: an agent-filed task, stale or superseded); an owner task that duplicates another says `Duplicate of <identifier>` (skill owner-triage). Only a task you filed, one assigned to you, any owner task (with its evidence), or (a fleet settler) any agent-filed stale or superseded task can be cancelled. Your part of the owner's open task stays open for their replies: finish it with task_handoff (once the owner closed their task, finish or cancel your part).",
-    inputSchema: { type: "object", properties: { issue: { type: "string", description: "a task you filed, one assigned to you, or (a fleet settler) any agent-filed stale or superseded task; default: the current task" }, comment: { type: "string" } }, required: ["comment"], additionalProperties: false },
+    description: "Cancel a task that is no longer needed, with a `comment` saying why: the current run's task, or with `issue` another task assigned to you or one you delegated (a fleet settler: an agent-filed task, stale or superseded); an owner task that duplicates another says `Duplicate of <identifier>` and passes `duplicate_of: <identifier>` (skill owner-triage), so its source markers join that open task before the cancel. Only a task you filed, one assigned to you, any owner task (with its evidence), or (a fleet settler) any agent-filed stale or superseded task can be cancelled. Your part of the owner's open task stays open for their replies: finish it with task_handoff (once the owner closed their task, finish or cancel your part).",
+    inputSchema: { type: "object", properties: { issue: { type: "string", description: "a task you filed, one assigned to you, or (a fleet settler) any agent-filed stale or superseded task; default: the current task" }, comment: { type: "string" }, duplicate_of: { type: "string", description: "when `issue` duplicates another open task: its identifier or id; `issue`'s source markers are carried to it first (it must be yours, one you filed, or the owner's)" } }, required: ["comment"], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    run: async ({ issue, comment }: Args) => {
+    run: async ({ issue, comment, duplicate_of }: Args) => {
       const target = issue ?? CURRENT();
       if (!target) throw new Error("no current task");
       const t = issue ? await requireHeld(issue) : await api("GET", `/api/issues/${issueRef(CURRENT())}`);
       await closablePart(t);
+      if (duplicate_of) {
+        const survivor = await readIfExists(String(duplicate_of));
+        if (!survivor?.id) throw new Error(`unknown task ${duplicate_of} to keep as the duplicate's survivor`);
+        if (survivor.id === t.id) throw new Error("a task cannot duplicate itself");
+        if (["done", "cancelled"].includes(String(survivor.status))) throw new Error(`${survivor.identifier ?? survivor.id} is ${survivor.status}: a duplicate points at the open task that keeps the ask`);
+        // Only the path that writes the survivor's description needs the caller to hold it; a marker-less duplicate writes nothing.
+        const carried = mergedSourcesOf(t);
+        if (carried.length) await carryMergedSource(carried, await requireHeld(String(duplicate_of)));
+      }
       const leading = await postLeadingParts(target, comment);
       return brief(await patchIssue(target, { status: "cancelled", comment: leading, ...(issue && ownerHeld(t) ? { labelIds: await withAutoClosed(t) } : {}) }));
     },

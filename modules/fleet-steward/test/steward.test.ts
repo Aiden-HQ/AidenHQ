@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { alertIncidents, parseAlerts, receiveAlerts } from "../service/src/alerts.ts";
 import { coachReads, dueList } from "../service/src/coach.ts";
-import { checks, detectorState, failingScopes, gateActivity, reviewStalls, shortScopes, spendSpike, staleSources, stewardOn, tick, unresumedWaits } from "../service/src/detector.ts";
+import { checks, detectorState, failingScopes, gateActivity, ownerRecheck, reviewStalls, shortScopes, spendSpike, staleSources, stewardOn, tick, unresumedWaits } from "../service/src/detector.ts";
 import { createMcp, fleetTools } from "../service/src/mcp.ts";
 import { scorecard } from "../service/src/scorecard.ts";
 
@@ -659,4 +659,62 @@ test("the evidence scorecard reads the job ledger after the closed set, and says
   const packet = await coachReads({ kernel: down, kv: kvOf(), apps: async () => [] }).evidence("coach", "eng", t);
   assert.equal(packet.scorecard, undefined, "no scorecard is published from a ledger that could not be read");
   assert.ok(packet.coverage.unavailable.some((u) => u.startsWith("scorecard:")), "and the packet says the scorecard is unavailable");
+});
+
+// The recheck closes in code only on a merge that finishes the task and came after the owner's last reopen: an audit found a
+// reopened task re-closed on the same old evidence would undo the owner's tap. Each run takes the next slice of the backlog.
+test("the owner-task recheck rotates through the backlog and never offers a merge older than the owner's reopen", async () => {
+  const pr = (n) => `Ask\n\nPR: https://github.com/acme/app/pull/${n}`;
+  const owned = (id, h, description = "Ask") => ({ id, identifier: `WOR-${id}`, title: `Task ${id}`, status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", updatedAt: ago(h), description });
+  const issues = [
+    owned("1", 100, pr(1)), // merged after its reopen: decisive
+    owned("2", 90, pr(2)), // merged before its reopen: judgment only
+    owned("3", 80), owned("4", 10), // 4 was touched 10 hours ago: not yet due
+    { ...owned("5", 70), assigneeAgentId: "a1" }, // agent work: never the owner's to recheck
+    { ...owned("6", 60), labels: [{ name: "report" }] },
+  ];
+  const kernel = {
+    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? issues : issues.find((i) => p === `/api/issues/${i.id}`)),
+    call: async (method, p, body) => {
+      if (p.startsWith("/v1/tasks/state")) return { tasks: [{ task: "1", reopened_at: ago(50) }, { task: "2", reopened_at: ago(20) }] };
+      if (p === "/v1/codehost/read") return { repository: { pullRequest: { state: "MERGED", mergedAt: ago(body.number === 1 ? 30 : 40) } } };
+      throw new Error(`unexpected ${method} ${p}`);
+    },
+  };
+  const kv = kvOf();
+  const first = await ownerRecheck({ kernel, kv, now: () => NOW });
+  assert.deepEqual(first.tasks.map((t) => t.task), ["WOR-1", "WOR-2", "WOR-3"]);
+  assert.equal(first.due, 3);
+  assert.match(first.tasks[0].close, /pull\/1 merged/);
+  assert.equal(first.tasks[1].close, undefined, "the merge predates the owner's reopen");
+  assert.deepEqual(first.tasks[1].prs.map((p) => p.state), ["merged"]);
+  // A later run starts with what this one did not check: 3 was checked last time, so a new due task goes first.
+  issues.push(owned("7", 49));
+  const next = await ownerRecheck({ kernel, kv, now: () => NOW + 60_000 });
+  assert.equal(next.tasks[0].task, "WOR-7");
+});
+
+// A merged task's description joins the survivor verbatim (services/board/src/merge.ts), so a `PR:` line it carried must stay
+// context: only the survivor's own line can finish the survivor when that PR merges.
+test("the owner-task recheck never closes on a PR line a merged task left in the description", async () => {
+  const seg = (n: number) => `PR: https://github.com/acme/app/pull/${n}`;
+  const issues = [
+    { id: "8", identifier: "WOR-8", title: "Verify the rollout", status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", updatedAt: ago(100), description: `Verify the rollout\n\n## Merged from WOR-80: review the PR\n\nAsk\n\n${seg(8)}` },
+    { id: "9", identifier: "WOR-9", title: "Review the PR", status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", updatedAt: ago(100), description: `Ask\n\n${seg(9)}\n\n## Merged from WOR-90: other\n\n${seg(90)}` },
+  ];
+  const kernel = {
+    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? issues : issues.find((i) => p === `/api/issues/${i.id}`)),
+    call: async (_method, p, body) => {
+      if (p.startsWith("/v1/tasks/state")) return { tasks: issues.map((i) => ({ task: i.id })) };
+      if (p === "/v1/codehost/read") return { repository: { pullRequest: { state: "MERGED", mergedAt: ago(30) } } };
+      throw new Error(`unexpected ${p} ${body?.number}`);
+    },
+  };
+  const recheck = await ownerRecheck({ kernel, kv: kvOf(), now: () => NOW });
+  const merged = recheck.tasks.find((t) => t.task === "WOR-8")!;
+  assert.equal(merged.close, undefined, "a merged task's PR line is context, not the survivor's ask");
+  assert.deepEqual(merged.prs.map((p) => p.pr), ["https://github.com/acme/app/pull/8"], "its PR is still read as evidence");
+  const own = recheck.tasks.find((t) => t.task === "WOR-9")!;
+  assert.match(own.close, /pull\/9 merged/, "the survivor's own line before the merged section still closes the task");
+  assert.deepEqual(own.prs.map((p) => p.pr), ["https://github.com/acme/app/pull/9", "https://github.com/acme/app/pull/90"]);
 });

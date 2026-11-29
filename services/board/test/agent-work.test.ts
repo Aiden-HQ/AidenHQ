@@ -75,7 +75,8 @@ describe("Agent work", () => {
 
     await app.sweep();
     expect(writes).toEqual([`updateIssue ["2",{"status":"cancelled"}]`]);
-    expect([...store.placements().keys()].sort()).toEqual(["1", "3"]);
+    // Every open task here is held by an agent: agent work, with no place in the owner's columns.
+    expect(store.placements().size).toBe(0);
   });
 
   it("saved boards: a write at a stale revision is a 409 with the row as it is now", async () => {

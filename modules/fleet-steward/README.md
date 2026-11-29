@@ -11,6 +11,8 @@ Agent Coach), keeps your notes, the people directory and agents' memory tidy (th
 evening it gives every message and card that reached you a disposition and repairs the needless ones at their source. A
 call that is truly yours goes to your chief of staff. You hear from it directly only for a sign-in or credential only you
 hold, a security signal, the Steward itself unreachable for a day, or no agent work starting at all (dispatch stalled).
+Every 6 hours it rechecks the next slice of your open tasks against their sources and closes the ones already handled,
+citing the evidence (skill `owner-triage`); you reopen any of them with one tap.
 
 ## Connect
 
@@ -21,7 +23,9 @@ Nothing to connect. Grafana and the notes vault are optional extras it reads whe
 The `fleet_steward` connection.
 
 - Read: `fleet_detector`, `coach_due`, `coach_evidence`, `fleet_generation_status`, `fleet_stale_followups`,
-  `flow_report`, `routing_evidence`, `routing_replay`, `fleet_owner_cards`.
+  `flow_report`, `routing_evidence`, `routing_replay`, `fleet_owner_cards`, `owner_tasks_recheck` (the recheck's slice: at
+  most 20 open owner tasks untouched for 48 hours, least recently checked first, with each linked PR's state read from the
+  code host; the check times live in the service's own state, never on the task).
 - Write: `fleet_followup_snooze`, `routing_tune`, `routing_judge`, `fleet_operate` (the kernel's `kernel.fleet_op`).
 - The agent also reads apps and the warehouse, and notifies you.
 
@@ -29,9 +33,11 @@ The detectors run every 10 minutes.
 
 ## New installs
 
-In the default bundle. Its eight routines start paused under quiet start: the Fleet Ops digest (evening) and weekly
-review (Monday), Agent Coach review (every 6 hours), digest (Monday) and prune (Sunday), the Librarian daily pass and
-weekly lint, and the daily routing review.
+In the default bundle. Its nine routines start paused under quiet start: the owner-task recheck (every 6 hours), the Fleet
+Ops digest (evening) and weekly review (Monday), Agent Coach review (every 6 hours), digest (Monday) and prune (Sunday),
+the Librarian daily pass and weekly lint, and the daily routing review. On an install made before the recheck had a
+schedule, its routine was already active, so the schedule starts at once. Without the github module a task's PRs read as
+`unknown`, and the Steward judges them from what it can read.
 
 ## The detector
 

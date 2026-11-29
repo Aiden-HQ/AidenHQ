@@ -93,6 +93,8 @@ export function taskState(task: string, facts: FactRow[], now: number, stages: S
   let reopen: FactRow | undefined;
   for (let i = 1; i < statuses.length; i++) if (CLOSED.has(String(statuses[i - 1]!.data.to)) && !CLOSED.has(String(statuses[i]!.data.to))) reopen = statuses[i];
   const after = (f: FactRow) => !reopen || (f.type === "wake.opened" ? ms(f.seen_at) >= ms(reopen.at) : byTime(f, reopen) > 0);
+  // When the open stretch began with a reopen: a close after it needs evidence newer than this (skill owner-triage).
+  const reopened = reopen ? { reopened_at: reopen.at } : {};
   const live = own.filter((f) => f.type !== "wake.opened" && ms(f.at) <= now);
 
   const isChat = (mine.filter((f) => f.type === "task.labeled").at(-1)?.data.chat ?? created.data.chat) === true;
@@ -265,7 +267,7 @@ export function taskState(task: string, facts: FactRow[], now: number, stages: S
   // one about a revised draft, carries no mark and is still raised once it is an hour old.
   const settledKey = wait && !wait.end && wait.f.data.reason === "delegator_wait" ? askKey(wait.f.data.question, wait.f.data.detail) : undefined;
   const askSettled = Boolean(settledKey && settledQuestions.has(settledKey));
-  const extra = { ...(blocker ? { blocker } : {}), ...(nextDue !== undefined ? { scheduled_for: iso(nextDue) } : {}), ...(waitsOn ? { waits_on: waitsOn } : {}), ...(waitQuestion ? { question: waitQuestion } : {}), ...(waitDetail ? { detail: waitDetail } : {}), ...(openNote ? { note: openNote } : {}), ...(judging ? { wait_since: judging } : {}), ...(openUntil ? { wait_until: openUntil } : {}), ...(askSettled ? { ask_settled: true as const } : {}) };
+  const extra = { ...reopened, ...(blocker ? { blocker } : {}), ...(nextDue !== undefined ? { scheduled_for: iso(nextDue) } : {}), ...(waitsOn ? { waits_on: waitsOn } : {}), ...(waitQuestion ? { question: waitQuestion } : {}), ...(waitDetail ? { detail: waitDetail } : {}), ...(openNote ? { note: openNote } : {}), ...(judging ? { wait_since: judging } : {}), ...(openUntil ? { wait_until: openUntil } : {}), ...(askSettled ? { ask_settled: true as const } : {}) };
   const hint = () => {
     const occ = pair(own.filter((f) => after(f) && ms(f.at) <= now), stages)
       .filter((o) => o.module_fact && !o.end && ms(o.start) <= now && now - ms(o.start) <= STAGE_HINT_MS).at(-1);
@@ -279,7 +281,7 @@ export function taskState(task: string, facts: FactRow[], now: number, stages: S
     const top = pick(open);
     return laned({ kind: "waiting", reason: top.reason, ...(top.ref ? { ref: top.ref } : {}), since: iso(top.since), holder, attention, ...extra, ...hint() });
   }
-  if (fail) return laned({ kind: "idle", reason: "failed", ref: fail.ref, since: fail.at, holder, attention });
+  if (fail) return laned({ kind: "idle", reason: "failed", ref: fail.ref, since: fail.at, holder, attention, ...reopened });
   // Nothing open: unpolled when no enabled dispatcher runs the holder (nothing will ever take a wake for it, so `orphaned`
   // would misname it, and so would `unknown`: the wake went nowhere because nobody reads them); unknown when the last thing was a
   // wake nothing took (someone holds the task); else orphaned.
@@ -288,6 +290,6 @@ export function taskState(task: string, facts: FactRow[], now: number, stages: S
   const reason: Reason = unpolled ? "unpolled" : unknown ? "unknown" : "orphaned";
   const since = unknown ? agedOut!.at : quiet;
   if (now - since >= ATTENTION_AFTER_MS) attention.push({ who: "agent", why: reason, ref: self, since: iso(since) });
-  return laned({ kind: "idle", reason, since: iso(since), holder, attention });
+  return laned({ kind: "idle", reason, since: iso(since), holder, attention, ...reopened });
 }
 
