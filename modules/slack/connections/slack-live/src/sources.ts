@@ -213,7 +213,7 @@ export async function purge(store: SourceStore, team: string): Promise<void> {
  * warehouse is unreachable at most MAX_PENDING writes wait; the rest are dropped (the gap sync fills them in).
  */
 const MAX_PENDING = 5000;
-export function slackTee(store: SourceStore, log: Logger, bot: () => Promise<Team | undefined>): (body: unknown) => void {
+export function slackTee(store: SourceStore, log: Logger, bot: () => Promise<Team | undefined>, legacy: () => Promise<Team | undefined> = bot): (body: unknown) => void {
   let chain = Promise.resolve();
   let pending = 0;
   let lastWarn = 0;
@@ -230,7 +230,7 @@ export function slackTee(store: SourceStore, log: Logger, bot: () => Promise<Tea
           // The bot's own workspace (its auth.test): live rows never wait on a Slack sign-in.
           const team = await bot();
           if (!team) return warn("src_slack: the bot's workspace isn't known yet; the gap sync fills it in");
-          await ready(store, team);
+          await ready(store, await legacy());
           if (rec(body)?.team_id !== team.team) return warn("src_slack: a live event not of the bot's workspace; the gap sync fills it in");
           const w = eventWrite(body, team);
           if (w) await writeMessage(store, w.table, w.row, false);
@@ -501,9 +501,14 @@ export type Replay = { forward?: (e: SourceEvent) => Promise<void>; ownerId?: st
  * src_meta.ingest_run record (scope gap-sync for the primary, gap-sync:<team> for another), so one workspace that fails never
  * stops or fails the others. Only the primary's pass replays (`replay`).
  */
-export async function gapPass(store: SourceStore, relay: (team: string) => Api, ws: Workspaces, log: Pick<Logger, "warn" | "info" | "error">, replay: Replay = {}, purged?: (team: string) => Promise<void>, now = Date.now(), budgetMs = PASS_BUDGET_MS, home: Team | undefined = undefined): Promise<void> {
-  // Rows from before several workspaces are the bot's workspace's (the primary, by design): the bot's own word, else slack-mcp's.
-  home ??= primaryTeam(ws);
+export async function gapPass(store: SourceStore, relay: (team: string) => Api, ws: Workspaces, log: Pick<Logger, "warn" | "info" | "error">, replay: Replay = {}, purged?: (team: string) => Promise<void>, now = Date.now(), budgetMs = PASS_BUDGET_MS): Promise<void> {
+  // Rows from before several workspaces are the primary's (the workspace the old sign-in read).
+  let home: Team | undefined;
+  try {
+    home = primaryTeam(ws);
+  } catch {
+    /* its domain isn't known yet: only a store still to migrate waits for it */
+  }
   for (const team of ws.removed) {
     try {
       await ready(store, home);
@@ -535,14 +540,14 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
  * Runs the gap pass every `everyMs` (15 minutes), one at a time, over the workspaces slack-mcp lists (`workspaces`), read as the
  * owner through its relay (`relay`). While no workspace is connected only removed ones are cleaned up.
  */
-export function startGapSync(store: SourceStore, relay: (team: string) => Api, workspaces: () => Promise<Workspaces>, log: Logger, replay: () => Replay, purged: (team: string) => Promise<void>, home: () => Promise<Team | undefined> = async () => undefined, everyMs = 15 * 60_000): void {
+export function startGapSync(store: SourceStore, relay: (team: string) => Api, workspaces: () => Promise<Workspaces>, log: Logger, replay: () => Replay, purged: (team: string) => Promise<void>, everyMs = 15 * 60_000): void {
   let warned = false;
   const tick = async () => {
     try {
       const ws = await workspaces();
       if (!ws.workspaces.length && !warned) log.warn("Slack isn't connected; src_slack gets nothing until Connect");
       warned = !ws.workspaces.length;
-      await gapPass(store, relay, ws, log, replay(), purged, Date.now(), PASS_BUDGET_MS, await home());
+      await gapPass(store, relay, ws, log, replay(), purged);
     } catch (err) {
       log.warn({ err: String(err).slice(0, 300) }, "src_slack gap sync failed");
     }

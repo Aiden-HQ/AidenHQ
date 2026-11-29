@@ -22,7 +22,7 @@ import { postMessage, transportSend, type SlackConfig } from "./send.js";
 import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.js";
 import { serveExecutor } from "./aidenhq-sdk/executor.js";
 import { SourceStore } from "./source-store.js";
-import { replayQueue, slackApi as relayApi, slackTee, startGapSync, type Workspaces } from "./sources.js";
+import { primaryTeam, replayQueue, slackApi as relayApi, slackTee, startGapSync, type Workspaces } from "./sources.js";
 import { attest, postedByAgent, relayWrites, summon, SummonError } from "./summon.js";
 import { AppError, apps as appsOf, type Part } from "./apps.js";
 import { adoptLegacy } from "./installs.js";
@@ -377,14 +377,31 @@ const botTeam = async () => {
   await botIdentity.load().catch(() => undefined);
   return botIdentity.team && botIdentity.domain ? { team: botIdentity.team, domain: botIdentity.domain } : undefined;
 };
-const tee = sources && cfg.botToken ? slackTee(sources, log, botTeam) : undefined;
+// Rows from before several workspaces are the workspace the old sign-in read (slack-mcp's primary, the sign-in it adopted), and
+// only without one the bot's (then its live events were all there was).
+const legacyTeam = async () => {
+  let ws: Workspaces;
+  try {
+    if (!relayKey) return await botTeam();
+    ws = await workspaces(5 * 60_000);
+  } catch {
+    return undefined; // slack-mcp can't say yet: nothing is migrated under a guess
+  }
+  if (!ws.primary) return botTeam();
+  try {
+    return primaryTeam(ws);
+  } catch {
+    return undefined; // its address isn't known yet
+  }
+};
+const tee = sources && cfg.botToken ? slackTee(sources, log, botTeam, legacyTeam) : undefined;
 const retry = replayQueue(store);
 // Missed messages of the primary workspace go on to the event router (triage) only with the bot: without it, triage is off, as the
 // setup page says. Other workspaces are only stored.
 if (sources && relayKey)
   startGapSync(sources, (team) => relayApi(slackMcp, relayKey, team), () => workspaces(), log,
     () => ({ ...(channelToken && bot ? { forward: (e) => forward(e) } : {}), ...(cfg.ownerId ? { ownerId: cfg.ownerId } : {}), retry, route: route() }),
-    async (team) => void (await notice("/internal/workspaces/purged", team)), botTeam);
+    async (team) => void (await notice("/internal/workspaces/purged", team)));
 else log.warn(sources ? "RELAY_KEY not set; src_slack gets the bot's live events only (the gap sync reads through slack-mcp)" : "warehouse not configured; src_slack is off");
 
 // Channel binding: the owner's /aiden commands (a kernel record each).
