@@ -1089,7 +1089,7 @@ function Composer({ issue, reload, toast, to, crew = [], moved }: { issue: Issue
       }
       if (text.trim()) {
         const view = await api.comment(issue.id, names.length ? `${text.trimEnd()}\n\nAttached: ${names.map((n) => `\`${n.replace(/`/g, "")}\``).join(", ")}` : text);
-        setText("");
+        setText((now) => (now === text ? "" : now));
         if (view.movedTo && moved) {
           toast(`Sent to ${view.movedTo}`);
           moved(view.movedTo);

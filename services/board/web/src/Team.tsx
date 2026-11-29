@@ -93,7 +93,7 @@ export function RenameButton({ agent, roster }: { agent: RosterAgent; roster: Ro
   const close = () => (setOpen(false), setFiled(null), setError(""), setName(agent.name));
   return (
     <>
-      <Button size="sm" onClick={() => setOpen(true)}>Rename</Button>
+      <Button size="sm" onClick={() => (setName(agent.name), setOpen(true))}>Rename</Button>
       <Dialog
         open={open}
         onClose={close}
