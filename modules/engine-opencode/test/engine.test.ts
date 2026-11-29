@@ -117,9 +117,22 @@ test("a server that never answers fails with the probes' evidence on one line", 
   assert.equal(code, 1);
   const line = e.err().split("\n").find((l) => l.includes("never answered"));
   assert.ok(line, e.err());
-  assert.match(line!, /^engine failed: opencode serve never answered within 1 s: last GET \/session\/status: \S.*; serve child still running \(pid \d+\); 127\.0\.0\.1:\d+ accepts a TCP connection$/);
+  assert.match(line!, /^engine failed: opencode serve never answered within 1 s: serve child still running \(pid \d+\); 127\.0\.0\.1:\d+ accepts a TCP connection; last GET \/session\/status: \S.+$/);
   assert.doesNotMatch(line!, /authorization|opencode:pw|Basic /i);   // the password and the auth header never reach the message
   assert.equal(e.err().split("\n").filter(Boolean).length, 1, "one line: the job log keeps only the first");
+});
+
+test("a long probe error is clipped so the process and port evidence still fit the kernel's 300-character line", async () => {
+  const e = setup(undefined, "", undefined, { FAKE_STATUS_ERROR: "1", AIDENHQ_OPENCODE_READY_MS: "1000" });
+  const { code } = await e.exited;
+  assert.equal(code, 1);
+  const line = e.err().split("\n").find((l) => l.includes("never answered"));
+  assert.ok(line, e.err());
+  assert.ok(line!.length <= 300, `the kernel's firstError clips at 300, got ${line!.length}`);
+  assert.match(line!, /serve child still running \(pid \d+\)/);
+  assert.match(line!, /127\.0\.0\.1:\d+ accepts a TCP connection/);
+  assert.match(line!, /last GET \/session\/status: opencode GET \/session\/status: 500 \{.*…$/);
+  assert.doesNotMatch(line!, /authorization|opencode:pw|Basic /i);
 });
 
 test("a server that exits before answering is distinguished from one that hangs", async () => {
