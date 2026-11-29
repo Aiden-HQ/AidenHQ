@@ -98,7 +98,7 @@ export function createSummon(d: { td: () => TdClient | undefined; store: Store; 
     for (const m of got.reverse())
       messages.push({
         id: `${c.id}:${m.id}`, author: await nameOf(m.sender_id), is_owner: !m.forward_info && !agentSent.get(c.id, m.id) && (me ? ownerAuthored(m, me) : !!m.is_outgoing),
-        text: m.content?.text?.text ?? m.content?.caption?.text ?? `[${String(m.content?._ ?? "message").replace(/^message/, "").toLowerCase()}]`,
+        text: m.content?.text?.text || m.content?.caption?.text || `[${String(m.content?._ ?? "message").replace(/^message/, "").toLowerCase()}]`,
         ts: new Date(m.date * 1000).toISOString(),
       });
     return reply(200, { messages });

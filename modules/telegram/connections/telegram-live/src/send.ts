@@ -32,7 +32,7 @@ const UNKNOWN = "Outcome unknown: AidenHQ restarted while sending. Check the cha
 const UNKNOWN_TIMEOUT = "Outcome unknown: Telegram didn't confirm the message in time. Check the chat in Telegram before asking again.";
 
 /** A message's words for a card: its text or caption, else its kind. */
-const bodyOf = (m: any): string => m?.content?.text?.text ?? m?.content?.caption?.text ?? `[${String(m?.content?._ ?? "message").replace(/^message/, "").toLowerCase()}]`;
+const bodyOf = (m: any): string => m?.content?.text?.text || m?.content?.caption?.text || `[${String(m?.content?._ ?? "message").replace(/^message/, "").toLowerCase()}]`;
 
 /** The action each write kind carries: the kernel authorised the kind by the tool the caller holds, so the args must be that action's. */
 export const KIND_ACTION: Record<string, SendArgs["action"]> = { "telegram.send": "send", "telegram.reply": "reply", "telegram.react": "react", "telegram.forward": "forward", "telegram.edit": "edit", "telegram.delete": "delete" };
@@ -86,6 +86,8 @@ export function sender(d: {
   td: () => TdClient | undefined;
   store: Store;
   onAgentSend: (chatId: number, tempId: number, writeId: string) => void;
+  /** telegram_exclude_chats: never planned or sent to. */
+  excluded?: { has(chatId: number): boolean };
   now?: () => number;
 }): Executor & { run: Run } {
   const now = d.now ?? Date.now;
@@ -94,7 +96,10 @@ export function sender(d: {
   const setWrite = db.prepare(`UPDATE writes SET state = ?, text = ?, message_id = ? WHERE id = ?`);
   const pending = db.prepare(`SELECT final_message_id, error FROM agent_pending WHERE chat_id = ? AND temp_message_id = ?`);
 
+  // Writes this process is sending right now: a 'sending' row not in here was cut off by a restart.
+  const inflight = new Set<string>();
   const finish = (id: string, state: "done" | "failed" | "unknown", text: string, messageId?: number) => {
+    inflight.delete(id);
     setWrite.run(state, text, messageId ?? null, id);
     return { ok: state === "done", text };
   };
@@ -108,6 +113,7 @@ export function sender(d: {
       const a = normalise(req.args, String(req.requester?.name ?? ""), req.kind);
       const chat = await td.invoke<any>({ _: "getChat", chat_id: Number(a.chat_id) });
       if (chat.type?._ === "chatTypeSecret") throw new Error("secret chats aren't supported");
+      if (d.excluded?.has(Number(a.chat_id)) || (a.action === "forward" && d.excluded?.has(Number(a.from_chat_id)))) throw new Error("this chat is excluded (telegram_exclude_chats)");
       // The card's details: Telegram's words (a forwarded, edited or deleted message, a chat title) are fenced as data; the agent's own new text is not. The words the reviewer and the owner judge. A forward, an edit and a delete read the message they act on.
       let details = a.text ?? "";
       if (a.action === "edit" || a.action === "delete") {
@@ -137,6 +143,7 @@ export function sender(d: {
       // Everything up to the TDLib call is synchronous: no other execute can interleave with the guard, the cap and the row.
       const prev = getWrite.get(rec.id) as { state: string; text: string | null } | undefined;
       if (prev) {
+        if (prev.state === "sending" && inflight.has(rec.id)) return { ok: false, text: "Still sending: this request is in flight. Ask again in a moment for its outcome." }; // a concurrent duplicate changes nothing
         if (prev.state === "sending" || prev.state === "unknown") {
           if (prev.state === "sending") setWrite.run("unknown", UNKNOWN, null, rec.id);
           return { ok: false, text: prev.state === "unknown" && prev.text ? prev.text : UNKNOWN };
@@ -147,6 +154,7 @@ export function sender(d: {
       if (!td) return { ok: false, text: "Telegram isn't connected: set it up on the board (#/setup/telegram)" };
       const a = normalise(rec.args, String(rec.args?.agent ?? ""), rec.kind);
       const chatId = Number(a.chat_id);
+      if (d.excluded?.has(chatId)) return { ok: false, text: "This chat is excluded (telegram_exclude_chats)." };
       const t = now();
 
       const recent = db.prepare(`SELECT at FROM send_log WHERE at > ? ORDER BY at`).all(t - HOUR_MS) as { at: number }[];
@@ -160,6 +168,7 @@ export function sender(d: {
         db.prepare(`INSERT INTO writes (id, state, chat_id, at, body) VALUES (?, 'sending', ?, ?, ?)`).run(rec.id, chatId, t, rendered?.text ?? null);
         db.prepare(`INSERT INTO send_log (at, chat_id) VALUES (?, ?)`).run(t, chatId);
       });
+      inflight.add(rec.id);
 
       const title = a.chat_title ?? a.chat_id;
       try {

@@ -112,6 +112,14 @@ export function createAuth(o: {
     close: () => client!.close(),
   };
 
+  /** Everything per account: another account signing in next must inherit none of it. (kv keeps only settings-like keys.) */
+  function forgetAccount(): void {
+    store.tx(() => {
+      for (const t of ["checkpoint", "backfill", "ingested", "msg_root", "agent_pending", "agent_sent", "outbox", "writes", "send_log", "summoned_chats"]) store.db.exec(`DELETE FROM ${t}`);
+      store.db.prepare(`DELETE FROM kv WHERE k IN ('backfill_started', 'revoked', 'revoke_notified', 'user_id')`).run();
+    });
+  }
+
   function onState(s: Td.AuthorizationState): void {
     state = s._;
     since = new Date(now()).toISOString();
@@ -121,8 +129,16 @@ export function createAuth(o: {
       attempt = undefined;
       store.setKv("revoked", "");
       store.setKv("revoke_notified", "");
-      for (const fn of readyFns) fn(wrapped);
-      void wrapped.invoke<Td.user>({ _: "getMe" }).then((u) => void (me = toMe(u)), (err) => log.warn({ err: String(err).slice(0, 200) }, "getMe failed"));
+      // Who signed in is read first: another account than the one this store holds starts from nothing, before anything ingests.
+      void wrapped.invoke<Td.user>({ _: "getMe" }).then(
+        (u) => {
+          me = toMe(u);
+          const known = store.getKv("user_id");
+          if (known && known !== String(u.id)) forgetAccount();
+          store.setKv("user_id", String(u.id));
+        },
+        (err) => log.warn({ err: String(err).slice(0, 200) }, "getMe failed"),
+      ).finally(() => { for (const fn of readyFns) fn(wrapped); });
     }
     if (s._ === "authorizationStateLoggingOut" && !ours) void revoked("logged out by Telegram");
     if (s._ === "authorizationStateClosed") {
@@ -247,11 +263,7 @@ export function createAuth(o: {
         await waitFor(["authorizationStateClosed"], 30_000);
       }
       rmSync(`${o.dataDir}/tdlib`, { recursive: true, force: true });
-      store.tx(() => {
-        // Everything per account: another account signing in next must inherit none of it. (kv keeps only settings-like keys.)
-        for (const t of ["checkpoint", "backfill", "ingested", "msg_root", "agent_pending", "agent_sent", "outbox", "writes", "send_log", "summoned_chats"]) store.db.exec(`DELETE FROM ${t}`);
-        store.db.prepare(`DELETE FROM kv WHERE k IN ('backfill_started', 'revoked', 'revoke_notified')`).run();
-      });
+      forgetAccount();
       log.info("telegram disconnected; restarting idle");
       setTimeout(() => exit(0), 200).unref?.(); // after the board has its answer
     },
