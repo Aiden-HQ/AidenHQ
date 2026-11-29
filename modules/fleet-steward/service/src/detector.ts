@@ -764,13 +764,15 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       // `unpolled`: no dispatcher runs the holder, so no wake is ever taken, and it is raised at once: not critical, since a
       // dispatcher outage makes every idle task unpolled at once and one fix covers them all.
       const stuck = (x: { reason: string; idle_wakes?: number; since: string }) => capped(x) || x.reason === "unpolled" || age(x.since, t) > IDLE_MS;
-      for (const i of items.filter((x) => UNEXPLAINED.includes(x.reason) && stuck(x) && !exempt({ identifier: x.identifier, originKind: x.origin }) && !suppressed(x.task, `stuck:${x.task}`))) {
+      // The incident's key, as it is raised below: a suppression looks up the open incident by it.
+      const keyOf = (x: { task: string; reason: string; idle_wakes?: number }) => (x.reason === "unpolled" ? `${x.task}:unpolled` : capped(x) ? `${x.task}:idle-capped` : x.task);
+      for (const i of items.filter((x) => UNEXPLAINED.includes(x.reason) && stuck(x) && !exempt({ identifier: x.identifier, originKind: x.origin }) && !suppressed(x.task, `stuck:${keyOf(x)}`))) {
         // Owned by nobody, or by the owner (a person, not an agent's work): not someone's stuck work (the inbox, review-log and
         // issues tasks are idle by design; owner-assigned todos are the stale follow-up check's). A backlog task is `backlog`, never idle.
         if (!i.holder || i.holder === "owner") continue;
-        if (i.reason === "unpolled") out.push({ key: `${i.task}:unpolled`, reason: `task ${i.identifier ?? i.task} is idle for ${mins(age(i.since, t))} and no enabled dispatcher runs its agent ${i.holder}: no wake will ever start it, so its agent's assignment has to be fixed or the task re-routed` });
-        else if (capped(i)) out.push({ key: `${i.task}:idle-capped`, critical: true, reason: `task ${i.identifier ?? i.task} is still idle after ${i.idle_wakes} idle wakes of its agent today (nothing running, filed or waiting on it, ${mins(age(i.since, t))}): waking it again won't move it` });
-        else out.push({ key: i.task, reason: `task ${i.identifier ?? i.task} idle for ${mins(age(i.since, t))} with nothing running, filed or waiting on it (${slug(i.reason)})` });
+        if (i.reason === "unpolled") out.push({ key: keyOf(i), reason: `task ${i.identifier ?? i.task} is idle for ${mins(age(i.since, t))} and no enabled dispatcher runs its agent ${i.holder}: no wake will ever start it, so its agent's assignment has to be fixed or the task re-routed` });
+        else if (capped(i)) out.push({ key: keyOf(i), critical: true, reason: `task ${i.identifier ?? i.task} is still idle after ${i.idle_wakes} idle wakes of its agent today (nothing running, filed or waiting on it, ${mins(age(i.since, t))}): waking it again won't move it` });
+        else out.push({ key: keyOf(i), reason: `task ${i.identifier ?? i.task} idle for ${mins(age(i.since, t))} with nothing running, filed or waiting on it (${slug(i.reason)})` });
       }
       return out;
     },

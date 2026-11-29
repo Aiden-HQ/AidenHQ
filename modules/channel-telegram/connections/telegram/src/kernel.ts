@@ -52,6 +52,8 @@ export function kernelClient(url: string, token: string, f: Fetch = fetch) {
     },
     decide: async (body: { token: string; sender: string; reply?: true; stale?: true }): Promise<Decided> => {
       const r = await raw("POST", "/v1/channel/decide", body);
+      // A 502 is the kernel's upstream failing after it kept the token: reported like a network error, so the button and token stay for a retry.
+      if (r.status === 502) return { ok: false, reason: "couldn't reach the approval service (the kernel said 502); try again, or decide it on the board" };
       if (r.status !== 200) return { ok: false, reason: String(r.json?.error?.message ?? `the kernel said ${r.status}`) };
       return { ok: true, id: String(r.json.id ?? ""), identifier: String(r.json.identifier ?? ""), sentence: String(r.json.sentence ?? ""), state: String(r.json.state ?? "") };
     },

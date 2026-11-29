@@ -71,7 +71,7 @@ function Entry({ e, onSignIn }: { e: TimelineEntry; onSignIn: () => void }) {
   const s = TONE[e.outcome];
   const toggle = () => {
     setOpen(!open);
-    if (!open && !run) api.run(e.id).then(setRun, (x) => (x instanceof SignInRequired ? onSignIn() : setErr((x as Error).message)));
+    if (!open && !run) api.run(e.id).then((r) => (setErr(""), setRun(r)), (x) => (x instanceof SignInRequired ? onSignIn() : setErr((x as Error).message)));
   };
   const task = e.task.title ?? e.task.identifier ?? "a task";
   return (

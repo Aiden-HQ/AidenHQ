@@ -193,7 +193,11 @@ export async function pressAnswer(a: AnswerPress, kernel: Pick<Kernel, "claimAns
   return "sent";
 }
 
-export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: (m: ChatMessage) => Promise<void>, log: Logger, extras?: TelegramExtras): Promise<void> {
+/**
+ * One poll: getUpdates → each update handled. `signal` stops it (a test's), and a getUpdates that aborts with it returns instead of
+ * retrying, so the loop can end. The loop's own 45 s timeout is unchanged.
+ */
+export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: (m: ChatMessage) => Promise<void>, log: Logger, extras?: TelegramExtras, signal?: AbortSignal): Promise<void> {
   const base = `https://api.telegram.org/bot${cfg.telegramToken}`;
   const tg = (method: string, body: unknown) =>
     fetch(`${base}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) }).catch(() => null);
@@ -207,7 +211,7 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
     try {
       const offset = Number(store.getKv("tg_offset") ?? 0);
       const q = new URLSearchParams({ timeout: "30", offset: String(offset), allowed_updates: '["message","callback_query"]' });
-      const res = await fetch(`${base}/getUpdates?${q}`, { signal: AbortSignal.timeout(45_000) });
+      const res = await fetch(`${base}/getUpdates?${q}`, { signal: signal ? AbortSignal.any([AbortSignal.timeout(45_000), signal]) : AbortSignal.timeout(45_000) });
       const data = (await res.json()) as { ok?: boolean; result?: { update_id: number }[] };
       if (!data.ok) throw new Error(`getUpdates ${res.status}`);
       for (const u of data.result ?? []) {
@@ -227,17 +231,33 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
         const decided = reply ? { text: decidedText(await decideByReply(extras!.approvals!.kernel, store, reply.task, reply.decision, "owner").catch(unreachable), reply.decision) } : null;
         const quick = stopping ? { text: stopping } : decided ? decided : m && !m.forward && extras ? await extras.command(m.text) : null;
         if (quick) await extras!.reply(quick);
-        else if (m) await deliver(m);
+        else if (m && !store.getKv(`msg:${u.update_id}`)) {
+          await deliver(m);
+          store.setKv(`msg:${u.update_id}`, "1"); // a retry of this update (its voice note failed) doesn't deliver the caption again
+        }
         const voice = extras && voiceFileId(u, cfg.telegramChatId);
         if (voice) {
-          const heard = extras.transcribe ? await extras.transcribe(voice).catch((err) => (log.warn({ err: String(err) }, "transcription failed"), "")) : null;
-          if (heard === null) await extras.reply({ text: VOICE_OFF });
-          else if (!heard) await extras.reply({ text: "I couldn't make out that voice note. Please type it." });
-          else {
-            // Echoed first, so a misheard word is visible before anyone acts on it.
-            await extras.reply({ text: `🎙 Heard: "${heard}"` });
+          // The transcript and its echo are kept per update: a delivery that fails and is retried every 10 s transcribes and echoes once.
+          const kept = store.getKv(`heard:${u.update_id}`) || undefined;
+          const heard = kept ?? (extras.transcribe ? await extras.transcribe(voice).catch((err) => (log.warn({ err: String(err) }, "transcription failed"), "")) : null);
+          if (heard && kept === undefined) store.setKv(`heard:${u.update_id}`, heard);
+          if (heard === null) {
+            await extras.reply({ text: VOICE_OFF });
+            store.setKv(`heard:${u.update_id}`, "");
+          } else if (!heard) {
+            await extras.reply({ text: "I couldn't make out that voice note. Please type it." });
+            store.setKv(`heard:${u.update_id}`, "");
+          } else {
+            // Echoed first and confirmed, so a misheard word is seen before anyone acts on it: a transcript the owner never saw is not delivered.
+            if (!store.getKv(`echoed:${u.update_id}`)) {
+              if ((await extras.reply({ text: `🎙 Heard: "${heard}"` })) === false) throw new Error("the transcript echo didn't reach Telegram");
+              store.setKv(`echoed:${u.update_id}`, "1");
+            }
             const replyTo = voiceReplyTo(u);
             await deliver({ source: "telegram", text: heard, voice: true, ...(replyTo ? { replyTo } : {}) });
+            // This update is done: its transcript and echo go with it, so a private transcript isn't kept after its delivery.
+            store.setKv(`heard:${u.update_id}`, "");
+            store.setKv(`echoed:${u.update_id}`, "");
           }
         }
         // A card's Approve or Reject (or a list's): each card decided with its own token; the buttons become the outcome.
@@ -246,13 +266,19 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
           const k = extras!.approvals!.kernel;
           const one = card.ids.length === 1;
           const r = one ? await decideCard(k, store, card.ids[0]!, card.decision, "owner").catch(unreachable) : undefined;
-          const listText = one ? undefined : await decideList(k, store, card.ids, card.decision, "owner").catch((err: Error) => unreachable(err).reason);
-          const failedToReach = r && !r.ok && /couldn't reach/.test(r.reason);
-          if (failedToReach) store.setKv(`appr:${card.cb}`, JSON.stringify({ ids: card.ids, decision: card.decision })); // the button works again
-          const label = one ? (r!.ok ? (r!.state === "rejected" ? "✗ Rejected" : "✓ Approved") : "⚠ Not decided") : card.decision === "approve" ? "✓ Approve all pressed" : "✗ Reject all pressed";
-          if (!failedToReach) await tg("editMessageReplyMarkup", { chat_id: card.chatId, message_id: card.messageId, reply_markup: { inline_keyboard: [[{ text: label, callback_data: "done" }]] } });
+          // Even a list that fails as a whole keeps every card for the retry button: their tokens are still valid.
+          const list = one ? undefined : await decideList(k, store, card.ids, card.decision, "owner").catch((err: Error) => ({ text: unreachable(err).reason, retry: card.ids }));
+          const unreached = one ? (r && !r.ok && /couldn't reach/.test(r.reason) ? card.ids : []) : list!.retry; // every card the kernel couldn't be reached for
+          if (unreached.length) {
+            // The unreached cards' tokens are still valid: a retry button decides just those, never the ones already decided.
+            store.setKv(`appr:${card.cb}`, JSON.stringify({ ids: unreached, decision: card.decision }));
+            await tg("editMessageReplyMarkup", { chat_id: card.chatId, message_id: card.messageId, reply_markup: { inline_keyboard: [[{ text: `⚠ Retry ${unreached.length === 1 ? "this one" : `these ${unreached.length}`}`, callback_data: card.cb }]] } });
+          } else {
+            const label = one ? (r!.ok ? (r!.state === "rejected" ? "✗ Rejected" : "✓ Approved") : "⚠ Not decided") : card.decision === "approve" ? "✓ Approve all pressed" : "✗ Reject all pressed";
+            await tg("editMessageReplyMarkup", { chat_id: card.chatId, message_id: card.messageId, reply_markup: { inline_keyboard: [[{ text: label, callback_data: "done" }]] } });
+          }
           if (!one) store.setKv("batch:msg", "");
-          await extras!.reply({ text: one ? decidedText(r!, card.decision) : String(listText) });
+          await extras!.reply({ text: one ? decidedText(r!, card.decision) : list!.text });
         }
         const press = card ? null : fromTelegramCallback(u, cfg.telegramChatId, store);
         if (press) {
@@ -274,17 +300,23 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
         const cbId = (u as { callback_query?: { id?: string } }).callback_query?.id;
         if (cbId) await tg("answerCallbackQuery", { callback_query_id: cbId, ...(said ? { text: said } : {}) });
         store.setKv("tg_offset", String(u.update_id + 1));
+        for (const k of ["msg", "heard", "echoed"]) store.setKv(`${k}:${u.update_id}`, ""); // the retry cache (a voice transcript included) goes once the update is done
       }
     } catch (err) {
       // An update the kernel refuses for good (a deleted chat task, a removed agent) is skipped, or it blocks every later message.
       if (handling !== undefined && err instanceof KernelError && [400, 404, 422].includes(err.status)) {
         store.setKv("tg_offset", String(handling + 1));
+        for (const k of ["msg", "heard", "echoed"]) store.setKv(`${k}:${handling}`, ""); // the update is finalized: its retry cache (a voice transcript included) isn't kept
         log.warn({ err: String(err).replace(cfg.telegramToken, "***"), update: handling }, "telegram update refused by the kernel; skipped");
         await extras?.reply({ text: "⚠ That message couldn't be delivered: the kernel refused it (its chat or agent may be gone). Send it again as a new message." }).catch(() => {});
         continue;
       }
+      if (signal?.aborted) return;
       log.warn({ err: String(err).replace(cfg.telegramToken, "***") }, "telegram poll failed; retrying");
-      await new Promise((r) => setTimeout(r, 10_000));
+      await new Promise<void>((r) => {
+        const t = setTimeout(r, 10_000);
+        signal?.addEventListener("abort", () => (clearTimeout(t), r()), { once: true });
+      });
     }
   }
 }

@@ -101,8 +101,7 @@ export class MeetingService {
     const problems = this.tasks.takeProblems();
     const maxAttempts = this.cfg.transcripts.max_match_attempts;
     const work = this.sources
-      .listByStatus(ACTIONABLE_STATUSES, 100)
-      .filter((s) => !(s.status === "unmatched" || s.status === "failed") || s.attempts < maxAttempts)
+      .listByStatus(ACTIONABLE_STATUSES, 100, maxAttempts)
       .slice(0, 25)
       .map((s) => this.describe(s));
     return {

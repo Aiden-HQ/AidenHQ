@@ -59,14 +59,16 @@ export async function postTelegram(cfg: TgConfig, text: string, markup?: unknown
   return true;
 }
 
-/** Replaces a sent message's text and drops its buttons (an approval card showing its outcome). */
+/** Replaces a sent message's text and drops its buttons (an approval card showing its outcome). False for a failure worth retrying; true also when Telegram says the edit can never apply (message gone, unchanged, too old). */
 export async function editTelegram(cfg: TgConfig, messageId: number, text: string): Promise<boolean> {
   const res = await fetch(`https://api.telegram.org/bot${cfg.telegramToken}/editMessageText`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ chat_id: cfg.telegramChatId, message_id: messageId, text: toTelegramHtml(fit(text), cfg.taskUrl, cfg.boardUrl), parse_mode: "HTML", reply_markup: { inline_keyboard: [] } }),
   }).catch(() => null);
-  return Boolean(res?.ok);
+  if (res?.ok) return true;
+  const why = String(((await res?.json().catch(() => null)) as { description?: string } | null)?.description ?? "");
+  return /message to edit not found|message is not modified|message can't be edited/i.test(why);
 }
 
 /** One owner message on Telegram: off when no bot or no paired chat (owner-channel tries its next channel). */

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { SEND_CAP_PER_HOUR, normalise, sender } from "../src/send.js";
-import { setup } from "./helpers.js";
+import { NOW_S, setup } from "./helpers.js";
 
 const rid = (n: number) => `k-${n.toString(16).padStart(16, "0")}`;
 const rec = (n: number, chat: string, text = "hi") => ({ id: rid(n), kind: "whatsapp.send", digest: "d", idempotency_key: "i", args: { action: "send", chat_id: chat, text, agent: "Aiden" } });
@@ -34,6 +34,27 @@ test("the 31st send in an hour is refused, and says so", async () => {
   // The same record again answers from its row, never a second send.
   expect((await ex.execute(rec(0, "1000@s.whatsapp.net"))).ok).toBe(true);
   expect(s.wa.calls.filter((c) => c.call === "send")).toHaveLength(SEND_CAP_PER_HOUR);
+});
+
+test("a forward is rechecked at execution: a source deleted for everyone while the card was pending is refused, its saved text never sent", async () => {
+  const { s, ex } = exec();
+  s.ingest.handle(
+    {
+      event: "message",
+      data: { chat: "5552@s.whatsapp.net", id: "F1", sender: "5552@s.whatsapp.net", from_me: false, ts: NOW_S - 60, text: "secret", quoted_id: null, mentions: [], media_kind: null },
+    } as never,
+  );
+  const forward = { ...rec(1, "5551@s.whatsapp.net"), kind: "whatsapp.forward", args: { action: "forward", chat_id: "5551@s.whatsapp.net", from_chat_id: "5552@s.whatsapp.net", message_id: "F1", source_text: "secret", agent: "Aiden" } };
+  s.ingest.handle(
+    {
+      event: "message",
+      data: { chat: "5552@s.whatsapp.net", id: "F1", sender: "5552@s.whatsapp.net", from_me: false, ts: NOW_S, quoted_id: null, mentions: [], media_kind: null, is_revoke: true, revoke_target: "F1" },
+    } as never,
+  );
+  const r = await ex.execute(forward);
+  expect(r.ok).toBe(false);
+  expect(r.text).toContain("can't be forwarded");
+  expect(s.wa.calls.filter((c) => c.call === "forward")).toHaveLength(0);
 });
 
 test("a reply carries its quoted id; an excluded chat is refused; wa's refusal is a failure, a timeout an unknown outcome", async () => {

@@ -186,7 +186,7 @@ const toolTagEndingAt = (text: string, from: number, end: number) => {
   let frag = at < from ? "" : text.slice(at + 1, end);
   // A tag never spans a line, and `<` inside the fragment means an earlier tag ended first: the rest is prose.
   while (at >= from && end - at <= 300 && /[\n<]/.test(frag)) {
-    at = text.lastIndexOf("<", at - 1);
+    at = at > from ? text.lastIndexOf("<", at - 1) : -1; // at the start there is no earlier `<` (a negative index would find it again)
     frag = at < from ? "" : text.slice(at + 1, end);
   }
   if (at < from || !frag || frag.length > 300) return undefined;

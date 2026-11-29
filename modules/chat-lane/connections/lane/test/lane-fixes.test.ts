@@ -1,0 +1,86 @@
+// The review fixes: chat_send settles the row of the task that answered (not just the oldest one); a task filed before a
+// failure — a cut-off answer or a plan stop — is tracked, never re-filed by a Resume; a chat wake carries its own stable id,
+// so taking it again after a restart posts under the same key.
+import http from "node:http";
+import { afterEach, describe, expect, it } from "bun:test";
+import { lineOf, type Chat } from "../src/lane/chat.js";
+import type { LaneAgent } from "../src/lane/config.js";
+import { makeLane } from "../src/lane/lane.js";
+import { openLaneStore } from "../src/lane/store.js";
+
+const servers: http.Server[] = [];
+afterEach(() => servers.splice(0).forEach((s) => s.close()));
+const serve = (h: http.RequestListener) => new Promise<string>((r) => { const s = http.createServer(h).listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${(s.address() as { port: number }).port}`)); servers.push(s); });
+const quiet = { info() {}, warn() {} };
+const agent: LaneAgent = { key: "aria", id: "ag-aria", name: "Aria", chatTask: "i-chat", model: "m", reasoning: "low", deadlineS: 8, prompt: "You are Aria.", tools: [{ connection: "paperclip_tasks", name: "task_create" }] };
+const until = async (ok: () => boolean) => { for (let i = 0; i < 150 && !ok(); i++) await new Promise((r) => setTimeout(r, 20)); };
+
+/** A chat task as the kernel keeps it: each lane post once per key, so a rerun under the same key adds nothing. */
+function memChat(now: () => number = Date.now) {
+  const comments: { id: string; body: string; authorAgentId?: string; authorUserId?: string; createdAt: string }[] = [];
+  const keys = new Set<string>();
+  const add = (c: { body: string; authorAgentId?: string; authorUserId?: string }) => comments.push({ id: `c${comments.length + 1}`, createdAt: new Date(now()).toISOString(), ...c });
+  const chat: Chat = {
+    history: async (a, since, limit) => comments.map((c) => lineOf(a, c)).filter((l) => l.at >= since).slice(-limit),
+    said: async (_a, key, text, via) => { if (!keys.has(`${key}|owner`)) add({ body: `[${via}] ${text}\n\n<!-- aidenhq:job=lane-${key} kind=owner -->`, authorUserId: "u-owner" }); keys.add(`${key}|owner`); },
+    reply: async (a, key, text) => { if (!keys.has(`${key}|agent`)) add({ body: `${text}\n\n<!-- aidenhq:job=lane-${key} kind=lane -->`, authorAgentId: a.id }); keys.add(`${key}|agent`); },
+  };
+  return { chat, owner: (t: string) => add({ body: t, authorUserId: "u-owner" }), texts: () => comments.map((c) => lineOf(agent, c).text) };
+}
+
+describe("chat_send settles the task that answered", () => {
+  it("a second task's follow-up settles its own row, not the older one", async () => {
+    const store = openLaneStore(":memory:");
+    const older = store.owe("aria", "task", "older ask", Date.now() - 60_000, Date.now() - 60_000, undefined, "WOR-1");
+    const newer = store.owe("aria", "task", "newer ask", Date.now() - 60_000, Date.now() - 60_000, undefined, "WOR-2");
+    const lane = makeLane({ memory: async () => "", store, chat: memChat().chat, agents: () => ({ aria: agent }), gatewayUrl: "http://127.0.0.1:1", laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    await lane.followUp("aria", "On your ask: the newer one is done.", "WOR-2");
+    // Only the newer row is settled: the older task still has its stall notice.
+    const due = store.due("task", Date.now() + 1);
+    expect(due.map((r) => r.id)).toEqual([older]);
+    expect(newer).toBeGreaterThan(older);
+  });
+});
+
+describe("a filed task is honored on every failure path", () => {
+  it("a continuation whose task_create succeeded but whose answer was cut off is tracked, not retried", async () => {
+    let n = 0;
+    const gw = await serve((req, res) => {
+      req.resume().on("end", () => {
+        if (++n === 1) {
+          const out = [{ type: "function_call", call_id: "c1", name: "task_create", arguments: '{"title":"research"}' }];
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: out, usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`);
+        } else {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.end(`data: ${JSON.stringify({ type: "response.incomplete", response: { model: "m", incomplete_details: { reason: "max_output_tokens" }, usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`);
+        }
+      });
+    });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const created: string[] = [];
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [{ type: "function", function: { name: "task_create", parameters: { type: "object" } } }], call: async (_a, name) => (created.push(name), '{"ok":true,"identifier":"WOR-7"}') }, telegram: async () => {} });
+    const owed = store.owe("aria", "continue", "research the market", Date.now(), Date.now());
+    await lane.poke("aria").catch(() => {});
+    expect(created).toEqual(["task_create"]);
+    expect(store.owesContinue("aria")).toBe(false); // settled: never run again
+    const due = store.due("task", Date.now() + 3600_000 * 24);
+    expect(due).toHaveLength(1); // the stalled task is tracked, by its own id
+    expect(due[0]!.task).toBe("WOR-7");
+    expect(owed).toBeGreaterThan(0);
+    expect(m.texts().at(-1)).toMatch(/^On it/);
+  });
+});
+
+describe("a chat wake's stable id", () => {
+  it("a wake taken again after a restart runs under the same key: no second board answer", async () => {
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text: "It is Monday." }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    // The same wake, taken again (a restart before wakeDone): both runs post under the one key, so the board keeps one answer.
+    await Promise.all([lane.wake("aria", "the offsite is on Monday", "41"), lane.wake("aria", "the offsite is on Monday", "41")]);
+    expect(m.texts()).toEqual(["It is Monday."]); // once per key
+  });
+});

@@ -47,7 +47,13 @@ export class TranscriptScanner {
           report.rejected.push({ path: candidate, reason: err instanceof PathRejectedError ? err.message : String(err) });
           continue;
         }
-        const st = statSync(real);
+        let st: ReturnType<typeof statSync>;
+        try {
+          st = statSync(real);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "ENOENT") continue; // renamed or removed since the walk: the next scan sees it
+          throw err;
+        }
         if (!st.isFile()) continue;
         if (st.size > MAX_TRANSCRIPT_BYTES) {
           report.rejected.push({ path: real, reason: "file too large" });
@@ -58,9 +64,16 @@ export class TranscriptScanner {
           report.settling.push(real);
           continue;
         }
-        const content = readFileSync(real);
-        // Re-stat after reading: if the file changed mid-read, treat it as settling.
-        const st2 = statSync(real);
+        let content: Buffer;
+        let st2: ReturnType<typeof statSync>;
+        try {
+          content = readFileSync(real);
+          // Re-stat after reading: if the file changed mid-read, treat it as settling.
+          st2 = statSync(real);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw err;
+        }
         if (st2.size !== st.size || st2.mtimeMs !== st.mtimeMs) {
           report.settling.push(real);
           continue;

@@ -56,3 +56,28 @@ it("summary uses role:default over responses", async () => {
   expect(seen!.body).toMatchObject({ model: "role:default", stream: true, store: false });
   expect(JSON.stringify(seen!.body.input)).toContain("<document>");
 });
+
+it("src_docs: a model 400 naming a shared request field is retried, not stamped as the document's; one naming its input is stamped", async () => {
+  const { summariseDocs } = await import("../src/sources.js");
+  const { ModelError } = await import("../src/aidenhq-sdk/responses.js");
+  const due = [{ doc_id: "1", title: "Shared", revision: "5" }, { doc_id: "2", title: "Ours", revision: "6" }, { doc_id: "3", title: "Fine", revision: "7" }];
+  const { store, writes } = fakeStore(due);
+  const drive = { changedFiles: async () => ({ files: [] }), readFile: async () => ({ text: "text", truncated: false }) };
+  const summarise = async (title: string) => {
+    if (title === "Shared") throw new ModelError("other", 400, "reasoning.effort not supported", "reasoning.effort");
+    if (title === "Ours") throw new ModelError("other", 413, "input too large", "input");
+    return "A doc.";
+  };
+  await expect(summariseDocs(store, drive, summarise, "m1")).rejects.toBeInstanceOf(ModelError); // the shared failure ends the pass, retried next time
+  expect(writes.map((w) => [w.row.doc_id, w.row.summary_error])).toEqual([["2", expect.stringContaining("input too large")], ["3", null]]); // shared doc not stamped; the pass went on past it
+  expect(writes.every((w) => w.row.doc_id !== "1")).toBe(true);
+});
+
+it("src_docs: the summaries pass stops at its deadline and leaves the rest due", async () => {
+  const { summariseDocs } = await import("../src/sources.js");
+  const due = [{ doc_id: "1", title: "A", revision: "1" }, { doc_id: "2", title: "B", revision: "1" }];
+  const { store, writes } = fakeStore(due);
+  const drive = { changedFiles: async () => ({ files: [] }), readFile: async () => ({ text: "t", truncated: false }) };
+  await expect(summariseDocs(store, drive, async () => "Summary.", "m1", Date.now() - 1)).rejects.toThrow(/deadline/);
+  expect(writes).toEqual([]); // nothing read, nothing stamped: both rows stay due
+});
