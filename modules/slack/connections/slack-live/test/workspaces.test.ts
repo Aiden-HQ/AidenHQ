@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
-import { gapPass, migrateLegacy, ready, type Api, type Workspaces } from "../src/sources.js";
+import { gapPass, migrateLegacy, ready, slackTee, type Api, type Workspaces } from "../src/sources.js";
 import { SourceStore, tableDdl, type Table } from "../src/source-store.js";
 
 // src_slack across workspaces against real Postgres SQL (PGlite): a store made before team_id is migrated to the primary
@@ -47,6 +47,31 @@ const slackOf = (text: string): Api => async (method, p) => {
   return { ok: true, messages: [] };
 };
 
+/** A fresh warehouse with the pre-workspace store in it. */
+async function oldStore() {
+  const db = new PGlite();
+  await db.exec(`CREATE ROLE agents_open; CREATE SCHEMA src_meta; CREATE SEQUENCE src_meta.seq; CREATE SCHEMA src_slack;
+    CREATE TABLE src_meta.ingest_run (source text, scope text, started_at timestamptz, rows int, error text, commit text, total int, fetched int, status text, finished_at timestamptz DEFAULT clock_timestamp());`);
+  const pool = poolOf(db) as never;
+  await new SourceStore("src_slack", pool).migrate(OLD);
+  return { db, store: new SourceStore("src_slack", pool) };
+}
+
+it("writes the bot's live events with no Slack sign-in: the bot's own workspace keys them and migrates the old rows", async () => {
+  const { db, store } = await oldStore();
+  const log = { warn: () => undefined } as never;
+  const tee = slackTee(store, log, async () => ({ team: "T1", domain: "acme" }));
+  tee({ team_id: "T1", event: { type: "message", channel: "C1", channel_type: "channel", ts: NEW_TS, text: "live", user: "U1" } });
+  tee({ team_id: "T9", event: { type: "message", channel: "C1", channel_type: "channel", ts: NEW_TS, text: "another workspace", user: "U1" } });
+  // The tee writes in the background: wait for both rows (the view exists once the migration has run).
+  const rows = async () => (await db.query(`SELECT team_id, ts, text, permalink FROM src_slack.messages ORDER BY ts`)).rows;
+  for (let i = 0; i < 50 && (await rows().catch(() => [])).length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+  expect(await rows()).toEqual([
+    { team_id: "T1", ts: OLD_TS, text: "from before", permalink: `https://acme.slack.com/archives/C1/${p(OLD_TS)}` },
+    { team_id: "T1", ts: NEW_TS, text: "live", permalink: `https://acme.slack.com/archives/C1/${p(NEW_TS)}` },
+  ]);
+});
+
 it("migrates a pre-workspace store to the primary, keeps two workspaces apart, isolates a failing one, deletes a removed one", async () => {
   const db = new PGlite();
   await db.exec(`CREATE ROLE agents_open; CREATE SCHEMA src_meta; CREATE SEQUENCE src_meta.seq; CREATE SCHEMA src_slack;
@@ -57,7 +82,7 @@ it("migrates a pre-workspace store to the primary, keeps two workspaces apart, i
   const q = async (sql: string) => (await db.query(sql)).rows as any[];
 
   // Never under a guessed workspace: with no primary named, the old store stays as it was.
-  await expect(migrateLegacy(store, ws({ primary: null }))).rejects.toThrow(/primary/);
+  await expect(migrateLegacy(store, undefined)).rejects.toThrow(/workspace/);
   expect(await q(`SELECT 1 FROM information_schema.columns WHERE table_schema = 'src_slack' AND column_name = 'team_id'`)).toEqual([]);
 
   const logs: string[] = [];
@@ -90,6 +115,6 @@ it("migrates a pre-workspace store to the primary, keeps two workspaces apart, i
   expect((await q(`SELECT scope FROM src_slack.scope`)).every((r) => r.scope.startsWith("T1:"))).toBe(true);
   expect(await q(`SELECT count(*)::int AS n FROM src_slack.threads`)).toEqual([{ n: 0 }]);
   // A restart runs it all again: nothing left to migrate, the same views.
-  await ready(new SourceStore("src_slack", pool), ws({ primary: null }));
+  await ready(new SourceStore("src_slack", pool), undefined);
   expect(await q(`SELECT count(*)::int AS n FROM src_slack.messages`)).toEqual([{ n: 2 }]);
 });

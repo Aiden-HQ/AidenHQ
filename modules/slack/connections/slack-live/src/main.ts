@@ -372,15 +372,20 @@ const pair = (body: unknown, ack?: () => Promise<void>) =>
 // src_slack (shared sources): every event teed to the warehouse, and a gap sync read as the owner through slack-mcp's relay.
 // Off until the warehouse password (WAREHOUSE_PASSWORD_FILE) is there.
 const sources = SourceStore.fromEnv("slack");
-const tee = sources && relayKey ? slackTee(sources, log, () => workspaces(5 * 60_000)) : undefined;
+// The bot's own workspace (auth.test with its token: team and domain), for its live rows and for rows from before workspaces.
+const botTeam = async () => {
+  await botIdentity.load().catch(() => undefined);
+  return botIdentity.team && botIdentity.domain ? { team: botIdentity.team, domain: botIdentity.domain } : undefined;
+};
+const tee = sources && cfg.botToken ? slackTee(sources, log, botTeam) : undefined;
 const retry = replayQueue(store);
 // Missed messages of the primary workspace go on to the event router (triage) only with the bot: without it, triage is off, as the
 // setup page says. Other workspaces are only stored.
 if (sources && relayKey)
   startGapSync(sources, (team) => relayApi(slackMcp, relayKey, team), () => workspaces(), log,
     () => ({ ...(channelToken && bot ? { forward: (e) => forward(e) } : {}), ...(cfg.ownerId ? { ownerId: cfg.ownerId } : {}), retry, route: route() }),
-    async (team) => void (await notice("/internal/workspaces/purged", team)));
-else log.warn(sources ? "RELAY_KEY not set; src_slack is off (its workspaces come from slack-mcp)" : "warehouse not configured; src_slack is off");
+    async (team) => void (await notice("/internal/workspaces/purged", team)), botTeam);
+else log.warn(sources ? "RELAY_KEY not set; src_slack gets the bot's live events only (the gap sync reads through slack-mcp)" : "warehouse not configured; src_slack is off");
 
 // Channel binding: the owner's /aiden commands (a kernel record each).
 const binding = cfg.botToken ? {

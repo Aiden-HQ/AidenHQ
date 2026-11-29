@@ -38,15 +38,18 @@ export const slackWeb = (fetchFn: typeof fetch = fetch): Slack => async (method,
 
 /** The instance bot's own identity (its user id, its workspace), asked once from Slack and kept. */
 export function identity(botToken: string, slack: Slack = slackWeb()) {
-  let known: { user?: string; team?: string } = {};
+  let known: { user?: string; team?: string; domain?: string } = {};
   return {
     get user() { return known.user; },
     get team() { return known.team; },
+    /** The workspace's <domain>.slack.com (auth.test's url), where its permalinks open. */
+    get domain() { return known.domain; },
     /** Asks Slack when it isn't known yet; a failure is left for the next call. */
     async load(): Promise<void> {
       if (!botToken || known.user) return;
       const r = await slack("auth.test", botToken);
-      known = { user: String(r.user_id ?? ""), team: String(r.team_id ?? "") };
+      const domain = typeof r.url === "string" ? /^https:\/\/([a-z0-9.-]+)\.slack\.com\/?$/i.exec(r.url)?.[1] : undefined;
+      known = { user: String(r.user_id ?? ""), team: String(r.team_id ?? ""), ...(domain ? { domain } : {}) };
     },
   };
 }

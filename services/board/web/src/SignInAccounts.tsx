@@ -25,7 +25,8 @@ export function SignInAccounts({ c, s, can, onChanged }: { c: Connectable; s: Si
             {a.detail && <span className="muted"> {a.detail}</span>}
             {(a.note || a.primary) && <span className="muted"> ({a.note ?? "primary"})</span>}
           </span>
-          {can && a.state !== "ok" && <ConnectButton c={{ ...c, params: { account: a.id } }} size="sm" variant="quiet" word="Reconnect" />}
+          {/* A workspace that stopped working: Reconnect is its one action; Disconnect stays quiet. */}
+          {can && a.state === "expired" && <ConnectButton c={{ ...c, params: { account: a.id } }} size="sm" variant="primary" word="Reconnect" />}
           {can && a.disconnect && <Button size="sm" variant="quiet" onClick={() => setLeaving(a)}>Disconnect</Button>}
         </li>
       ))}
@@ -37,7 +38,7 @@ export function SignInAccounts({ c, s, can, onChanged }: { c: Connectable; s: Si
       )}
       {can && c.id === "slack" && (
         <li>
-          <Button size="sm" variant="quiet" onClick={() => setAdding(true)}>Add a Slack workspace</Button>
+          <Button size="sm" onClick={() => setAdding(true)}>Add a Slack workspace</Button>
         </li>
       )}
       {adding && <AddWorkspace c={c} onClose={() => (setAdding(false), onChanged())} />}

@@ -1,5 +1,5 @@
 // src_slack writer (shared sources, docs/design/sources.md). Every row carries its Slack workspace (team_id). Every Socket Mode
-// event of the primary workspace (the bot's) is teed here before any of the Triage filters: bot posts kept, edits update the row
+// event of the bot's workspace (its own auth.test names it) is teed here before any of the Triage filters: bot posts kept, edits update the row
 // (the old text goes to the change log as the revision), deletes become tombstones, thread replies kept. A gap sync per connected
 // workspace, read as the owner through slack-mcp's sign-in for it (its relay, `?team=`), fills disconnects and is the only feed
 // of the other workspaces: conversations.history per channel the owner is in, plus conversations.replies for recently active
@@ -26,7 +26,7 @@ export function primaryTeam(ws: Workspaces): Team | undefined {
 
 /** A listed workspace as the team its rows are written under; throws while slack-mcp doesn't know its domain (no link is guessed). */
 export function teamOf(w: Workspace): Team {
-  if (!w.team_id || typeof w.domain !== "string" || !/^[a-z0-9-]+$/i.test(w.domain)) throw new Error(`src_slack: workspace ${w.team_id} has no known domain yet`);
+  if (!w.team_id || typeof w.domain !== "string" || !/^[a-z0-9.-]+$/i.test(w.domain)) throw new Error(`src_slack: workspace ${w.team_id} has no known domain yet`);
   return { team: w.team_id, domain: w.domain };
 }
 
@@ -162,11 +162,11 @@ export async function writeMessage(store: SourceStore, t: Table, row: Row, basel
  * domain, team-qualifies the scope rows and the change log's entity ids, drops the views for the DDL to recreate). Until
  * slack-mcp names the primary it refuses, so nothing is written under a guessed workspace. A no-op once done.
  */
-export async function migrateLegacy(store: SourceStore, ws: Workspaces): Promise<void> {
+export async function migrateLegacy(store: SourceStore, home: Team | undefined): Promise<void> {
   const legacy = await store.pool.query(`SELECT to_regclass('src_slack.message') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'src_slack' AND table_name = 'message' AND column_name = 'team_id') AS legacy`);
   if (!legacy.rows[0]?.legacy) return;
-  const p = primaryTeam(ws);
-  if (!p) throw new Error("src_slack predates workspaces and slack-mcp names no primary workspace yet: nothing is written until it does");
+  const p = home;
+  if (!p) throw new Error("src_slack predates workspaces and neither the bot nor slack-mcp names its workspace yet: nothing is written until one does");
   const host = `https://${p.domain}.slack.com/archives/`;
   const c = await store.pool.connect();
   try {
@@ -191,9 +191,9 @@ export async function migrateLegacy(store: SourceStore, ws: Workspaces): Promise
 
 const readied = new WeakSet<SourceStore>();
 /** The schema made ready once per process: a legacy one migrated (`ws` names its primary), then the DDL. */
-export async function ready(store: SourceStore, ws: Workspaces): Promise<void> {
+export async function ready(store: SourceStore, home: Team | undefined): Promise<void> {
   if (readied.has(store)) return;
-  await migrateLegacy(store, ws);
+  await migrateLegacy(store, home);
   await store.migrate(DDL);
   readied.add(store);
 }
@@ -213,7 +213,7 @@ export async function purge(store: SourceStore, team: string): Promise<void> {
  * warehouse is unreachable at most MAX_PENDING writes wait; the rest are dropped (the gap sync fills them in).
  */
 const MAX_PENDING = 5000;
-export function slackTee(store: SourceStore, log: Logger, workspaces: () => Promise<Workspaces>): (body: unknown) => void {
+export function slackTee(store: SourceStore, log: Logger, bot: () => Promise<Team | undefined>): (body: unknown) => void {
   let chain = Promise.resolve();
   let pending = 0;
   let lastWarn = 0;
@@ -227,10 +227,11 @@ export function slackTee(store: SourceStore, log: Logger, workspaces: () => Prom
       pending++;
       chain = chain
         .then(async () => {
-          const ws = await workspaces();
-          await ready(store, ws);
-          const team = primaryTeam(ws);
-          if (!team || rec(body)?.team_id !== team.team) return warn("src_slack: a live event not of the primary workspace slack-mcp names; the gap sync fills it in");
+          // The bot's own workspace (its auth.test): live rows never wait on a Slack sign-in.
+          const team = await bot();
+          if (!team) return warn("src_slack: the bot's workspace isn't known yet; the gap sync fills it in");
+          await ready(store, team);
+          if (rec(body)?.team_id !== team.team) return warn("src_slack: a live event not of the bot's workspace; the gap sync fills it in");
           const w = eventWrite(body, team);
           if (w) await writeMessage(store, w.table, w.row, false);
         })
@@ -500,10 +501,12 @@ export type Replay = { forward?: (e: SourceEvent) => Promise<void>; ownerId?: st
  * src_meta.ingest_run record (scope gap-sync for the primary, gap-sync:<team> for another), so one workspace that fails never
  * stops or fails the others. Only the primary's pass replays (`replay`).
  */
-export async function gapPass(store: SourceStore, relay: (team: string) => Api, ws: Workspaces, log: Pick<Logger, "warn" | "info" | "error">, replay: Replay = {}, purged?: (team: string) => Promise<void>, now = Date.now(), budgetMs = PASS_BUDGET_MS): Promise<void> {
+export async function gapPass(store: SourceStore, relay: (team: string) => Api, ws: Workspaces, log: Pick<Logger, "warn" | "info" | "error">, replay: Replay = {}, purged?: (team: string) => Promise<void>, now = Date.now(), budgetMs = PASS_BUDGET_MS, home: Team | undefined = undefined): Promise<void> {
+  // Rows from before several workspaces are the bot's workspace's (the primary, by design): the bot's own word, else slack-mcp's.
+  home ??= primaryTeam(ws);
   for (const team of ws.removed) {
     try {
-      await ready(store, ws);
+      await ready(store, home);
       await purge(store, team);
       await purged?.(team);
       log.info({ team }, "src_slack: a disconnected workspace's rows deleted");
@@ -516,7 +519,7 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
     const primary = w.team_id === ws.primary;
     try {
       const rows = await store.run("slack", primary ? "gap-sync" : `gap-sync:${w.team_id}`, async () => {
-        await ready(store, ws);
+        await ready(store, home);
         // Replays become the owner's events: only from the bot's own workspace, never one another sign-in made primary.
         const r = primary && ws.bot === w.team_id ? replay : {};
         return gapSync(store, relay(w.team_id), teamOf(w), now, log, budgetMs / teams.length, r.forward, r.ownerId, r.retry, r.route);
@@ -532,14 +535,14 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
  * Runs the gap pass every `everyMs` (15 minutes), one at a time, over the workspaces slack-mcp lists (`workspaces`), read as the
  * owner through its relay (`relay`). While no workspace is connected only removed ones are cleaned up.
  */
-export function startGapSync(store: SourceStore, relay: (team: string) => Api, workspaces: () => Promise<Workspaces>, log: Logger, replay: () => Replay, purged: (team: string) => Promise<void>, everyMs = 15 * 60_000): void {
+export function startGapSync(store: SourceStore, relay: (team: string) => Api, workspaces: () => Promise<Workspaces>, log: Logger, replay: () => Replay, purged: (team: string) => Promise<void>, home: () => Promise<Team | undefined> = async () => undefined, everyMs = 15 * 60_000): void {
   let warned = false;
   const tick = async () => {
     try {
       const ws = await workspaces();
       if (!ws.workspaces.length && !warned) log.warn("Slack isn't connected; src_slack gets nothing until Connect");
       warned = !ws.workspaces.length;
-      await gapPass(store, relay, ws, log, replay(), purged);
+      await gapPass(store, relay, ws, log, replay(), purged, Date.now(), PASS_BUDGET_MS, await home());
     } catch (err) {
       log.warn({ err: String(err).slice(0, 300) }, "src_slack gap sync failed");
     }

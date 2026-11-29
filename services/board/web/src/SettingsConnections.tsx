@@ -128,7 +128,8 @@ function ConnectionTile({ r, v, can, connect: asked, onAsked, onRefresh }: { r: 
         {v.reason}
       </Tile>
       {asked && (r.google ? <GoogleConnect account={asked.account} error={asked.error} redo={asked.redo} onClose={onAsked} /> : <ConnectDialog c={{ ...c, params: { ...(asked.account ? { account: asked.account } : {}), ...(asked.clientId ? { client_id: asked.clientId } : {}) } }} error={asked.error} onClose={onAsked} />)}
-      <Dialog open={open} onClose={() => setOpen(false)} title={displayName(r.name)} wide actions={connect ?? again}>
+      {/* A sign-in that lists its accounts acts on each one in its row: no footer action that leaves the account unsaid. */}
+      <Dialog open={open} onClose={() => setOpen(false)} title={displayName(r.name)} wide actions={r.signIn?.accounts?.length ? undefined : connect ?? again}>
         <div className="st-conn">
           <p className="st-conn-state">
             {status} <span>{v.reason}</span>
