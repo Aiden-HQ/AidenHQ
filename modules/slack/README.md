@@ -63,7 +63,8 @@ summon path). slack-live is the Slack side of the contract:
   again. Writes go to one workspace, never several, and must name it with `workspace`: a filed approval then lands where the owner
   saw it even if the primary moved since. Reads such as
   `slack_search_public`, `slack_read_channel`, `slack_read_thread`; write
-  `slack_send_message_draft`; destructive (reviewed, named grants only) `slack_send_message`, `slack_schedule_message`,
+  `slack_send_message_draft` (needs the `chat:write` user scope: without it a call asks the owner for the scope, rather than
+  saying Slack doesn't offer the tool); destructive (reviewed, named grants only) `slack_send_message`, `slack_schedule_message`,
   `slack_add_reaction`, `slack_create_canvas` and others.
 - `slack_live` (advanced): read `slack_owner` (the paired account, else the sign-in's), `slack_channel_context`; write `slack_post` and
   `channel_memory`, granted per agent.

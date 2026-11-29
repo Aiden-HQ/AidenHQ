@@ -13,6 +13,7 @@ import type { Logger } from "pino";
 import { needsOwner, signedIn } from "./vendor/needs.js";
 import { AuthError, oauth, SignInError, type Auth, type AuthStatus, type OAuthOptions, type SignInFlow, type StoredToken, type TokenStore } from "./vendor/oauth.js";
 import { createVendorProxy, type Hooks, type VendorProxy } from "./vendor/proxy.js";
+import { SUMMON_SCOPES, TOOL_SCOPES } from "./slack.js";
 
 export interface Workspace extends StoredToken {
   team_id: string;
@@ -360,6 +361,23 @@ export function workspaces(o: WorkspacesOptions) {
   }
 
   async function one(id: string, name: string, args: Record<string, unknown>, readOnly: boolean): Promise<CallToolResult> {
+    // A write this workspace's session doesn't list is a tool Slack withholds from the sign-in's scopes, not one it lacks: the
+    // kernel already declared, granted and recorded it, so answer with the scope the owner adds (needs.ts), never the vendor's
+    // "Slack doesn't offer". A tool with no mapped scope gets a refusal naming the missing capability. Reads are the kernel's to
+    // check, and a session that couldn't list its tools is asked upstream (a genuine error there still comes back as one).
+    if (!readOnly && (await advertises(id, name, false)) === false) {
+      const scope = TOOL_SCOPES[name];
+      if (scope) {
+        return needsOwner({
+          cause: "scope",
+          scope,
+          account: id,
+          // The advanced tier pre-selects only chat:write and reactions:write (SUMMON_SCOPES): it is the alternative just for those.
+          detail: `The Slack sign-in for ${label(id)} is missing ${scope}, so Slack doesn't serve ${name}; add ${scope} to the app's User Token Scopes and Connect again${SUMMON_SCOPES.includes(scope) ? ", or connect with the advanced tier, which includes it" : ""}.`,
+        });
+      }
+      if (!scope) return refusal(`Slack (${label(id)}) doesn't serve ${name} for this sign-in: its user token scopes don't grant the capability ${name} needs; add that scope to the app's User Token Scopes and Connect again.`);
+    }
     try {
       const r = await team(id).proxy.call(name, args, readOnly);
       return r.isError ? r : signedIn(r, id);
