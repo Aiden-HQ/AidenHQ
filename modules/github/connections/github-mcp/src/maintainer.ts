@@ -18,8 +18,6 @@ const PERMISSION_TTL_MS = 60_000;
 const TREE_CAP = 5000;
 const TREE_DEPTH = 20;
 const FILE_CAP = 256 * 1024;
-// The open PRs one pr_list reads in full (each human PR costs a handful of reads): the rest wait for a later look.
-const PR_CAP = 100;
 
 // A close's note must cite a PR in a linkable form (owner/name#number or its full /pull/ URL): a bare
 // "PR #12" reads as no citation at all, so the issue looks closed without one. The word PR standing on its own is the
@@ -352,14 +350,16 @@ export class Maintainer {
   }
 
   /**
-   * A repo's open pull requests (newest first, at most PR_CAP), each with who wrote it (bot, the fleet, or a human) and, for a
+   * A repo's open pull requests (all of them: a repo with more than PAGE_CAP pages of open PRs is an error, never a partial list), each with who wrote it (bot, the fleet, or a human) and, for a
    * human's, the author's latest activity and what is waiting on them. Titles and bodies are a stranger's words and are not
    * returned. Ship's quiet-PR read (prRepos) is its only caller: `slug` is one of the repos it asked for, already checked.
    */
   private async prList(slug: string): Promise<{ repo: string; prs: MaintainerPr[] }> {
     const [owner, name] = slug.split("/") as [string, string];
     const r = { repo: slug, owner, name } as MaintainedRepo;
-    const listed = (await this.readAll(r, "/pulls?state=open&sort=created&direction=desc")).slice(0, PR_CAP);
+    const listed = await this.readAll(r, "/pulls?state=open&sort=created&direction=desc");
+    // A partial list would read as closed PRs to Ship (it forgets a nudged PR missing from the list): fail the repo's read instead.
+    if (listed.length >= PAGE_CAP * 100) throw new Error(`${slug} has more than ${PAGE_CAP * 100} open PRs; not read`);
     const prs: MaintainerPr[] = [];
     for (const p of listed) {
       const login = String(p.user?.login ?? "");
