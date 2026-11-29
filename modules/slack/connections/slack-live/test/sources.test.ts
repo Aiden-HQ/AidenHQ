@@ -84,9 +84,11 @@ describe("src_slack", () => {
       if (method === "conversations.replies") return { ok: true, messages: replies.filter((m) => !p.oldest || m.ts === parent || Number(m.ts) > Number(p.oldest)) };
       return { ok: true, members: [], messages: [] };
     };
-    // The baseline pass stores the parent; the thread was quiet then, so nothing of the reply existed yet.
+    // The baseline pass stores the parent; the thread was quiet then, so nothing of the reply existed yet (no threads row for it:
+    // the sweep must not wait for one, or a first reply to a quiet parent is never found).
     await gapSync(store, api, A, now - 30 * 86_400_000);
     expect(writes.some((w) => w.row.ts === parent)).toBe(true);
+    expect(writes.some((w) => w.table === "threads")).toBe(false);
     writes.length = 0;
     scopes.set("T1:channel:C1", { baselined: true, cursor: parent, syncedAt: 0 });
     // A later polled pass (no `forward`: no live feed) reads the week again on the reconcile and lists the stored parent's thread.

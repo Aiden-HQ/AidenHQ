@@ -131,9 +131,10 @@ it("searches every workspace, keeps the one that failed in the answer, and reads
   ]);
   // Only Acme answered: the answer proves Acme's sign-in, not Example's.
   expect(found._meta?.[SIGNED_IN]).toBe("TACME");
-  // The merged cursor continues only the workspace that had more.
+  // The merged cursor continues the workspace that had more, and keeps the one that errored where it was ("" is its first page,
+  // so it is asked from the start again): a failing workspace is never dropped from the search.
   const more = JSON.parse(Buffer.from(body.next_cursor.slice(4), "base64url").toString());
-  expect(more).toEqual({ TACME: "PAGE2" });
+  expect(more).toEqual({ TACME: "PAGE2", TEXAMPLE: "" });
 
   const read = await w.call("slack_read_channel", { channel_id: "C1", workspace: "TEXAMPLE" }, false);
   expect(JSON.parse((read.content[0] as { text: string }).text)).toEqual({ read_by: "TEXAMPLE", args: { channel_id: "C1" } });
@@ -176,7 +177,7 @@ it("keeps a filed write's workspace fixed, resumes a cut page with the workspace
   // A write filed for review is replayed with the arguments it was filed with: it names its workspace, so a later primary never moves it.
   const unnamed = await w.call("slack_send_message", { channel_id: "C1", text: "hi" }, false);
   expect(unnamed.isError).toBe(true);
-  expect((unnamed.content[0] as { text: string }).text).toContain("name the one this write is for");
+  expect((unnamed.content[0] as { text: string }).text).toContain("A Slack write names the workspace it is for");
   // A merged search's cursor continued with `workspace` is that workspace's cursor, not a proxy one.
   const merged = `ws1:${Buffer.from(JSON.stringify({ TACME: "PAGE2" })).toString("base64url")}`;
   const page = await w.call("slack_search_public", { query: "hello", workspace: "TACME", cursor: merged }, false);

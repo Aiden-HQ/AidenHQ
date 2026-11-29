@@ -165,15 +165,18 @@ async function legacyStore(store: SourceStore): Promise<boolean> {
 /** The scope row that keeps the legacy store's own workspace: written the first time one is verified, so a later primary never
  * labels rows that belong to a workspace since disconnected (a purge that couldn't migrate first, then a new primary). */
 const LEGACY_HOME = "legacy-team";
-export async function rememberLegacy(store: SourceStore, home: Team | undefined): Promise<void> {
+/** The legacy store's workspace: its id always, and its address once one is known (a workspace disconnected before it was read has
+ * no address here, and its rows keep the links they were written with). */
+export type LegacyHome = { team: string; domain?: string };
+export async function rememberLegacy(store: SourceStore, home: LegacyHome | undefined): Promise<void> {
   if (!home) return;
   if (!(await store.scope(LEGACY_HOME)).cursor) await store.saveScope(LEGACY_HOME, JSON.stringify(home), true);
 }
 /** The workspace the legacy rows belong to: the one first verified, or `home` while none is kept. */
-async function legacyHome(store: SourceStore, home: Team | undefined): Promise<Team | undefined> {
+async function legacyHome(store: SourceStore, home: LegacyHome | undefined): Promise<LegacyHome | undefined> {
   const kept = (await store.scope(LEGACY_HOME)).cursor;
   if (kept) {
-    try { return JSON.parse(kept) as Team; } catch { /* an unreadable marker names nothing */ }
+    try { return JSON.parse(kept) as LegacyHome; } catch { /* an unreadable marker names nothing */ }
   }
   return home;
 }
@@ -185,11 +188,13 @@ async function legacyHome(store: SourceStore, home: Team | undefined): Promise<T
  * workspace is verified (`kept`, the one first seen, else `home`) it refuses, so nothing is written under a guessed workspace.
  * A no-op once done.
  */
-export async function migrateLegacy(store: SourceStore, home: Team | undefined, kept?: Team | undefined): Promise<void> {
+export async function migrateLegacy(store: SourceStore, home: LegacyHome | undefined, kept?: LegacyHome | undefined): Promise<void> {
   if (!(await legacyStore(store))) return;
   const p = kept ?? home;
   if (!p) throw new Error("src_slack predates workspaces and neither the bot nor slack-mcp names its workspace yet: nothing is written until one does");
-  const host = `https://${p.domain}.slack.com/archives/`;
+  // A workspace disconnected before its address was read has none: its rows keep the links they were written with rather than a
+  // guessed domain (the purge still finds them by team id).
+  const host = p.domain ? `https://${p.domain}.slack.com/archives/` : undefined;
   const c = await store.pool.connect();
   try {
     await c.query("BEGIN");
@@ -197,11 +202,11 @@ export async function migrateLegacy(store: SourceStore, home: Team | undefined, 
     for (const v of ["threads", "changes", "messages"]) await c.query(`DROP VIEW IF EXISTS src_slack.${v}`);
     for (const t of [MESSAGE, CHANNEL, USERS]) {
       await c.query(`ALTER TABLE src_slack.${t.name} ADD COLUMN team_id text`);
-      await c.query(`UPDATE src_slack.${t.name} SET team_id = $1${t === MESSAGE ? ", permalink = replace(permalink, 'https://slack.com/archives/', $2)" : ""}`, t === MESSAGE ? [p.team, host] : [p.team]);
+      await c.query(`UPDATE src_slack.${t.name} SET team_id = $1${t === MESSAGE && host ? ", permalink = replace(permalink, 'https://slack.com/archives/', $2)" : ""}`, t === MESSAGE && host ? [p.team, host] : [p.team]);
       await c.query(`ALTER TABLE src_slack.${t.name} ALTER COLUMN team_id SET NOT NULL, DROP CONSTRAINT ${t.name}_pkey, ADD PRIMARY KEY (${t.key.join(", ")})`);
     }
     await c.query(`UPDATE src_slack.scope SET scope = $1 || ':' || scope`, [p.team]);
-    await c.query(`UPDATE src_slack.change SET entity_id = $1 || '/' || entity_id, url = replace(url, 'https://slack.com/archives/', $2)`, [p.team, host]);
+    await c.query(`UPDATE src_slack.change SET entity_id = $1 || '/' || entity_id${host ? ", url = replace(url, 'https://slack.com/archives/', $2)" : ""}`, host ? [p.team, host] : [p.team]);
     await c.query("COMMIT");
   } catch (err) {
     await c.query("ROLLBACK").catch(() => undefined);
@@ -213,7 +218,7 @@ export async function migrateLegacy(store: SourceStore, home: Team | undefined, 
 
 const readied = new WeakSet<SourceStore>();
 /** The schema made ready once per process: a legacy one migrated (to the workspace first verified, else `home`), then the DDL. */
-export async function ready(store: SourceStore, home: Team | undefined): Promise<void> {
+export async function ready(store: SourceStore, home: LegacyHome | undefined): Promise<void> {
   if (readied.has(store)) return;
   // A legacy store keeps its own workspace (its scope table is already there) before the migration relabels its rows with it. A fresh
   // store gets the schema first, then the same mark, which is what keeps its home stable across a later primary.
@@ -502,8 +507,9 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     // the window would never name a thread. On the weekly reconcile a bounded, rotating slice of the channel's stored parents is
     // checked too, so such a reply lands within a cycle or two (each read names the week as its `oldest`, so it stays small).
     if (reconcile && !forward) {
-      // Only a parent that has replies can have a new one; from the newest back, so a busy channel's recent threads are covered first.
-      const parents = (await store.pool.query(`SELECT ts FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND (thread_ts IS NULL OR thread_ts = ts) AND EXISTS (SELECT 1 FROM src_slack.threads t WHERE t.team_id = $1 AND t.channel_id = $2 AND t.thread_ts = src_slack.message.ts) ORDER BY ts DESC LIMIT $3`, [T, id, THREAD_WATCH])).rows.map((r) => String(r.ts));
+      // Every stored root is checked, not only one with a reply already stored: the first reply to a parent that was quiet when it was
+      // read is exactly what history's cursor never names. From the newest back, so a busy channel's recent parents are covered first.
+      const parents = (await store.pool.query(`SELECT ts FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND (thread_ts IS NULL OR thread_ts = ts) AND NOT deleted ORDER BY ts DESC LIMIT $3`, [T, id, THREAD_WATCH])).rows.map((r) => String(r.ts));
       if (parents.length) {
         const sweepKey = `${scope}:sweep`;
         const n = Math.min(THREAD_SWEEP, parents.length);
@@ -558,12 +564,19 @@ export type Replay = { forward?: (e: SourceEvent) => Promise<void>; ownerId?: st
  * stops or fails the others. Only the primary's pass replays (`replay`).
  */
 export async function gapPass(store: SourceStore, relay: (team: string) => Api, ws: Workspaces, log: Pick<Logger, "warn" | "info" | "error">, replay: Replay = {}, purged?: (team: string) => Promise<void>, now = Date.now(), budgetMs = PASS_BUDGET_MS): Promise<void> {
-  // Rows from before several workspaces are the primary's (the workspace the old sign-in read).
-  let home: Team | undefined;
+  // Rows from before several workspaces are the primary's (the workspace the old sign-in read); a store that has never migrated
+  // keeps that workspace as it is first named, so a later primary never relabels those rows.
+  let home: LegacyHome | undefined;
   try {
     home = primaryTeam(ws);
   } catch {
     /* its domain isn't known yet: only a store still to migrate waits for it */
+  }
+  // A legacy store whose only known workspace was disconnected, with no connected one naming a home: its rows are that removed
+  // workspace's, so its purge may still prepare and delete them (no address is known, so their links stay as written).
+  if (!isReady(store) && (await legacyStore(store))) {
+    const kept = await legacyHome(store, undefined);
+    if (!kept && !home && ws.removed.length) home = { team: ws.removed[0]! };
   }
   for (const team of ws.removed) {
     try {

@@ -467,5 +467,7 @@ if (appToken && cfg.botToken) { void listen(); listenRetry = setInterval(() => v
 else log.warn("SLACK_APP_TOKEN or SLACK_BOT_TOKEN not set; not listening to Slack");
 // The bot's own user id (so a mention of it is known) and the agents' own apps, checked and started on a timer. Without the bot the
 // whole instance may still hold a sign-in (basic mode), so its workspace's bot flag is cleared by the same check.
-if (relayKey) { retryIdentity(); setInterval(retryIdentity, 30_000).unref(); }
+// The identity load (auth.test) runs whether or not slack-mcp can be told: the reach and app checks that read botIdentity need it
+// even with no relay key (basic mode), so the timer is the bot's, and only telling slack-mcp waits for the key.
+if (cfg.botToken) { retryIdentity(); setInterval(retryIdentity, 30_000).unref(); }
 agentApps.run();

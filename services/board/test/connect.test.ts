@@ -41,7 +41,7 @@ const multi = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: stri
 // filter follows the app in place for the primary, never a workspace signing in with its own app.
 const scopes = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL) => {
   const path = new URL(String(u)).pathname;
-  if (path === "/auth/status") return Response.json({ state: "missing", configured: true, since: "2026-11-18T00:00:00Z" });
+  if (path === "/auth/status") return Response.json({ state: "missing", configured: true, since: "2026-11-18T00:00:00Z", accounts: [{ id: "T1", label: "One", state: "ok", primary: true, scope: "read:things write:things" }, { id: "T2", label: "Two", state: "ok" }] });
   if (path === "/auth/scopes") return Response.json({ supported: ["read:things", "write:things"], recommended: ["read:things"] });
   return Response.json({}, { status: 404 });
 }) as typeof fetch);
@@ -140,6 +140,8 @@ it("applies an organisation app's read-only limits to the app a sign-in targets,
     expect(JSON.parse(await view("/api/sign-ins/scope")).scopes).toBeNull();
     // A workspace with its own app: its app governs its scopes, so the write is offered.
     expect(JSON.parse(await view("/api/sign-ins/scope?account=T2")).scopes).toEqual({ supported: ["read:things", "write:things"], recommended: ["read:things"] });
+    // The primary account is the organisation app's own sign-in: its read-only limit still holds when it is reconnected by name.
+    expect(JSON.parse(await view("/api/sign-ins/scope?account=T1")).scopes).toBeNull();
   } finally {
     void org.close();
   }

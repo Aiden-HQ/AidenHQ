@@ -59,7 +59,9 @@ summon path). slack-live is the Slack side of the contract:
 - `slack`: every tool takes an optional `workspace` (a team id; default the primary). The four searches
   (`slack_search_public`, `slack_search_public_and_private`, `slack_search_channels`, `slack_search_users`) run in every
   workspace when it is left out, each result block naming its workspace, with one cursor for the next page of all of them;
-  a workspace that failed is named with its error. Writes go to one workspace, never several. Reads such as
+  a workspace that failed is named with its error, and one that errored keeps its place in the cursor, so paging on asks it
+  again. Writes go to one workspace, never several, and must name it with `workspace`: a filed approval then lands where the owner
+  saw it even if the primary moved since. Reads such as
   `slack_search_public`, `slack_read_channel`, `slack_read_thread`; write
   `slack_send_message_draft`; destructive (reviewed, named grants only) `slack_send_message`, `slack_schedule_message`,
   `slack_add_reaction`, `slack_create_canvas` and others.
@@ -101,4 +103,5 @@ In the default bundle. Until you connect, a banner says the agents can't read Sl
 signed in without a bot, Settings, Connections shows Slack live as needing you: Slack triage and 📌 tasks need the bot.
 src_slack's gap sync reads as you, in every connected workspace, through slack-mcp's relay of the sign-ins
 (`slack_relay_key`); slack-live never holds your user tokens. An instance from before several workspaces moves its one
-sign-in into `workspaces.json` on start, as the primary.
+sign-in into `workspaces.json` on start, as the primary, and relabels its existing `src_slack` rows with that workspace once
+(the first workspace verified, kept even if a later primary moves, so the rows stay with the workspace they came from).

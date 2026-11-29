@@ -375,8 +375,12 @@ export function workspaces(o: WorkspacesOptions) {
       try { cursors = JSON.parse(Buffer.from(args.cursor.slice(CURSOR.length), "base64url").toString("utf8")) as Record<string, string>; } catch { return refusal("That cursor isn't one this search gave."); }
     }
     const ids = cursors ? Object.keys(cursors).filter((t) => ws.get(t)) : ws.teams();
+    // The page each workspace was reading: kept in the merged cursor it hands back, so a page that failed is retried as the page
+    // it was, not dropped (a workspace whose answer errored keeps its own cursor and is asked it again next time).
+    const asked: Record<string, string | undefined> = cursors ?? {};
     const answers = await Promise.all(ids.map(async (id) => {
-      const call = one(id, name, { ...args, ...(cursors ? { cursor: cursors[id] } : {}) }, readOnly);
+      const from = cursors?.[id];
+      const call = one(id, name, { ...args, ...(from ? { cursor: from } : {}) }, readOnly);
       const timeout = new Promise<CallToolResult>((r) => setTimeout(() => r(refusal(`Slack (${label(id)}) didn't answer within ${FAN_OUT_MS / 1000} s`)), FAN_OUT_MS).unref());
       return { id, r: await Promise.race([call, timeout]) };
     }));
@@ -390,11 +394,20 @@ export function workspaces(o: WorkspacesOptions) {
     const next: Record<string, string> = {};
     const out = answers.map(({ id, r }) => {
       const workspace = { team_id: id, name: label(id) };
-      if (r.isError) return { workspace, error: textOf(r).slice(0, 300) };
+      // A workspace that errored (or timed out) keeps the page it was reading in the merged cursor, so paging on asks it that page
+      // again: its remaining results are never dropped from the search.
+      if (r.isError) {
+        // Kept where it was: the page it was reading, or the start ("" names its first page) when it failed on that one, so
+        // the next continuation asks it again instead of leaving its results out of the search.
+        next[id] = asked[id] ?? "";
+        return { workspace, error: textOf(r).slice(0, 300) };
+      }
       const page = searchPage(r);
       if (page.next_cursor) next[id] = page.next_cursor;
-      // A page longer than its share is cut; the same search with `workspace` reads that workspace's page whole.
-      return { workspace, results: page.results.length > share ? `${page.results.slice(0, share)}… (cut: repeat this search with workspace "${id}" for this page in full)` : page.results };
+      // A page longer than its share is cut: the way to read it whole is this same page, asked with the cursor that produced it
+      // (none on the first page), not the next page's cursor, which would skip what was cut.
+      const back = asked[id] ? ` and cursor "${asked[id]}"` : "";
+      return { workspace, results: page.results.length > share ? `${page.results.slice(0, share)}… (cut: repeat this search with workspace "${id}"${back} for this page in full)` : page.results };
     });
     const body = {
       workspaces: out,
@@ -415,8 +428,9 @@ export function workspaces(o: WorkspacesOptions) {
     if (!id) return needsOwner({ cause: "not_connected", detail: "Slack isn't connected: the owner signs in from the board." });
     if (!ws.get(id)) return refusal(`No connected Slack workspace is ${id}. Connected: ${ws.teams().map((t) => `${label(t)} (${t})`).join(", ")}.`);
     // A write filed for review is replayed with the arguments it was filed with, and the default workspace can change before it is
-    // approved: it names one here, so the approved write lands where the owner saw it (several connected: never the moving default).
-    if (!readOnly && workspace === undefined && ws.teams().length > 1 && !o.reads.includes(name)) return refusal(`Several Slack workspaces are connected: name the one this write is for with \`workspace\` (a team id). Connected: ${ws.teams().map((t) => `${label(t)} (${t})`).join(", ")}.`);
+    // approved (the sole one disconnected, another connected and made primary): it names its workspace here, so the approved write
+    // lands where the owner saw it, whatever is primary then. Hence every write names one, even with a single workspace connected.
+    if (!readOnly && workspace === undefined && !o.reads.includes(name)) return refusal(`A Slack write names the workspace it is for with \`workspace\` (a team id), so its approval can't move to another workspace. Connected: ${ws.teams().map((t) => `${label(t)} (${t})`).join(", ")}.`);
     // A merged search's cursor continued with `workspace` (a page that was cut) is that workspace's own cursor, not a proxy one.
     const merged = typeof args.cursor === "string" && args.cursor.startsWith(CURSOR);
     let cursor = args.cursor;

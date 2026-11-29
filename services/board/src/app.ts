@@ -1793,7 +1793,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // The chosen organisation's app for this module grants reads only: its writes aren't offered (Slack would refuse them). That is
         // the app in place for the primary sign-in; a workspace or app signed in here with its own app is governed by that one.
         const module = opts.setupFlows?.flows.find((f) => f.signin === s.id)?.module;
-        const governed = !which.account && !which.client_id;
+        // The organisation app governs the sign-in with no target and the primary account (that app is its own); a secondary
+        // workspace, or an app named by client_id, has its own app, so the organisation's read-only limit doesn't apply to it.
+        const governed = !which.client_id && (!which.account || status?.accounts?.find((a) => a.id === which.account)?.primary === true);
         const offer = offered && module && governed && appliedOrganisation(module)?.read_only?.includes(module) ? { supported: offered.recommended, recommended: offered.recommended } : offered;
         // Signed in: the picker opens on what the token grants now, not on the recommended set.
         const held = which.client_id ? "" : which.account ? (status?.accounts?.find((a) => a.id === which.account)?.scope ?? "") : (status?.scope ?? "");
