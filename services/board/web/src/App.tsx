@@ -159,7 +159,7 @@ export function redirectOld(h: string): string | null {
   if (path === "agents" || path === "settings/agents") return "team/agents";
   const agent = /^agents\/([a-z0-9-]+)(?:\/([a-z]+))?$/.exec(path);
   if (agent) return agent[2] === "chats" ? `team/${agent[1]}` : `team/agents/${agent[1]}${agent[2] ? `/${agent[2]}` : ""}`;
-  if (path === "modules" || path === "settings/modules") return "team/modules";
+  if (path === "modules") return "team/modules";
   if (path.startsWith("modules/")) return `team/${path}`;
   if (path.startsWith("fleet/") && path !== "fleet/library") return `team/m/${path.slice(6)}${q}`;
   if (path === "reviews" || path.startsWith("reviews/")) return `team/m/code-review${path.slice(7)}${q}`;

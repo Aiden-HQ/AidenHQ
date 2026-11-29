@@ -243,7 +243,10 @@ button.st-row-hit:hover { background: var(--hover); }
 .st-numfield { display: flex; align-items: center; gap: 6px; min-width: 0; width: 100%; }
 .st-prefix { color: var(--muted); }
 .st-readonly { color: var(--muted); font-size: var(--text-base); text-align: right; overflow-wrap: anywhere; }
+.st-banner-actions { display: inline-flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.st-banner-actions > a:not(.btn) { color: inherit; }
 .st-versions { display: grid; justify-items: end; gap: 2px; font-size: var(--text-base); text-align: right; }
+.st-shell.phone .st-versions { justify-items: start; text-align: left; }
 .muted { color: var(--muted); }
 
 .st-order { display: grid; gap: 8px; }

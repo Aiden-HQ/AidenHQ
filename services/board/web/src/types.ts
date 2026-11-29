@@ -856,12 +856,14 @@ export interface SettingsData {
 }
 export interface UpdatesData {
   current: { name: string; product: string } | null;
+  /** What this server runs (the newest good apply generation); `why` is set only when that isn't `current`, the pin on main. */
+  running: { name: string | null; product: string; generation: number; why: string | null } | null;
   auto: boolean | null;
   timezone: string | null;
   checkedAt: string | null;
   available: { name: string; notes: string[]; compare: string } | null;
   error: string | null;
-  last: { release: string; outcome: "installed" | "failed"; why?: string; at: string; by: string } | null;
+  last: { release: string; outcome: "installed" | "failed"; why?: string; at: string; by: string; task?: string } | null;
 }
 
 // Lane D: the pin change (lane A's schema, settings-change.ts).

@@ -148,12 +148,14 @@ export interface Sources {
 /** What the release updater recorded (kernel/src/updates.ts writeState), as the board shows it. Display only. */
 export interface UpdatesView {
   current: { name: string; product: string } | null;
+  /** What this server runs (the newest good apply generation); `why` is set only when that isn't `current`, the pin on main. */
+  running: { name: string | null; product: string; generation: number; why: string | null } | null;
   auto: boolean | null;
   timezone: string | null;
   checkedAt: string | null;
   available: { name: string; notes: string[]; compare: string } | null;
   error: string | null;
-  last: { release: string; outcome: "installed" | "failed"; why?: string; at: string; by: string } | null;
+  last: { release: string; outcome: "installed" | "failed"; why?: string; at: string; by: string; task?: string } | null;
 }
 
 /** The updater's display copy; null when there is none (a hand-pinned instance, or an older deploy). */

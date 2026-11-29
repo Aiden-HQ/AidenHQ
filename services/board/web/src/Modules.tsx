@@ -1,5 +1,5 @@
-// The Modules page (#/team/modules): the installed modules as tiles, one search over them, and Marketplaces (where modules
-// come from) one click away. What else can be added is the Library's (Library.tsx).
+// The Modules page (#/team/modules, and the same list on Settings > Modules): the installed modules as tiles, one search over
+// them, and Marketplaces (where modules come from) one click away. What else can be added is the Library's (Library.tsx).
 import { useEffect, useMemo, useState } from "react";
 import { SignInRequired, api } from "./api";
 import { Marketplaces } from "./Marketplaces";
@@ -18,23 +18,28 @@ import "./settings.css";
 import "./modules.css";
 
 export function ModulesView({ onSignIn, can }: { onSignIn: () => void; can: Can }) {
-  const [markets, setMarkets] = useState(false);
   return (
     <ChangesScope onSignIn={onSignIn}>
       {/* A page with its own main landmark (off the board, App.tsx's <main> is hidden); .mods keeps its gutters and scroll. */}
       <main className="mods page wide">
-        {markets ? (
-          <>
-            <PageHeader crumb={<><a href="#/team/modules" onClick={(e) => (e.preventDefault(), setMarkets(false))}>Modules</a> / Marketplaces</>} title="Marketplaces" sub="Where modules come from, each held at a commit at least 7 days old. Updating one moves every module it holds." />
-            <div className="mods-markets">
-              <Marketplaces onSignIn={onSignIn} />
-            </div>
-          </>
-        ) : (
-          <ModulesList onSignIn={onSignIn} onMarkets={() => setMarkets(true)} can={can} />
-        )}
+        <ModulesPanel onSignIn={onSignIn} can={can} />
       </main>
     </ChangesScope>
+  );
+}
+
+/** The installed modules, or their Marketplaces: Team > Modules and Settings > Modules (inside its own changes scope) show this one panel. */
+export function ModulesPanel({ onSignIn, can }: { onSignIn: () => void; can: Can }) {
+  const [markets, setMarkets] = useState(false);
+  return markets ? (
+    <>
+      <PageHeader crumb={<><a href="#/team/modules" onClick={(e) => (e.preventDefault(), setMarkets(false))}>Modules</a> / Marketplaces</>} title="Marketplaces" sub="Where modules come from, each held at a commit at least 7 days old. Updating one moves every module it holds." />
+      <div className="mods-markets">
+        <Marketplaces onSignIn={onSignIn} />
+      </div>
+    </>
+  ) : (
+    <ModulesList onSignIn={onSignIn} onMarkets={() => setMarkets(true)} can={can} />
   );
 }
 
@@ -60,7 +65,7 @@ function ModulesList({ onSignIn, onMarkets, can }: { onSignIn: () => void; onMar
   const needle = q.trim().toLowerCase();
   const match = (m: ModuleRow) => !needle || `${m.name} ${m.description} ${m.marketplace} ${m.agents.join(" ")} ${m.connections.join(" ")}`.toLowerCase().includes(needle);
   // What needs you first, then what you chose, then what they need, the core last.
-  const rank = (m: ModuleRow) => (advisoryOf.has(m.name) || needsSetup.has(m.name) || needsConnect.has(m.name) ? 0 : m.state === "on" ? 1 : m.state === "dependency" ? 2 : 3);
+  const rank = (m: ModuleRow) => (advisoryOf.has(m.name) || needsSetup.has(m.name) || needsPairing.has(m.name) || needsConnect.has(m.name) ? 0 : m.state === "on" ? 1 : m.state === "dependency" ? 2 : 3);
   const installed = (mods ?? []).filter((m) => m.state !== "off").sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
   const shown = installed.filter(match);
 
