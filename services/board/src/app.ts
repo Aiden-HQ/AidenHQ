@@ -2686,8 +2686,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         if (update.note !== undefined && (!handOff || update.assignee === "me")) throw new HttpError(400, "a note goes with a task handed to an agent");
         const patch = paperclipUpdate(issue, update, ctx);
         // The kernel's wake scan files "handed to you" only for a todo (or in-progress) task: a parked one starts when handed over.
-        // (A task still blocked by an open dependency may be refused by Paperclip: that fails loudly with its reason.)
-        if (handOff && update.assignee !== "me" && ["backlog", "blocked", "in_review"].includes(issue.status)) patch.status ??= "todo";
+        // A task still blocked by an open dependency stays blocked: the kernel's unblock path wakes its new holder when that closes.
+        const open = (issue.blockedBy ?? []).some((b) => !["done", "cancelled"].includes(b.status));
+        if (handOff && update.assignee !== "me" && ["backlog", "blocked", "in_review"].includes(issue.status) && !open) patch.status ??= "todo";
         if (Object.keys(patch).length) await pc.updateIssue(issue.id, patch);
         log.info({ issue: issue.identifier, fields: Object.keys(patch) }, "task updated");
         if (handOff) {

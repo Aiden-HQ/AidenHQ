@@ -233,7 +233,7 @@ them, see "Kept" below).
   agent, or reassigning a **Working** task, goes through a confirm step first (an optional note; the Working one warns that the run stops and the new agent gets the
   instructions plus the previous agent's notes); every other pick applies at once. All of them end in a toast with **Undo**, which hands the task back through the same
   call. A done or cancelled task has no control. The write is `PATCH /api/issues/<id>` with `assignee` (`me` or an agent id) and an optional `note`: the board moves the
-  task (back to you: on top of Today), a parked task (backlog, blocked, in review) becomes todo so the kernel's wake scan files "handed to you" for the new agent,
+  task (back to you: on top of Today), a parked task (backlog, blocked with no open dependency, in review) becomes todo so the kernel's wake scan files "handed to you" for the new agent,
   the previous agent's live run is stopped through the kernel's job stop, and the note is posted after the move as the owner's comment. `POST /api/issues/<id>/handover`
   is a different thing (a crew part of the task passed to another agent, on the task page).
 - **Layout** (List | Board, in the tool row on Mine and Delegated; each tab keeps its own choice per browser): Delegated opens as a board, Mine as a list. Mine's board
