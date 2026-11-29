@@ -255,7 +255,7 @@ export async function productBump(from: string | undefined, to: string | undefin
 
 /** What an apply plan returns to writes.ts (its executor@1 plan's shape, planned by the kernel itself). */
 export type ApplyPlan = {
-  args: { repo: string; branch: string; sha: string; files: string[]; authority?: string[]; release?: string };
+  args: { repo: string; branch: string; sha: string; files: string[]; authority?: string[]; release?: string; reapply?: boolean };
   /** A raise above the kind's floor (writes.ts): the owner's own card for the identity an agent signs in as. */
   raise?: Raise;
   targets: { diff: string; content: string }; card: Record<string, string>;
@@ -339,7 +339,9 @@ export function createApplyPlanner(h: {
     return verified === headText;
   }
   return async function plan({ args, requester, task, workspace }: { args: unknown; requester?: Requester; task?: string; workspace?: string }): Promise<ApplyPlan> {
-    const a = (args ?? {}) as { repo?: unknown; branch?: unknown; sha?: unknown };
+    const a = (args ?? {}) as { repo?: unknown; branch?: unknown; sha?: unknown; reapply?: unknown };
+    const reapply = a.reapply === true;
+    if (reapply && (requester?.kind !== UPDATER.kind || requester.name !== UPDATER.name)) throw new Refused("reapply is only the updater's same-pin move");
     if (typeof a.repo !== "string" || typeof a.branch !== "string" || typeof a.sha !== "string") throw new Refused("name the commit to apply: {repo, branch, sha}");
     // The configured instance repo, never the requester's spelling of it: what is read and landed.
     const repo = h.instanceRepo();
@@ -348,7 +350,8 @@ export function createApplyPlanner(h: {
     // A job's commit is read from its task's workspace (the job's own, never the requester's words); a module's from the code host's copy.
     const src: Source = { repo, branch: a.branch, sha: a.sha, ...(workspace ? { workspace } : {}) };
     const c = await h.read(src);
-    if (!c.files.length) throw new Refused("the commit changes nothing against the instance's main");
+    // The updater's same-pin re-apply is an empty commit on the instance's main by design; any other empty commit is refused.
+    if (!c.files.length && !reapply) throw new Refused("the commit changes nothing against the instance's main");
     const stray = strayFiles(c.files);
     if (stray.length) throw new Refused(`it changes files outside the instance config (${stray.join(", ")}). Only instance.yaml, apps.yaml, owner/profile.md, agents/<key>.md, agents/<key>/AGENTS.md (a handbook fork) and a local module's modules/<name>/{module.yaml,agents/<key>/AGENTS.md,skills/<name>/SKILL.md} can be applied; product code and module handbooks change through an Engineer PR`);
     // The owner's profile is the owner's own save or Aiden's (fleet-admin): never another agent's apply, however filed.
@@ -382,7 +385,7 @@ export function createApplyPlanner(h: {
     if (refusals.length) throw new Refused(refusals.join("; "));
     const authority = [...modules, ...skills];
     const release = standingRelease(parse(baseI), parse(headI), releaseVerified, Boolean(bump && bump.back));
-    const full = { repo, branch: a.branch, sha: a.sha, files: c.files, ...(authority.length ? { authority } : {}), ...(release ? { release } : {}) };
+    const full = { repo, branch: a.branch, sha: a.sha, files: c.files, ...(authority.length ? { authority } : {}), ...(release ? { release } : {}), ...(reapply ? { reapply: true } : {}) };
     const commits = bump ? productCommits(bump) : "";
     const details = [notes, c.diff, commits, reviewerFacts(full), st.remote, enabledText].filter(Boolean).join("\n\n");
     if (details.length > DETAILS_MAX) throw new Refused(`the change is too large to review (${details.length} characters with the commits and code it brings): split it into smaller ones`);
