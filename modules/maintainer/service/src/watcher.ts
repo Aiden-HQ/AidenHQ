@@ -11,14 +11,15 @@
  *   no run. A read that fails is retried on the next look, up to a bounded number of looks; then the event is skipped and its repo is
  *   bootstrapped again, so one failing event cannot hold the feed.
  * - `issues.labeled` with `feature-request` (duty `features`): the same trust read, and a trusted one joins the repo's `featured` set,
- *   the valid reports the per-author triage cap leaves uncounted.
+ *   the valid reports a held issue is let go for.
  * - `issues.opened` with none of the three labels (the fleet's own issues included), on a repo whose `triage` isn't off: one triage task
- *   (its repo and number only: the title is a stranger's text). An author who is not a member (the feed's `member`: the owner's login, an OWNER/MEMBER/COLLABORATOR association or write access; the fleet files as the owner) goes through the per-author cap on invalid issues a day (TRIAGE_CAP_PER_AUTHOR_DAY, 5); members have no limit. Past it the issue is `held` and
- *   filed once a slot frees (oldest first); a day on, the daily run has it (with `triage: new+backlog`; with `new` it waits for a slot). An issue is valid once it carries the fix label (trusted,
- *   in `fired`) or feature-request (`featured`), labels only a trusted collaborator adds.
+ *   (its repo and number only: the title is a stranger's text). An author who is not a member (the feed's `member`: the owner's login, an OWNER/MEMBER/COLLABORATOR association or write access; the fleet files as the owner) goes through the per-author cap on rejected issues a day (TRIAGE_CAP_PER_AUTHOR_DAY, 5); members have no limit. Past it the issue is `held` and
+ *   filed once a slot frees (oldest first); a day on, the daily run has it (with `triage: new+backlog`; with `new` it waits for a slot). An issue is rejected once it is closed as not planned or a
+ *   duplicate, or carries the `invalid` or `duplicate` label (a verdict left as a comment alone is not seen); only rejected issues count, so a productive author is never held.
  * - `issues.reopened`: the issue's labels are read afresh (a closed issue that already carried a label has no task yet), as for a label event.
  * - `issues.unlabeled` of `feature-request`: the issue leaves `featured`.
- * - `issues.closed`: a held issue is let go, and an issue opened and closed in the same read is not triaged.
+ * - `issues.labeled` with `invalid` or `duplicate`: the issue is rejected.
+ * - `issues.closed`: a held issue is let go, a close as not planned or a duplicate marks the issue rejected, and an issue opened and closed in the same read is not triaged.
  * - `github.resync` (the feed read a repo afresh): that repo is bootstrapped.
  *
  * The bootstrap is github-mcp's read of every open labelled issue of the repo (its trust verdicts included): at the first start, after a
@@ -86,8 +87,8 @@ interface RepoState {
   /** The valid reports (trusted feature-request issues): uncounted by the per-author triage cap. */
   featured?: number[];
   triaged?: number[];
-  /** The triage runs fired in the last day, with their issue and its author: what the daily limits count (an issue that proves valid stops counting for its author). */
-  recent?: { at: number; author: string; issue?: number }[];
+  /** The triage runs fired in the last day, with their issue and its author; `rejected` once the issue is closed as not planned or a duplicate or labelled invalid: only those count against the author's cap. */
+  recent?: { at: number; author: string; issue?: number; rejected?: true }[];
   /** Issues over their author's cap, kept until a slot frees (oldest first), dropped once labelled valid, closed or a day old (the daily run has them). `member` is GitHub's own word, so a member is never capped. */
   held?: { number: number; author: string; created_at: string; member?: boolean }[];
 }
@@ -113,6 +114,15 @@ function readState(store: Kv): State {
   } catch {
     return {};
   }
+}
+
+/** How many of an author's triage runs of the last day ended in a rejection. */
+const rejectedBy = (recent: NonNullable<RepoState["recent"]>, author: string) => recent.filter((x) => x.author === author && x.rejected).length;
+const REJECT_LABELS = ["invalid", "duplicate"];
+/** The issue's triage run is a rejection (idempotent), and the issue is no longer held for a triage it doesn't need. */
+function reject(st: RepoState, number: number) {
+  for (const x of st.recent ?? []) if (x.issue === number) x.rejected = true;
+  if (st.held) st.held = st.held.filter((h) => h.number !== number);
 }
 
 const keep = (xs: Iterable<number>) => [...new Set(xs)].slice(-KEEP);
@@ -291,6 +301,7 @@ async function handle(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoSta
     case "github.resync": return boot();
     case "issues.closed":
       if (st.held) st.held = st.held.filter((h) => h.number !== number);
+      if (["not_planned", "duplicate"].includes(String(ev.data?.state_reason ?? ""))) reject(st, number);
       return 0;
     case "issues.reopened": {
       let count = 0;
@@ -307,6 +318,7 @@ async function handle(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoSta
       return 0;
     case "issues.labeled": {
       const label = String(ev.data?.label ?? "");
+      if (REJECT_LABELS.some((l) => same(l, label))) reject(st, number);
       const kind = r.fixes && same(label, r.fix_label) ? "fix" : r.features && label === BUILD_LABEL ? "build" : undefined;
       if (kind) {
         const issue = await d.one(r.repo, number, label);
@@ -334,11 +346,10 @@ async function opened(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoSta
   // GitHub's own word for who belongs to the repo (the feed's `member`), never the text's marks; an event without it is capped.
   const outside = ev.data?.member !== true;
   const recent = (st.recent = (st.recent ?? []).filter((x) => Date.now() - x.at < DAY));
-  const valid = new Set([...(st.fired ?? []), ...(st.featured ?? [])]);
-  const byAuthor = recent.filter((x) => x.author === author && !valid.has(x.issue!)).length;
+  const byAuthor = rejectedBy(recent, author);
   // An author with an issue already held queues behind it: a freed slot goes to the older one first.
   if (outside && (byAuthor >= TRIAGE_CAP_PER_AUTHOR_DAY || (st.held ?? []).some((h) => h.author === author))) {
-    d.log.info({ repo: r.repo, issue: number, author, invalid_today: byAuthor }, "triage limit reached (invalid issues per author): held until a slot frees");
+    d.log.info({ repo: r.repo, issue: number, author, rejected_today: byAuthor }, "triage limit reached (rejected issues per author): held until a slot frees");
     st.held = [...(st.held ?? []), { number, author, created_at: String(ev.data?.created_at ?? new Date().toISOString()) }].slice(-KEEP);
     return 0;
   }
@@ -357,7 +368,7 @@ async function releaseHeld(d: PumpDeps, r: MaintainedRepo, st: RepoState): Promi
   let count = 0;
   // With the backlog on, a held issue is the daily run's after a day; with `new` alone nothing else takes it, so it waits for a slot (or its close).
   for (const h of st.held.filter((x) => !valid.has(x.number) && (r.triage === "new" || Date.now() - Date.parse(x.created_at) < DAY))) {
-    if (h.member !== true && recent.filter((x) => x.author === h.author && !valid.has(x.issue!)).length >= TRIAGE_CAP_PER_AUTHOR_DAY) held.push(h);
+    if (h.member !== true && rejectedBy(recent, h.author) >= TRIAGE_CAP_PER_AUTHOR_DAY) held.push(h);
     else if (!(await d.triage(r.repo, h.number).catch(() => false))) {
       d.log.warn({ repo: r.repo, issue: h.number }, "maintainer triage task not filed; the next look retries it");
       held.push(h);
@@ -418,8 +429,8 @@ const token = (env: NodeJS.ProcessEnv) => {
 
 /** The labelled-issue task's done condition, once, as "Done conditions" in the handbook says it: its three rubric criteria. */
 const ISSUE_DONE = [
-  "The issue is resolved on GitHub: closed; or left open with the Maintainer's verdict, as the repo's settings ask (a comment by an owner, member or collaborator carrying a `Not fixing: <reason>`, `Duplicate of <owner>/<repo>#<n>` or `Fixed by` line, with the `invalid`, `duplicate` or `fixed` label where it labelled, and the fix label off); or parked by the repo's owner or a member in a comment on it.",
-  "Its resolution is shown there: closed as completed with a merged fixing PR cited, or as not planned or a duplicate with the reason, or that verdict comment, or the owner's parking word.",
+  "The issue is resolved on GitHub: closed, or left open with the Maintainer's verdict comment (and the repo's verdict label, fix label off), or parked by the owner or a member in a comment.",
+  "Its resolution is shown there: closed as completed with a merged fixing PR cited, or as not planned or a duplicate with the reason, or that verdict comment, or the parking word.",
   "The task's comment names the issue as owner/name#number with its URL, the resolution and the close's citation.",
 ];
 
