@@ -20,8 +20,8 @@
  * - `issues.reopened`: the issue's labels are read afresh (a closed issue that already carried a label has no task yet), as for a label event.
  * - `issues.unlabeled` of `feature-request`: the issue leaves `featured`.
  * - `issues.labeled` with `invalid` or `duplicate`: the issue is rejected (a rejected issue whose label comes off stops being one unless it was also closed).
- * - `issues.closed`: a held issue is let go, a close as not planned or a duplicate marks the issue rejected (a completed close proves it valid), and an
- *   issue opened and closed in the same read is not triaged.
+ * - `issues.closed`: a held issue is let go, a close as not planned or a duplicate marks the issue rejected, and a completed close settles the run
+ *   only when no rejection label still stands; an issue opened and closed in the same read is not triaged.
  * - `github.resync` (the feed read a repo afresh): that repo is bootstrapped.
  *
  * The bootstrap is github-mcp's read of every open labelled issue of the repo (its trust verdicts included): at the first start, after a
@@ -91,8 +91,8 @@ interface RepoState {
   triaged?: number[];
   /** The triage runs fired in the last day, with their issue and its author. A run is rejected while the issue is closed as not planned
    * or a duplicate (`closed_reject`) or still carries a rejection label (`reject_labels`, tracked so one label's removal does not clear the
-   * other's). `answered` marks a run that proved valid (fix label, feature-request, a completed close): the cap does not count it and the
-   * admission ceiling treats it as settled. */
+   * other's). `answered` marks a run that settled (a trusted fix label or feature-request, or a completed close with no rejection label
+   * standing): the cap does not count it and the admission ceiling treats it as settled. */
   recent?: { at: number; author: string; issue?: number; reject_labels?: string[]; closed_reject?: true; answered?: true }[];
   /** Issues over their author's cap, kept until a slot frees (oldest first), dropped once labelled valid, closed or a day old (the daily run has them). `member` is GitHub's own word, so a member is never capped. */
   held?: { number: number; author: string; created_at: string; member?: boolean }[];
@@ -115,13 +115,24 @@ interface State {
 
 function readState(store: Kv): State {
   try {
-    return JSON.parse(store.meta(STATE_KEY) ?? "{}") as State;
+    const state = JSON.parse(store.meta(STATE_KEY) ?? "{}") as State & { repos?: Record<string, RepoState & { recent?: LegacyRecent[] }> };
+    // An older build kept one `rejected` flag per run, before the signal was tracked separately: a run it had rejected stays rejected
+    // through this day's window, so migrate the flag to the close's signal (cleared only by a reopen or a trusted validity label).
+    for (const st of Object.values(state.repos ?? {})) for (const x of st.recent ?? []) {
+      if (x.rejected) {
+        x.closed_reject = true;
+        delete x.rejected;
+      }
+    }
+    return state;
   } catch {
     return {};
   }
 }
 
 type Recent = NonNullable<RepoState["recent"]>[number];
+/** A run saved by an older build, with the one `rejected` flag that this one tracks as `reject_labels`/`closed_reject`. */
+type LegacyRecent = Recent & { rejected?: true };
 /** A triage run is a rejection while the issue is closed as not planned or a duplicate, or still carries a rejection label. */
 const isRejected = (x: Recent) => Boolean(x.closed_reject || x.reject_labels?.length);
 /** How many of an author's triage runs of the last day ended in a rejection. */
@@ -145,12 +156,21 @@ function unreject(st: RepoState, number: number, label: string) {
     x.reject_labels = left.length ? left : undefined;
   }
 }
-/** The report proved valid (a trusted fix label, feature-request, or a completed close): its run settles, counting as neither a rejection nor an unanswered burst. */
+/** A trusted fix label or feature-request proves the report valid: its run settles, clearing every rejection signal. */
 function settle(st: RepoState, number: number) {
   for (const x of st.recent ?? []) if (x.issue === number) {
     x.reject_labels = undefined;
     x.closed_reject = undefined;
     x.answered = true;
+  }
+  if (st.held) st.held = st.held.filter((h) => h.number !== number);
+}
+/** A completed close resolves the issue but proves nothing about the report: it clears only the close's own signal, so a standing
+ * rejection label still counts (the run's result depends on its labels, not on whether the close or the label came first). */
+function resolve(st: RepoState, number: number) {
+  for (const x of st.recent ?? []) if (x.issue === number) {
+    x.closed_reject = undefined;
+    if (!x.reject_labels?.length) x.answered = true;
   }
   if (st.held) st.held = st.held.filter((h) => h.number !== number);
 }
@@ -336,7 +356,7 @@ async function handle(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoSta
         // A close as a duplicate is a rejection whatever labels it also carries.
         for (const x of st.recent ?? []) if (x.issue === number) x.closed_reject = true;
         reject(st, number);
-      } else settle(st, number);
+      } else resolve(st, number);
       return 0;
     }
     case "issues.reopened": {

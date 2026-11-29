@@ -387,6 +387,46 @@ test("spam that never gets a verdict still stops at the admission ceiling; accep
   assert.ok(p.triaged.includes(40) && p.triaged.includes(41), "15 unanswered plus 2 more stays under the ceiling of 20");
 });
 
+test("a completed close does not clear a standing rejection label, and the run's state does not depend on event order", async () => {
+  const w = world();
+  await w.look();
+  const opened = (seq, number) => ev(seq, "issues.opened", { number, author_kind: "outside", member: false, created_at: new Date().toISOString() }, { author: "ada", labels: [] });
+  w.log.push(...[1, 2, 3, 4, 5].map((n) => opened(n, n)));
+  await w.look();
+  // Five rejections: labelled invalid, then closed as completed (GitHub's default) — the label still stands.
+  w.log.push(...[1, 2, 3, 4, 5].map((n) => ev(n + 10, "issues.labeled", { number: n, label: "invalid" })));
+  w.log.push(...[1, 2, 3, 4, 5].map((n) => ev(n + 20, "issues.closed", { number: n, state_reason: "completed" })));
+  w.log.push(opened(40, 6));
+  await w.look();
+  assert.deepEqual(w.state().repos[R.toLowerCase()].held.map((h) => h.number), [6], "a completed close leaves the standing rejection labels counting");
+  // The same actions in the other order (closed as completed first, then labelled invalid) reach the same result.
+  const t = world();
+  await t.look();
+  t.log.push(...[1, 2, 3, 4, 5].map((n) => opened(n, n)));
+  await t.look();
+  t.log.push(...[1, 2, 3, 4, 5].map((n) => ev(n + 10, "issues.closed", { number: n, state_reason: "completed" })));
+  t.log.push(...[1, 2, 3, 4, 5].map((n) => ev(n + 20, "issues.labeled", { number: n, label: "invalid" })));
+  t.log.push(opened(40, 6));
+  await t.look();
+  assert.deepEqual(t.state().repos[R.toLowerCase()].held.map((h) => h.number), [6], "label after a completed close still holds the cap");
+});
+
+test("a run the previous build rejected stays rejected after the deploy, and counts as neither a new rejection nor an unanswered burst", async () => {
+  const w = world();
+  await w.look();
+  // The state an older build saved: five runs with the single `rejected` flag, none answered.
+  const st = w.state();
+  const at = Date.now() - 3600_000;
+  st.repos[R.toLowerCase()] = { recent: [1, 2, 3, 4, 5].map((issue) => ({ at, author: "ada", issue, rejected: true })) };
+  w.store.setMeta("maintainer_issues", JSON.stringify(st));
+  w.log.push(ev(50, "issues.opened", { number: 6, author_kind: "outside", member: false, created_at: new Date().toISOString() }, { author: "ada", labels: [] }));
+  await w.look();
+  const migrated = w.state().repos[R.toLowerCase()].recent;
+  assert.deepEqual(migrated.map((x) => x.closed_reject), [true, true, true, true, true], "the legacy flag migrates to the close's signal");
+  assert.deepEqual(migrated.map((x) => x.rejected), [undefined, undefined, undefined, undefined, undefined], "the old flag is gone");
+  assert.deepEqual(w.state().repos[R.toLowerCase()].held.map((h) => h.number), [6], "five pre-deploy rejections still hold the sixth");
+});
+
 test("a filed fix issue emits issue.triaged at its label time, on the filed task", async () => {
   const facts = [];
   const labelled = { ...issue(7), labeled_at: "2026-01-02T03:04:05Z", created_at: "2026-01-01T00:00:00Z", labels: ["fix"] };
