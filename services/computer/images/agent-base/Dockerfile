@@ -40,12 +40,12 @@ COPY --chmod=755 git-credential-aidenhq gh /opt/aidenhq/bin/
 # The `aidenhq` commands of a kernel job (bin/aidenhq: calls to the kernel with the job's own token; each is refused by the kernel
 # unless the job's grants allow it, and alone it lists them): job logs, 2026-11: `aidenhq` missing in 49 runs. The CLI imports the box's one MCP
 # client beside its folder (../lib/tools.ts), which code mode's tool files import too; on PATH through the link (Node resolves it
-# to /opt/aidenhq/bin/aidenhq, so the import finds /opt/aidenhq/lib). `chromium` and `google-chrome` run the browser's pinned Chrome
+# to /opt/aidenhq/bin/aidenhq, so the import finds /opt/aidenhq/lib). `chromium` and `google-chrome` run the browser's pinned Chrome with the box's launch flags
 # (missing in 8 and 8 runs).
 COPY lib/tools.ts /opt/aidenhq/lib/tools.ts
 COPY --chmod=755 bin/aidenhq /opt/aidenhq/bin/aidenhq
 RUN ln -s /opt/aidenhq/bin/aidenhq /usr/local/bin/aidenhq \
-    && for c in chromium google-chrome; do printf '#!/bin/sh\nexec /opt/chrome/chrome "$@"\n' > /opt/aidenhq/bin/$c && chmod 755 /opt/aidenhq/bin/$c; done
+    && for c in chromium google-chrome; do printf '#!/bin/sh\nexec /opt/chrome/chrome --no-sandbox --disable-dev-shm-usage --disable-gpu "$@"\n' > /opt/aidenhq/bin/$c && chmod 755 /opt/aidenhq/bin/$c; done
 COPY gitconfig /etc/gitconfig
 # Installs a job makes itself land under its own HOME, with no root: uv 0.13.8 (checksummed) for Python tools and venvs, and the
 # package-age defaults as config files, so npm, pnpm, bun, uv and pip take only versions published 7+ days ago (Go modules
@@ -152,7 +152,7 @@ ARG AIDENHQ_TOOLS="`gh` (GitHub CLI, signed in per call for the repos the code h
 `agent-browser`, `chromium`, `ui-review`, `node`, `bun`, `python3` (with yaml and PIL), `uv`. \
 Install a package's dependencies before running its tests or scripts (`bun install --frozen-lockfile --ignore-scripts` in that package, `npm ci` with a package-lock). \
 Install what else you need under your home folder (on PATH): `npm i -g`, `bun add -g`, `uv tool install` or a venv; \
-installs take only versions published 7+ days ago. No root, apt, sudo or Docker: server and container state comes from the server_manager and fleet_steward tools."
+installs take only versions published 7+ days ago. No root, apt, sudo or Docker: server and container state comes from the server_manager and fleet_steward tools, where granted."
 LABEL aidenhq.tools="${AIDENHQ_TOOLS}"
 RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in $(printf '%s' "$AIDENHQ_TOOLS" | grep -o '`[^`]*`' | tr -d '`' | awk '{print $1}'); do \
       command -v "$c" >/dev/null || { echo "aidenhq.tools names $c, which isn't installed" >&2; exit 1; }; \

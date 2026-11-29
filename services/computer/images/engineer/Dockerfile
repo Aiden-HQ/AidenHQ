@@ -162,7 +162,7 @@ ARG AIDENHQ_TOOLS="`gh` (GitHub CLI, signed in per call for the repos the code h
 scanners `gitleaks`, `govulncheck`, `ruff`, `vulture`, `squawk`, `scc`, `deepsec`, and `git`, `jq`, `yq`, `rg`, `fdfind`, `psql`, `sqlite3`, \
 `curl`, `convert`, `shellcheck`, `xxd`, `chromium`, `node`, `bun`, `pnpm`, `python3` (with yaml and PIL), `uv`, `go`, `cargo`, `make`. Install a package's dependencies before running its tests or scripts (`bun install --frozen-lockfile --ignore-scripts` in that package, `npm ci` with a package-lock). Install what else you need under your home folder (on PATH): \
 `npm i -g`, `pnpm add -g`, `bun add -g`, `uv tool install` or a venv, `go install`; npm, pnpm, bun, uv and pip take only versions \
-published 7+ days ago (Go modules: the checksum database). No root, apt, sudo or Docker: server and container state comes from the server_manager and fleet_steward tools."
+published 7+ days ago (Go modules: the checksum database). No root, apt, sudo or Docker: server and container state comes from the server_manager and fleet_steward tools, where granted."
 LABEL aidenhq.tools="${AIDENHQ_TOOLS}"
 RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in $(printf '%s' "$AIDENHQ_TOOLS" | grep -o '`[^`]*`' | tr -d '`' | awk '{print $1}'); do \
       command -v "$c" >/dev/null || { echo "aidenhq.tools names $c, which isn't installed" >&2; exit 1; }; \
