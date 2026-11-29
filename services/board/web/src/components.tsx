@@ -266,7 +266,11 @@ export function Popover({ anchor, onClose, className, children }: { anchor: HTML
   useEffect(() => {
     const outside = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && !anchor?.contains(e.target as Node) && close.current();
     // Escape closes the menu only, not the task behind it.
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && (e.stopPropagation(), close.current(), anchor?.focus());
+    // Tab leaves the menu back to its button, so focus never walks out of a drawer behind it.
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") (e.stopPropagation(), close.current(), anchor?.focus());
+      else if (e.key === "Tab" && ref.current?.contains(e.target as Node)) (e.preventDefault(), close.current(), anchor?.focus());
+    };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", esc, true);
     return () => {
