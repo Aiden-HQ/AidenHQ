@@ -25,6 +25,8 @@ Usage and migration live in `modules/apps-platform/design-system/README.md`; thi
 
 ## Rules
 
+- **Clarity floors:** plain words, AA contrast, one visible primary action and low noise bind the board too: the
+  "Clarity" section of `modules/apps-platform/design-system/guidelines.md` is their one home.
 - **Floors, not a template.** Only these bind: readable contrast in both themes, visible focus, details at a URL that
   opens them on load, empty, loading and error states, and the stack. Layout, navigation, colour, type and motion are
   guidance; the starter's blocks and shell are optional, and the designer fits each app to its people and job. The

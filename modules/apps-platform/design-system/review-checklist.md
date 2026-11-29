@@ -31,6 +31,10 @@ A PR that breaks one of these, where its base held it, is blocked.
       see or do before is still there unless the request or the mockup changes it.
 - [ ] The layout is usable at desktop width: content fits, sits clear of other content, and can be reached.
 - [ ] The primary flow works from the keyboard and its text is readable (axe reports nothing critical).
+- [ ] The guidelines' Clarity floors hold on the changed pages: text at WCAG AA and icons, control borders and focus
+      rings at 3:1 in light and dark (a colour-contrast finding from axe on text or a control the PR introduced blocks);
+      one filled primary action per screen or card, visible without hover; no fact said twice on a screen, and raw
+      ids or hashes out of prose.
 - [ ] With a mockup the task names as its spec, the build matches it at a glance side by side: its sections, states
       and views, and its look (theme colours, type scale, density, depth, and the interactions it lists). Pixel-level
       nudges and differences that come from the real data are notes.
@@ -51,7 +55,8 @@ better, suggest a mockup from the UI/UX Designer.
       the CSP). Engineer jobs: `bun run screens` (Playwright) screenshots the changed pages and runs the changed flow; its
       screenshots are attached to the task.
 - [ ] Meets the guidelines' floors: readable contrast in both themes, visible focus, details at a URL that opens them on
-      load, every page at its own URL, and empty, loading and error states.
+      load, every page at its own URL, and empty, loading and error states, and the Clarity floors (plain words, AA
+      contrast, one visible primary action, low noise).
 - [ ] Every nav link and in-app link renders its page on click, Back/Forward and reload: routes and links go through
       the starter's navigation (`Link`, `useLocation`), each route is in the server's `PAGES`, and `ui-review routes`
       reports every link as rendering.

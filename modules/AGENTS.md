@@ -34,6 +34,9 @@ purpose: each line links the rule's home, and [conventions-design.md](../docs/co
 - **A new building block goes in the schema, for every module.** Add it to `modules/board/schemas/` and the board, never to
   one module ([design](../docs/superpowers/specs/2026-11-20-module-primitives-design.md)).
 
+- **Module pages and setup flows meet the design-system floors** (plain words, high contrast, one visible primary
+  action, low noise): [guidelines.md](../modules/apps-platform/design-system/guidelines.md) "Clarity".
+
 ## Features live on the module's own page
 
 - **A module's user-facing features are configured from its own page (under Team); the module-settings screen is for advanced settings only.**

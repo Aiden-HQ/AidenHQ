@@ -83,7 +83,7 @@ engine paces its requests).
 ## Review
 
 Write the owner's taste (the text of `library.owner-taste`, when you have it) and the app's brand or design-system
-guidelines to files, when there are any, then (each flag only with its file):
+guidelines to files, when there are any (in AidenHQ apps the brand file is `/opt/aidenhq/design-system/guidelines.md`, whose "Clarity" floors the review flags), then (each flag only with its file):
 
 ```sh
 ui-review review review [--taste taste.md] [--brand brand.md] --refs <the refs step's refs.json> --model <the ask's model, else the default>
