@@ -242,3 +242,26 @@ test("a rerun repairs the empty VAULT_FOLDERS the old installer wrote", () => {
   assert.ok(out.includes("+ .env: VAULT_FOLDERS=Meetings"), out);
 });
 // An unquoted value ends at ' #' as the shell ends it; a quoted one keeps the text. Either way the folder is the apply's.
+// The product repo is `owner/name` from a GitHub origin in every form git accepts for it, including SSH over 443
+// (`ssh://git@ssh.github.com:443/…`), which a pattern anchored on `github.com` alone turned into the upstream repo. Any
+// other origin (a local mirror path, another host) still means the upstream product, which the warehouse module requires.
+test("product_repo comes from a GitHub origin in any URL form, else the upstream", () => {
+  const src = readFileSync(setup, "utf8");
+  const line = src.split("\n").find((l) => l.includes("set_env AIDENHQ_PRODUCT_REPO"));
+  assert.ok(line, "the product-repo line is in ops/setup.sh");
+  const start = line!.indexOf('"$(ugit -C "$REPO" remote get-url origin | ') + '"$(ugit -C "$REPO" remote get-url origin | '.length;
+  const pipe = line!.slice(start, line!.lastIndexOf(')"'));
+  const resolve = (url: string) => execFileSync("bash", ["-c", `printf '%s' ${JSON.stringify(url)} | ${pipe}`], { encoding: "utf8" }).trim();
+  const cases: [string, string][] = [
+    ["git@github.com:owner/name.git", "owner/name"],
+    ["https://github.com/owner/name.git", "owner/name"],
+    ["https://github.com/owner/name", "owner/name"],
+    ["ssh://git@github.com/owner/name.git", "owner/name"],
+    ["ssh://git@github.com:22/owner/name.git", "owner/name"],
+    ["ssh://git@ssh.github.com:443/owner/name.git", "owner/name"],
+    ["git@ssh.github.com:owner/name.git", "owner/name"],
+    ["/srv/mirror/AidenHQ.git", "Aiden-HQ/AidenHQ"],
+    ["https://gitlab.com/owner/name.git", "Aiden-HQ/AidenHQ"],
+  ];
+  for (const [url, want] of cases) assert.equal(resolve(url), want, url);
+});
