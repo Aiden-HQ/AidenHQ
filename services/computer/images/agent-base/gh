@@ -7,22 +7,27 @@
 real="${AIDENHQ_REAL_GH:-/usr/bin/gh}"
 export GH_PROMPT_DISABLED=1
 case "${1:-}" in ""|help|--version|version|completion) exec "$real" "$@";; esac
-for a in "$@"; do case "$a" in -h|--help) exec "$real" "$@";; esac; done
-named=; found=; prev=
+named=; found=; prev=; n=0; rest=
 for a in "$@"; do
+  n=$((n + 1))
   case "$prev" in -R|--repo) named="$a";; esac
+  # A flag's value (a body, a title, a query) names nothing and is never a help flag; nor is anything after `--`.
+  case "$prev" in -b|--body|-t|--title|-m|--message|-F|-f|--field|--raw-field|-q|--jq|--template|-H|--header|--comment|--body-file|--json|-R|--repo) prev=; continue;; esac
+  [ -n "$rest" ] && continue
   case "$a" in
+    --) rest=1;;
+    -h|--help) exec "$real" "$@";;
     --repo=*) named="${a#--repo=}";;
     -R?*) named="${a#-R}";;
     https://github.com/*/*|repos/*/*|/repos/*/*)
-      # A URL or path given as a flag's value (a body, a title, a query) names nothing.
-      case "$prev" in -b|--body|-t|--title|-m|--message|-F|-f|--field|--raw-field|-q|--jq|--template|-H|--header|--comment|--body-file) ;;
-        *) [ -n "$found" ] || found=$(printf '%s' "$a" | sed -n 's|^https://github.com/\([^/]*/[^/?#]*\).*|\1|p; s|^/\{0,1\}repos/\([^/{]*/[^/?#{]*\).*|\1|p');; esac;;
+      [ -n "$found" ] || found=$(printf '%s' "$a" | sed -n 's|^https://github.com/\([^/]*/[^/?#]*\).*|\1|p; s|^/\{0,1\}repos/\([^/{]*/[^/?#{]*\).*|\1|p');;
+    # `gh repo view|clone|fork… <org/repo>` names its repo as a word (or as git@github.com:org/repo).
+    git@github.com:*/*) [ "${1:-}" = repo ] && [ -z "$found" ] && found="${a#git@github.com:}";;
+    -*|*/*/*|*:*) ;;
+    ?*/?*) [ "${1:-}" = repo ] && [ "$n" -ge 3 ] && [ -z "$found" ] && found="$a";;
   esac
   prev="$a"
 done
-# `gh repo view|clone|fork… <org/repo>` names its repo as a word.
-[ "${1:-}" = repo ] && [ -z "$found" ] && case "${3:-}" in -*|*/*/*|*://*) ;; ?*/?*) found="$3";; esac
 repo="${named:-${found:-${GH_REPO:-}}}"
 repo="${repo#github.com/}"; repo="${repo%.git}"
 if [ -z "$repo" ]; then

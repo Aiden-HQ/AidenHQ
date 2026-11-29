@@ -43,6 +43,10 @@ test("an aidenhq clone's origin names the repo: its token, and GH_REPO for gh", 
     assert.match(b.run(["pr", "view", "https://github.com/acme/site/pull/3"]).out, /^token=tok:acme\/site repo= /);
     assert.match(b.run(["api", "repos/acme/site/pulls/3/comments"]).out, /^token=tok:acme\/site repo= /);
     assert.match(b.run(["repo", "view", "acme/site"]).out, /^token=tok:acme\/site repo= /);
+    assert.match(b.run(["repo", "view", "--json", "name", "acme/site"]).out, /^token=tok:acme\/site repo= /);
+    assert.match(b.run(["repo", "clone", "git@github.com:acme/site.git"]).out, /^token=tok:acme\/site repo= /);
+    // A help flag that is a flag's value is the value: the call still gets its token.
+    assert.match(b.run(["pr", "comment", "7", "--body", "--help"]).out, /^token=tok:acme\/widgets /);
     // A URL that is a flag's value (a comment body) names nothing: the origin decides.
     assert.match(b.run(["pr", "comment", "7", "--body", "see https://github.com/acme/site/pull/3"]).out, /^token=tok:acme\/widgets repo=acme\/widgets /);
   } finally { b.done(); }
