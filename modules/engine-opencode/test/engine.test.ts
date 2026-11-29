@@ -20,7 +20,7 @@ function setup(session?: string, known = session ?? "", pending?: string[], extr
   for (const d of [job, state, work, join(plug, "node_modules")]) mkdirSync(d, { recursive: true });
   if (pending) writeFileSync(join(state, "pending.json"), JSON.stringify(pending));
   writeFileSync(join(plug, "plugins.json"), JSON.stringify({ plugins: ["opencode-pty@0.4.0"] }));
-  const spec = { contract: "engine@1", job: "j1", agent: "a", task: "t1", prompt: "first prompt", ...(session ? { session } : {}), model: { base_url: `http://127.0.0.1:${gwPort}/api/v1`, token_env: "AIDENHQ_RUN_TOKEN", id: "m1", effort: "" }, mcp: [], tools: { dir: join(state, "aidenhq-tools"), index: join(state, "aidenhq-tools/README.md") }, env: [], limits: { timeout_s: 0 }, web: true, state, sandbox: { kind: "box", writable: [], network: true } };
+  const spec = { contract: "engine@1", job: "j1", agent: "a", task: "t1", prompt: "first prompt", ...(session ? { session } : {}), model: { base_url: `http://127.0.0.1:${gwPort}/api/v1`, token_env: "AIDENHQ_RUN_TOKEN", id: "m1", effort: "", api: "chat" }, mcp: [], tools: { dir: join(state, "aidenhq-tools"), index: join(state, "aidenhq-tools/README.md") }, env: [], limits: { timeout_s: 0 }, web: true, state, sandbox: { kind: "box", writable: [], network: true } };
   writeFileSync(join(job, "job.json"), JSON.stringify(spec));
   const log = join(root, "fake.log");
   writeFileSync(log, "");

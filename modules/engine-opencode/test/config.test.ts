@@ -7,7 +7,7 @@ import { modelLimits, opencodeConfig } from "../src/config.ts";
 
 const spec: any = {
   contract: "engine@1", job: "j", agent: "a", task: "t", prompt: "P", env: [], limits: { timeout_s: 0 }, web: false,
-  model: { base_url: "http://gw:8200/api/v1", token_env: "AIDENHQ_RUN_TOKEN", id: "~deepseek/deepseek-flash-latest", effort: "high", models: ["openrouter/moonshotai/kimi-k3.1-pro"] },
+  model: { base_url: "http://gw:8200/api/v1", token_env: "AIDENHQ_RUN_TOKEN", id: "~deepseek/deepseek-flash-latest", effort: "high", api: "chat", models: ["openrouter/moonshotai/kimi-k3.1-pro"] },
   mcp: [], tools: { dir: "/s/aidenhq-tools", index: "/s/aidenhq-tools/README.md" },
   sandbox: { kind: "box", writable: [], network: true },
 };
@@ -29,6 +29,11 @@ test("builds the config from the job", () => {
   // A window no bigger than the output it allows still compacts at half its size, never at zero.
   const tiny = opencodeConfig(spec, { plugins: [], stateDir: "/s", limits: { ...limits, "moonshotai/kimi-k3.1-pro": { context: 32_000, output: 32_000 } } });
   assert.equal(tiny.provider.aidenhq.models["moonshotai/kimi-k3.1-pro"]!.limit.input, 16_000);
+  assert.equal(c.provider.aidenhq.npm, "@ai-sdk/openai-compatible");
+  // A plan serves only the Responses route: the SDK that speaks it.
+  assert.equal(opencodeConfig({ ...spec, model: { ...spec.model, api: "responses" } }, { plugins: [], stateDir: "/s", limits }).provider.aidenhq.npm, "@ai-sdk/openai");
+  // The Responses route has no output cap: the model's whole ceiling stays free.
+  assert.equal(opencodeConfig({ ...spec, model: { ...spec.model, api: "responses" } }, { plugins: [], stateDir: "/s", limits: { ...limits, "moonshotai/kimi-k3.1-pro": { context: 262_144, output: 128_000 } } }).provider.aidenhq.models["moonshotai/kimi-k3.1-pro"]!.limit.input, 134_144);
   assert.deepEqual(c.compaction, { auto: true, reserved: 0 });
   assert.equal(c.provider.aidenhq.options.baseURL, "http://gw:8200/api/v1");
   // Connections are code: no MCP server, and the tool index is an instruction beside the handbook.

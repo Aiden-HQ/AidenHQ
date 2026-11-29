@@ -1,6 +1,7 @@
 // The gateway as main.ts wires it, on OpenRouter (its module's adapter at `upstream`, priced from `modelsUrl`), with the
 // provider state beside the ledger (none written: an install that never chose a provider).
 import { dirname, join } from "node:path";
+import type { Route } from "../sdk/src/provider.ts";
 import { createGateway } from "../src/gateway/lib.ts";
 import { PICKS, createAdapter } from "../../modules/models-openrouter/src/adapter.ts";
 
@@ -14,4 +15,4 @@ export function gateway({ upstream, modelsUrl, priceRetryMs, stateFile, ...o }: 
 }
 
 /** Admission's view of an install that never chose a provider: OpenRouter, metered, with its suggested picks. */
-export const OPENROUTER_ACTIVE = { state: { provider: "openrouter", picks: { openrouter: PICKS } }, billing: "metered" as const, engine: "codex-openrouter", catalog: [] as string[] };
+export const OPENROUTER_ACTIVE = { state: { provider: "openrouter", picks: { openrouter: PICKS } }, billing: "metered" as const, engine: "codex-openrouter", routes: ["responses", "chat/completions"] as Route[], catalog: [] as string[] };
