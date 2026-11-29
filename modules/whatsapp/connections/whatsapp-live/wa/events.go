@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"strconv"
+	"sync"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
@@ -114,6 +115,25 @@ func toMessage(info types.MessageInfo, m *waE2E.Message, isEdit bool) *messageDa
 type handler struct {
 	s  *Server
 	wa *wa
+	// gen counts the membership changes seen per group: a lookup that has been overtaken by a newer change is not emitted.
+	genMu sync.Mutex
+	gen   map[string]uint64
+}
+
+func (h *handler) nextGen(jid string) uint64 {
+	h.genMu.Lock()
+	defer h.genMu.Unlock()
+	if h.gen == nil {
+		h.gen = map[string]uint64{}
+	}
+	h.gen[jid]++
+	return h.gen[jid]
+}
+
+func (h *handler) currentGen(jid string, g uint64) bool {
+	h.genMu.Lock()
+	defer h.genMu.Unlock()
+	return h.gen[jid] == g
 }
 
 func (h *handler) handle(raw any) {
@@ -184,8 +204,9 @@ func (h *handler) handle(raw any) {
 		if len(e.Join) > 0 || len(e.Leave) > 0 {
 			// Told at once so the service stops delivering to the group; the full member list follows when it has been read.
 			h.s.Emit("group_changed", map[string]string{"jid": e.JID.String()}, false)
+			g := h.nextGen(e.JID.String())
 			go func() {
-				if gi, err := h.wa.cli.GetGroupInfo(context.Background(), e.JID); err == nil {
+				if gi, err := h.wa.cli.GetGroupInfo(context.Background(), e.JID); err == nil && h.currentGen(e.JID.String(), g) {
 					h.s.Emit("group_members", map[string]any{"jid": e.JID.String(), "members": members(gi.Participants)}, false)
 				}
 			}()

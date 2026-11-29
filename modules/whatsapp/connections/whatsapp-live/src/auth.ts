@@ -135,7 +135,9 @@ export function createAuth(o: {
           store.setKv("halt", "");
           store.setKv("halt_notified", "");
         }
-        const who = await client?.call<{ jid: string; lid?: string; phone?: string; push_name?: string }>("me").catch(() => undefined);
+        const c = client;
+        const who = await c?.call<{ jid: string; lid?: string; phone?: string; push_name?: string }>("me").catch(() => undefined);
+        if (client !== c) return; // cancelled, replaced or halted while we asked: this client is not the link any more
         if (who?.jid) {
           // Another account than the one this store holds: nothing of the old one stays readable or sendable.
           if (me?.jid && stripDevice(me.jid) !== stripDevice(who.jid)) {
@@ -176,7 +178,7 @@ export function createAuth(o: {
   function open(): WaClient {
     if (client) return client;
     const c = o.open();
-    c.onEvent((e) => onEvent(e));
+    c.onEvent((e) => (c === client ? onEvent(e) : undefined)); // a replaced or closed client's late events are ignored
     client = c;
     return c;
   }
@@ -201,6 +203,8 @@ export function createAuth(o: {
   /** Connect is the owner's: it clears a halt and pairs afresh. */
   function begin(): WaClient {
     if (state === "connected" && !haltReason()) throw new AuthInputError("WhatsApp is signed in already.");
+    // A paired session reconnecting by itself: pairing over it fails (already paired) and cancelling would close the live client.
+    if (state === "connecting" && client) throw new AuthInputError("WhatsApp is reconnecting: wait a moment, then check its status.");
     // A halted link (ban, outdated client) keeps its session, and wa refuses to pair over one: Connect pairs afresh.
     if (haltReason()) for (const f of ["session.db", "session.db-wal", "session.db-shm"]) rmSync(`${o.dataDir}/wa/${f}`, { force: true });
     store.setKv("halt", "");
@@ -306,16 +310,31 @@ export function createAuth(o: {
     wa: () => (state === "connected" && client && !ours ? client : undefined),
     me: () => me,
     async resume() {
-      if (client || haltReason() || !o.hasSession()) return;
+      if (client) return;
+      const halted = haltReason();
+      if (halted) return report(halted); // a notice lost to a restart is sent again (report skips one already delivered)
+      if (!o.hasSession()) return;
       setState("connecting");
       const c = open();
-      await c.call("connect").catch((err) => {
-        // Not paired any more (WhatsApp removed the device while we were down): idle, the board offers Connect.
-        log.warn({ err: String(err).slice(0, 200) }, "connect failed");
-        client = undefined;
-        setState("idle");
-        void c.close();
-      });
+      const current = () => client === c;
+      for (let wait = 5_000; current(); wait = Math.min(wait * 2, 300_000)) {
+        try {
+          await c.call("connect");
+          return;
+        } catch (err) {
+          log.warn({ err: String(err).slice(0, 200) }, "connect failed");
+          if (!current()) return;
+          // Only "not paired" is final (WhatsApp removed the device while we were down): idle, the board offers Connect.
+          // Anything else (the network or WhatsApp unreachable at boot) keeps the paired session and retries.
+          if (err instanceof WaError && err.code === "not_paired") {
+            client = undefined;
+            setState("idle");
+            void c.close();
+            return;
+          }
+          await new Promise((r) => setTimeout(r, wait));
+        }
+      }
     },
     setProgress(fn) {
       progress = fn;

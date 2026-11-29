@@ -105,9 +105,9 @@ export function sender(d: {
     return { ok: state === "done", text };
   };
   const titleOf = (jid: string) => String((chatName.get(jid) as { name?: string } | undefined)?.name ?? jid).slice(0, 200);
-  const bodyOf = (chat: string, id: string): { text: string; from_me: boolean } | undefined => {
+  const bodyOf = (chat: string, id: string): { text: string; from_me: boolean; empty: boolean } | undefined => {
     const m = msg.get(chat, id) as { text: string | null; from_me: number; media_kind: string | null } | undefined;
-    return m ? { text: m.text ?? `[${m.media_kind ?? "message"}]`, from_me: m.from_me === 1 } : undefined;
+    return m ? { text: m.text ?? `[${m.media_kind ?? "message"}]`, from_me: m.from_me === 1, empty: !m.text } : undefined;
   };
   const refuseExcluded = (jid: string) => {
     if (d.excluded.has(canon(jid))) throw new Error("this chat is excluded (whatsapp_exclude_chats)");
@@ -132,6 +132,8 @@ export function sender(d: {
         refuseExcluded(from);
         const m = bodyOf(from, a.message_id!);
         if (!m) throw new Error("that message isn't in the store (it is older than 30 days, or its chat is excluded)");
+        // Media and revoked messages have no stored words: the placeholder is not what the owner said, so it is never sent as theirs.
+        if (m.empty) throw new Error("that message has no text in the store (media or deleted): only a text message can be forwarded");
         if (m.text.length > SOURCE_TEXT_MAX) throw new Error(`that message is over ${SOURCE_TEXT_MAX} characters and can't be forwarded`);
         details = `Forwards from ${fence(titleOf(from), `whatsapp:${from}`)}: ${fence(m.text, `whatsapp:${from}`)}`;
       } else if (a.action === "react") details = a.emoji ?? "";
