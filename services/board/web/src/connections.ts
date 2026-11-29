@@ -44,7 +44,7 @@ export interface SignIn {
   /** Its service can revoke the sign-in at the vendor: the connection's dialog offers Disconnect. */
   disconnect?: true;
   /** Several accounts behind the sign-in (Slack workspaces): each reconnects, and disconnects when it says so. */
-  accounts?: { id: string; label: string; detail?: string; state: "ok" | "expired" | "unknown"; primary?: boolean; note?: string; disconnect?: boolean }[];
+  accounts?: { id: string; label: string; detail?: string; scope?: string; state: "ok" | "expired" | "unknown"; primary?: boolean; note?: string; disconnect?: boolean }[];
   /** An app made for an account that isn't connected yet (waiting on an admin): Connect again signs in with it. */
   staged?: { client_id: string };
   /** Not set up yet: the per-install values Connect asks for first. */

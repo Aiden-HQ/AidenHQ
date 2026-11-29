@@ -103,8 +103,8 @@ let primarySent: string | undefined;
 const retryIdentity = () => void botIdentity.load().then(async () => {
   const team = botIdentity.team;
   if (!relayKey || !team || team === primarySent) return;
-  await notice("/internal/primary", team);
-  primarySent = team;
+  // Bound only once that workspace's sign-in is there: until then it is told again on the next identity check.
+  if ((await notice("/internal/primary", team)).bound === true) primarySent = team;
 }).catch((err: unknown) => log.warn({ err: String(err) }, "bot identity not known yet, or slack-mcp not told its workspace"));
 // The setting is a list of `{ agent }`; the compiler renders it as JSON, or (bare names) as a comma list. Both read the same.
 const settingList = (name: string): { agent?: unknown }[] => {
@@ -379,7 +379,7 @@ const retry = replayQueue(store);
 if (sources && relayKey)
   startGapSync(sources, (team) => relayApi(slackMcp, relayKey, team), () => workspaces(), log,
     () => ({ ...(channelToken && bot ? { forward: (e) => forward(e) } : {}), ...(cfg.ownerId ? { ownerId: cfg.ownerId } : {}), retry, route: route() }),
-    (team) => notice("/internal/workspaces/purged", team));
+    async (team) => void (await notice("/internal/workspaces/purged", team)));
 else log.warn(sources ? "RELAY_KEY not set; src_slack is off (its workspaces come from slack-mcp)" : "warehouse not configured; src_slack is off");
 
 // Channel binding: the owner's /aiden commands (a kernel record each).

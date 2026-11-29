@@ -66,6 +66,7 @@ const make = (stateDir: string) =>
     log: pino({ level: "silent" }),
     clientId: () => "111.111",
     oauth: { endpoints: { authorize: "https://slack.com/oauth/v2_user/authorize", token: "https://slack.com/api/oauth.v2.user.access" }, scopes: { supported: ["search:read.public", "channels:history"], separator: "," }, resource: false, tokenAnswer: slackAnswer },
+    readScopes: ["search:read.public"],
     reads: [],
     hooks: () => ({}),
     fetchImpl: slackWeb,
@@ -95,9 +96,12 @@ it("folds an upgraded sign-in in, adds a workspace beside the bot's, and never l
   const s = w.status();
   expect(s.staged).toBeUndefined();
   expect(s.accounts).toEqual([
-    { id: "TACME", label: "Acme", detail: "acme.slack.com", state: "ok", primary: true, note: "Aiden's bot lives here", disconnect: false },
-    { id: "TEXAMPLE", label: "Example", detail: "example.slack.com", state: "ok", primary: false, disconnect: true },
+    { id: "TACME", label: "Acme", detail: "acme.slack.com", state: "ok", primary: true, scope: "search:read.public", note: "Aiden's bot lives here", disconnect: false },
+    { id: "TEXAMPLE", label: "Example", detail: "example.slack.com", state: "ok", primary: false, scope: "search:read.public,channels:history", disconnect: true },
   ]);
+  // Another workspace's app is the basic one: only the reads are pre-selected for it; the bot's keeps the full offer.
+  expect((await w.auth.signIn!.scopes({ account: "TEXAMPLE" })).recommended).toEqual(["search:read.public"]);
+  expect((await w.auth.signIn!.scopes({ account: "TACME" })).recommended).toEqual(["search:read.public", "channels:history"]);
   expect(s.blocked).toContain("share the channels you need into Acme with Slack Connect");
 
   // A reconnect of Acme that signs in to Example instead changes nothing.

@@ -25,7 +25,8 @@ export class SignInError extends Error {}
 
 /** The board's sign-in: which scopes the owner may pick (and the ones pre-selected), then the round trip. */
 export interface SignInFlow {
-  scopes(): Promise<{ supported: string[]; recommended: string[] }>;
+  /** `target`: the account or new client a sign-in is for, whose own scopes are pre-selected (a connection with several). */
+  scopes(target?: SignInTarget): Promise<{ supported: string[]; recommended: string[] }>;
   /** `target`: for a connection with several accounts, the one to reconnect, or the client a new one signs in with. */
   start(redirectUri: string, scopes?: string[], target?: SignInTarget): Promise<{ url: string }>;
   finish(state: string, code: string): Promise<void>;

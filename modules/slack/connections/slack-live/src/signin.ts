@@ -26,8 +26,9 @@ export function workspacesReader(base: string, key: string, fetchFn: typeof fetc
 
 /** A relay POST with no body about workspace `team` (`/internal/primary`, `/internal/workspaces/purged`); throws unless slack-mcp took it. */
 export function relayNotice(base: string, key: string, fetchFn: typeof fetch = fetch) {
-  return async (path: string, team: string): Promise<void> => {
+  return async (path: string, team: string): Promise<Record<string, unknown>> => {
     const res = await fetchFn(`${base}${path}?${new URLSearchParams({ team })}`, { method: "POST", headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) });
     if (!res.ok) throw new Error(`slack-mcp ${path}: ${res.status}`);
+    return (await res.json().catch(() => ({}))) as Record<string, unknown>;
   };
 }

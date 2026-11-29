@@ -115,7 +115,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
   const [problem, setProblem] = useState(error ? error.replace(/^Couldn't connect [^:]+: /, "") : "");
   const [touched, setTouched] = useState(false);
   useEffect(() => {
-    api.signIn(c.id).then(
+    api.signIn(c.id, c.params).then(
       (v) => {
         // A vendor that takes only https redirects (Slack) finishes on the board by itself: nothing to paste.
         if (started && !v.redirect) return started === "link" ? go(null, connectPath(v.connect, c)) : onClose();
@@ -127,7 +127,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
   }, [c.id]);
   // Through a tunnel (or one click) the sign-in lands on the board itself: a first sign-in turning ok closes the dialog.
   useEvents(["connections"], () => {
-    if (phase === "paste" && view && view.state !== "ok") void api.signIn(c.id).then((v) => v.state === "ok" && onClose(), () => {});
+    if (phase === "paste" && view && view.state !== "ok") void api.signIn(c.id, c.params).then((v) => v.state === "ok" && onClose(), () => {});
   });
   const fields = view?.asks ? view.fields : [];
   /** The owner's pick of scopes, for the Connect path. */
@@ -176,10 +176,10 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         let ready = false;
         for (let i = 0; i < 60 && !ready; i++) {
           await sleep(2000);
-          ready = await api.signIn(c.id).then((v) => !v.asks || Boolean(v.detail), () => false);
+          ready = await api.signIn(c.id, c.params).then((v) => !v.asks || Boolean(v.detail), () => false);
         }
         if (!ready) throw new Error(`Saved. ${view.label} is still restarting: press Connect again in a minute.`);
-        const fresh = await api.signIn(c.id);
+        const fresh = await api.signIn(c.id, c.params);
         // A pasted token that Primer accepts is the whole sign-in; one it refused says why, and stays to be pasted again.
         if (fresh.asks) throw new Error(fresh.detail ?? "That value didn't work.");
         if (fresh.state === "ok") return (w?.close(), onClose());

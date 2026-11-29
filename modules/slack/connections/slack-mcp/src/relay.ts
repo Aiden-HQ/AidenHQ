@@ -47,8 +47,8 @@ export interface RelayDeps {
   workspaces: () => unknown;
   /** POST /internal/workspaces/purged: false when `team` wasn't waiting to be purged. */
   purged: (team: string) => boolean;
-  /** POST /internal/primary: the bot's workspace. */
-  primary: (team: string) => void;
+  /** POST /internal/primary: the bot's workspace; whether it is the primary now (false: its sign-in isn't here yet). */
+  primary: (team: string) => boolean;
   fetchImpl?: typeof fetch;
 }
 
@@ -73,8 +73,8 @@ export function relay(o: RelayDeps) {
     if (url.pathname === "/internal/workspaces/purged" || url.pathname === "/internal/primary") {
       if (req.method !== "POST") return (send(405, { error: "method not allowed" }), true);
       if (!team) return (send(400, { error: "team is required" }), true);
-      if (url.pathname === "/internal/primary") o.primary(team);
-      else o.purged(team);
+      if (url.pathname === "/internal/primary") return (send(200, { ok: true, bound: o.primary(team) }), true);
+      o.purged(team);
       return (send(200, { ok: true }), true);
     }
     const write = url.pathname === "/internal/post-message" || url.pathname === "/internal/add-reaction";

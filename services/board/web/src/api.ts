@@ -340,7 +340,7 @@ export const api = {
     call<{ id: string; ok: boolean; state?: string }>("POST", `/api/approvals/${encodeURIComponent(id)}/decide`, { digest, decision, ...(reason ? { reason } : {}) }),
   explain: (id: string) => call<{ explanation: Explanation }>("GET", `/api/approvals/${encodeURIComponent(id)}/explain`),
   scorecard: (id: string) => call<Scorecard>("GET", `/api/agents/${encodeURIComponent(id)}/scorecard`),
-  signIn: (id: string) => call<SignInView>("GET", `/api/sign-ins/${encodeURIComponent(id)}`),
+  signIn: (id: string, params?: Record<string, string>) => call<SignInView>("GET", `/api/sign-ins/${encodeURIComponent(id)}${params && Object.keys(params).length ? `?${new URLSearchParams(params)}` : ""}`),
   signInDismiss: (id: string, key: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/dismiss`, { key }),
   signInFinish: (id: string, url: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/finish`, { url }),
   deviceStart: (id: string) => call<DeviceCode>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device`, {}),

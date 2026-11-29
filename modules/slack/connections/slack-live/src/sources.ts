@@ -517,7 +517,8 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
     try {
       const rows = await store.run("slack", primary ? "gap-sync" : `gap-sync:${w.team_id}`, async () => {
         await ready(store, ws);
-        const r = primary ? replay : {};
+        // Replays become the owner's events: only from the bot's own workspace, never one another sign-in made primary.
+        const r = primary && ws.bot === w.team_id ? replay : {};
         return gapSync(store, relay(w.team_id), teamOf(w), now, log, budgetMs / teams.length, r.forward, r.ownerId, r.retry, r.route);
       });
       log.info({ team: w.team_id, rows }, "src_slack gap sync done");

@@ -28,7 +28,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Logger } from "pino";
 import { z } from "zod";
-import { needsOwner, servedSignedIn, signedIn } from "./needs.js";
+import { needsOwner, signedIn } from "./needs.js";
 import { AuthError, SignInError, type Auth } from "./oauth.js";
 
 /** A connection's own logic, where it has any. */
@@ -421,8 +421,8 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
       try {
         // Upstream answered through the owner's sign-in: a success says so, and clears a down state in the kernel (needs.ts).
         const result = await call(name, req.params.arguments ?? {}, readOnly);
-        // An answer already naming the account that served it (a multi-account connection) keeps that name.
-        return result.isError || servedSignedIn(result) ? result : signedIn(result);
+        // A connection that serves its calls itself (`hooks.call`) marks what its sign-ins served, and what they didn't.
+        return result.isError || hooks.call ? result : signedIn(result);
       } catch (err) {
         log.warn({ tool: name, err: String(err).slice(0, 300) }, `${o.name} tool failed`);
         // A refused sign-in (marked expired) needs the owner; a vendor 5xx on refresh leaves it unknown and stays a plain error.
@@ -495,7 +495,11 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
         });
         return sendJson(res, 200, started);
       }
-      if (path === "/auth/scopes" && req.method === "GET") return sendJson(res, 200, await flow.scopes());
+      if (path === "/auth/scopes" && req.method === "GET") {
+        const q = new URL(req.url ?? "/", "http://x").searchParams;
+        const target = { account: q.get("account")?.slice(0, 200) || undefined, client_id: q.get("client_id")?.slice(0, 200) || undefined };
+        return sendJson(res, 200, await flow.scopes(target.account || target.client_id ? target : undefined));
+      }
       if (req.method !== "POST") return sendJson(res, 405, { error: "method not allowed" });
       if (path === "/auth/start") {
         const { redirect_uri, scopes, account, client_id } = z.object({ redirect_uri: z.string().max(200), scopes: z.array(z.string().max(200)).max(200).optional(), account: z.string().max(200).optional(), client_id: z.string().max(200).optional() }).parse(await readJson(req));

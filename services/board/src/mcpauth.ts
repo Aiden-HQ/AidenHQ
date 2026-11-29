@@ -22,7 +22,7 @@ export interface McpAuthStatus {
    * Several accounts behind one sign-in (Slack workspaces): each with its state, the primary marked, and whether it can be
    * disconnected on its own. Reconnect and Disconnect name one by its `id`.
    */
-  accounts?: { id: string; label: string; detail?: string; state: "ok" | "expired" | "unknown"; primary?: boolean; note?: string; disconnect?: boolean }[];
+  accounts?: { id: string; label: string; detail?: string; scope?: string; state: "ok" | "expired" | "unknown"; primary?: boolean; note?: string; disconnect?: boolean }[];
   /** An app made for an account not connected yet (waiting on an admin): Connect again signs in with it. */
   staged?: { client_id: string };
   /** The sentence to show when the vendor sends a sign-in back refused. */
@@ -82,7 +82,10 @@ export class McpAuth {
    * The scopes the owner may grant on this sign-in, and the ones pre-selected. Undefined when the proxy offers no choice (it
    * asks for none, or predates the choice).
    */
-  async scopes(): Promise<{ supported: string[]; recommended: string[] } | undefined> {
+  async scopes(which: { account?: string; client_id?: string } = {}): Promise<{ supported: string[]; recommended: string[] } | undefined> {
+    // One account's or one new app's own offer: asked each time, never kept.
+    const q = new URLSearchParams(Object.entries(which).flatMap(([k, v]) => (v ? [[k, v]] : [])));
+    if (q.size) return this.call<{ supported: string[]; recommended: string[] }>("GET", `/auth/scopes?${q}`).catch(() => undefined);
     // The offer is the proxy's own config: kept ten minutes once it answers (every Connections and board load reads it). A
     // proxy without its address yet answers nothing, so that is asked again each time.
     if (this.offered && Date.now() - this.offered.at < 600_000) return this.offered.scopes;

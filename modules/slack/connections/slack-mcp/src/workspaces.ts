@@ -42,8 +42,9 @@ export function workspacesFile(path: string) {
     writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
     renameSync(tmp, path);
   };
+  // Every entry keeps its object (a refresh in flight compares it to tell a new sign-in from its own answer).
   const change = (fn: (d: File) => void) => {
-    const next = structuredClone(data);
+    const next: File = { ...data, removed: [...data.removed], workspaces: { ...data.workspaces } };
     fn(next);
     data = next;
     write();
@@ -51,7 +52,8 @@ export function workspacesFile(path: string) {
   /** One workspace's sign-in, saved in place; the first one connected becomes the primary. */
   const put = (team: string, w: Workspace) => {
     // Only this workspace's entry is replaced: every other one keeps the object a refresh may be holding.
-    data = { ...data, workspaces: { ...data.workspaces, [team]: w }, removed: data.removed.filter((t) => t !== team), ...(data.primary && data.workspaces[data.primary] ? {} : { primary: team }) };
+    // A workspace disconnected and connected again stays `removed` until slack-live has deleted its old rows.
+    data = { ...data, workspaces: { ...data.workspaces, [team]: w }, ...(data.primary && data.workspaces[data.primary] ? {} : { primary: team }) };
     write();
   };
   return {
@@ -69,9 +71,11 @@ export function workspacesFile(path: string) {
       });
     },
     purged: (team: string) => (data.removed.includes(team) ? (change((d) => void (d.removed = d.removed.filter((t) => t !== team))), true) : false),
-    bind(team: string) {
-      if (!data.workspaces[team] || (data.primary === team && data.bot === team)) return;
-      change((d) => void ((d.primary = team), (d.bot = team)));
+    /** The bot's workspace becomes the primary, once its sign-in is here: whether it is now. */
+    bind(team: string): boolean {
+      if (!data.workspaces[team]) return false;
+      if (data.primary !== team || data.bot !== team) change((d) => void ((d.primary = team), (d.bot = team)));
+      return true;
     },
     stage: (client_id: string | undefined) => change((d) => void (client_id ? (d.staged = { client_id, at: new Date().toISOString() }) : delete d.staged)),
     /** A store for oauth: this workspace's entry. A write naming another workspace saves nothing. */
@@ -106,14 +110,20 @@ export async function adoptTokenFile(stateDir: string, ws: WorkspacesFile, clien
   const file = join(stateDir, "token.json");
   if (!existsSync(file)) return undefined;
   const t = JSON.parse(readFileSync(file, "utf8")) as StoredToken & { team_id?: string; user_id?: string };
-  const who = await whoIs(t.access_token, fetchImpl);
-  if (t.team_id && t.team_id !== who.team_id) throw new Error("token.json names another workspace than Slack does");
+  // The sign-in names its workspace (Slack's answer kept it); its name and address are read now, or later (`describe`) when an
+  // expired access token can't answer before it is refreshed.
+  const who = await whoIs(t.access_token, fetchImpl).catch((err: Error) => {
+    if (!t.team_id) throw err;
+    return undefined;
+  });
+  const team = t.team_id ?? who!.team_id;
+  if (who && who.team_id !== team) throw new Error("token.json names another workspace than Slack does");
   const client = typeof t.client_id === "string" && t.client_id ? t.client_id : clientId;
-  ws.put(who.team_id, { ...t, team_id: who.team_id, user_id: t.user_id ?? who.user_id, client_id: client, ...(who.name ? { name: who.name } : {}), ...(who.domain ? { domain: who.domain } : {}) });
+  ws.put(team, { ...t, team_id: team, client_id: client, ...(t.user_id ?? who?.user_id ? { user_id: t.user_id ?? who?.user_id } : {}), ...(who?.name ? { name: who.name } : {}), ...(who?.domain ? { domain: who.domain } : {}) });
   // What this service posted for agents (posted.ts) was the primary's: kept, under its workspace.
-  if (existsSync(join(stateDir, "posted.json"))) renameSync(join(stateDir, "posted.json"), join(stateDir, `posted-${who.team_id}.json`));
+  if (existsSync(join(stateDir, "posted.json"))) renameSync(join(stateDir, "posted.json"), join(stateDir, `posted-${team}.json`));
   unlinkSync(file);
-  return who.team_id;
+  return team;
 }
 
 /** The four searches that run in every workspace when no `workspace` is given. */
@@ -153,6 +163,8 @@ export interface WorkspacesOptions {
   clientId: () => string;
   /** The oauth options every workspace shares (endpoints, scopes, Slack's answer shape). */
   oauth: Pick<OAuthOptions, "endpoints" | "scopes" | "resource" | "tokenAnswer">;
+  /** The scopes pre-selected for a workspace other than the bot's (its app is made from the basic manifest). */
+  readScopes: string[];
   /** /mcp/read's tools (READ_TOOLS). */
   reads: string[];
   /** Each workspace's own argument and result hooks (posted.ts, the draft and search rules). */
@@ -195,15 +207,19 @@ export function workspaces(o: WorkspacesOptions) {
   // Sign-ins in flight, by their state: each its own oauth run, saving into the workspace it turns out to be (or must be).
   const flows = new Map<string, { flow: SignInFlow; landed: () => string | undefined; client: string; expires: number }>();
   const signIn: SignInFlow = {
-    async scopes() {
-      return base(() => undefined, { read: () => undefined, write: () => {} }).signIn!.scopes();
+    async scopes(target) {
+      const offer = await base(() => undefined, { read: () => undefined, write: () => {} }).signIn!.scopes();
+      // A workspace that isn't the bot's: its app is the basic one, so what the bot's summoning adds isn't asked for.
+      const other = Boolean(target?.client_id) || (target?.account !== undefined && target.account !== (ws.data().bot ?? ws.primary()));
+      return other ? { supported: offer.supported, recommended: o.readScopes.filter((s) => offer.supported.includes(s)) } : offer;
     },
     async start(redirectUri, scopes, target) {
       const primary = ws.primary();
-      // Reconnect a workspace (its own app), add one (the app made in it), or Connect alone: the primary, or the first one.
+      // Reconnect a workspace (with its own app), add one (with the app made in it), or Connect alone: the primary, or the first
+      // workspace with the setup flow's app.
       const account = target?.account ?? (target?.client_id ? undefined : primary);
       if (account && !ws.get(account)) throw new SignInError(`${account} isn't a connected Slack workspace`);
-      const client = target?.client_id ?? (account && account !== primary ? ws.get(account)!.client_id : o.clientId() || (account ? ws.get(account)!.client_id : ""));
+      const client = target?.client_id ?? (account ? ws.get(account)!.client_id : o.clientId());
       if (!client) throw new SignInError("Slack's app isn't set up: make it on the setup page (#/setup/slack) first");
       let landed: string | undefined;
       const flow = base(() => ({ id: client }), {
@@ -284,6 +300,7 @@ export function workspaces(o: WorkspacesOptions) {
         ...(w.domain ? { detail: `${w.domain}.slack.com` } : {}),
         state: s === "ok" || s === "expired" ? s : "unknown",
         primary: id === primary,
+        ...(typeof w.scope === "string" ? { scope: w.scope } : {}),
         ...(id === primary && ws.data().bot === id ? { note: "Aiden's bot lives here" } : {}),
         disconnect: !pinned,
       };
@@ -333,7 +350,8 @@ export function workspaces(o: WorkspacesOptions) {
       if (r.isError) return { workspace, error: textOf(r).slice(0, 300) };
       const page = searchPage(r);
       if (page.next_cursor) next[id] = page.next_cursor;
-      return { workspace, results: page.results.length > share ? `${page.results.slice(0, share)}… (cut: page with the cursor, or search this workspace alone)` : page.results };
+      // A page longer than its share is cut; the same search with `workspace` reads that workspace's page whole.
+      return { workspace, results: page.results.length > share ? `${page.results.slice(0, share)}… (cut: repeat this search with workspace "${id}" for this page in full)` : page.results };
     });
     const body = {
       workspaces: out,

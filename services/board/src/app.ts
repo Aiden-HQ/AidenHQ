@@ -1766,16 +1766,24 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     {
       method: "GET",
       path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})$/,
-      handle: async (m, _b, _u, req) => {
+      handle: async (m, _b, u, req) => {
         const id = m[1]!;
         const s = (opts.signIns ?? []).find((x) => x.id === id);
         if (!s) throw new HttpError(404, "no such sign-in");
-        const [status, offered] = await Promise.all([s.auth.status(0), s.auth.scopes()]);
+        // The account being reconnected, or the app a new one signs in with: its own offer and what it holds.
+        const target = (key: string) => {
+          const v = u.searchParams.get(key) ?? undefined;
+          if (v !== undefined && !/^[\w.-]{1,100}$/.test(v)) throw new HttpError(400, `that ${key.replace("_", " ")} doesn't look right`);
+          return v;
+        };
+        const which = { account: target("account"), client_id: target("client_id") };
+        const [status, offered] = await Promise.all([s.auth.status(0), s.auth.scopes(which)]);
         // The chosen organisation's app for this module grants reads only: its writes aren't offered (Slack would refuse them).
         const module = opts.setupFlows?.flows.find((f) => f.signin === s.id)?.module;
         const offer = offered && module && appliedOrganisation(module)?.read_only?.includes(module) ? { supported: offered.recommended, recommended: offered.recommended } : offered;
         // Signed in: the picker opens on what the token grants now, not on the recommended set.
-        const granted = status?.state === "ok" && offer ? (status.scope ?? "").split(/[\s,]+/).filter((x) => x && x !== "offline_access" && offer.supported.includes(x)) : [];
+        const held = which.client_id ? "" : which.account ? (status?.accounts?.find((a) => a.id === which.account)?.scope ?? "") : (status?.scope ?? "");
+        const granted = status?.state === "ok" && offer ? held.split(/[\s,]+/).filter((x) => x && x !== "offline_access" && offer.supported.includes(x)) : [];
         return {
           id,
           label: s.label,
@@ -3238,6 +3246,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     return (unchosen || (f.secrets ?? []).some((x) => !secrets[x])) && (await s.auth.status())?.state === "missing";
   }
 
+  /** The account or app a targeted sign-in started for, by its state, so a failed return opens the dialog on the same target (ten minutes, once). */
+  const targets = new Map<string, { kept: string; expires: number }>();
+
   async function handleSignIn(req: IncomingMessage, res: ServerResponse, url: URL, s: SignIn) {
     const { label: name, connect, callback, auth } = s;
     // A callback lands only where a redirect can: the loopback board (a tunnel) or its https name.
@@ -3252,6 +3263,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       if (!/^[\w.-]{1,100}$/.test(v)) throw new McpAuthFailed(`that ${key.replace("_", " ")} doesn't look right`);
       return v;
     };
+    let back = "";
     try {
       const which = { account: pick("account"), client_id: pick("client_id") };
       const kept = Object.entries(which).flatMap(([k, v]) => (v ? [`&${k}=${encodeURIComponent(v)}`] : [])).join("");
@@ -3273,12 +3285,20 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           return;
         }
         const { url: signIn } = await auth.start(`${origin}${callback}`, picked ? url.searchParams.getAll("scope") : undefined, which);
+        const state = kept && URL.canParse(signIn) ? new URL(signIn).searchParams.get("state") : null;
+        if (state) {
+          for (const [k, t] of targets) if (t.expires < Date.now()) targets.delete(k);
+          targets.set(state, { kept, expires: Date.now() + 600_000 });
+        }
         log.info(`${name} sign-in started`);
         res.writeHead(302, { ...SECURITY_HEADERS, location: signIn, "cache-control": "no-store" }).end();
         return;
       }
       if (url.pathname === callback) {
         const state = url.searchParams.get("state") ?? "";
+        const t = targets.get(state);
+        targets.delete(state);
+        if (t && t.expires > Date.now()) back = t.kept;
         const code = url.searchParams.get("code");
         if (!code) throw new McpAuthFailed(`${name} didn't grant access: ${refusalWords(name, url.searchParams.get("error") ?? "no_code", url.searchParams.get("error_description"), (await auth.status(0))?.blocked)}`);
         await auth.finish(state, code);
@@ -3290,7 +3310,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       }
     } catch (err) {
       log.warn({ err: String((err as Error).message ?? err).slice(0, 500) }, `${name} sign-in failed`);
-      return signInFailed(res, s.id, `Couldn't connect ${name}: ${err instanceof McpAuthFailed ? err.message : `${name.toLowerCase()}-mcp isn't answering`}`);
+      return signInFailed(res, s.id, `Couldn't connect ${name}: ${err instanceof McpAuthFailed ? err.message : `${name.toLowerCase()}-mcp isn't answering`}`, undefined, back);
     }
     throw new HttpError(404, "not found");
   }
@@ -3530,10 +3550,10 @@ async function readJson(req: IncomingMessage, max = 256_000): Promise<unknown> {
 }
 
 /** A failed sign-in: back to its Connect dialog on Settings, Connections, which shows why and Try again (kept short: it rides in a header). */
-function signInFailed(res: ServerResponse, id: string, message: string, redo?: Redo) {
+function signInFailed(res: ServerResponse, id: string, message: string, redo?: Redo, target = "") {
   const why = message.length > 400 ? `${message.slice(0, 399)}…` : message;
   const step = redo ? `&redo=${encodeURIComponent(redo.step)}&redolink=${encodeURIComponent(redo.link)}` : "";
-  res.writeHead(302, { ...SECURITY_HEADERS, location: `/#/settings/connections?connect=${id}&error=${encodeURIComponent(why)}${step}`, "cache-control": "no-store" }).end();
+  res.writeHead(302, { ...SECURITY_HEADERS, location: `/#/settings/connections?connect=${id}${target}&error=${encodeURIComponent(why)}${step}`, "cache-control": "no-store" }).end();
 }
 
 function send(res: ServerResponse, status: number, body: string | Buffer, type: string, cache = "no-store") {

@@ -573,6 +573,8 @@ function peekJson(req: IncomingMessage, limit: number): Promise<Peeked> {
 export interface InterceptOptions {
   /** The sign-in of the workspace a call names (`workspace`; none: the primary). Undefined: no such workspace is connected. */
   signIn: (workspace: string | undefined) => ReactionSignIn | undefined;
+  /** Whether several workspaces are connected: a reaction search then names the one it is for. */
+  several?: () => boolean;
   /**
    * Whether the proxy admits `name` on the endpoint the call came to (`readOnly`): the same rule the proxy applies there,
    * asked of the proxy itself, so the reaction path can't answer where the proxy would refuse.
@@ -653,6 +655,8 @@ export async function interceptReactionSearch(req: IncomingMessage, res: ServerR
       return true;
     }
   }
+  // reactions.list reads one workspace: with several, an answer for the primary alone would pass for "none" in the others.
+  if (!workspace && o.several?.()) return (send(res, 200, answer(message.id, reactionError("workspace_required", "Several Slack workspaces are connected: a reaction search reads one, so call it once per workspace with `workspace` (a team id)."))), true);
   if (!signIn && workspace) return (send(res, 200, answer(message.id, reactionError("refused", `No connected Slack workspace is ${String(workspace)}.`))), true);
   const admission = o.served ? await o.served(readOnly, name).catch(() => ({ served: false, confirmed: false })) : { served: true, confirmed: true };
   if (!admission.served) {

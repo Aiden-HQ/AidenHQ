@@ -48,6 +48,7 @@ const slackWorkspaces = workspaces({
     resource: false,
     tokenAnswer: slackAnswer,
   },
+  readScopes: READ_SCOPES,
   reads,
   hooks: (team) => ({
     args: (name, args) => {
@@ -138,6 +139,7 @@ const http = createVendorProxy({
         const t = slackWorkspaces.team(id);
         return { token: ws.get(id), headers: () => t.auth.headers(), state: t.auth.status().state };
       },
+      several: () => ws.teams().length > 1,
       served: (readOnly, name) => servedTool(readOnly, name, post, (r) => readToken(r ? process.env.MCP_READ_TOKEN_FILE : process.env.MCP_TOKEN_FILE)),
       serviceKey: readToken(process.env.MCP_TOKEN_FILE),
       readKey: readToken(process.env.MCP_READ_TOKEN_FILE),

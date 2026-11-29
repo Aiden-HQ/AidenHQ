@@ -166,7 +166,9 @@ it("passes the account or app to the proxy, and words a refused return with the 
   expect(await get("/multi/connect?account=T1&client_id=123456.789012", "board.example.ts.net")).toMatchObject({ status: 302, location: "https://auth.example.com/authorize?state=s" });
   expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/multi/callback", account: "T1", client_id: "123456.789012" } });
   expect((await get("/multi/connect?account=a/b", "board.example.ts.net")).location).toContain("error=");
-  const refused = await get("/multi/callback?error=admin_approval_request_sent", "board.example.ts.net");
+  await get("/multi/connect?account=T1", "board.example.ts.net");
+  const refused = await get("/multi/callback?state=s&error=admin_approval_request_sent", "board.example.ts.net");
+  expect(refused.location).toContain("&account=T1&error=");
   expect(decodeURIComponent(refused.location!)).toContain("Acme's admin must approve the app first. Acme says your request is waiting for an admin.");
   expect(decodeURIComponent((await get("/multi/callback?error=access_denied", "board.example.ts.net")).location!)).not.toContain("waiting for an admin");
 });
