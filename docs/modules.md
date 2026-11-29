@@ -64,7 +64,8 @@ Grant: `kernel.tasks`.
 Send `role` (an agent holding it is assigned) or `agent` (an agent by Paperclip id), never both. The kernel appends
 `<!-- source:<source> -->` and `<!-- aidenhq-module:<module> -->` to the description itself; text in the request never
 adds a marker. Filing the same `source` twice answers the first task with `deduplicated: true`, so a restarted service
-adopts its own task instead of opening a second one.
+adopts its own task instead of opening a second one. `"untrusted": true` marks a task whose jobs run outside code (ship's
+task for a fork's PR): its jobs get no GitHub token for `git` or `gh` (`kernel/src/jobtools.ts` `gitToken`).
 
 ## `GET /v1/tasks?source=<family>` — list a module's own tasks
 

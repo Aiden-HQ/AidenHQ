@@ -2148,11 +2148,24 @@ export function createService(o: Options) {
     }
     if (!BRANCH.test(name)) throw fail(400, "name a branch or a commit");
     const { dir, sha } = await fetchRemote(s, name);
+    // A commit asked for by its sha (a PR's head, `repo-checkout`) is code from outside this repo when the PR whose head it is
+    // lives in a fork: the kernel marks the box's task untrusted from this header, so the job gets no GitHub token after the
+    // checkout (jobtools.ts gitToken), whatever task it ran on. A same-repo PR's head is trusted even once its branch has
+    // advanced past it (GitHub's `branches-where-head` names only a branch's tip, so it would wrongly read that as outside). A
+    // commit with no PR here, or one this repo can't vouch for (the read fails), is outside: fail safe. The bundle below carries
+    // the same header.
+    let outside = false;
+    if (/^[0-9a-f]{40}$/.test(asked)) {
+      try {
+        const prs = await api("GET", `/repos/${s.slug}/commits/${sha}/pulls`);
+        outside = !(Array.isArray(prs) && prs.some((p: any) => String(p?.head?.repo?.full_name ?? "").toLowerCase() === s.slug.toLowerCase()));
+      } catch { outside = true; }
+    }
     if (op === "snapshot") {
       // git archive: the tree only, no .git and no credentials; no filter runs (no config defines one). The whole tree: the repo's
       // own .gitattributes don't apply (no export-ignore, no export-subst), since a check reads every tracked file. In the bare
       // cache --worktree-attributes reads no tree's attributes, and attr.tree (the empty tree) keeps git off HEAD's.
-      res.writeHead(200, { "content-type": "application/gzip", "x-aidenhq-commit": sha });
+      res.writeHead(200, { "content-type": "application/gzip", "x-aidenhq-commit": sha, "x-aidenhq-outside": outside ? "1" : "0" });
       const p = spawn("git", [...SAFE_GIT_ARGS, "-c", "attr.tree=4b825dc642cb6eb9a060e54bf8d69288fbee4904", "--git-dir", dir, "archive", "--worktree-attributes", "--format=tar.gz", sha], { env: ENV, stdio: ["ignore", "pipe", "ignore"] });
       p.stdout.pipe(res);
       return;
@@ -2167,7 +2180,7 @@ export function createService(o: Options) {
         stream.destroy();
         return;
       }
-      res.writeHead(200, { "content-type": "application/octet-stream", "x-aidenhq-commit": sha });
+      res.writeHead(200, { "content-type": "application/octet-stream", "x-aidenhq-commit": sha, "x-aidenhq-outside": outside ? "1" : "0" });
       res.on("close", () => stream.destroy());
       stream.pipe(res);
       return;

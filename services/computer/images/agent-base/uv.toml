@@ -1,0 +1,2 @@
+# /etc/uv/uv.toml in a box: only versions published 7+ days ago.
+exclude-newer = "P7D"

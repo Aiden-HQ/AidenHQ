@@ -90,6 +90,8 @@ export const CODEX_CONFIG_SCRUB = [
   'f="$CODEX_HOME/config.toml"',
   'mkdir -p "$CODEX_HOME"',
   '[ -n "$HOME" ] && mkdir -p "$HOME"', // a job's HOME (in its workspace) is made here, inside the box
+  // The image's install defaults (npm, pnpm, bun: images/agent-base/home), each copied once: one the job changed stays as it is.
+  '[ -n "$HOME" ] && [ -d /etc/aidenhq/home ] && cp -Rn /etc/aidenhq/home/. "$HOME/" 2>/dev/null',
   "if [ -f \"$f\" ]; then sed -e '/^# >>> aidenhq/,/^# <<< aidenhq/d' \"$f\" > \"$f.aidenhq\" && mv \"$f.aidenhq\" \"$f\" || exit 97; fi",
   `[ -n "$${MCP_BLOCK_ENV}" ] && printf '%s' "$${MCP_BLOCK_ENV}" | base64 -d >> "$f"`,
   `unset ${MCP_BLOCK_ENV}`,
@@ -103,11 +105,13 @@ export const BOX_EXEC_WRAP = CODEX_CONFIG_SCRUB;
  * The image a tag names now, by its ID: a box runs that exact image, so a tag rebuilt later is a different image (warm boxes
  * key on it). compile publishes a new image tag before ops/computer-images.sh has built it (the same apply builds it next).
  * Until it exists the launch is refused with a 503: the kernel retries it (an agent job on its next tick, a check every 30s up
- * to its busy wait).
+ * to its busy wait). `tools`: the image's `aidenhq.tools` label (its shell tools, one line; the build checks each exists), which
+ * the kernel puts at the head of a job's prompt; "" when the image has none.
  */
 export async function builtImage(tag: string, docker: (args: string[]) => Promise<{ exitCode?: number | null; stdout: string }>, log: (...a: unknown[]) => void = () => {}) {
-  const r = await docker(["image", "inspect", "-f", "{{.Id}}", tag]);
-  if (r.exitCode === 0 && /^sha256:[0-9a-f]{64}$/.test(r.stdout.trim())) return r.stdout.trim();
+  const r = await docker(["image", "inspect", "-f", '{{.Id}} {{index .Config.Labels "aidenhq.tools"}}', tag]);
+  const [id = "", ...rest] = r.stdout.trim().split(" ");
+  if (r.exitCode === 0 && /^sha256:[0-9a-f]{64}$/.test(id)) return { id, tools: rest.join(" ").trim() };
   log("image", tag, "not built yet; launch deferred");
   throw Object.assign(new Error(`image ${tag} is not built yet (ops/computer-images.sh)`), { status: 503 });
 }
@@ -367,6 +371,8 @@ const NPM_CACHE = "/opt/aidenhq/npm-cache";
 /** A job box's HOME (outside every clone); its wrappers (the image's /opt/aidenhq/bin) first on its PATH. */
 export const JOB_HOME = "/workspace/.aidenhq/home";
 const JOB_PATH = "/opt/aidenhq/bin:/opt/rust/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/** Last on PATH: the bin folders of what the job installs itself under its HOME (npm, pnpm, uv: .local/bin; bun; go). */
+const homeBins = (home: string) => [".local/bin", ".bun/bin", "go/bin"].map((d) => `${home}/${d}`).join(":");
 
 /** Every name a job box's env file may hold: the job's revocable token and plain settings. */
 export const JOB_ENV_NAMES = [
@@ -385,15 +391,16 @@ export interface LeaseEnv { workdir: string; stateIn: string; ports: { serve: nu
  */
 export function jobEnvFile({ token, mcp, gatewayUrl, identity = {}, lease }: { token: string; mcp?: string | null; gatewayUrl: string; identity?: { name?: unknown; email?: unknown; agent?: unknown }; lease?: LeaseEnv }) {
   const clean = (v: unknown) => String(v ?? "").replace(/[\r\n]/g, " ").trim();
+  const home = lease ? `${lease.workdir}/.aidenhq/home` : JOB_HOME;
   const env: Record<string, string> = {
     AIDENHQ_RUN_TOKEN: token,
     AIDENHQ_AGENT_NAME: clean(identity.agent), // the commit-msg hook's trailer names the agent
     AIDENHQ_GATEWAY_URL: gatewayUrl, // the `aidenhq` commands (images/engineer/bin/aidenhq) and repo-checkout
     OPENROUTER_BASE_URL: `${gatewayUrl}/api/v1`, OPENROUTER_API_KEY: token, // the model route for `ui-review review` (the gateway meters and caps it)
     AIDENHQ_MCP_B64: Buffer.from(mcp ?? "").toString("base64"),
-    HOME: JOB_HOME, AIDENHQ_TASK_WORKTREE: "/workspace", // the task folder, as on the host (its .aidenhq/out/ is attached)
+    HOME: home, AIDENHQ_TASK_WORKTREE: "/workspace", // the task folder, as on the host (its .aidenhq/out/ is attached)
     CODEX_HOME: "/codex-home",
-    PATH: JOB_PATH,
+    PATH: `${JOB_PATH}:${homeBins(home)}`,
     npm_config_cache: NPM_CACHE,
     GIT_AUTHOR_NAME: clean(identity.name), GIT_AUTHOR_EMAIL: clean(identity.email),
     GIT_COMMITTER_NAME: clean(identity.name), GIT_COMMITTER_EMAIL: clean(identity.email),
@@ -404,7 +411,7 @@ export function jobEnvFile({ token, mcp, gatewayUrl, identity = {}, lease }: { t
     GIT_CONFIG_KEY_2: "core.hooksPath", GIT_CONFIG_VALUE_2: "/opt/aidenhq/hooks",
     // A session's own folders (its box is shared: no /workspace), and its server's and terminal's ports and passwords.
     ...(lease ? {
-      HOME: `${lease.workdir}/.aidenhq/home`, AIDENHQ_TASK_WORKTREE: lease.workdir, CODEX_HOME: lease.stateIn,
+      AIDENHQ_TASK_WORKTREE: lease.workdir, CODEX_HOME: lease.stateIn,
       AIDENHQ_SESSION_PORT: String(lease.ports.serve), AIDENHQ_TERM_PORT: String(lease.ports.term),
       OPENCODE_SERVER_PASSWORD: lease.secrets.serve, AIDENHQ_TERM_CREDENTIAL: `aidenhq:${lease.secrets.term}`, // ttyd's --credential is user:password
     } : {}),

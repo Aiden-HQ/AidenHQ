@@ -242,7 +242,8 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     mkdirSync(workspace, { recursive: true });
     insideNoLinks(root, workspace, "workspace");
     // 409: the task's box is still going (the computers are full for it); a 5xx, a timeout or no answer: the launcher can't now.
-    const box = (await call("/job", { job: job.id, agentId: job.agent, issueId: job.task, identifier: job.identifier, workspace, engine: a.engine, state, image: a.image, token, mcp, roles: a.roles, identity: await identity(job.agent), ...(session ? { standing: true } : {}),
+    // `shellTools`: the image's shell tools (its `aidenhq.tools` label, services/computer/lib.ts builtImage), for the prompt only.
+    const { shellTools, ...box } = (await call("/job", { job: job.id, agentId: job.agent, issueId: job.task, identifier: job.identifier, workspace, engine: a.engine, state, image: a.image, token, mcp, roles: a.roles, identity: await identity(job.agent), ...(session ? { standing: true } : {}),
       // An engine that calls its vendor itself does so on the plan login the claude box holds: its folder, mounted into this box
       // read-write at /claude-login (Claude Code rewrites the login on a token refresh). Write access to the owner's login from an
       // agent's box is an accepted risk (owner decision 5): own agents are trusted, the box is the boundary.
@@ -250,7 +251,7 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
       if (e.status === 409) throw Object.assign(e, { status: 503 });
       if (e.status === undefined || e.status >= 500) unavailable(e);
       throw e;
-    })) as unknown as Box;
+    })) as unknown as Box & { shellTools?: unknown };
     // A code-mode engine's tool folder and index, as the box sees its engine home (only a standing box's lease names it).
     const toolsAt = code && box.stateIn ? { dir: `${box.stateIn}/${TOOLS_DIR}`, index: `${box.stateIn}/${TOOLS_DIR}/README.md` } : undefined;
     const spec = { ...box, workspace, servers: code ? [] : servers, ...(toolsAt ? { tools: toolsAt } : {}) };
@@ -273,7 +274,9 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
       // Nor on a clone it finished after its drain began: the successor's adopt has already run, so no kernel would follow the run.
       if (stopping()) throw new JobError(503, "draining", "the kernel is restarting; the job starts on the next one");
       const session = resumed;
-      const withNotes = (text: string) => (notes.length ? `(Kernel note: ${notes.join(" ")})\n\n${text}` : text);
+      // Every prompt, resumed or full, leads with the box's shell tools (a check job's box has none it may use: no list), then any notes.
+      const lead = [...(typeof shellTools === "string" && shellTools && a.profile !== "check" ? [`(Shell tools in your computer: ${shellTools})`] : []), ...(notes.length ? [`(Kernel note: ${notes.join(" ")})`] : [])];
+      const withNotes = (text: string) => (lead.length ? `${lead.join("\n\n")}\n\n${text}` : text);
       // Any fresh Engineer session on a task with a landed publish (after one, the 20th turn, a reset, a stale resume's retry,
       // which runs the full prompt) leads with the handoff; a resumed one already holds it.
       const full = pubs.length ? `${handoff(job.task, pubs)}\n\n${job.fullPrompt ?? job.prompt}` : job.fullPrompt ?? job.prompt;

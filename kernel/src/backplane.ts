@@ -42,7 +42,7 @@
 //                              agent it dispatches, cancelled as that agent (wakes.ts)
 //   POST /v1/wakes/:key/note   (the module that claimed it) {body}: a note on its task as its agent, once (no job answers it)
 //   POST /v1/board-tasks       (the board's key) {title, description, role | agent, source}: the same, as module "board" (app incidents for the chief of staff)
-//   POST /v1/tasks             (a module with role kernel.tasks) {title, description, role | agent, source, parent?, quiet?}: a task of the module's
+//   POST /v1/tasks             (a module with role kernel.tasks) {title, description, role | agent, source, parent?, quiet?, untrusted?}: a task of the module's
 //                              fixed text for the agent holding `role` (or `agent`, by id), once per source (modtasks.ts); GET /v1/tasks?source=
 //                              the open tasks of a source family of the module's own (`<module>:…`, or the code host's `release:instance:`); POST /v1/tasks/:task/close
 //                              {status: done|cancelled, body}: one it filed. `quiet: true` files it in the backlog, a holder for
@@ -82,7 +82,7 @@
 //                              {sha256} out), and the file a keep recipe left after its run (raw bytes; 404 when none)
 //   POST /v1/checkout          (a kernel job's own token) {repo, sha?}: a code host snapshot (tar.gz) for a job holding the
 //                              repo-checkout role, an agents-org repo only: GitHub's, or local/… from codehost-local (jobtools.ts checkout)
-//   POST /v1/jobtools/git-token {repo}   a session job's own token: the code host's App token for that repo, at most an hour (jobtools.ts gitToken)
+//   POST /v1/jobtools/git-token {repo}   an agent job's own token: the code host's App token for that repo, at most an hour (jobtools.ts gitToken)
 //   POST /v1/jobtools/:cmd     (a kernel job's own token) reset | engine {engine, model?} | cleanup: what the running job asks of its
 //                              task's next turn (jobtools.ts); review {kind, args}: what the AI reviewer would say of that write,
 //                              filed by nothing (writes.preview, review-loop precheck), at most PRECHECKS reviewer calls a job
@@ -371,7 +371,7 @@ function flowRead(flow: Flow, p: URLSearchParams) {
   return flow.summary({ since, to, by: by as By, scope: p.get("scope")?.slice(0, 100) || undefined, journey: p.get("insights")?.slice(0, 100) || undefined });
 }
 
-export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, appToken, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, views, log = () => {} }: {
+export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, views, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
   /** Projects (projects.ts): a code host's new PR fills in its task's project. */
@@ -438,6 +438,8 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
   appToken?: (repo: string) => Promise<{ token: string; expires_at: string }>;
   /** A repo's bundle for a job's `aidenhq clone`, under its dispatcher's clone grant (codehost.ts bundle): the code host's answer. */
   repoBundle?: (module: string, repo: string, head?: string) => Promise<Answer>;
+  /** The code host's snapshot of `repo` at `ref`, the answer as it came: the checkout route reads its outside header before serving. */
+  repoSnapshot?: (module: string, repo: string, ref: string) => Promise<Answer>;
   /** The host's health probes (health.ts), and the key the host's healthcheck asks with (health_probe_key, held by no container). */
   healthProbe?: (b: Record<string, unknown>) => Promise<{ ok: boolean; ms: number; error?: string }>;
   healthKey?: () => string;
@@ -648,14 +650,31 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           return send(res, 200, await healthProbe(await json(req)));
         }
         case "POST /v1/checkout": {
-          if (!jobTools || !codehost) throw fail(503, "unavailable", "repo-checkout is off");
+          if (!jobTools || !repoSnapshot) throw fail(503, "unavailable", "repo-checkout is off");
           let snap;
           try { snap = jobTools.checkout(bearer(req), await json(req)); } catch (e) {
             const j = e as { name?: string; status?: number; code?: string; message: string };
             if (j.name === "JobToolError") throw fail(j.status!, j.code!, j.message);
             throw e;
           }
-          return await codehost(hostOf(snap.repo), "snapshot", snap, res);
+          const out = await repoSnapshot(hostOf(snap.repo), snap.repo, snap.ref).catch((e: { status?: number; message: string }) => { throw fail(e.status ?? 500, "no-repo", e.message); });
+          if ((out.statusCode ?? 502) >= 300) {
+            let said = "";
+            for await (const x of out) said += x;
+            try { said = String((JSON.parse(said) as { error?: string }).error ?? said); } catch {}
+            throw fail(out.statusCode ?? 502, "no-repo", said.slice(0, 300) || `the code host answered ${out.statusCode}`);
+          }
+          // A snapshot of a commit from outside the repository (a fork PR's head) is that code in the box now: the task's jobs get
+          // no GitHub token (jobtools.ts gitToken `untrust`), as for a clone of it (the route below).
+          if (String(out.headers?.["x-aidenhq-outside"] ?? "") === "1") {
+            try { jobTools.untrust(bearer(req)); } catch (e) {
+              const j = e as { name?: string; status?: number; code?: string; message: string };
+              if (j.name === "JobToolError") throw fail(j.status!, j.code!, j.message);
+              throw e;
+            }
+          }
+          res.writeHead(200, { "content-type": "application/gzip", ...(out.headers["x-aidenhq-commit"] ? { "x-aidenhq-commit": String(out.headers["x-aidenhq-commit"]) } : {}) });
+          return void (await pipeline(out, res).catch(() => {}));
         }
         case "POST /v1/jobtools/module/:module/:cmd": {
           if (!moduleTool) throw fail(503, "unavailable", "module job tools are off");
@@ -706,6 +725,15 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
               for await (const x of out) said += x;
               try { said = String((JSON.parse(said) as { error?: string }).error ?? said); } catch {}
               throw fail(out.statusCode ?? 502, "no-repo", said.slice(0, 300) || `the code host answered ${out.statusCode}`);
+            }
+            // Code from outside the repository (a fork PR's head no branch holds): the box holds it now, so the task's jobs get
+            // no GitHub token (jobtools.ts gitToken `untrust`, docs/conventions-design.md credential scoping).
+            if (String(out.headers?.["x-aidenhq-outside"] ?? "") === "1") {
+              try { jobTools.untrust(bearer(req)); } catch (e) {
+                const j = e as { name?: string; status?: number; code?: string; message: string };
+                if (j.name === "JobToolError") throw fail(j.status!, j.code!, j.message);
+                throw e;
+              }
             }
             res.writeHead(200, { "content-type": "application/octet-stream", "x-aidenhq-repo": c.repo });
             // An aborted client ends the pipeline too: the request never hangs and the bundle's stream always closes.

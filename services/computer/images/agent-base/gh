@@ -1,0 +1,49 @@
+#!/bin/sh
+# `gh` in a job or session box (/opt/aidenhq/bin/gh, ahead of the real one on PATH): the same one-hour, repo-narrowed App token as
+# git's, asked through git-credential-aidenhq (beside this file) as GH_TOKEN for the repo the call names: -R/--repo, else a GitHub URL, an
+# `api repos/<org>/<repo>/…` path or `repo <verb> <org/repo>`, else GH_REPO, else this directory's origin (GitHub's, or an `aidenhq clone`'s aidenhq://org/repo,
+# which gh can't read, so it gets GH_REPO too). A call with no repo (`gh --version`, help) runs without a token. Prompts are off:
+# nobody answers them in a box. The real gh is AIDENHQ_REAL_GH (default /usr/bin/gh).
+real="${AIDENHQ_REAL_GH:-/usr/bin/gh}"
+export GH_PROMPT_DISABLED=1
+case "${1:-}" in ""|help|--version|version|completion) exec "$real" "$@";; esac
+named=; found=; prev=; n=0; rest=
+for a in "$@"; do
+  n=$((n + 1))
+  # A flag's value (a body, a title, a query) names nothing and is never a help flag; after `--` nothing is a flag.
+  if [ -z "$rest" ]; then
+    case "$prev" in -R|--repo) named="$a";; esac
+    case "$prev" in -b|--body|-t|--title|-m|--message|-F|-f|--field|--raw-field|-q|--jq|--template|-H|--header|--comment|--body-file|--json|-R|--repo) prev=; continue;; esac
+    case "$a" in
+      --) rest=1; continue;;
+      -h|--help) exec "$real" "$@";;
+      --repo=*) named="${a#--repo=}";;
+      -R?*) named="${a#-R}";;
+    esac
+  fi
+  case "$a" in
+    https://github.com/*/*|repos/*/*|/repos/*/*)
+      [ -n "$found" ] || found=$(printf '%s' "$a" | sed -n 's|^https://github.com/\([^/]*/[^/?#]*\).*|\1|p; s|^/\{0,1\}repos/\([^/{]*/[^/?#{]*\).*|\1|p');;
+    # `gh repo view|clone|fork… <org/repo>` names its repo as a word (or as git@github.com:org/repo).
+    git@github.com:*/*) [ "${1:-}" = repo ] && [ -z "$found" ] && found="${a#git@github.com:}";;
+    -*|*/*/*|*:*) ;;
+    # Not after a flag, which may be that flag's value (`--description docs/setup`).
+    ?*/?*) case "$prev" in -*) ;; *) [ "${1:-}" = repo ] && [ "$n" -ge 3 ] && [ -z "$found" ] && found="$a";; esac;;
+  esac
+  prev="$a"
+done
+repo="${named:-${found:-${GH_REPO:-}}}"
+repo="${repo#github.com/}"; repo="${repo%.git}"
+if [ -z "$repo" ]; then
+  url=$(git remote get-url origin 2>/dev/null || true)
+  repo=$(printf '%s' "$url" | sed -n 's#^https://github.com/\([^/]*/[^/]*\)$#\1#p; s#^git@github.com:\(.*\)$#\1#p; s#^aidenhq://\([^/]*/[^/]*\)$#\1#p' | sed 's#\.git$##')
+  [ -n "$repo" ] && export GH_REPO="$repo"
+fi
+if [ -n "$repo" ] && [ -z "${GH_TOKEN:-}" ]; then
+  # The helper's answer first, then its password: a refusal (GitHub not connected, the App not on this repo) stops here with its reason.
+  cred=$(printf 'protocol=https\nhost=github.com\npath=%s\n\n' "$repo" | "$(dirname "$0")/git-credential-aidenhq" get) || exit 1
+  token=$(printf '%s\n' "$cred" | sed -n 's/^password=//p')
+  [ -n "$token" ] || { echo "gh: no GitHub token for $repo" >&2; exit 1; }
+  export GH_TOKEN="$token"
+fi
+exec "$real" "$@"

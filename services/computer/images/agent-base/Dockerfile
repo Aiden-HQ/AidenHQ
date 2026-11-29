@@ -8,13 +8,15 @@ FROM ${BASE}
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
 RUN ln -s bun /usr/local/bin/bunx && bunx --version | grep -qx 1.4.5
 # file, binutils (strings, readelf) and sqlite3: the commands Engineer jobs reached for most and didn't find (job logs,
-# 2026-11-16: file 42 times, strings 11, sqlite3 4).
+# 2026-11-16: file 42 times, strings 11, sqlite3 4). yq, psql (postgresql-client), fdfind, tree, zip and xz: the rest of the
+# common shell set, since a box installs no system package at run time (no root).
 # krb5 1.22.3-1 fixes seven high GSS-API/RPC CVEs (CVE-2026-107778, -112314, -112320, -112321, -112322, -112323, -119079).
 # The browser base already carries 1.22.1-3, and naming an installed package is what upgrades it, so all four the image
 # carries are named: libkrb5-3 asks for libk5crypto3 >= 1.20, not 1.22.3, so it does not come up through the others. The
 # build then fails rather than ship a stale mirror's copy.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       git jq ripgrep ffmpeg python3 python3-venv procps less file binutils sqlite3 \
+      yq postgresql-client fd-find tree zip xz-utils \
       libkrb5-3 libgssapi-krb5-2 libkrb5support0 libk5crypto3 \
     && for p in libkrb5-3 libgssapi-krb5-2 libkrb5support0 libk5crypto3; do \
          v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 1.22.3-1 \
@@ -22,6 +24,43 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
        done \
     && rm -rf /var/lib/apt/lists/*
 RUN npm i -g @openai/codex@0.166.0 && npm cache clean --force
+# gh in every box, exactly as in a session: the real gh (/usr/bin/gh: 2.105.0, the checksummed release .deb ops/vm/setup.sh
+# installs on the host), and ahead of it on PATH (/opt/aidenhq/bin) the wrapper that hands it the job's one-hour, repo-narrowed
+# App token per call, through git's credential helper, which the system gitconfig names for https github.com remotes.
+RUN case "$(dpkg --print-architecture)" in \
+      amd64) sum=1dac939af3e84fb3861927c984b357531341be9403b889e4aa86e8822145a09d ;; \
+      arm64) sum=d17e9b089ce0356679c9fa1898f3a7d38dccf943d529acaa94c24e8a4584e0ae ;; \
+    esac \
+    && curl -fsSLo /tmp/gh.deb "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_$(dpkg --print-architecture).deb" \
+    && echo "$sum  /tmp/gh.deb" | sha256sum -c - \
+    && apt-get install -y --no-install-recommends /tmp/gh.deb && rm -f /tmp/gh.deb && rm -rf /var/lib/apt/lists/* \
+    && /usr/bin/gh --version | grep -q 2.105.0
+COPY --chmod=755 git-credential-aidenhq gh /opt/aidenhq/bin/
+COPY gitconfig /etc/gitconfig
+# Installs a job makes itself land under its own HOME, with no root: uv 0.13.8 (checksummed) for Python tools and venvs, and the
+# package-age defaults as config files, so npm, pnpm, bun, uv and pip take only versions published 7+ days ago (Go modules
+# have no age gate: the checksum database verifies them). uv and pip read theirs from /etc; npm, pnpm and bun read theirs from
+# HOME, which is the job's (in its workspace), so the image keeps them in /etc/aidenhq/home and the box copies each one missing
+# into HOME before its engine starts (services/computer/lib.ts BOX_EXEC_WRAP). The build checks uv parses its config and a fresh
+# venv's pip (26.1+) takes uploaded-prior-to.
+RUN case "$(dpkg --print-architecture)" in \
+      amd64) triple=x86_64-unknown-linux-gnu sum=5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91 ;; \
+      arm64) triple=aarch64-unknown-linux-gnu sum=74f2f5c6024d397481db228db8fc25eed420db192243f88438c118e7e013e585 ;; \
+    esac \
+    && curl -fsSLo /tmp/uv.tgz "https://github.com/astral-sh/uv/releases/download/0.13.8/uv-$triple.tar.gz" \
+    && echo "$sum  /tmp/uv.tgz" | sha256sum -c - \
+    && tar -xzf /tmp/uv.tgz -C /usr/local/bin --strip-components=1 && rm /tmp/uv.tgz \
+    && chmod 755 /usr/local/bin/uv /usr/local/bin/uvx && uv --version | grep -q '^uv 0\.13\.8'
+COPY uv.toml /etc/uv/uv.toml
+COPY pip.conf /etc/pip.conf
+COPY home/npmrc /etc/aidenhq/home/.npmrc
+COPY home/bunfig.toml /etc/aidenhq/home/.bunfig.toml
+COPY home/pnpm-rc /etc/aidenhq/home/.config/pnpm/rc
+RUN chmod -R a+rX /etc/aidenhq /etc/uv /etc/pip.conf \
+    && UV_CACHE_DIR=/tmp/uv-cache uv pip list --python /usr/bin/python3 >/dev/null && rm -rf /tmp/uv-cache \
+    && python3 -m venv /tmp/pv && v="$(/tmp/pv/bin/pip --version | cut -d' ' -f2)" \
+    && { dpkg --compare-versions "$v" ge 26.1 || { echo "a fresh venv's pip is $v: uploaded-prior-to needs 26.1+" >&2; exit 1; }; } \
+    && /tmp/pv/bin/pip config list | grep -qx "install.uploaded-prior-to='P7D'" && rm -rf /tmp/pv
 # Claude Code 2.1.330 (published 2026-11-20, at least 7 days old; every dependency resolved as of 2026-11-21): code review's
 # Claude Code engine (modules/code-review/recipe/engines.ts), engine-claude's jobs and the claude box (modules/models-claude),
 # where it runs signed in with the owner's own Claude plan. Its postinstall copies its native binary into place; it is run
@@ -51,9 +90,11 @@ RUN npm i -g --before=2026-11-13 @0xsequence/codegenie@0.7.0 && npm cache clean 
 RUN ln -s "$(find "$(npm root -g)/@openai/codex" -path '*/vendor/*/bin/codex' -type f | head -n1)" /usr/local/bin/apply_patch \
     && cd /tmp && printf 'a\n' > p.txt && printf '*** Begin Patch\n*** Update File: p.txt\n@@\n-a\n+b\n*** End Patch\n' | apply_patch >/dev/null \
     && grep -qx b p.txt && rm p.txt
-# Codex runs each command in a login shell, and /etc/profile resets PATH, dropping the job's /opt/aidenhq/bin (`aidenhq`,
-# `aidenhq-browse`) and cargo: put them back for login shells.
-RUN echo 'case ":$PATH:" in *:/opt/aidenhq/bin:*) ;; *) PATH="/opt/aidenhq/bin:/opt/rust/cargo/bin:$PATH" ;; esac' > /etc/profile.d/aidenhq-path.sh
+# Codex runs each command in a login shell, and /etc/profile resets PATH, dropping the job's /opt/aidenhq/bin (`gh`, `aidenhq`,
+# `aidenhq-browse`), cargo and the bin folders of the job's own installs under HOME (npm, pnpm, uv: ~/.local/bin; bun: ~/.bun/bin;
+# go: ~/go/bin; services/computer/lib.ts jobEnvFile puts the same on the job's PATH): put them back for login shells.
+RUN { echo 'case ":$PATH:" in *:/opt/aidenhq/bin:*) ;; *) PATH="/opt/aidenhq/bin:/opt/rust/cargo/bin:$PATH" ;; esac'; \
+      echo 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$PATH:$HOME/.local/bin:$HOME/.bun/bin:$HOME/go/bin" ;; esac'; } > /etc/profile.d/aidenhq-path.sh
 WORKDIR /workspace
 # repo-checkout is not in the image: the launcher mounts it (lib.ts jobMounts) only into a job box whose agent holds the role.
 # ui-review: the UI review engine (a TypeScript package on playwright-core driving the image's Chrome): capture, coverage queue,
@@ -93,3 +134,14 @@ COPY design-eval /opt/aidenhq/design-eval
 # download, ever. The build checks that it launches.
 RUN cd /opt/aidenhq/app-starter && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm \
     && node -e 'require("@playwright/test").chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH }).then((b) => b.close())'
+# The shell tools this image offers, as an OCI label the launcher reads with the image (services/computer/lib.ts builtImage) and the
+# kernel puts at the head of each job's prompt (kernel/src/boxes.ts): what is here and how to install the rest. Each command in
+# backticks (its first word) must exist, or the build fails. engineer, built FROM this, sets its own.
+ARG AIDENHQ_TOOLS="`gh` (GitHub CLI, signed in per call for the repos the code host reaches, reads and writes: `gh -R org/repo pr view 12 --comments`), \
+`git`, `jq`, `yq`, `rg`, `fdfind`, `psql`, `sqlite3`, `curl`, `ffmpeg`, `agent-browser`, `ui-review`, `node`, `bun`, `python3`, `uv`. \
+Install what else you need under your home folder (on PATH): `npm i -g`, `bun add -g`, `uv tool install` or a venv; \
+installs take only versions published 7+ days ago. No root: no apt or sudo."
+LABEL aidenhq.tools="${AIDENHQ_TOOLS}"
+RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in $(printf '%s' "$AIDENHQ_TOOLS" | grep -o '`[^`]*`' | tr -d '`' | awk '{print $1}'); do \
+      command -v "$c" >/dev/null || { echo "aidenhq.tools names $c, which isn't installed" >&2; exit 1; }; \
+    done
