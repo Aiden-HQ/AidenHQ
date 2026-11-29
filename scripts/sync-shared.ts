@@ -161,8 +161,7 @@ export function sharedCopies(root = repo) {
     "modules/warehouse/search/src/source-store.ts",
   ],
   // Model-format text: the sentinel/edge policy a job's last message goes through, and the one tool-call markup definition the
-  // task tools refuse and the kernel's reply sanitizer strips (the task tools hold a synced copy).
-  "kernel/sdk/src/model-text.ts": ["modules/tasks/connections/tasks-mcp/src/aidenhq-sdk/model-text.ts"],
+  // task tools refuse and the kernel's reply sanitizer strips (the task tools hold a synced copy: see the SDK's engine side below).
   // Who said it: a comment posted for someone else is never the owner's words (dispatch, task_comments, the board).
   "kernel/sdk/src/for-others.ts": ["modules/dispatch/service/src/aidenhq-sdk/for-others.ts", "modules/tasks/connections/tasks-mcp/src/aidenhq-sdk/for-others.ts", "services/board/src/aidenhq-sdk/for-others.ts"],
   // Whether an agent is paused (Paperclip's lifecycle holds, never its status): the board, the Telegram channel and the Fleet Steward.
@@ -219,7 +218,7 @@ export function sharedCopies(root = repo) {
   ...Object.fromEntries(
     ["types.ts", "engine-io.ts", "progress.ts", "model-text.ts"].map((f) => [
       `kernel/sdk/src/${f}`,
-      readdirSync(join(root, "modules"), { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(root, "modules", d.name, "sdk"))).map((d) => `modules/${d.name}/sdk/${f}`),
+      readdirSync(join(root, "modules"), { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(root, "modules", d.name, "sdk"))).map((d) => `modules/${d.name}/sdk/${f}`).concat(f === "model-text.ts" ? ["modules/tasks/connections/tasks-mcp/src/aidenhq-sdk/model-text.ts"] : []),
     ]),
   ),
   };
