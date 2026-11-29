@@ -741,8 +741,9 @@ else set_env APPS_TS_HOSTNAME ""; set_env APPS_URL_BASE ""; fi
 # The mode, for compile: settings.exposure must match it, so an instance edit alone can't move the board's door.
 set_env AIDENHQ_EXPOSURE "$EXPOSURE"
 grep -q '^WORK_COMPANY_ID=.' "$ENVF" 2>/dev/null || set_env WORK_COMPANY_ID pending   # known after Paperclip's setup
-# The product repo (owner/name, from this checkout's origin) and the instance repo applies land on.
-grep -q '^AIDENHQ_PRODUCT_REPO=.' "$ENVF" 2>/dev/null || set_env AIDENHQ_PRODUCT_REPO "$(ugit -C "$REPO" remote get-url origin | sed -E 's#^.*github\.com[/:]##; s#\.git/*$##')"
+# The product repo (owner/name, from this checkout's origin when that is on GitHub; a mirror or other host means the upstream
+# product, which the warehouse module requires) and the instance repo applies land on.
+grep -q '^AIDENHQ_PRODUCT_REPO=.' "$ENVF" 2>/dev/null || set_env AIDENHQ_PRODUCT_REPO "$(ugit -C "$REPO" remote get-url origin | sed -nE 's#^.*github\.com[/:]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/*$#\1#p' | sed -E 's#\.git$##' | grep . || echo Aiden-HQ/AidenHQ)"
 grep -q '^AIDENHQ_INSTANCE_REPO=.' "$ENVF" 2>/dev/null || set_env AIDENHQ_INSTANCE_REPO local/aidenhq-instance
 # The job timeout, when given: a top-level `key: n` in config/runner.yaml (the kernel reads it at start).
 runner_set() { # key value
