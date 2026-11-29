@@ -224,7 +224,16 @@ test("a duplicate owner decision without `replaces` is refused, naming the exist
   ]) assert.throws(() => withDecision(base, dup), /already under "Owner decisions" as `- No shadow mode \(2026-11-23, WOR-1\)`[^]*`replaces`/, dup);
   assert.throws(() => withDecision(base, "Steward owns operations (2026-11-23, WOR-2)"), /as `- Steward owns operations/);
   // A reword with only filler words added is the same decision too.
-  assert.throws(() => withDecision(base, "Please, no shadow mode now (2026-11-23, WOR-1)"), /as `- No shadow mode \(2026-11-23, WOR-1\)`/);
+  assert.throws(() => withDecision(base, "Please, the no shadow mode (2026-11-23, WOR-1)"), /as `- No shadow mode \(2026-11-23, WOR-1\)`/);
+  // A restrictive word is not filler: "just the owner" narrows the rule, so it is a distinct decision.
+  const recipients = "# How\n\n## Owner decisions\n\n- Send incident reports to the owner (2026-11-23, WOR-1)\n";
+  assert.match(withDecision(recipients, "Send incident reports to just the owner (2026-11-23, WOR-1)"), /- Send incident reports to just the owner/);
+  // Punctuation inside a word is meaningful: two addresses that differ by "+" vs "." are distinct recipients.
+  const address = "# How\n\n## Owner decisions\n\n- Send security alerts to ops+security@example.com (2026-11-23, WOR-1)\n";
+  assert.match(withDecision(address, "Send security alerts to ops.security@example.com (2026-11-23, WOR-1)"), /- Send security alerts to ops\.security@example\.com/);
+  // Only a complete (date, ticket) tag is a tag: a parenthetical that names a subject is part of the decision.
+  const region = "# How\n\n## Owner decisions\n\n- Encrypt backups (EU-1)\n";
+  assert.match(withDecision(region, "Encrypt backups (US-1)"), /- Encrypt backups \(US-1\)/);
   // A decision that shares most of its words but adds a distinct rule is a new decision, and still lands.
   const shared = "# How\n\n## Owner decisions\n\n- Keep alerts in email for routine updates (2026-11-23, WOR-1)\n";
   assert.match(withDecision(shared, "Keep alerts in email for security incidents (2026-11-23, WOR-1)"), /- Keep alerts in email for security incidents/);

@@ -74,21 +74,28 @@ const plain = (s: unknown) => typeof s === "string" && !/[\x00-\x1f\x7f$]/.test(
 const isMap = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.isArray(v);
 /** An own key of a map (never `constructor` or another prototype key). */
 const has = (o: unknown, k: string) => isMap(o) && Object.hasOwn(o, k);
-/** A decision line's words: lowercased, punctuation dropped, whitespace collapsed. */
-const decisionWords = (line: string) => line.replace(/^-\s+/, "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
-/** The trailing `(date, <ticket>)` tag a decision carries: its date and ticket, lowercased, when it is such a tag. */
+/**
+ * A decision line's words: lowercased, whitespace collapsed, and punctuation trimmed from the edges of each word
+ * (a comma, a trailing "!") — but punctuation inside a word (`ops+security@example.com`, `x.y`) is kept, so two
+ * addresses are not conflated.
+ */
+const decisionWords = (line: string) => line.replace(/^-\s+/, "").toLowerCase().split(/\s+/)
+  .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
+  .filter(Boolean).join(" ");
+/** The trailing `(date, ticket)` tag a decision carries: both its date and its ticket, lowercased, when it is such a tag. */
 const decisionTag = (line: string) => {
   const m = line.trim().match(/\(([^()]*)\)\s*$/);
   if (!m) return undefined;
   const parts = (m[1] ?? "").split(",").map((p) => p.trim().toLowerCase());
   const date = parts.find((p) => /^\d{4}-\d{1,2}-\d{1,2}$/.test(p));
   const ticket = parts.find((p) => /^[a-z][a-z0-9]*-\d+$/.test(p));
-  return date || ticket ? { date, ticket, at: m.index! } : undefined;
+  // Only the documented `(date, ticket)` tag is a tag: `(EU-1)` names a subject, not a record of when it was made.
+  return date && ticket ? { date, ticket, at: m.index! } : undefined;
 };
-/** A decision line's words without its trailing tag (only a real `(date, ticket)` tag is stripped). */
+/** A decision line's words without its trailing tag (only a complete `(date, ticket)` tag is stripped). */
 const decisionBody = (line: string) => { const tag = decisionTag(line); return decisionWords(tag ? line.trim().slice(0, tag.at) : line); };
 /** A decision's words without filler words: the same rule reworded with a "please" or "the" is still the same rule. */
-const FILLER = new Set(["a", "an", "the", "please", "just", "now"]);
+const FILLER = new Set(["a", "an", "the", "please"]);
 const decisionCore = (line: string) => decisionBody(line).split(" ").filter((w) => w && !FILLER.has(w)).join(" ");
 /** The existing "Owner decisions" line this decision duplicates, if any: the same words (the tag ignored), or near-identical words under the same tag. */
 const duplicateOf = (decision: string, lines: string[], head: number, end: number) => {
