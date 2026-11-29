@@ -745,7 +745,8 @@ grep -q '^WORK_COMPANY_ID=.' "$ENVF" 2>/dev/null || set_env WORK_COMPANY_ID pend
 # URL; a mirror or archive checkout has a file path there, so the product this script ships from is the fallback.
 if ! grep -q '^AIDENHQ_PRODUCT_REPO=.' "$ENVF" 2>/dev/null; then
   origin="$(ugit -C "$REPO" remote get-url origin 2>/dev/null || true)"
-  if [[ "$origin" =~ ^(git@|https?://|ssh://git@)github\.com[/:]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(\.git)?/?$ ]]; then
+  origin="${origin%/}"; origin="${origin%.git}"
+  if [[ "$origin" =~ ^(git@|https?://|ssh://git@)github\.com[/:]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
     set_env AIDENHQ_PRODUCT_REPO "${BASH_REMATCH[2]}"
   else
     set_env AIDENHQ_PRODUCT_REPO Aiden-HQ/AidenHQ

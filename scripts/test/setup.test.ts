@@ -41,7 +41,7 @@ const originPlan = (url: string) => {
 test("a non-GitHub origin falls back to the product this setup ships from", () => {
   for (const url of ["/srv/mirror/aidenhq-product.git", "file:///srv/mirror/git/repo.git"]) {
     const out = originPlan(url);
-    assert.ok(out.includes("+ .env: AIDENHQ_PRODUCT_REPO=Aiden-HQ/AidenHQ"), `${url}\n${out}`);
+    assert.ok(out.split("\n").includes("  + .env: AIDENHQ_PRODUCT_REPO=Aiden-HQ/AidenHQ"), `${url}\n${out}`);
   }
 });
 
@@ -54,7 +54,7 @@ test("a github.com origin names the product repo, over https and git@", () => {
   ];
   for (const [url, want] of cases) {
     const out = originPlan(url);
-    assert.ok(out.includes(`+ .env: AIDENHQ_PRODUCT_REPO=${want}`), `${url}\n${out}`);
+    assert.ok(out.split("\n").includes(`  + .env: AIDENHQ_PRODUCT_REPO=${want}`), `${url}\n${out}`);
   }
 });
 
