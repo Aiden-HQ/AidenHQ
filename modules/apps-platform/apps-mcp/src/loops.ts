@@ -1,5 +1,5 @@
 import { failed, summary } from "./checks.js";
-import { NOTE, SAME_COMMIT, type Result } from "./deploy.js";
+import { ANONYMOUS_PENDING, NOTE, SAME_COMMIT, type Result } from "./deploy.js";
 import { remoteHead } from "./git.js";
 import type { Platform } from "./platform.js";
 import type { App } from "./registry.js";
@@ -162,13 +162,21 @@ export async function reconcileTick(p: Platform, log: Log): Promise<void> {
     const last = p.store.lastDeploy(app.name);
     const sha = p.store.running(app.name);
     // A same-commit redeploy that never got running (a build or host error) is tried again, BUILD_ATTEMPTS in all; its prepare
-    // already rewrote the Compose file, so the anonymous comparison below can't tell it apart.
+    // already rewrote the Compose file, so the anonymous comparison below can't tell it apart. A host that restarted between
+    // that prepare and the healthy record left the route hold (withheld, ANONYMOUS_PENDING) behind: the hold is what resumes
+    // the attempt, since the Compose file already carries the new setting and the comparison would skip it.
+    const recent = p.store.recentDeploys(app.name, BUILD_ATTEMPTS);
     let built = 0;
-    for (const d of p.store.recentDeploys(app.name, BUILD_ATTEMPTS)) if (d.status === "build_failed" && d.sha === sha && d.detail.startsWith(SAME_COMMIT)) built++; else break;
+    for (const d of recent) if (d.status === "build_failed" && d.sha === sha && d.detail.startsWith(SAME_COMMIT)) built++; else break;
     const retry = built > 0 && built < BUILD_ATTEMPTS;
+    // A host restart after prepare() wrote the new Compose file but before redeploy() recorded a healthy row leaves that hold
+    // behind with nothing recorded: the Compose file already carries the new setting, so only the hold says an attempt is
+    // unfinished. Resume it (below), the same BUILD_ATTEMPTS in all (its own records count too).
+    const tried = recent.filter((d) => d.sha === sha && d.detail.startsWith(SAME_COMMIT)).length;
+    const interrupted = last?.status === "healthy" && p.store.withheld(app.name) === ANONYMOUS_PENDING && tried < BUILD_ATTEMPTS;
     if (!exposes(app) || app.host !== "local" || !(last?.status === "healthy" || retry) || !sha || p.engine.locked(app) || !p.engine.deployed(app)) continue;
     const anonymous = Object.values<any>(p.engine.compose(app).services ?? {}).some((svc) => svc.environment?.AIDENHQ_ANONYMOUS);
-    if (!retry && anonymous === p.node()) continue;
+    if (!retry && !interrupted && anonymous === p.node()) continue;
     const what = `${SAME_COMMIT} of ${sha.slice(0, 8)} for the apps node's sign-in`;
     let detail: string;
     try {

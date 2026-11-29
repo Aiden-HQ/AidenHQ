@@ -101,6 +101,35 @@ test("unattended cloudflare: one sign-in link, then the tunnel, its DNS and the 
   assert.throws(() => dry(conf(local), "--unattended", "--exposure", "public", "--domain", "example.com"), /--domain is for --exposure cloudflare/);
 });
 
+// Account recovery asks the kernel for a link or a reset and exits; it configures no exposure. An instance upgraded from the
+// previous release has board_hostname/admin_hostname but no `domain`, and the owner must still be able to get in.
+test("--link and --reset run in cloudflare mode without a domain, on an instance upgraded before `domain`", () => {
+  const plan = (extra: string[]) => execFileSync("bash", [setup, "--dry-run", "--config", conf(local), "--exposure", "cloudflare", "--unattended", ...extra], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const link = plan(["--link"]);
+  assert.match(link, /kernel: the first-run page's one-time link/);
+  const reset = plan(["--reset", "alice@example.com"]);
+  assert.match(reset, /kernel: reset alice@example.com/);
+  assert.doesNotMatch(reset, /cloudflared tunnel login/); // recovery never provisions the tunnel
+});
+
+// A host switching a working public install to cloudflare keeps its public firewall (443, 8446) until provisioning has
+// succeeded; the ports close only after the apply compiled cloudflared. A host with no public front door keeps tcp 22 only.
+test("switching public to cloudflare keeps the public firewall until provisioning succeeds", () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
+  const repo = mkdtempSync(join(tmpdir(), "setup-checkout-"));
+  for (const name of readdirSync(root)) if (name !== ".env" && name !== "config") symlinkSync(join(root, name), join(repo, name));
+  // A config dir of its own: `config/exposure` is what this checkout last compiled, and it must not land in the real one.
+  mkdirSync(join(repo, "config"));
+  writeFileSync(join(repo, "config", "exposure"), "public\n");
+  const out = execFileSync("bash", [setup, "--dry-run", "--config", conf(local), "--checkout", repo, "--unattended", "--exposure", "cloudflare", "--domain", "example.com"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  assert.ok(out.includes("env AIDENHQ_EXPOSURE=public AIDENHQ_NO_TAILSCALE=1"), `closed the public firewall before the tunnel worked\n${out}`);
+  // And a cloudflare switch that fails keeps that front door rather than flipping the instance to local when it can.
+  assert.match(readFileSync(setup, "utf8"), /cf_provision \|\| cf_fallback /);
+  // Once the apply has compiled cloudflared, the machine step runs again for cloudflare and closes them (a live step: the
+  // dry run stops at the plan of the pre-apply one).
+  assert.match(readFileSync(setup, "utf8"), /if \[ "\$EXPOSURE" = cloudflare \] && \[ "\$DRY" = 0 \] && ! grep -qx 'EXPOSURE=cloudflare'/);
+});
+
 // A --link rerun prints only the link, so where it opens comes from the URL the kernel returned: a loopback one gets the
 // caveat and the tunnel command (built from the SSH destination the owner reached the host by), a tailnet one the
 // "on the tailnet" note and no caveat.

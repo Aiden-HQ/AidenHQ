@@ -206,7 +206,9 @@ and a domain, and every feature (module door, app doors) works there as in the o
   make tunnels and DNS records) is deleted when that step ends. It writes `domain`, `board_hostname`, `admin_hostname`,
   `app_login: password` and (when the instance has none) `edge: { tunnel_id, my_apps: { host: apps.<domain> } }`, applies,
   and waits until the board's API refuses without a session (401 on `/api/board`), `signin.<domain>/healthz` says ok and My apps and the
-  module door send a visitor to sign in, all through the tunnel. Otherwise it falls back to `local` loudly, as public mode
+  module door send a visitor to sign in, all through the tunnel. Until provisioning succeeds nothing is applied, and the
+  firewall keeps a host that came from `public` open on 443 and 8446: a switch that fails there stays on its public address
+  (the ports close once `cloudflared` is compiled), and on any other host it falls back to `local` loudly, as public mode
   does. A lock serialises runs; a rerun resumes from the vault. An instance with Access audiences keeps them (password
   mode still checks a host's `aud`).
 - **Routing.** `scripts/edge.ts` sends `board_hostname` to `127.0.0.1:3121` and `admin_hostname` to `127.0.0.1:3120`

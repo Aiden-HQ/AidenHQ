@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "bun:test";
 import { NO_SIGN_IN, probeResult } from "../src/checks.js";
-import { createEngine, STOPPED_OPEN } from "../src/deploy.js";
+import { ANONYMOUS_PENDING, createEngine, SAME_COMMIT, STOPPED_OPEN } from "../src/deploy.js";
 import { BUILD_ATTEMPTS, healthTick, reconcileTick, WATCH_MS } from "../src/loops.js";
 import { type Platform } from "../src/platform.js";
 import { parseApp, type App } from "../src/registry.js";
@@ -16,7 +16,7 @@ const FIX = "f".repeat(40);
 // `failure` is the reason the probe recorded (a class, or an HTTP error, which is app-side evidence too). `broken` shas fail in
 // `up` like a build or host error does: nothing of that commit ever runs.
 function setup(o: { message?: string } = {}) {
-  const st = { out: "", running: "", good: new Set<string>(), broken: new Set<string>(), open: new Set<string>(), downFails: false, failure: undefined as string | undefined, app: parseApp({ name: "demo", repo: "example-org/x", owner: "a", description: "d" }) as App };
+  const st = { out: "", running: "", good: new Set<string>(), broken: new Set<string>(), open: new Set<string>(), downFails: false, failure: undefined as string | undefined, node: false, app: parseApp({ name: "demo", repo: "example-org/x", owner: "a", description: "d" }) as App };
   const t = { now: 0 };
   const src = mkdtempSync(`${tmpdir()}/src-`);
   writeFileSync(`${src}/compose.yaml`, "services:\n  web:\n    image: x\n");
@@ -52,6 +52,7 @@ function setup(o: { message?: string } = {}) {
     errors: new Map(),
     apps: () => [st.app],
     probe: async () => ({ ok: st.good.has(st.running), ms: 1 }),
+    node: () => st.node,
     healthFailure: () => st.failure,
     appAnswered: () => Boolean(st.failure?.startsWith("health answered HTTP")),
     noAutoRollback: async () => /^no-auto-rollback:/im.test(o.message ?? ""),
@@ -178,6 +179,22 @@ describe("post-deploy watch", () => {
     await ticks(1);
     expect(st.running).toBe("v5");
     expect(raised.map((r) => r.kind)).toEqual(["unhealthy"]); // nothing new for v2's superseded failures
+  });
+
+  // A host restarted after a same-commit redeploy rewrote the Compose file but before it recorded healthy: the anonymous
+  // value already matches the apps node, so only the route hold says the attempt is unfinished. The hold resumes it.
+  it("resumes a same-commit redeploy that a restart interrupted before its healthy record", async () => {
+    const { p, st, store, deployed } = setup();
+    st.node = true; // the apps node is signed in, and the deployed Compose file already carries its setting
+    st.app = parseApp({ name: "demo", repo: "example-org/x", owner: "a", description: "d", port: 3000, auto_deploy: false }) as App;
+    await deployed(); // v1 then v2, healthy, at the commit it runs
+    store.withhold("demo", ANONYMOUS_PENDING); // prepare() rewrote the Compose file, then the host went down
+    await reconcileTick(p, quiet);
+    expect(store.lastDeploy("demo")).toMatchObject({ sha: "v2", by: "reconcile", status: "healthy", detail: expect.stringContaining(SAME_COMMIT) });
+    expect(store.withheld("demo")).toBeUndefined(); // the healthy record lifts the hold, so the app serves again
+    const rows = store.recentDeploys("demo").length;
+    await reconcileTick(p, quiet); // no hold and the setting matches: nothing left to resume
+    expect(store.recentDeploys("demo")).toHaveLength(rows);
   });
 
   // Dedupe follows the open incident, not the commit: a teardown failure after the app recovered and its incident closed

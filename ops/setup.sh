@@ -29,7 +29,8 @@
 #                a rerun reads the instance's `domain`) names a zone on your Cloudflare account. Setup prints Cloudflare's
 #                sign-in link: open it, pick the domain, click Authorize. Setup then makes the tunnel, keeps its credentials
 #                in the vault, writes the settings, routes the DNS (one record per name plus *.<domain>), applies and checks
-#                the board answers through the tunnel; if it doesn't, a loud fallback to local, as for public.
+#                the board answers through the tunnel. Nothing is applied until provisioning succeeds, so a switch that fails
+#                keeps a public install on its public address; on any other host, a loud fallback to local, as for public.
 #     local      the board on loopback, reached through the SSH tunnel it prints (AIDENHQ_SSH_TUNNEL=...).
 #     Unset: a rerun keeps the mode it has; a new install takes tailscale when this host is on a tailnet (or TS_AUTHKEY
 #     is given), else public, else (no public IPv4) local. Given on a rerun, it switches the instance to that mode.
@@ -240,7 +241,9 @@ case "$EXPOSURE" in public) PUBLIC=1; NO_TS=1; BOARD_HOST="" ;; local|cloudflare
 CF_DOMAIN="" CF_BOARD="" CF_ADMIN="" CF_APPS="" CF_TUNNEL=""
 inst_setting() { sed -n "s/^  $1: *\"\{0,1\}\([^\" #]*\)\"\{0,1\} *\(#.*\)\{0,1\}\$/\1/p" "$INST/instance.yaml" 2>/dev/null | head -1 || true; }
 [ -z "$DOMAIN_ARG" ] || [ "$EXPOSURE" = cloudflare ] || die "--domain is for --exposure cloudflare"
-if [ "$EXPOSURE" = cloudflare ]; then
+# Account recovery (--link, --reset) only asks the kernel for a link or a reset and exits: it configures no exposure, so it must
+# run on an instance upgraded from the previous release, which has board_hostname/admin_hostname but no `domain` yet.
+if [ "$EXPOSURE" = cloudflare ] && [ "$LINK_ONLY" = 0 ] && [ -z "$RESET" ]; then
   CF_DOMAIN="$(printf '%s' "${DOMAIN_ARG:-${AIDENHQ_DOMAIN:-$(inst_setting domain)}}" | tr '[:upper:]' '[:lower:]')"
   [ -n "$CF_DOMAIN" ] || die "exposure cloudflare needs your domain, a zone on your Cloudflare account: --domain example.com"
   [[ "$CF_DOMAIN" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || die "--domain '$CF_DOMAIN' is not a DNS name (for example example.com)"
@@ -390,10 +393,16 @@ say "System packages, Docker, gVisor$( [ "$NO_TS" = 1 ] || echo ', Tailscale')"
 # The machine step renders the host firewall for the mode (ops/vm/public-fw.sh): leaving public closes 443 and 8446 here,
 # before the apply removes Caddy; entering it opens them only once Caddy is compiled (after the apply, step 7). Tailscale
 # asked for on a host that isn't on a tailnet and has no key to join one: it installs Tailscale but keeps the firewall at the
-# mode the host has, and setup stops below at the sign-in step, so a switch that can't finish moves nothing.
+# mode the host has, and setup stops below at the sign-in step, so a switch that can't finish moves nothing. A host entering
+# cloudflare keeps its public front door's ports open here: provisioning (a 15-minute sign-in, the tunnel's DNS) can fail, and
+# until it succeeds a public host must stay reachable on 443 and 8446. They close after the apply compiled cloudflared, as
+# public opens them only after the apply compiled Caddy (step 7); leaving cloudflare to any other mode closes them now.
 FW_EXPOSURE="$EXPOSURE"
 if [ "$EXPOSURE" = tailscale ] && [ -z "$BOARD_HOST" ] && [ -z "$(cfg TS_AUTHKEY)" ]; then
   FW_EXPOSURE="$(head -c 32 "$REPO/config/exposure" 2>/dev/null | tr -d '[:space:]' || true)"; FW_EXPOSURE="${FW_EXPOSURE:-local}"
+elif [ "$EXPOSURE" = cloudflare ]; then
+  FW_PREV="$(head -c 32 "$REPO/config/exposure" 2>/dev/null | tr -d '[:space:]' || true)"
+  [ "$FW_PREV" != public ] || FW_EXPOSURE=public
 fi
 run env AIDENHQ_EXPOSURE="$FW_EXPOSURE" AIDENHQ_NO_TAILSCALE="$NO_TS" AIDENHQ_USER="$U" AIDENHQ_CHECKOUT="$REPO" bash "$SRC/ops/vm/setup.sh"
 # The machine step just added the user to the docker group, but their systemd user manager (kept alive by linger, so
@@ -437,7 +446,8 @@ say "Board address: $BOARD_URL (sign-in: $ADMIN_URL)"
 # The machine step installs node; everything after it needs it.
 [ "$DRY" = 1 ] || command -v node >/dev/null || die "node is missing after the machine step: ops/vm/setup.sh installs it (NodeSource); see its output above"
 # Public or cloudflare mode that can't work here falls back to local, loudly: the board on loopback through the SSH tunnel
-# (printed at the end), the instance's settings.exposure set to local, never a half-working address.
+# (printed at the end), the instance's settings.exposure set to local, never a half-working address. (A cloudflare switch
+# from a public install goes through cf_fallback instead: its front door still works.)
 fall_back_local() { # WHY
   local mode="$EXPOSURE" again="--exposure $EXPOSURE${CF_DOMAIN:+ --domain $CF_DOMAIN}"
   [ "$NO_FALLBACK" = 0 ] || die "$mode mode isn't working: $1 (AIDENHQ_NO_FALLBACK=1: nothing was switched to local)"
@@ -550,8 +560,21 @@ cf_provision() {
   rm -rf "$CF_DIR"; trap - EXIT
   CF_TUNNEL="$id"
 }
+# A switch that fails on a host whose public front door works keeps that front door: the machine step left its ports open,
+# no apply has run (so Caddy was never replaced) and .env and the instance still say public. There is no working address to
+# return to only when the previous mode was not public, or its IP is gone: then local, loudly, as public mode does.
+cf_fallback() { # WHY
+  local ip="${PUBLIC_IP:-$(sed -n 's/^AIDENHQ_PUBLIC_IP=//p' "$ENVF" 2>/dev/null | tail -1 || true)}"
+  if [ "${FW_PREV:-}" != public ] || [ -z "$ip" ]; then fall_back_local "$1"; return 0; fi
+  echo; echo "!!! CLOUDFLARE MODE IS NOT WORKING: $1"
+  echo "!!! The board stays on the public address it already had: https://$ip (sign-in https://$ip:8446); nothing was switched."
+  echo "!!! To try cloudflare again once that is fixed: sudo ops/setup.sh --unattended --exposure cloudflare --domain $CF_DOMAIN"; echo
+  EXPOSURE=public PUBLIC=1 AUTO_PUBLIC=0 PUBLIC_IP="$ip" CF_DOMAIN="" CF_BOARD="" CF_ADMIN="" CF_APPS=""
+  BOARD_URL="https://$ip"; ADMIN_URL="https://$ip:8446"   # the instance and .env still say public: nothing to switch
+  run env AIDENHQ_EXPOSURE=public AIDENHQ_NO_TAILSCALE=1 AIDENHQ_USER="$U" AIDENHQ_CHECKOUT="$REPO" bash "$SRC/ops/vm/setup.sh"
+}
 if [ "$EXPOSURE" = cloudflare ]; then
-  cf_provision || fall_back_local "the Cloudflare sign-in didn't finish within 15 minutes (above: cloudflared's output and its link)"
+  cf_provision || cf_fallback "the Cloudflare sign-in didn't finish within 15 minutes (above: cloudflared's output and its link)"
   [ "$EXPOSURE" != cloudflare ] || say "Cloudflare: board $BOARD_URL, sign-in $ADMIN_URL, apps at <app>.$CF_DOMAIN"
 fi
 
@@ -888,6 +911,12 @@ else
 fi
 # 8447, the module door (the gate; docs/design/app-doors.md), is the apply's (scripts/host-serve.ts door).
 [ -z "$BOARD_HOST" ] || { run tailscale serve --bg --https=443 http://127.0.0.1:3121; run tailscale serve --bg --https=8446 http://127.0.0.1:3120; }
+# Cloudflare: a host that came from public kept 443 and 8446 open through provisioning; the apply just compiled
+# `cloudflared` and dropped Caddy, so close them now (cloudflare needs tcp 22 only). A host without the public firewall
+# (AIDENHQ_PUBLIC_IF=none) has no file to say so: it runs again, harmlessly.
+if [ "$EXPOSURE" = cloudflare ] && [ "$DRY" = 0 ] && ! grep -qx 'EXPOSURE=cloudflare' /etc/default/aidenhq-public-fw 2>/dev/null; then
+  run env AIDENHQ_EXPOSURE=cloudflare AIDENHQ_NO_TAILSCALE=1 AIDENHQ_USER="$U" AIDENHQ_CHECKOUT="$REPO" bash "$SRC/ops/vm/setup.sh"
+fi
 # Public: the machine step ran before this apply compiled the `caddy` service, so it kept 443 and 8446 closed; open them now
 # (a host without the public firewall, AIDENHQ_PUBLIC_IF=none, has no file to say so: it runs again, harmlessly).
 if [ "$PUBLIC" = 1 ] && [ "$DRY" = 0 ] && ! grep -qx 'EXPOSURE=public' /etc/default/aidenhq-public-fw 2>/dev/null; then

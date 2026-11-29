@@ -637,9 +637,11 @@ Cloudflare Access in front ([design/access.md](design/access.md#cloudflare-every
 admins at `https://<app>.example.com`, the module door (Primer) at `https://door.example.com`.
 
 If a DNS record already exists for one of those names and points elsewhere, setup stops and names it: remove it on
-Cloudflare's DNS page (or pick another domain) and run setup again; it resumes with the same tunnel. If the board doesn't
-answer within 5 minutes, setup falls back to `local` loudly. Switching away is a rerun with another `--exposure`; the tunnel
-keeps serving My apps and shared apps.
+Cloudflare's DNS page (or pick another domain) and run setup again; it resumes with the same tunnel. A switch from a
+working `public` install is kept reachable there until Cloudflare works: nothing is applied until provisioning (the sign-in,
+the tunnel, the DNS) succeeds, so a failure leaves the board on its public address, not on `local`. On any other host a
+failed switch falls back to `local` loudly. Switching away is a rerun with another `--exposure`; the tunnel keeps serving My
+apps and shared apps.
 
 ### Accounts and sign-in mode
 
