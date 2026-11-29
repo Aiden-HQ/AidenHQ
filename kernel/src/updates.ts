@@ -397,11 +397,12 @@ export async function verifyMain(d: Pick<Deps, "base" | "fetch" | "download" | "
 // ------------------------------------------------------------------------------------------------ state
 
 export const readState = (dir: string): State => { try { return JSON.parse(readFileSync(join(dir, "state.json"), "utf8")) as State; } catch { return {}; } };
+const putFile = (f: string, v: unknown) => { mkdirSync(join(f, ".."), { recursive: true }); writeFileSync(`${f}.tmp`, `${JSON.stringify(v, null, 2)}\n`); renameSync(`${f}.tmp`, f); };
+/** The board's copy: what it shows, nothing it could act on. */
+const boardCopy = (s: State) => ({ current: s.current ?? null, running: s.running ?? null, auto: s.auto ?? null, timezone: s.timezone ?? null, timeFormat: s.timeFormat ?? null, checkedAt: s.checkedAt ?? null, available: s.available ? { name: s.available.name, notes: s.available.notes, compare: s.available.compare } : null, error: s.error ?? null, last: s.last ?? null });
 export function writeState(d: Pick<Deps, "dir" | "board">, s: State) {
-  const put = (f: string, v: unknown) => { mkdirSync(join(f, ".."), { recursive: true }); writeFileSync(`${f}.tmp`, `${JSON.stringify(v, null, 2)}\n`); renameSync(`${f}.tmp`, f); };
-  put(join(d.dir, "state.json"), s);
-  // The board's copy: what it shows, nothing it could act on.
-  if (d.board) put(d.board, { current: s.current ?? null, running: s.running ?? null, auto: s.auto ?? null, timezone: s.timezone ?? null, timeFormat: s.timeFormat ?? null, checkedAt: s.checkedAt ?? null, available: s.available ? { name: s.available.name, notes: s.available.notes, compare: s.available.compare } : null, error: s.error ?? null, last: s.last ?? null });
+  putFile(join(d.dir, "state.json"), s);
+  if (d.board) putFile(d.board, boardCopy(s));
 }
 /**
  * `fn` holding the state's lock (`state.lock` beside it, made exclusively, holding the holder's pid): every read-modify-write
@@ -760,7 +761,14 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       // The ledger is re-read on every view: a rollback or a failed apply between checks changes what runs, and the page is
       // where the owner sees it. The followed pin stays the state's (read from the instance's origin main by the check), never
       // the local checkout's, which a rollback leaves on the older generation.
-      if (s.current) return generations ? { ...s, running: runningRelease(generations, s.current, s.current.kernel) } : s;
+      if (s.current) {
+        if (!generations) return s;
+        const running = runningRelease(generations, s.current, s.current.kernel);
+        // The board's display copy follows the ledger here too: it is what the Settings page shows, and a rollback must not
+        // wait for the next pass to be visible there. The state file itself is written only by the locked passes, never a read.
+        if (board && JSON.stringify(running) !== JSON.stringify(s.running)) { try { putFile(board, boardCopy({ ...s, running })); } catch { /* a display copy that can't be written doesn't fail the page */ } }
+        return { ...s, running };
+      }
       if (!inst) return s;
       try {
         const text = readFileSync(join(inst, "instance.yaml"), "utf8");
