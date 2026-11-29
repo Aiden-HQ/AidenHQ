@@ -64,12 +64,14 @@ test("a member's ship label adopts once (one report; no task until a round needs
   const p = w.pr({ labels: ["ship"], events: [w.ev("e2", "labeled", "admin1", "2026-11-24T01:02:00Z")] });
   const a = await intake(w.deps, p);
   assert.equal(a?.generation, 1);
+  assert.equal(w.of("comment").length, 1, "the hand-off is acknowledged at once, before any round");
+  assert.match(String(w.of("comment")[0]!.body), /Ship has this PR/);
   await intake(w.deps, p);
   assert.equal(w.of("POST /v1/tasks").length, 0, "a PR that needs no work starts no Engineer");
   assert.equal(w.of("ask").length, 0, "not a fork: no review ask");
   await round(w.deps, p, { do: "wait", why: "1 required check(s) still running on its head" });
   await round(w.deps, p, { do: "wait", why: "1 required check(s) still running on its head" });
-  assert.equal(w.of("comment").length, 1);
+  assert.equal(w.of("comment").length, 1, "the acknowledgement is the one comment; a round with nothing new adds none");
   assert.ok(String(w.of("comment")[0]!.body).startsWith(MARKER));
   assert.deepEqual(generationOf(w.state, false, "a/b", 7), { generation: 1, hold: null });
   assert.equal(generationOf(w.state, true, "a/b", 7).hold?.kind, "stopped", "a pause reads as a hold");
@@ -251,6 +253,7 @@ test("a conflict runs ship's repair job first and wakes the Engineer only for wh
   assert.equal(w.of("update").length, 0);
   await round(w.deps, w.pr({ head: H2 }), { do: "repair", why: "it is behind `main`" }, { dirty: false, front: true });
   assert.deepEqual(w.of("update").map((c) => c.head), [H2]);
+  assert.match(String(w.of("comment").at(-1)!.body), /Bringing `main` into this branch: it was behind/, "the status says the branch was updated and why");
   assert.equal(w.jobs().length, 1);
 
   await round(w.deps, w.pr({ head: H3 }), { do: "merge", why: "ready" });
@@ -369,4 +372,18 @@ test("a clean, green hand-off with no Engineer task merges directly, its record 
   assert.equal(generationOf(w.state, false, "a/b", 7).task, "task-ship:a/b/7:1:records");
   await round(w.deps, w.pr({ state: "merged" }), { do: "done", why: "already merged" });
   assert.equal(w.of("POST /v1/tasks/task-ship:a/b/7:1:records/close").length, 1);
+});
+
+test("a hand-off acknowledgement that fails is posted again next pass", async () => {
+  const w = world();
+  let fail = true;
+  const comment = w.deps.comment;
+  w.deps.comment = async (...a: [string, number, string, number?]) => { if (fail) throw new Error("502"); return comment(...a); };
+  const p = w.pr({ labels: ["ship"], events: [w.ev("e2", "labeled", "admin1", "2026-11-24T01:02:00Z")] });
+  const a = await intake(w.deps, p);
+  assert.equal(w.of("comment").length, 0);
+  fail = false;
+  await retryReport(w.deps, a!, p);
+  assert.equal(w.of("comment").length, 1);
+  assert.match(String(w.of("comment")[0]!.body), /Ship has this PR/);
 });
