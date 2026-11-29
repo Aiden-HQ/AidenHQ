@@ -34,6 +34,7 @@
 .ap .ap-opt.sugg, .ap-sheet .ap-opt.sugg { height: 46px; }
 .ap .ap-opt:hover, .ap .ap-opt[data-hi] { background: var(--hover); }
 @media (hover: hover) { .ap-sheet .ap-opt[data-hi] { background: var(--hover); } }
+.ap-sheet .ap-list[data-kb] .ap-opt[data-hi] { background: var(--hover); }
 .ap .ap-opt[data-hi] { box-shadow: inset 0 0 0 1px var(--border-strong); }
 .ap .ap-opt:focus-visible, .ap-sheet .ap-opt:focus-visible { outline: none; box-shadow: var(--ring); }
 .ap .ap-opt:disabled, .ap-sheet .ap-opt:disabled { cursor: default; }

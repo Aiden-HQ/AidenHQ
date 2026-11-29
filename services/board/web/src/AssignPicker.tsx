@@ -41,6 +41,8 @@ export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }:
   const [query, setQuery] = useState("");
   const [hi, setHi] = useState(0);
   const [chosen, setChosen] = useState<Assignee | null>(null);
+  // The arrows were used: the highlighted row shows even where nothing hovers (a phone with a keyboard).
+  const [kb, setKb] = useState(false);
   const [note, setNote] = useState("");
   const list = useRef<HTMLDivElement>(null);
   const holder = board.assignees.find((a) => a.key === card.assignee);
@@ -72,7 +74,7 @@ export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }:
   const finish = (to: Assignee, words?: string) => (onAssign(to.key, words?.trim() || undefined), onClose());
   const pick = (o: Opt) => (asks(o.who) ? setChosen(o.who) : finish(o.who));
   const keys = (e: React.KeyboardEvent) => {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") (e.preventDefault(), pickable.length && setHi((at + (e.key === "ArrowDown" ? 1 : pickable.length - 1)) % pickable.length));
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") (e.preventDefault(), setKb(true), pickable.length && setHi((at + (e.key === "ArrowDown" ? 1 : pickable.length - 1)) % pickable.length));
     else if (e.key === "Enter" && pickable[at]) (e.preventDefault(), pick(pickable[at]!));
   };
 
@@ -123,7 +125,7 @@ export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }:
         <input autoFocus={!mobile} value={query} placeholder="Find an agent" aria-label="Find an agent" spellCheck={false} autoComplete="off" onChange={(e) => (setQuery(e.target.value), setHi(0))} onKeyDown={keys} />
         {!mobile && <Kbd>esc</Kbd>}
       </label>
-      <div className="ap-list" ref={list}>
+      <div className="ap-list" ref={list} data-kb={kb || undefined}>
         {sections.suggested && <><div className="ap-sec">Suggested</div>{sections.suggested.map(row)}<div className="ap-rule" /></>}
         {sections.you.map(row)}
         {sections.you.length > 0 && sections.agents.length > 0 && <div className="ap-rule" />}

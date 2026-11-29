@@ -25,6 +25,7 @@ import { OwnerWordsSchema, ROUTINE_PREFIX, RecurringSchema, change as recurringC
 import { findSchedule } from "./schedule.js";
 import { ScheduleSchema, scheduleMove } from "./scheduled-moves.js";
 import { moveStale, staleTasks } from "./stale.js";
+import { grantsTable as grantsReader } from "./grants.js";
 import { AddAgentSchema, BadRequest, BRIEF_LABEL, CreateSchema, HandOverSchema, PassSchema, isSystemNote, UpdateSchema, assignees, buildBoard, inColumns, closedAt, commentView, displayText, executorOf, isWork, onMyDay, openrouterEngine, paperclipUpdate, replyTarget, toCard, workCard, type Assignee, type WorkCard } from "./board.js";
 import { FOR_OTHERS, RELAY_MARKER, closedIssue, crewOf, deliveredFrom, deliveredText, foldedChildren, fromMarker, handOverText, mentionedAgents, withHandle, partsToClose, summaryOf, waitsOnItsOwn, type DeliveredFrom } from "./crew.js";
 import { AccountError, forwardedProto, type AccountSession, type KernelAuth } from "./kernel-auth.js";
@@ -409,17 +410,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     return { me, agents, labels, assignees: assignees(agents, descriptions()), prefix: company.issuePrefix ?? "" };
   }
 
-  /** Each agent's routing description (what `task_team` serves), by Paperclip id, from the compiled grants table; re-read when the file changes. */
-  let described: { at: number; by: Record<string, string> } | undefined;
+  /** Each agent's routing description (what `task_team` serves), by Paperclip id, from the grants table; none before the first apply. */
+  const grants = grantsReader(process.env.AIDENHQ_GRANTS_FILE);
   function descriptions(): Record<string, string> {
-    const file = process.env.AIDENHQ_GRANTS_FILE;
     try {
-      const at = statSync(file ?? "").mtimeMs;
-      if (described?.at !== at) {
-        const g = JSON.parse(readFileSync(file!, "utf8")) as { agents?: Record<string, { description?: string }> };
-        described = { at, by: Object.fromEntries(Object.entries(g.agents ?? {}).flatMap(([id, a]) => (a.description ? [[id, a.description]] : []))) };
-      }
-      return described.by;
+      return Object.fromEntries(Object.entries(grants()).flatMap(([id, g]) => (g.description ? [[id, g.description]] : [])));
     } catch {
       return {};
     }
@@ -2691,7 +2686,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         if (update.note !== undefined && (!handOff || update.assignee === "me")) throw new HttpError(400, "a note goes with a task handed to an agent");
         const patch = paperclipUpdate(issue, update, ctx);
         // The kernel's wake scan files "handed to you" only for a todo (or in-progress) task: a parked one starts when handed over.
-        if (handOff && update.assignee !== "me" && ["backlog", "in_review"].includes(issue.status)) patch.status ??= "todo";
+        // (A task still blocked by an open dependency may be refused by Paperclip: that fails loudly with its reason.)
+        if (handOff && update.assignee !== "me" && ["backlog", "blocked", "in_review"].includes(issue.status)) patch.status ??= "todo";
         if (Object.keys(patch).length) await pc.updateIssue(issue.id, patch);
         log.info({ issue: issue.identifier, fields: Object.keys(patch) }, "task updated");
         if (handOff) {
