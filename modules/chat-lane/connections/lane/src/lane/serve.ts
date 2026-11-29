@@ -111,7 +111,7 @@ export async function wakePass(o: WakeDeps): Promise<void> {
   for (const w of o.store.takeDue()) {
     try {
       if (w.chat && o.agents()[w.agent])
-        void o.lane.wake(w.agent, w.note).then(
+        void o.lane.wake(w.agent, w.note, String(w.id)).then(
           () => o.store.wakeDone(w.id), // taken-but-not-done wakes are due again after a restart
           (e: Error) => {
             o.store.unfire(w.id); // nothing reached the chat (the post failed): due again next pass

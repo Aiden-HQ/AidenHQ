@@ -10,6 +10,8 @@ export interface Caller {
   id: string;
   name?: string;
   key: string;
+  /** The task the call is for (the kernel's caller assertion): a chat_send answers this task's background run. */
+  task?: string;
 }
 
 /**
@@ -133,8 +135,8 @@ export function buildServer(lane: LaneTools, caller?: Caller): McpServer {
       if (!lane || !caller) return json({ ok: false, reason: "chat_send isn't available here" });
       const key = Object.values(lane.agents()).find((x) => x.id === caller.id)?.key ?? "";
       if (!key) return json({ ok: false, reason: "you have no fast-lane chats" });
-      // Always the caller's own chat: there is no other to name.
-      await lane.lane.followUp(key, a.text);
+      // Always the caller's own chat: there is no other to name. The caller's task (its assertion) is the task this answers.
+      await lane.lane.followUp(key, a.text, caller.task);
       return json({ ok: true });
     },
   );

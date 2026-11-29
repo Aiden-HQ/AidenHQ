@@ -111,7 +111,7 @@ const http = createServer(async (req, res) => {
         return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(Array.isArray(body) ? msgs.map(refusal) : refusal(msgs[0]!)));
       }
     }
-    const server = buildServer(laneTools, caller && { id: caller.agent, name: caller.name, key: caller.key });
+    const server = buildServer(laneTools, caller && { id: caller.agent, name: caller.name, key: caller.key, ...(caller.task ? { task: caller.task } : {}) });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();

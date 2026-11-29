@@ -88,7 +88,7 @@ export function makeLane(d: LaneDeps) {
   const now = d.now ?? Date.now;
   const running = new Map<string, Promise<void>>();
   const again = new Set<string>();
-  const wakes = new Map<string, { note: string; done: () => void; fail: (e: Error) => void }[]>();
+  const wakes = new Map<string, { note: string; id?: string; done: () => void; fail: (e: Error) => void }[]>();
   const paused = new Map<string, number>();
   let active = 0;
   const waiting: (() => void)[] = [];
@@ -139,6 +139,20 @@ export function makeLane(d: LaneDeps) {
     }
   }
 
+  /**
+   * A turn that filed a task and then failed (a model error, a cut-off answer, a plan stop): the filed task is tracked by a stall
+   * notice (it settles by its own id when the background run's chat_send comes), any continuation owed for the ask is settled,
+   * and the owner is told they are on it. Re-running the ask would file a second task.
+   */
+  async function settleFiled(x: { agent: LaneAgent; c?: Owed; wake?: string; ask: string; turnId: number; telegram: boolean; answered?: string; filed?: string; first: boolean }): Promise<void> {
+    if (x.c) d.store.settle(x.c.id, now());
+    else if (x.wake === undefined) d.store.settleAsk(x.agent.key, x.ask, now());
+    d.store.owe(x.agent.key, "task", x.ask, now() + TASK_GRACE_MS, now(), undefined, x.filed);
+    if (!x.first) d.store.firstSent(x.turnId, now());
+    await send(x.agent, `t${x.turnId}${x.first ? "" : "-ack"}`, ACK, x.telegram, x.answered); // first: this is the turn's only post; else its "on it" never posted
+    d.log.warn({ agent: x.agent.key, task: x.filed }, "lane turn failed after its task was filed");
+  }
+
   /** A continuation that didn't produce the answer: the owner hears why, and it retries once. */
   async function failed(agent: LaneAgent, c: Owed, reason: string): Promise<void> {
     const ask = c.ask.length > 80 ? `${c.ask.slice(0, 80)}…` : c.ask;
@@ -154,7 +168,7 @@ export function makeLane(d: LaneDeps) {
   }
 
   /** One turn: an answer to the chat's newest owner message, a wake the agent set (`wake`), or a continuation it owes (`c`). */
-  async function turn(agent: LaneAgent, x: { c?: Owed; wake?: string } = {}): Promise<void> {
+  async function turn(agent: LaneAgent, x: { c?: Owed; wake?: string; key?: string } = {}): Promise<void> {
     const { c, wake } = x;
     const history = await d.chat.history(agent, now() - HISTORY_MS, HISTORY);
     const lastOwner = [...history].reverse().find((m) => m.role === "owner");
@@ -172,6 +186,8 @@ export function makeLane(d: LaneDeps) {
     if (c && c.attempts >= CONTINUE_TRIES) return await failed(agent, { ...c, attempts: CONTINUE_TRIES }, "it was cut off");
     if (c) d.store.attempt(c.id);
     const turnId = d.store.startTurn(agent.key, agent.model, c || wake !== undefined ? now() : lastOwner!.at, !c && wake === undefined);
+    // A wake that carries its own key posts under it: re-running it after a restart is the same write on the board (once per key).
+    const base = x.key ?? `t${turnId}`;
     const messages: ChatMsg[] = [
       { role: "system", content: systemPrompt(agent, d, d.store.pendingWakes(agent.key), now(), await d.memory(agent)) },
       // The lane's own "on it" is not the model's words: left in, the model copies it instead of answering.
@@ -190,12 +206,13 @@ export function makeLane(d: LaneDeps) {
       if (first) return;
       first = true;
       d.store.firstSent(turnId, now());
-      ackPost = send(agent, `t${turnId}-ack`, ACK, telegram).catch((e: Error) => d.log.warn({ agent: agent.key, err: e.message }, "lane ack not posted"));
+      ackPost = send(agent, `${base}-ack`, ACK, telegram).catch((e: Error) => d.log.warn({ agent: agent.key, err: e.message }, "lane ack not posted"));
     }, agent.deadlineS * 1000);
     const abort = new AbortController();
     const limit = setTimeout(() => abort.abort(new Error("the turn took too long")), c ? CONTINUE_LIMIT_MS : TURN_LIMIT_MS);
     // What the turn actually did (a tool name is recorded even when its call fails; these only count successes).
     let tasked = false;
+    let filed: string | undefined; // the task the turn filed (its identifier), so a later chat_send settles that row
     let woke = false;
     let partial = ""; // what the model had written when the plan stopped it
     try {
@@ -209,7 +226,11 @@ export function makeLane(d: LaneDeps) {
         callTool: async (name, args) => {
           const out = await d.tools.call(agent, name, args);
           if (!out.startsWith("error:") && !out.startsWith('{"ok":false')) { // a refusal comes back as {"ok":false,…}, not an error
-            if (name === "task_create") tasked = true;
+            if (name === "task_create") {
+              tasked = true;
+              const id = /"identifier"\s*:\s*"([^"]+)"/.exec(out)?.[1];
+              if (id) filed = id;
+            }
             if (name === "wake_at") woke = true;
           }
           return out;
@@ -223,13 +244,15 @@ export function makeLane(d: LaneDeps) {
       // A cut-off answer is partial: it is posted as interrupted and the ask stays for "Resume", never settled as the answer.
       if (r.incomplete && !(wake !== undefined && /^skip\.?$/i.test(r.text))) {
         done("error", `incomplete: ${r.incomplete}`);
+        // A task filed before the answer was cut off is filed: it is tracked, never filed again by a Resume.
+        if (tasked) return await settleFiled({ agent, c, wake, ask, turnId, telegram, answered, filed, first });
         // A continuation keeps its owed row: it retries once and then settles, like any other continuation that didn't finish.
         if (c) return await failed(agent, c, `the answer was cut off (${r.incomplete})`);
         // The ask is kept for "Resume" — a wake's too: its wake was taken when this turn began, so dropping it here would lose it.
         d.store.setKv(`interrupted:${agent.key}`, ask);
         if (!first) d.store.firstSent(turnId, now());
         const why = `the answer was cut off (${r.incomplete})`;
-        await send(agent, `t${turnId}`, `${r.text ? `${r.text}\n\n` : ""}Interrupted: ${why}. Reply "Resume" and I\'ll run it again.`, telegram, answered);
+        await send(agent, base, `${r.text ? `${r.text}\n\n` : ""}Interrupted: ${why}. Reply "Resume" and I\'ll run it again.`, telegram, answered);
         d.log.warn({ agent: agent.key, incomplete: r.incomplete }, "lane turn cut off");
         return;
       }
@@ -244,14 +267,15 @@ export function makeLane(d: LaneDeps) {
       if (!first) d.store.firstSent(turnId, now());
       first = true;
       await ackPost; // a late "on it" never lands after the answer
-      await send(agent, `t${turnId}`, text, telegram, answered);
+      await send(agent, base, text, telegram, answered);
       done("ok");
       d.log.info({ agent: agent.key, ms: now() - (c ? c.due_at : wake !== undefined ? now() : lastOwner!.at), steps: r.steps, tools: r.tools, ...(c ? { continued: c.id } : {}) }, "lane turn done");
       if (interrupted) d.store.setKv(`interrupted:${agent.key}`, "");
       if (c) d.store.settle(c.id, now());
       else if (wake === undefined) d.store.settleAsk(agent.key, ask, now()); // a failed try of this ask left a continuation owed: this answer is it
-      if (tasked) d.store.owe(agent.key, "task", ask, now() + TASK_GRACE_MS, now());
-      else if (!c && promise) {
+      if (tasked) {
+        d.store.owe(agent.key, "task", ask, now() + TASK_GRACE_MS, now(), undefined, filed);
+      } else if (!c && promise) {
         // Owed before the judge runs (a restart in its few seconds keeps it), held a retry period out; the verdict releases or settles it.
         const owedId = d.store.owe(agent.key, "continue", ask, now() + RETRY_MS, now(), answered);
         if (await deferred(agent, ask, r.text)) {
@@ -267,27 +291,20 @@ export function makeLane(d: LaneDeps) {
         // The plan stopped the turn: no retry (the gateway has paused inference and told the owner once). It is not settled
         // either — that would drop the work: what the model had written is posted marked interrupted, the ask is kept for
         // "Resume", and a continuation stays owed so the lane runs it again when the plan is back.
+        // A task filed before the plan stopped the turn is filed: it is tracked and the owner told so, never filed again by Resume.
+        if (tasked) return await settleFiled({ agent, c, wake, ask, turnId, telegram, answered, filed, first });
         if (c) d.store.retryAt(c.id, now() + RESUME_MS);
         // Kept for "Resume" whether an owner message or a wake asked: a wake was taken when the turn began, so it is not lost.
         d.store.setKv(`interrupted:${agent.key}`, ask);
         if (!first) d.store.firstSent(turnId, now());
         first = true;
         const why = e.kind === "quota" ? "the plan's usage limit was reached" : "the model sign-in needs to be reconnected";
-        await send(agent, `t${turnId}`, `${partial.trim() ? `${partial.trim()}\n\n` : ""}Interrupted: ${why}. Reply "Resume" and I\'ll run it again.`, telegram, answered);
+        await send(agent, base, `${partial.trim() ? `${partial.trim()}\n\n` : ""}Interrupted: ${why}. Reply "Resume" and I\'ll run it again.`, telegram, answered);
         d.log.warn({ agent: agent.key, kind: e.kind }, "lane turn interrupted by the plan");
         return;
       }
-      if (tasked) {
-        // The background task is filed: re-running the ask would file it again, so the stall notice tracks it and the owner is told so.
-        if (c) d.store.settle(c.id, now());
-        else if (wake === undefined) d.store.settleAsk(agent.key, ask, now());
-        d.store.owe(agent.key, "task", ask, now() + TASK_GRACE_MS, now());
-        if (!first) d.store.firstSent(turnId, now());
-        first = true;
-        await send(agent, `t${turnId}`, ACK, telegram, answered);
-        d.log.warn({ agent: agent.key, err: msg }, "lane turn failed after its task was filed");
-        return;
-      }
+      // A filed task is honored on every failure path (a model error, a cut-off answer, a failure): a rerun would file it again.
+      if (tasked) return await settleFiled({ agent, c, wake, ask, turnId, telegram, answered, filed, first });
       if (c) return await failed(agent, c, msg.slice(0, 160));
       if (!first) d.store.firstSent(turnId, now());
       first = true;
@@ -296,7 +313,7 @@ export function makeLane(d: LaneDeps) {
       if (owed) d.store.owe(agent.key, "continue", ask, now() + RETRY_MS, now(), answered); // before the notice: a notice that can't be sent still leaves the retry
       // A failed turn says so (the owner is never left in silence) but is not the answer: the ask stays owed and the lane
       // retries it after the pause, and only a turn that produces the answer settles it. A wake is not owed again.
-      await send(agent, `t${turnId}`, `Sorry, that didn't work (${msg.slice(0, 160)}). ${owed ? "Retrying in a minute." : "Try again in a moment."}`, telegram);
+      await send(agent, base, `Sorry, that didn't work (${msg.slice(0, 160)}). ${owed ? "Retrying in a minute." : "Try again in a moment."}`, telegram);
       d.log.warn({ agent: agent.key, err: msg, owed }, "lane turn failed");
     } finally {
       clearTimeout(limit);
@@ -323,7 +340,9 @@ export function makeLane(d: LaneDeps) {
           await turn(a);
           for (let w = wakes.get(k)?.shift(); w !== undefined; w = wakes.get(k)?.shift()) {
             try {
-              await turn(a, { wake: w.note });
+              // A wake carrying its own id is posted under a key that survives a restart (`wake-<id>`), so taking it again after
+              // the service stopped mid-turn can't file a second board answer under a new key.
+              await turn(a, { wake: w.note, ...(w.id ? { key: `wake-${w.id}` } : {}) });
               w.done(); // this wake ran: a later turn's failure in this run is not its
             } catch (e) {
               w.fail(e as Error);
@@ -359,21 +378,25 @@ export function makeLane(d: LaneDeps) {
       if (!agent || (paused.get(agentKey) ?? 0) > now()) return Promise.resolve();
       return schedule(agent);
     },
-    /** A wake the agent set into its chat: a turn of its own, never shown as the owner's words. */
-    wake(agentKey: string, note: string): Promise<void> {
+    /**
+     * A wake the agent set into its chat: a turn of its own, never shown as the owner's words. `id` is the wake's own (stable)
+     * id when there is one, so a wake taken before a restart and taken again posts its turn under the same key and the board's
+     * once-per-key write keeps one answer (never a second run of the model under a new key).
+     */
+    wake(agentKey: string, note: string, id?: string): Promise<void> {
       const agent = d.agents()[agentKey];
       if (!agent) return Promise.reject(new Error(`${agentKey} has no fast lane`));
       // Settles with this wake's own turn: a later turn of the same run that fails does not hand it back to a retry.
-      const ran = new Promise<void>((done, fail) => wakes.set(agentKey, [...(wakes.get(agentKey) ?? []), { note, done, fail }]));
+      const ran = new Promise<void>((done, fail) => wakes.set(agentKey, [...(wakes.get(agentKey) ?? []), { note, id, done, fail }]));
       void schedule(agent).catch(() => {}); // the failure reaches each queued wake through fail()
       return ran;
     },
-    /** A background run's follow-up (chat_send): posted as the agent in its chat, never starting a turn. */
-    async followUp(agentKey: string, text: string): Promise<void> {
+    /** A background run's follow-up (chat_send): posted as the agent in its chat, never starting a turn. `task`: the task the run worked, so its row settles. */
+    async followUp(agentKey: string, text: string, task?: string): Promise<void> {
       const agent = d.agents()[agentKey];
       if (!agent) throw new Error(`${agentKey} has no fast lane`);
       await d.chat.reply(agent, `f${randomUUID()}`, text);
-      d.store.settleTasks(agentKey, now()); // it is on the board: a Telegram failure below must not read as a stall
+      d.store.settleTasks(agentKey, now(), task); // it is on the board: a Telegram failure below must not read as a stall
       await deliver(agent, text);
     },
     /**

@@ -123,8 +123,9 @@ export function startSocket({ appToken, store, chat, pair, bind, route, learnDm,
       if (msg.type === "events_api") tee?.(msg.body);
       const owner = chat?.owner();
       if (chat && owner?.channel && msg.type === "events_api" && ev?.type === "message" && !ev.subtype && !ev.bot_id && ev.user === owner.user && ev.channel === owner.channel && ev.text?.trim()) {
-        // A redelivery while the first is still posting shares its outcome (once), so the owner's DM is one comment.
-        await ownerDm(`slack_chat:${ev.channel}:${ev.ts}`, () => chat.deliver(ev.text!.trim()));
+        // A redelivery while the first is still posting shares its outcome (once), so the owner's DM is one comment. The key keeps
+        // the old service's `slack_chat:<ts>` mark, so a DM it delivered before this deploy isn't posted again on Slack's redelivery.
+        await ownerDm(`slack_chat:${ev.ts}`, () => chat.deliver(ev.text!.trim()));
         await msg.ack().catch(() => undefined);
         return;
       }

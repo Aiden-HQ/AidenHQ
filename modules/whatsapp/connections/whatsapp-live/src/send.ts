@@ -120,6 +120,8 @@ export function sender(d: {
       const a = normalise(req.args, String(req.requester?.name ?? ""), req.kind);
       const chat = canon(a.chat_id);
       refuseExcluded(chat);
+      // The forward's source is a chat the owner may not read: its stored words can't be shown in a card or forwarded.
+      if (a.action === "forward") refuseExcluded(canon(a.from_chat_id!));
       // The card's details: WhatsApp's words (a forwarded, edited or deleted message, a chat name) are fenced as data; the agent's own new text is not.
       let details = a.text ?? "";
       if (a.action === "edit" || a.action === "delete") {
@@ -164,6 +166,16 @@ export function sender(d: {
     const a = normalise(rec.args, String(rec.args?.agent ?? ""), rec.kind);
     const chat = canon(a.chat_id);
     if (d.excluded.has(chat)) return { ok: false, text: "This chat is excluded (whatsapp_exclude_chats)." };
+    // A forward is rechecked against the source now, not as it was when planned: a message the sender deleted for everyone while
+    // the card was pending has been scrubbed (empty), and forwarding the copy saved at planning would send words that are gone.
+    let forwardText = a.source_text ?? "";
+    if (a.action === "forward") {
+      const from = canon(a.from_chat_id!);
+      if (d.excluded.has(from)) return { ok: false, text: "The message's chat is excluded (whatsapp_exclude_chats)." };
+      const src = bodyOf(from, a.message_id!);
+      if (!src || src.empty) return { ok: false, text: "That message is gone (deleted for everyone, or media): it can't be forwarded." };
+      forwardText = src.text;
+    }
     const t = now();
     const recent = db.prepare(`SELECT at FROM send_log WHERE at > ? ORDER BY at`).all(t - HOUR_MS) as { at: number }[];
     if (recent.length >= SEND_CAP_PER_HOUR) return { ok: false, text: `Send cap reached (${SEND_CAP_PER_HOUR} an hour): try again after ${fmt(recent[0]!.at + HOUR_MS)}.` };
@@ -194,7 +206,7 @@ export function sender(d: {
         await wa.call("revoke", { chat, target: a.message_id }); // our own message: wa's default sender
         return finish(rec.id, "done", `Deleted message ${a.message_id} in ${title}.`, a.message_id);
       }
-      if (a.action === "forward") await wa.call("forward", { chat, id, from_chat: canon(a.from_chat_id!), target: a.message_id, text: a.source_text ?? bodyOf(canon(a.from_chat_id!), a.message_id!)?.text ?? "" }); // wa keeps no store: the text goes with it
+      if (a.action === "forward") await wa.call("forward", { chat, id, from_chat: canon(a.from_chat_id!), target: a.message_id, text: forwardText }); // wa keeps no store: the text goes with it
       else {
         const quoted = a.action === "reply" ? a.reply_to_message_id : undefined;
         const quotedSender = quoted ? (msg.get(chat, quoted) as { sender?: string } | undefined)?.sender : undefined;
