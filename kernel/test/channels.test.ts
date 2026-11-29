@@ -295,6 +295,29 @@ test("A9: a thread that could not be read before the post is not treated as empt
   assert.equal(posts, 2, "the distinct message is posted, not silently dropped for matching an older identical one");
 });
 
+test("A10: a retry whose thread read is not a listing is unknown, not an empty thread", async (t) => {
+  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
+  let posts = 0, reads = 0;
+  const { k } = await setup(t, { issues, onControl: async (req, body) => {
+    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
+    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
+    if (req.method === "GET" && req.url === "/api/issues/i-1/comments?order=desc&limit=100") {
+      // The pre-post read works and finds an anchor; the retry's read is rate-limited.
+      return ++reads === 1 ? { body: [{ id: "c-0", body: "earlier" }] } : { status: 429, body: { error: "rate limited" } };
+    }
+    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") { posts++; return { status: 502, body: {} }; }
+    return undefined;
+  } });
+  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
+  assert.equal((await say({ text: "deploy", task: "WOR-1", key: "u-40" })).status, 502, "the write's answer was lost");
+  assert.equal(posts, 1);
+  const r = await say({ text: "deploy", task: "WOR-1", key: "u-40" });
+  assert.equal(r.status, 502, "a listing that is not a listing is an unknown outcome, retried");
+  assert.equal(posts, 1, "the error body was not read as an empty thread and posted again");
+  const pending = JSON.parse(k.records.db.prepare("SELECT pending FROM pc_writes WHERE key = ?").get("channel:channel-telegram\nmsg:u-40").pending);
+  assert.equal(pending.seen, "c-0", "the anchor survives for the next retry");
+});
+
 test("A9b: a 5xx reading the thread before the first post is not fatal to the post", async (t) => {
   const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
   let reads = 0, posts = 0;

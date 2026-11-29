@@ -212,10 +212,10 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
       if (got === null) return null;
       if (got.status >= 500) return notFatal(Object.assign(fail(502, "unknown", `reading the task's thread: the control plane answered ${got.status}`), { code: "unknown" } as const));
       if (got.status !== 200) {
-        // Not read is not empty: the caller records that the anchor is unknown (`unread`), and the retry then never reads the whole thread
-        // as "newer than nothing", which would let an identical older comment stand in for one this write may not have landed.
-        if (beforePost) return null;
-        log("owner message: the task's thread could not be read before the retry", { task: issue.id, status: got.status });
+        // Not read is not empty. Before the post the caller records the anchor as unknown (`unread`) and the message still goes out; on a
+        // retry this read *is* the reconciliation, so an answer that is not a listing (429, 403, 404) is an unknown outcome: throwing keeps
+        // the key pending for another try, where parsing an error body as an empty thread would post the message a second time.
+        return notFatal(Object.assign(fail(502, "unknown", `reading the task's thread: the control plane answered ${got.status}`), { code: "unknown" } as const));
       }
       return (Array.isArray(got.json) ? got.json : got.json?.comments ?? []) as Comment[];
     };

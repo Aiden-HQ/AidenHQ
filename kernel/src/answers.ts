@@ -24,8 +24,11 @@ export function createAnswers({ db, states, now = () => Date.now() }: { db: Data
       const holder = delivery ? `${by}:${delivery}` : by;
       db.prepare("DELETE FROM answer_claims WHERE key = ? AND at < ?").run(key, t - LEASE_MS);
       if (db.prepare("INSERT OR IGNORE INTO answer_claims (key, by, at) VALUES (?, ?, ?)").run(key, holder, t).changes) return "ok";
-      // The row that kept this insert out is this delivery's own (a restart after the claim, before the answer): it resumes it.
-      return db.prepare("SELECT 1 FROM answer_claims WHERE key = ? AND by = ?").get(key, holder) ? "ok" : "taken";
+      // With a delivery, the row that kept this insert out may be this very delivery's (a restart after the claim, before the answer): it
+      // resumes it. Without one, `by` is the caller (a board tab, an owner), not a delivery: a second claim by the same caller is another
+      // answer to the same wait — a double-click, two tabs — and is told `taken`, so only one posts.
+      if (delivery && db.prepare("SELECT 1 FROM answer_claims WHERE key = ? AND by = ?").get(key, holder)) return "ok";
+      return "taken";
     },
     release(task: string, waitSince: string, by: string, delivery?: string): void {
       const s = states.read({ ids: [task] }).tasks[0];

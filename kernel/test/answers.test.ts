@@ -59,3 +59,14 @@ test("a retry of the delivery that holds the claim resumes it; another delivery 
   s.at = 61_000;
   assert.equal(answers.claim("t1", SINCE, "telegram", "update-9"), "ok");
 });
+
+test("without a delivery, the same caller's second claim is taken", () => {
+  const { answers } = setup();
+  assert.equal(answers.claim("t1", SINCE, "board"), "ok");
+  // A double-click, or two tabs: the same caller is not a delivery, so a second claim must not answer the wait again.
+  assert.equal(answers.claim("t1", SINCE, "board"), "taken");
+  assert.equal(answers.claim("t1", SINCE, "board"), "taken");
+  // Releasing its own claim lets it claim again (the answer failed and was given back).
+  answers.release("t1", SINCE, "board");
+  assert.equal(answers.claim("t1", SINCE, "board"), "ok");
+});
