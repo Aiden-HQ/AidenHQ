@@ -21,7 +21,7 @@ export interface WatchDeps {
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const FAILED = ["failed", "timeout", "lost"];
-const CREDITS = /\b402\b|insufficient credits|payment required|out of credits|quota/i;
+const CREDITS = /insufficient credits|payment required|out of credits/i; // the gateway's words, not a bare 402 or "quota" in a job's last line
 // The model key's own refusal only, in OpenRouter's words: a tool's 401 or "authentication failed" in a job's last line (a
 // session's websocket, a GitHub call) is not it.
 const AUTH = /invalid api key|incorrect api key|no auth credentials found/i;

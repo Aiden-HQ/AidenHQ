@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"strconv"
+	"sync"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
@@ -114,6 +115,37 @@ func toMessage(info types.MessageInfo, m *waE2E.Message, isEdit bool) *messageDa
 type handler struct {
 	s  *Server
 	wa *wa
+	// gen counts the membership changes seen per group: a lookup that has been overtaken by a newer change is not emitted.
+	genMu sync.Mutex
+	gen   map[string]uint64
+}
+
+func (h *handler) nextGen(jid string) uint64 {
+	h.genMu.Lock()
+	defer h.genMu.Unlock()
+	if h.gen == nil {
+		h.gen = map[string]uint64{}
+	}
+	h.gen[jid]++
+	return h.gen[jid]
+}
+
+func (h *handler) currentGen(jid string, g uint64) bool {
+	h.genMu.Lock()
+	defer h.genMu.Unlock()
+	return h.gen[jid] == g
+}
+
+// currentGenWhile runs fn with the generation lock held: a newer change can't invalidate g between the check and fn's effect, so a
+// membership lookup that is still current is emitted (or the group changed) atomically, never an old one after a newer change.
+func (h *handler) currentGenWhile(jid string, g uint64, fn func()) bool {
+	h.genMu.Lock()
+	defer h.genMu.Unlock()
+	if h.gen[jid] != g {
+		return false
+	}
+	fn()
+	return true
 }
 
 func (h *handler) handle(raw any) {
@@ -182,11 +214,18 @@ func (h *handler) handle(raw any) {
 		h.s.Emit("group_members", map[string]any{"jid": e.JID.String(), "members": members(e.Participants)}, false)
 	case *events.GroupInfo:
 		if len(e.Join) > 0 || len(e.Leave) > 0 {
+			// The generation is bumped before the change is announced: a lookup read after this bump is never mistaken for the
+			// current one, and one read before it can't emit once the announcement has passed (its gen is already stale).
+			g := h.nextGen(e.JID.String())
 			// Told at once so the service stops delivering to the group; the full member list follows when it has been read.
 			h.s.Emit("group_changed", map[string]string{"jid": e.JID.String()}, false)
 			go func() {
 				if gi, err := h.wa.cli.GetGroupInfo(context.Background(), e.JID); err == nil {
-					h.s.Emit("group_members", map[string]any{"jid": e.JID.String(), "members": members(gi.Participants)}, false)
+					// Emitted under the generation lock: a change arriving now takes the lock after this emit, so it can't let a
+					// stale owner-only list clear aiden_suspended after the newer group_changed.
+					h.currentGenWhile(e.JID.String(), g, func() {
+						h.s.Emit("group_members", map[string]any{"jid": e.JID.String(), "members": members(gi.Participants)}, false)
+					})
 				}
 			}()
 		}

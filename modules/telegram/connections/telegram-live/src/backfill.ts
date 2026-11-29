@@ -95,7 +95,7 @@ export function startBackfill(o: {
           q.flood.run(now() + err.retryAfterS * 1000, id);
           continue;
         }
-        if (err instanceof TdError && err.code < 500) {
+        if (err instanceof TdError && err.code !== 401 && err.code < 500) { // a revoked session (401) fails the worker: backfill resumes from its saved positions after sign-in
           log.warn({ chat: id, err: err.message }, "backfill skipped a chat");
           q.done.run(id);
           return;

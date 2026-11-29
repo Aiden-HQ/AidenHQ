@@ -26,15 +26,22 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
   const [flow, setFlow] = useState<SetupFlowView | null | undefined>(undefined);
   const [board, setBoard] = useState<Board>({ url: location.origin });
   const [error, setError] = useState("");
+  // A read older than one already shown is dropped: it would put back a step already done.
+  const started = useRef(0);
+  const shown = useRef(0);
   const load = useCallback(
-    () =>
-      api.setupFlows().then(
+    () => {
+      const mine = ++started.current;
+      return api.setupFlows().then(
         (r) => {
+          if (mine < shown.current) return;
+          shown.current = mine;
           setBoard({ url: r.board_url });
           setFlow(r.flows.find((f) => f.module === module) ?? null);
         },
         (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)),
-      ),
+      );
+    },
     [module, onSignIn],
   );
   useEffect(() => void load(), [load]);

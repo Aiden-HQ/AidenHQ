@@ -644,7 +644,7 @@ export class Workspace {
       }
       // Category and automated mail stays set aside here too: the row is the newest message a person sent (the owner's own
       // included). A thread is kept when its listed message was not categorised, even if an older message in it was.
-      const person = (x: GmailMessage) => (x.labelIds ?? []).includes("SENT") || (!claimed.has(x.id) && !category(x.labelIds) && !automated((name) => header(x, name)));
+      const person = (x: GmailMessage) => !(x.labelIds ?? []).includes("DRAFT") && ((x.labelIds ?? []).includes("SENT") || (!claimed.has(x.id) && !category(x.labelIds) && !automated((name) => header(x, name))));
       const newest = (t?.messages ?? []).filter(person).reduce<GmailMessage | undefined>((last, x) => (!last || Number(x.internalDate ?? 0) >= Number(last.internalDate ?? 0) ? x : last), undefined);
       if (!newest) continue;
       const h = (name: string) => header(newest, name);

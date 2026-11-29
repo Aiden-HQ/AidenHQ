@@ -151,16 +151,29 @@ export async function decideByReply(kernel: Pick<Kernel, "decide" | "cards" | "c
   return decideCard(kernel, store, c.id, decision, sender, true);
 }
 
-/** Approve all / Reject all: each listed card decided on its own, with its own token. Returns the line the owner reads. */
-export async function decideList(kernel: Pick<Kernel, "decide">, store: Kv, ids: string[], decision: "approve" | "reject", sender: string): Promise<string> {
-  const done: string[] = [], not: string[] = [];
+/** A card the kernel could not be reached for: its token is still single-use and still valid, so its button works again. */
+const unreached = (r: Decided) => !r.ok && /couldn't reach/.test(r.reason); // also a kernel 502 (see kernel.ts decide)
+
+/**
+ * Approve all / Reject all: each listed card decided on its own, with its own token. Returns the line the owner reads and the
+ * cards the kernel could not be reached for (their token kept): those alone go back on a retry button, so the ones already
+ * decided are never decided again.
+ */
+export async function decideList(kernel: Pick<Kernel, "decide">, store: Kv, ids: string[], decision: "approve" | "reject", sender: string): Promise<{ text: string; retry: string[] }> {
+  const done: string[] = [], not: string[] = [], retry: string[] = [];
   for (const id of ids) {
-    const r = await decideCard(kernel, store, id, decision, sender);
+    // A card whose call throws (the connection dropped before the kernel answered) is unreached, not a lost list: its token is
+    // kept and it stays for the retry button, like one the kernel said it couldn't reach.
+    const r = await decideCard(kernel, store, id, decision, sender).catch((err: Error): Decided => ({ ok: false, reason: `couldn't reach the approval service (${err.message.slice(0, 100)}); try again, or decide it on the board` }));
     if (r.ok) done.push(r.identifier || id);
-    else not.push(`${held(store, id)?.identifier ?? id}: ${r.reason}`);
+    else {
+      not.push(`${held(store, id)?.identifier ?? id}: ${r.reason}`);
+      if (unreached(r)) retry.push(id);
+    }
   }
   const verb = decision === "approve" ? "Approved" : "Rejected";
-  return [done.length ? `${verb} ${done.length}: ${done.join(", ")}.` : `Nothing was ${verb.toLowerCase()}.`, ...(not.length ? [`Not decided: ${not.join("; ")}.`] : [])].join("\n");
+  const text = [done.length ? `${verb} ${done.length}: ${done.join(", ")}.` : `Nothing was ${verb.toLowerCase()}.`, ...(not.length ? [`Not decided: ${not.join("; ")}.`] : [])].join("\n");
+  return { text, retry };
 }
 
 /** The most cards one list offers. */
@@ -202,7 +215,8 @@ export async function sendOutcomes(finished: Finished[], store: Kv, edit: (messa
     if (!store.getKv(`card:${a.id}`) || store.getKv(`outcome:${a.id}`)) continue;
     const text = a.state === "rejected" ? `🚫 Rejected · ${a.identifier}: nothing ran.` : `⚠️ No longer applies · ${a.identifier}: the request was replaced, expired or withdrawn. Nothing ran.`;
     const msg = Number(store.getKv(`cardmsg:${a.id}`));
-    if (msg && (await edit(msg, text).catch(() => false))) n++;
+    if (msg && !(await edit(msg, text).catch(() => false))) continue; // a transient failure: retried on the next poll
+    if (msg) n++;
     store.setKv(`outcome:${a.id}`, String(Date.now()));
   }
   for (const a of finished) {
@@ -214,7 +228,8 @@ export async function sendOutcomes(finished: Finished[], store: Kv, edit: (messa
           ? `❌ Failed · ${a.identifier}: ${clip(a.outcomeText ?? "no reason given", 600)}`
           : `⚠️ Unknown · ${a.identifier}: the apply stopped without reporting back. Check the task; it is never retried.`;
     const msg = Number(store.getKv(`cardmsg:${a.id}`));
-    if (msg && (await edit(msg, text).catch(() => false))) n++;
+    if (msg && !(await edit(msg, text).catch(() => false))) continue; // a transient failure: retried on the next poll
+    if (msg) n++;
     store.setKv(`outcome:${a.id}`, String(Date.now()));
   }
   return n;

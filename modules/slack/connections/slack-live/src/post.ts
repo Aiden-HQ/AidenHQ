@@ -47,7 +47,8 @@ export async function slackPost(store: Store, cfg: PostConfig, a: PostArgs, call
 
 /** Strips every `<!…>` token (repeatedly, so nested ones can't reassemble), keeping its visible words; no `<!` survives. */
 function noSpecial(t: string): string {
-  let out = t;
+  // Control characters first: one inside `<!here>` would hide it from the strip below while Slack still reads the mention.
+  let out = t.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
   for (let prev = ""; prev !== out; ) {
     prev = out;
     out = out.replace(/<!([^<>]*)>/g, (_, inner: string) => inner.split("|").pop()!.replace(/^[a-z]+\^\S*$/i, ""));

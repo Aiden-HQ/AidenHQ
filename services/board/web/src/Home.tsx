@@ -191,8 +191,15 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
 
   // #/approvals/<id>: that row's pane, or the card read alone when it isn't in Needs (decided, or someone else's).
   const cardInNeeds = !!card && rows.some((r) => r.id === card);
+  const fromAddress = useRef(false);
   useEffect(() => {
-    if (!card || !data) return;
+    if (!card) {
+      // Back from the address to Home: the pane the address opened closes with it.
+      if (fromAddress.current) (fromAddress.current = false, setPane(null));
+      return;
+    }
+    if (!data) return;
+    fromAddress.current = true;
     setPane(cardInNeeds ? { kind: "row", id: card } : { kind: "card", id: card });
     // When the address names a card, and when its row comes or goes (decided here or elsewhere), not on every refetch.
   }, [card, !!data, cardInNeeds]);

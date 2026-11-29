@@ -24,10 +24,13 @@ export interface Aliases {
   canon(jid: string): string;
   /** Records that a LID and a phone-number JID are one person (either order); a no-op for any other pair. */
   learn(a?: string, b?: string): void;
+  /** The LIDs known to be this phone-number JID: warehouse rows written under them before the pair was known keep that key. */
+  lidsOf(phone: string): string[];
 }
 
 export function aliases(store: Pick<Store, "db">): Aliases {
   const get = store.db.prepare(`SELECT phone FROM alias WHERE lid = ?`);
+  const lids = store.db.prepare(`SELECT lid FROM alias WHERE phone = ?`);
   const put = store.db.prepare(`INSERT OR REPLACE INTO alias (lid, phone) VALUES (?, ?)`);
   // Rows written under the LID before the pair was known: reads canonicalise to the phone JID, so they move to it (a row that would
   // collide with one already under the phone JID stays behind, unread).
@@ -46,6 +49,7 @@ export function aliases(store: Pick<Store, "db">): Aliases {
   };
   return {
     canon,
+    lidsOf: (phone) => (lids.all(phone) as { lid: string }[]).map((r) => r.lid),
     learn(a, b) {
       if (!a || !b) return;
       const x = stripDevice(a);
@@ -57,7 +61,7 @@ export function aliases(store: Pick<Store, "db">): Aliases {
 }
 
 /** An exclusion as written in the setting (bare digits, a phone JID, a LID or a group JID) as the JID it names. */
-export const exclusionJid = (s: string): string => (/^[0-9]+$/.test(s) ? `${s}@s.whatsapp.net` : s);
+export const exclusionJid = (s: string): string => (/^[0-9]+$/.test(s) ? `${s}@s.whatsapp.net` : /^[0-9]+-[0-9]+$/.test(s) ? `${s}@g.us` : s);
 
 /** The excluded chats, compared canonically at each check (a LID learned later still matches an entry written as a phone number, and the reverse). */
 export type Excluded = { has(canonJid: string): boolean };

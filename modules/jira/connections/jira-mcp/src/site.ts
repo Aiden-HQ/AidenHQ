@@ -42,6 +42,8 @@ export function siteHooks(siteUrl: string, log: Logger): Hooks {
   return {
     async connected(client: Client) {
       const sites = await client.callTool({ name: "getAccessibleAtlassianResources", arguments: {} });
+      // An error answer (a rate limit, a 5xx) says nothing about the account's sites: the connect fails and keeps the cloudId it has.
+      if ((sites as { isError?: boolean }).isError) throw new Error(`the site lookup failed: ${JSON.stringify((sites as { content?: unknown }).content).slice(0, 300)}`);
       const found = siteCloudId(sites as never, siteUrl);
       if (!found) log.warn({ sites: JSON.stringify(sites).slice(0, 500) }, `no site matching ${siteUrl} among the account's Atlassian sites`);
       // Published only when this connect becomes the session: a connect a sign-in superseded must not clear the winner's cloudId.

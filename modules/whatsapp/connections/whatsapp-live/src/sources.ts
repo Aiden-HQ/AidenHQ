@@ -44,7 +44,7 @@ GRANT SELECT ON src_whatsapp.messages, src_whatsapp.chats, src_whatsapp.changes,
 
 /** One warehouse write, as the outbox holds it. `history`: read from the link-time history sync, so it never revives a revoked
  * message nor overwrites a newer edit. `baseline`: from that sync. */
-export type WarehouseItem = { t: "message" | "tombstone" | "chat" | "reaction" | "user"; row: Row; history?: boolean; baseline?: boolean };
+export type WarehouseItem = { t: "message" | "tombstone" | "chat" | "reaction" | "user"; row: Row; history?: boolean; baseline?: boolean; /** A tombstone: the chat's LID aliases, whose warehouse rows (written before the pair was known) are scrubbed too. */ alt?: string[] };
 
 const TABLES = { message: MESSAGE, tombstone: TOMBSTONE, chat: CHAT, reaction: REACTION, user: USERS } as const;
 const iso = (epochS: number | null | undefined): string | null => (epochS && epochS > 0 ? new Date(epochS * 1000).toISOString() : null);
@@ -83,8 +83,12 @@ export async function writeRow(store: SourceStore, item: WarehouseItem): Promise
     if (cur?.deleted || cur?.edited_at) return;
   }
   await store.upsert(TABLES[item.t], row, { baseline: !!item.baseline });
-  if (item.t === "tombstone")
-    await store.pool.query(`UPDATE src_whatsapp.change SET old_value = NULL, new_value = NULL WHERE entity = 'message' AND entity_id = $1 AND field = 'text' AND (old_value IS NOT NULL OR new_value IS NOT NULL)`, [`${row.chat_jid}/${row.message_id}`]);
+  if (item.t === "tombstone") {
+    const chats = [String(row.chat_jid), ...(item.alt ?? [])];
+    // A message first stored under the chat's LID keeps that key in the warehouse: its row and change log are scrubbed there too.
+    if (item.alt?.length) await store.pool.query(`UPDATE src_whatsapp.message SET text = NULL, text_truncated = false, deleted = true WHERE chat_jid = ANY($1) AND message_id = $2`, [item.alt, row.message_id]);
+    await store.pool.query(`UPDATE src_whatsapp.change SET old_value = NULL, new_value = NULL WHERE entity = 'message' AND entity_id = ANY($1) AND field = 'text' AND (old_value IS NOT NULL OR new_value IS NOT NULL)`, [chats.map((c) => `${c}/${row.message_id}`)]);
+  }
 }
 
 /** Disconnect (or a different account linking): the warehouse copy of the account goes too. */

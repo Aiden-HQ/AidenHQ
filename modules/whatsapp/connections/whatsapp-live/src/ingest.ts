@@ -150,7 +150,7 @@ export function createIngest(o: {
     if (d.reaction) return changeRow(chat, d.reaction.target, { t: "reaction", row: reactionRow(chat, d.reaction.target, canon(d.sender), d.reaction.emoji) });
     if (d.is_revoke && d.revoke_target) {
       if (!isIngested(chat, d.revoke_target)) return false;
-      return store.tx(() => (q.revoke.run(chat, d.revoke_target!), pushRow({ t: "tombstone", row: tombstone(chat, d.revoke_target!) }), true));
+      return store.tx(() => (q.revoke.run(chat, d.revoke_target!), pushRow({ t: "tombstone", row: tombstone(chat, d.revoke_target!), alt: aliases.lidsOf(chat) }), true));
     }
     if (d.is_edit && d.edit_target) {
       if (!isIngested(chat, d.edit_target)) return false;

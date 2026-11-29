@@ -153,7 +153,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
 
   const connect = async () => {
     setTouched(true);
-    if (!view || bad.length || (on && !on.size)) return;
+    if (!view || busy || view.preflight || bad.length || (on && !on.size)) return;
     // A device or QR sign-in continues in this dialog once its fields are saved: no tab.
     const inDialog = view.mode === "device" || view.mode === "qr";
     const w = inDialog ? null : newTab();

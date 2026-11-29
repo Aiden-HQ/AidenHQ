@@ -23,6 +23,7 @@ export const CHAT: Table = {
   key: ["chat_id"],
   cols: { chat_id: "text", type: "text", title: "text", muted: "boolean", folders: "jsonb", archived: "boolean", member_count: "integer" },
   tracked: ["title", "muted"],
+  scope: "chat_id",
 };
 export const REACTION: Table = { name: "reaction", key: ["chat_id", "message_id"], cols: { chat_id: "text", message_id: "text", reactions: "jsonb" }, tracked: ["reactions"], scope: "chat_id" };
 

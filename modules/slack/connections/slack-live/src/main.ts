@@ -12,7 +12,8 @@ import { admit, bindings, binder, slashCommand } from "./bind.js";
 import { buildServer } from "./mcp.js";
 import { memoryWriter } from "./memory.js";
 import { BOT_ENTRY, type Route, type SourceEvent } from "./map.js";
-import { ScopeUnproven, appIdOf, identity, namer, once, proveApp, readTokens, reach, slackWeb } from "./reach.js";
+import { once } from "./once.js";
+import { ScopeUnproven, appIdOf, identity, namer, proveApp, readTokens, reach, slackWeb } from "./reach.js";
 import { poster } from "./post.js";
 import { startSocket, type Listener } from "./socket.js";
 import { createPairing, handlePairingDm } from "./pair.js";
@@ -345,8 +346,9 @@ const pair = (body: unknown, ack?: () => Promise<void>) =>
 // Off until the warehouse password (WAREHOUSE_PASSWORD_FILE) is there.
 const sources = SourceStore.fromEnv("slack");
 const tee = sources ? slackTee(sources, log) : undefined;
+const retry = replayQueue(store);
 // Missed messages go on to the event router (triage) only with the bot: without it, triage is off, as the setup page says.
-if (sources && relayKey) startGapSync(sources, relayApi(slackMcp, relayKey), owner, log, channelToken && bot ? (e) => forward(e) : undefined, undefined, () => cfg.ownerId || undefined, replayQueue(store), route);
+if (sources && relayKey) startGapSync(sources, relayApi(slackMcp, relayKey), owner, log, channelToken && bot ? (e) => forward(e) : undefined, undefined, () => cfg.ownerId || undefined, retry, route);
 else log.warn(sources ? "RELAY_KEY not set; src_slack gets live events only (no gap sync)" : "warehouse not configured; src_slack is off");
 
 // Channel binding: the owner's /aiden commands (a kernel record each).
@@ -369,6 +371,9 @@ const nameOf = namer();
 const slackApi = (method: string, body: unknown) => fetch(`https://slack.com/api/${method}`, { method: "POST", headers: { authorization: `Bearer ${cfg.botToken}`, "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(body) });
 const seen = once(store);
 const forward = (event: SourceEvent): Promise<void> => (event.to_agent ? seen(event.id, () => deliver(event)) : deliver(event));
+// A live event the kernel didn't take is left unacked for Slack's redelivery and also kept for the next gap pass: the tee already
+// stored its warehouse row, so the pass would otherwise see it as old and never replay it.
+const keepOnFailure = (event: SourceEvent): Promise<void> => forward(event).catch((err: unknown) => { retry.keep(event); throw err; });
 const deliver = async (event: SourceEvent) => {
   // A bound channel's mentions are rate limited: over it, a reaction and no task.
   const bound = event.to_agent && event.entry === BOT_ENTRY && event.to_agent !== "*" && bindings(store).get(event.resource)?.agent === event.to_agent;
@@ -398,7 +403,7 @@ const listen = async () => {
   }
   listenError = undefined;
   clearInterval(listenRetry);
-  socket = startSocket({ appToken, store, onIngress: (l) => { if (pairWatch) (pairWatch.events++, l.type === "message" && l.channel_type === "im" && pairWatch.dms++); }, chat, pair, route, learnDm, ...(binding ? { bind: binding } : {}), ...(tee ? { tee } : {}), ...(channelToken ? { forward } : {}), onState: (s) => void (socketState = s), log });
+  socket = startSocket({ appToken, store, onIngress: (l) => { if (pairWatch) (pairWatch.events++, l.type === "message" && l.channel_type === "im" && pairWatch.dms++); }, chat, pair, route, learnDm, ...(binding ? { bind: binding } : {}), ...(tee ? { tee } : {}), ...(channelToken ? { forward: keepOnFailure } : {}), onState: (s) => void (socketState = s), log });
 };
 let listenRetry: ReturnType<typeof setInterval> | undefined;
 if (appToken && cfg.botToken) { void listen(); listenRetry = setInterval(() => void listen(), 30_000).unref(); }

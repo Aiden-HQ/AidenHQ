@@ -50,7 +50,6 @@ export const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  * materialised there, so it is computed per root: the product's own, or a scratch checkout at a new modules pin.
  */
 export function sharedCopies(root = repo) {
-  const sdkCopies = (f: string) => readdirSync(join(root, "modules"), { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(root, "modules", d.name, "sdk"))).map((d) => `modules/${d.name}/sdk/${f}`);
   const files = {
   // Every module server checks the kernel's caller assertion (and fences what it must) with the SDK (lean-core 2a).
   ...Object.fromEntries(["caller.ts", "fence.ts"].map((f) => [`kernel/sdk/src/${f}`, [
@@ -162,8 +161,7 @@ export function sharedCopies(root = repo) {
     "modules/warehouse/search/src/source-store.ts",
   ],
   // Model-format text: the sentinel/edge policy a job's last message goes through, and the one tool-call markup definition the
-  // task tools refuse and the kernel's reply sanitizer strips (the task tools hold a synced copy).
-  "kernel/sdk/src/model-text.ts": ["modules/tasks/connections/tasks-mcp/src/aidenhq-sdk/model-text.ts", ...sdkCopies("model-text.ts")],
+  // task tools refuse and the kernel's reply sanitizer strips (the task tools hold a synced copy: see the SDK's engine side below).
   // Who said it: a comment posted for someone else is never the owner's words (dispatch, task_comments, the board).
   "kernel/sdk/src/for-others.ts": ["modules/dispatch/service/src/aidenhq-sdk/for-others.ts", "modules/tasks/connections/tasks-mcp/src/aidenhq-sdk/for-others.ts", "services/board/src/aidenhq-sdk/for-others.ts"],
   // Whether an agent is paused (Paperclip's lifecycle holds, never its status): the board, the Telegram channel and the Fleet Steward.
@@ -218,7 +216,10 @@ export function sharedCopies(root = repo) {
   // The SDK's engine side (A9: no npm package yet): a copy in every module that has an sdk/ folder, so an engine runs from its
   // module folder alone (in a job's sandbox or a computer box). A new module adds the folder; nothing here changes.
   ...Object.fromEntries(
-    ["types.ts", "engine-io.ts", "progress.ts"].map((f) => [`kernel/sdk/src/${f}`, sdkCopies(f)]),
+    ["types.ts", "engine-io.ts", "progress.ts", "model-text.ts"].map((f) => [
+      `kernel/sdk/src/${f}`,
+      readdirSync(join(root, "modules"), { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(root, "modules", d.name, "sdk"))).map((d) => `modules/${d.name}/sdk/${f}`).concat(f === "model-text.ts" ? ["modules/tasks/connections/tasks-mcp/src/aidenhq-sdk/model-text.ts"] : []),
+    ]),
   ),
   };
 
