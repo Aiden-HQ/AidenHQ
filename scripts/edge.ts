@@ -29,11 +29,15 @@
 // kernel's admin sign-in listener at their own tunnel hostnames, behind board sign-in (password + TOTP) with no Cloudflare
 // Access, the same exposure as public mode (docs/design/access.md). Two ingress rules ahead of the gate's: board →
 // 127.0.0.1:3121, admin → 127.0.0.1:3120. They may not collide with an app, My apps or preview hostname.
-// The module door (docs/design/app-doors.md): without `edge`, on every exposure mode (local, public, tailscale), a module
-// service shared with no host (services.run.<svc>.share, e.g. the self-hosted Primer) opens for AidenHQ admins at the
-// board's own host name on DOOR_PORT, which the front door (Caddy, `tailscale serve`) passes to the gate (local: the gate's
-// own port, which the SSH tunnel forwards),
-// signed in like any door. Its URL reaches the service as AIDENHQ_APP_URL (with `edge`, its share.host's).
+// The module door (docs/design/app-doors.md): on local, public and tailscale, a module service shared with no host
+// (services.run.<svc>.share, e.g. the self-hosted Primer) opens for AidenHQ admins at the board's own host name on DOOR_PORT,
+// which the front door (Caddy, `tailscale serve`) passes to the gate (local: the gate's own port, which the SSH tunnel
+// forwards), signed in like any door. Its URL reaches the service as AIDENHQ_APP_URL (a share.host's when it has one). A
+// retained `edge` with app_login password keeps it (doors sign in on the admin listener, so never beside Access or header-jwt).
+// settings.domain (exposure cloudflare, written by ops/setup.sh --domain): everything flat under one zone, one label deep
+// (Universal SSL covers one level): the board and sign-in at board_hostname and admin_hostname, My apps, the module door at
+// door.<domain> and app doors at <app>.<domain>. One `*.<domain>` ingress rule (and one wildcard DNS record) sends every other
+// name to the gate, whose doors file (apps-mcp's) decides which app names answer: creating an app needs no DNS or apply.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -96,11 +100,13 @@ export function edgeConfig(settings: Obj, instanceApps: Obj[], moduleApps: Obj[]
   }
   const edge = settings.edge;
   const portal = portalHosts(settings);
-  if (portal.length && !edge) fail("settings.board_hostname and admin_hostname need settings.edge (the tunnel): docs/setup.md, Cloudflare exposure");
-  const urls = Object.fromEntries(shared.filter((a) => a.service).map((a) => [a.service, `https://${a.share.host}`]));
+  const domain = domainOf(settings);
+  if ((portal.length || domain) && !edge) fail("settings.board_hostname, admin_hostname and domain need settings.edge (the tunnel): sudo ops/setup.sh --unattended --exposure cloudflare --domain <your domain>");
+  const urls: Obj = Object.fromEntries(shared.filter((a) => a.service).map((a) => [a.service, `https://${a.share.host}`]));
+  const moduleDoors = instanceApps.filter((a) => a.service && !a.share?.host);
   if (!edge) {
     if (shared.length) fail(`app ${shared[0]!.name} has share.host, but settings.edge isn't set (docs/setup.md, Shared access)`);
-    return doorConfig(settings.exposure, door, instanceApps.filter((a) => a.service && !a.share?.host));
+    return doorConfig(settings.exposure, door, moduleDoors);
   }
   const login = settings.app_login ?? "access";
   if (!LOGINS.includes(login)) fail(`settings.app_login must be ${LOGINS.join(" or ")}`);
@@ -192,6 +198,29 @@ export function edgeConfig(settings: Obj, instanceApps: Obj[], moduleApps: Obj[]
     const other = gateHosts.find(([h]) => h === hostname)?.[0] ?? (previews ? Object.keys(hosts).find((h) => hostname.endsWith(`.${h}`)) : undefined);
     if (other) fail(`settings.${setting} ${hostname} collides with the shared host ${other}`);
   }
+  // Doors beside shared access: setup's domain (cloudflare), else a retained edge keeps the mode's module door. Local's own app
+  // doors stay off here: their http origin is the gate's for every host, and shared hosts are https.
+  let doors: { hosts: Obj; signin: string; doors?: Obj } | undefined;
+  if (domain) {
+    if (login !== "password") fail("settings.domain needs app_login password: doors sign in on the admin listener");
+    if (moduleDoors.length > 1) fail(`modules ${moduleDoors.map((a) => a.name).join(", ")} each share a service with no host: the module door serves one (give the others a host)`);
+    const at = `door.${domain}`;
+    doors = { hosts: Object.fromEntries(moduleDoors.map((a) => [at, { app: a.name, port: a.port, door: true, origin: `https://${at}` }])), signin: `https://${portal[1]!.hostname}`, doors: { base: domain, file: DOORS_FILE } };
+  } else if (login === "password" && settings.exposure !== "cloudflare") {
+    const d = doorConfig(settings.exposure, door, moduleDoors)?.gate;
+    if (d) doors = { hosts: d.hosts, signin: d.signin, ...(d.doors && !d.origin ? { doors: d.doors } : {}) };
+  }
+  for (const [h, x] of Object.entries<Obj>(doors?.hosts ?? {})) {
+    const other = gateHosts.find(([g]) => g === h)?.[0] ?? portal.find((p) => p.hostname === h)?.setting;
+    if (other) fail(`the module door's host ${h} is also ${other}'s`);
+    urls[moduleDoors.find((a) => a.name === x.app)!.service] = x.origin;
+  }
+  // App names that are this instance's own hosts under the doors' base (board, signin, apps, door): never an app door.
+  if (doors?.doors) {
+    const base = doors.doors.base;
+    const reserved = [...gateHosts.map(([h]) => h), ...portal.map((p) => p.hostname), ...Object.keys(doors.hosts)].filter((h) => h.endsWith(`.${base}`) && !h.slice(0, -base.length - 1).includes(".")).map((h) => h.slice(0, -base.length - 1));
+    if (reserved.length) doors.doors.reserved = [...new Set(reserved)].sort();
+  }
   const anyAud = gateHosts.some(([, h]) => h.aud);
   const team = /^([a-z0-9-]+)\.cloudflareaccess\.com$/.exec(String(edge.team_domain ?? ""))?.[1];
   if (front && edge.team_domain != null) fail("settings.edge.team_domain isn't used with app_login header-jwt");
@@ -205,6 +234,7 @@ export function edgeConfig(settings: Obj, instanceApps: Obj[], moduleApps: Obj[]
     // Both or neither: a test user with no listener (or the reverse) would be a half-open door, so compile never writes one.
     ...(testUser ? { test_user: testUser, test_listener: { address: TEST_LISTENER_ADDRESS, port: TEST_LISTENER_PORT } } : {}),
   };
+  if (doors) Object.assign(gate, { hosts: { ...hosts, ...doors.hosts }, signin: doors.signin, ...(doors.doors ? { doors: doors.doors } : {}) });
   // Previews: *.<host> for each shared app, behind that app's aud, after every exact host (cloudflared takes the first match).
   const wild = previews ? Object.entries(hosts).map(([h, x]) => [`*.${h}`, x]) : [];
   const cloudflared = front ? null : {
@@ -215,7 +245,9 @@ export function edgeConfig(settings: Obj, instanceApps: Obj[], moduleApps: Obj[]
       ...portal.map(({ hostname, service }) => ({ hostname, service, originRequest: { httpHostHeader: hostname } })),
       // cloudflared checks the Access token too (a second layer); the gate is the one that decides. Only a password-mode
       // host without an aud goes without Access.
-      ...[...gateHosts, ...wild].map(([hostname, h]) => ({ hostname, service: GATE_SOCKET_URL, ...(h.aud ? { originRequest: { access: { required: true, teamName: team, audTag: [h.aud] } } } : {}) })),
+      ...[...gateHosts, ...(domain ? Object.keys(doors!.hosts).map((h) => [h, {}]) : []), ...wild].map(([hostname, h]) => ({ hostname, service: GATE_SOCKET_URL, ...(h.aud ? { originRequest: { access: { required: true, teamName: team, audTag: [h.aud] } } } : {}) })),
+      // Every other name under the domain: the gate, whose doors file decides which answer (the rest get its 404).
+      ...(domain ? [{ hostname: `*.${domain}`, service: GATE_SOCKET_URL }] : []),
       { service: "http_status:404" },
     ],
   };
@@ -226,8 +258,8 @@ export function edgeConfig(settings: Obj, instanceApps: Obj[], moduleApps: Obj[]
       // Its signing key (vault identity/gate.pem, read-only; compile creates it) and nothing else of the identity dir.
       // The kernel's account map is the one file of data/ it sees (never data/kernel: no sessions, hashes or TOTP secrets).
       gate: gateService([
-        // Which previews run (apps-mcp writes it; a directory, so its atomic replace is seen).
-        ...(previews ? [PREVIEWS_MOUNT] : []),
+        // Which previews and doors run (apps-mcp writes them; a directory, so their atomic replace is seen).
+        ...(previews || doors ? [PREVIEWS_MOUNT] : []),
         // cloudflared's socket (the gate listens there too); not with a front door.
         ...(front ? [] : [SOCKET_MOUNT]),
       ]),
@@ -267,6 +299,16 @@ function portalHosts(settings: Obj): { setting: string; hostname: string; servic
   for (const [k, v] of [["board_hostname", b], ["admin_hostname", a]]) if (typeof v !== "string" || !HOST.test(v)) fail(`settings.${k} ${v} is not a lowercase DNS name`);
   if (b === a) fail("settings.board_hostname and admin_hostname must differ");
   return [{ setting: "board_hostname", hostname: b, service: BOARD_ORIGIN }, { setting: "admin_hostname", hostname: a, service: ADMIN_ORIGIN }];
+}
+
+/** settings.domain: undefined when unset; in cloudflare exposure only, with the board and sign-in hostnames, a lowercase DNS name. */
+function domainOf(settings: Obj): string | undefined {
+  const d = settings.domain;
+  if (d == null || d === "") return undefined;
+  if (settings.exposure !== "cloudflare") fail("settings.domain is for exposure cloudflare");
+  if (typeof d !== "string" || !HOST.test(d)) fail(`settings.domain ${d} is not a lowercase DNS name`);
+  if (!portalHosts(settings).length) fail("settings.domain needs board_hostname and admin_hostname");
+  return d;
 }
 
 /** The host's own addresses, from .env (compile's `door`). */
@@ -312,15 +354,17 @@ function doorConfig(exposure: unknown, { publicIp, adminUrl, boardUrl }: Door = 
 /**
  * Refuses any ingress whose target isn't the gate: only hostname → GATE_SOCKET_URL rules (plus, once each, the board and admin listener rules of cloudflare exposure), then exactly the 404 catch-all. Every
  * rule requires Access, except with app_login password (the gate signs people in), where a rule may carry no Access at all.
+ * A wildcard is `*.<host>` of an exact gate rule above it (previews), or `*.<domain>` (the gate's doors base in cloudflare
+ * exposure), last before the 404, without Access.
  */
-export function checkIngress(cfg: Obj | undefined, { login = "access", exposure = "" }: { login?: string; exposure?: string } = {}) {
+export function checkIngress(cfg: Obj | undefined, { login = "access", exposure = "", domain = "" }: { login?: string; exposure?: string; domain?: string } = {}) {
   const bad = (m: string): never => fail(`cloudflared ingress refused: ${m}`);
   for (const k of Object.keys(cfg ?? {})) if (!["tunnel", "credentials-file", "ingress"].includes(k)) bad(`unexpected key ${k}`);
   const rules = cfg?.ingress;
   if (!Array.isArray(rules) || !rules.length) bad("no ingress");
   const last = rules.at(-1);
   if (JSON.stringify(last) !== JSON.stringify({ service: "http_status:404" })) bad("the last rule must be the 404 catch-all");
-  const seen = new Set(), portal = new Set<string>();
+  const seen = new Set(), portal = new Set<string>(), exact = new Set<string>();
   for (const r of rules.slice(0, -1)) {
     for (const k of Object.keys(r)) if (!["hostname", "service", "originRequest"].includes(k)) bad(`rule key ${k}`);
     // A wildcard is one leading `*.` label (preview hosts), never alone on a top-level domain.
@@ -335,6 +379,12 @@ export function checkIngress(cfg: Obj | undefined, { login = "access", exposure 
     }
     if (r.service !== GATE_SOCKET_URL) bad(`${r.hostname} → ${r.service} (only ${GATE_SOCKET_URL}, the gate)`);
     for (const k of Object.keys(r.originRequest ?? {})) if (k !== "access") bad(`${r.hostname}: originRequest.${k}`);
+    if (r.hostname === `*.${domain}` && domain) {
+      if (exposure !== "cloudflare" || login !== "password" || r.originRequest || r !== rules.at(-2)) bad(`${r.hostname}: the domain's wildcard is the last rule, without Access, in cloudflare exposure with app_login password`);
+      continue;
+    }
+    if (r.hostname.startsWith("*.") && !exact.has(r.hostname.slice(2))) bad(`${r.hostname}: a wildcard covers an exact gate host above it`);
+    if (!r.hostname.startsWith("*.")) exact.add(r.hostname);
     if ((login !== "password" || r.originRequest) && r.originRequest?.access?.required !== true) bad(`${r.hostname}: Access must be required`);
   }
   if (portal.size === 1) bad("the board and the sign-in listener go together (both rules or neither)");
@@ -343,16 +393,56 @@ export function checkIngress(cfg: Obj | undefined, { login = "access", exposure 
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "check") {
   const file = process.argv[3] ?? "config/cloudflared.yml";
   if (!existsSync(file)) process.exit(0); // edge off
-  // The login mode comes from the gate's config beside it; anything unreadable means the strict (access) check.
-  let login = "access", exposure = "";
+  // The login mode and doors base come from the gate's config beside it; anything unreadable means the strict (access) check.
+  let login = "access", exposure = "", domain = "";
   try { exposure = readFileSync(join(dirname(file), "exposure"), "utf8").trim(); } catch {}
-  try { login = JSON.parse(readFileSync(join(dirname(file), "gate.json"), "utf8")).login === "password" ? "password" : "access"; } catch {}
+  try {
+    const g = JSON.parse(readFileSync(join(dirname(file), "gate.json"), "utf8"));
+    login = g.login === "password" ? "password" : "access";
+    domain = typeof g.doors?.base === "string" ? g.doors.base : "";
+  } catch {}
   try {
     // Loaded here only: setup.sh runs front-door.ts from a root copy that has no node_modules, and imports this file for DOOR_PORT.
     const { default: YAML } = await import("yaml");
-    checkIngress(YAML.parse(readFileSync(file, "utf8")), { login, exposure });
+    checkIngress(YAML.parse(readFileSync(file, "utf8")), { login, exposure, domain });
   } catch (e) {
     console.error((e as Error).message);
+    process.exit(1);
+  }
+}
+
+/**
+ * Setup's proof that cloudflare exposure answers through the tunnel (ops/setup.sh), each answer one only this instance's
+ * origin gives (Cloudflare's certificate answers even with the tunnel down): the board's API refuses without sign-in (401),
+ * the admin listener's /healthz says ok, My apps and the module door (when gate.json has one) send a visitor to sign in.
+ */
+export async function waitForTunnel(o: { board: string; admin: string; myApps: string; door?: string }, seconds = 300) {
+  const until = Date.now() + seconds * 1000;
+  const get = (url: string) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+  const checks: [string, () => Promise<boolean>][] = [
+    [`https://${o.board}/api/tasks answers 401`, async () => (await get(`https://${o.board}/api/tasks`))?.status === 401],
+    [`https://${o.admin}/healthz answers ok`, async () => { const r = await get(`https://${o.admin}/healthz`); return r?.status === 200 && (await r.text().catch(() => "")).trim() === "ok"; }],
+    [`https://${o.myApps}/ sends you to sign in`, async () => (await get(`https://${o.myApps}/`))?.status === 302],
+    ...(o.door ? [[`https://${o.door}/ sends you to ${o.admin}`, async () => { const r = await get(`https://${o.door}/`); return r?.status === 302 && (r.headers.get("location") ?? "").startsWith(`https://${o.admin}/auth/handoff?`); }] as [string, () => Promise<boolean>]] : []),
+  ];
+  for (;;) {
+    const failing = [];
+    for (const [what, ok] of checks) if (!(await ok())) failing.push(what);
+    if (!failing.length) return [];
+    if (Date.now() > until) return failing;
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "image") console.log(CLOUDFLARED_IMAGE);
+if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "wait") {
+  // wait <board> <admin> <my apps> <gate.json> [seconds]: exits 1 naming what never answered.
+  const [board, admin, myApps, gateFile, seconds] = process.argv.slice(3);
+  let door: string | undefined;
+  try { door = Object.entries<Obj>(JSON.parse(readFileSync(gateFile!, "utf8")).hosts ?? {}).find(([host, h]) => h.door && h.origin === `https://${host}`)?.[0]; } catch {}
+  const failing = await waitForTunnel({ board: board!, admin: admin!, myApps: myApps!, ...(door ? { door } : {}) }, Number(seconds) || 300);
+  if (failing.length) {
+    console.error(`not answering through the tunnel: ${failing.join("; ")}`);
     process.exit(1);
   }
 }

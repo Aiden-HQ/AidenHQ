@@ -944,6 +944,8 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
       const h = { ...r.headers };
       for (const k of HOP) delete h[k];
       delete h["set-auth-token"]; // Better Auth's bearer header: the session token never leaves through the gate
+      // Every answer here is one signed-in person's: no shared cache (Cloudflare's caches by extension, ignoring cookies) keeps it.
+      h["cache-control"] = "private, no-store";
       // An app can't set (or overwrite) any auth cookie; the auth listener's must be host-only (no Domain).
       let cur = cfg;
       if (h["set-cookie"]) {
