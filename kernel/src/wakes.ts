@@ -495,6 +495,9 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     for (const w of q("SELECT key, task FROM wakes WHERE task = ? AND state = 'open' AND key LIKE 'wait:%' AND agent <> ?").all(issue.id, agent) as { key: string; task: string }[]) {
       q("UPDATE wakes SET state = 'dropped', until = NULL WHERE key = ?").run(w.key);
       dropped(w, "the task changed hands");
+      // Its park (idle.ts: the status the wait moved the task out of) goes too, or the next reconcile would put that status back. The
+      // table is idle.ts's, made after this inbox.
+      try { q("DELETE FROM wait_parks WHERE task = ? AND agent <> ?").run(issue.id, agent); } catch { /* idle.ts not made yet */ }
       fact({ type: "work.resumed", subject: `wait:${issue.id}`, version: `resumed@${now()}`, at: iso(now()), actor: "kernel", task: issue.id, data: { reason: "reassigned" } });
     }
     const armedWait = Boolean(q("SELECT 1 FROM wakes WHERE task = ? AND (state = 'open' OR (state = 'claimed' AND job IS NULL)) AND key LIKE 'wait:%' AND agent = ?").get(issue.id, agent));
