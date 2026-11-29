@@ -32,7 +32,7 @@ test("a fresh session lists the expected models and plugins, and no connection t
   writeFileSync(join(state!, "aidenhq-tools/README.md"), "# Your connections' tools\n");
   const spec = {
     contract: "engine@1", job: "j", agent: "a", task: "t", prompt: "hello", web: false, env: [], limits: { timeout_s: 0 }, state,
-    model: { base_url: "http://127.0.0.1:28801/api/v1", token_env: "AIDENHQ_RUN_TOKEN", id: "~deepseek/deepseek-flash-latest", effort: "high", models: ["openrouter/moonshotai/kimi-k3.1-pro"] },
+    model: { base_url: "http://127.0.0.1:28801/api/v1", token_env: "AIDENHQ_RUN_TOKEN", id: "~deepseek/deepseek-flash-latest", effort: "high", api: "chat", models: ["openrouter/moonshotai/kimi-k3.1-pro"] },
     mcp: [], tools: { dir: join(state!, "aidenhq-tools"), index: join(state!, "aidenhq-tools/README.md") },
     sandbox: { kind: "box", writable: [], network: true },
   };

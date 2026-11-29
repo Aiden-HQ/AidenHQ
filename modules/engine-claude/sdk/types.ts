@@ -17,7 +17,8 @@ export interface JobSpec {     // <job dir>/job.json, written by the runner
   prompt: string;              // composed by the requesting module
   session?: string;            // resume a prior session id the engine reported
   model: { base_url: string; token_env: string; id: string; effort: string;   // token_env: AIDENHQ_MODEL_TOKEN (a box: its run token)
-           models?: string[] };   // minor: the model ids the agent offers (its frozen authority's)
+           api: "chat" | "responses";   // the gateway route the engine speaks: `chat` (chat/completions) when the active provider serves it, else `responses` (frozen at admission)
+           models?: string[] };   // minor: the model ids the agent offers (its frozen authority's, those the active plan lists)
   // minor (filled): the job's frozen connections, each through the box gateway's proxy with the run token as X-Agent-Key; the
   // proxy enforces the tools, the list only names them
   mcp: { name: string; url: string; token_env: "AIDENHQ_RUN_TOKEN"; tools: string[]; tool_timeout_s?: number }[];

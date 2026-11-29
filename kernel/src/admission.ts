@@ -14,7 +14,7 @@ import type { JobTools } from "./jobtools.ts";
 import type { Skill } from "./sandbox.ts";
 import type { Pool } from "./pool.ts";
 import { resolveRole } from "./gateway/providers.ts";
-import { ROLE_ID, sessionKey, type ProviderState } from "../sdk/src/provider.ts";
+import { ROLE_ID, sessionKey, type ProviderState, type Route } from "../sdk/src/provider.ts";
 import type { EngineByProfile } from "./gateway/providers.ts";
 
 export const PROFILES = ["crew", "engineer", "check", "session"] as const;
@@ -43,6 +43,8 @@ export type Authority = {
   tools: Record<string, string[]>; jobcaps: string[]; writes: string[]; roles: string[];
   /** Web search: off for an agent whose definition turns it off (web_search: disabled), and for a recipe's run unless its recipe declares it. */
   web: boolean;
+  /** The gateway route an engine that speaks one API uses (opencode): `chat` when the active provider serves chat/completions, else `responses`. */
+  api: "chat" | "responses";
   /** The agent's or routine's own model, which the active provider doesn't list: the job runs the provider's default instead. */
   dormant?: string;
   /**
@@ -53,7 +55,7 @@ export type Authority = {
 };
 
 /** The active provider as admission reads it, before its transaction: its state, how it bills, its engine and (a plan) its catalog's ids. */
-export type ActiveProvider = { state: ProviderState; billing: "metered" | "plan"; engine: string | EngineByProfile; catalog: string[] };
+export type ActiveProvider = { state: ProviderState; billing: "metered" | "plan"; engine: string | EngineByProfile; routes: Route[]; catalog: string[] };
 
 /** The engine a plan runs a job of this profile on: its own for the profile, else its default (one engine for every profile). */
 export const engineFor = (e: string | EngineByProfile, profile?: Profile) => (typeof e === "string" ? e : (profile && e[profile]) || e.default);
@@ -188,7 +190,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
     return undefined;
   }
 
-  function freeze(g: AgentGrant, key: string | undefined, platform: boolean, task: string): Authority {
+  function freeze(g: AgentGrant, key: string | undefined, platform: boolean, task: string): Omit<Authority, "api"> {
     const profile: Profile = g.profile ?? "crew";
     if (!PROFILES.includes(profile)) throw new JobError(403, "bad-profile", `profile ${profile} isn't one of ${PROFILES.join(", ")}`);
     const routine = key ? g.routines?.[key] : undefined;
@@ -257,9 +259,11 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
       if (over.length) throw new JobError(429, "over-cap", `${over.map((o) => (o.scope === "task" ? "the task's spend cap" : `the install's ${o.scope === "day" ? "daily" : "monthly"} spend limit`)).join(" and ")} is used up`);
       // The routine whose run this is: the wake's cause, else the routine its task came from (a retry or reopen of a run).
       const routineOf = /^routine:(.+)$/.exec(w.cause)?.[1] ?? (t.originKind === "routine_execution" && t.originId ? routineKey(t.originId) : undefined);
-      const authority = freeze(g, routineOf, platformTask(t), task);
+      const authority: Authority = { ...freeze(g, routineOf, platformTask(t), task), api: active.routes.includes("chat/completions") ? "chat" : "responses" };
       const resolved = providerAuthority(active.state, active.catalog, active, authority);
       Object.assign(authority, resolved, active.billing === "plan" ? { engines: [resolved.engine] } : {});
+      // A plan offers only the models its catalog lists: an engine sizes every model it is handed, and an unlisted one stops it at start.
+      if (active.billing === "plan") authority.models = authority.models.filter((m) => ROLE_ID.test(m) || active.catalog.includes(m));
       // The last job's `aidenhq engine`: applied when the agent may still run it now, else ignored loudly (refusing would
       // wedge the task: the request would stand at every retry). Never widens `models`.
       const asked = nextTurn.pending(task);

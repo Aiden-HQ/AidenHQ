@@ -63,7 +63,8 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
     billing: "plan",
     // The preview rejects max_output_tokens (STRIP above deletes it), so the gateway must reserve the model's whole output ceiling.
     boundsOutput: false,
-    engine: "codex-openrouter",
+    // A session takes live input on opencode over the Responses route; every other profile runs Codex.
+    engine: { default: "codex-openrouter", session: "opencode" },
     routes: ["responses"],
     concurrency: { max: 4, interactive: 1 },
     manageUrl: "https://chatgpt.com/#settings/Usage",

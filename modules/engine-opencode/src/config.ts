@@ -11,7 +11,7 @@ export interface OpencodeConfig {
   enabled_providers: string[];
   model: string;
   permission: { edit: "allow"; bash: "allow"; external_directory: "allow"; doom_loop: "deny"; question: "deny"; read: { "*": "allow"; "*.env": "deny"; "*.env.*": "deny"; "*.env.example": "allow" }; webfetch: "allow" | "deny" };
-  provider: { aidenhq: { npm: string; name: string; options: { baseURL: string; apiKey: string }; models: Record<string, { name: string; tool_call: true; reasoning: true; limit: { context: number; input: number; output: number }; options?: { reasoningEffort: string } }> } };
+  provider: { aidenhq: { npm: "@ai-sdk/openai" | "@ai-sdk/openai-compatible"; name: string; options: { baseURL: string; apiKey: string }; models: Record<string, { name: string; tool_call: true; reasoning: true; limit: { context: number; input: number; output: number }; options?: { reasoningEffort: string } }> } };
   compaction: { auto: true; reserved: 0 };
   instructions: string[];
   plugin: string[];
@@ -23,10 +23,11 @@ const modelId = (id: string) => id.replace(/^openrouter\//, "");
 /** A model's real window, from the gateway's list. */
 export interface Limits { context: number; output: number }
 
-/** Where compaction starts, as a share of a model's window (opencode compacts when a session's tokens pass `limit.input` less `compaction.reserved`). */
+/**
+ * Where compaction starts, as a share of a model's window (opencode compacts when a session's tokens pass `limit.input` less `compaction.reserved`),
+ * and never above the window less the model's whole output ceiling: a plan's gateway strips max_output_tokens, so a reply may run to it.
+ */
 const COMPACT_AT = 0.8;
-/** The most output opencode asks of a model in one call (its own cap), kept free of the window below the threshold. */
-const OUTPUT_ASK = 32_000;
 
 /**
  * Every model the job offers, sized from the gateway's own list (GET <base_url>/models with the run token, through the launcher): opencode compacts
@@ -47,12 +48,14 @@ export async function modelLimits(spec: JobSpec, token: string, get: typeof fetc
   return limits;
 }
 
+const sdkFor = (api: string) => api === "responses" ? "@ai-sdk/openai" : api === "chat" ? "@ai-sdk/openai-compatible" : (() => { throw new Error(`job.json names no model api (chat or responses): ${api}`); })();
+
 export function opencodeConfig(spec: JobSpec, { plugins, stateDir, limits }: { plugins: string[]; stateDir: string; limits: Record<string, Limits> }): OpencodeConfig {
   const def = modelId(spec.model.id);
   const models: OpencodeConfig["provider"]["aidenhq"]["models"] = {};
   for (const id of [def, ...(spec.model.models ?? []).map(modelId)]) {
     const l = limits[id] ?? (() => { throw new Error(`no context window for model ${id}`); })();
-    models[id] ??= { name: id, tool_call: true, reasoning: true, limit: { context: l.context, input: Math.max(Math.floor(l.context / 2), Math.min(Math.floor(l.context * COMPACT_AT), l.context - Math.min(l.output, OUTPUT_ASK))), output: l.output }, ...(id === def && spec.model.effort ? { options: { reasoningEffort: spec.model.effort } } : {}) };
+    models[id] ??= { name: id, tool_call: true, reasoning: true, limit: { context: l.context, input: Math.max(Math.floor(l.context / 2), Math.min(Math.floor(l.context * COMPACT_AT), l.context - l.output)), output: l.output }, ...(id === def && spec.model.effort ? { options: { reasoningEffort: spec.model.effort } } : {}) };
   }
   return {
     $schema: "https://opencode.ai/config.json",
@@ -65,8 +68,9 @@ export function opencodeConfig(spec: JobSpec, { plugins, stateDir, limits }: { p
     // tool files in the state folder, a repeated call, or a .env read) would hang the run. The box is the boundary; a loop is
     // refused, and the question tool is hidden; secret files are denied without a prompt.
     permission: { edit: "allow", bash: "allow", external_directory: "allow", doom_loop: "deny", question: "deny", read: { "*": "allow", "*.env": "deny", "*.env.*": "deny", "*.env.example": "allow" }, webfetch: spec.web ? "allow" : "deny" },
-    // The key is the box's run token, read from the environment: never written to disk. @ai-sdk/openai-compatible is bundled.
-    provider: { aidenhq: { npm: "@ai-sdk/openai-compatible", name: "AidenHQ", options: { baseURL: spec.model.base_url, apiKey: `{env:${spec.model.token_env}}` }, models } },
+    // The key is the box's run token, read from the environment: never written to disk. Both SDKs are bundled: @ai-sdk/openai speaks the
+    // Responses route (a plan serves only that), @ai-sdk/openai-compatible chat/completions.
+    provider: { aidenhq: { npm: sdkFor(spec.model.api), name: "AidenHQ", options: { baseURL: spec.model.base_url, apiKey: `{env:${spec.model.token_env}}` }, models } },
     // Automatic, at COMPACT_AT of each window: `reserved: 0` leaves the threshold at limit.input alone (the default would take a further 20k off).
     compaction: { auto: true, reserved: 0 },
     // The handbook, then the index of the job's tool files (the kernel's proxy decides every call the scripts make).

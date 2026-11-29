@@ -133,7 +133,7 @@ test("a later job on a routine run's task is still that routine's: its model and
 
 test("a next-turn model the active plan doesn't list is ignored, not applied", async () => {
   const chatgpt = { provider: "chatgpt", picks: { chatgpt: { default: { model: "gpt-6-luna", effort: "medium" }, checker: { model: "gpt-6-luna", effort: "" }, advisor: { model: "gpt-6.1-sol", effort: "" } } } };
-  const plan = { state: chatgpt, billing: "plan" as const, engine: "codex-openrouter", catalog: ["gpt-6-luna"] };
+  const plan = { state: chatgpt, billing: "plan" as const, engine: "codex-openrouter", routes: ["responses" as const], catalog: ["gpt-6-luna"] };
   // agent-1's grant names an OpenRouter model, which the plan doesn't list: the job runs the plan's default.
   const t = setup({ provider: plan, grants: { "agent-1": { key: "acme-crew", tools: {}, models: ["openrouter/moonshotai/kimi-k3"], model: "openrouter/moonshotai/kimi-k3" } } });
   const first = await t.adm.admit("acme-dispatch", req(t.wake("w1", "task-1", "agent-1")));
@@ -144,6 +144,14 @@ test("a next-turn model the active plan doesn't list is ignored, not applied", a
   const next = await t.adm.admit("acme-dispatch", req(t.wake("w2", "task-1", "agent-1")));
   assert.equal(next.authority.model, "gpt-6-luna", "the plan default, not the unlisted request");
   assert.equal(next.authority.engine, "codex-openrouter");
+});
+
+test("a session on a plan runs opencode over Responses and offers only the models the plan lists", async () => {
+  const chatgpt = { provider: "chatgpt", picks: { chatgpt: { default: { model: "gpt-6-luna", effort: "medium" }, checker: { model: "gpt-6-luna", effort: "" }, advisor: { model: "gpt-6.1-sol", effort: "" } } } };
+  const plan = { state: chatgpt, billing: "plan" as const, engine: { default: "codex-openrouter", session: "opencode" }, routes: ["responses" as const], catalog: ["gpt-6-luna", "gpt-6.1-sol"] };
+  const t = setup({ provider: plan, grants: { "agent-1": { key: "session", profile: "session", tools: {}, engine: "opencode", model: "openrouter/moonshotai/kimi-k3", models: ["openrouter/moonshotai/kimi-k3", "gpt-6.1-sol"] } } });
+  const a = await t.adm.admit("acme-dispatch", req(t.wake("w1", "task-1", "agent-1")));
+  assert.deepEqual({ engine: a.authority.engine, api: a.authority.api, model: a.authority.model, models: a.authority.models }, { engine: "opencode", api: "responses", model: "gpt-6-luna", models: ["gpt-6.1-sol"] });
 });
 
 test("foreign override is dormant: on a plan an agent's model the catalog doesn't list runs the plan's default on the plan's engine", () => {
