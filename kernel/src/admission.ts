@@ -263,7 +263,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
       const resolved = providerAuthority(active.state, active.catalog, active, authority);
       Object.assign(authority, resolved, active.billing === "plan" ? { engines: [resolved.engine] } : {});
       // A plan offers only the models its catalog lists: an engine sizes every model it is handed, and an unlisted one stops it at start.
-      if (active.billing === "plan") authority.models = authority.models.filter((m) => ROLE_ID.test(m) || active.catalog.includes(m));
+      if (active.billing === "plan") authority.models = authority.models.filter((m) => { try { return active.catalog.includes(ROLE_ID.test(m) ? resolveRole(active.state, m).model : m); } catch { return false; } });
       // The last job's `aidenhq engine`: applied when the agent may still run it now, else ignored loudly (refusing would
       // wedge the task: the request would stand at every retry). Never widens `models`.
       const asked = nextTurn.pending(task);

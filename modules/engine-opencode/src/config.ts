@@ -23,11 +23,10 @@ const modelId = (id: string) => id.replace(/^openrouter\//, "");
 /** A model's real window, from the gateway's list. */
 export interface Limits { context: number; output: number }
 
-/**
- * Where compaction starts, as a share of a model's window (opencode compacts when a session's tokens pass `limit.input` less `compaction.reserved`),
- * and never above the window less the model's whole output ceiling: a plan's gateway strips max_output_tokens, so a reply may run to it.
- */
+/** Where compaction starts, as a share of a model's window (opencode compacts when a session's tokens pass `limit.input` less `compaction.reserved`). */
 const COMPACT_AT = 0.8;
+/** The most output opencode asks of a model in one call (its own cap), kept free of the window below the threshold. The Responses route (a plan) strips the cap, so a reply may run to the model's whole ceiling. */
+const OUTPUT_ASK = 32_000;
 
 /**
  * Every model the job offers, sized from the gateway's own list (GET <base_url>/models with the run token, through the launcher): opencode compacts
@@ -55,7 +54,7 @@ export function opencodeConfig(spec: JobSpec, { plugins, stateDir, limits }: { p
   const models: OpencodeConfig["provider"]["aidenhq"]["models"] = {};
   for (const id of [def, ...(spec.model.models ?? []).map(modelId)]) {
     const l = limits[id] ?? (() => { throw new Error(`no context window for model ${id}`); })();
-    models[id] ??= { name: id, tool_call: true, reasoning: true, limit: { context: l.context, input: Math.max(Math.floor(l.context / 2), Math.min(Math.floor(l.context * COMPACT_AT), l.context - l.output)), output: l.output }, ...(id === def && spec.model.effort ? { options: { reasoningEffort: spec.model.effort } } : {}) };
+    models[id] ??= { name: id, tool_call: true, reasoning: true, limit: { context: l.context, input: Math.max(Math.floor(l.context / 2), Math.min(Math.floor(l.context * COMPACT_AT), l.context - (spec.model.api === "responses" ? l.output : Math.min(l.output, OUTPUT_ASK)))), output: l.output }, ...(id === def && spec.model.effort ? { options: { reasoningEffort: spec.model.effort } } : {}) };
   }
   return {
     $schema: "https://opencode.ai/config.json",
