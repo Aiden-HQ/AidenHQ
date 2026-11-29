@@ -65,6 +65,12 @@ test("pins: unpinned images, actions, installs and apt after a repo fail; new pi
   for (const over of [{ digest: undefined }, { digest: `sha256:${"e".repeat(64)}` }, { expires: "2020-01-01" }, { expires: new Date(now + 30 * 86400000).toISOString().slice(0, 10) }]) {
     assert.equal((await checkAges({ pins: [img], exceptions: owner(over), date: fresh, now })).length, 1, JSON.stringify(over));
   }
+  // An advisory exception that names a digest covers only that digest, never every rebuild of the same tag.
+  const advisory = (over) => [{ ecosystem: "docker", package: "postgres", version: "17.12", advisory: "CVE-2026-1", digest: img.digest, ...over }];
+  assert.deepEqual(await checkAges({ pins: [img], exceptions: advisory({}), date: fresh, now }), []);
+  assert.equal((await checkAges({ pins: [img], exceptions: advisory({ digest: `sha256:${"e".repeat(64)}` }), date: fresh, now })).length, 1);
+  // An exception with neither digest nor sha keeps covering every rebuild of its tag.
+  assert.deepEqual(await checkAges({ pins: [img], exceptions: advisory({ digest: undefined }), date: fresh, now }), []);
 });
 
 test("pins: a module.yaml service image is a pin, and an agent-level image line is not", async () => {

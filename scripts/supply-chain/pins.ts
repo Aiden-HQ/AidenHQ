@@ -1212,7 +1212,8 @@ export function scanFile(path: string, text: string): { pins: Pin[]; problems: s
 
 // An apt pin's distro and sources are part of it: the same version from another repository or distro is dated again.
 const key = (p: Pin) => JSON.stringify([p.kind, p.name, p.version, p.digest, p.sha, p.release, p.distro, p.sources]);
-const exceptionFor = (p: Pin, exceptions: Exception[]) => exceptions.find((e) => e.ecosystem === p.kind && e.package === p.package && e.version === p.version && e.advisory);
+const exceptionFor = (p: Pin, exceptions: Exception[]) => exceptions.find((e) => e.ecosystem === p.kind && e.package === p.package && e.version === p.version && e.advisory
+  && (e.digest === undefined || e.digest === p.digest) && (e.sha === undefined || e.sha === p.sha));
 // An owner-approved one (`owner: approved`, no advisory) covers a pin only while today < expires, at most 14 days out, and
 // only the exact pin: its digest or sha when the pin has one (as npm-age.ts's, for any ecosystem here).
 const ownerApproved = (p: Pin, exceptions: Exception[], now: number) => exceptions.some((e) => e.ecosystem === p.kind && e.package === p.package && e.version === p.version && e.owner === "approved"
