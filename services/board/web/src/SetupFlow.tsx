@@ -26,14 +26,16 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
   const [flow, setFlow] = useState<SetupFlowView | null | undefined>(undefined);
   const [board, setBoard] = useState<Board>({ url: location.origin });
   const [error, setError] = useState("");
-  // Only the newest read lands: an older one that finished late would put back a step already done.
-  const latest = useRef(0);
+  // A read older than one already shown is dropped: it would put back a step already done.
+  const started = useRef(0);
+  const shown = useRef(0);
   const load = useCallback(
     () => {
-      const mine = ++latest.current;
+      const mine = ++started.current;
       return api.setupFlows().then(
         (r) => {
-          if (mine !== latest.current) return;
+          if (mine < shown.current) return;
+          shown.current = mine;
           setBoard({ url: r.board_url });
           setFlow(r.flows.find((f) => f.module === module) ?? null);
         },
@@ -89,9 +91,7 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
   const restartFor = Math.max(savedRestart, flow.restarting_for ?? 0) || undefined;
   const fields = flow.fields ?? [];
   // A module with modes: its Connect waits for the pick to be live (the setting holds it).
-  // A saved pick that isn't live yet comes before the old mode's connection: its change (or failure) is what the page shows.
-  const changing = flow.choose?.chosen != null && flow.choose.chosen !== flow.choose.value;
-  const picked = !flow.choose || (!changing && (flow.done || flow.choose.chosen === flow.choose.value));
+  const picked = !flow.choose || flow.done || (flow.choose.chosen != null && flow.choose.chosen === flow.choose.value);
   const secretsDone = (flow.done || fields.every((f) => flow.present[f.secret])) && picked;
   const fail = (e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message));
   // The organisation the owner chose fills this module's client: its app-making steps are done, unless the owner wants their own.
