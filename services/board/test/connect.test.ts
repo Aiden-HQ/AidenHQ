@@ -37,6 +37,14 @@ const multi = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: stri
   if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=s" });
   return Response.json({}, { status: 404 });
 }) as typeof fetch);
+// A sign-in whose app offers reads and writes, in an instance whose organisation app is read-only for this module: the read-only
+// filter follows the app in place for the primary, never a workspace signing in with its own app.
+const scopes = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL) => {
+  const path = new URL(String(u)).pathname;
+  if (path === "/auth/status") return Response.json({ state: "missing", configured: true, since: "2026-11-18T00:00:00Z" });
+  if (path === "/auth/scopes") return Response.json({ supported: ["read:things", "write:things"], recommended: ["read:things"] });
+  return Response.json({}, { status: 404 });
+}) as typeof fetch);
 const signIn = (id: string, auth: McpAuth, fields: { secret: string; label: string; pattern: string }[] = []) => ({ id, label: "Acme", connect: `/${id}/connect`, callback: `/${id}/callback`, missing: "m", stopped: "s", fields, auth });
 const kernelOk: string[] = [];
 const records = { ...fakeRecords(), connectionOk: async (m: string) => void kernelOk.push(m) };
@@ -47,7 +55,8 @@ const app = createApp({
   log: pino({ level: "silent" }),
   staticDir: "/nonexistent",
   timezone: "UTC",
-  signIns: [signIn("acme", proxy(true)), signIn("plain", proxy(false)), signIn("multi", multi), signIn("site", proxy(false, false), [{ secret: "site_url", label: "Site address", pattern: "^https://.+$" }])],
+  signIns: [signIn("acme", proxy(true)), signIn("plain", proxy(false)), signIn("multi", multi), signIn("scope", scopes), signIn("site", proxy(false, false), [{ secret: "site_url", label: "Site address", pattern: "^https://.+$" }])],
+  organisations: [{ id: "acmeorg", name: "Acme", domains: ["acme.example.com"], clients: [{ module: "acme", secret: "acme_client_id", value: "1234.5678" }, { module: "scope", secret: "scope_client_id", value: "2222.3333" }], read_only: ["scope"] }],
   session: () => ({ accountId: "owner", role: "admin" as const }),
   allowedHosts: ["localhost:3121", "board.example.ts.net"],
   mode: "lan",
@@ -106,6 +115,34 @@ it("sends a failed sign-in back to its Connect dialog, the reason in the address
   expect(denied.status).toBe(302);
   expect(denied.location).toMatch(/^\/#\/settings\/connections\?connect=acme&error=/);
   expect(new URLSearchParams(denied.location!.split("?")[1]).get("error")).toBe("Couldn't connect Acme: Acme didn't grant access: access was declined on the sign-in page; press Connect and choose Allow");
+});
+
+it("applies an organisation app's read-only limits to the app a sign-in targets, not to a workspace's own app", async () => {
+  // Nothing chosen: the organisation's read-only app for this module isn't in place, so the whole offer stands.
+  expect(JSON.parse((await get("/api/sign-ins/scope")).body).scopes).toEqual({ supported: ["read:things", "write:things"], recommended: ["read:things"] });
+  // With its read-only app in place, the primary sign-in offers reads only; a workspace signing in with its own app still offers both.
+  const orgStore = new Store(":memory:");
+  orgStore.setMeta("organisation_client:scope", "acmeorg");
+  orgStore.setMeta("organisation", "acmeorg");
+  const org = createApp({
+    records, paperclip: {} as Paperclip, store: orgStore, log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC",
+    signIns: [signIn("scope", scopes)], session: () => ({ accountId: "owner", role: "admin" as const }), allowedHosts: ["localhost:3121"], mode: "lan",
+    organisations: [{ id: "acmeorg", name: "Acme", domains: [], clients: [], read_only: ["scope"] }],
+    setupFlows: { flows: [{ module: "scope", title: "Acme", signin: "scope" } as never] },
+  });
+  await new Promise<void>((r) => org.listen(0, "127.0.0.1", r));
+  const port = (org.address() as AddressInfo).port;
+  const view = (path: string) => new Promise<string>((resolve, reject) => {
+    request(`http://127.0.0.1:${port}${path}`, { headers: { host: "localhost:3121" } }, (res) => { let b = ""; res.on("data", (c) => (b += c)); res.on("end", () => resolve(b)); }).on("error", reject).end();
+  });
+  try {
+    // Reads only: nothing to choose, so no picker (the writes were dropped from the offer).
+    expect(JSON.parse(await view("/api/sign-ins/scope")).scopes).toBeNull();
+    // A workspace with its own app: its app governs its scopes, so the write is offered.
+    expect(JSON.parse(await view("/api/sign-ins/scope?account=T2")).scopes).toEqual({ supported: ["read:things", "write:things"], recommended: ["read:things"] });
+  } finally {
+    void org.close();
+  }
 });
 
 it("offers the scopes a signed-in connection already grants, so the picker opens on them", async () => {

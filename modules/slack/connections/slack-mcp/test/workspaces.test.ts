@@ -59,18 +59,18 @@ beforeAll(async () => {
 });
 afterAll(() => vendor.close());
 
-const make = (stateDir: string) =>
-  workspaces({
-    stateDir,
-    mcpUrl,
-    log: pino({ level: "silent" }),
-    clientId: () => "111.111",
-    oauth: { endpoints: { authorize: "https://slack.com/oauth/v2_user/authorize", token: "https://slack.com/api/oauth.v2.user.access" }, scopes: { supported: ["search:read.public", "channels:history"], separator: "," }, resource: false, tokenAnswer: slackAnswer },
-    readScopes: ["search:read.public"],
-    reads: [],
-    hooks: () => ({}),
-    fetchImpl: slackWeb,
-  });
+const options = (stateDir: string): Parameters<typeof workspaces>[0] => ({
+  stateDir,
+  mcpUrl,
+  log: pino({ level: "silent" }),
+  clientId: () => "111.111",
+  oauth: { endpoints: { authorize: "https://slack.com/oauth/v2_user/authorize", token: "https://slack.com/api/oauth.v2.user.access" }, scopes: { supported: ["search:read.public", "channels:history"], separator: "," }, resource: false, tokenAnswer: slackAnswer },
+  readScopes: ["search:read.public"],
+  reads: ["slack_search_public", "slack_read_channel"],
+  hooks: () => ({}),
+  fetchImpl: slackWeb,
+});
+const make = (stateDir: string) => workspaces(options(stateDir));
 const REDIRECT = "http://localhost:3121/slack/callback";
 const stateOf = (url: string) => new URL(url).searchParams.get("state")!;
 
@@ -142,4 +142,47 @@ it("searches every workspace, keeps the one that failed in the answer, and reads
   const own = await w.call("slack_read_channel", { channel_id: "C1" }, false);
   expect(JSON.parse((own.content[0] as { text: string }).text).read_by).toBe("TACME");
   expect((await w.call("slack_read_channel", { channel_id: "C1", workspace: "TNOPE" }, false)).isError).toBe(true);
+});
+
+it("clears the bot flag when the bot is removed, and stops pinning the workspace it lived in", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "slack-ws-"));
+  const w = make(dir);
+  w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme" });
+  expect(w.bindPrimary("TACME")).toBe(true);
+  expect(w.status().accounts[0]).toMatchObject({ primary: true, disconnect: false, note: "Aiden's bot lives here" });
+  // The bot is removed: its flag is cleared, the primary stays (so it can be disconnected with nothing else holding it).
+  expect(w.bindPrimary("")).toBe(true);
+  expect(w.file.data().bot).toBeUndefined();
+  expect(w.status().accounts[0]).toMatchObject({ primary: true, disconnect: true });
+  expect(w.status().accounts[0]!.note).toBeUndefined();
+  // A bind to another workspace moves the primary: the public proxy's own session is retired with it (the next check opens the
+  // new one's), and an unchanged bind retires nothing.
+  let changes = 0;
+  const withHook = workspaces({ ...options(dir), sessionChanged: () => void changes++ });
+  withHook.file.put("TEXAMPLE", { team_id: "TEXAMPLE", client_id: "222.222", access_token: "xoxp-example", name: "Example" });
+  expect(withHook.bindPrimary("TEXAMPLE")).toBe(true);
+  expect(withHook.file.data().primary).toBe("TEXAMPLE");
+  expect(withHook.file.data().bot).toBe("TEXAMPLE");
+  expect(changes).toBe(1);
+  expect(withHook.bindPrimary("TEXAMPLE")).toBe(true);
+  expect(changes).toBe(1);
+});
+
+it("keeps a filed write's workspace fixed, resumes a cut page with the workspace's own cursor, and reads an older thread", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "slack-ws-"));
+  const w = make(dir);
+  w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme" });
+  w.file.put("TEXAMPLE", { team_id: "TEXAMPLE", client_id: "222.222", access_token: "xoxp-example", name: "Example" });
+  // A write filed for review is replayed with the arguments it was filed with: it names its workspace, so a later primary never moves it.
+  const unnamed = await w.call("slack_send_message", { channel_id: "C1", text: "hi" }, false);
+  expect(unnamed.isError).toBe(true);
+  expect((unnamed.content[0] as { text: string }).text).toContain("name the one this write is for");
+  // A merged search's cursor continued with `workspace` is that workspace's cursor, not a proxy one.
+  const merged = `ws1:${Buffer.from(JSON.stringify({ TACME: "PAGE2" })).toString("base64url")}`;
+  const page = await w.call("slack_search_public", { query: "hello", workspace: "TACME", cursor: merged }, false);
+  expect(page.isError).toBeUndefined();
+  expect(JSON.parse((page.content[0] as { text: string }).text).results).toBe("1. #general: hello");
+  // A workspace with no next page in that cursor says so, rather than sending a proxy cursor to Slack.
+  const none = await w.call("slack_search_public", { query: "hello", workspace: "TEXAMPLE", cursor: merged }, false);
+  expect(none.isError).toBe(true);
 });

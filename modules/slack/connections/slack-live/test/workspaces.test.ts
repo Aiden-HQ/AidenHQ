@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
-import { gapPass, migrateLegacy, ready, slackTee, type Api, type Workspaces } from "../src/sources.js";
+import { gapPass, migrateLegacy, ready, rememberLegacy, slackTee, type Api, type Workspaces } from "../src/sources.js";
 import { SourceStore, tableDdl, type Table } from "../src/source-store.js";
 
 // src_slack across workspaces against real Postgres SQL (PGlite): a store made before team_id is migrated to the primary
@@ -72,6 +72,33 @@ it("writes the bot's live events with no Slack sign-in: the bot's own workspace 
   ]);
 });
 
+it("writes live rows without asking slack-mcp for the legacy home once the store is ready", async () => {
+  const { store } = await oldStore();
+  const log = { warn: () => undefined } as never;
+  let legacyCalls = 0;
+  const legacy = async () => { legacyCalls++; throw new Error("slack-mcp hangs"); };
+  const tee = slackTee(store, log, async () => ({ team: "T1", domain: "acme" }), legacy);
+  const ev = (ts: string) => ({ team_id: "T1", event: { type: "message", channel: "C1", channel_type: "channel", ts, text: "live", user: "U1" } });
+  tee(ev(NEW_TS));
+  await ready(store, { team: "T1", domain: "acme" });
+  // The first (migrating) event may ask; with the schema ready, an event that arrives later must not.
+  const first = legacyCalls;
+  tee(ev(`${Number(NEW_TS) + 1}.0`));
+  await new Promise((r) => setTimeout(r, 50));
+  expect(legacyCalls).toBe(first);
+});
+
+it("keeps a legacy store's own workspace when it is migrated later, and never relabels a disconnected one's rows", async () => {
+  const { db, store } = await oldStore();
+  // Acme's rows were verified before but the store couldn't migrate (no primary named): the marker keeps Acme as the legacy home.
+  await rememberLegacy(store, { team: "T1", domain: "acme" });
+  // Then the bot started in Globex, which is the primary now: the migration labels the old rows Acme's, not Globex's.
+  await ready(store, { team: "T2", domain: "globex" });
+  const rows = (await db.query(`SELECT team_id, ts, permalink FROM src_slack.messages ORDER BY ts`)).rows;
+  expect(rows).toEqual([{ team_id: "T1", ts: OLD_TS, permalink: `https://acme.slack.com/archives/C1/${p(OLD_TS)}` }]);
+  expect((await db.query(`SELECT scope FROM src_slack.scope ORDER BY scope`)).rows.map((r: any) => r.scope)).toContain("T1:channel:C1");
+});
+
 it("migrates a pre-workspace store to the primary, keeps two workspaces apart, isolates a failing one, deletes a removed one", async () => {
   const db = new PGlite();
   await db.exec(`CREATE ROLE agents_open; CREATE SCHEMA src_meta; CREATE SEQUENCE src_meta.seq; CREATE SCHEMA src_slack;
@@ -97,7 +124,7 @@ it("migrates a pre-workspace store to the primary, keeps two workspaces apart, i
     { team_id: "T2", channel_id: "C1", ts: NEW_TS, text: "globex news", permalink: `https://globex.slack.com/archives/C1/${p(NEW_TS)}` },
   ]);
   expect(await q(`SELECT team_id, entity_id, url FROM src_slack.changes`)).toEqual([{ team_id: "T1", entity_id: `T1/C1/${OLD_TS}`, url: `https://acme.slack.com/archives/C1/${p(OLD_TS)}` }]);
-  expect((await q(`SELECT scope FROM src_slack.scope ORDER BY scope`)).map((r) => r.scope)).toEqual(["T1:channel:C1", "T1:reconcile", "T1:reconcile-cycle", "T1:users", "T2:channel:C1", "T2:reconcile", "T2:reconcile-cycle", "T2:users"]);
+  expect((await q(`SELECT scope FROM src_slack.scope ORDER BY scope`)).map((r) => r.scope)).toEqual(["T1:channel:C1", "T1:legacy-team", "T1:reconcile", "T1:reconcile-cycle", "T1:users", "T2:channel:C1", "T2:reconcile", "T2:reconcile-cycle", "T2:users"]);
   expect(await q(`SELECT team_id, channel_id FROM src_slack.channel ORDER BY team_id`)).toEqual([{ team_id: "T1", channel_id: "C1" }, { team_id: "T2", channel_id: "C1" }]);
   expect(await q(`SELECT team_id, user_id FROM src_slack.users ORDER BY team_id`)).toEqual([{ team_id: "T1", user_id: "U1" }, { team_id: "T2", user_id: "U1" }]);
   // Each workspace its own pass record: the failing one is recorded and logged, the others are not failed by it.

@@ -3,7 +3,8 @@
 // (default: the primary workspace, where the bot lives):
 //   GET /internal/workspaces     the connected workspaces: { primary, bot, workspaces: [{ team_id, name, domain, user_id }], removed }
 //   POST /internal/workspaces/purged?team=  slack-live deleted that disconnected workspace's src_slack rows
-//   POST /internal/primary?team= the bot's verified workspace: the primary is bound to it (when it is connected)
+//   POST /internal/primary?team= the bot's verified workspace: the primary is bound to it (when it is connected; no team: the bot
+//                                was removed, so its flag is cleared and nothing holds the primary)
 //   GET /internal/owner          whose sign-in it is: { user_id, team_id } (slack_owner); 409 while Slack isn't connected
 //   GET /internal/slack/<method> one read the src_slack gap sync and summoning make, sent to Slack as the owner; Slack's answer as given
 //   POST /internal/post-message  one message posted as the owner (chat.postMessage): {channel, text, thread_ts?}   (summoning's reply)
@@ -47,8 +48,10 @@ export interface RelayDeps {
   workspaces: () => unknown;
   /** POST /internal/workspaces/purged: false when `team` wasn't waiting to be purged. */
   purged: (team: string) => boolean;
-  /** POST /internal/primary: the bot's workspace; whether it is the primary now (false: its sign-in isn't here yet). */
+  /** POST /internal/primary: the bot's workspace; whether it is the primary now (false: its sign-in isn't here yet). Empty: clear it. */
   primary: (team: string) => boolean;
+  /** Whether any workspace's posted-message store has this message (it needs no Slack sign-in); `unknown` with no workspace known yet. */
+  provenance: (channel: string, ts: string, text?: string) => boolean | "unknown";
   fetchImpl?: typeof fetch;
 }
 
@@ -72,15 +75,20 @@ export function relay(o: RelayDeps) {
     if (url.pathname === "/internal/workspaces") return (req.method === "GET" ? send(200, o.workspaces()) : send(405, { error: "method not allowed" }), true);
     if (url.pathname === "/internal/workspaces/purged" || url.pathname === "/internal/primary") {
       if (req.method !== "POST") return (send(405, { error: "method not allowed" }), true);
-      if (!team) return (send(400, { error: "team is required" }), true);
-      if (url.pathname === "/internal/primary") return (send(200, { ok: true, bound: o.primary(team) }), true);
-      o.purged(team);
+      // The primary is cleared with no team (the bot was removed); purging a workspace's rows always names it.
+      if (!team && url.pathname === "/internal/workspaces/purged") return (send(400, { error: "team is required" }), true);
+      if (url.pathname === "/internal/primary") return (send(200, { ok: true, bound: o.primary(team ?? "") }), true);
+      o.purged(team!);
       return (send(200, { ok: true }), true);
     }
     const write = url.pathname === "/internal/post-message" || url.pathname === "/internal/add-reaction";
     const account = o.account(team);
-    // The provenance lookup is this service's own record: it needs no Slack sign-in.
-    if (req.method === "GET" && url.pathname === "/internal/posted") return (send(200, { posted: Boolean(account?.posted.has(url.searchParams.get("channel") ?? "", url.searchParams.get("ts") ?? "", url.searchParams.get("text") ?? undefined)) }), true);
+    // The provenance lookup is this service's own record: it needs no Slack sign-in. A workspace's store not loaded yet answers
+    // `unknown` (a retryable 409), never `false`: "not ours" would attest an agent's message as the owner's.
+    if (req.method === "GET" && url.pathname === "/internal/posted") {
+      const r = o.provenance(url.searchParams.get("channel") ?? "", url.searchParams.get("ts") ?? "", url.searchParams.get("text") ?? undefined);
+      return (r === "unknown" ? send(409, { error: "the provenance record isn't loaded yet; retry" }) : send(200, { posted: r }), true);
+    }
     if (req.method !== (write ? "POST" : "GET")) return (send(405, { error: "method not allowed" }), true);
     if (!account) return (send(409, { error: team ? `Slack workspace ${team} is not connected` : "Slack is not connected" }), true);
     if (write) {

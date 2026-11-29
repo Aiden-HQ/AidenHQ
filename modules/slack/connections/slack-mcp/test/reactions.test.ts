@@ -535,6 +535,34 @@ describe("interception through the proxy", () => {
     expect(seen).toEqual([]);
   });
 
+  it("admits a reaction search for the workspace it names, so a broken primary never refuses a healthy one", async () => {
+    // The admission is asked of the workspace in the call (the third argument), not of the primary's catalog alone.
+    let asked: (string | undefined)[] = [];
+    const routed = createVendorProxy({
+      name: "Slack",
+      upstream: new URL(`${upstream}/mcp`),
+      auth: { headers: async () => ({ authorization: "Bearer x" }), refresh: async () => {}, status: () => ({ state: "ok", since: "" }), mark: () => {}, signedIn: () => true },
+      log,
+      serviceKey: "svc",
+      reads: ["slack_search_public"],
+      caller: async () => ({}),
+      instructions: "test",
+      stateDir: dir,
+      routes: (req, res) => interceptReactionSearch(req, res, {
+        signIn: () => ({ token: stored(join(dir, "token.json")), headers: async () => ({ authorization: "Bearer xoxp-user" }), state: "ok" }),
+        served: async (_r, name, workspace) => { asked.push(workspace); return { served: workspace === "TGLOBEX" && name.startsWith("slack_search_public"), confirmed: true }; },
+        serviceKey: "svc", caller: async () => ({}), fetchImpl: slack,
+      }),
+    });
+    const routedBase = await listen(routed);
+    const res = await fetch(`${routedBase}/mcp`, { method: "POST", headers: { authorization: "Bearer svc", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "slack_search_public", arguments: { workspace: "TGLOBEX", filters: "hasmy::pushpin:" } } }) });
+    const body = (await res.json()) as any;
+    expect(asked).toEqual(["TGLOBEX"]);
+    expect(body.result.isError).toBeUndefined();
+    expect(payload(body).messages).toHaveLength(2);
+    routed.close();
+  });
+
   it("refuses on /mcp/read where the proxy would not serve the tool", async () => {
     const strict = createVendorProxy({
       name: "Slack",

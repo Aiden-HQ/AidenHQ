@@ -15,7 +15,9 @@ function fakeStore() {
     scopesByPrefix: async (p: string) => new Map([...scopes].filter(([k]) => k.startsWith(p))),
     saveScope: async (s: string, cursor: string | null, baselined = false) => void scopes.set(s, { baselined: baselined || !!scopes.get(s)?.baselined, cursor: cursor ?? scopes.get(s)?.cursor ?? null, syncedAt: clock.t }),
     upsert: async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => (writes.push({ table: t.name, row, baseline: o.baseline }), "new"),
-    pool: { query: async () => ({ rows: [] }) },
+    // The stored parents a reconcile's thread sweep reads (a real store answers them from src_slack.message).
+    parents: [] as { team_id: string; channel_id: string; ts: string }[],
+    pool: { query: async (sql: string, params?: unknown[]) => (String(sql).includes("FROM src_slack.message") && params ? { rows: (store as any).parents.filter((r: any) => r.team_id === params[0] && r.channel_id === params[1]) } : { rows: [] }) },
   };
   return { store: store as unknown as SourceStore, writes, scopes, clock };
 }
@@ -66,6 +68,34 @@ describe("src_slack", () => {
     history.C1!.push({ ts: "150.0", text: "new", user: "U1" });
     await gapSync(store, api, A, now + 60_000);
     expect(writes.filter((w) => w.table === MESSAGE.name)).toEqual([{ table: "message", row: expect.objectContaining({ ts: "150.0", text: "new" }), baseline: false }]);
+  });
+
+  it("finds a first reply to a parent older than the window in a polled workspace", async () => {
+    const { store, writes, scopes } = fakeStore();
+    const now = Date.now();
+    const ts = (ms: number) => (ms / 1_000).toFixed(6);
+    const parent = ts(now - 30 * 86_400_000); // three weeks old: outside any window
+    const reply = ts(now - 60_000); // just now, the thread's first reply
+    const history: Record<string, any[]> = { C1: [{ ts: parent, text: "old", user: "U1", reply_count: 1, latest_reply: reply }] };
+    const replies = [{ ts: parent, text: "old", user: "U1" }, { ts: reply, text: "the first reply", user: "U2", thread_ts: parent }];
+    const api: Api = async (method, p) => {
+      if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "general", is_channel: true }] };
+      if (method === "conversations.history") return { ok: true, messages: history.C1!.filter((m) => Number(m.ts) > Number(p.oldest)) };
+      if (method === "conversations.replies") return { ok: true, messages: replies.filter((m) => !p.oldest || m.ts === parent || Number(m.ts) > Number(p.oldest)) };
+      return { ok: true, members: [], messages: [] };
+    };
+    // The baseline pass stores the parent; the thread was quiet then, so nothing of the reply existed yet.
+    await gapSync(store, api, A, now - 30 * 86_400_000);
+    expect(writes.some((w) => w.row.ts === parent)).toBe(true);
+    writes.length = 0;
+    scopes.set("T1:channel:C1", { baselined: true, cursor: parent, syncedAt: 0 });
+    // A later polled pass (no `forward`: no live feed) reads the week again on the reconcile and lists the stored parent's thread.
+    (store as any).parents.push({ team_id: "T1", channel_id: "C1", ts: parent });
+    await store.saveScope("T1:reconcile", String(now - 8 * 86_400_000), true);
+    await gapSync(store, api, A, now);
+    const found = writes.filter((w) => w.table === "message").map((w) => w.row.ts);
+    expect(found).toContain(reply); // the first reply, though nothing in the week's history named its thread
+    expect(found.length).toBe(3); // the reconcile's week (parent + reply, the parent's row written again), nothing more
   });
 
   it("gap sync never replays a pairing code to the event router", async () => {

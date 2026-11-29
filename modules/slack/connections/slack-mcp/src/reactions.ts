@@ -576,10 +576,11 @@ export interface InterceptOptions {
   /** Whether several workspaces are connected: a reaction search then names the one it is for. */
   several?: () => boolean;
   /**
-   * Whether the proxy admits `name` on the endpoint the call came to (`readOnly`): the same rule the proxy applies there,
-   * asked of the proxy itself, so the reaction path can't answer where the proxy would refuse.
+   * Whether the proxy admits `name` on the endpoint the call came to (`readOnly`) for the workspace the call is for: the same rule
+   * the proxy applies there, asked of that workspace's own session, so a healthy workspace is never refused because another
+   * workspace's sign-in failed. Undefined: the session couldn't say (a retry).
    */
-  served?: (readOnly: boolean, name: string) => Promise<{ served: boolean; confirmed: boolean }>;
+  served?: (readOnly: boolean, name: string, workspace: string | undefined) => Promise<{ served: boolean; confirmed: boolean } | undefined>;
   /** The kernel's bearer on /mcp. */
   serviceKey?: string;
   /** The kernel's read bearer on /mcp/read. */
@@ -658,7 +659,7 @@ export async function interceptReactionSearch(req: IncomingMessage, res: ServerR
   // reactions.list reads one workspace: with several, an answer for the primary alone would pass for "none" in the others.
   if (!workspace && o.several?.()) return (send(res, 200, answer(message.id, reactionError("workspace_required", "Several Slack workspaces are connected: a reaction search reads one, so call it once per workspace with `workspace` (a team id)."))), true);
   if (!signIn && workspace) return (send(res, 200, answer(message.id, reactionError("refused", `No connected Slack workspace is ${String(workspace)}.`))), true);
-  const admission = o.served ? await o.served(readOnly, name).catch(() => ({ served: false, confirmed: false })) : { served: true, confirmed: true };
+  const admission = o.served ? (await o.served(readOnly, name, typeof workspace === "string" && workspace ? workspace : undefined).catch(() => undefined)) ?? { served: false, confirmed: false } : { served: true, confirmed: true };
   if (!admission.served) {
     // Signed out (no token, or one Slack refused), the proxy lists nothing: that is a sign-in to fix, not a tool that
     // isn't served. An `unknown` state is not that: it means the state couldn't be read right now, so it falls through

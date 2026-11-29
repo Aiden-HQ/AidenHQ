@@ -25,8 +25,10 @@ export function SignInAccounts({ c, s, can, onChanged }: { c: Connectable; s: Si
             {a.detail && <span className="muted"> {a.detail}</span>}
             {(a.note || a.primary) && <span className="muted"> ({a.note ?? "primary"})</span>}
           </span>
-          {/* A workspace that stopped working: Reconnect is its one action; one not checked yet keeps a plain Reconnect. Disconnect stays quiet. */}
+          {/* A workspace that stopped working: Reconnect is its one action; one not checked yet keeps a plain Reconnect. Disconnect stays quiet.
+              A working one keeps Change access where the app offers a scope picker, so a grant added in Slack can be given here too. */}
           {can && a.state !== "ok" && <ConnectButton c={{ ...c, params: { account: a.id } }} size="sm" variant={a.state === "expired" ? "primary" : undefined} word="Reconnect" />}
+          {can && a.state === "ok" && s.offer && <ConnectButton c={{ ...c, params: { account: a.id } }} size="sm" word="Change access" />}
           {can && a.disconnect && <Button size="sm" variant="quiet" onClick={() => setLeaving(a)}>Disconnect</Button>}
         </li>
       ))}

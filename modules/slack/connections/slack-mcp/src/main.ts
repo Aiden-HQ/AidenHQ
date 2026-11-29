@@ -6,7 +6,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import pino from "pino";
 import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.js";
-import { servedTool, type Ask } from "./admission.js";
 import { interceptReactionSearch } from "./reactions.js";
 import { connectScopes, READ_SCOPES, slackAnswer, upstreamArgs, WRITE_SCOPES } from "./slack.js";
 import { postAt, postedMessage, postedStore, POSTING_TOOLS, type Posted } from "./posted.js";
@@ -37,6 +36,8 @@ const postedBy = new Map<string, Posted>();
 const posted = (team: string) => postedBy.get(team) ?? postedBy.set(team, postedStore(`${stateDir}/posted-${team}.json`)).get(team)!;
 
 const reads = (process.env.READ_TOOLS ?? "").split(",").filter(Boolean);
+// The public proxy's own session (Retire its tools list when the sign-in behind it changes), set once it exists below.
+let forgetPublic: () => void = () => {};
 const slackWorkspaces = workspaces({
   stateDir,
   mcpUrl,
@@ -50,6 +51,7 @@ const slackWorkspaces = workspaces({
   },
   readScopes: READ_SCOPES,
   reads,
+  sessionChanged: () => forgetPublic(),
   hooks: (team) => ({
     args: (name, args) => {
       // What an agent posts as the owner comes back as an owner-authored event: remember it before the call (posted.ts), so it is
@@ -82,6 +84,15 @@ void adopt();
 // A workspace whose name or address a sign-in couldn't read is asked again (src_slack's permalinks need its address).
 setInterval(() => void slackWorkspaces.describe().catch(() => undefined), 5 * 60_000).unref();
 
+// The provenance record is read from every workspace's own file, needing no Slack sign-in: an agent's message must not be attested
+// as the owner's while an upgrade is still reading the old token. With no workspace known yet the answer is "unknown" (a retry),
+// never "not ours"; a disconnected workspace's own file is read too, so its agent messages stay attested while its rows are purged.
+const provenance = (channel: string, ts: string, text?: string): boolean | "unknown" => {
+  const teams = [...ws.teams(), ...ws.data().removed];
+  if (!ws.teams().length) return "unknown";
+  return teams.some((id) => posted(id).has(channel, ts, text));
+};
+
 // slack-live's gap sync reads and slack_owner go through the sign-ins here (src/relay.ts): the owner's tokens, never lent out.
 const relayed = relay({
   key: readToken(process.env.RELAY_KEY_FILE),
@@ -98,21 +109,9 @@ const relayed = relay({
     removed: ws.data().removed,
   }),
   purged: (team) => ws.purged(team),
-  primary: (team) => ws.bind(team),
+  provenance,
+  primary: (team) => slackWorkspaces.bindPrimary(team),
 });
-
-// The loopback address of this connection, for the admission probe below.
-const port = Number(process.env.PORT ?? 8082);
-/** One JSON-RPC call to this connection's own port, for the admission probe. */
-const post: Ask = async (path, key, body) => {
-  const res = await fetch(`http://127.0.0.1:${port}${path}`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${key}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(15_000),
-  }).catch(() => undefined);
-  return res?.ok ? ((await res.json().catch(() => undefined)) as Record<string, any> | undefined) : undefined;
-};
 
 const http = createVendorProxy({
   name: "Slack",
@@ -140,7 +139,12 @@ const http = createVendorProxy({
         return { token: ws.get(id), headers: () => t.auth.headers(), state: t.auth.status().state };
       },
       several: () => ws.teams().length > 1,
-      served: (readOnly, name) => servedTool(readOnly, name, post, (r) => readToken(r ? process.env.MCP_READ_TOKEN_FILE : process.env.MCP_TOKEN_FILE)),
+      // Asked of the workspace the call is for (its own session and sign-in), never the public catalog's primary-only view.
+      served: (readOnly, name, workspace) => {
+        const id = workspace ?? ws.primary();
+        if (!id || !ws.get(id)) return Promise.resolve(undefined);
+        return slackWorkspaces.advertises(id, name, readOnly).then((ok) => (ok === undefined ? undefined : { served: ok, confirmed: true }));
+      },
       serviceKey: readToken(process.env.MCP_TOKEN_FILE),
       readKey: readToken(process.env.MCP_READ_TOKEN_FILE),
       caller,
@@ -148,5 +152,6 @@ const http = createVendorProxy({
     }),
 });
 
+forgetPublic = () => http.forget();
 http.listen(Number(process.env.PORT ?? 8082), "0.0.0.0", () => log.info({ board_sign_in: Boolean(clientId()), workspaces: ws.teams().length }, "slack-mcp listening"));
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => http.close(() => process.exit(0)));

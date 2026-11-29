@@ -156,16 +156,38 @@ export async function writeMessage(store: SourceStore, t: Table, row: Row, basel
   return r;
 }
 
+/** Whether src_slack is the store from before several workspaces (no team_id on `message`): then every row in it is one workspace's. */
+async function legacyStore(store: SourceStore): Promise<boolean> {
+  const r = await store.pool.query(`SELECT to_regclass('src_slack.message') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'src_slack' AND table_name = 'message' AND column_name = 'team_id') AS legacy`);
+  return Boolean(r.rows[0]?.legacy);
+}
+
+/** The scope row that keeps the legacy store's own workspace: written the first time one is verified, so a later primary never
+ * labels rows that belong to a workspace since disconnected (a purge that couldn't migrate first, then a new primary). */
+const LEGACY_HOME = "legacy-team";
+export async function rememberLegacy(store: SourceStore, home: Team | undefined): Promise<void> {
+  if (!home) return;
+  if (!(await store.scope(LEGACY_HOME)).cursor) await store.saveScope(LEGACY_HOME, JSON.stringify(home), true);
+}
+/** The workspace the legacy rows belong to: the one first verified, or `home` while none is kept. */
+async function legacyHome(store: SourceStore, home: Team | undefined): Promise<Team | undefined> {
+  const kept = (await store.scope(LEGACY_HOME)).cursor;
+  if (kept) {
+    try { return JSON.parse(kept) as Team; } catch { /* an unreadable marker names nothing */ }
+  }
+  return home;
+}
+
 /**
  * Tables made before src_slack held several workspaces have no team_id: every row in them is the primary workspace's. This
  * moves them over in one transaction (adds and fills team_id, keys every table by it, rewrites permalinks to the workspace's
- * domain, team-qualifies the scope rows and the change log's entity ids, drops the views for the DDL to recreate). Until
- * slack-mcp names the primary it refuses, so nothing is written under a guessed workspace. A no-op once done.
+ * domain, team-qualifies the scope rows and the change log's entity ids, drops the views for the DDL to recreate). Until a
+ * workspace is verified (`kept`, the one first seen, else `home`) it refuses, so nothing is written under a guessed workspace.
+ * A no-op once done.
  */
-export async function migrateLegacy(store: SourceStore, home: Team | undefined): Promise<void> {
-  const legacy = await store.pool.query(`SELECT to_regclass('src_slack.message') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'src_slack' AND table_name = 'message' AND column_name = 'team_id') AS legacy`);
-  if (!legacy.rows[0]?.legacy) return;
-  const p = home;
+export async function migrateLegacy(store: SourceStore, home: Team | undefined, kept?: Team | undefined): Promise<void> {
+  if (!(await legacyStore(store))) return;
+  const p = kept ?? home;
   if (!p) throw new Error("src_slack predates workspaces and neither the bot nor slack-mcp names its workspace yet: nothing is written until one does");
   const host = `https://${p.domain}.slack.com/archives/`;
   const c = await store.pool.connect();
@@ -190,16 +212,30 @@ export async function migrateLegacy(store: SourceStore, home: Team | undefined):
 }
 
 const readied = new WeakSet<SourceStore>();
-/** The schema made ready once per process: a legacy one migrated (`ws` names its primary), then the DDL. */
+/** The schema made ready once per process: a legacy one migrated (to the workspace first verified, else `home`), then the DDL. */
 export async function ready(store: SourceStore, home: Team | undefined): Promise<void> {
   if (readied.has(store)) return;
-  await migrateLegacy(store, home);
+  // A legacy store keeps its own workspace (its scope table is already there) before the migration relabels its rows with it. A fresh
+  // store gets the schema first, then the same mark, which is what keeps its home stable across a later primary.
+  const legacy = await legacyStore(store);
+  if (legacy) {
+    await rememberLegacy(store, home);
+    await migrateLegacy(store, home, await legacyHome(store, home));
+  }
   await store.migrate(DDL);
+  if (!legacy) await rememberLegacy(store, home);
   readied.add(store);
+}
+/** Whether this store's schema is already migrated (the tee then writes live rows without a Slack round trip). */
+export function isReady(store: SourceStore): boolean {
+  return readied.has(store);
 }
 
 /** Deletes every src_slack row of a workspace that was disconnected (slack-mcp's `removed`): its messages, channels, people, changes and sync state. */
 export async function purge(store: SourceStore, team: string): Promise<void> {
+  // A store still to migrate has no team_id: its rows are the legacy home's, and only that home's purge may prepare it. A
+  // different team's rows can't be there, so this is a no-op, never a migration under a guessed workspace.
+  if (!isReady(store) && (await legacyStore(store)) && (await legacyHome(store, undefined))?.team !== team) return;
   for (const t of ["message", "channel", "users"]) await store.pool.query(`DELETE FROM src_slack.${t} WHERE team_id = $1`, [team]);
   await store.pool.query(`DELETE FROM src_slack.change WHERE starts_with(entity_id, $1 || '/')`, [team]);
   await store.pool.query(`DELETE FROM src_slack.scope WHERE starts_with(scope, $1 || ':')`, [team]);
@@ -230,7 +266,10 @@ export function slackTee(store: SourceStore, log: Logger, bot: () => Promise<Tea
           // The bot's own workspace (its auth.test): live rows never wait on a Slack sign-in.
           const team = await bot();
           if (!team) return warn("src_slack: the bot's workspace isn't known yet; the gap sync fills it in");
-          await ready(store, await legacy());
+          // The bot's workspace is what a live row needs; only a store still to migrate asks slack-mcp for the legacy home, so a
+          // ready store never waits on a relay round trip for each event. A relay that can't answer leaves the home unnamed rather
+          // than the event unwritten: a store that needs it says so (a migration), and one already migrated writes at once.
+          if (!isReady(store)) await ready(store, await legacy().catch(() => undefined));
           if (rec(body)?.team_id !== team.team) return warn("src_slack: a live event not of the bot's workspace; the gap sync fills it in");
           const w = eventWrite(body, team);
           if (w) await writeMessage(store, w.table, w.row, false);
@@ -277,6 +316,9 @@ export const BASELINE_DAYS = 7;
 const DAY = 86_400_000;
 const tsAt = (ms: number) => (ms / 1000).toFixed(6);
 
+/** A polled workspace's thread sweep on a reconcile: the newest parents it may check, and how many a pass (a rotation through them). */
+const THREAD_WATCH = 2000;
+const THREAD_SWEEP = 200;
 /** A pass stops starting new conversations after this long; the rest are the oldest-synced, so the next pass takes them. */
 export const PASS_BUDGET_MS = 10 * 60_000;
 const PERMANENT = /channel_not_found|not_in_channel|missing_scope|is_archived|access_denied/;
@@ -456,6 +498,20 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     const pendingKey = `${scope}:threads`;
     const pending = ((await store.scope(pendingKey)).cursor ?? "").split(",").filter(Boolean);
     for (const ts of pending) threads.add(ts);
+    // A polled workspace has no live feed, and history only lists what is newer than the cursor: a first reply to a parent older than
+    // the window would never name a thread. On the weekly reconcile a bounded, rotating slice of the channel's stored parents is
+    // checked too, so such a reply lands within a cycle or two (each read names the week as its `oldest`, so it stays small).
+    if (reconcile && !forward) {
+      // Only a parent that has replies can have a new one; from the newest back, so a busy channel's recent threads are covered first.
+      const parents = (await store.pool.query(`SELECT ts FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND (thread_ts IS NULL OR thread_ts = ts) AND EXISTS (SELECT 1 FROM src_slack.threads t WHERE t.team_id = $1 AND t.channel_id = $2 AND t.thread_ts = src_slack.message.ts) ORDER BY ts DESC LIMIT $3`, [T, id, THREAD_WATCH])).rows.map((r) => String(r.ts));
+      if (parents.length) {
+        const sweepKey = `${scope}:sweep`;
+        const n = Math.min(THREAD_SWEEP, parents.length);
+        const from = (Number((await store.scope(sweepKey)).cursor ?? 0) || 0) % parents.length;
+        for (let i = 0; i < n; i++) threads.add(parents[(from + i) % parents.length]!);
+        await store.saveScope(sweepKey, String((from + n) % parents.length));
+      }
+    }
     const gone = new Set<string>();
     for (const ts of threads) {
       try {

@@ -1778,9 +1778,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         };
         const which = { account: target("account"), client_id: target("client_id") };
         const [status, offered] = await Promise.all([s.auth.status(0), s.auth.scopes(which)]);
-        // The chosen organisation's app for this module grants reads only: its writes aren't offered (Slack would refuse them).
+        // The chosen organisation's app for this module grants reads only: its writes aren't offered (Slack would refuse them). That is
+        // the app in place for the primary sign-in; a workspace or app signed in here with its own app is governed by that one.
         const module = opts.setupFlows?.flows.find((f) => f.signin === s.id)?.module;
-        const offer = offered && module && appliedOrganisation(module)?.read_only?.includes(module) ? { supported: offered.recommended, recommended: offered.recommended } : offered;
+        const governed = !which.account && !which.client_id;
+        const offer = offered && module && governed && appliedOrganisation(module)?.read_only?.includes(module) ? { supported: offered.recommended, recommended: offered.recommended } : offered;
         // Signed in: the picker opens on what the token grants now, not on the recommended set.
         const held = which.client_id ? "" : which.account ? (status?.accounts?.find((a) => a.id === which.account)?.scope ?? "") : (status?.scope ?? "");
         // A targeted account opens on its own grant, whatever the primary's state.

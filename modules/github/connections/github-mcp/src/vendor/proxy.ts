@@ -101,6 +101,13 @@ export type VendorProxy = HttpServer & {
   call(name: string, args: Record<string, unknown>, readOnly?: boolean): Promise<CallToolResult>;
   /** A new sign-in saved elsewhere (another proxy's Connect): the session opened with the old one is retired. */
   signedIn(): Promise<void>;
+  /** The tools this proxy's current session advertises (the connection's view applied); undefined when it couldn't list them. */
+  list(): Promise<Tool[] | undefined>;
+  /**
+   * Drops the session without opening another: the sign-out whose grant is already gone, or a check that failed, so the next call
+   * (or Connect) opens a session from the sign-in that is there now. Nothing waits on an upstream handshake.
+   */
+  forget(): void;
 };
 
 // The upstream refused the token: refresh once and retry. A refresh that failed (AuthError) already marked what it meant
@@ -204,6 +211,14 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
   function retire(old: Upstream): void {
     old.retired = true;
     if (old.active === 0) void old.client.close().catch(() => undefined);
+  }
+
+  /** The session only: invalidated and retired, nothing connecting in its place (the sign-in is gone, or a check just failed). */
+  function drop(): void {
+    generation += 1;
+    const old = upstream;
+    upstream = undefined;
+    if (old) retire(old);
   }
 
   /**
@@ -465,7 +480,11 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
       // A sign-in the vendor refused is marked expired by the refresh path; a 401 it still refuses is the same answer. An AuthError
       // from the token endpoint (a 5xx, a timeout) leaves the grant untouched, so it is the vendor's outage, not the owner's sign-in.
       const expired = auth.status().state === "expired";
-      const refused = !expired && !(err instanceof AuthError) && isAuthFailure(err) && (await auth.refused?.() ?? true);
+      const authFailure = !expired && !(err instanceof AuthError) && isAuthFailure(err);
+      const refused = authFailure && (await auth.refused?.() ?? true);
+      // A session this proxy itself had, that the upstream no longer accepts, is not moved to the next sign-in: retired here, so
+      // the next check (when a bind changes the primary) opens one from the sign-in that is there now.
+      if (authFailure && upstream) drop();
       return expired || refused ? { ok: false, message: `${o.name} no longer accepts the sign-in.`, fix: "Reconnect" } : { ok: false, message: `${o.name} didn't answer: ${String((err as Error).message).slice(0, 200)}` };
     }
   }
@@ -509,7 +528,9 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
       if (path === "/auth/disconnect" && auth.disconnect) {
         const { account } = z.object({ account: z.string().max(200).optional() }).parse((await readJson(req)) ?? {});
         await auth.disconnect(account);
-        await reset(false, true).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "reconnecting after a disconnect failed"));
+        // Its session is retired with the sign-in gone (nothing can reconnect it), and the answer never waits on the primary:
+        // a disconnect of one workspace must not outlast the board's 20 s on an unrelated workspace's handshake.
+        drop();
         return sendJson(res, 200, { ok: true });
       }
       if (path === "/auth/finish") {
@@ -571,5 +592,16 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
       if (!res.headersSent) res.writeHead(500).end();
     }
   });
-  return Object.assign(http, { call, signedIn: () => reset(false, true).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "connecting after sign-in failed")) });
+  // The current session's tools as agents see them, opened (or refreshed) like any call; undefined when it couldn't list them.
+  async function listTools(): Promise<Tool[] | undefined> {
+    if (!o.upstream || !auth.signedIn()) return [];
+    try {
+      return await withUpstream(async (u) => shown(u.tools, false));
+    } catch (err) {
+      log.warn({ err: String(err).slice(0, 300) }, `listing ${o.name} tools failed`);
+      return undefined;
+    }
+  }
+
+  return Object.assign(http, { call, signedIn: () => reset(false, true).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "connecting after sign-in failed")), forget: drop, list: listTools });
 }

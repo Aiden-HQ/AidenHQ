@@ -52,6 +52,7 @@ it("lends slack-live each workspace's reads and whose it is, never the token, an
     workspaces: () => ({ primary: "T1", workspaces: Object.keys(teams).map((team_id) => ({ team_id })), removed: ["T3"] }),
     purged: (t) => (purged.push(t), true),
     primary: () => true,
+    provenance: () => false,
     fetchImpl: slack,
   });
   const server = createServer(async (req, res) => void ((await route(req, res)) || res.writeHead(404).end()));
@@ -87,6 +88,9 @@ it("lends slack-live each workspace's reads and whose it is, never the token, an
     expect(await (await get("/internal/workspaces")).json()).toEqual({ primary: "T1", workspaces: [{ team_id: "T1" }, { team_id: "T2" }], removed: ["T3"] });
     expect((await post("/internal/workspaces/purged?team=T3", {})).status).toBe(200);
     expect(purged).toEqual(["T3"]);
+    // Clearing the bot's flag names no team; purging a workspace's rows always does.
+    expect(await (await post("/internal/primary", {})).json()).toEqual({ ok: true, bound: true });
+    expect((await post("/internal/workspaces/purged", {})).status).toBe(400);
   } finally {
     server.close();
   }

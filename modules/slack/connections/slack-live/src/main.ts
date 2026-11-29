@@ -98,13 +98,17 @@ const workspaces = async (maxAgeMs = 0): Promise<Workspaces> => {
 };
 // The instance bot's own identity, and every dedicated agent app (reach.ts): one Socket Mode worker per app, all feeding `forward`.
 const botIdentity = identity(cfg.botToken);
-// Once the bot's workspace is verified, slack-mcp binds the primary workspace to it (once per change; a failure is retried).
+// Once the bot's workspace is verified, slack-mcp binds the primary workspace to it (once per change; a failure is retried). With
+// no bot, slack-mcp is told so too: it clears the bot flag, and the last workspace isn't held as the bot's forever.
 let primarySent: string | undefined;
 const retryIdentity = () => void botIdentity.load().then(async () => {
+  if (!relayKey) return;
   const team = botIdentity.team;
-  if (!relayKey || !team || team === primarySent) return;
-  // Bound only once that workspace's sign-in is there: until then it is told again on the next identity check.
-  if ((await notice("/internal/primary", team)).bound === true) primarySent = team;
+  const wanted = cfg.botToken ? team : ""; // no bot: nothing to hold the primary for
+  if (wanted === undefined || wanted === primarySent) return;
+  // Bound only once that workspace's sign-in is there (nothing to wait for when it is no bot): until then it is told again on the
+  // next identity check.
+  if ((await notice("/internal/primary", wanted)).bound === true) primarySent = wanted;
 }).catch((err: unknown) => log.warn({ err: String(err) }, "bot identity not known yet, or slack-mcp not told its workspace"));
 // The setting is a list of `{ agent }`; the compiler renders it as JSON, or (bare names) as a comma list. Both read the same.
 const settingList = (name: string): { agent?: unknown }[] => {
@@ -461,6 +465,7 @@ const listen = async () => {
 let listenRetry: ReturnType<typeof setInterval> | undefined;
 if (appToken && cfg.botToken) { void listen(); listenRetry = setInterval(() => void listen(), 30_000).unref(); }
 else log.warn("SLACK_APP_TOKEN or SLACK_BOT_TOKEN not set; not listening to Slack");
-// The bot's own user id (so a mention of it is known) and the agents' own apps, checked and started on a timer.
-if (cfg.botToken) { retryIdentity(); setInterval(retryIdentity, 30_000).unref(); }
+// The bot's own user id (so a mention of it is known) and the agents' own apps, checked and started on a timer. Without the bot the
+// whole instance may still hold a sign-in (basic mode), so its workspace's bot flag is cleared by the same check.
+if (relayKey) { retryIdentity(); setInterval(retryIdentity, 30_000).unref(); }
 agentApps.run();
