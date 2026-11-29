@@ -21,7 +21,7 @@ import { ownerAlert } from "./notify.js";
 import { cachedActivity, lastRunsOf, liveRunsOf, makeRuns, pastRunsOf, type LiveRun, type Work } from "./runs.js";
 import { agentsView, roster, runTasks, workingOn, type RunContext, type TaskRef, type Working } from "./activity.js";
 import { type TimeFormat, timeFormatOf } from "./clock.js";
-import { OwnerWordsSchema, ROUTINE_PREFIX, RecurringSchema, change as recurringChange_, changeRecurring, exclusive, recurringView, withLabel } from "./recurring.js";
+import { OwnerWordsSchema, ROUTINE_PREFIX, RecurringSchema, change as recurringChange_, changeRecurring, exclusive, readyKey, recurringView, withLabel } from "./recurring.js";
 import { findSchedule } from "./schedule.js";
 import { ScheduleSchema, scheduleMove } from "./scheduled-moves.js";
 import { moveStale, staleTasks } from "./stale.js";
@@ -1312,12 +1312,14 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // Checked and written inside the task's edit lock. A repeat that already exists (made before bindings, or by a concurrent call) counts as applied.
     await exclusive(issue.id, async () => {
       if (store.meta(bound)) return;
-      if (!store.recurring(issue.id)) await recurringChange_(pc, store, { me: ctx.me, labels: ctx.labels, assistant: ctx.assignees.find((a) => a.kind === "assistant")?.key }, issue, { action: "set", schedule: text, repos: [] }, opts.timezone, timeFormat(), log);
+      // A record without its triggers (a routine made before a failed reconcile) is not a finished setup: "set" resumes it.
+      if (!store.recurring(issue.id) || !store.meta(readyKey(issue.id))) await recurringChange_(pc, store, { me: ctx.me, labels: ctx.labels, assistant: ctx.assignees.find((a) => a.kind === "assistant")?.key }, issue, { action: "set", schedule: text, repos: store.recurring(issue.id)?.repos ?? [] }, opts.timezone, timeFormat(), log);
       // The label write is the last step of a set: a retry finishes it when an earlier attempt failed there.
       const mark = ctx.labels.find((l) => l.name === "recurring");
       const ids = withLabel(issue, mark, true);
       if (ids) await pc.updateIssue(issue.id, { labelIds: ids });
-      store.setMeta(bound, issue.id);
+      // The record is a finished repeat only after its triggers are made; a retry after one reconcile failed leaves this unset.
+      if (store.meta(readyKey(issue.id))) store.setMeta(bound, issue.id);
     });
     const have = store.recurring(issue.id);
     const recurring = have ? recurringView(have, await pc.routine(have.routineId).catch(() => undefined), timeFormat()) : null;
@@ -2671,55 +2673,64 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       method: "POST",
       path: /^\/api\/issues\/([^/]+)\/comments$/,
       handle: async (m, body, _u, req) => {
-        const { ctx, issue: asked } = await editableIssue(dec(m[1]!));
-        const issue = asked;
         // `brief`: the chat's send, which refetches the chat itself, so the reply skips building the whole task view.
         // `send_id`: the browser's id for this message; a retry of a send whose first try was stored does not post it again.
         const { body: text, brief, send_id: sendId } = parse(z.object({ body: z.string().trim().min(1).max(30_000), answer: z.boolean().optional(), brief: z.boolean().optional(), send_id: z.string().min(1).max(64).optional() }).strict(), body);
-        const sentKey = sendId ? `sent:${issue.id}:${sendId}` : undefined;
-        // `message`: the id of the message this request created, which a caller waiting on its reply follows.
-        const view = async (message?: string) => ({ ...(brief ? { identifier: issue.identifier } : await issueView(issue.id)), ...(message ? { message } : {}) });
-        // @-mentions: the agents named, other than the one this chat is with, get the message on their part.
-        const task = await userTaskOf(issue, ctx);
-        const own = issue.id === task?.id ? ctx.assignees.find((a) => a.kind === "assistant")?.key : issue.assigneeAgentId;
-        // Only teammates are @-mentioned: a hidden agent's name is plain text.
-        const { is } = teammates();
-        // A message to a finished or handed-back chat goes back to the chat's agent (below): only a teammate takes chats.
-        const back = isChat(issue, ctx) && (!issue.assigneeAgentId || issue.status === "done" || issue.status === "cancelled") ? chatAgent(issue) : undefined;
-        if (back && !is({ id: back })) throw new HttpError(409, `${ctx.agents.find((a) => a.id === back)?.name ?? "This agent"} isn't a teammate: hidden agents work through their teammate, so start a chat with that teammate instead`);
-        const named = task ? mentionedAgents(text, ctx.assignees.filter((a) => a.kind !== "me" && is({ id: a.key }))) : [];
-        const others = named.filter((a) => a.key !== own);
-        // Hidden markers are machine-only: the runner ignores comments that carry its marker.
-        let posted: { id: string } | undefined;
-        const before = sentKey ? store.meta(sentKey) : undefined;
-        if (before) posted = before === "-" ? undefined : { id: before };
-        else {
-          if (!others.length || named.length > others.length) posted = await pc.addComment(issue.id, displayText(text), true);
-          // On the user's own task the message stays in the team chat; the Researcher leaves it to the others.
-          else if (issue.id === task!.id) posted = await pc.addComment(issue.id, `${displayText(text)}\n\n${FOR_OTHERS}`, true);
-          if (sentKey) store.setMeta(sentKey, posted?.id ?? "-");
-        }
-        log.info({ issue: issue.identifier, mentions: named.map((a) => a.name) }, "comment added");
-        // A message to a finished chat reopens it.
-        // A chat keeps its agent: a message to a chat the agent handed back goes to that agent again.
-        if (isChat(issue, ctx) && (!issue.assigneeAgentId || issue.status === "done" || issue.status === "cancelled")) {
-          await pc.updateIssue(issue.id, { status: "todo", ...(back && !issue.assigneeAgentId ? { assigneeAgentId: back, assigneeUserId: null } : {}) });
-        }
-        const where = issue.id === task?.id ? "the team chat" : `${ctx.assignees.find((a) => a.key === issue.assigneeAgentId)?.name ?? "another agent"}'s chat`;
-        const parts = [];
-        for (const a of others) {
-          const dk = sentKey && `${sentKey}:${a.key}`;
-          const done = dk ? store.meta(dk) : undefined;
-          if (done) {
-            parts.push(JSON.parse(done));
-            continue;
+        const ref = dec(m[1]!);
+        // The send itself: a retry with the same send_id waits for an in-flight one and then reads its result, so the check and each
+        // write happen once (the issue is read inside, after the wait, so a retry sees the state the first request left).
+        const send = async () => {
+          const { ctx, issue } = await editableIssue(ref);
+          const sentKey = sendId ? `sent:${issue.id}:${sendId}` : undefined;
+          // `message`: the id of the message this request created, which a caller waiting on its reply follows.
+          const view = async (message?: string) => ({ ...(brief ? { identifier: issue.identifier } : await issueView(issue.id)), ...(message ? { message } : {}) });
+          // @-mentions: the agents named, other than the one this chat is with, get the message on their part.
+          const task = await userTaskOf(issue, ctx);
+          const own = issue.id === task?.id ? ctx.assignees.find((a) => a.kind === "assistant")?.key : issue.assigneeAgentId;
+          // Only teammates are @-mentioned: a hidden agent's name is plain text.
+          const { is } = teammates();
+          // A message to a finished or handed-back chat goes back to the chat's agent (below): only a teammate takes chats.
+          const back = isChat(issue, ctx) && (!issue.assigneeAgentId || issue.status === "done" || issue.status === "cancelled") ? chatAgent(issue) : undefined;
+          if (back && !is({ id: back })) throw new HttpError(409, `${ctx.agents.find((a) => a.id === back)?.name ?? "This agent"} isn't a teammate: hidden agents work through their teammate, so start a chat with that teammate instead`);
+          const named = task ? mentionedAgents(text, ctx.assignees.filter((a) => a.kind !== "me" && is({ id: a.key }))) : [];
+          const others = named.filter((a) => a.key !== own);
+          // Hidden markers are machine-only: the runner ignores comments that carry its marker.
+          let posted: { id: string } | undefined;
+          const before = sentKey ? store.meta(sentKey) : undefined;
+          if (before) posted = before === "-" ? undefined : { id: before };
+          else {
+            if (!others.length || named.length > others.length) posted = await pc.addComment(issue.id, displayText(text), true);
+            // On the user's own task the message stays in the team chat; the Researcher leaves it to the others.
+            else if (issue.id === task!.id) posted = await pc.addComment(issue.id, `${displayText(text)}\n\n${FOR_OTHERS}`, true);
+            if (sentKey) store.setMeta(sentKey, posted?.id ?? "-");
           }
-          const part = await deliver(ctx, task!, a, text, { identifier: issue.identifier, commentId: posted?.id, note: `Written in ${where} on ${issue.identifier}.` });
-          parts.push(part);
-          if (dk) store.setMeta(dk, JSON.stringify({ identifier: part.identifier, message: part.message }));
-        }
-        // A message that left this chat for another agent's: the board opens that one.
-        return { ...(await view(posted?.id ?? parts[0]?.message)), ...(!posted && parts[0] ? { movedTo: parts[0].identifier } : {}) };
+          log.info({ issue: issue.identifier, mentions: named.map((a) => a.name) }, "comment added");
+          // A message to a finished chat reopens it.
+          // A chat keeps its agent: a message to a chat the agent handed back goes to that agent again.
+          // Recorded as its own step: a retry that finds the message stored finishes an interrupted reopen, and never undoes a
+          // completion that happened after the first request's reopen.
+          const reopenKey = sentKey && `reopened:${issue.id}:${sendId}`;
+          if (isChat(issue, ctx) && (!issue.assigneeAgentId || issue.status === "done" || issue.status === "cancelled") && !(reopenKey && store.meta(reopenKey))) {
+            await pc.updateIssue(issue.id, { status: "todo", ...(back && !issue.assigneeAgentId ? { assigneeAgentId: back, assigneeUserId: null } : {}) });
+            if (reopenKey) store.setMeta(reopenKey, "1");
+          }
+          const where = issue.id === task?.id ? "the team chat" : `${ctx.assignees.find((a) => a.key === issue.assigneeAgentId)?.name ?? "another agent"}'s chat`;
+          const parts = [];
+          for (const a of others) {
+            const dk = sentKey && `${sentKey}:${a.key}`;
+            const done = dk ? store.meta(dk) : undefined;
+            if (done) {
+              parts.push(JSON.parse(done));
+              continue;
+            }
+            const part = await deliver(ctx, task!, a, text, { identifier: issue.identifier, commentId: posted?.id, note: `Written in ${where} on ${issue.identifier}.` });
+            parts.push(part);
+            if (dk) store.setMeta(dk, JSON.stringify({ identifier: part.identifier, message: part.message }));
+          }
+          // A message that left this chat for another agent's: the board opens that one.
+          return { ...(await view(posted?.id ?? parts[0]?.message)), ...(!posted && parts[0] ? { movedTo: parts[0].identifier } : {}) };
+        };
+        return sendId ? exclusive(`send:${ref}:${sendId}`, send) : send();
       },
     },
     {

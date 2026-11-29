@@ -150,4 +150,68 @@ describe("chat routes", () => {
       a.close();
     }
   });
+
+  describe("chat sends: one write per send_id", () => {
+    const base2 = { ...base };
+    const mine: Issue = { ...base2, id: "66666666-6666-6666-6666-666666666666", identifier: "WOR-20", title: "Mine", description: "", status: "todo", assigneeAgentId: null, assigneeUserId: "me-1" };
+    function app2(p: Partial<Paperclip> & { statuses?: { id: string; status: string }[] }) {
+      const posts: string[] = [];
+      const updates: { id: string; body: Record<string, unknown> }[] = [];
+      const tpc = {
+        ...pc,
+        issue: async (ref: string) => [mine].find((i) => i.id === ref || i.identifier === ref) ?? Promise.reject(new Error("404")),
+        children: async () => [],
+        comments: async () => [],
+        addComment: async (_id: string, body: string) => (posts.push(body), { id: `p${posts.length}` }),
+        updateIssue: async (id: string, body: Record<string, unknown>) => void updates.push({ id, body }),
+        ...p,
+      } as unknown as Paperclip;
+      const a = createApp({ taskStates: states, paperclip: tpc, store: new Store(":memory:"), records, log: pino({ level: "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }) });
+      return { a, posts, updates };
+    }
+    const postTo = (port: number, path: string, body: unknown) =>
+      new Promise<{ status: number; body: any }>((resolve, reject) => {
+        const req = request({ host: "127.0.0.1", port, method: "POST", path, headers: { host: "localhost:3120", "content-type": "application/json", "x-aidenhq-board": "1", origin: "http://localhost:3120" } }, (res) => {
+          let text = "";
+          res.on("data", (c) => (text += c));
+          res.on("end", () => resolve({ status: res.statusCode!, body: text ? JSON.parse(text) : null }));
+        });
+        req.on("error", reject);
+        req.end(JSON.stringify(body));
+      });
+
+    it("two concurrent retries of one send_id post one comment and reopen once", async () => {
+      const { a, posts, updates } = app2({});
+      await new Promise<void>((r) => a.listen(0, "127.0.0.1", r));
+      const p = (a.address() as AddressInfo).port;
+      try {
+        const body = { body: "hello", brief: true, send_id: "s-1" };
+        const [x, y] = await Promise.all([postTo(p, "/api/issues/WOR-20/comments", body), postTo(p, "/api/issues/WOR-20/comments", body)]);
+        expect([x.status, y.status]).toEqual([200, 200]);
+        expect(posts).toEqual(["hello"]); // the second retry read the first's stored id
+      } finally {
+        a.close();
+      }
+      expect(updates).toHaveLength(0); // an open task isn't reopened
+    });
+
+    it("a retry after a lost answer never reopens a chat that finished since", async () => {
+      // A chat whose first send stored the comment and reopened it, then the agent finished it, and the retry arrives.
+      const store3 = new Store(":memory:");
+      const issue: Issue = { ...mine, id: "77777777-7777-7777-7777-777777777777", identifier: "WOR-21", status: "done", assigneeAgentId: "cos", labels: [chatLabel] };
+      store3.setMeta(`sent:${issue.id}:s-2`, "c1");
+      store3.setMeta(`reopened:${issue.id}:s-2`, "1");
+      const updates: unknown[] = [];
+      const tpc = { ...pc, issue: async () => issue, children: async () => [], comments: async () => [], addComment: async () => ({ id: "c1" }), updateIssue: async (id: string, b: unknown) => void updates.push([id, b]) } as unknown as Paperclip;
+      const a = createApp({ taskStates: states, paperclip: tpc, store: store3, records, log: pino({ level: "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }) });
+      await new Promise<void>((r) => a.listen(0, "127.0.0.1", r));
+      const p = (a.address() as AddressInfo).port;
+      try {
+        expect((await postTo(p, "/api/issues/WOR-21/comments", { body: "hello", brief: true, send_id: "s-2" })).status).toBe(200);
+        expect(updates).toEqual([]); // the reopen already happened: the finished chat stays finished
+      } finally {
+        a.close();
+      }
+    });
+  });
 });

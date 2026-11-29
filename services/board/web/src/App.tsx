@@ -360,6 +360,14 @@ export function App() {
   const [tab, setTab] = useState<Bucket>("today");
   // A column's quick-add draft lives here, not in the column: leaving the board unmounts the columns, and the draft stays.
   const [drafts, setDrafts] = useState<Record<Bucket, string>>(() => ({ triage: "", today: "", tomorrow: "", later: "", backlog: "" }));
+  // The drafts as they are now, for a quick-add that failed after its column unmounted: it restores a title only into an empty box.
+  // Read from the setter, so the check sees every write the parent has made, even before the next render.
+  const draftsNow = useRef(drafts);
+  draftsNow.current = drafts;
+  const writeDraft = useCallback((bucket: Bucket, title: string) => {
+    draftsNow.current = { ...draftsNow.current, [bucket]: title };
+    setDrafts((d) => (d[bucket] === title ? d : { ...d, [bucket]: title }));
+  }, []);
   const [view, setViewState] = useState<View>(() => viewOf(route) ?? "home");
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -1084,7 +1092,10 @@ export function App() {
               onCarried={b === "today" && !filtering ? (action) => void carriedAction(action) : undefined}
               addRef={b === "triage" ? addRef : undefined}
               draft={drafts[b]}
-              onDraft={(title) => setDrafts((d) => (d[b] === title ? d : { ...d, [b]: title }))}
+              onDraft={(title) => writeDraft(b, title)}
+              // A failed add restores the title against the draft as it is now (the column may have unmounted and come back with a new one).
+              readDraft={() => draftsNow.current[b]}
+              restoreDraft={(f) => (draftsNow.current = { ...draftsNow.current, [b]: f(draftsNow.current[b]) }, setDrafts((d) => ({ ...d, [b]: f(d[b]) })))}
               timezone={board.timezone}
             />
           ))}
@@ -1239,22 +1250,34 @@ interface ColumnProps {
   /** The quick-add draft, kept by the board so it survives this column unmounting. */
   draft: string;
   onDraft: (title: string) => void;
+  /** The board's current draft for this column (not this column's copy, which unmounting can make stale). */
+  readDraft: () => string;
+  /** Write that draft from a functional update of its current value (checked as it is written). */
+  restoreDraft: (f: (cur: string) => string) => void;
   timezone: string;
 }
 
-function Column({ bucket, cards, total, board, selected, dragDisabled, onOpen, onDone, onMove, onSnooze, onMerge, mergeTargets, onAdd, onCarried, addRef, draft, onDraft, timezone }: ColumnProps) {
+/**
+ * A quick-add that failed restores its title only when the draft is still empty: `getDraft` reads the board's draft now (a column
+ * that unmounted and came back has a stale copy), checked and restored in one updater so a title typed meanwhile is never lost.
+ */
+export async function restoreFailedAdd(onAdd: (title: string) => Promise<boolean>, title: string, getDraft: () => string, setDraft: (f: (cur: string) => string) => void) {
+  const ok = await onAdd(title);
+  if (!ok) setDraft((cur) => (cur || getDraft() ? cur : title));
+  return ok;
+}
+
+function Column({ bucket, cards, total, board, selected, dragDisabled, onOpen, onDone, onMove, onSnooze, onMerge, mergeTargets, onAdd, onCarried, addRef, draft, onDraft, readDraft, restoreDraft, timezone }: ColumnProps) {
   const { setNodeRef, isOver } = useDroppable({ id: bucket });
   const [adding, setAdding] = useState(bucket === "triage");
   const hint = hintOf(bucket, board);
   const carried = onCarried ? cards.filter((c) => c.carried).length : 0;
-  const latest = useRef(draft);
-  latest.current = draft;
   async function submit() {
     const t = draft.trim();
     if (!t) return;
     onDraft("");
-    // A failed add hands the title back unless the box has been typed in since.
-    if (!(await onAdd(t)) && !latest.current) onDraft(t);
+    // A failed add hands the title back unless the box holds something typed since (the board's draft, not this column's stale copy).
+    await restoreFailedAdd(onAdd, t, readDraft, (f) => restoreDraft(f));
   }
   return (
     <section className={`column column-${bucket}${isOver ? " over" : ""}${bucket === "triage" && total ? " has-items" : ""}`}>

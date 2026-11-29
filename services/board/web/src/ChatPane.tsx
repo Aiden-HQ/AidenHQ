@@ -42,6 +42,8 @@ function usePoll(load: () => Promise<unknown>, fast: boolean, idleMs: number) {
 
 interface Pending {
   id: number;
+  /** The browser's id for this send: a retry (or a recovered one) sends it again so the board stores it once. */
+  sendId: string;
   text: string;
   files: string[];
   state: "sending" | "sent" | "failed";
@@ -77,8 +79,9 @@ const useOutbox = (ref: string) => useSyncExternalStore(subscribeOutbox, () => o
 
 /**
  * Words on their way are also kept in this browser until the send is confirmed, so a reload, a closed tab or a sleeping laptop
- * mid-send doesn't lose them: the next time the chat opens they come back into its box (files can't be kept). `liveSends` are
- * this page's own sends, still tracked by the outbox: those are never restored.
+ * mid-send doesn't lose them: the next time the chat opens each comes back as its own message with its send ID and a Retry, so
+ * retrying it stores the first copy rather than posting a second (files can't be kept). `liveSends` are this page's own sends,
+ * still tracked by the outbox: those are never restored.
  */
 const liveSends = new Set<string>();
 const draftKeyOf = (chatId: string) => `draft:${chatId}`;
@@ -93,12 +96,13 @@ function unsentEdit(draftKey: string, fn: (m: Record<string, string>) => Record<
     return {};
   }
 }
-const lostWords = (draftKey: string) => {
+/** The sends whose page went away before they were confirmed, each with its own id and words (the oldest first). */
+const lostSends = (draftKey: string): [string, string][] => {
   try {
     const m = JSON.parse(localStorage.getItem(`${draftKey}:unsent`) ?? "{}") as Record<string, string>;
-    return Object.entries(m).filter(([id]) => !liveSends.has(id)).map(([, t]) => t).join("\n\n");
+    return Object.entries(m).filter(([id]) => !liveSends.has(id));
   } catch {
-    return "";
+    return [];
   }
 };
 
@@ -171,6 +175,36 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
    * The message shows at once (pending), the box is free for the next one straight away, and the send runs on its own:
    * a failure stays on the message with Retry, even after a switch to another chat and back.
    */
+  // A send whose page went away mid-flight: kept as the message it was, with its own id, so its Retry asks the board to store that
+  // one again (the server skips an already stored send) instead of posting a second. Run once per chat on opening.
+  useEffect(() => {
+    if (!chat) return;
+    const dk = draftKeyOf(chat.id);
+    for (const [sendId, text] of lostSends(dk)) {
+      liveSends.add(sendId);
+      const id = Date.now() + Math.random();
+      setOutbox(refId, (p) => (p.some((x) => x.sendId === sendId) ? p : [...p, { id, sendId, text, files: [], state: "failed", error: "Not confirmed before the page closed", queued: false, retry: () => void inTurn(refId, () => attemptRecovered(sendId, text)) }]));
+      // Recovered here: its stored copy is no longer needed (another chat's or a live send's stays).
+      unsentEdit(dk, (m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== sendId)));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat?.id, refId]);
+
+  /** Send a recovered message again under its original id: the board posts it only if its first attempt wasn't stored. */
+  async function attemptRecovered(sendId: string, text: string) {
+    setOutbox(refId, (p) => p.map((x) => (x.sendId === sendId ? { ...x, state: "sending", error: undefined } : x)));
+    try {
+      const view = await api.comment(refId, text, false, true, sendId);
+      liveSends.delete(sendId);
+      if (view.movedTo) (toast(`Sent to ${view.movedTo}`), setOutbox(refId, (p) => p.filter((x) => x.sendId !== sendId)));
+      else setOutbox(refId, (p) => p.map((x) => (x.sendId === sendId ? { ...x, text, state: "sent" } : x)));
+      await Promise.all([loadCached(chatQuery(refId).key, chatQuery(refId).fetch, false, true), reloadList()]).catch(() => {});
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      setOutbox(refId, (p) => p.map((x) => (x.sendId === sendId ? { ...x, state: "failed", error: (e as Error).message } : x)));
+    }
+  }
+
   async function send(text: string, files: File[], answer = false) {
     if (!answer && intercept && (await intercept(text, files))) return;
     const id = Date.now() + Math.random();
@@ -206,7 +240,7 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
     };
     liveSends.add(sendId);
     if (dk && text.trim()) unsentEdit(dk, (m) => ({ ...m, [sendId]: text }));
-    setOutbox(refId, (p) => [...p, { id, text, files: files.map((f) => f.name), state: "sending", queued, retry: () => void inTurn(refId, attempt) }]);
+    setOutbox(refId, (p) => [...p, { id, sendId, text, files: files.map((f) => f.name), state: "sending", queued, retry: () => void inTurn(refId, attempt) }]);
     (stick.current = true), setAtEnd(true);
     void inTurn(refId, attempt);
   }
@@ -817,14 +851,11 @@ export function Composer({ initialText, placeholder, draftKey, mobile, crew = []
   const [text, setText] = useState(() => {
     if (initialText) return initialText;
     try {
-      // Words whose send never finished (the page went away mid-send) come back ahead of the draft.
-      return [lostWords(draftKey), localStorage.getItem(draftKey)].filter(Boolean).join("\n\n");
+      return localStorage.getItem(draftKey) ?? "";
     } catch {
       return "";
     }
   });
-  // Restored words now live in the draft below: forget the stored copies of sends this page doesn't track.
-  useEffect(() => void unsentEdit(draftKey, (m) => Object.fromEntries(Object.entries(m).filter(([id]) => liveSends.has(id)))), [draftKey]);
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");

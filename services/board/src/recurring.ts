@@ -68,6 +68,9 @@ async function reconcile(pc: Paperclip, routineId: string, crons: string[], tz: 
   for (const t of have) if (t.enabled && t.id && !want.some((w) => w.label === t.label)) await pc.request("PATCH", `/api/routine-triggers/${t.id}`, { enabled: false });
 }
 
+/** Whether a repeat's record is a finished setup (its triggers made): a routine recorded before a failed reconcile is not, so a retry resumes it. */
+export const readyKey = (issueId: string) => `recurring_ready:${issueId}`;
+
 /** One edit per task at a time: a retry or a second tab waits for the first, so no half a schedule or second routine is left. */
 const editing = new Map<string, Promise<unknown>>();
 export function exclusive<T>(issueId: string, f: () => Promise<T>): Promise<T> {
@@ -174,7 +177,9 @@ export async function change(pc: Paperclip, store: Store, ctx: Ctx, issue: Issue
         throw err;
       }
     }
+    // The triggers are what make the repeat; only now is the record a finished setup.
     store.setRecurring(issue.id, { routineId, schedule: input.schedule, crons, repos });
+    store.setMeta(readyKey(issue.id), "1");
     store.unschedule(issue.id);
     const labelIds = withLabel(issue, label, true);
     if (labelIds) await pc.updateIssue(issue.id, { labelIds });
@@ -188,6 +193,7 @@ export async function change(pc: Paperclip, store: Store, ctx: Ctx, issue: Issue
     // Paperclip has no routine delete: an archived routine never fires again.
     await pc.request("PATCH", `/api/routines/${routineId}`, { status: "archived" });
     store.stopRecurring(issue.id);
+    store.delMeta(readyKey(issue.id));
     store.move(issue.id, "triage", "top");
     const labelIds = withLabel(issue, label, false);
     if (labelIds) await pc.updateIssue(issue.id, { labelIds });
