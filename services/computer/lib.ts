@@ -328,6 +328,9 @@ export function jobFolder(given: unknown, root: string, name: string) {
 /** The commit-msg hook every box commit passes through: the AidenHQ trailer is on the message before any commit sha exists to bind. */
 export const COMMIT_MSG_HOOK = '#!/bin/sh\nexec git interpret-trailers --in-place --if-exists addIfDifferent --trailer "Co-authored-by: AidenHQ ${AIDENHQ_AGENT_NAME} <noreply@aidenhq.ai>" "$1"\n';
 
+/** Where a job box (not the standing one) sees its engine home: returned as the box's `stateIn` (kernel/src/boxes.ts). */
+export const JOB_STATE_IN = "/codex-home";
+
 /**
  * A job box's bind mounts. The guard hooks folder is made here, as the launcher's user: a missing bind source
  * is created by Docker as root, and a hook then can't be written into it (EACCES on every repo command).
@@ -336,7 +339,7 @@ export function jobMounts({ resolvConf, workspace, outDir, codexHome, runnerWork
   const hooks = guardHooks(runnerWork);
   // `repo-checkout` is in the box only for a job frozen with its role: a command the box can't use is a dead end.
   const checkout = mayCheckout({ roles }) ? [`${path.join(repo, "services/computer/images/agent-base/repo-checkout")}:/usr/local/bin/repo-checkout:ro`] : [];
-  return [...checkout, `${resolvConf}:/etc/resolv.conf:ro`, `${workspace}:/workspace`, `${outDir}:/aidenhq-out`, `${codexHome}:/codex-home`, `${hooks}:/opt/aidenhq/hooks:ro`, `${path.join(repo, engineDir)}:/opt/aidenhq/engine:ro`, `${npmCacheDir(runnerWork)}:${NPM_CACHE}`];
+  return [...checkout, `${resolvConf}:/etc/resolv.conf:ro`, `${workspace}:/workspace`, `${outDir}:/aidenhq-out`, `${codexHome}:${JOB_STATE_IN}`, `${hooks}:/opt/aidenhq/hooks:ro`, `${path.join(repo, engineDir)}:/opt/aidenhq/engine:ro`, `${npmCacheDir(runnerWork)}:${NPM_CACHE}`];
 }
 
 /**
@@ -399,7 +402,7 @@ export function jobEnvFile({ token, mcp, gatewayUrl, identity = {}, lease }: { t
     OPENROUTER_BASE_URL: `${gatewayUrl}/api/v1`, OPENROUTER_API_KEY: token, // the model route for `ui-review review` (the gateway meters and caps it)
     AIDENHQ_MCP_B64: Buffer.from(mcp ?? "").toString("base64"),
     HOME: home, AIDENHQ_TASK_WORKTREE: "/workspace", // the task folder, as on the host (its .aidenhq/out/ is attached)
-    CODEX_HOME: "/codex-home",
+    CODEX_HOME: JOB_STATE_IN,
     PATH: `${JOB_PATH}:${homeBins(home)}`,
     npm_config_cache: NPM_CACHE,
     GIT_AUTHOR_NAME: clean(identity.name), GIT_AUTHOR_EMAIL: clean(identity.email),

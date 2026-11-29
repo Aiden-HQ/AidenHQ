@@ -20,3 +20,15 @@ providers:
       state: task
       reset: [AGENTS.md, AGENTS.override.md, skills, config.toml, auth.json, hooks.json, rules, plugins, .agents]
       # The job's skills (skills/) are its agent's module skills and AGENTS.md its compiled handbook, both placed by the kernel.
+    # Temporary spike engine for #2086 (delete after the spike): codex-openrouter with its connections as typed files in its Codex
+    # home (code mode, docs/design/sessions.md) instead of an MCP list. Selected per agent: overrides.agents.<key>.engine.
+    - kind: codex-openrouter-code
+      bin: bin/engine
+      label: Codex on OpenRouter (code mode spike)
+      effort_key: modelReasoningEffort
+      model_prefix: openrouter/
+      gateway: true
+      box: true
+      state: task
+      tools: code
+      reset: [AGENTS.md, AGENTS.override.md, skills, config.toml, auth.json, hooks.json, rules, plugins, .agents, aidenhq-tools]

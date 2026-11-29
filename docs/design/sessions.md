@@ -84,7 +84,7 @@ their first GET works there. Screenshots at 1512, 1920, 2560, 1024, 768 and 375,
 
 ## Code mode: tools as files
 
-A session's connections are not an MCP tool list. An engine that declares `tools: code` (engine-opencode; compile requires
+A session's connections are not an MCP tool list. An engine that declares `tools: code` (engine-opencode; engine-codex's temporary `codex-openrouter-code` for the #2086 spike, which a non-session job uses too, its folder at `/codex-home/aidenhq-tools/`; compile requires
 `state: task` with it and that every engine a session agent can select declares it) gets one file per granted tool, and the agent
 greps them and calls them from a script. Every call still reaches the kernel tool proxy with the job token, so grants, fencing,
 tiers and write records apply unchanged.

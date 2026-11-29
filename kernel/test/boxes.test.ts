@@ -55,6 +55,7 @@ async function host(t, { metered = false } = {}) {
   writeFileSync(join(dir, "config/handbooks/agent-1.md"), "# Acme crew handbook\n");
   writeFileSync(join(dir, "config/handbooks/agent-9.md"), "# Session handbook\n");
   writeFileSync(join(dir, "config/handbooks/agent-8.md"), "# Code-mode session handbook\n");
+  writeFileSync(join(dir, "config/handbooks/agent-5.md"), "# Code-mode crew handbook\n");
   writeFileSync(join(dir, "config/handbooks/agent-7.md"), "# Engineer handbook\n");
   writeFileSync(join(dir, "config/handbooks/agent-6.md"), "# Claude crew handbook\n");
   // The kernel's own proxy as a code-mode launch lists a job's tools there: one tool on every connection, any job token.
@@ -87,15 +88,15 @@ async function host(t, { metered = false } = {}) {
       writeFileSync(envFile, `AIDENHQ_RUN_TOKEN=${body.token}\nCODEX_HOME=${body.state}\n`);
       writeFileSync(join(cfg.boxDir, `${container}.box.json`), JSON.stringify({ workspace: body.workspace, outDir, engineDir: engines[body.engine]?.dir ?? join(dir, "engines") }));
       // A session's standing box answers with the lease this job holds in it (Lane B's launcher).
-      res.writeHead(200).end(JSON.stringify({ container, envFile, outDir, gen: 1, ...(body.standing ? { lease: `l-${String(n).padStart(8, "0")}` } : {}), ...(body.engine === "code" ? { stateIn: "/engine-state/agent-8_code-1" } : {}), ...(launcher.shellTools ? { shellTools: launcher.shellTools } : {}) }));
+      res.writeHead(200).end(JSON.stringify({ container, envFile, outDir, gen: 1, ...(body.standing ? { lease: `l-${String(n).padStart(8, "0")}` } : {}), ...(body.engine === "code" ? { stateIn: body.standing ? "/engine-state/agent-8_code-1" : "/codex-home" } : {}), ...(launcher.shellTools ? { shellTools: launcher.shellTools } : {}) }));
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   t.after(() => server.close());
   const url = `http://127.0.0.1:${server.address().port}`;
-  const grants = { "agent-1": { key: "acme-crew", roles: ["notes"], max_parallel: 2, engine: "wait", engines: ["wait", "wait2"], model: "acme/m1", models: ["acme/m1", "acme/m2"], tools: { slack: ["search"], tasks: ["create"] } }, "agent-9": { key: "session", profile: "session", roles: ["session"], max_parallel: 2, engine: "wait", model: "acme/m1", tools: { slack: ["search"] } }, "agent-8": { key: "coder", profile: "session", roles: ["session"], max_parallel: 2, engine: "code", model: "acme/m1", tools: { slack: ["search"] } }, "agent-7": { key: "eng", profile: "engineer", roles: [], max_parallel: 2, engine: "wait", model: "acme/m1", tools: { slack: ["search"] } }, "agent-6": { key: "claude-crew", roles: [], max_parallel: 2, engine: "claude", model: "sonnet", tools: { slack: ["search"] } } };
+  const grants = { "agent-1": { key: "acme-crew", roles: ["notes"], max_parallel: 2, engine: "wait", engines: ["wait", "wait2"], model: "acme/m1", models: ["acme/m1", "acme/m2"], tools: { slack: ["search"], tasks: ["create"] } }, "agent-9": { key: "session", profile: "session", roles: ["session"], max_parallel: 2, engine: "wait", model: "acme/m1", tools: { slack: ["search"] } }, "agent-8": { key: "coder", profile: "session", roles: ["session"], max_parallel: 2, engine: "code", model: "acme/m1", tools: { slack: ["search"] } }, "agent-7": { key: "eng", profile: "engineer", roles: [], max_parallel: 2, engine: "wait", model: "acme/m1", tools: { slack: ["search"] } }, "agent-6": { key: "claude-crew", roles: [], max_parallel: 2, engine: "claude", model: "sonnet", tools: { slack: ["search"] } }, "agent-5": { key: "codex-crew", roles: [], max_parallel: 2, engine: "code", model: "acme/m1", tools: { slack: ["search"] } } };
   // The compiled declaration (config/paperclip.yaml) and the connections the box may use, both mutable per test.
-  const declared = { "agent-1": ["slack", "tasks"], "agent-9": ["slack"], "agent-8": ["slack"], "agent-7": ["slack"], "agent-6": ["slack"] };
+  const declared = { "agent-1": ["slack", "tasks"], "agent-9": ["slack"], "agent-8": ["slack"], "agent-7": ["slack"], "agent-6": ["slack"], "agent-5": ["slack"] };
   const conns = { slack: {}, tasks: {} };
   const db = new DatabaseSync(":memory:");
   // The wakes table admission's facts read (a real kernel's inbox; this host's wakes are fakes).
@@ -143,11 +144,11 @@ async function host(t, { metered = false } = {}) {
     nextTurn: jobTools,
     provider: async () => OPENROUTER_ACTIVE,
     db, grants: () => grants, kinds: () => ({}), capacity: () => 12, spend: () => [], mayDispatch: () => true, log: () => {},
-    cp: { task: async (id) => ({ id, identifier: `PEN-${id.split("-")[1]}`, assigneeAgentId: id.startsWith("session-") ? "agent-9" : id.startsWith("code-") ? "agent-8" : id.startsWith("eng-") ? "agent-7" : id.startsWith("cl-") ? "agent-6" : "agent-1", status: "todo" }) },
+    cp: { task: async (id) => ({ id, identifier: `PEN-${id.split("-")[1]}`, assigneeAgentId: id.startsWith("session-") ? "agent-9" : id.startsWith("code-") ? "agent-8" : id.startsWith("eng-") ? "agent-7" : id.startsWith("cl-") ? "agent-6" : id.startsWith("cc-") ? "agent-5" : "agent-1", status: "todo" }) },
     wakes: { claimed: (_m, k) => wakes.get(k), bind: () => {}, endWaits: () => [], unclaim: () => {} },
     launch: (job) => boxes.launch(job), release: (id) => boxes.release(id),
   });
-  const admit = (task, { full, cause } = {}) => { wakes.set(task, { task, agent: task.startsWith("session-") ? "agent-9" : task.startsWith("code-") ? "agent-8" : task.startsWith("eng-") ? "agent-7" : task.startsWith("cl-") ? "agent-6" : "agent-1", ...(cause ? { cause } : {}) }); return admission.admit("acme-dispatch", { wake: task, prompt: "hello", ...(full ? { full_prompt: full } : {}) }); };
+  const admit = (task, { full, cause } = {}) => { wakes.set(task, { task, agent: task.startsWith("session-") ? "agent-9" : task.startsWith("code-") ? "agent-8" : task.startsWith("eng-") ? "agent-7" : task.startsWith("cl-") ? "agent-6" : task.startsWith("cc-") ? "agent-5" : "agent-1", ...(cause ? { cause } : {}) }); return admission.admit("acme-dispatch", { wake: task, prompt: "hello", ...(full ? { full_prompt: full } : {}) }); };
   const release = () => writeFileSync(join(cfg.logsDir, "release"), "");
   return { published, kernelSeen, attached, dir, cfg, db, grants, conns, declared, calls, whoami, admit, release, make, jobTools, cloned, codehostDown, launcher, draining, gw, jobs, paused };
 }
@@ -564,5 +565,23 @@ test("a code-mode engine's launch: no MCP config, its tools listed through the k
   const home = join(h.cfg.stateDir, "code", "agent-8_code-1", "aidenhq-tools");
   assert.match(readFileSync(join(home, "README.md"), "utf8"), /`slack\/`: 1 tool, available/);
   assert.match(readFileSync(join(home, "slack", "search.ts"), "utf8"), /call\("slack", "search", args, \{ timeoutS: 330 \}\)/);
+  h.release();
+});
+
+test("a code-mode engine in a job's own box (the #2086 Codex spike): its tool files in the home the box names, the index in job.json", async (t) => {
+  const h = await host(t);
+  await h.admit("cc-1");
+  const acquire = h.calls.find((c) => c.route === "/job");
+  assert.equal(acquire.body.standing, undefined, "a crew job: its own box, not the standing one");
+  assert.equal(acquire.body.mcp, "", "no Codex MCP block");
+  const box = JSON.parse(h.db.prepare("SELECT box FROM jobs WHERE task = 'cc-1'").get().box);
+  assert.deepEqual(box.tools, { dir: "/codex-home/aidenhq-tools", index: "/codex-home/aidenhq-tools/README.md" });
+  const home = join(h.cfg.stateDir, "code", "agent-5_cc-1", "aidenhq-tools");
+  assert.match(readFileSync(join(home, "README.md"), "utf8"), /`slack\/`: 1 tool, available/);
+  assert.ok(existsSync(join(home, "slack", "search.ts")));
+  const job = h.db.prepare("SELECT id FROM jobs WHERE task = 'cc-1'").get();
+  await until("its job.json written", () => { try { return readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(job.id).dir, "job.json"), "utf8"); } catch { return false; } });
+  const spec = JSON.parse(readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(job.id).dir, "job.json"), "utf8"));
+  assert.deepEqual([spec.state, spec.tools, spec.mcp], ["/codex-home", box.tools, []], "the engine gets its home and the index");
   h.release();
 });

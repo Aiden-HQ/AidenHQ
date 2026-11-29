@@ -15,6 +15,9 @@ test("in a computer box: today's argv (the box is the boundary, its run token th
   const { argv, env } = codexCommand(spec({ session: "s2", model: { base_url: "http://10.231.2.1:8200/api/v1", token_env: "AIDENHQ_RUN_TOKEN", id: "m", effort: "high" }, mcp: [], sandbox: { kind: "box", writable: [], network: true } }), "/aidenhq-out/job", { PATH: "/usr/bin", AIDENHQ_RUN_TOKEN: "run", CODEX_HOME: "/codex-home" });
   assert.deepEqual(withO(argv), withO(today.box.argv));
   assert.equal(env.CODEX_HOME, "/codex-home");
+  // Code mode (tools: code): the same command, its instructions naming the tool index.
+  const code = codexCommand(spec({ model: { base_url: "http://g/api/v1", token_env: "AIDENHQ_RUN_TOKEN" }, mcp: [], tools: { dir: "/codex-home/aidenhq-tools", index: "/codex-home/aidenhq-tools/README.md" } }), "/o").argv;
+  assert.match(code[code.indexOf("-") - 1], /^developer_instructions=".*Read \/codex-home\/aidenhq-tools\/README\.md before you call one/);
 });
 
 test("codex events: its thread, token use, words, plan and tool calls", () => {

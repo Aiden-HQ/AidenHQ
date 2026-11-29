@@ -252,7 +252,7 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
       if (e.status === undefined || e.status >= 500) unavailable(e);
       throw e;
     })) as unknown as Box & { shellTools?: unknown };
-    // A code-mode engine's tool folder and index, as the box sees its engine home (only a standing box's lease names it).
+    // A code-mode engine's tool folder and index, as the box sees its engine home (the launcher names it for every job box).
     const toolsAt = code && box.stateIn ? { dir: `${box.stateIn}/${TOOLS_DIR}`, index: `${box.stateIn}/${TOOLS_DIR}/README.md` } : undefined;
     const spec = { ...box, workspace, servers: code ? [] : servers, ...(toolsAt ? { tools: toolsAt } : {}) };
     // The row's box names its workspace too, for a cleanup at release, and the job's connections, for a run started again.

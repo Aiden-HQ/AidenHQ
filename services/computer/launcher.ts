@@ -46,7 +46,7 @@ import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLAUDE_BOX, claudeBoxArgs, claudeLoginMount, MAX_CHECK_MIN, WARM_MS, standingMounts,  forwardModel, forwardModelList, PROGRESS_SCRIPT, UNTAR_SCRIPT, boxOf, checkoutDest, compatKey, Jobs, tokenHash, JOB_HOME, JOB_ROUTES, CHECK_ROUTES, checkMounts, admit, controlAllowed, jobEnvFile, jobFolder, jobMounts, reapLapsed, builtImage, dockerRunArgs, stale, drainServers } from "./lib.ts";
+import { CLAUDE_BOX, claudeBoxArgs, claudeLoginMount, MAX_CHECK_MIN, WARM_MS, standingMounts,  forwardModel, forwardModelList, PROGRESS_SCRIPT, UNTAR_SCRIPT, boxOf, checkoutDest, compatKey, Jobs, tokenHash, JOB_HOME, JOB_ROUTES, CHECK_ROUTES, checkMounts, admit, controlAllowed, jobEnvFile, jobFolder, jobMounts, JOB_STATE_IN, reapLapsed, builtImage, dockerRunArgs, stale, drainServers } from "./lib.ts";
 import type { Box } from "./lib.ts";
 import { ClaudeBox, STANDING_AGENT, Standing, dropStandingFiles } from "./standing.ts";
 import { createSessionProxy } from "./session-proxy.ts";
@@ -362,7 +362,7 @@ const jobControl = {
         jobs.lease(name, { job, tokenHash: tokenHash(token), roles }); saveJobs();
         const b = boxes.get(name);
         if (b) b.lastUsed = Date.now();
-        return { container: name, envFile, outDir: path.join(jobEnvDir, name), gen: before.gen, warm: true, shellTools: tools };
+        return { container: name, envFile, outDir: path.join(jobEnvDir, name), gen: before.gen, warm: true, stateIn: JOB_STATE_IN, shellTools: tools };
       }
       // A competing launch for the task changed it during the inspect (leased, retired, gone): refused, never retired here.
       if (jobs.get(name) !== before || !before.parked || before.retired) throw fail(409, `the task's box ${name} changed while this launch checked it; ask again`);
@@ -390,7 +390,8 @@ const jobControl = {
       throw e;
     }
     boxes.get(name)!.busy = 0;
-    return { container: name, envFile, outDir, gen: 1, shellTools: tools };
+    // stateIn: its engine home as the box sees it (a code-mode engine's tool files are published there).
+    return { container: name, envFile, outDir, gen: 1, stateIn: JOB_STATE_IN, shellTools: tools };
   },
   async "/job/renew"({ container, issueId, gen, lease }: { container: string; issueId?: string; gen?: number; lease?: string }, { kernel = false }: { kernel?: boolean } = {}) {
     if (!ours(container)) throw fail(400, "not a computer");

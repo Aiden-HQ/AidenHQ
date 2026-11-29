@@ -24,7 +24,10 @@ export function codexCommand(spec: JobSpec, jobDir: string, base: NodeJS.Process
     "-c", "shell_environment_policy.ignore_default_excludes=true", ...off,
     // Codex's bundled skills (imagegen, openai-docs, skill-creator, skill-installer) are off: their listing is prompt text every
     // call. The agent's own skills are in its Codex home, a separate mechanism.
-    "-c", "skills.bundled.enabled=false", "-"];
+    "-c", "skills.bundled.enabled=false",
+    // Code mode (the #2086 spike engine): its connections are files, not tools; its instructions name their index, a fixed path,
+    // so a resumed session's instructions never change.
+    ...(spec.tools ? ["-c", `developer_instructions=${JSON.stringify(`Your connections' tools are files, not tools in your list. Read ${spec.tools.index} before you call one: it says how.`)}`] : []), "-"];
   return { argv, env: { ...base, ...(spec.state ? { CODEX_HOME: spec.state } : {}) } };
 }
 
