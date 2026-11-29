@@ -26,23 +26,22 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
   let cached: { at: number; sub: string; list: CatalogModel[] } | undefined;
 
   /** A live access token: refreshed before it expires. */
-  async function access(): Promise<string> {
+  async function access(): Promise<{ token: string; sub: string }> {
     const t = read(s);
     if (!usable(t)) throw new RefreshError(true, "not signed in to ChatGPT");
-    return t.expires_at - deps.now() > SKEW_MS ? t.access_token : (await refresh(s, o, t.access_token)).access_token;
+    return t.expires_at - deps.now() > SKEW_MS ? { token: t.access_token, sub: t.sub } : (({ access_token: token, sub }) => ({ token, sub }))(await refresh(s, o, t.access_token));
   }
   /** The request with the plan token; a 401 refreshes once and tries again. A login that ended answers as `auth`, a refresh that failed in passing as `unavailable`. */
   async function send(method: "GET" | "POST", path: string, body: string | undefined, signal: AbortSignal): Promise<Response> {
-    let token: string;
-    try { token = await access(); } catch (e) { return failure(e); }
+    let token: string, sub: string;
+    try { ({ token, sub } = await access()); } catch (e) { return failure(e); }
     const go = (t: string) => f(`${api}${path}`, { method, headers: { authorization: `Bearer ${t}`, ...(body ? { "content-type": "application/json", accept: "text/event-stream" } : {}) }, ...(body ? { body } : {}), signal });
-    const sub = read(s)?.sub;
     let res = await go(token);
     if (res.status === 401) {
       await res.body?.cancel().catch(() => {});
       try {
         const t = await refresh(s, o, token);
-        if (t.sub !== sub) return json(401, "subscription_sharing_invalid_user", "the ChatGPT account changed while this request ran"); // never replay one account's request on another
+        if (t.sub !== sub) return json(409, "account_changed", "the ChatGPT account changed while this request ran"); // request-local: the new sign-in stays in use; never replay one account's request on another
         token = t.access_token;
       } catch (e) { return failure(e); }
       res = await go(token);
