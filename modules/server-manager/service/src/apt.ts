@@ -179,6 +179,7 @@ export type UnattendedUpgrades = "on" | "off" | "unknown";
  * `on`: a probe that failed for another reason must not become a silent skip.
  */
 export function unattendedUpgrades(config: Map<string, string>, unit: { code: number; stdout: string; stderr?: string }): UnattendedUpgrades {
+  if (config.get("APT::Periodic::Enable") === "0") return "off"; // apt's master switch: its periodic runner does nothing
   const v = config.get("APT::Periodic::Unattended-Upgrade");
   if (v !== undefined) return Number(v) > 0 ? "on" : "off";
   const state = unit.stdout.trim().toLowerCase();

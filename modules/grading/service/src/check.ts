@@ -97,7 +97,7 @@ export function createChecker({ store, kernel, ask, model, log = () => {} }: { s
     const rubric = row.rubric;
     let criteria: Criterion[];
     try {
-      const comments = list(await kernel("GET", `/v1/cp/read/api/issues/${encodeURIComponent(task.id)}/comments`));
+      const comments = list(await kernel("GET", `/v1/cp/read/api/issues/${encodeURIComponent(task.id)}/comments?order=desc&limit=200`)).reverse(); // the newest 200, oldest first (prompt() reads newest last)
       criteria = parse((await ask(task.id, prompt(rubric, task, comments))).content, rubric.length);
     } catch (e) {
       store.failed(row.task, String((e as Error).message ?? e));

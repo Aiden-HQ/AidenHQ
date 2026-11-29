@@ -255,7 +255,6 @@ export function createSubscriber(o: {
         // A Primer without the stream (404, or an answer that isn't an event stream) waits quietly at the backoff's pace.
         if (!res.ok || !res.body || !/^text\/event-stream/.test(res.headers.get("content-type") ?? "")) throw Object.assign(new Error(`the event stream answered ${res.status}`), { quiet: res.status === 404 || res.ok });
         for await (const ev of sse(res.body)) {
-          wait = 1000; // only a real event resets the backoff: a stream that closes at once doesn't hammer Primer
           let data: Record<string, unknown>;
           try { data = JSON.parse(ev.data); } catch { continue; }
           // `event: primer.comment.created` with the payload as data, or Primer's event row {namespace, type, payload, documentId}.
@@ -263,6 +262,7 @@ export function createSubscriber(o: {
           const type = ev.event ?? (typeof data.namespace === "string" && !t.startsWith(`${data.namespace}.`) ? `${data.namespace}.${t}` : t);
           const payload = { ...(typeof data.documentId === "string" ? { document_id: data.documentId } : {}), ...((data.payload && typeof data.payload === "object" ? data.payload : data) as Record<string, unknown>) };
           await handle({ id: ev.id, type, data: payload });
+          wait = 1000; // only an event handled resets the backoff: a stream that closes at once, or an event that keeps failing, doesn't hammer
         }
       } catch (e) {
         if (stopped) return;
