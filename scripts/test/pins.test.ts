@@ -65,23 +65,37 @@ test("pins: unpinned images, actions, installs and apt after a repo fail; new pi
   for (const over of [{ digest: undefined }, { digest: `sha256:${"e".repeat(64)}` }, { expires: "2020-01-01" }, { expires: new Date(now + 30 * 86400000).toISOString().slice(0, 10) }]) {
     assert.equal((await checkAges({ pins: [img], exceptions: owner(over), date: fresh, now })).length, 1, JSON.stringify(over));
   }
-  // An advisory exception scopes by its digest when it names one: a matching digest clears the too-new pin, a different
-  // digest does not, and one with no digest still clears it as before.
-  const advisory = (over) => [{ ecosystem: "docker", package: "postgres", version: "17.12", advisory: "CVE-2026-120142", ...over }];
-  assert.deepEqual(await checkAges({ pins: [img], exceptions: advisory({ digest: img.digest }), date: fresh, now }), []);
-  assert.equal((await checkAges({ pins: [img], exceptions: advisory({ digest: `sha256:${"e".repeat(64)}` }), date: fresh, now })).length, 1);
+  // An advisory exception that names a digest covers only that digest, never every rebuild of the same tag.
+  const advisory = (over) => [{ ecosystem: "docker", package: "postgres", version: "17.12", advisory: "CVE-2026-1", digest: img.digest, ...over }];
   assert.deepEqual(await checkAges({ pins: [img], exceptions: advisory({}), date: fresh, now }), []);
-  // best-version.ts recommends an exception's version only for the digest it names, so the pin it recommends is the pin
-  // pins.ts accepts: a matching digest picks the tag, a different digest falls back to the 7-day rule, no digest matches.
+  assert.equal((await checkAges({ pins: [img], exceptions: advisory({ digest: `sha256:${"e".repeat(64)}` }), date: fresh, now })).length, 1);
+  // An exception with neither digest nor sha keeps covering every rebuild of its tag.
+  assert.deepEqual(await checkAges({ pins: [img], exceptions: advisory({ digest: undefined }), date: fresh, now }), []);
+});
+
+test("pins: best-version recommends a tag only at the digest its exception scopes", async () => {
+  const { bestVersion } = await import("../supply-chain/best-version.ts");
   const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (url: string) => String(url).startsWith("https://hub.docker.com/")
-    ? new Response(JSON.stringify({ results: [{ name: "17.12", digest: img.digest, tag_last_pushed: day(2) }] }), { status: 200, headers: { "content-type": "application/json" } })
-    : new Response("not found", { status: 404 })) as typeof fetch;
+  // Docker Hub serves one entry per tag: its current digest and push time.
+  const hub = (tags) => (async (url: string) => {
+    if (!String(url).includes("/tags")) throw new Error(`unexpected ${url}`);
+    return new Response(JSON.stringify({ results: tags }), { status: 200 });
+  }) as typeof fetch;
+  const old = `sha256:${"a".repeat(64)}`, rebuilt = `sha256:${"b".repeat(64)}`;
+  const exceptions = (over) => [{ ecosystem: "docker", package: "postgres", version: "17.12", advisory: "CVE-2026-1", ...over }];
+  const older = { name: "17.11", digest: `sha256:${"c".repeat(64)}`, tag_last_pushed: day(30) };
+  // The tag was rebuilt two days ago: the digest-scoped exception does not cover the rebuild, so 17.11 is picked.
   try {
-    const { bestVersion } = await import("../supply-chain/best-version.ts");
-    assert.equal((await bestVersion("docker", "postgres:17.12", { exceptions: advisory({ digest: img.digest }), now })).version, "17.12");
-    await assert.rejects(bestVersion("docker", "postgres:17.12", { exceptions: advisory({ digest: `sha256:${"e".repeat(64)}` }), now }), /no version is 7 days old/);
-    assert.equal((await bestVersion("docker", "postgres:17.12", { exceptions: advisory({}), now })).version, "17.12");
+    globalThis.fetch = hub([{ name: "17.12", digest: rebuilt, tag_last_pushed: day(2) }, older]);
+    assert.equal((await bestVersion("docker", "postgres", { now, exceptions: exceptions({ digest: old }) })).version, "17.11");
+    // The exception's own digest still wins: that tag at that digest is recommended, with the exception's note.
+    globalThis.fetch = hub([{ name: "17.12", digest: old, tag_last_pushed: day(2) }, older]);
+    const covered = await bestVersion("docker", "postgres", { now, exceptions: exceptions({ digest: old }) });
+    assert.deepEqual([covered.version, covered.digest], ["17.12", old]);
+    assert.match(covered.note, /CVE-2026-1/);
+    // An exception with no digest keeps covering its version, as before.
+    globalThis.fetch = hub([{ name: "17.12", digest: rebuilt, tag_last_pushed: day(2) }, older]);
+    assert.equal((await bestVersion("docker", "postgres", { now, exceptions: exceptions({}) })).version, "17.12");
   } finally {
     globalThis.fetch = realFetch;
   }

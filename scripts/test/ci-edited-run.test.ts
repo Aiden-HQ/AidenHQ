@@ -240,4 +240,13 @@ test("an edit's ci-required restates the head's real verdict: a fixed title clea
   // The edit's own skips of suites the change did not touch are no failure.
   assert.equal(await gate([at("modules (1)", "skipped", 1), at("ci-required", "success", 2), at("policy", "success", 3), at("ci-required", "skipped", 4)]), 0,
     "a suite skipped by the run that judged the head stays a pass");
+  // `image-scan` is advisory here (not in `ci-required`): a red scan beside a green aggregate is not promoted by a body edit.
+  assert.equal(await gate([at("image-scan", "failure", 1), at("ci-required", "success", 2), at("policy", "success", 3), at("ci-required", "skipped", 4)]), 0,
+    "an advisory scan's red does not fail the edited verdict while ci-required is green");
+  // A repo with no aggregate gate (an app repo) keeps a red scan blocking through an edit: there its scan is the check.
+  assert.equal(await gate([at("image-scan", "failure", 1), at("policy", "success", 2)]), 1,
+    "without a green ci-required on the head, a red scan still fails the edit");
+  // Every other red is still promoted, scan or no scan.
+  assert.equal(await gate([at("image-scan", "failure", 1), at("packages (2)", "failure", 2), at("ci-required", "success", 3), at("policy", "success", 4)]), 1,
+    "a red suite beside the advisory scan still fails the edit");
 });

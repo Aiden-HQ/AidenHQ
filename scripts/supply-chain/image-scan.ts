@@ -13,9 +13,12 @@
 // image pinned by digest that no newer upstream release of that image fixes yet, for at most 14 days; an expired entry fails the scan
 // until the Maintainer renews it (after checking no release fixes it) or drops it.
 // No dependencies, Node 22+; a byte-identical copy is in the app CI template.
-//   node image-scan.ts [--exceptions <file>] [--accepted <file>] [--local <name>=<Dockerfile>]... [--service-image <ref>]... -- <Dockerfile>...
+//   node image-scan.ts [--exceptions <file>] [--accepted <file>] [--advisory] [--local <name>=<Dockerfile>]... [--service-image <ref>]... -- <Dockerfile>...
 //     (options only before --; everything after it is a path, even one that starts with -)
 //     (grype on PATH; GRYPE_DB_CACHE_DIR)
+// --advisory: a completed scan's findings are annotations only and exit 0; a scan that did not run (grype missing, a bad
+// database, a pull failure, any exit but 0/2), an expired accepted risk or a malformed exceptions/accepted file still
+// exits non-zero, as it does without the flag (the default, and what app repos use, fails on findings too).
 // --local: an image this repository builds itself, named by a FROM (e.g. an ARG default): scanned through its own
 // Dockerfile, never pulled from a registry under the same name.
 // --service-image: an image a module's module.yaml pins outright (services.run.<service>.image): the change that re-pins it
@@ -214,9 +217,13 @@ export function readAccepted(text: string, now = Date.now()): { entries: Accepte
     const m = /^\s*-\s*\{\s*id:\s*([^,\s]+),\s*image:\s*([^,\s]+),\s*expires:\s*(\d{4}-\d{2}-\d{2}),\s*reason:\s*"[^"]{12,}"\s*\}\s*$/.exec(l);
     if (!m || !ADVISORY.test(m[1]!) || !PINNED.test(m[2]!) || Number.isNaN(Date.parse(m[3]!)))
       throw new Error(`accepted risk ${show(l.trim())} is not { id: <GHSA-…, CVE-… or GO-…>, image: <name[:tag]@sha256:…>, expires: <YYYY-MM-DD>, reason: "…" }`);
-    // The entry stays in force through the end of its expiry date, so the 14-day cap is measured to that same instant.
+    // The entry stays in force through the end of its expiry date; the cap is whole calendar days (UTC) from today's date, so
+    // a date exactly 14 days out passes and 15 fails, matching the header.
+    const today = new Date(now);
+    const days = Math.round((Date.UTC(Number(m[3]!.slice(0, 4)), Number(m[3]!.slice(5, 7)) - 1, Number(m[3]!.slice(8, 10)))
+      - Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())) / 86_400_000);
+    if (days > 14) throw new Error(`accepted risk ${show(l.trim())}: expires at most 14 days ahead`);
     const until = Date.parse(m[3]!) + 86_400_000;
-    if (until - now > 14 * 86_400_000) throw new Error(`accepted risk ${show(l.trim())}: expires at most 14 days ahead`);
     (now < until ? entries : expired).push({ id: m[1]!, image: m[2]!, expires: m[3]! });
   }
   return { entries, expired };
@@ -320,13 +327,15 @@ export function ignored(image: PlannedImage, exceptions: Exception[], now = Date
   return { ignore, vulnerabilities, skipped };
 }
 
-function main(argv: string[]): number {
+export function main(argv: string[]): number {
   const local = new Map<string, string>(), dockerfiles: string[] = [], services: string[] = [];
   let exceptions: Exception[] = [], accepted: { entries: Accepted[]; expired: Accepted[] } = { entries: [], expired: [] };
+  let advisory = false;
   try {
     for (let i = 0; i < argv.length; i++) {
       if (argv[i] === "--") { dockerfiles.push(...argv.slice(i + 1)); break; }
-      if (argv[i] === "--local") {
+      if (argv[i] === "--advisory") advisory = true;
+      else if (argv[i] === "--local") {
         const m = /^([^=]+)=(.+)$/.exec(argv[++i] ?? "");
         if (!m || !NAMED.test(m[1]!) || !PATH.test(m[2]!)) throw new Error(`--local ${show(argv[i])} is not <name>=<Dockerfile>`);
         local.set(m[1]!, m[2]!);
@@ -353,8 +362,10 @@ function main(argv: string[]): number {
     console.log("::error::grype is not on PATH: the CI runner image (modules/ci/runner) needs rolling");
     return 1;
   }
-  let status = 0, n = 0;
-  for (const e of accepted.expired) { console.log(`::error::accepted risk ${e.id} in ${e.image} expired on ${e.expires} (.github/image-scan-accepted.yaml): renew it (after checking no release fixes it) or drop it`); status = 1; }
+  // A completed scan that found something (`findings`) and a scan that never ran (`failed`) are kept apart: --advisory lets
+  // findings through with exit 0, but a scan that did not run is a cannot-run failure in both modes.
+  let findings = false, failed = false, n = 0;
+  for (const e of accepted.expired) { console.log(`::error::accepted risk ${e.id} in ${e.image} expired on ${e.expires} (.github/image-scan-accepted.yaml): renew it (after checking no release fixes it) or drop it`); failed = true; }
   const scan = (label: string, target: string, { ignore = [], vulnerabilities = [], risks = [] }: { ignore?: string[]; vulnerabilities?: string[]; risks?: string[] }, ...extra: string[]) => {
     const config = join(cwd, `grype-${++n}.yaml`);
     writeFileSync(config, JSON.stringify({ ignore: [...ignore.map((path) => ({ package: { location: path } })), ...[...vulnerabilities, ...risks].map((vulnerability) => ({ vulnerability }))] }) + "\n");
@@ -367,7 +378,10 @@ function main(argv: string[]): number {
     const r = spawnSync("grype", [target, ...extra, "--only-fixed", "--fail-on", "high", "-c", config], { cwd, env, stdio: "inherit" });
     console.log(`::${token}::`);
     console.log("::endgroup::");
-    if (r.status !== 0) { console.log(`::error::${label}: fixable high or critical vulnerabilities, or the scan failed (exit ${r.status ?? r.signal})`); status = 1; }
+    // grype exit 2 is a completed scan with findings at or above --fail-on high; anything else non-zero (or a spawn
+    // failure) means the scan itself did not run: a bad database, a pull failure, a setup error.
+    if (r.status === 2) { console.log(`::error::${label}: fixable high or critical vulnerabilities`); findings = true; }
+    else if (r.status !== 0) { console.log(`::error::${label}: the scan did not run (exit ${r.status ?? r.error?.message ?? r.signal})`); failed = true; }
   };
   for (const d of p.dirs) scan(`directory ${d}`, `dir:${resolve(root, d)}`, {});
   for (const i of p.images) {
@@ -375,7 +389,7 @@ function main(argv: string[]): number {
     for (const s of skipped) console.log(`image ${i.ref}: ${s}`);
     scan(`image ${i.ref}`, `registry:${i.ref}`, { ignore, vulnerabilities, risks: acceptedFor(i.ref, accepted.entries) }, "--platform", "linux/amd64");
   }
-  return status;
+  return failed || (findings && !advisory) ? 1 : 0;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));
