@@ -1783,7 +1783,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const offer = offered && module && appliedOrganisation(module)?.read_only?.includes(module) ? { supported: offered.recommended, recommended: offered.recommended } : offered;
         // Signed in: the picker opens on what the token grants now, not on the recommended set.
         const held = which.client_id ? "" : which.account ? (status?.accounts?.find((a) => a.id === which.account)?.scope ?? "") : (status?.scope ?? "");
-        const granted = status?.state === "ok" && offer ? held.split(/[\s,]+/).filter((x) => x && x !== "offline_access" && offer.supported.includes(x)) : [];
+        // A targeted account opens on its own grant, whatever the primary's state.
+        const granted = (which.account || status?.state === "ok") && offer ? held.split(/[\s,]+/).filter((x) => x && x !== "offline_access" && offer.supported.includes(x)) : [];
         return {
           id,
           label: s.label,
@@ -3284,6 +3285,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           res.writeHead(302, { ...SECURITY_HEADERS, location: dialogOf(s.id, undefined, kept), "cache-control": "no-store" }).end();
           return;
         }
+        back = kept; // a start that fails retries on the same target
         const { url: signIn } = await auth.start(`${origin}${callback}`, picked ? url.searchParams.getAll("scope") : undefined, which);
         const state = kept && URL.canParse(signIn) ? new URL(signIn).searchParams.get("state") : null;
         if (state) {

@@ -215,11 +215,12 @@ export function workspaces(o: WorkspacesOptions) {
     },
     async start(redirectUri, scopes, target) {
       const primary = ws.primary();
-      // Reconnect a workspace (with its own app), add one (with the app made in it), or Connect alone: the primary, or the first
-      // workspace with the setup flow's app.
+      // Reconnect a workspace (with its own app), add one (with the app made in it), or Connect alone: the primary (or the first
+      // workspace) with the setup flow's app, which is the primary's (the bot's app, or one an organisation or the owner
+      // replaced it with), still bound to the primary's workspace.
       const account = target?.account ?? (target?.client_id ? undefined : primary);
       if (account && !ws.get(account)) throw new SignInError(`${account} isn't a connected Slack workspace`);
-      const client = target?.client_id ?? (account ? ws.get(account)!.client_id : o.clientId());
+      const client = target?.client_id ?? (target?.account ? ws.get(account!)!.client_id : o.clientId() || (account ? ws.get(account)!.client_id : ""));
       if (!client) throw new SignInError("Slack's app isn't set up: make it on the setup page (#/setup/slack) first");
       let landed: string | undefined;
       const flow = base(() => ({ id: client }), {
