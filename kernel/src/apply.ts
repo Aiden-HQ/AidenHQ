@@ -207,12 +207,12 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
       const src: Source = { repo: a.repo, branch: a.branch, sha: a.sha, ...(r.identifier ? { workspace: r.identifier } : {}) };
       // Read, checked and landed as one step, tried again after a transient failure: a land whose answer was lost is read again
       // and found on main.
-      const step = await retried("land", r.id, async (): Promise<Outcome | { landed: string }> => {
+      const step = await retried("land", r.id, async (): Promise<Outcome | { landed: string; already?: true }> => {
         const c = await codehost.read(src);
         // Already on main (a land whose answer was lost, or a restart before it was recorded): its diff against its own merge
         // base is empty by then, so the checks below can't be re-read; the approved commit itself is what landed, and main
         // (however far past it) is what the apply applies.
-        if (c.base === a.sha) return { landed: a.sha };
+        if (c.base === a.sha) return { landed: a.sha, already: true };
         // What lands is what the card showed: the same files, read again from git at the commit, never from the args alone.
         if ([...c.files].sort().join("\n") !== [...a.files].sort().join("\n")) return { ok: false, text: "Not applied: the commit no longer changes the files that were approved; it needs a new approval." };
         // And exactly what was reviewed: every text and the diff, not only the file names.
@@ -225,10 +225,12 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
         return { landed: a.sha };
       });
       if (!("landed" in step)) return step;
-      const { landed } = step;
+      const { landed, already } = step;
       // The mark is taken with the landing: an apply that already ran by the time this one is launched applied the commit
-      // too, and its generation is the outcome (an apply of a commit already applied adds none).
-      db.prepare("UPDATE applies SET landed = ?, mark = ? WHERE record = ?").run(landed, generations().reduce((m, g) => Math.max(m, g.n), 0), r.id);
+      // too, and its generation is the outcome (an apply of a commit already applied adds none). A commit found already on
+      // main may have been applied before this record saw it land (a lost answer, a restart): every generation counts then
+      // (only one containing the commit is ever the outcome).
+      db.prepare("UPDATE applies SET landed = ?, mark = ? WHERE record = ?").run(landed, already ? 0 : generations().reduce((m, g) => Math.max(m, g.n), 0), r.id);
       log("apply landed", { record: r.id, sha: landed });
       row = get(r.id)!;
     }
@@ -277,6 +279,8 @@ export function hostApply({ repo, stateDir, instanceDir, resolver, codehost, loc
     return new Promise<T>((resolve, reject) => {
       const req = http.request({ host: to.host, port: to.port, path: to.path, method: "POST", timeout: 180_000, headers: { host: new URL(url).host, authorization: `Bearer ${c.key}`, "content-type": "application/json", "content-length": data.length } }, (res) => {
         let text = "";
+        // A connection that drops mid-body ends neither in 'end' nor in the request's 'error': settled here, for the retry.
+        res.on("error", () => {}).on("close", () => { if (!res.complete) { resolver.forget(url); reject(new Error(`the code host's ${op} answer was cut off`)); } });
         res.setEncoding("utf8").on("data", (d) => { if (text.length < 4_000_000) text += d; }).on("end", () => {
           let j: any;
           try { j = JSON.parse(text); } catch { return reject(Object.assign(new Error(`the code host's ${op} answered ${res.statusCode} with no JSON`), { status: res.statusCode })); }

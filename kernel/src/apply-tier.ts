@@ -56,7 +56,8 @@ function instanceRefusals(s: any): string[] {
   const out: string[] = [];
   const keys = changedKeys(base, head);
   if (["product", "modules", "marketplaces", "release", "product_fork"].some((k) => keys.includes(k)) || !eq(grantOverrides(base), grantOverrides(head))) {
-    if (s.modulesError || !s.modules) out.push(`couldn't read the module changes${s.modulesError ? ` (${s.modulesError})` : ""}; try again`);
+    if (s.pinError) out.push(s.pinError);
+    else if (s.modulesError || !s.modules) out.push(`couldn't read the module changes${s.modulesError ? ` (${s.modulesError})` : ""}; try again`);
     try { marketplaceChanges(s.effective?.base ?? base, s.effective?.head ?? head); } catch (err: any) { out.push(`instance.yaml marketplaces: ${String(err.message ?? err).slice(0, 200)}`); }
     try { forkChanges(base, head); } catch (err: any) { out.push(`instance.yaml forks: ${String(err.message ?? err).slice(0, 200)}`); }
   }
@@ -135,8 +136,8 @@ export function routingDiff(baseText: string | undefined, headText: string | und
 /**
  * The module side of an apply (its authority lines, spec §5.7): when the product pin, the `modules:` list, a marketplace, a
  * release, a fork or an agent's grants override moves, each module's manifest on both sides (the loader reads them at the
- * product commits, which `product` must hold) and whether its code changed. { modulesError } when anything can't be read: the
- * apply is refused.
+ * product commits, which `product` must hold) and whether its code changed. { modulesError } when anything can't be read (the
+ * planner answers 503, to be filed again); { pinError } when a pin isn't a full commit (refused).
  */
 export function moduleTierState(baseText: string | undefined, headText: string | undefined, product: string) {
   if (baseText === undefined || headText === undefined) return {};
@@ -144,7 +145,7 @@ export function moduleTierState(baseText: string | undefined, headText: string |
     const [bi, hi] = [YAML.parse(baseText) ?? {}, YAML.parse(headText) ?? {}];
     if (["product", "modules", "marketplaces", "release", "product_fork"].every((k) => eq(bi[k], hi[k])) && eq(grantOverrides(bi), grantOverrides(hi))) return {};
     const [from, to] = [String(bi.product ?? ""), String(hi.product ?? "")];
-    if (![from, to].every((x) => /^[0-9a-f]{40}$/.test(x))) return { modulesError: "the product pin isn't a full commit on both sides" };
+    if (![from, to].every((x) => /^[0-9a-f]{40}$/.test(x))) return { pinError: "the product pin isn't a full commit on both sides" };
     // The official modules by folder tree id; third-party modules (marketplaces:) at their pinned shas. A release supplies
     // the official marketplace, read at its distro sha on both sides; a fork sits on top of what it resolves to.
     const fetch = { ...hostFetch(product), parse: (t: string) => YAML.parse(t) };
@@ -261,6 +262,11 @@ export class Refused extends Error {
   status = 422;
   type = "refused";
 }
+/** A plan that couldn't be made now (the module side unreadable): a 503, so a caller tries again rather than taking it as a no. */
+export class Unread extends Error {
+  status = 503;
+  type = "unavailable";
+}
 /** The largest diff a card shows: a bigger change is split, never shown in part. */
 export const DIFF_MAX = 60_000;
 /** The largest card details (the diff, the product commits, third-party code): the reviewer reads them whole. */
@@ -314,12 +320,18 @@ export function createApplyPlanner(h: {
     const [baseI, headI] = [c.texts.base["instance.yaml"], c.texts.head["instance.yaml"]];
     const bump = await productBump(productPin(baseI), productPin(headI), h.product);
     if (bump && "error" in bump) throw new Refused(bump.error);
+    // The updater's own release move, to exactly the instance.yaml its verification writes (which may drop the obsolete
+    // `aidenhq` marketplace entry: its only other change).
+    const releaseVerified = !eq(parse(baseI)?.release, parse(headI)?.release) && (await updaterMove(requester, baseI, headI));
     // A product pin move lands alone (the product it moves to compiles the instance on apply; nothing here can compile with it).
-    if (bump && (c.files.length !== 1 || changedKeys(parse(baseI), parse(headI)).some((k) => !["product", "release"].includes(k)))) throw new Refused("a product pin move lands alone: file the other changes in their own commit");
+    const alone = ["product", "release", ...(releaseVerified ? ["marketplaces"] : [])];
+    if (bump && (c.files.length !== 1 || changedKeys(parse(baseI), parse(headI)).some((k) => !alone.includes(k)))) throw new Refused("a product pin move lands alone: file the other changes in their own commit");
     // The module sides and the skill lines: whenever the change touches instance.yaml or any module folder. Skill lines come from
     // both sides compiled with the running product, so a product pin move (judged by the module authority diff) has none.
     const config = c.files.some((f) => f === "instance.yaml" || f === "apps.yaml" || f.startsWith("modules/") || f.startsWith("agents/"));
     const st = { ...(config ? h.modules(baseI, headI) : {}) } as ReturnType<typeof moduleTierState> & { remote?: string };
+    // The module side couldn't be read (a fetch that failed, a git read): no answer yet, never a refusal, so the caller files again.
+    if (st.modulesError) throw new Unread(`couldn't read the module changes (${st.modulesError}); try again`);
     // Both sides compiled: a head that doesn't compile is refused here, before it could land on main.
     const sides = config && !bump && h.skills ? await h.skills(c).catch((e: Error) => { throw new Refused(`it doesn't compile: ${String(e.message).split("\n")[0]!.slice(0, 300)}`); }) : undefined;
     const skills = sides ? skillLines(sides) : [];
@@ -329,7 +341,6 @@ export function createApplyPlanner(h: {
     const notes = h.notes?.(a.sha, requester, task);
     // The routing learning loop's commit: only instance.yaml's teams may move (the rules refuse anything else).
     if (notes && (c.files.length !== 1 || c.files[0] !== "instance.yaml" || changedKeys(parse(baseI), parse(headI)).some((k) => k !== "teams"))) throw new Refused("a routing change moves only instance.yaml's teams");
-    const releaseVerified = !eq(parse(baseI)?.release, parse(headI)?.release) && (await updaterMove(requester, baseI, headI));
     const { refusals, authority: modules } = applyParts({ files: c.files, base: c.texts.base, head: c.texts.head, pin: bump ? { forward: bump.forward, back: bump.back } : null, routingTune: Boolean(notes), releaseVerified, ...st });
     if (refusals.length) throw new Refused(refusals.join("; "));
     const authority = [...modules, ...skills];

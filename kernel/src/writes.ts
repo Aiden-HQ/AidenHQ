@@ -196,6 +196,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
     return new Promise((resolve, reject) => {
       const req = http.request({ host: to.host, port: to.port, path: to.path, method: "POST", timeout: 30_000, headers: { host: new URL(k.executor!.url).host, authorization: `Bearer ${key}`, "content-type": "application/json", "content-length": data.length } }, (res) => {
         let text = "";
+        // A connection that drops mid-body ends neither in 'end' nor in the request's 'error': settle it here, or the call hangs.
+        res.on("error", () => {}).on("close", () => { if (!res.complete) reject(fail(502, "bad_executor", `${k.module}'s ${op} answer was cut off`)); });
         res.setEncoding("utf8").on("data", (c) => { if (text.length < PLAN_MAX) text += c; }).on("end", () => {
           let j: any;
           try { j = JSON.parse(text); } catch { return reject(fail(502, "bad_executor", `${k.module}'s ${op} answered ${res.statusCode} with no JSON`)); }
@@ -507,6 +509,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
       return void log("approved write waits to run", { record: id, tries: n, err: why });
     }
     runRetries.delete(id);
+    // Autonomy read again right before the claim: the owner may have tightened it while the task read or the plan was awaited.
+    if (!(await revalidate(pre))) return;
     if (!records.claim(id)) return;
     const r = records.get(id)!;
     try {
@@ -793,12 +797,16 @@ export function createWrites({ records, registry, connections, secret, resolver,
     /**
      * Claimed records with no outcome (a kernel restart, or a module about to be removed): its executor's status decides them;
      * running ones are left to report, anything else is unknown (never replayed). With `modules`, only theirs, and their open
-     * records are cancelled. `before` (a restart's, main.ts: run once the previous kernel has exited): only records claimed
-     * before this kernel started, the previous one's; never one this process is executing. Returns one line per record it
+     * records are cancelled. `before` (a restart's, main.ts: run once the previous kernel has exited, then every few minutes):
+     * a record only its own process could settle (a connection tool, a native or in-process kind) only when claimed before this
+     * kernel started, the previous one's; an external executor's claim this kernel made too, once a minute old, since that
+     * executor may have died with its outcome unsent. Never one this process is executing. Returns one line per record it
      * couldn't resolve.
      */
     async reconcile(modules?: string[], before?: string): Promise<string[]> {
-      const claimed = (modules ? records.ofModules(modules, ["claimed"]) : records.list(["claimed"], 1000)).filter((r) => !executing.has(r.id) && (!before || r.updated_at < before));
+      const asks = (r: Rec) => { const k = registry()[r.kind]; return r.kind !== CONN_TOOL && !native[r.kind] && Boolean(k?.executor) && !inProcess(k); };
+      const minuteAgo = new Date(Date.now() - 60_000).toISOString();
+      const claimed = (modules ? records.ofModules(modules, ["claimed"]) : records.list(["claimed"], 1000)).filter((r) => !executing.has(r.id) && (!before || r.updated_at < before || (asks(r) && r.updated_at < minuteAgo)));
       const unresolved: string[] = [];
       for (const r of claimed) {
         // A record an upgrade found already claimed (a merge queue still running) is never handed execute again, so its task's
@@ -813,13 +821,14 @@ export function createWrites({ records, registry, connections, secret, resolver,
         });
         if (!modules && resume.includes(r.kind) && native[r.kind]) { void execute(r, undefined); continue; }
         const k = registry()[r.kind];
-        // An executor whose status can't be read now (still starting after the restart): asked again on the next reconcile, for
-        // an hour after this kernel started, then unknown.
+        // An executor whose status can't be read now (still starting after a restart or a redeploy): asked again on the next
+        // reconcile, for an hour after this kernel started or the record was claimed (the later), then unknown.
+        if (executing.has(r.id)) continue;
         let unread = false;
         const s = r.kind === CONN_TOOL || !k?.executor || inProcess(k) ? undefined : await call(k, "status", { id: r.id, idempotency_key: r.id }).catch((e) => { unread = transient(e); return undefined; });
         if (s?.state === "done" || s?.state === "failed") outcomeOf(r.id, s.state === "done", String(s.text ?? s.state), s.objects);
         else if (s?.state === "running" && !modules) continue;
-        else if (unread && before && Date.now() - Date.parse(before) < 3_600_000) continue;
+        else if (unread && before && Date.now() - Math.max(Date.parse(before), Date.parse(r.updated_at)) < 3_600_000) continue;
         else if (records.close(r.id, "unknown", "unknown: it was claimed and its outcome never came back; it is not run again")) unresolved.push(`${r.id} ${r.kind} unknown`);
       }
       for (const r of modules ? records.ofModules(modules, ["review", "owner", "approved"]) : []) records.close(r.id, "cancelled", "cancelled: its module was removed");

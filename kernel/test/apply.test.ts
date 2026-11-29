@@ -122,7 +122,7 @@ test("an apply is done by the first good generation whose instance contains its 
   const h = fakeHost();
   h.codehost.read = async () => ({ files: [], texts: { base: {}, head: {} }, diff: "", base: SHA, main: F });
   h.history = { [F]: [SHA], [R]: [SHA] };
-  h.gens.push({ n: 2, instance: F, health: "good" }); // before the mark: an apply that ran before this record's
+  h.gens.push({ n: 2, instance: "b".repeat(40), health: "good" }); // an apply of a main from before the commit
   const records = openRecords(dbFile());
   const done = createApply({ db: records.db, ...h, pollMs: 5 }).execute(claimed(records));
   await until(() => h.launches.length === 1);
@@ -141,6 +141,16 @@ test("an apply is done by the first good generation whose instance contains its 
   assert.equal(o.ok, true, o.text);
   assert.match(o.text, /generation 5 runs the instance's main at `fffffffff`, which contains `ddddddddd`/);
   assert.equal(h.launches.length, 1);
+  // Found already on main and already applied (its land's answer was lost, and a queued apply ran main meanwhile): that
+  // generation is the outcome, though it came before this record recorded the landing (its own apply adds none).
+  const h2 = fakeHost();
+  h2.codehost.read = async () => ({ files: [], texts: { base: {}, head: {} }, diff: "", base: SHA, main: F });
+  h2.history = { [F]: [SHA] };
+  h2.gens.push({ n: 2, instance: F, health: "good" });
+  const r2 = openRecords(dbFile());
+  const o2 = await createApply({ db: r2.db, ...h2, pollMs: 5 }).execute(claimed(r2));
+  assert.equal(o2.ok, true, o2.text);
+  assert.match(o2.text, /generation 2 runs/);
 });
 
 test("a failed apply marks the record failed, though the auto-revert left the host healthy", async () => {

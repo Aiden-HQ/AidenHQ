@@ -539,12 +539,17 @@ export function pinTo(d: Pick<Deps, "base" | "fetch" | "inst">, name: string, sh
   const instance = (YAML.parse(text) ?? {}) as Dict;
   const cur = followed(text);
   if (!cur) return "this instance pins its product by hand: left as it is";
+  // Written only over the instance.yaml it was computed from: a push to main in between is never reverted.
+  const over = (clone: string, t: string) => {
+    if (readFileSync(join(clone, "instance.yaml"), "utf8") !== text) throw new Error("instance.yaml moved on main while the installer read it; run it again");
+    writeFileSync(join(clone, "instance.yaml"), t);
+  };
   if (compareRelease(name, cur.name) < 0) throw new Refused(`this server runs ${cur.name}, newer than ${name}: downgrades are refused`);
   if (compareRelease(name, cur.name) === 0) {
     // A repair of an instance from before 2026-11-18: its obsolete `aidenhq` marketplace entry goes, alone in its commit.
     if (!(Array.isArray(instance.marketplaces) ? instance.marketplaces : []).some((m) => isMap(m) && m.name === OFFICIAL)) return `already on ${name}`;
     const dropped = dropOfficial(YAML.parseDocument(text));
-    commitOn(d.inst, "main", `update: AidenHQ ${name}: the official modules are the product's own (the installer)`, (clone) => writeFileSync(join(clone, "instance.yaml"), dropped));
+    commitOn(d.inst, "main", `update: AidenHQ ${name}: the official modules are the product's own (the installer)`, (clone) => over(clone, dropped));
     return `already on ${name}; instance.yaml now pins it without the obsolete ${OFFICIAL} marketplace entry`;
   }
   const distro = repoAt(at(d, DISTRO, sha), d.fetch);
@@ -552,7 +557,7 @@ export function pinTo(d: Pick<Deps, "base" | "fetch" | "inst">, name: string, sh
   if (file.kernel !== product) throw new Refused(`${name}'s kernel is ${String(file.kernel).slice(0, 12)}, but this checkout is at ${product.slice(0, 12)}`);
   const next = pinText(text, file, name, sha);
   resolveRelease(file, (YAML.parse(next) ?? {}) as Dict);
-  commitOn(d.inst, "main", `update: AidenHQ ${name} (the installer, from ${cur.name})`, (clone) => writeFileSync(join(clone, "instance.yaml"), next));
+  commitOn(d.inst, "main", `update: AidenHQ ${name} (the installer, from ${cur.name})`, (clone) => over(clone, next));
   return `instance.yaml now pins ${name} (from ${cur.name})`;
 }
 
