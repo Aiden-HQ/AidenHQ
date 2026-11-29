@@ -24,10 +24,11 @@
 //   A restore into a scanned status is re-parked at once from the task's own event (wakes.ts event → settleOne), the settle
 //   tick only as a backstop. A hold the loop left is released once, when that is safe.
 // - early ends: a wait is made due now (its own wake, re-dated, so it still starts the one job that ends it) when what it waits
-//   for happens after it was recorded: a task its `on` names by identifier closes (done, cancelled or gone), or a PR or commit
-//   its `on` names is deployed (a good generation carries it: `pr.deployed`, `deploy.applied`), read each settle pass from the
-//   fact log; and an agent's own wait when the owner moves its task to todo on the board (reopened). A ref that resolves to
-//   nothing, or an event from before the wait, changes nothing: the wait keeps its time.
+//   for is recorded after it: a task its `on` names by identifier closes (done or cancelled), or a PR or commit its `on` names
+//   is deployed (a good generation carries it: `pr.deployed`, `deploy.applied`), read each settle pass from the fact log; and
+//   when the owner moves its task to todo on the board (reopened). Only an agent's own wait (agent_wait): one on the owner's or
+//   the delegator's answer ends only at that answer. A ref that resolves to nothing, or an event recorded before the wait,
+//   changes nothing: the wait keeps its time.
 import type { Api } from "./channels.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { inTx, iso, type Log } from "./factlog.ts";
@@ -324,11 +325,11 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
   /** A task's wait still to come (open, not yet due) and the fact that recorded it, or nothing. */
   const waitOf = (task: string) => {
     const w = q("SELECT key, task, agent, cause FROM wakes WHERE task = ? AND state = 'open' AND key LIKE 'wait:%' AND until IS NOT NULL ORDER BY at DESC LIMIT 1").get(task) as OpenWait | undefined;
-    const f = w && (q("SELECT at, data FROM facts WHERE subject = ? AND type = 'work.waiting' ORDER BY seq DESC LIMIT 1").get(`wait:${task}`) as { at: string; data: string } | undefined);
+    const f = w && (q("SELECT seq, data FROM facts WHERE subject = ? AND type = 'work.waiting' ORDER BY seq DESC LIMIT 1").get(`wait:${task}`) as { seq: number; data: string } | undefined);
     if (!w || !f) return undefined;
     let data: { reason?: unknown; on?: unknown } = {};
     try { data = JSON.parse(f.data) as typeof data; } catch { /* a wait with no readable words: its time still stands */ }
-    return { w, at: f.at, reason: String(data.reason ?? ""), on: typeof data.on === "string" ? data.on : "" };
+    return { w, seq: f.seq, reason: String(data.reason ?? ""), on: typeof data.on === "string" ? data.on : "" };
   };
   /** The wait's own wake, due now (`why` leads its cause, which dispatch shows the agent): the job it starts ends the wait. */
   const due = (w: OpenWait, why: string) => {
@@ -336,29 +337,29 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     wakes.open({ key: `wait:${w.task}:${t}:due`, task: w.task, agent: w.agent, cause: `wait: ${why}. You waited: ${w.cause.replace(/^wait:\s*/, "")}`.slice(0, 300), at: t, replaces: `wait:${w.task}:`, author: "kernel" });
     log("task wait due", { task: w.task, why });
   };
-  /** What happened, after `since`, to something `on` names (see TASK_REF..SHA_REF), as one line; undefined when nothing did. */
-  function happened(task: string, on: string, since: string): string | undefined {
+  /**
+   * What happened to something `on` names (see TASK_REF..SHA_REF), recorded after fact `since` (the wait's own: what the kernel
+   * learnt after the wait, whatever time the event carries, e.g. a generation's start), as one line; undefined when nothing did.
+   */
+  function happened(task: string, on: string, since: number): string | undefined {
     for (const ident of new Set(on.match(TASK_REF) ?? [])) {
       const id = (q("SELECT task FROM task_facts_seen WHERE identifier = ?").get(ident) as { task: string } | undefined)?.task;
       if (!id || id === task) continue;
-      const s = q("SELECT json_extract(data, '$.to') AS to_, at FROM facts WHERE subject = ? AND type = 'task.status_changed' ORDER BY seq DESC LIMIT 1").get(`task:${id}`) as { to_?: string; at: string } | undefined;
-      if (s && CLOSED.has(String(s.to_)) && s.at > since) return `${ident} closed (${s.to_})`;
+      const s = q("SELECT json_extract(data, '$.to') AS to_, seq FROM facts WHERE subject = ? AND type = 'task.status_changed' ORDER BY seq DESC LIMIT 1").get(`task:${id}`) as { to_?: string; seq: number } | undefined;
+      if (s && CLOSED.has(String(s.to_)) && s.seq > since) return `${ident} closed (${s.to_})`;
     }
-    const prs = new Set([...on.matchAll(PR_REF)].map((m) => `pr:${m[1]}/${m[2]}#${m[3]}`.toLowerCase()));
-    for (const m of on.matchAll(BARE_PR)) prs.add(`pr:%#${m[1]}`);
-    const live = (pattern: string) => q("SELECT subject, json_extract(data, '$.generation') AS g FROM facts WHERE type = 'pr.deployed' AND at > ? AND lower(subject) LIKE ? ORDER BY seq LIMIT 1").get(since, pattern) as { subject: string; g: unknown } | undefined;
-    for (const p of prs) {
-      const d = live(p);
-      if (d) return `${d.subject.slice(3)} is deployed (generation ${String(d.g)})`;
-    }
-    const after = new Date(Date.parse(since) - MERGE_WINDOW).toISOString();
+    // Deploy facts are the product repo's alone (generations.ts), so a bare #12 can only mean its PR 12.
+    const deployed = (where: string, arg: string) => q(`SELECT subject, json_extract(data, '$.generation') AS g FROM facts WHERE type = 'pr.deployed' AND seq > ? AND ${where} ORDER BY seq LIMIT 1`).get(since, arg) as { subject: string; g: unknown } | undefined;
+    const prs = [...[...on.matchAll(PR_REF)].map((m) => deployed("lower(subject) = ?", `pr:${m[1]}/${m[2]}#${m[3]}`.toLowerCase())), ...[...on.matchAll(BARE_PR)].map((m) => deployed("subject LIKE ?", `pr:%#${m[1]}`))];
+    const d = prs.find(Boolean);
+    if (d) return `${d.subject.slice(3)} is deployed (generation ${String(d.g)})`;
+    const after = new Date(now() - MERGE_WINDOW).toISOString();
     for (const sha of new Set(on.match(SHA_REF) ?? [])) {
-      if (!/\d/.test(sha) || !/[a-f]/.test(sha)) continue;
       for (const m of q("SELECT subject FROM facts WHERE type = 'pr.merged' AND at > ? AND json_extract(data, '$.sha') LIKE ?").all(after, `${sha}%`) as { subject: string }[]) {
-        const d = live(m.subject.toLowerCase());
+        const d = deployed("lower(subject) = ?", m.subject.toLowerCase());
         if (d) return `${sha} (${d.subject.slice(3)}) is deployed (generation ${String(d.g)})`;
       }
-      const g = q("SELECT json_extract(data, '$.generation') AS g FROM facts WHERE type = 'deploy.applied' AND version = 'good' AND at > ? AND json_extract(data, '$.product') LIKE ? ORDER BY seq LIMIT 1").get(since, `${sha}%`) as { g: unknown } | undefined;
+      const g = q("SELECT json_extract(data, '$.generation') AS g FROM facts WHERE type = 'deploy.applied' AND version = 'good' AND seq > ? AND json_extract(data, '$.product') LIKE ? ORDER BY seq LIMIT 1").get(since, `${sha}%`) as { g: unknown } | undefined;
       if (g) return `generation ${String(g.g)} is deployed at ${sha}`;
     }
     return undefined;
@@ -368,7 +369,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     for (const { task } of q("SELECT DISTINCT task FROM wakes WHERE state = 'open' AND key LIKE 'wait:%' AND until IS NOT NULL").all() as { task: string }[]) {
       try {
         const x = waitOf(task);
-        const why = x?.on ? happened(task, x.on, x.at) : undefined;
+        const why = x?.reason === "agent_wait" && x.on ? happened(task, x.on, x.seq) : undefined;
         if (x && why) due(x.w, why);
       } catch (e) { log("task wait early end failed", { task, err: (e as Error).message }); }
     }
