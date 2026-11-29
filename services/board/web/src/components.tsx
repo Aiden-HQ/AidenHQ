@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { ConnectButton } from "./Connect";
 import { BUCKETS, BUCKET_NAMES, type Assignee, type Board, type Bucket, type Card, type CrewMember, type CrewState, type PlanItem, type SignInStatus, type Working } from "./types";
 import { AssignTrigger, assignable } from "./AssignTrigger";
-import { Face, faceProps, type FaceState } from "./ui";
+import { Banner, Button, Face, faceProps, type FaceState } from "./ui";
 import { TaskState } from "./ui/TaskState";
 import { SOURCE_NAMES, addDays, agentShort, ago, dayDate, elapsed, matches, shortDate, shortName, snoozeOptions, todayIn, untilLabel, clockOpts, stampOpts } from "./util";
 
@@ -587,4 +587,13 @@ export function PoweredBy() {
       </a>
     </p>
   );
+}
+
+/**
+ * A deploy landed while this tab was open: one quiet line with the reload, instead of a reload under the owner. A settings
+ * card's edit lives only in React state until Save, and a reload would drop it (a composer's draft is kept in localStorage).
+ * The tab keeps working on its booted build until the owner reloads.
+ */
+export function NewBuildBanner() {
+  return <Banner action={<Button onClick={() => location.reload()}>Reload</Button>}>A new version of the board is ready.</Banner>;
 }

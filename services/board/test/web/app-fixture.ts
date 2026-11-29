@@ -40,7 +40,7 @@ export type Sent = { path: string; method: string; body: unknown };
 export const answer = (body: unknown, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
 
 /** Mounts the board at `hash`; `routes` answers first (return undefined to fall through to the defaults). */
-export async function mountApp(hash: string, routes: (path: string, method: string, body: unknown) => unknown = () => undefined) {
+export async function mountApp(hash: string, routes: (path: string, method: string, body: unknown) => unknown = () => undefined, props: { updateIn?: string | null } = {}) {
   location.hash = hash;
   const sent: Sent[] = [];
   stubGlobal(
@@ -73,7 +73,7 @@ export async function mountApp(hash: string, routes: (path: string, method: stri
   const el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
-  await act(async () => root!.render(createElement(App)));
+  await act(async () => root!.render(createElement(App, props as never)));
   await settle();
   return { el, sent };
 }

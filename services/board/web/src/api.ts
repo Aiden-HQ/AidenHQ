@@ -233,6 +233,8 @@ export interface Session {
   signInConnect?: boolean;
   /** The kernel's admin listener: sign-in and your password. */
   adminUrl?: string | null;
+  /** The server's web build id (build.ts): a tab compares it with the build it booted with and reloads when it changed. */
+  build?: string;
 }
 
 export interface Account {
