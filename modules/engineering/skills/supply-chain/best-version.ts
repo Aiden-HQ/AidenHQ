@@ -336,11 +336,14 @@ export async function bestVersion(kind: string, name: string, { minDays = 7, now
   const ok = all.filter((v) => now - Date.parse(v.published) >= minDays * DAY).sort((a, b) => order(b.version, a.version));
   // A listed security exception wins only while it is newer than what the 7-day rule allows.
   const pkg = kind === "docker" ? name.replace(/:[^:/]*$/, "") : name;
-  const listed = exceptions.find((e) => !e.owner && e.package === pkg && (e.ecosystem || "npm") === exceptionKind(kind) && (!ok.length || order(e.version!, ok[0]!.version) > 0));
-  if (listed) {
-    const v = all.find((x) => x.version === listed.version) || { version: listed.version!, published: new Date(now).toISOString() };
-    return finish(v, `security exception ${listed.advisory} (listed in the exceptions file)`);
-  }
+  // An exception that names a digest or sha covers only that exact image: a later rebuild of the same tag is not it.
+  const scopedFor = (e: Exception, v: VersionInfo) => (e.digest === undefined || e.digest === v.digest) && (e.sha === undefined || e.sha === v.sha);
+  // An unscoped exception keeps covering its version even when the registry no longer lists it.
+  const listed = exceptions
+    .filter((e) => !e.owner && e.package === pkg && (e.ecosystem || "npm") === exceptionKind(kind) && (!ok.length || order(e.version!, ok[0]!.version) > 0))
+    .map((e) => ({ e, v: all.find((x) => x.version === e.version && scopedFor(e, x)) }))
+    .find(({ e, v }) => v || (e.digest === undefined && e.sha === undefined));
+  if (listed) return finish(listed.v || { version: listed.e.version!, published: new Date(now).toISOString() }, `security exception ${listed.e.advisory} (listed in the exceptions file)`);
   if (!ok.length) throw new Error(`${kind} ${name}: no version is ${minDays} days old`);
   const vuln = await osvFix(kind, name, ok[0]!.version);
   const ids = (l: string[]) => l.slice(0, 5).join(", ") + (l.length > 5 ? ` and ${l.length - 5} more` : "");
