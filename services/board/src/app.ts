@@ -2683,27 +2683,42 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const holder = issue.assigneeAgentId ?? (issue.assigneeUserId ? "me" : null);
         const handOff = update.assignee !== undefined && update.assignee !== holder;
         if (handOff && closedIssue(issue)) throw new HttpError(409, "a finished task can't be reassigned");
-        if (update.note !== undefined && (!handOff || update.assignee === "me")) throw new HttpError(400, "a note goes with a task handed to an agent");
+        // A hand-off whose move landed but whose later steps failed leaves a marker: the retry sees the new holder (so it is no
+        // longer a hand-off) and finishes the stop and note the first answer named.
+        const pendingKey = `handoff:${issue.id}`;
+        const pending = (() => {
+          try {
+            const p = JSON.parse(store.meta(pendingKey) ?? "null") as { to?: string; outgoing?: string | null; note?: string | null } | null;
+            return p && typeof p.to === "string" ? { to: p.to, outgoing: p.outgoing ?? null, note: p.note ?? null } : undefined;
+          } catch { return undefined; }
+        })();
+        const resume = !handOff && !closedIssue(issue) && update.assignee !== undefined && pending?.to === update.assignee && holder === update.assignee ? pending : undefined;
+        if (update.note !== undefined && !resume && (!handOff || update.assignee === "me")) throw new HttpError(400, "a note goes with a task handed to an agent");
         const patch = paperclipUpdate(issue, update, ctx);
         // The kernel's wake scan files "handed to you" only for a todo (or in-progress) task: a parked one starts when handed over.
         // A task still blocked by an open dependency stays blocked: the kernel's unblock path wakes its new holder when that closes.
         const open = (issue.blockedBy ?? []).some((b) => !["done", "cancelled"].includes(b.status));
         if (handOff && update.assignee !== "me" && ["backlog", "blocked", "in_review"].includes(issue.status) && !open) patch.status ??= "todo";
+        // Written before the move: if the move or a later step fails, the retry can finish the hand-off instead of taking it for
+        // a no-op (the assignee it asks for is the one the failed attempt already made).
+        if (handOff) store.setMeta(pendingKey, JSON.stringify({ to: update.assignee, outgoing: issue.assigneeAgentId, note: update.note ?? null }));
         if (Object.keys(patch).length) await pc.updateIssue(issue.id, patch);
         log.info({ issue: issue.identifier, fields: Object.keys(patch) }, "task updated");
-        if (handOff) {
+        const handoff = handOff ? { to: String(update.assignee), outgoing: issue.assigneeAgentId, note: update.note ?? null } : resume;
+        if (handoff) {
           // Back to the owner: on top of Today.
-          if (update.assignee === "me") store.move(issue.id, "today", "top");
+          if (handoff.to === "me") store.move(issue.id, "today", "top");
           // The run of the agent that held it ends (after the move, so the kernel's "stopped" note is refused for it and never
           // reaches the new holder); the new agent's own wake is filed by the kernel's scan once that run has ended. The move is
           // already made when a later step fails, so the answer says so.
           const after = async (what: string, step: () => Promise<unknown>) => step().catch((e: Error) => { throw new HttpError(502, `${issue.identifier} did change hands, but ${what} failed (${e.message})`); });
           // Scoped to the outgoing agent: a job the new holder was admitted into between the move and this request stays.
-          const outgoing = issue.assigneeAgentId;
+          const outgoing = handoff.outgoing;
           if (outgoing) await after("stopping the previous run", () => work.stop({ task: issue.id, agent: outgoing }, stopper()));
           // The owner's words to the new agent, as a comment after the hand-off: they wake it through the usual comment wake.
-          if (update.note) await after("posting your note", () => pc.addComment(issue.id, displayText(update.note!), true));
-          log.info({ issue: issue.identifier, to: update.assignee, note: Boolean(update.note) }, "task handed over");
+          if (handoff.note) await after("posting your note", () => pc.addComment(issue.id, displayText(handoff.note!), true));
+          store.delMeta(pendingKey);
+          log.info({ issue: issue.identifier, to: handoff.to, note: Boolean(handoff.note), resumed: Boolean(resume) }, "task handed over");
         }
         // Done or cancelled closes the crew's open parts too, except one an agent is busy with or one waiting on its own trigger.
         if ((update.status === "done" || update.status === "cancelled") && issue.assigneeUserId === ctx.me) {

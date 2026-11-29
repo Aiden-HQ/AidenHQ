@@ -495,19 +495,21 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     // owner rather than passing the words silently. On a closed task only the owner's own word is filed: an agent's or a
     // module's comment there (a grader's verdict on the task it just closed) needs no run and must not reach the owner.
     const stillClosed = closed(issue.status);
-    // A task still blocked by an open dependency runs when that closes (the unblock path files its own wake). The owner's own
+    const status = String(issue.status ?? "");
+    // A task in `blocked` with an open dependency runs when that closes (the unblock path files its own wake). The owner's own
     // word, such as a hand-off note, stays on the task without a wake now: the unblock's run reads it as their newest words. A
     // notice (a sub-task's question relayed by the kernel) still wakes: it is what tells the delegator the sub-task is stuck.
-    const heldOpen = (issue.blockedBy ?? []).some((b) => b.status !== "done" && b.status !== "cancelled");
+    // Only a `blocked` task is held: a todo (or in-progress) task with an open blocker is the owner's or an agent's move, which
+    // the unblock path never releases (`unblock` returns for a task that is not blocked), so holding it would strand it.
+    const held = status === "blocked" && (issue.blockedBy ?? []).some((b) => b.status !== "done" && b.status !== "cancelled");
     let commentFiled = false;
     for (const c of all) {
       if (c.deletedAt || c.authorAgentId === agent || SELF_TAG.test(c.body ?? "")) continue;
       if (stillClosed && !ownerWord(c)) continue;
-      if (heldOpen && ownerWord(c)) continue;
+      if (held && ownerWord(c)) continue;
       if (ms(c.createdAt) <= boundary && !(reopenedHere && ownerWord(c) && ms(c.createdAt) > finishedAt)) continue;
       commentFiled = insert(`comment:${c.id}`, issue.id, agent, "comment", ms(c.createdAt) || now(), null, c.authorAgentId ? `agent:${keyOf(c.authorAgentId)}` : c.authorUserId ? `account:${c.authorUserId}` : "unknown") || commentFiled;
     }
-    const status = String(issue.status ?? "");
     // Handed to this agent since the scan last saw the task (from the owner, say, while nobody polled it): a wake, even if an
     // earlier job ran on it, and also on a task already in progress.
     const handed = seen !== undefined && (seen.agent ?? null) !== agent;
@@ -525,9 +527,7 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     // A reply already has a wake (another scan filed it while this one read an older cursor): its run is that comment's, not a
     // second status wake for the same move. A chat that went done -> todo is exactly the reopen that reply caused.
     const replyWake = chat && prev?.status === "done" && status === "todo" && Boolean(q("SELECT 1 FROM wakes WHERE task = ? AND key LIKE 'comment:%' AND state IN ('open', 'claimed')").get(issue.id));
-    // A task with an open dependency waits for its unblock path, whatever moved it here (a hand-off leaves it a blocked task,
-    // and its note above was not a run): no status wake starts it early either.
-    const fileable = !heldOpen && !armedWait && !reopenedHere && !(chat && commentFiled) && !replyWake && (status === "todo" || (handed && status === "in_progress")) && (reopened || moved);
+    const fileable = !armedWait && !reopenedHere && !(chat && commentFiled) && !replyWake && (status === "todo" || (handed && status === "in_progress")) && (reopened || moved);
     // A move made while a job runs is filed once that job ends: until then the cursor keeps what it last saw (`deferred`).
     const deferred = fileable && Boolean(liveJob(issue.id));
     if (fileable && !deferred) {

@@ -1323,3 +1323,19 @@ test("an owner's note on a task blocked by an open dependency files no wake; its
   assert.equal(w.issues.t1.status, "todo");
   assert.match(w.rows("t1").join("\n"), /^unblocked:t1:b1:done open$/m);
 });
+
+test("a todo task with an open blocker still files the move's wake, so it is never stranded", async () => {
+  const w = world();
+  const b = (id, status) => ({ id, identifier: `WOR-${id}`, status });
+  w.issue("b1", { status: "in_progress", assigneeAgentId: OTHER });
+  w.issue("t1", { status: "in_progress", blockedBy: [b("b1", "in_progress")] });
+  await w.wakes.poll();
+  w.tick();
+  // The owner (or an agent) moves it to todo: only a task in `blocked` waits for its unblock path, which never releases a
+  // task that is not blocked, so the move must file its wake as it did before.
+  Object.assign(w.issues.t1, { status: "todo", updatedAt: iso(w.tick()) });
+  await w.wakes.event({ issueId: "t1" });
+  await w.wakes.poll();
+  assert.match(w.rows("t1").join("\n"), /^issue:t1:.* open$/m, "the move's wake is filed");
+  assert.deepEqual(w.wakes.claim("dispatch").filter((x) => x.task === "t1").map((x) => x.cause), ["status"]);
+});

@@ -10,9 +10,10 @@ import { Store } from "../src/store.js";
 
 const R = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const P = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const TASK = "11111111-1111-4111-8111-111111111111";
 const calls: string[] = [];
 let issue: Issue;
-const fresh = (over: Partial<Issue> = {}): Issue => ({ id: "11111111-1111-4111-8111-111111111111", identifier: "WOR-1", title: "Plan the offsite", description: "", status: "todo", priority: "medium", assigneeUserId: null, assigneeAgentId: R, assigneeAdapterOverrides: null, labels: [], createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z", ...over }) as Issue;
+const fresh = (over: Partial<Issue> = {}): Issue => ({ id: TASK, identifier: "WOR-1", title: "Plan the offsite", description: "", status: "todo", priority: "medium", assigneeUserId: null, assigneeAgentId: R, assigneeAdapterOverrides: null, labels: [], createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z", ...over }) as Issue;
 const agent = (id: string, name: string, title: string) => ({ id, name, title, status: "idle", metadata: { setupKey: `aidenhq:${name}`, tier: "local" } });
 const pc = new Proxy(
   {
@@ -28,7 +29,8 @@ const pc = new Proxy(
 ) as unknown as Paperclip;
 
 describe("PATCH /api/issues/:ref with an assignee", () => {
-  const work = { job: async () => null, task: async () => [], agent: async () => [], activity: async () => ({ running: [], recent: [], queued: [], parked: [], failing: [] }), stop: async (what: object, account: string) => (calls.push(`stop ${JSON.stringify(what)} by ${account}`), []) };
+  let stopFails = false;
+  const work = { job: async () => null, task: async () => [], agent: async () => [], activity: async () => ({ running: [], recent: [], queued: [], parked: [], failing: [] }), stop: async (what: object, account: string) => (calls.push(`stop ${JSON.stringify(what)} by ${account}`), stopFails ? Promise.reject(new Error("kernel down")) : []) };
   const store = new Store(":memory:");
   const app = createApp({ work, paperclip: pc, store, log: pino({ level: process.env.LOUD ? "error" : "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }) });
   let port = 0;
@@ -39,6 +41,8 @@ describe("PATCH /api/issues/:ref with an assignee", () => {
   afterAll(() => app.close());
   beforeEach(() => {
     calls.length = 0;
+    stopFails = false;
+    store.delMeta(`handoff:${TASK}`);
     issue = fresh();
   });
   const patch = (body: unknown) =>
@@ -70,6 +74,17 @@ describe("PATCH /api/issues/:ref with an assignee", () => {
     issue = fresh({ assigneeAgentId: null, assigneeUserId: "me", status: "backlog" });
     expect((await patch({ assignee: P })).status).toBe(200);
     expect(calls).toEqual([`patch ${JSON.stringify({ assigneeAgentId: P, assigneeUserId: null, assigneeAdapterOverrides: null, status: "todo" })}`]);
+  });
+
+  it("a hand-off whose stop failed finishes on the retry", async () => {
+    stopFails = true;
+    expect((await patch({ assignee: P, note: "Start with the venue shortlist" })).status).toBe(502);
+    expect(calls).toEqual([`patch ${JSON.stringify({ assigneeAgentId: P, assigneeUserId: null, assigneeAdapterOverrides: null })}`, `stop ${JSON.stringify({ task: issue.id, agent: R })} by owner`]);
+    stopFails = false;
+    calls.length = 0;
+    expect((await patch({ assignee: P, note: "Start with the venue shortlist" })).status).toBe(200);
+    // The move is idempotent; the retry, which no longer looks like a hand-off, still stops the outgoing run and posts the note.
+    expect(calls).toEqual([`patch ${JSON.stringify({ assigneeAgentId: P, assigneeUserId: null, assigneeAdapterOverrides: null })}`, `stop ${JSON.stringify({ task: issue.id, agent: R })} by owner`, "comment as owner: Start with the venue shortlist"]);
   });
 
   it("refuses a finished task, a note to the owner and a note without a hand-off", async () => {
