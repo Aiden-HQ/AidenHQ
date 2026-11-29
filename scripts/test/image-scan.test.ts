@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse } from "yaml";
-import { bases, ignored, plan } from "../supply-chain/image-scan.ts";
+import { bases, ignored, meets, plan, readExceptions } from "../supply-chain/image-scan.ts";
 
 const root = join(import.meta.dirname, "../..");
 // The product's CI: its `find` step selects the service images a module.yaml-only change re-pins (an app repo's template has
@@ -142,4 +142,19 @@ test("the image-scan reader passes grype digest-pinned references only, and refu
     ["FROM 0\n", /pinned by digest/], // FROM never takes a stage index: an image named 0
     ["RUN id\n", /before the first FROM/],
   ]) assert.throws(() => bases(bad), why, bad);
+});
+
+test("a Dockerfile's apk upgrade step satisfies its RUN exception only as plain words, never with shell syntax", () => {
+  const d = "@sha256:" + "b".repeat(64);
+  const ex = readExceptions('- { image: caddy, path: /lib/apk/db/installed, when: "RUN apk upgrade", reason: "the build upgrades every package" }');
+  const satisfies = (run: string) => bases(`FROM caddy:2.11.9${d}\nUSER root\n${run}\nUSER 1000:100\n`).uses.some((u) => meets(ex[0]!, u));
+  assert.equal(satisfies("RUN apk upgrade --no-cache"), true);
+  // A step that goes on after the upgrade (`&&`, `;`, a loop) is kept whole, so the exception does not hold for it.
+  assert.equal(satisfies("RUN apk upgrade --no-cache && echo done"), true);
+  assert.equal(satisfies('RUN apk upgrade --no-cache && for p in zlib; do v="$(apk info -v "$p")"; done'), false);
+  // The front door's own Dockerfile must hold its exception: the scan reads the base's package database.
+  const df = readFileSync(join(root, "services/caddy/Dockerfile"), "utf8");
+  const caddy = readExceptions(readFileSync(join(root, ".github/image-scan-exceptions.yaml"), "utf8")).filter((e) => e.image === "caddy");
+  assert.equal(caddy.length, 1);
+  assert.ok(bases(df).uses.some((u) => meets(caddy[0]!, u)), "services/caddy/Dockerfile satisfies the caddy RUN apk upgrade exception");
 });
