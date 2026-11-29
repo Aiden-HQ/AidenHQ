@@ -1247,11 +1247,14 @@ function Column({ bucket, cards, total, board, selected, dragDisabled, onOpen, o
   const [adding, setAdding] = useState(bucket === "triage");
   const hint = hintOf(bucket, board);
   const carried = onCarried ? cards.filter((c) => c.carried).length : 0;
+  const latest = useRef(draft);
+  latest.current = draft;
   async function submit() {
     const t = draft.trim();
     if (!t) return;
     onDraft("");
-    if (!(await onAdd(t))) onDraft(t);
+    // A failed add hands the title back unless the box has been typed in since.
+    if (!(await onAdd(t)) && !latest.current) onDraft(t);
   }
   return (
     <section className={`column column-${bucket}${isOver ? " over" : ""}${bucket === "triage" && total ? " has-items" : ""}`}>

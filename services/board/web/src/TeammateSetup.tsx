@@ -131,7 +131,16 @@ export function TeammateSetup({ row, name, nameStep, onDone, onSignIn }: { row: 
   }, [applied, mod, mods, waiting, stopped, refused, row.id, row.requires, retry, readModule, fail]);
 
   // Once on: the setup flows its modules still need. One the owner skipped (dismissed) is left for later.
-  const readFlows = useCallback(() => api.setupFlows().then((r) => setFlows(r.flows), fail), [fail]);
+  // A failed read's message is dropped when a later read lands, and only that message (other setup errors stay).
+  const flowsError = useRef("");
+  const readFlows = useCallback(
+    () =>
+      api.setupFlows().then(
+        (r) => (setFlows(r.flows), flowsError.current && (setError((cur) => (cur === flowsError.current ? "" : cur)), (flowsError.current = ""))),
+        (e) => (e instanceof SignInRequired || (flowsError.current = (e as Error).message), fail(e)),
+      ),
+    [fail],
+  );
   useEffect(() => {
     if (!applied) return;
     void readFlows();

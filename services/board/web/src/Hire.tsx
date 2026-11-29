@@ -226,7 +226,7 @@ function Describe({ data, chat: chatId, owner, onBack, reload, onSignIn }: { dat
   useEffect(() => {
     try {
       const saved = chatId ? (JSON.parse(sessionStorage.getItem(nextKey) ?? "null") as { kind?: string; ref?: string } | null) : null;
-      const row = saved?.kind === "installed" && saved.ref ? data.rows.find((r) => r.ref === saved.ref) : undefined;
+      const row = saved?.kind === "installed" && saved.ref ? data.rows.find((r) => r.ref === saved.ref && r.onTeam) : undefined;
       if (row) location.replace(`#/team/${row.key}`);
     } catch {
       /* nothing kept */
