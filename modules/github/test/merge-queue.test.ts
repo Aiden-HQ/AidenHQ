@@ -1298,6 +1298,30 @@ test("ship's judged path applies the same newest-run rule to the required checks
   assert.equal(decide(data(rollup("SUCCESS")), H, ctx([run("CANCELLED", 1)])).do, "fix_ci", "a required name whose only run was cancelled does not pass");
 });
 
+test("an advisory image-scan red never holds a merge where ci-required judged the head; an app repo keeps it blocking", () => {
+  // The owner made the product's image scan advisory on 2026-11-22: it is not a required check, so a red scan is a visible
+  // annotation, not what holds a merge. The queue's non-ship path counts every named check, so it has to drop the scan's red
+  // itself — but only where an aggregate gate judged the head. An app repo has no `ci-required`, and there its scan still blocks.
+  const data = (head) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
+    number: 1, state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: HEAD, mergeStateStatus: "CLEAN", latestOpinionatedReviews: { nodes: [] },
+    files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "lib/x.mjs" }] }, commits: { nodes: [{ commit: { statusCheckRollup: head } }] },
+    baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS") } },
+  } } });
+  const at = (...runs) => data(rollup("SUCCESS", { runs }));
+  // The product: the aggregate is green, the scan found something, and the merge goes ahead.
+  assert.deepEqual(decide(at({ name: "image-scan", state: "FAILURE", rank: 1 }, { name: "ci-required", state: "SUCCESS", rank: 2 }), HEAD), { do: "merge" },
+    "a red scan beside a green aggregate is advisory, not a failed check");
+  // An app repo's scan is the check: with no aggregate it still fails the merge.
+  const app = decide(at({ name: "image-scan", state: "FAILURE", rank: 1 }), HEAD);
+  assert.equal(app.do, "fail");
+  assert.match(app.why, /1 check\(s\) failed on its head/);
+  // Every other red still fails, aggregate green or not.
+  assert.equal(decide(at({ name: "image-scan", state: "FAILURE", rank: 1 }, { name: "packages (2)", state: "FAILURE", rank: 2 }, { name: "ci-required", state: "SUCCESS", rank: 3 }), HEAD).do, "fail",
+    "a red suite beside the scan is still a red head");
+  // A red scan beside a red aggregate changes nothing: the aggregate is the failure.
+  assert.equal(decide(at({ name: "image-scan", state: "FAILURE", rank: 1 }, { name: "ci-required", state: "FAILURE", rank: 2 }), HEAD).do, "fail");
+});
+
 test("a skipped or cancelled aggregate is no verdict: ship reads the run that judged the head, never a skip as a pass", () => {
   const H = "a".repeat(40);
   const data = () => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
