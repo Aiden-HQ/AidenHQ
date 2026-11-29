@@ -42,6 +42,9 @@ const RESUME: Record<string, string> = {
   // follow() below: the retry of a run that didn't get to finish. Neutral on cause: a machinery stop is the kernel's computer
   // going away or dispatch's own progress judge, and the prompt can't tell them apart.
   "scheduled: retry": "Your last run on this task ended before finishing (it was stopped before the turn was done)",
+  // kernel parked.ts: a run a plan limit or a lost sign-in cut off, once the provider is back. A prose cause would be dropped as
+  // "nothing new to act on"; this one carries the words, so an already-run task picks the turn back up with no owner comment.
+  provider_recovered: "The model provider is back: your last turn was cut off by its pause. Carry on from where you were",
 };
 // A job that didn't get to finish for want of its machinery is retried each time later (doubling, up to MAX_RETRY_MS), and whoever asked is not told, for as long as its task is open when it
 // never started (that costs nothing), else up to MAX_RAN_TRIES: one that never started (the kernel couldn't launch it: no box, a launcher error), one lost while

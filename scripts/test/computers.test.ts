@@ -26,6 +26,14 @@ test("the instance switches one agent on; the launcher learns the image tag and 
   // The browser image is always built (apps-mcp renders in it), and agents can't name it.
   assert.match(c.images.browser, /^aidenhq\/computer-browser:[0-9a-f]{12}$/);
   assert.match(computersConfig(compile(product, inst({})).paperclip, product).images.browser, /^aidenhq\/computer-browser:/);
+  // The claude box runs the pinned `claude` from agent-base: a fresh install with models-claude enabled builds it though no agent
+  // names a computer image (otherwise "Sign in with Claude" fails with "no computer image agent-base").
+  const claude = compile(product, inst({}));
+  assert.match(computersConfig(claude.paperclip, product, claude.computersMax, claude.checkComputersMax, Object.keys(claude.providers)).images["agent-base"], /^aidenhq\/computer-agent-base:/);
+  // With no agent naming an image and Claude off, agent-base is not built: the provider is what pulls it in.
+  const bare = { agents: { assistant: {} }, mcp_servers: {} };
+  assert.equal(computersConfig(bare, product, 12, 32, ["openrouter"]).images["agent-base"], undefined);
+  assert.match(computersConfig(bare, product, 12, 32, ["claude"]).images["agent-base"], /^aidenhq\/computer-agent-base:/);
   // Agent jobs' computers (`max`) and check jobs' own (`checks`, a constant 32): the kernel admits each kind against its own, the launcher keeps both.
   assert.equal(r.computersMax, defaultComputersMax());
   assert.deepEqual([computersConfig(r.paperclip, product, r.computersMax, r.checkComputersMax).max, r.checkComputersMax], [r.computersMax, 32]);

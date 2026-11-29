@@ -270,6 +270,7 @@ export const ROUTES = [
   { method: "GET", path: "/v1/memory/:key", auth: "module|board" },
   { method: "POST", path: "/v1/events", auth: "module" },
   { method: "GET", path: "/v1/events/sources", auth: "module" },
+  { method: "GET", path: "/v1/provider", auth: "module" },
   { method: "GET", path: "/v1/events/log", auth: "module" },
   { method: "GET", path: "/v1/events/readers", auth: "module" },
   { method: "GET", path: "/v1/events/batch/:batch", auth: "module+assertion" },
@@ -369,7 +370,7 @@ function flowRead(flow: Flow, p: URLSearchParams) {
   return flow.summary({ since, to, by: by as By, scope: p.get("scope")?.slice(0, 100) || undefined, journey: p.get("insights")?.slice(0, 100) || undefined });
 }
 
-export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, jobTools, moduleTool, precheck, repoBundle, appToken, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, views, log = () => {} }: {
+export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, appToken, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, views, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
   /** Projects (projects.ts): a code host's new PR fills in its task's project. */
@@ -422,6 +423,10 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
   checks?: Checks;
   /** Check jobs and their receipts (checkjobs.ts). */
   checkJobs?: CheckJobs;
+  /** A provider switch is draining: no new check starts (checks in flight finish and are read as usual). */
+  switching?: () => boolean;
+  /** The active model provider's id (GET /v1/provider: a module that maps its work to the provider reads it). */
+  activeProvider?: () => string;
   /** A running job's requests for its task's next turn (jobtools.ts). */
   jobTools?: JobTools;
   /** A module's own job tools, for a kernel job's box (jobtools.ts createModuleTool). */
@@ -938,6 +943,11 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           return send(res, 200, events.log(w.module!, String(p.get("connection") ?? ""), after === null ? undefined : Number(after), Number.isFinite(limit) ? limit : 200));
         } catch (e) { if (e instanceof EventsError) throw fail(e.status, "refused", e.message); throw e; }
       }
+      if (hit?.path === "/v1/provider") {
+        // Any module's: which provider its work runs on (code review maps its recipes to it).
+        await moduleOf(req);
+        return send(res, 200, { provider: activeProvider() });
+      }
       if (hit?.path.startsWith("/v1/events")) {
         const w = await moduleOf(req);
         if (!w.roles.includes("kernel.events")) throw fail(403, "forbidden", `${w.module} may not reach the event router (role kernel.events)`);
@@ -1256,7 +1266,10 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
         if (!w.roles.includes("kernel.checks")) throw fail(403, "forbidden", `${w.module} may not run checks (role kernel.checks)`);
         if (!checkJobs) throw fail(503, "unavailable", "check jobs are off");
         try {
-          if (hit.path === "/v1/checks") return send(res, 200, checkJobs.start(w.module!, await json(req)));
+          if (hit.path === "/v1/checks") {
+            if (switching()) throw fail(503, "switching", "the model provider is being switched; start the check again shortly");
+            return send(res, 200, checkJobs.start(w.module!, await json(req)));
+          }
           if (hit.path === "/v1/receipts/verify") { const b = await json(req); return send(res, 200, checkJobs.verify(b.receipt, b.for ?? {})); }
           if (hit.path === "/v1/checks/inputs") return send(res, 200, checkJobs.putInput(w.module!, await bytes(req, INPUT_MAX)));
           if (hit.path === "/v1/checks/:check/kept") {

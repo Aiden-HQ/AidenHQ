@@ -5,6 +5,7 @@
 import { useMemo, useState } from "react";
 import { contextText, listing, priceText, shortId, type Accepts, type CatalogModel } from "../../../src/model-catalog";
 import { SearchPicker } from "./SearchPicker";
+import { catalogProvider } from "../useModelCatalog";
 
 export function ModelPicker({ value, onChange, catalog, recommended, accepts, label, none, own, disabled, onOpen }: {
   value: string;
@@ -26,7 +27,7 @@ export function ModelPicker({ value, onChange, catalog, recommended, accepts, la
 }) {
   const [query, setQuery] = useState("");
   const [older, setOlder] = useState(false);
-  const list = useMemo(() => listing({ catalog: own ? [] : catalog ?? [], recommended, accepts, query, showOlder: older, current: value || undefined }), [catalog, own, recommended, accepts, query, older, value]);
+  const list = useMemo(() => listing({ catalog: own ? [] : catalog ?? [], recommended, accepts, query, showOlder: older, current: value || undefined, provider: catalogProvider() }), [catalog, own, recommended, accepts, query, older, value]);
   const sections = useMemo(() => [...(none && !query ? [{ title: "", items: [{ id: "", node: <span className="ui-mp-id">{none}</span> }] }] : []), ...list.sections.map((s) => ({
     title: s.title,
     items: s.rows.map((r) => {

@@ -16,7 +16,8 @@ import { createOnce } from "../src/once.ts";
 import { createIdentity } from "../src/identity.ts";
 import { admittedJob, createJobs } from "../src/jobs.ts";
 import { createJobTools } from "../src/jobtools.ts";
-import { OPENROUTER_ACTIVE } from "./gateway-rig.ts";
+import { OPENROUTER_ACTIVE, gateway } from "./gateway-rig.ts";
+import { createMeter } from "../src/meter.ts";
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(what, ok, ms = 20_000) {
@@ -28,7 +29,7 @@ writeFileSync(join(BIN, "docker"), `#!/bin/sh\nexec "${process.execPath}" "${joi
 process.env.PATH = `${BIN}:${process.env.PATH}`;
 
 /** A host: sandbox folders, an engine that waits for a `release` file then answers, a fake launcher recording its calls. */
-async function host(t) {
+async function host(t, { metered = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "kernel-boxes-"));
   for (const d of ["work/tasks", "state/logs", "secrets", "engines", "boxes", "config/handbooks"]) mkdirSync(join(dir, d), { recursive: true });
   writeFileSync(join(dir, "secrets/gateway_job_secret"), "s".repeat(32));
@@ -46,12 +47,16 @@ async function host(t) {
   chmodSync(staleAlways, 0o755);
   const engine = { module: "test", dir: join(dir, "engines"), bin, kind: "wait", box: true, state: "task" };
   const staleEngine = (kind, bin) => ({ module: "test", dir: join(dir, "engines"), bin, kind, box: true, state: "task" });
-  writeFileSync(join(dir, "engines.json"), JSON.stringify({ wait: engine, wait2: engine, code: { ...engine, kind: "code", tools: "code" }, stale: staleEngine("stale", stale), "stale-always": staleEngine("stale-always", staleAlways) }));
+  // engine-claude's one-turn engine (no `gateway: true`: metered at admission), against the stand-in claude on PATH.
+  const claude = { module: "engine-claude", dir: join(import.meta.dirname, "../../modules/engine-claude"), bin: join(import.meta.dirname, "../../modules/engine-claude/bin/engine"), kind: "claude", box: true, state: "task" };
+  const engines = { wait: engine, wait2: engine, code: { ...engine, kind: "code", tools: "code" }, stale: staleEngine("stale", stale), "stale-always": staleEngine("stale-always", staleAlways), ...(metered ? { claude } : {}) };
+  writeFileSync(join(dir, "engines.json"), JSON.stringify(engines));
   const cfg = { workDir: join(dir, "work"), stateDir: join(dir, "state"), logsDir: join(dir, "state/logs"), secretsDir: join(dir, "secrets"), enginesFile: join(dir, "engines.json"), boxGatewayUrl: "http://10.231.2.1:8200", boxDir: join(dir, "boxes"), timeout_minutes: 2 };
   writeFileSync(join(dir, "config/handbooks/agent-1.md"), "# Acme crew handbook\n");
   writeFileSync(join(dir, "config/handbooks/agent-9.md"), "# Session handbook\n");
   writeFileSync(join(dir, "config/handbooks/agent-8.md"), "# Code-mode session handbook\n");
   writeFileSync(join(dir, "config/handbooks/agent-7.md"), "# Engineer handbook\n");
+  writeFileSync(join(dir, "config/handbooks/agent-6.md"), "# Claude crew handbook\n");
   // The kernel's own proxy as a code-mode launch lists a job's tools there: one tool on every connection, any job token.
   const kernelSeen = [];
   const kernelProxy = http.createServer((req, res) => {
@@ -79,8 +84,8 @@ async function host(t) {
       if (launcher.fail) { const status = launcher.fail; launcher.fail = 0; return res.writeHead(status).end(JSON.stringify({ error: "launcher trouble" })); }
       const container = `aidenhq-computer-k${++n}`, outDir = join(cfg.boxDir, container), envFile = join(cfg.boxDir, `${container}.env`);
       mkdirSync(outDir);
-      writeFileSync(envFile, `AIDENHQ_RUN_TOKEN=${body.token}\n`);
-      writeFileSync(join(cfg.boxDir, `${container}.box.json`), JSON.stringify({ workspace: body.workspace, outDir, engineDir: join(dir, "engines") }));
+      writeFileSync(envFile, `AIDENHQ_RUN_TOKEN=${body.token}\nCODEX_HOME=${body.state}\n`);
+      writeFileSync(join(cfg.boxDir, `${container}.box.json`), JSON.stringify({ workspace: body.workspace, outDir, engineDir: engines[body.engine]?.dir ?? join(dir, "engines") }));
       // A session's standing box answers with the lease this job holds in it (Lane B's launcher).
       res.writeHead(200).end(JSON.stringify({ container, envFile, outDir, gen: 1, ...(body.standing ? { lease: `l-${String(n).padStart(8, "0")}` } : {}), ...(body.engine === "code" ? { stateIn: "/engine-state/agent-8_code-1" } : {}) }));
     });
@@ -88,9 +93,9 @@ async function host(t) {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   t.after(() => server.close());
   const url = `http://127.0.0.1:${server.address().port}`;
-  const grants = { "agent-1": { key: "acme-crew", roles: ["notes"], max_parallel: 2, engine: "wait", engines: ["wait", "wait2"], model: "acme/m1", models: ["acme/m1", "acme/m2"], tools: { slack: ["search"], tasks: ["create"] } }, "agent-9": { key: "session", profile: "session", roles: ["session"], max_parallel: 2, engine: "wait", model: "acme/m1", tools: { slack: ["search"] } }, "agent-8": { key: "coder", profile: "session", roles: ["session"], max_parallel: 2, engine: "code", model: "acme/m1", tools: { slack: ["search"] } }, "agent-7": { key: "eng", profile: "engineer", roles: [], max_parallel: 2, engine: "wait", model: "acme/m1", tools: { slack: ["search"] } } };
+  const grants = { "agent-1": { key: "acme-crew", roles: ["notes"], max_parallel: 2, engine: "wait", engines: ["wait", "wait2"], model: "acme/m1", models: ["acme/m1", "acme/m2"], tools: { slack: ["search"], tasks: ["create"] } }, "agent-9": { key: "session", profile: "session", roles: ["session"], max_parallel: 2, engine: "wait", model: "acme/m1", tools: { slack: ["search"] } }, "agent-8": { key: "coder", profile: "session", roles: ["session"], max_parallel: 2, engine: "code", model: "acme/m1", tools: { slack: ["search"] } }, "agent-7": { key: "eng", profile: "engineer", roles: [], max_parallel: 2, engine: "wait", model: "acme/m1", tools: { slack: ["search"] } }, "agent-6": { key: "claude-crew", roles: [], max_parallel: 2, engine: "claude", model: "sonnet", tools: { slack: ["search"] } } };
   // The compiled declaration (config/paperclip.yaml) and the connections the box may use, both mutable per test.
-  const declared = { "agent-1": ["slack", "tasks"], "agent-9": ["slack"], "agent-8": ["slack"], "agent-7": ["slack"] };
+  const declared = { "agent-1": ["slack", "tasks"], "agent-9": ["slack"], "agent-8": ["slack"], "agent-7": ["slack"], "agent-6": ["slack"] };
   const conns = { slack: {}, tasks: {} };
   const db = new DatabaseSync(":memory:");
   // The wakes table admission's facts read (a real kernel's inbox; this host's wakes are fakes).
@@ -98,7 +103,13 @@ async function host(t) {
   const secret = (name) => (name === "launcher_kernel_key" ? "kernel-key" : (existsSync(join(cfg.secretsDir, name)) ? readFileSync(join(cfg.secretsDir, name), "utf8") : ""));
   const whoami = createIdentity({ grants: () => grants, connections: () => ({}), jobcaps: () => ({}), secret, job: (id) => admittedJob(db, id) });
   let boxes;
-  const jobs = createJobs({ db, cfg, cp: {}, mayDispatch: () => false, log: () => {}, boxWrap: 'exec "$@"', onEnd: (id) => boxes.ended(id) });
+  // The gateway's holds for a metered engine (meter.ts), on its own ledger.
+  const gw = metered ? gateway({ dbFile: join(dir, "kernel.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: () => "" }) : undefined;
+  if (gw) t.after(() => gw.close());
+  // Its classify calls everything a plan limit: only a vendor error may ever reach it.
+  const paused = [];
+  const meter = gw ? createMeter({ db, cfg, gateway: () => ({ hold: gw.hold, settleHold: gw.settleHold, classify: (text) => ({ kind: "quota", text }), pause: (kind) => void paused.push(kind) }), log: () => {} }) : undefined;
+  const jobs = createJobs({ db, cfg, cp: {}, mayDispatch: () => false, log: () => {}, boxWrap: 'exec "$@"', onEnd: (id) => boxes.ended(id), ...(meter ? { budget: (id) => meter.budget(id), onTurn: (id) => meter.turn(id), beforeEnd: (id) => meter.end(id) } : {}) });
   const jobTools = createJobTools({ db, secret: () => secret("gateway_job_secret"), engines: () => ["wait", "wait2"] });
   // The task's text and a grant on acme/*; the box, faked: its `aidenhq clone` lands, finds a clone there already (the
   // in-box test skips it), is refused, or finds the code host down until it comes back.
@@ -123,7 +134,7 @@ async function host(t) {
   const draining = { on: false };
   // The task's landed PR publishes, newest first (the kernel's records in main.ts), by task.
   const published = {};
-  const make = (now) => createBoxes({ kernelUrl: `http://127.0.0.1:${kernelProxy.address().port}`, stopping: () => draining.on, db, cfg, jobs, attachments, once, cleanup: jobTools.cleanup, published: (task) => published[task] ?? [], clones, boxExec, call: launcherClient(url, () => secret("launcher_kernel_key")), secret, whoami, connections: () => conns, declaredServers: (id) => declared[id], identity: (a) => ({ name: "Kai", email: `${grants[a].key}@acme.aidenhq.ai` }), handbook: (a) => (existsSync(join(dir, "config/handbooks", `${a}.md`)) ? readFileSync(join(dir, "config/handbooks", `${a}.md`), "utf8") : undefined), log: () => {}, ...(now ? { now } : {}) });
+  const make = (now) => createBoxes({ kernelUrl: `http://127.0.0.1:${kernelProxy.address().port}`, stopping: () => draining.on, db, cfg, jobs, attachments, once, cleanup: jobTools.cleanup, published: (task) => published[task] ?? [], clones, boxExec, call: launcherClient(url, () => secret("launcher_kernel_key")), secret, whoami, connections: () => conns, declaredServers: (id) => declared[id], identity: (a) => ({ name: "Kai", email: `${grants[a].key}@acme.aidenhq.ai` }), handbook: (a) => (existsSync(join(dir, "config/handbooks", `${a}.md`)) ? readFileSync(join(dir, "config/handbooks", `${a}.md`), "utf8") : undefined), log: () => {}, ...(now ? { now } : {}), ...(meter ? { meter } : {}) });
   boxes = make();
   const wakes = new Map();
   const admission = createAdmission({
@@ -131,14 +142,62 @@ async function host(t) {
     nextTurn: jobTools,
     provider: async () => OPENROUTER_ACTIVE,
     db, grants: () => grants, kinds: () => ({}), capacity: () => 12, spend: () => [], mayDispatch: () => true, log: () => {},
-    cp: { task: async (id) => ({ id, identifier: `PEN-${id.split("-")[1]}`, assigneeAgentId: id.startsWith("session-") ? "agent-9" : id.startsWith("code-") ? "agent-8" : id.startsWith("eng-") ? "agent-7" : "agent-1", status: "todo" }) },
+    cp: { task: async (id) => ({ id, identifier: `PEN-${id.split("-")[1]}`, assigneeAgentId: id.startsWith("session-") ? "agent-9" : id.startsWith("code-") ? "agent-8" : id.startsWith("eng-") ? "agent-7" : id.startsWith("cl-") ? "agent-6" : "agent-1", status: "todo" }) },
     wakes: { claimed: (_m, k) => wakes.get(k), bind: () => {}, endWaits: () => [], unclaim: () => {} },
     launch: (job) => boxes.launch(job), release: (id) => boxes.release(id),
   });
-  const admit = (task, { full, cause } = {}) => { wakes.set(task, { task, agent: task.startsWith("session-") ? "agent-9" : task.startsWith("code-") ? "agent-8" : task.startsWith("eng-") ? "agent-7" : "agent-1", ...(cause ? { cause } : {}) }); return admission.admit("acme-dispatch", { wake: task, prompt: "hello", ...(full ? { full_prompt: full } : {}) }); };
+  const admit = (task, { full, cause } = {}) => { wakes.set(task, { task, agent: task.startsWith("session-") ? "agent-9" : task.startsWith("code-") ? "agent-8" : task.startsWith("eng-") ? "agent-7" : task.startsWith("cl-") ? "agent-6" : "agent-1", ...(cause ? { cause } : {}) }); return admission.admit("acme-dispatch", { wake: task, prompt: "hello", ...(full ? { full_prompt: full } : {}) }); };
   const release = () => writeFileSync(join(cfg.logsDir, "release"), "");
-  return { published, kernelSeen, attached, dir, cfg, db, grants, conns, declared, calls, whoami, admit, release, make, jobTools, cloned, codehostDown, launcher, draining };
+  return { published, kernelSeen, attached, dir, cfg, db, grants, conns, declared, calls, whoami, admit, release, make, jobTools, cloned, codehostDown, launcher, draining, gw, jobs, paused };
 }
+
+/** The gateway's ledger rows of a job: its holds, as settled. */
+const ledger = (h, job) => h.gw.db.prepare("SELECT status, cost_usd FROM calls WHERE run_id = ?").all(job).map((r) => ({ ...r }));
+
+test("engine-claude settles once: a run whose claude reports total_cost_usd 0.42 leaves one ledger row of 0.42", async (t) => {
+  process.env.PATH = `${join(import.meta.dirname, "../../modules/engine-claude/test/bin")}:${process.env.PATH}`;
+  const h = await host(t, { metered: true });
+  const job = await h.admit("cl-1");
+  assert.equal(job.state, "running");
+  const acquire = h.calls.find((c) => c.route === "/job");
+  assert.equal(acquire.body.claudeLogin, true); // the plan login mounted into its box
+  // The budget it ran with: its hold (10 with headroom), within the limits' room.
+  const spec = JSON.parse(readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(job.id).dir, "job.json"), "utf8"));
+  assert.equal(spec.budget_usd, 12);
+  await until("the job ended", () => h.db.prepare("SELECT state FROM jobs WHERE id = ? AND state = 'done'").get(job.id));
+  await until("its hold settled", () => ledger(h, job.id)[0]?.status === "ok");
+  // Every settle path again (the end pass, a second end): still one row, at what claude said.
+  h.make().tend();
+  await wait(100);
+  assert.deepEqual(ledger(h, job.id), [{ status: "ok", cost_usd: 0.42 }]);
+  assert.deepEqual(h.paused, []); // the agent's words are never classified
+});
+
+test("only claude's own error result pauses the provider, never the agent's words", async (t) => {
+  process.env.PATH = `${join(import.meta.dirname, "../../modules/engine-claude/test/bin")}:${process.env.PATH}`;
+  const h = await host(t, { metered: true });
+  const said = await h.admit("cl-3", { full: "our usage limit was hit" }); // the agent says it; claude's result is a success
+  await until("the first job ended", () => h.db.prepare("SELECT 1 FROM jobs WHERE id = ? AND state = 'done'").get(said.id));
+  const limited = await h.admit("cl-4", { full: "limit" }); // claude's own error result
+  await until("the second job failed", () => h.db.prepare("SELECT 1 FROM jobs WHERE id = ? AND state = 'failed'").get(limited.id));
+  await until("the provider paused", () => h.paused.length);
+  assert.deepEqual(h.paused, ["quota"]);
+});
+
+test("killed run settles at the hold", async (t) => {
+  process.env.PATH = `${join(import.meta.dirname, "../../modules/engine-claude/test/bin")}:${process.env.PATH}`;
+  const h = await host(t, { metered: true });
+  // The task has $3 of room left: the hold, and the budget claude gets, are that, never the full 12.
+  writeFileSync(join(h.dir, "gateway.json"), JSON.stringify({ task_usd: 3 }));
+  const job = await h.admit("cl-2", { full: "hang" }); // the stand-in claude never answers this prompt
+  await until("the run started", () => h.db.prepare("SELECT 1 FROM jobs WHERE id = ? AND state = 'running'").get(job.id));
+  assert.deepEqual(ledger(h, job.id), [{ status: "reserved", cost_usd: 3 }]);
+  assert.equal(JSON.parse(readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(job.id).dir, "job.json"), "utf8")).budget_usd, 3);
+  h.jobs.stopRunning({ job: job.id }, "owner");
+  await until("the job ended", () => h.db.prepare("SELECT state FROM jobs WHERE id = ? AND state = 'cancelled'").get(job.id));
+  await until("its hold settled", () => ledger(h, job.id)[0]?.status !== "reserved");
+  assert.deepEqual(ledger(h, job.id), [{ status: "unsettled", cost_usd: 3 }]);
+});
 
 test("admit → box → run: the kernel's key, the job token as the box's credential, the frozen tools in its config, the handbook home", async (t) => {
   const h = await host(t);

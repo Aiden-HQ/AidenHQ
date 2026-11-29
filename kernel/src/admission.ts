@@ -14,7 +14,8 @@ import type { JobTools } from "./jobtools.ts";
 import type { Skill } from "./sandbox.ts";
 import type { Pool } from "./pool.ts";
 import { resolveRole } from "./gateway/providers.ts";
-import { ROLE_ID, type ProviderState } from "../sdk/src/provider.ts";
+import { ROLE_ID, sessionKey, type ProviderState } from "../sdk/src/provider.ts";
+import type { EngineByProfile } from "./gateway/providers.ts";
 
 export const PROFILES = ["crew", "engineer", "check", "session"] as const;
 export type Profile = (typeof PROFILES)[number];
@@ -52,14 +53,17 @@ export type Authority = {
 };
 
 /** The active provider as admission reads it, before its transaction: its state, how it bills, its engine and (a plan) its catalog's ids. */
-export type ActiveProvider = { state: ProviderState; billing: "metered" | "plan"; engine: string; catalog: string[] };
+export type ActiveProvider = { state: ProviderState; billing: "metered" | "plan"; engine: string | EngineByProfile; catalog: string[] };
+
+/** The engine a plan runs a job of this profile on: its own for the profile, else its default (one engine for every profile). */
+export const engineFor = (e: string | EngineByProfile, profile?: Profile) => (typeof e === "string" ? e : (profile && e[profile]) || e.default);
 
 /**
  * A job's engine, model and effort on the active provider. A metered provider (any model its vendor lists) runs the
  * agent's own engine and model, a role or no model resolving to its pick. A plan runs its own engine, and the agent's
  * model only when its catalog lists it: any other is dormant (kept, shown as such) and the job runs the plan's default.
  */
-export function providerAuthority(s: ProviderState, catalog: string[], adapter: { billing: "metered" | "plan"; engine: string }, own: { engine: string; model: string; effort: string }): { engine: string; model: string; effort: string; dormant?: string } {
+export function providerAuthority(s: ProviderState, catalog: string[], adapter: { billing: "metered" | "plan"; engine: string | EngineByProfile }, own: { engine: string; model: string; effort: string; profile?: Profile }): { engine: string; model: string; effort: string; dormant?: string } {
   const pick = resolveRole(s, "role:default");
   const named = own.model ? (ROLE_ID.test(own.model) ? resolveRole(s, own.model) : { model: own.model }) : undefined;
   if (adapter.billing === "metered") {
@@ -68,7 +72,7 @@ export function providerAuthority(s: ProviderState, catalog: string[], adapter: 
   }
   const listed = named && (ROLE_ID.test(own.model) || catalog.includes(named.model)) ? named : undefined;
   const m = listed ?? pick;
-  return { engine: adapter.engine, model: m.model, effort: own.effort || m.effort || pick.effort || "", ...(named && !listed ? { dormant: own.model } : {}) };
+  return { engine: engineFor(adapter.engine, own.profile), model: m.model, effort: own.effort || m.effort || pick.effort || "", ...(named && !listed ? { dormant: own.model } : {}) };
 }
 /** A wake in the inbox (wakes.ts): the task and agent it is for and why (`routine:<key>` names the routine whose run it is). */
 export type Wake = { task: string; agent: string; cause: string; at?: number };
@@ -96,7 +100,8 @@ export const wakeInbox = (db: DatabaseSync): Wakes => ({
   unclaim: (key) => { db.prepare("UPDATE wakes SET job = NULL, until = 0 WHERE key = ?").run(key); },
 });
 /** `fresh`: the last job asked for a fresh session (`aidenhq reset`): no session resumes, the dispatcher's included. */
-export type Admitted = { id: string; module: string; agent: string; task: string; identifier: string; profile: Profile; authority: Authority; prompt: string; fullPrompt?: string; fresh: boolean; wake: string };
+/** `perpetual`: the task's spend is by the owner's day (a chat or routine task, or a session's), as the gateway counts it. */
+export type Admitted = { id: string; module: string; agent: string; task: string; identifier: string; profile: Profile; authority: Authority; prompt: string; fullPrompt?: string; fresh: boolean; wake: string; perpetual: boolean };
 
 const LIVE = "state IN ('admitted', 'running')";
 const ID = /^[\w.:-]{1,200}$/;
@@ -128,7 +133,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
   /** The model provider's pause (the gateway's): while it stands nothing is admitted, and the wake waits with its workspace. */
   paused?: () => { kind: string } | undefined;
   mayDispatch: (module: string, agent: string) => boolean;
-  cp: { task(id: string): Promise<{ id: string; identifier?: string; assigneeAgentId?: string | null; status?: string; description?: string | null; originKind?: string | null; originId?: string | null; createdByAgentId?: string | null } | undefined> };
+  cp: { task(id: string): Promise<{ id: string; identifier?: string; assigneeAgentId?: string | null; status?: string; description?: string | null; originKind?: string | null; originId?: string | null; createdByAgentId?: string | null; labels?: { name?: string }[] | null } | undefined> };
   wakes: Wakes;
   /** Gets the job its computer and starts it (boxes.ts); a 503 means the computers are full: the job waits for the next tick. */
   launch: (job: Admitted) => Promise<void>;
@@ -266,13 +271,15 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
         else Object.assign(authority, { engine: asked.engine.kind }, asked.engine.model ? { model: asked.engine.model } : {});
       }
       const fresh = asked?.fresh === true;
-      db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, profile, wake, authority, routine, identifier) VALUES (?, ?, ?, ?, ?, 0, '', '', ?, ?, 0, 0, 'admitted', ?, ?, ?, ?, ?)")
-        .run(id, module, agent, task, authority.engine, Date.now(), JSON.stringify(authority.jobcaps), authority.profile, b.wake, JSON.stringify(authority), routineOf ?? null, identifier);
+      // `session_key`: whose engine conversation a session this job reports belongs to (provider, account, engine).
+      db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, profile, wake, authority, routine, identifier, session_key) VALUES (?, ?, ?, ?, ?, 0, '', '', ?, ?, 0, 0, 'admitted', ?, ?, ?, ?, ?, ?)")
+        .run(id, module, agent, task, authority.engine, Date.now(), JSON.stringify(authority.jobcaps), authority.profile, b.wake, JSON.stringify(authority), routineOf ?? null, identifier, sessionKey(active.state.provider, active.state.account, authority.engine));
       wakes.bind(b.wake, id);
       // The newest comment the prompt carried: what this job's replies answer.
       if (typeof b.saw === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(b.saw)) db.prepare("UPDATE jobs SET saw = ? WHERE id = ?").run(JSON.stringify([b.saw]), id);
       db.exec("COMMIT");
-      job = { id, module, agent, task, identifier, profile: authority.profile, authority, prompt: b.prompt, ...(b.full_prompt ? { fullPrompt: b.full_prompt } : {}), fresh, wake: b.wake };
+      const perpetual = authority.profile === "session" || t.originKind === "routine_execution" || (t.labels ?? []).some((l) => l?.name === "chat");
+      job = { id, module, agent, task, identifier, profile: authority.profile, authority, prompt: b.prompt, ...(b.full_prompt ? { fullPrompt: b.full_prompt } : {}), fresh, wake: b.wake, perpetual };
     } catch (e) {
       if (db.isTransaction) db.exec("ROLLBACK");
       const reason = ({ busy: "capacity", "max-parallel": "max_parallel", "over-cap": "spend_cap", "provider-paused": "provider_paused" } as Record<string, string>)[(e as JobError).code];

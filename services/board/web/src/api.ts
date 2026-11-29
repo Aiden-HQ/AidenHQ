@@ -4,6 +4,7 @@ import type { ConnectionsData } from "./connections";
 import type { TimelineEntry } from "../../src/timeline";
 import type { Explanation } from "../../src/explain";
 import type { CatalogModel } from "../../src/model-catalog";
+import type { ModelProviderView } from "../../src/settings-provider";
 import type { PushDevice, BrowseModule, GrantConnection, LibraryPlan, MarketplaceRow, NotifyTestResult, SavedView, ScheduledRow, TeammateQueue, TeammateReach, TeammateStart, TeammatesList, TrialView, ViewSpec, WorkCard } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown, answered?: Response): Promise<T> {
@@ -387,7 +388,8 @@ export const api = {
   module: (name: string) => call<ModuleDetail>("GET", `/api/modules/${encodeURIComponent(name)}`),
   /** Installed modules whose setup flow isn't done (docs/design/guided-setup.md); a 404 means no flows. */
   settings: () => call<SettingsData>("GET", "/api/settings"),
-  modelCatalog: () => call<{ models: CatalogModel[] }>("GET", "/api/model-catalog"),
+  modelCatalog: () => call<{ models: CatalogModel[]; provider?: string | null }>("GET", "/api/model-catalog"),
+  modelProvider: () => call<ModelProviderView>("GET", "/api/model-provider"),
   connections: (fresh = false) => call<ConnectionsData>("GET", `/api/settings/connections${fresh ? "?fresh" : ""}`),
   /** Files a settings change as the Engineer's task; its commit becomes an apply card. */
   testGoogle: () => call<TestResult>("POST", "/api/google/check"),

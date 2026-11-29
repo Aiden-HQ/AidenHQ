@@ -27,7 +27,9 @@ export interface ControlPlane {
 }
 /** `stepCount` and `expired`: a finished job's progress after retention (retention.ts) keeps the last words and how many steps there were. */
 /** `replies`: a session's finished turns not yet dropped (the last REPLIES_KEPT), each posted on the task by its dispatcher once. */
-type Progress = { replies?: { id: string; text: string }[]; said?: string; saidAt?: string; plan?: unknown[]; steps?: unknown[]; stepCount?: number; expired?: boolean };
+type Progress = { replies?: { id: string; text: string }[]; said?: string; saidAt?: string; plan?: unknown[]; steps?: unknown[]; stepCount?: number; expired?: boolean;
+  /** A long-lived session engine's own turn boundary (`turn` events), kept across a restart: an idle session adopted by the next kernel reads as idle. */
+  turn?: boolean };
 export interface JobView {
   id: string; module: string; agent: string; task: string; state: string; pid: number; log: string; dir: string; at: number;
   jobcaps: string[]; observing: boolean; live_input: boolean; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (null: a row from before admission kept one). */ profile: string | null;
@@ -114,8 +116,8 @@ export function firstError(logPath: string): string {
   const line = head.split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("#") && !l.startsWith("{") && !WARNING.test(l) && ERRORISH.test(l));
   return line ? clip(redact(line), 300) : "";
 }
-/** Codex's refusal to resume a session its home has no record of (one made before the box, or by a home since rebuilt). */
-const STALE_SESSION = /no rollout found for thread id/;
+/** An engine's refusal to resume a session its home has no record of (one made before the box, or by a home since rebuilt): Codex's words, and Claude Code's. */
+const STALE_SESSION = /no rollout found for thread id|No conversation found with session ID/;
 /** The last `bytes` of a job's log (its end carries the engine's own error), or "" when it can't be read. */
 export function logTail(logPath: string, bytes = 64 * 1024): string {
   try {
@@ -146,7 +148,7 @@ export function readEvents(jobDir: string, offset = 0) {
   const { values, used } = lines(buf);
   // A line longer than one read is skipped whole, not waited on forever.
   const next = offset + (used || (buf.length === 4 << 20 ? buf.length : 0));
-  const events = values.filter((e: any) => e && typeof e === "object" && ["progress", "usage", "session", "final", "reply"].includes(e.t)) as any[];
+  const events = values.filter((e: any) => e && typeof e === "object" && ["progress", "usage", "session", "final", "reply", "turn"].includes(e.t)) as any[];
   return { events, offset: next, skipped: values.length - events.length };
 }
 
@@ -199,7 +201,19 @@ const DDL = `CREATE TABLE IF NOT EXISTS jobs (
   box TEXT, session TEXT, offset INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, exit INTEGER, final TEXT NOT NULL DEFAULT '',
   why TEXT NOT NULL DEFAULT '{}', usage TEXT, progress TEXT NOT NULL DEFAULT '{}', ended INTEGER, full_prompt TEXT, resumed INTEGER)`;
 
-export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed }: {
+export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, beforeEnd = () => {} }: {
+  /** A run is over, before its job.ended fact reads the ledger: a metered job's hold settles (meter.ts end). */
+  beforeEnd?: (id: string) => void;
+  /** A metered job's budget (meter.ts: its hold with headroom), passed on to its engine; undefined for any other job. */
+  budget?: (id: string) => number | undefined;
+  /** A run reported a result's cost (an engine that calls its vendor itself): a session's turn settles (meter.ts turn), and a
+   * turn already queued is held for. `over`: no room under the cap, and the job stops; `wait`: a transient refusal, so the hold is
+   * retried on a later tick and the session lives for its queued turn. */
+  onTurn?: (id: string, more?: boolean) => "taken" | "over" | "wait";
+  /** A session is asked a new turn (send, before the comment reaches its inbox): its hold, taken now in that turn's spend period
+   * (meter.ts begin). `over`: the cap has no room, so the job stops; `wait`: a transient refusal, so the comment is not taken and
+   * the session lives for the next one. */
+  onBegin?: (id: string) => "taken" | "over" | "wait";
   /** Flow's fact log (facts.ts): job.started and job.ended. */
   facts?: Facts;
   /** An agent's key (grants), for the facts' actor. */
@@ -230,7 +244,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         // A kernel-admitted job's columns, added where they are missing: what admission records (the wake, the profile, the
         // job that started it, its frozen authority and routine), and boxes.ts's lease and release.
         const cols = new Set((db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[]).map((c) => c.name));
-        for (const [c, t] of [["wake", "TEXT"], ["profile", "TEXT"], ["parent_job", "TEXT"], ["routine", "TEXT"], ["authority", "TEXT"], ["renewed", "INTEGER"], ["released", "INTEGER"], ["identifier", "TEXT"], ["full_prompt", "TEXT"], ["resumed", "INTEGER"], ["saw", "TEXT"], ["expired", "INTEGER"]] as const) if (!cols.has(c)) db.exec(`ALTER TABLE jobs ADD COLUMN ${c} ${t}`);
+        for (const [c, t] of [["wake", "TEXT"], ["profile", "TEXT"], ["parent_job", "TEXT"], ["routine", "TEXT"], ["authority", "TEXT"], ["renewed", "INTEGER"], ["released", "INTEGER"], ["identifier", "TEXT"], ["full_prompt", "TEXT"], ["resumed", "INTEGER"], ["saw", "TEXT"], ["expired", "INTEGER"], ["session_key", "TEXT"], ["hold", "TEXT"], ["vendor_error", "TEXT"]] as const) if (!cols.has(c)) db.exec(`ALTER TABLE jobs ADD COLUMN ${c} ${t}`);
         db.exec("CREATE INDEX IF NOT EXISTS jobs_task ON jobs (task, state)");
         db.exec("CREATE INDEX IF NOT EXISTS jobs_identifier ON jobs (identifier, state)"); // workspaces.ts: a folder's liveness
         db.exec("CREATE INDEX IF NOT EXISTS jobs_agent_at ON jobs (agent, at DESC)"); // work.ts: an agent's newest jobs first
@@ -269,7 +283,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     exits.set(exitFile, fn);
     return () => { if (exits.get(exitFile) === fn) exits.delete(exitFile); };
   };
-  const watchers = new Map<string, { stop: () => void; send?: (text: string, from: string, comment?: string) => boolean; cancel: (by?: string) => void }>();
+  const watchers = new Map<string, { stop: () => void; send?: (text: string, from: string, comment?: string) => boolean; cancel: (by?: string) => void; turnState: () => { seen: boolean; busy: boolean } }>();
   const versions = new Map<string, number>();
   const waiters = new Map<string, Set<() => void>>();
   const bump = (id: string) => {
@@ -330,16 +344,27 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     let offset: number = r.offset;
     let session: string | null = r.session ?? null;
     let final: string | undefined = r.final || undefined;
+    // The engine's vendor's own words for a failed run (engine@1 final's vendor_error), apart from the agent's: meter.ts reads only these.
+    let vendorError: string | null = r.vendor_error ?? null;
     const progress: Progress = JSON.parse(r.progress || "{}");
-    const usage = { input: 0, cached: 0, output: 0, seen: false, ...(r.usage ? { ...JSON.parse(r.usage), seen: true } : {}) };
+    // `cost` and `n`: what the engine said its results cost, and how many it reported (an engine that calls its vendor itself).
+    const usage = { input: 0, cached: 0, output: 0, cost: 0, n: 0, seen: false, ...(r.usage ? { ...JSON.parse(r.usage), seen: true } : {}) };
     // A session job lives until it is stopped (its task closed, the owner's Stop, its lease released): no hard deadline.
     const deadline = r.profile === "session" ? Infinity : r.at + cfg.timeout_minutes * 60_000;
     let timedOut = false, cancelled = false, killed = false, stoppedBy: string | undefined;
     let over = false;
     /** Comments appended to the inbox that no step of the engine has followed yet (see read). */
     const pending: string[] = [];
+    // Turns asked for and results reported (an engine that reports each result's cost, meter.ts). The run's prompt is the first ask
+    // (this run resumed the session: its turn begins now).
+    let asked = 1, answered = 0;
+    // A queued turn's hold a transient spend refusal kept from being taken: the tick retries it (meter.ts turn's `wait`).
+    let holdDue = false;
+    // A session engine's own turn boundary (`turn` events): the run's prompt starts one, and an idle session adopted across a restart
+    // says it is not in one, so a provider switch waits for a real turn's end rather than assuming one from the watcher's start.
+    let turnSeen = typeof progress.turn === "boolean", turnBusy = progress.turn !== false;
     let retried = false;
-    const save = () => db.prepare("UPDATE jobs SET offset = ?, session = ?, final = ?, progress = ?, usage = ? WHERE id = ?").run(offset, session, final ?? "", JSON.stringify(progress), usage.seen ? JSON.stringify({ input: usage.input, cached: usage.cached, output: usage.output }) : null, id);
+    const save = () => db.prepare("UPDATE jobs SET offset = ?, session = ?, final = ?, vendor_error = ?, progress = ?, usage = ? WHERE id = ?").run(offset, session, final ?? "", vendorError, JSON.stringify(progress), usage.seen ? JSON.stringify({ input: usage.input, cached: usage.cached, output: usage.output, ...(usage.n ? { cost: usage.cost, n: usage.n } : {}) }) : null, id);
     /**
      * A turn whose job already commented on its own task (the task.commented fact the control plane records for each comment a
      * job writes, by job id) between the turn's start and end: its last words were said there, so no reply is queued.
@@ -362,6 +387,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       for (const e of got.events) {
         if (e.t === "session" && typeof e.id === "string" && SESSION.test(e.id)) session = e.id;
         if (e.t === "final" && typeof e.text === "string") final = e.text;
+        if (e.t === "final" && typeof e.vendor_error === "string") vendorError = e.vendor_error.slice(0, 2000);
         if (e.t === "reply" && typeof e.text === "string" && typeof e.id === "string" && TURN.test(e.id) && !progress.replies?.some((x) => x.id === e.id) && !commentedIn(e)) {
           progress.replies = [...(progress.replies ?? []), { id: e.id, text: e.text.slice(0, REPLY_MAX) }];
           // Dispatch drains these every tick; a backlog past the cap (its post failing for that long) loses the oldest, loudly.
@@ -371,7 +397,20 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         if (e.t === "usage") {
           for (const k of ["input", "cached", "output"] as const) usage[k] += Number.isFinite(e[k]) && e[k] > 0 ? e[k] : 0;
           usage.seen = true;
+          // Each result's cost settles a session's turn on its own (a paid turn and the idle marker read together stay two turns);
+          // no room for the next one stops the job.
+          if (Number.isFinite(e.cost_usd) && e.cost_usd >= 0) {
+            (usage.cost += e.cost_usd), (usage.n += 1);
+            answered += 1;
+            save();
+            // `more`: a turn was asked after this one began (a queued comment), so the session holds again for it now. Only the cap
+            // stops the session; a transient refusal (calls in flight, the gateway not up) leaves it alive and the hold retries.
+            const held = onTurn(id, asked > answered);
+            if (held === "over" && !cancelled) (cancelled = true), kill();
+            else if (held === "wait") holdDue = true;
+          }
         }
+        if (e.t === "turn" && typeof e.busy === "boolean") turnSeen = true, turnBusy = progress.turn = e.busy;
         if (e.t === "progress") {
           const steps = STEPS(e.steps);
           const text = clip(e.text, 600);
@@ -426,6 +465,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         }
       }
       ending ??= end();
+      // A metered job's hold settles first, so its job.ended fact counts what it spent.
+      try { beforeEnd(id); } catch (e) { log("couldn't settle a job's hold at its end", { job: id, err: (e as Error).message }); }
       const { state, exit, lastMessage } = ending;
       // The end and its fact in one transaction: if the fact can't be written the run stays running and the next tick tries again.
       try {
@@ -470,6 +511,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     const tick = () => {
       read();
       if (exitStatus(exitFile) || !alive(pid)) return done();
+      // A queued turn's hold a transient refusal kept from being taken (meter.ts turn): retried here, cheaper than every event.
+      // begin()'s hold (a comment that arrived meanwhile) covers the same queued turn, so the flag is already cleared then.
+      if (holdDue) { holdDue = false; const held = onTurn(id, asked > answered); if (held === "over" && !cancelled) { (cancelled = true), kill(); } else if (held === "wait") holdDue = true; }
       if (!timedOut && Date.now() > deadline) (timedOut = true), kill();
     };
     // A box job's dir is the launcher's out folder, mounted in its box: the inbox reaches it the same way.
@@ -477,8 +521,17 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       ? (text: string, from: string, comment?: string) => {
           read();
           if (over || final !== undefined || exitStatus(exitFile) || !alive(pid)) return false;
+          // The turn's hold is taken before its text reaches the inbox: an idle session holds nothing, and a message after
+          // midnight is reserved against that day, not the one its last idle turn used. Only the cap stops the job; a transient
+          // refusal (calls in flight, the gateway not up) leaves the session alive and refuses this comment, so it can be resent.
+          const began = onBegin(id);
+          if (began === "over") { (cancelled = true), kill(); return false; }
+          if (began === "wait") return false;
+          // A hold taken now covers any queued turn the tick was still retrying (the same row), so the tick has nothing left.
+          holdDue = false;
           try {
             appendLine(join(jobDir, "inbox.jsonl"), { t: "comment", from, text });
+            asked += 1;
             if (comment && SAW.test(comment)) pending.push(comment);
             return true;
           } catch {
@@ -488,7 +541,10 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       : undefined;
     // A later cancel with no account (dispatch's progress stop racing the owner's Stop) keeps the account already recorded: only the
     // owner's Stop names one, and it is what tells the two apart downstream.
-    watchers.set(id, { stop: () => (quiet(), save()), send, cancel: (by) => { cancelled = true; if (by) stoppedBy = by; kill(); } });
+    // The turn state a provider switch drains on: the engine's own boundaries where it reports them (`seen`, an idle session adopted
+    // across a restart included), else asked-since-answered on an engine that reports each result's cost (main.ts decides which
+    // engines that fallback applies to).
+    watchers.set(id, { stop: () => (quiet(), save()), send, cancel: (by) => { cancelled = true; if (by) stoppedBy = by; kill(); }, turnState: () => ({ seen: turnSeen, busy: turnSeen ? turnBusy : asked > answered }) });
     timer = setInterval(tick, POLL_MS);
     // The deadline on its own timer, so a run is stopped when it runs out, not up to a poll later.
     if (deadline !== Infinity) deadlineTimer = setTimeout(tick, Math.max(0, deadline - Date.now()) + 5);
@@ -592,7 +648,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     let logPath = `${stem}.log`;
     for (let n = 2; existsSync(`${logPath}.exit`) || existsSync(logPath); n++) logPath = `${stem}-${n}.log`;
     const jobDir = newJobDir(box.outDir);
-    const built = buildJob({ cfg, engine, worktree, jobDir, sessionId: session, prompt, job: { agentId: r.agent, issueId: r.task, at }, box, boxWrap, models: a.models ?? [] });
+    const built = buildJob({ cfg, engine, worktree, jobDir, sessionId: session, prompt, job: { agentId: r.agent, issueId: r.task, at }, box, boxWrap, models: a.models ?? [], budgetUsd: budget(id) });
     appendFileSync(logPath, `# ${new Date(at).toISOString()} ${engine.kind}${engine.model ? ` (${engine.model})` : ""} in box ${box.container} (${worktree})\n`);
     const pid = spawnDetached(built.argv, logPath);
     // Running and its fact in one transaction; if they can't be written the run is stopped and the start fails (admission's
@@ -670,15 +726,19 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       return view(row(id)!);
     },
     /** The owner's Stop (the board, as `by`, an account id): every running job of a task, or of an agent, whatever module runs it; or one job (the Steward's reviewed stop). */
+    /** A followed run's turn state: `seen` when its engine reports turn boundaries itself (`turn` events), else asked-since-answered
+     * (only meaningful for an engine that reports each result's cost); undefined for a run no watcher follows. */
+    turnState: (id: string) => watchers.get(id)?.turnState(),
+    /** `by`: the account that stopped it; "" for the machinery (a provider switch), whose stop dispatch retries. */
     stopRunning(f: { task: string } | { agent: string } | { job: string }, by: string) {
       const [col, v] = "task" in f ? ["task", f.task] : "agent" in f ? ["agent", f.agent] : ["id", f.job];
       return (db.prepare(`SELECT * FROM jobs WHERE state IN ('admitted', 'running') AND ${col} = ?`).all(v) as Record<string, any>[]).flatMap((r) => {
         if (r.state === "admitted") {
           // Still launching (its computer or clones): ended now, so runAdmitted refuses to start it ("isn't waiting to start").
           inTx(db, "job_stopped_early", () => {
-            if (!db.prepare("UPDATE jobs SET state = 'cancelled', final = 'Stopped before it started.', why = ?, ended = ? WHERE id = ? AND state = 'admitted'").run(JSON.stringify({ cancelled: true, by }), Date.now(), r.id).changes) return;
+            if (!db.prepare("UPDATE jobs SET state = 'cancelled', final = 'Stopped before it started.', why = ?, ended = ? WHERE id = ? AND state = 'admitted'").run(JSON.stringify({ cancelled: true, ...(by ? { by } : {}) }), Date.now(), r.id).changes) return;
             queued(r);
-            jobFact(r, "job.ended", { state: "cancelled", exit: null, stopped_by: by, why: `stopped by ${by}` });
+            jobFact(r, "job.ended", { state: "cancelled", exit: null, stopped_by: by || null, why: by ? `stopped by ${by}` : "stopped" });
           });
           return [view(row(r.id)!)];
         }

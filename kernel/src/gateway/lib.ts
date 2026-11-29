@@ -466,7 +466,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   /** The provider modules' adapters, the default one first (providers.ts loadAdapters). */
   adapters: Adapter[];
   /** A paused provider's probe passed: parked work may go again. */
-  onUnpause?: () => void;
+  onUnpause?: (was: NonNullable<ProviderState["paused"]>) => void;
   /** Whether a kernel job (a job token's id) is still admitted or running: an ended job's token buys nothing. */
   jobLive?: (id: string) => boolean;
   /** A job's profile as frozen at its admission (its row's), never its agent's current grants. */
@@ -542,6 +542,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     // Each agent's spend on a day (the totals, nano-dollars). And one call's hold.
     agentsDay: db.prepare("SELECT agent, SUM(nano) AS n FROM spend_day WHERE day = ? AND agent != '' GROUP BY agent"),
     holdOf: db.prepare("SELECT cost_usd AS s FROM calls WHERE key = ? AND status = 'reserved'"),
+    heldHold: db.prepare("SELECT cost_usd AS s FROM calls WHERE key = ? AND status IN ('reserved', 'unsettled')"),
+    settleHeld: db.prepare("UPDATE calls SET at = ?, model = ?, input = ?, cached = ?, output = ?, cost_usd = ?, status = ? WHERE key = ? AND status IN ('reserved', 'unsettled')"),
     rehold: db.prepare("UPDATE calls SET cost_usd = ? WHERE key = ? AND status = 'reserved'"),
     file: db.prepare("INSERT OR IGNORE INTO filed (scope, agent_id, subject, cap, at) VALUES (?, ?, ?, ?, ?)"),
     unfile: db.prepare("DELETE FROM filed WHERE scope = ? AND agent_id = ? AND subject = ? AND cap = ?"),
@@ -731,7 +733,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     states.write(rest);
     nextProbe = 0;
     log("provider unpaused", { provider: s.provider });
-    onUnpause();
+    onUnpause(s.paused);
   }
   /** A paused provider (a plan limit or a lost sign-in) is probed every 5 minutes, or first at the vendor's reset time. */
   async function probePaused() {
@@ -1078,7 +1080,10 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     // A wait may outlive the credential (a job that ended meanwhile): it is checked again.
     if (await cooledDown(body.model, res)) { t0 = now(); who = await identify(cred, routeKind, ci); }
     const inUsd = (Math.ceil(Buffer.byteLength(raw) / 3) * price.in) / 1e6;
-    const floor = a.billing === "plan" && path !== "embeddings" ? (price.out / 1e6) * 16000 : 0; // output a plan's adapter can't cap: held, and the room must cover it
+    // A plan's output can't be capped by the caller: an adapter that strips max_output_tokens (ChatGPT's preview rejects it) can
+    // return up to the model's whole ceiling, so the hold must cover that ceiling — not 16k tokens, which no vendor enforces — or
+    // settlement could push the spend far past the cap. An adapter that honours the field is bounded by the room it sizes.
+    const floor = a.billing === "plan" && path !== "embeddings" ? (price.out / 1e6) * (a.boundsOutput === false ? price.max_output : 16000) : 0;
     const r = reserve(who, t0, id, body.model, inUsd, path === "embeddings" ? 0 : price.out / 1e6, Math.min(price.max_output, ...asked), floor);
     if ("over" in r) {
       const over = r.over;
@@ -1239,7 +1244,9 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     // A vendor error the adapter named (not a passing one): nothing billed, told to the caller in the gateway's own words.
     if (classified && classified.kind !== "unavailable") {
       await reader?.cancel().catch(() => {});
-      settle(up.ok ? "stream_error" : `upstream_${up.status}`, undefined, true);
+      // A refusal that still carries what the vendor billed (a repair the plan limit cut off after a billed first attempt) settles
+      // at that, so the ledger sees the spend; one with nothing billed stays free.
+      settle(up.ok ? "stream_error" : `upstream_${up.status}`, classified.usage && { model: classified.usage.model, input: classified.usage.input, cached: classified.usage.cached, output: classified.usage.output, costUsd: classified.usage.costUsd ?? null }, !classified.usage);
       if (classified.kind === "quota" || classified.kind === "auth") pause(classified.kind, classified.resetAt);
       throw fail(classified.status, classified.kind, classified.message, { ...(classified.resetAt ? { reset_at: classified.resetAt } : {}), ...(classified.param ? { param: classified.param } : {}) });
     }
@@ -1396,7 +1403,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       }
       if (req.method === "GET" && path === "/v1/models/catalog") {
         boardKeyed(req);
-        return send(res, 200, { models: await active().catalog() });
+        return send(res, 200, { provider: active().id, models: await active().catalog() });
       }
       send(res, 404, { error: { code: 404, type: "not_found", message: "no such route" } });
     } catch (err) {
@@ -1457,15 +1464,21 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
   function hold(w: { runKey: string; agentId: string | null; runId: string | null; issueId: string | null; perpetual: boolean; kind?: string; component?: string }, usd: number, model: string): { key: string; usd: number } {
     const who = { rev: null, kind: "agent", component: "agent", ...w } as unknown as Caller;
     const key = `hold:${randomUUID()}`;
-    const r = reserve(who, now(), key, model, usd, 0, 0);
+    // Bounded by the room the tightest limit has left (room(): `usd` as output at a micro-dollar each), so the engine's budget never
+    // exceeds what the limits allow.
+    const r = reserve(who, now(), key, model, 0, 1e-6, Math.round(usd * 1e6));
     if ("over" in r) { void tell(who, r.over); throw fail(402, "cap_reached", `spend cap reached (${r.over.scope})`, { scope: r.over.scope }); }
     if ("busy" in r) throw fail(503, "spend_held", "the rest of the spend limit is held by calls in flight; try again shortly", { scope: r.busy.scope });
     return { key, usd: r.usd };
   }
+  /**
+   * A hold outlives the kernel that took it (a job is adopted across a restart, whose sweep closes the hold as `unsettled` at its
+   * amount): it is settled from either state. Its holder settles it once (kernel/src/meter.ts claims it on the job row first).
+   */
   function settleHold(key: string, u?: { input: number; cached: number; output: number; costUsd?: number; model: string }) {
-    const held = (q.holdOf.get(key) as Sum | undefined)?.s;
+    const held = (q.heldHold.get(key) as Sum | undefined)?.s;
     if (held === undefined) return;
-    q.settle.run(key, new Date(now()).toISOString(), u?.model ?? "unknown", u?.input ?? 0, u?.cached ?? 0, u?.output ?? 0, u?.costUsd ?? held, null, u ? "ok" : "unsettled", null, key);
+    q.settleHeld.run(new Date(now()).toISOString(), u?.model ?? "unknown", u?.input ?? 0, u?.cached ?? 0, u?.output ?? 0, u?.costUsd ?? held, u ? "ok" : "unsettled", key);
   }
 
   return { handle, hold, settleHold, pause, unpause, paused: () => state().paused, provider: () => state(), setProvider: (s: ProviderState) => states.write(s), adapter: () => active(), catalog: () => active().catalog(), providerView, db, metricsText, exhausted, dayLimit: () => limitsSet().day, trueUp, spentBy, spentByKey, tokensByKey, refusedByKey, inflight: () => live, ciEnabled: () => Boolean(ciConf()), stop, close: () => { void stop(); db.close(); } };

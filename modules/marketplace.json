@@ -74,6 +74,10 @@
       "source": "./end-of-day-wrap"
     },
     {
+      "name": "engine-claude",
+      "source": "./engine-claude"
+    },
+    {
       "name": "engine-codex",
       "source": "./engine-codex"
     },
@@ -152,6 +156,14 @@
     {
       "name": "model-tools",
       "source": "./model-tools"
+    },
+    {
+      "name": "models-chatgpt",
+      "source": "./models-chatgpt"
+    },
+    {
+      "name": "models-claude",
+      "source": "./models-claude"
     },
     {
       "name": "models-openrouter",
@@ -268,6 +280,7 @@
     "codehost-local",
     "design",
     "dispatch",
+    "engine-claude",
     "engine-codex",
     "engine-opencode",
     "engineering",
@@ -281,6 +294,8 @@
     "meetings",
     "memory",
     "model-tools",
+    "models-chatgpt",
+    "models-claude",
     "models-openrouter",
     "owner-channel",
     "platform",

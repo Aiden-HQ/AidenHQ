@@ -28,6 +28,8 @@ import { createAdmin, type SetupField } from "./admin.ts";
 import { createAuthApi, OPERATOR_KEY } from "./auth-api.ts";
 import { createModuleValidate } from "./module-validate.ts";
 import { createModelStep } from "./model-step.ts";
+import { createProviderSwitch, swapsFor } from "./provider-switch.ts";
+import { wakeParked } from "./parked.ts";
 import { composeRecreate, createModuleSecrets, secretFits, vaultWriter } from "./module-secrets.ts";
 import { doorSource, readGate } from "./accounts.ts";
 import { routineWake, webhookWake, type Manifest } from "../../modules/apps-platform/src/app-access.ts";
@@ -92,6 +94,7 @@ import { JobError, admittedJob, createJobs, dispatchesFrom } from "./jobs.ts";
 import { agentJobsLive, createAdmission, wakeInbox } from "./admission.ts";
 import { createPool } from "./pool.ts";
 import { createBoxes, handbookFrom, launcherClient, type Boxes } from "./boxes.ts";
+import { createMeter, type MeterGateway } from "./meter.ts";
 import { checkJobsFrom } from "./checkbox.ts";
 import type { Recipes } from "./checkjobs.ts";
 import { localSnapshot } from "../../modules/codehost-local/src/snapshot.ts";
@@ -506,8 +509,12 @@ const declaredServers = (agentId: string): string[] | undefined => {
 };
 // The agents a module dispatches (compile: an agent runs on the engine runner, and this module holds kernel.jobs), by key.
 const mayDispatch = dispatchesFrom(() => (modulesFile().modules ?? {}) as never, () => grantsTable().agents ?? {});
+// Metering at admission (meter.ts) for engines that call their vendor themselves: the gateway's holds, once the gateway is up.
+let meterGateway: MeterGateway | undefined;
+const meter = createMeter({ db: records.db, cfg: sandbox, gateway: () => meterGateway, log });
 const jobs = createJobs({
   db: records.db, cfg: sandbox, log, facts, agentKey, boxWrap: BOX_EXEC_WRAP, onEnd: (id) => boxes?.ended(id), mayDispatch, stateNeed: (e, episode) => warnStateNeed(e, episode),
+  budget: (id) => meter.budget(id), onTurn: (id, more) => meter.turn(id, more), onBegin: (id) => meter.begin(id), beforeEnd: (id) => meter.end(id),
   cp: {
     task: async (id) => { const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`); return r.ok ? ((await r.json()) as never) : undefined; },
   },
@@ -671,7 +678,31 @@ const signins = await loadSignins(path.join(configDir, "providers.json"), repo, 
   fits: (name, value) => { const f = firstRun.fields().find((x) => x.secret === name); return !f || secretFits(f, value); },
   probe: async () => { const a = adapters.find((x) => x.id === e.id)!; return a.probe(a.suggest(await a.catalog().catch(() => [])).default.model); },
 }));
+// Switching the provider from Settings (provider-switch.ts): the model step hands it a finished choice of another provider. Its
+// swaps: the saved code review recipes the target can't run (the module's own reading of its setting, as the board's dialog lists them).
+const wakeCutOff = (sinceMs: number) => wakeParked(records.db, (b) => wakes.open({ ...b, author: "kernel" }), sinceMs);
+const providerSwitch = createProviderSwitch({
+  db: records.db, adapters: () => adapters,
+  gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: () => gw.unpause(), inflight: () => gw.inflight() },
+  // The machinery's stop (no account): dispatch starts the session again, fresh, on the new provider once it is up.
+  stop: (job) => void jobs.stopRunning({ job }, ""),
+  // A session is in a turn when its engine says so (opencode sends no per-turn cost, so asked-since-answered never moves for it);
+  // else, on an engine that reports each result's cost, asked-since-answered. Both say "not answering" for an idle session.
+  turning: (job) => { const e = (records.db.prepare("SELECT engine FROM jobs WHERE id = ?").get(job) as { engine: string } | undefined)?.engine; const s = jobs.turnState(job); return Boolean(e && s && (s.seen || meter.metered(e)) && s.busy); },
+  busy: () => checkJobs.inflight(),
+  parked: wakeCutOff,
+  restart: () => process.kill(process.pid, "SIGUSR2"),
+  log,
+});
+const recipeSwaps = (to: string) => swapsFor(modulesFile().code_review, to);
+// What Settings shows of the provider (auth-api model_provider): the active one, its state and picks, the switch in progress and the
+// providers a switch could go to; the switch itself is the model step's page (/setup/model?switch=1).
+const modelProvider = () => {
+  const s = gw.provider(), sw = providerSwitch.status();
+  return { provider: s.provider, label: model.signin(s.provider)?.label ?? s.provider, account: s.account ?? null, picks: s.picks[s.provider] ?? null, state: sw.state === "draining" ? "switching" : model.status().model_state, switch: sw, others: model.signins(true).filter((x) => x.id !== s.provider).map((x) => ({ id: x.id, label: x.label })) };
+};
 const model = createModelStep({
+  switch: providerSwitch, swaps: recipeSwaps,
   signins: () => signins,
   adapters: () => adapters,
   gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: () => gw.unpause() },
@@ -702,7 +733,7 @@ const codehostRepos = () => ({ instance: baseRepos.instance, product: baseRepos.
 // The backplane's one address: modules and boxes reach the kernel there, and a code-mode engine's tools are listed there at launch.
 const backplaneAddr = env("AIDENHQ_KERNEL_BACKPLANE", "10.231.0.1:3130");
 boxes = createBoxes({
-  db: records.db, cfg: sandbox, jobs, kernelUrl: `http://${backplaneAddr}`, stopping: () => draining, call: launcherClient(launcherUrl, () => secret("launcher_kernel_key")), secret, whoami,
+  db: records.db, cfg: sandbox, jobs, meter, kernelUrl: `http://${backplaneAddr}`, stopping: () => draining, call: launcherClient(launcherUrl, () => secret("launcher_kernel_key")), secret, whoami,
   connections: () => computers().connections ?? {}, declaredServers, handbook: (agent, run) => {
     const book = handbookFrom(configDir)(agent, run), key = String(grantsTable().agents?.[agent]?.key ?? "");
     if (book !== undefined && !key) throw new Error(`agent ${agent} has no key in the grants table`);
@@ -738,7 +769,7 @@ boxes = createBoxes({
 const pool = createPool({ capacity: () => Number(computers().max) || 0, checkCapacity: () => Number(computers().checks) || 0, agentLive: () => agentJobsLive(records.db) });
 const admission = createAdmission({
   pool, db: records.db, facts, grants: () => (grantsTable().agents ?? {}) as never, kinds: registry, capacity: () => Number(computers().max) || 0,
-  spend: (agent, task) => gw.exhausted(agent, task), paused: () => gw.paused(), mayDispatch,
+  spend: (agent, task) => gw.exhausted(agent, task), paused: () => gw.paused() ?? (providerSwitch.switching() ? { kind: "switch" as const, at: new Date().toISOString() } : undefined), mayDispatch,
   provider: async () => { const a = gw.adapter(); return { state: gw.provider(), billing: a.billing, engine: a.engine, catalog: a.billing === "plan" ? (await a.catalog()).map((m) => m.id) : [] }; }, wakes: wakeInbox(records.db), nextTurn: jobTools,
   routineKey: (id) => (grantsTable().routine_keys as Record<string, string> | undefined)?.[id], routineKnown: (key) => Object.values((grantsTable().routine_keys as Record<string, string> | undefined) ?? {}).includes(key), launch: (job) => boxes!.launch(job), release: (id) => boxes!.release(id), log,
   // A task gone is none (a refusal dispatch drops); a read that fails otherwise is a 503, so the wake comes back.
@@ -806,7 +837,7 @@ const compileCheck = createCompileCheck({
   cache: path.join(process.env.HOME ?? "/root", ".bun/install/cache"), log,
 });
 const answers = createAnswers({ db: records.db, states: taskStates });
-const backplane = createBackplane({ summon, projects, answers, compileCheck, idle, memory, sharing, boardApi: moduleBoardApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), appToken: codehost.appToken, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), recoveryKeyWaiting: () => Boolean(firstRun.recoveryKey()), modelReady: model.status, operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
+const backplane = createBackplane({ switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, idle, memory, sharing, boardApi: moduleBoardApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), appToken: codehost.appToken, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), recoveryKeyWaiting: () => Boolean(firstRun.recoveryKey()), modelReady: model.status, modelProvider, operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
 // The admin listener's accounts (data/kernel/auth/auth.db) and pages. Accounts not moved yet, or a malformed URL setting: the
 // listener refuses while every other part of the kernel serves.
 const urlOf = (v: string) => { try { return v ? new URL(v) : undefined; } catch { log("ignoring a malformed URL setting", { value: v.slice(0, 100) }); return undefined; } };
@@ -905,7 +936,8 @@ const gw = createGateway({
   dbFile: path.join(dataDir, "kernel", "kernel.db"),
   stateFile: path.join(dataDir, "kernel", "provider.json"),
   adapters,
-  onUnpause: () => log("model provider unpaused: parked work goes again at dispatch's next tick"),
+  // A plan limit that cleared, or a sign-in that came back: parked tasks go again (wakes for the jobs the pause cut off).
+  onUnpause: (was) => { log("model provider unpaused: parked work goes again at dispatch's next tick"); if (was.kind !== "switch") wakeCutOff(Date.parse(was.at)); },
   legacyDbFile: path.join(dataDir, "gateway", "usage.db"), // the old ledger: merged in at every start while it is there
   grantsFile,
   settingsFile: path.join(configDir, "gateway.json"),
@@ -926,6 +958,8 @@ const gw = createGateway({
   jobProfile: (id) => admittedJob(records.db, id)?.authority?.profile,
   log,
 });
+meterGateway = { hold: gw.hold, settleHold: gw.settleHold, classify: (text) => gw.adapter().classify(0, text), pause: gw.pause };
+providerSwitch.recover(); // a switch that died with its kernel left a pause nothing probes
 // The previous kernel's check runs are its own until it has exited (it hands their box runs on as it drains); then this one
 // follows those again to their end, and what never reached its box is lost. Asked only after the gateway exists: with no
 // previous kernel alive afterPrevious runs at once, and a lost run's cost is read from the gateway (spent).

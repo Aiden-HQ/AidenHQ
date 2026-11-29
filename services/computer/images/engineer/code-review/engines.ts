@@ -59,7 +59,8 @@ export const ENGINES: Record<string, { efforts: string[]; asks: boolean }> = {
 };
 /** The harnesses a `skill:<option id>` engine runs in. */
 const HARNESSES = ["claude-code", "codex"];
-const MODEL = /^~?[\w.-]+\/[\w.:~-]+$/;
+/** An OpenRouter id, a role (the gateway resolves it on the active provider) or a plan's bare id: the service's own check (config.ts). */
+const MODEL = /^(~?[\w.-]+\/[\w.:~-]+|role:(default|checker|advisor)|[\w.:-]{1,100})$/;
 
 /** One review run's engine, model and effort (JSON from the spec, with the repo's ignore globs and max_nits). */
 export interface Combo {
@@ -131,7 +132,7 @@ export function comboProblem(c: Combo | null | undefined) {
   if (c.tools !== undefined && (!Array.isArray(c.tools) || c.tools.some((t) => !["Skill", "Workflow"].includes(t)))) return "tools are Skill and/or Workflow";
   const e = skill ? ENGINES[c.harness!] : ENGINES[c.engine];
   if (!e) return `engine is one of ${Object.keys(ENGINES).join(", ")}, skill:<option>`;
-  if (typeof c.model !== "string" || !MODEL.test(c.model)) return "model is an OpenRouter model id (e.g. ~deepseek/deepseek-flash-latest)";
+  if (typeof c.model !== "string" || !MODEL.test(c.model)) return "model is a model id (e.g. ~deepseek/deepseek-flash-latest) or a role (role:checker)";
   if (!e.efforts.includes(c.effort)) return `effort for ${skill ? c.harness : c.engine} is one of ${e.efforts.join(", ")}`;
   return undefined;
 }

@@ -22,18 +22,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
        done \
     && rm -rf /var/lib/apt/lists/*
 RUN npm i -g @openai/codex@0.166.0 && npm cache clean --force
-# Code review's other engines (modules/code-review/recipe/engines.ts): Claude Code 2.1.323 (published 2026-11-12) and codegenie
-# 0.7.0 (2026-09-25), each at least 7 days old, with every dependency resolved as of 2026-11-13 (--before), so none is newer
-# either. Claude Code's postinstall copies its native binary into place; it is run explicitly (npm may skip install scripts).
+# Claude Code 2.1.330 (published 2026-11-20, at least 7 days old; every dependency resolved as of 2026-11-21): code review's
+# Claude Code engine (modules/code-review/recipe/engines.ts), engine-claude's jobs and the claude box (modules/models-claude),
+# where it runs signed in with the owner's own Claude plan. Its postinstall copies its native binary into place; it is run
+# explicitly (npm may skip install scripts). Auto-update and non-essential traffic (telemetry, error reports) are off in
+# every box built on this image, so the pinned binary is the one that runs.
+ENV DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+RUN npm i -g --before=2026-11-21 @anthropic-ai/claude-code@2.1.330 && npm cache clean --force \
+    && (cd "$(npm root -g)/@anthropic-ai/claude-code" && node install.cjs) \
+    && claude --version | grep -q '^2\.1\.330 '
+# Code review's codegenie 0.7.0 (2026-09-25), at least 7 days old, with every dependency resolved as of 2026-11-13 (--before),
+# so none is newer either.
 # codegenie 0.7.0 pins zod 4.6.5, whose `$ZodArray` keeps one issue per failing element with no cap, so a large unconstrained
 # array in a request body exhausts memory (GHSA-mrhx-c7xc-m3w5). The newer codegenie that moves the pin is under 7 days old,
 # and the fix is in zod 4.6.6, so zod 4.6.7 (the 4.6.x the 7-day rule picks) replaces codegenie's own copy. It comes from a
 # checked-in lockfile (codegenie-zod/) that ships into both computer images and is installed with `bun install`, because an
 # install in codegenie's own directory resolves it as a root project and fails on its dev tree, so installing in place won't do.
 COPY codegenie-zod /opt/codegenie-zod
-RUN npm i -g --before=2026-11-13 @anthropic-ai/claude-code@2.1.323 @0xsequence/codegenie@0.7.0 && npm cache clean --force \
-    && (cd "$(npm root -g)/@anthropic-ai/claude-code" && node install.cjs) \
-    && claude --version | grep -q '^2\.1\.323 ' && codegenie --version | grep -q '^codegenie v0\.7\.0 ' \
+RUN npm i -g --before=2026-11-13 @0xsequence/codegenie@0.7.0 && npm cache clean --force \
+    && codegenie --version | grep -q '^codegenie v0\.7\.0 ' \
     && (cd /opt/codegenie-zod && bun install --frozen-lockfile --ignore-scripts \
         && cd "$(npm root -g)/@0xsequence/codegenie/node_modules" && rm -rf zod \
         && mv /opt/codegenie-zod/node_modules/zod zod \

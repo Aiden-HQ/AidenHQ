@@ -21,6 +21,7 @@ import type { Once } from "./once.ts";
 import { outFiles } from "./outfiles.ts";
 import { publishTools, TOOLS_DIR } from "./codemode.ts";
 import { engineEntry, engineState, type Box, type SandboxConfig } from "./sandbox.ts";
+import { METERED_JOBS_MAX, type Meter } from "./meter.ts";
 import { trashAway } from "./trash.ts";
 
 const RENEW_MS = 5 * 60_000; // the launcher's lease is 15 minutes
@@ -132,7 +133,9 @@ export type Attachments = {
 /** A launcher that can't answer now (a 5xx, a timeout, unreachable): the launch is deferred to the next tick, never failed. */
 const unavailable = (e: Error): never => { throw new JobError(503, "launcher-unavailable", `the computer launcher can't answer now (${String(e.message).slice(0, 200)})`); };
 
-export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, declaredServers, handbook, cleanup, clones, identity, attachments, once, published, log, boxExec = dockerExec, now = Date.now, stopping = () => false, stateNeed, kernelUrl, toolsClient }: {
+export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, declaredServers, handbook, cleanup, clones, identity, attachments, once, published, log, boxExec = dockerExec, now = Date.now, stopping = () => false, stateNeed, kernelUrl, toolsClient, meter }: {
+  /** Metering at admission (meter.ts): a job on an engine that calls its vendor itself holds its spend before it starts. */
+  meter?: Meter;
   /** The kernel's own backplane (its tool proxy at /c/<connection>/mcp): where a code-mode engine's tools are listed at launch. */
   kernelUrl?: string;
   /** The box's MCP client as generated wrappers import it (codemode.ts CLIENT_IN_BOX; a test's host path). */
@@ -162,8 +165,28 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
   stateNeed?: (e: Error, episode: string) => void;
 }) {
 
-  /** admission.ts `launch`: the job's token, its engine home and workspace, its box, then the run. */
+  /**
+   * admission.ts `launch`. A job on an engine that calls its vendor itself (no `gateway: true`) waits while METERED_JOBS_MAX others
+   * run (a 503: the next tick), then holds its spend; a launch that never starts its run gives the hold back.
+   */
   async function launch(job: Admitted) {
+    const metered = meter?.metered(job.authority.engine) === true;
+    // A check job is credential-free (it runs a change's code): an engine that needs the plan login never runs one.
+    if (metered && job.profile === "check") throw new JobError(500, "check-engine", `a check job never runs on ${job.authority.engine}: it would need the owner's login (its provider names a gateway engine for checks)`);
+    if (metered) {
+      if (job.profile !== "session" && meter!.live(job.id) >= METERED_JOBS_MAX) throw new JobError(503, "metered-busy", `${METERED_JOBS_MAX} jobs on engines that call their vendor themselves are running; the job starts when one ends`);
+      meter!.hold({ id: job.id, agent: job.agent, task: job.task, perpetual: job.perpetual, model: job.authority.model });
+    }
+    try {
+      await launchRun(job, metered);
+    } catch (e) {
+      if (metered) meter!.release(job.id);
+      throw e;
+    }
+  }
+
+  /** The job's token, its engine home and workspace, its box, then the run. */
+  async function launchRun(job: Admitted, metered: boolean) {
     const { authority: a } = job;
     const session = a.profile === "session";
     const root = workRoot(cfg, a.profile);
@@ -177,7 +200,7 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     // rules and deploys take effect at the next session, which MAX_SESSION_JOBS bounds.
     const stateRoot = normalize(cfg.stateDir);
     const frozenName = `${a.engine}/${job.agent}/${job.task}`.replace(/[^\w.-]/g, "_");
-    let resumed = job.fresh ? undefined : lastSession(job.agent, job.task, a.engine);
+    let resumed = job.fresh ? undefined : lastSession(job.agent, job.task, a.engine, (db.prepare("SELECT session_key FROM jobs WHERE id = ?").get(job.id) as { session_key: string | null } | undefined)?.session_key ?? null);
     // An Engineer's session ends at a landed publish: the round after it (review findings, a red check, a comment on its PR)
     // starts a fresh session, so each round has the whole context window. Before a publish it resumes as ever.
     const pubs = a.profile === "engineer" ? published(job.task) : [];
@@ -217,7 +240,11 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     mkdirSync(workspace, { recursive: true });
     insideNoLinks(root, workspace, "workspace");
     // 409: the task's box is still going (the computers are full for it); a 5xx, a timeout or no answer: the launcher can't now.
-    const box = (await call("/job", { job: job.id, agentId: job.agent, issueId: job.task, identifier: job.identifier, workspace, engine: a.engine, state, image: a.image, token, mcp, roles: a.roles, identity: await identity(job.agent), ...(session ? { standing: true } : {}) }).catch((e: Error & { status?: number }) => {
+    const box = (await call("/job", { job: job.id, agentId: job.agent, issueId: job.task, identifier: job.identifier, workspace, engine: a.engine, state, image: a.image, token, mcp, roles: a.roles, identity: await identity(job.agent), ...(session ? { standing: true } : {}),
+      // An engine that calls its vendor itself does so on the plan login the claude box holds: its folder, mounted into this box
+      // read-write at /claude-login (Claude Code rewrites the login on a token refresh). Write access to the owner's login from an
+      // agent's box is an accepted risk (owner decision 5): own agents are trusted, the box is the boundary.
+      ...(metered ? { claudeLogin: true } : {}) }).catch((e: Error & { status?: number }) => {
       if (e.status === 409) throw Object.assign(e, { status: 503 });
       if (e.status === undefined || e.status >= 500) unavailable(e);
       throw e;
@@ -285,9 +312,12 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
    * not the session's newest word: skip it. A row that did resume but died before any event keeps its session and still
    * starts the next job fresh, as before.
    */
-  const lastSession = (agent: string, task: string, engine: string) => {
-    const r = db.prepare("SELECT session, offset FROM jobs WHERE agent = ? AND task = ? AND engine = ? AND authority IS NOT NULL AND NOT (offset = 0 AND session IS NULL) AND state NOT IN ('admitted', 'running') ORDER BY at DESC LIMIT 1").get(agent, task, engine) as { session: string | null; offset: number } | undefined;
+  const lastSession = (agent: string, task: string, engine: string, key: string | null) => {
+    const r = db.prepare("SELECT session, offset, session_key FROM jobs WHERE agent = ? AND task = ? AND engine = ? AND authority IS NOT NULL AND NOT (offset = 0 AND session IS NULL) AND state NOT IN ('admitted', 'running') ORDER BY at DESC LIMIT 1").get(agent, task, engine) as { session: string | null; offset: number; session_key: string | null } | undefined;
     if (!r || r.offset <= 0 || !r.session) return undefined;
+    // Another provider's or account's conversation (sessionKey) is never resumed: the same provider signed in again as someone else
+    // starts fresh. A row from before keys were kept was OpenRouter's, which a switch clears.
+    if (key && r.session_key && r.session_key !== key) return undefined;
     // A long-lived task (the owner's chat) starts a new session after MAX_SESSION_JOBS turns: the task and its comments stay, the
     // fresh session reads them through the job's full prompt and gets the current handbook and memory.
     const turns = (db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE agent = ? AND task = ? AND engine = ? AND session = ?").get(agent, task, engine, r.session) as { n: number }).n;
@@ -361,6 +391,7 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
   /** Releases in flight in this process: a launch waits for its task's (a restart resets the claims a dead kernel left, start()). */
   const releasing = new Map<string, Promise<void>>();
   function release(id: string): Promise<void> {
+    meter?.release(id);   // a run that never started (an abandoned launch) gives its hold back
     let p = releasing.get(id);
     if (!p) { p = releaseOnce(id).finally(() => releasing.delete(id)); releasing.set(id, p); }
     return p;
@@ -397,6 +428,8 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
    * ended jobs' boxes released (retried until the launcher agrees).
    */
   async function tend() {
+    // Holds of jobs that ended while no kernel (or no gateway) could settle them.
+    try { meter?.sweep(); } catch (e) { log("couldn't settle ended jobs' holds", { err: (e as Error).message }); }
     const rows = db.prepare("SELECT id, task, state, box, renewed FROM jobs WHERE authority IS NOT NULL AND box IS NOT NULL AND released IS NULL").all() as { id: string; task: string; state: string; box: string; renewed: number | null }[];
     for (const r of rows) {
       try {
@@ -416,8 +449,11 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     launch,
     /** admission.ts recover: an abandoned launch's box goes (a launcher that can't answer throws). */
     release,
-    /** jobs.ts onEnd: the job is over, its box goes. */
-    ended: (id: string) => void release(id).catch((e: Error) => log("couldn't release a job's computer", { job: id, err: e.message })),
+    /** jobs.ts onEnd: the job is over, its box goes (its hold settled at its end, jobs.ts beforeEnd; a lost one's here). */
+    ended: (id: string) => {
+      try { meter?.sweep(); } catch (e) { log("couldn't settle a job's hold", { job: id, err: (e as Error).message }); }
+      void release(id).catch((e: Error) => log("couldn't release a job's computer", { job: id, err: e.message }));
+    },
     tend,
     /** Tends now (adopted jobs keep their leases) and every minute after. */
     start() {

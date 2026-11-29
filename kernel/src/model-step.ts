@@ -5,9 +5,10 @@
 // variation is its module's sign-in and adapter (gateway/providers.ts).
 import { type Adapter, type Signin, type SigninResult } from "./gateway/providers.ts";
 import type { Picks, ProviderState } from "../sdk/src/provider.ts";
+import type { ProviderSwitch } from "./provider-switch.ts";
 
 export type ModelState = "ready" | "quota" | "auth";
-type Outcome = { ok: true } | Extract<SigninResult, { ok: false }>;
+type Outcome = { ok: true; switching?: true } | Extract<SigninResult, { ok: false }>;
 const fail = (why: string): Outcome => ({ ok: false, why });
 const NOTICE_MS = 600_000;
 
@@ -19,6 +20,9 @@ export function createModelStep(o: {
   dayCap?: () => number | undefined;
   log?: (msg: string, f?: Record<string, unknown>) => void;
   now?: () => number;
+  /** Once the step is finished, choosing another provider is a switch (provider-switch.ts); `swaps` lists the saved recipes it would change. */
+  switch?: ProviderSwitch;
+  swaps?: (id: string) => Promise<string[]>;
 }) {
   const now = o.now ?? Date.now;
   const signin = (id: string | null | undefined) => o.signins().find((x) => x.id === id);
@@ -32,10 +36,13 @@ export function createModelStep(o: {
   const ready = (): boolean => {
     const s = o.gw.provider();
     const x = signin(s.provider);
-    return Boolean(s.ready) || Boolean(x && !confirms(x) && x.signedIn());
+    return Boolean(s.ready) || Boolean(x && !needsConfirm(x) && x.signedIn());
   };
-  /** A provider needs its picks confirmed (a plan's models are the account's own) and its privacy notice acknowledged before the step finishes. */
-  const confirms = (x: Signin) => adapter(x.id)?.billing === "plan" || Boolean(x.privacy);
+  /** Choosing a provider other than the finished step's own: a switch. */
+  const switching = (id: string) => ready() && o.gw.provider().provider !== id;
+  /** A provider needs its picks confirmed (a plan's models are the account's own) and its privacy notice acknowledged before the step finishes; a switch always confirms. */
+  const needsConfirm = (x: Signin) => adapter(x.id)?.billing === "plan" || Boolean(x.privacy);
+  const confirms = (x: Signin) => needsConfirm(x) || switching(x.id);
 
   async function suggest(id: string) {
     const a = adapter(id)!;
@@ -47,12 +54,12 @@ export function createModelStep(o: {
     return { picks, models: ids };
   }
 
-  /** Once the step is finished, only the chosen provider may be signed in again: another is a switch (Settings). */
-  const allowed = (id: string) => !ready() || o.gw.provider().provider === id;
+  /** Once the step is finished another provider may be signed in only where a switch can follow (`/setup/model?switch=1`, from Settings). */
+  const allowed = (id: string) => !ready() || o.gw.provider().provider === id || Boolean(o.switch);
 
   async function complete(id: string, want: { default?: string; checker?: string }, ack: boolean): Promise<Outcome> {
     const x = signin(id), a = adapter(id);
-    if (!x || !a || !allowed(id)) return fail("That provider can't be set up here. Switching providers is done in Settings.");
+    if (!x || !a || !allowed(id)) return fail("That provider can't be set up here.");
     if (!x.signedIn()) return fail(`Sign in to ${x.label} first.`);
     if (x.privacy && !ack) return fail("Acknowledge the privacy notice to continue.");
     const { picks: sug, models } = await suggest(id);
@@ -67,6 +74,13 @@ export function createModelStep(o: {
     const account = accounts.get(id) ?? (old.provider === id ? old.account : undefined);
     const next: ProviderState = { ...old, provider: id, picks: { ...old.picks, [id]: picks }, ready: at, ...(x.privacy ? { privacy_ack: at } : {}) };
     if (account) next.account = account; else delete next.account;
+    if (switching(id)) {
+      // The state is written by the switch, once the finite jobs have finished (provider-switch.ts).
+      const s = await o.switch!.start(next);
+      if (s.blocked) return fail(s.blocked.join(" "));
+      accounts.delete(id);
+      return { ok: true, switching: true };
+    }
     o.gw.setProvider(next);
     // A reconnect (a lost sign-in, a plan limit that has reset) goes again now, not at the next probe.
     const p = o.gw.paused();
@@ -77,7 +91,12 @@ export function createModelStep(o: {
   }
 
   return {
-    signins: () => (ready() ? o.signins().filter((x) => x.id === o.gw.provider().provider) : o.signins()),
+    /** What the step offers: once finished only the chosen provider's, unless `all` (the switch page, `/setup/model?switch=1`). */
+    signins: (all = false) => (ready() && !all ? o.signins().filter((x) => x.id === o.gw.provider().provider) : o.signins()),
+    switching,
+    current: () => o.gw.provider().provider,
+    swaps: (id: string) => o.swaps?.(id) ?? Promise.resolve([] as string[]),
+    switchStatus: () => o.switch?.status() ?? { state: "idle" as const },
     signin,
     ready,
     /** `ready` is the step's; `model_state` is apart from it: the provider's plan limit or lost sign-in, never clearing ready. */
@@ -97,7 +116,7 @@ export function createModelStep(o: {
      */
     async finish(id: string, account: string, pasted: string, ack = false): Promise<Outcome & { done?: boolean }> {
       const x = signin(id);
-      if (!x || !allowed(id)) return fail("That provider can't be set up here. Switching providers is done in Settings.");
+      if (!x || !allowed(id)) return fail("That provider can't be set up here.");
       if (x.privacy && !ack) return fail("Acknowledge the privacy notice before connecting: the check after sign-in is the first request your provider sees.");
       const r = await x.finish(account, pasted);
       if (!r.ok) return r;

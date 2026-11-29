@@ -27,8 +27,17 @@ const kernelUrl = env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130";
 // One client per call, so a token written after start is used at once.
 const kernel = new Proxy({} as ReturnType<typeof kernelClient>, { get: (_, k) => (kernelClient(kernelUrl, token()) as Record<string | symbol, unknown>)[k] });
 
-const config = readConfig(env.CODE_REVIEW_SETTINGS);
+// The recipes as the active model provider runs them (a combo it can't run is swapped for its default, config.ts): re-read from the
+// kernel each tick, so a switch from Settings takes effect without restarting this service.
+let provider = "openrouter";
+let config = readConfig(env.CODE_REVIEW_SETTINGS, provider);
 for (const e of config.errors) log("WARNING: settings.code_review", { error: e });
+async function refreshProvider() {
+  try {
+    const p = ((await kernel.call("GET", "/v1/provider")) as { provider?: string }).provider;
+    if (p && p !== provider) { provider = p; config = readConfig(env.CODE_REVIEW_SETTINGS, p); log("model provider changed: recipes re-fitted", { provider: p, swaps: config.swaps.length }); }
+  } catch (e) { log("WARNING: couldn't read the model provider; recipes stay as they were", { err: String((e as Error).message).slice(0, 200) }); }
+}
 const facts = factEmitter(kernel, log);
 const dbFile = env.CODE_REVIEW_DB ?? "/data/code-review.sqlite";
 const engine = createEngine({
@@ -42,6 +51,8 @@ const engine = createEngine({
   codehost: kernelCodeHost(kernelUrl, token, kernel),
   // The option catalog (catalog.json beside this file), read when a repo review asks for it.
   catalog: () => loadCatalog(readFileSync(new URL("./catalog.json", import.meta.url), "utf8")),
+  // The active provider, as refreshProvider read it: a repo review's options and models are fitted to it.
+  provider: () => provider,
   // Primer: the report as a primer.publish write record, a new private document per review.
   publisher: primerPublisher(kernel),
   // The github change feed's events on the watched repos (module.yaml subscribes:), with this module's token.
@@ -57,7 +68,7 @@ let busy = false;
 setInterval(async () => {
   if (busy || !token()) return;
   busy = true;
-  try { await engine.tick(); } catch (e) { log("WARNING: tick failed", { err: String((e as Error).message).slice(0, 300) }); } finally { busy = false; }
+  try { await refreshProvider(); await engine.tick(); } catch (e) { log("WARNING: tick failed", { err: String((e as Error).message).slice(0, 300) }); } finally { busy = false; }
 }, TICK_SECONDS * 1000);
 
 // executor@1 for code-review.post, .notice and .status: the kernel calls it with this module's service key, read fresh per request.
