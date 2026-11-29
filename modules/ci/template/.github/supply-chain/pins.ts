@@ -1309,7 +1309,7 @@ export async function dateApt(p: Pin, lookup: typeof publishedAt = publishedAt, 
 const git = (...a: string[]) => execFileSync("git", a, { encoding: "utf8", maxBuffer: 1 << 28 });
 function scanRef(ref: string) {
   const pins: Pin[] = [], problems: string[] = [];
-  for (const path of git("ls-tree", "-r", "--name-only", ref).split("\n").filter(wanted)) {
+  for (const path of git("ls-tree", "-r", "-z", "--name-only", ref).split("\0").filter(wanted)) {
     const text = git("show", `${ref}:${path}`);
     if (CODE.test(path) && !text.includes("@sha256:")) continue;
     const r = scanFile(path, text);
