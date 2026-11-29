@@ -101,6 +101,9 @@ export function describeCron(cron: string, fmt: ClockFormat = "12h"): string {
 const RANGES = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]] as const;
 const NAMES: Record<string, number>[] = [{}, {}, {}, { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 }, { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 }];
 
+/** The most days each month can have (February's 29th exists in leap years). */
+const MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
 /** The values a cron field covers (null when the field isn't valid): lists, ranges, steps, `*`, and names in month and weekday. */
 function expand(field: string, i: number): number[] | null {
   const [lo, hi] = RANGES[i]!;
@@ -147,11 +150,10 @@ function coincide(crons: string[]): boolean {
   if (lines.some((l) => l.length !== 5 || l.some((x) => !x))) return false;
   const share = (a: number[], b: number[]) => a.some((x) => b.includes(x));
   const clock = (l: (number[] | null)[]) => l[1]!.flatMap((h) => l[0]!.map((m) => h * 60 + m));
-  const LAST = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
   // A shared day of the month that exists in a shared month (February has no 30th), and a shared weekday.
   const day = (a: (number[] | null)[], b: (number[] | null)[]) => {
     const months = a[3]!.filter((m) => b[3]!.includes(m));
-    return months.some((m) => a[2]!.some((d) => d <= LAST[m - 1]! && b[2]!.includes(d))) && share(a[4]!.map((d) => d % 7), b[4]!.map((d) => d % 7));
+    return months.some((m) => a[2]!.some((d) => d <= MONTH_DAYS[m - 1]! && b[2]!.includes(d))) && share(a[4]!.map((d) => d % 7), b[4]!.map((d) => d % 7));
   };
   for (let i = 0; i < lines.length; i++) for (let k = i + 1; k < lines.length; k++) if (day(lines[i]!, lines[k]!) && share(clock(lines[i]!), clock(lines[k]!))) return true;
   return false;
@@ -254,6 +256,11 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
   if (fields.length === 5 && /^[\d*,/-]+$/.test(fields[0]!) && /^[\d*,/-]+$/.test(fields[1]!) && fields.every((f) => /^[\w*,/-]+$/.test(f))) {
     const cron = fields.join(" ");
     if (!timesOf([cron])) return refuse(`"${raw}" isn't a valid cron line (minute hour day month weekday)`);
+    // With the weekday open, only the day of the month picks the date: some chosen month must have a chosen day (a restricted weekday fires on either match).
+    if (fields[4] === "*") {
+      const [days, months] = [expand(fields[2]!, 2)!, expand(fields[3]!, 3)!];
+      if (!months.some((m) => days.some((d) => d <= MONTH_DAYS[m - 1]!))) return refuse(`"${raw}" never fires: that month has no such day`);
+    }
     return measured([cron], describeCron(cron, fmt));
   }
 

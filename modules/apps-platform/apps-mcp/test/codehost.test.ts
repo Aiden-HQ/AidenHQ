@@ -69,6 +69,7 @@ describe("local/* apps", () => {
       github: withLocal(s.root, undefined),
       agentsRepo: () => true,
       url: (a) => `https://apps.example.ts.net:${a.port}`,
+      off: () => false,
       syncEdge: async () => undefined,
       dropDb: async () => undefined,
       log: { warn: () => undefined, info: () => undefined },

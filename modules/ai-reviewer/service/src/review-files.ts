@@ -75,13 +75,13 @@ export function diffPath(l: string): string | undefined {
  * the record adds a file whose path the record before it deleted (git's two records for a file-type change, symlink to file).
  */
 export function diffFiles(diff: string | null | undefined) {
-  const out: { path: string; add: number; del: number; removed: boolean; retype: boolean; oldN: number; newN: number }[] = [];
+  const out: { path: string; add: number; del: number; removed: boolean; retype: boolean; oldN: number; newN: number; empty: boolean }[] = [];
   let hunk = false;
   for (const l of String(diff ?? "").split("\n")) {
     const path = diffPath(l);
     const cur = out.at(-1);
     if (path !== undefined) {
-      out.push({ path, add: 0, del: 0, removed: false, retype: false, oldN: 0, newN: 0 });
+      out.push({ path, add: 0, del: 0, removed: false, retype: false, oldN: 0, newN: 0, empty: false });
       hunk = false;
     } else if (!cur) continue;
     else if (l.startsWith("@@")) {
@@ -91,11 +91,12 @@ export function diffFiles(diff: string | null | undefined) {
     }
     else if (hunk && l.startsWith("+")) cur.add++;
     else if (hunk && l.startsWith("-")) cur.del++;
+    else if (!hunk && /^index (?:e69de29[0-9a-f]*\.\.0+|0+\.\.e69de29[0-9a-f]*)$/.test(l)) cur.empty = true; // a whole add or delete of an empty file: no hunk to count
     else if (!hunk && l.startsWith("deleted file mode")) cur.removed = true;
     else if (!hunk && l.startsWith("new file mode")) { const prev = out.at(-2); cur.retype = Boolean(prev?.removed && prev.path === cur.path); }
   }
   // `whole`: the hunks' own line counts match the lines present (a patch cut short is not whole).
-  return out.map(({ path, add, del, retype, oldN, newN }) => ({ path, add, del, retype, whole: add === newN && del === oldN && (add > 0 || del > 0) }));
+  return out.map(({ path, add, del, retype, oldN, newN, empty }) => ({ path, add, del, retype, whole: add === newN && del === oldN && (add > 0 || del > 0 || empty) }));
 }
 
 /**

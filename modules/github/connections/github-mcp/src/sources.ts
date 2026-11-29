@@ -115,6 +115,8 @@ export function itemRow(project: string, n: any, refused = false): Row {
 
 type Gh = Pick<Projects, "request" | "account">;
 
+/** Items a full window re-reads at its end, so the next window starts joined to it (see syncOrg). */
+const OVERLAP = 100;
 const BOARD_EVERY = 60 * 60_000;
 const CLOSED_EVERY = 7 * 24 * BOARD_EVERY;
 
@@ -135,20 +137,44 @@ export async function syncOrg(store: SourceStore, gh: Gh, org: string, now = Dat
     for (;;) {
       let last = since;
       let got = 0;
-      for (let page = 1; page <= 10; page++) {
-        const q = encodeURIComponent(`${acct.user ? "user" : "org"}:${org} is:${kind === "pr" ? "pull-request" : "issue"} updated:>=${since}`);
-        const r = await gh.request(org, "GET", `/search/issues?q=${q}&sort=updated&order=asc&per_page=100&page=${page}`);
-        for (const i of r.items ?? []) {
-          await put(ISSUE, issueRow(i), baseline);
-          for (const u of [i.user, ...(i.assignees ?? [])].filter((u: any) => u?.id)) await put(USERS, { user_id: String(u.id), handle: u.login, is_bot: u.type === "Bot" }, false);
-          if (i.updated_at > last) last = i.updated_at;
-          got++;
+      let complete = false;
+      let ats: string[] = []; // each item's updated_at, in the order read (ascending), each taken once: where the next window starts
+      // An item that updates mid-walk moves to the end of the ascending order and shifts its neighbours up a place, so a page
+      // boundary can skip one: a walk that saw fewer distinct items than the search counted at its start is walked again.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const seen = new Set<number>();
+        ats = [];
+        let total = 0, raw = 0;
+        for (let page = 1; page <= 10; page++) {
+          const q = encodeURIComponent(`${acct.user ? "user" : "org"}:${org} is:${kind === "pr" ? "pull-request" : "issue"} updated:>=${since}`);
+          const r = await gh.request(org, "GET", `/search/issues?q=${q}&sort=updated&order=asc&per_page=100&page=${page}`);
+          if (page === 1) total = Number(r.total_count ?? 0);
+          for (const i of r.items ?? []) {
+            await put(ISSUE, issueRow(i), baseline);
+            for (const u of [i.user, ...(i.assignees ?? [])].filter((u: any) => u?.id)) await put(USERS, { user_id: String(u.id), handle: u.login, is_bot: u.type === "Bot" }, false);
+            if (i.updated_at > last) last = i.updated_at;
+            if (i.updated_at && (!ats.length || i.updated_at > ats[ats.length - 1]!)) ats.push(i.updated_at);
+            seen.add(i.id);
+            raw++;
+          }
+          if ((r.items ?? []).length < 100) break;
         }
-        if ((r.items ?? []).length < 100) break;
+        got = raw;
+        // The walk is complete when it saw every distinct item the search counted, or (past 1000, all the search returns) every
+        // item of the oldest 1000 it asked for. A shift that skipped one leaves a duplicate or a gap, so the count comes out short
+        // even when the total is past 1000, and the walk is tried again.
+        complete = seen.size >= Math.min(total, 1000);
+        if (complete) break;
       }
-      await store.saveScope(scope, last);
-      if (got < 1000 || last === since) break; // a full 1000: query again from the newest seen
-      since = last;
+      // An item that moved on every attempt would leave the cursor past something never seen, so the cursor stays where it was and
+      // the next pass reads the same window again (the upserts are idempotent).
+      if (!complete) break;
+      // The next window repeats the last 100 items it saw: the 1000 the search allows is a place it stops, not every item, and an
+      // item updated during the walk moves up the order (to a later window); re-reading the boundary keeps the two windows joined.
+      const next = ats.length > OVERLAP ? ats[ats.length - 1 - OVERLAP]! : last;
+      await store.saveScope(scope, next);
+      if (got < 1000 || next === since) break; // a full 1000: query again from the newest seen
+      since = next;
     }
     await store.saveScope(scope, null, true);
   }

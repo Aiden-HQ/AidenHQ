@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
+import { Socket } from "node:net";
 import { createSessionProxy, withAuthToken } from "../session-proxy.ts";
 
 const KEY = "k".repeat(48);
@@ -48,6 +49,43 @@ test("proxies HTTP and WS to the lease, adding the box-side credential the clien
   } finally {
     s.close();
   }
+});
+
+test("a client that disconnects while the lease lookup runs opens no upstream connection", async () => {
+  // A real client socket that goes away mid-lookup (as a browser does on a reset), while the lease lookup stands in for
+  // Docker's inspect and holds aim() across the close.
+  const opened: string[] = [];
+  const box = createServer();
+  box.on("upgrade", () => opened.push("upgrade"));
+  await new Promise<void>((r) => box.listen(0, "127.0.0.1", r));
+  const port = (box.address() as AddressInfo).port;
+  let entered!: () => void, proceed!: () => void;
+  const inLookup = new Promise<void>((r) => (entered = r));
+  const gate = new Promise<void>((r) => (proceed = r));
+  const proxy = createSessionProxy({
+    key: KEY,
+    lease: async () => {
+      entered();
+      await gate;
+      return { host: "127.0.0.1", ports: { serve: port, term: port }, secrets: { serve: "s", term: "t" } };
+    },
+  });
+  const front = createServer();
+  front.on("upgrade", (req, socket, head) => void proxy.upgrade(req, socket, head));
+  await new Promise<void>((r) => front.listen(0, "127.0.0.1", r));
+  const client = request({ host: "127.0.0.1", port: (front.address() as AddressInfo).port, path: `/session/${LEASE}/term/ws`, headers: { authorization: `Bearer ${KEY}`, connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": Buffer.from("0123456789abcdef").toString("base64"), "sec-websocket-version": "13" } });
+  client.on("error", () => {});
+  client.end();
+  await inLookup;
+  // The client resets: its socket is destroyed server-side before the lookup returns.
+  client.destroy();
+  await new Promise((r) => setTimeout(r, 50));
+  proceed();
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(opened, [], "no upstream connection for a client that is already gone");
+  client.destroy();
+  front.close();
+  box.close();
 });
 
 test("the progress key and no key are refused", async () => {

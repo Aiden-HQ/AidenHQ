@@ -75,7 +75,7 @@ const loop = startLoop({
   repos: [...repos].map(([repo, v]) => ({ repo, ...v })), kernelUrl, get key() { return token(); }, cacheDir: dataDir, gh, log, paused,
   // An open PR's adoption that isn't held (a cancelled task's kept PR too: its task may resume) or whose report is still to post, or a
   // closed one gone() hasn't ended or settled (a task close the kernel refused is retried until it lands).
-  busy: (repo, open) => (state.all() as Kept[]).some((a) => a.repo.toLowerCase() === repo.toLowerCase() && (open.has(a.number) ? !a.hold || !!a.reportStale || !!a.closing?.length : !ended(a) || !!a.closing?.length || !a.tasksClosed)),
+  busy: (repo, open) => (state.all() as Kept[]).some((a) => a.repo.toLowerCase() === repo.toLowerCase() && (open.has(a.number) ? !a.hold || (a.hold.kind === "stalled" && !!a.hold.onChange) || !!a.reportStale || !!a.closing?.length : !ended(a) || !!a.closing?.length || !a.tasksClosed)),
   openers: () => github("GET", "openers"),
   recover: ciRecover({ gh, log }),
   // Every PR but Dependabot's: the hand-off (or a task's own PR) and its rounds (handoff.ts, rounds.ts), on GitHub through the same routes.
@@ -110,7 +110,7 @@ const firePr = contributorPrAct({
 let prPass = false;
 setInterval(() => { if (prPass || paused() || !token()) return; prPass = true; void prTick({ prs, firePr, store: prStore, log: prLog }).catch((e) => log("contributor PR pass failed", { err: String(e) })).finally(() => { prPass = false; }); }, 5 * 60_000).unref();
 
-createServer(async (req, res) => {
+createServer((req, res) => void (async () => {
   if (await mcp(req, res)) return;
   // github's check before each adopted-PR write: the adoption's generation, hold and task, to the github module's token only. A
   // repo switched off reads as paused, so a write already in flight for it (a ship-filed merge too: merges.ts) is refused.
@@ -134,9 +134,13 @@ createServer(async (req, res) => {
     }
     // Members' comments are read again by github right before an approve, an enqueue or a merge goes on.
     // The ignored accounts are the settings' now, never the ones the round last saw.
+    // The repo's own stop label (not only ship:stop) on the live PR ends the write; rounds.ts pauses the PR while it stays.
+    if (s && gen.generation !== null && !gen.hold && !refused) {
+      try { if ((JSON.parse(q.get("labels") ?? "[]") as unknown[]).includes(s.stop_label)) refused = { why: `it carries the \`${s.stop_label.replace(/[`\r\n]/g, "")}\` stop label`, retry: true }; } catch {}
+    }
     const kept = (what === "approve" || what === "merge") && s?.fix.includes("review") && gen.generation !== null && !gen.hold ? (state.get(repo, n) as Kept | undefined)?.commentsFor : undefined;
     const comments = kept ? { ...kept, ...(s!.ignore_authors.length ? { ignore: s!.ignore_authors } : {}) } : undefined;
-    return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...gen, ...(comments ? { comments } : {}), ...(refused ? { refused: refused.why, ...(refused.retry ? { retry: true } : {}) } : {}) }));
+    return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...gen, ...(s ? { stop: s.stop_label } : {}), ...(comments ? { comments } : {}), ...(refused ? { refused: refused.why, ...(refused.retry ? { retry: true } : {}) } : {}) }));
   }
   res.writeHead(req.url === "/healthz" ? 200 : 404).end();
-}).listen(8101, "0.0.0.0", () => log("ship listening", { port: 8101 }));
+})().catch((e) => { log("request failed", { err: String(e?.message ?? e).slice(0, 200) }); if (!res.headersSent) res.writeHead(500); res.end(); })).listen(8101, "0.0.0.0", () => log("ship listening", { port: 8101 }));

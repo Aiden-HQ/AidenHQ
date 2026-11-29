@@ -65,7 +65,7 @@ main() {
   # The instance checkout fetches with the owner's GitHub sign-in: ops/git-credential-github.mjs reads the token file
   # directly (no container needed) and answers for the instance repo alone. Set per checkout, written only when it differs;
   # a failing step stops the apply (set -e), as the fetch below would without a credential.
-  local helper="!node $product_dir/ops/git-credential-github.mjs" have_helper have_http origin_url
+  local helper="!node $(printf '%q' "$product_dir/ops/git-credential-github.mjs")" have_helper have_http origin_url
   # All values: an empty first entry clears helpers inherited from the global config (an older setup wrote one).
   have_helper="$(git -C "$inst" config --local --get-all credential.helper || true)"
   have_http="$(git -C "$inst" config --get credential.useHttpPath || true)"

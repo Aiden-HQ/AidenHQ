@@ -90,6 +90,8 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
     running.set(id, p);
     return p;
   };
+  // Today's chat being made, by its kv key: concurrent first messages of a day share one creation.
+  const opening = new Map<string, Promise<any>>();
   const kv = { get: (k: string) => (db.prepare("SELECT v FROM channel_kv WHERE k = ?").get(k) as { v: string } | undefined)?.v, set: (k: string, v: string) => db.prepare("INSERT INTO channel_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(k, v) };
   const ok = async (p: Promise<{ status: number; json: any }>, what: string) => {
     const r = await p;
@@ -214,8 +216,15 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
     if (issue) {
       if (issue.assigneeAgentId !== chief || issue.status !== "todo") await now5xx(owner("PATCH", `/api/issues/${encodeURIComponent(issue.id)}`, { status: "todo", assigneeAgentId: chief, assigneeUserId: null }), "reopening today's chat");
     } else {
-      issue = await ok(owner("POST", `/api/companies/${company}/issues`, { title: `Chat with ${o.name || "the owner"} — ${day}`, description: `Rolling chat thread for today. Each comment is a message from ${o.name || "the owner"}; reply with notify.`, status: "todo", assigneeAgentId: chief, labelIds: [chat.id], allowDuplicate: true }), "today's chat");
-      kv.set(key, String(issue.id));
+      // One creation per day at a time: a second message that arrives while the first is making the chat waits for that one.
+      let making = opening.get(key);
+      if (!making) {
+        making = ok(owner("POST", `/api/companies/${company}/issues`, { title: `Chat with ${o.name || "the owner"} — ${day}`, description: `Rolling chat thread for today. Each comment is a message from ${o.name || "the owner"}; reply with notify.`, status: "todo", assigneeAgentId: chief, labelIds: [chat.id], allowDuplicate: true }), "today's chat")
+          .then((made) => (kv.set(key, String(made.id)), made))
+          .finally(() => opening.delete(key));
+        opening.set(key, making);
+      }
+      issue = await making;
     }
     return { task: await post(issue) };
   };

@@ -62,7 +62,7 @@
 //                              runs and ended lately; Prometheus text (work.ts). ?spend_tasks=<source prefix>[&day=<owner's date>]: the confirmed
 //                              ledger charges in that owner's day (default today) on the tasks the module itself filed under that source prefix -> {day, from, by_task}
 //   GET  /v1/work[?task=|?job=|?record=|?agent=|?since=|?sessions=1|?session=<task>]  (the board) the same reads (the sessions' task, state, lease, times, last words and spend: work.ts sessions()); never the metrics or a token
-//   GET  /v1/flow?task=|?item=|?journeys=1|?journey=|?since=[&to=&by=&scope=]  (the board, or a module with role
+//   GET  /v1/flow?task=|?item=|?journeys=1|?idle=1|?journey=|?since=[&to=&by=&scope=]  (the board, or a module with role
 //                              kernel.flow-read) Flow's views over the fact log (flow.ts): a task's or item's waterfall, the declared journeys, a journey's items (journeys.ts), the summary with its insights
 //   GET  /v1/facts[?since=<seq>&limit=]  (role kernel.flow-read) the fact log after `since` in ingestion order: {facts: [{seq,
 //                              type, task}], tail}; without `since`, none and the tail (where a new incremental reader starts)
@@ -345,7 +345,7 @@ const FACT_AT = /^\d{4}-\d\d-\d\dT[\d:.]+(Z|[+-]\d\d:\d\d)$/;
 const text = (v: unknown, max: number) => typeof v === "string" && v.length > 0 && v.length <= max;
 
 /**
- * GET /v1/flow's reads, by query: ?task=, ?item=, ?journeys=1 (the declared journeys), ?journey=<name> (its items over
+ * GET /v1/flow's reads, by query: ?task=, ?item=, ?journeys=1 (the declared journeys), ?idle=1 (open tasks idle now), ?journey=<name> (its items over
  * ?since= [&to=&author=agent,owner,outside&sort=recent|slowest|rounds&limit=200]), else the summary over ?since= (default 7 days)
  * [&to=&by=&scope=] with the insights of journey ?insights=<name> (else the first declared one with items).
  */
@@ -354,6 +354,7 @@ function flowRead(flow: Flow, p: URLSearchParams) {
   if (task) return flow.task(task.slice(0, 100));
   if (item) return flow.item(item.slice(0, 100));
   if (p.get("journeys")) return flow.journeys();
+  if (p.get("idle")) return flow.idle();
   const since = p.get("since") ?? new Date(Date.now() - 7 * 864e5).toISOString(), to = p.get("to") ?? undefined, by = p.get("by") ?? "stage";
   if (Number.isNaN(Date.parse(since)) || (to && Number.isNaN(Date.parse(to)))) throw fail(400, "bad_request", "since and to are ISO timestamps");
   const journey = p.get("journey");

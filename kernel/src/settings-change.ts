@@ -564,6 +564,10 @@ export type SettingsDeps = {
   file: (args: { repo: string; branch: string; sha: string }, task: string, requester?: Requester, owner?: { account: string; via: string }) => Promise<{ id: string; tier: number; state: string }>;
   /** The ready admin account (every admin is an owner) behind a credential, or undefined: an ended, revoked, unknown or non-admin one. */
   credentialAccount: (c: Credential) => Promise<string | undefined>;
+  /** The active model provider's id (provider.json): its module is never turned off while it is the active one. */
+  provider?: () => string;
+  /** The module providing provider `id` (config/providers.json), or undefined: read here and again at the apply (apply.ts). */
+  providerModule?: (id: string) => string | undefined;
   log?: (msg: string, f?: Record<string, unknown>) => void;
 };
 
@@ -665,6 +669,12 @@ export function createSettingsChanges(d: SettingsDeps) {
     // One module per name across the batch: two listings of one bare name would both pass the check above, and only the first is written.
     const turnedOn = (changes as Dict[]).filter((c) => c.kind === "module" && c.on === true).map((c) => String(c.name).split("@")[0]!);
     if (new Set(turnedOn).size < turnedOn.length) refuse("a change turns on two modules with the same name: one module per name");
+    // Turning off the active model provider's module would leave every model call without an adapter (503 no_provider). The
+    // same rule is read again at the apply (apply.ts: providerRemovalRefusal), since the owner may switch providers before it lands.
+    const active = d.provider?.();
+    const activeModule = d.providerModule?.(active ?? "");
+    if (activeModule && (changes as Dict[]).some((c) => c.kind === "module" && c.on === false && String(c.name).split("@")[0] === activeModule))
+      refuse(`${activeModule} provides the active model provider (${active}): switch providers first (Settings, Model), then turn it off`);
     const typed = changes as Change[];
     const localOf = localOfIn(src.compiled);
     const allowed = allowedPaths(typed, localOf);

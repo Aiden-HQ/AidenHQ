@@ -95,13 +95,13 @@ test("a write whose Origin differs in scheme or host is refused on the sign-in l
 
 // The model step (model-step.ts) with a fake plan provider: a sign-in that declares a privacy notice, an adapter that bills to the plan.
 function planStep() {
-  let st = { provider: "openrouter", picks: {} }, paused, signed = false;
+  let st = { provider: "openrouter", picks: {} }, paused, signed = false, answers = true;
   const pick = (model) => ({ model, effort: "" });
-  const adapter = { id: "plan", billing: "plan", catalog: async () => [{ id: "m-1", tools: true }, { id: "m-2", tools: true }], suggest: () => ({ default: pick("m-1"), checker: pick("m-1"), advisor: pick("m-2") }) };
+  const adapter = { id: "plan", billing: "plan", probe: async () => answers || { message: "quota spent" }, catalog: async () => [{ id: "m-1", tools: true }, { id: "m-2", tools: true }], suggest: () => ({ default: pick("m-1"), checker: pick("m-1"), advisor: pick("m-2") }) };
   const signin = { id: "plan", label: "Plan", blurb: "", privacy: { text: "Prompts go to the vendor.", links: [] }, begin: async () => ({ url: "", paste: "code" }), finish: async () => ((signed = true), { ok: true, account: "me@example.com" }), signedIn: () => signed };
   const gw = { provider: () => st, setProvider: (v) => { st = v; }, paused: () => paused, unpause: () => { paused = undefined; } };
   const step = createModelStep({ signins: () => [signin], adapters: () => [adapter], gw });
-  return { step, gw, state: () => st, pause: (p) => { paused = p; }, expire: () => { signed = false; }, get signed() { return signed; } };
+  return { step, gw, state: () => st, pause: (p) => { paused = p; }, expire: () => { signed = false; }, quiet: (q) => { answers = !q; }, get signed() { return signed; } };
 }
 
 test("model_state is separate: a quota pause and an auth pause leave ready true", async () => {
@@ -130,6 +130,10 @@ test("ack required: a plan with a privacy notice can't finish the step without t
   assert.equal(refused.ok, false);
   assert.deepEqual([t.state().provider, t.step.ready()], ["openrouter", false]); // nothing written: the gateway never routes to it
   assert.equal((await t.step.complete("plan", { default: "nope" }, true)).ok, false); // a model its account doesn't list
+  t.quiet(true); // signed in, but the account can't answer (its quota spent): not ready
+  assert.match(String((await t.step.complete("plan", { default: "m-2" }, true)).why), /didn't answer a test call with m-2: quota spent/);
+  assert.equal(t.step.ready(), false);
+  t.quiet(false);
   assert.equal((await t.step.complete("plan", { default: "m-2" }, true)).ok, true);
   const s = t.state();
   assert.deepEqual([s.provider, s.account, s.picks.plan.default.model, typeof s.privacy_ack, typeof s.ready], ["plan", "me@example.com", "m-2", "string", "string"]);

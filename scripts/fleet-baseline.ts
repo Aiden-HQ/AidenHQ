@@ -27,8 +27,8 @@ export async function baseline({ days, now = new Date() }: { days: number; now?:
 
   for (const r of kernelDb.prepare("SELECT agent_id, COUNT(DISTINCT run_key) runs, SUM(cost_usd) cost FROM calls WHERE day >= ? AND agent_id IS NOT NULL GROUP BY agent_id").all(fromDay) as unknown as { agent_id: string; runs: number; cost: number | null }[]) {
     const a = of(r.agent_id);
-    a.runs = r.runs;
-    a.costUsd = r.cost ?? 0;
+    a.runs += r.runs;
+    a.costUsd += r.cost ?? 0;
   }
   for (const r of kernelDb.prepare(`SELECT json_extract(requester, '$.agent') agent, COUNT(*) filed, SUM(state = 'rejected') rejected, SUM(state = 'failed') failed, SUM(${OWNER_SQL}) owner
       FROM records WHERE created_at >= ? AND json_extract(requester, '$.agent') IS NOT NULL GROUP BY 1`).all(fromIso) as unknown as { agent: string; filed: number; rejected: number; failed: number; owner: number }[]) {

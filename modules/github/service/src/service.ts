@@ -100,7 +100,7 @@ export type Options = {
 /** Ship's answer for one PR (its GET /v1/generation?repo&pr → { generation, hold, task? }): `generation` null when it isn't adopted
  * now, and the hold it sits on when it is. A `stalled` hold leaves the adoption in place: the push that resumes it may land, and
  * nothing else. */
-export type ShipAdoptions = { /** `at`: the head the write stands on (a fork's adoption refuses any head but the one handed off). */ generation(repo: string, number: number, at: string, check?: ShipCheck): Promise<{ generation: number | null; hold?: ShipHold; task?: string; refused?: string; retry?: boolean; /** Ask for members' open review comments before the write goes on (member-comments.ts): the hand-off's time, the PR author whose own comments ask nothing, and the repo's ignored accounts. */ comments?: CommentsAsk }> };
+export type ShipAdoptions = { /** `at`: the head the write stands on (a fork's adoption refuses any head but the one handed off). */ generation(repo: string, number: number, at: string, check?: ShipCheck): Promise<{ generation: number | null; hold?: ShipHold; task?: string; refused?: string; retry?: boolean; /** The repo's configured stop label (`stop_label`): the merge queue checks the live labels against it right before its merge call, not only `ship:stop`. */ stop?: string; /** Ask for members' open review comments before the write goes on (member-comments.ts): the hand-off's time, the PR author whose own comments ask nothing, and the repo's ignored accounts. */ comments?: CommentsAsk }> };
 /**
  * The hold off ship's answer, when it carries one: a `stalled` one still admits the push that resumes it, so it is the plan's to
  * judge with its kind. A hold it can't read (not an object, or no kind) is still a hold: it reads as `unknown`, which no write
@@ -112,18 +112,18 @@ const holdOf = (v: unknown): { hold: ShipHold } | undefined => {
   return { hold: { kind: typeof kind === "string" && kind ? kind : "unknown", ...(typeof reason === "string" ? { reason: reason.slice(0, 300) } : {}) } };
 };
 /** Ship's final tier check before a write (docs/design/code-review.md, Risk tiers): what is about to happen and the PR as GitHub has it right now (head, base branch, author association). */
-export type ShipCheck = { do: "approve" | "merge"; head: string; base: string; association: string; /** The policy an approval was filed under. */ policy?: string };
+export type ShipCheck = { do: "approve" | "merge"; head: string; base: string; association: string; /** The PR's live label names: ship ends the write on its repo's stop label. */ labels?: string[]; /** The policy an approval was filed under. */ policy?: string };
 /** Ship's adoptions read from its service with this module's own token (`url`: compiled only when the ship module is on). */
 export function shipAdoptions(o: { url: string; key: () => string; fetchFn?: typeof fetch }): ShipAdoptions {
   const fetchFn = o.fetchFn ?? fetch;
   return {
     async generation(repo, number, at, check) {
-      const q = new URLSearchParams({ repo: repo.toLowerCase(), pr: String(number), at, ...(check ? { do: check.do, head: check.head, base: check.base, association: check.association, ...(check.policy ? { policy: check.policy } : {}) } : {}) });
+      const q = new URLSearchParams({ repo: repo.toLowerCase(), pr: String(number), at, ...(check ? { do: check.do, head: check.head, base: check.base, association: check.association, ...(check.policy ? { policy: check.policy } : {}), ...(check.labels ? { labels: JSON.stringify(check.labels) } : {}) } : {}) });
       const r = await fetchFn(`${o.url.replace(/\/+$/, "")}/v1/generation?${q}`, { headers: { authorization: `Bearer ${o.key()}` }, signal: AbortSignal.timeout(15_000) });
       if (!r.ok) throw fail(503, `ship answered ${r.status} for ${repo}#${number}: try again`);
-      const j = (await r.json()) as { generation?: unknown; hold?: unknown; task?: unknown; refused?: unknown; retry?: unknown; comments?: unknown };
+      const j = (await r.json()) as { generation?: unknown; hold?: unknown; task?: unknown; refused?: unknown; retry?: unknown; stop?: unknown; comments?: unknown };
       const generation = Number.isInteger(j.generation) && (j.generation as number) >= 1 ? (j.generation as number) : null;
-      return { generation, ...(holdOf(j.hold) ?? {}), ...(typeof j.task === "string" && j.task ? { task: j.task } : {}), ...(typeof j.refused === "string" && j.refused ? { refused: j.refused.slice(0, 300), ...(j.retry === true ? { retry: true } : {}) } : {}), ...(commentsAsk(j.comments) ? { comments: commentsAsk(j.comments)! } : {}) };
+      return { generation, ...(holdOf(j.hold) ?? {}), ...(typeof j.task === "string" && j.task ? { task: j.task } : {}), ...(typeof j.refused === "string" && j.refused ? { refused: j.refused.slice(0, 300), ...(j.retry === true ? { retry: true } : {}) } : {}), ...(typeof j.stop === "string" && j.stop ? { stop: j.stop } : {}), ...(commentsAsk(j.comments) ? { comments: commentsAsk(j.comments)! } : {}) };
     },
   };
 }
@@ -1563,7 +1563,7 @@ export function createService(o: Options) {
     if (pr.head?.sha !== a.head) return { ok: false, text: `ship-head-moved: ${url} is at \`${String(pr.head?.sha ?? "").slice(0, 12)}\`, not \`${String(a.head).slice(0, 12)}\`: not approved.` };
     // A dismissal asks ship nothing but the adoption; an approval also asks its final tier check (the tier's approve is `on` and code
     // review passed this head), with the live base and author.
-    const ended = await adoptionEnded(s.slug, n, a.generation, String(a.head), a.dismiss === true ? undefined : { do: "approve", head: a.head, base: String(pr.base?.ref ?? ""), association: String(pr.author_association ?? ""), ...(typeof a.policy === "string" ? { policy: a.policy } : {}) });
+    const ended = await adoptionEnded(s.slug, n, a.generation, String(a.head), a.dismiss === true ? undefined : { do: "approve", head: a.head, base: String(pr.base?.ref ?? ""), association: String(pr.author_association ?? ""), labels: (pr.labels ?? []).map((l: { name?: string }) => String(l?.name)), ...(typeof a.policy === "string" ? { policy: a.policy } : {}) });
     if (ended) return { ok: false, text: ended };
     const who = await approver(s.slug, pr);
     if ("noApp" in who) return { ok: false, text: `ship-no-app: ${url}: approval needs a person (${who.noApp}).` };
@@ -1765,7 +1765,7 @@ export function createService(o: Options) {
     if (now) return now;
     if (pr.state !== "OPEN") return { ok: false, text: `${url} is ${String(pr.state).toLowerCase()}: not queued.` };
     if (pr.baseRefName !== a.base) return { ok: false, text: `ship-scope: ${url}'s base changed: it now targets \`${pr.baseRefName}\`, not \`${a.base}\`: not queued.` };
-    const ended = await adoptionEnded(s.slug, n, a.generation, String(a.head), { do: "merge", head: a.head, base: String(pr.baseRefName ?? ""), association: String(pr.authorAssociation ?? "") });
+    const ended = await adoptionEnded(s.slug, n, a.generation, String(a.head), { do: "merge", head: a.head, base: String(pr.baseRefName ?? ""), association: String(pr.authorAssociation ?? ""), labels: (pr.labels?.nodes ?? []).map((l: { name?: string }) => String(l?.name)) });
     if (ended) return { ok: false, text: ended };
     if ((pr.labels?.nodes ?? []).some((l: { name?: string }) => l?.name === HOLD_LABEL)) return { ok: false, text: `${url} carries the \`${HOLD_LABEL}\` label: not queued; queued once it is removed.` };
     if (pr.headRefOid !== a.head) return { ok: false, text: `ship-head-moved: ${url} is at \`${String(pr.headRefOid).slice(0, 12)}\`, not \`${String(a.head).slice(0, 12)}\`: not queued.` };
@@ -1787,7 +1787,7 @@ export function createService(o: Options) {
       const gate = await o.reviewGate(s.slug, n, a.head, { base: String(now.baseRefName ?? ""), association: String(now.authorAssociation ?? "") });
       // `ship-tier-pending`: a gate that closed or can't be reached is asked again next round. A plain "not queued" would hold the PR for good.
       if (gate && "wait" in gate) return `ship-tier-pending: not queued: ${gate.wait}${gate.unblock ? ` (${gate.unblock})` : ""}`;
-      return (await adoptionEnded(s.slug, n, a.generation, String(a.head), { do: "merge", head: a.head, base: String(now.baseRefName ?? ""), association: String(now.authorAssociation ?? "") })) ?? "";
+      return (await adoptionEnded(s.slug, n, a.generation, String(a.head), { do: "merge", head: a.head, base: String(now.baseRefName ?? ""), association: String(now.authorAssociation ?? ""), labels: (now.labels?.nodes ?? []).map((l: { name?: string }) => String(l?.name)) })) ?? "";
     });
     if (!out.ambiguous) return out;
     // No answer at all, or another head's request: read the PR back, and unless it is queued or merged at this head the next
@@ -2161,7 +2161,14 @@ export function createService(o: Options) {
       // The branch alone as a git bundle (its HEAD and refs/heads/<branch>), for a running job's box to clone or fetch itself
       // (`aidenhq clone`): host git never runs in a workspace a box can write. GitHub's objects only (the github cache).
       const stream = await packBundle({ cacheDir: o.cacheDir, git, initBare }, dir, new Map([[`refs/heads/${name}`, sha]]), `refs/heads/${name}`);
+      // The job may have gone while the bundle was packed: its `close` already fired, so a listener added now would never run and
+      // the stream's open descriptor would be left behind.
+      if (res.destroyed || res.writableEnded) {
+        stream.destroy();
+        return;
+      }
       res.writeHead(200, { "content-type": "application/octet-stream", "x-aidenhq-commit": sha });
+      res.on("close", () => stream.destroy());
       stream.pipe(res);
       return;
     }

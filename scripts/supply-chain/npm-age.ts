@@ -116,7 +116,7 @@ export function changedEntries(prev: BunLock | null | undefined, next: BunLock |
     if (e[2].bundled === true && e[3] === "") {
       const at = keyParent(key), parent = at ? pk[at] : undefined;
       const deps = isRegistry(parent) ? { ...(parent[2].dependencies as object), ...(parent[2].optionalDependencies as object) } : {};
-      if (at && isRegistry(parent) && !parent[2].bundled && SHA512.test(parent[3]) && key.slice(at.length + 1) in deps && changed(at)) continue;
+      if (at && isRegistry(parent) && !parent[2].bundled && SHA512.test(parent[3]) && Object.hasOwn(deps, key.slice(at.length + 1)) && changed(at)) continue;
       bad("bundled, but its parent is not a changed registry package that depends on it"); continue;
     }
     if (!SHA512.test(e[3])) { bad("no sha512 integrity"); continue; }

@@ -7,7 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApply } from "../src/apply.ts";
-import { createApplyPlanner } from "../src/apply-tier.ts";
+import { createApplyPlanner, providerRemovalRefusal } from "../src/apply-tier.ts";
 import { KERNEL_KINDS } from "../src/kinds.ts";
 import { SETTINGS, UPDATER, openRecords } from "../src/records.ts";
 import { computeTier } from "../src/tier.ts";
@@ -200,6 +200,42 @@ test("a release move is the reviewer's only as the updater's verified move under
   assert.equal(record.state, "approved");
   await settle();
   assert.equal(k.h.lands.length, 1, "landed on the reviewer's yes");
+});
+
+test("the provider-removal rule: a change that turns the active provider's module off is refused, one that leaves it alone is not", () => {
+  const active = "chatgpt", mod = "models-chatgpt";
+  const off = (head, base) => providerRemovalRefusal(head, base, active, mod);
+  // Off by a modules_removed entry, or by the change dropping its modules: listing: refused.
+  assert.match(off("modules: [core]\nmodules_removed: [models-chatgpt]\n", "modules: [core, models-chatgpt]\n")!, /models-chatgpt provides the active model provider \(chatgpt\)/);
+  assert.match(off("modules: [core]\n", "modules: [core, models-chatgpt]\n")!, /models-chatgpt provides the active model provider/);
+  // Still enabled (listed, or by a requires this rule doesn't resolve): never refused here.
+  assert.equal(off("modules: [core, models-chatgpt]\n", "modules: [core]\n"), undefined);
+  assert.equal(off("modules: [core, models-chatgpt]\nmodules_removed: [models-claude]\n", "modules: [core, models-chatgpt]\n"), undefined);
+  // A bundle member is enabled in memory, never listed in modules: (scripts/modules.ts): a head that never listed it is not a
+  // removal, so an unrelated change to such an instance still applies.
+  assert.equal(off("modules: [core]\nsettings: { timezone: UTC }\n", "modules: [core]\nsettings: { timezone: Dubai }\n"), undefined);
+  assert.equal(off("modules: [core]\n", "modules: [core]\n"), undefined);
+  // No base (a new file) says nothing about a drop; only an explicit modules_removed refuses there.
+  assert.equal(off("modules: [core]\n", undefined), undefined);
+  // No active provider, no active module, or no instance.yaml: nothing to refuse.
+  assert.equal(off(undefined, "modules: [core, models-chatgpt]\n"), undefined);
+  assert.equal(providerRemovalRefusal("modules: []\n", "modules: []\n", undefined, mod), undefined);
+  assert.equal(providerRemovalRefusal("modules: []\n", "modules: []\n", active, undefined), undefined);
+});
+
+test("a release verification that is temporarily unavailable is retried (503), never taken as a refused move (422)", async () => {
+  const rel = (product, name, sha) => `product: ${product}\nrelease: { name: "${name}", source: { source: github, repo: Aiden-HQ/aidenhq-distro }, sha: ${sha} }\nmodules: [core]\nsettings: { auto_update: "on" }\n`;
+  const [D2, D3] = ["d2".repeat(20), "d3".repeat(20)];
+  const texts = { base: rel(OLD, "2026.11.2", D2), head: rel(NEW, "2026.11.3", D3) };
+  // GitHub times out during the planner's verification: no answer yet, so filing the updater's move is a retryable 503, not the
+  // 422 a marketplace removal read as an unrelated edit would be (which drops the release and records it failed for good).
+  const timedOut = async () => { throw new Error("git fetch: operation timed out"); };
+  const refused = async () => null;
+  for (const verifyRelease of [timedOut, refused]) {
+    const e = await kernel({ texts, verifyRelease }).writes.fileKernel("kernel.apply", { args: BUMP, task: "TASK-1", requester: UPDATER }).then(() => undefined, (x) => x);
+    if (verifyRelease === timedOut) assert.deepEqual([e.status, e.type], [503, "unavailable"], "a temporary failure is filed again");
+    else assert.equal(e, undefined, "a verified-away release is not refused: it is just not the updater's verified move");
+  }
 });
 
 test("the owner's settings change is capped like anyone's, unless saved in his board session: then his save decides it", async () => {

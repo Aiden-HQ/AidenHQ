@@ -712,6 +712,13 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
       if (size > AUTH_BODY_MAX) return void r.destroy(), res.writeHead(502, { "content-type": "text/plain" }).end("bad gateway\n");
       chunks.push(c);
     });
+    // A response whose body never ends (the kernel restarted after its headers) would otherwise leave the browser waiting: the
+    // buffered path answers as a bad gateway, and one whose headers are already sent has its client stream closed to reconnect.
+    r.on("close", () => {
+      if (r.complete || res.writableEnded) return;
+      if (!res.headersSent) void res.writeHead(502, { "content-type": "text/plain" }).end("bad gateway\n");
+      else res.destroy();
+    });
     r.on("end", () => {
       if (res.headersSent) return;
       let body = Buffer.concat(chunks);
@@ -900,7 +907,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
       plain(res, 303, "signed out", headers);
     } catch (e) {
       log({ msg: "sign-out failed", err: String(e) });
-      plain(res, 503, "unavailable: the session may still be valid; try again", { "set-cookie": headers["set-cookie"] });
+      plain(res, 503, "unavailable: the session may still be valid; try again"); // the cookie stays, so the retry can still revoke it
     }
   }
 
@@ -954,6 +961,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
       res.writeHead(r.statusCode ?? 502, r.statusMessage, h);
       res.flushHeaders(); // SSE: the client sees the response before the first event
       r.pipe(res);
+      r.on("close", () => r.complete || res.destroy()); // the upstream died mid-body: close the client's stream so it reconnects
     });
     up.on("error", () => (res.headersSent ? res.destroy() : res.writeHead(502, { "content-type": "text/plain" }).end("bad gateway\n")));
     res.on("close", () => up.destroy());

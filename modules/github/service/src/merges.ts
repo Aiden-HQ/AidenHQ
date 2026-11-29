@@ -303,14 +303,19 @@ export function createMerges(d: {
   /** Rules unreadable (requiredOf undefined: no admin read of classic protection): every check on the head counts;
    * with none reported yet the caller waits. */
   const fallbackRequired = (checks: { name: string }[]) => [...new Set(checks.map((c) => c.name))];
-  async function mergePut(id: string, repo: string, number: number, sha: string, method: string, body: string, token: string): Promise<string> {
+  async function mergePut(id: string, repo: string, number: number, sha: string, method: string, body: string, token: string, stop?: string): Promise<string> {
     // A squash or merge commit is the owner's, signed by the queue that made it (the rebase method keeps the PR's own commits).
     // The trailer goes on whatever the body says (withTrailer would keep a body's own AidenHQ trailer and drop ours), and it
     // carries this call's nonce (mergedBy).
     const message = method === "rebase" ? {} : { commit_message: [body.trim(), trailer(`merge queue ${token}`)].filter(Boolean).join("\n\n") };
-    // A hold put on after the readiness read still stops this merge: the labels are read again right before it.
+    // A hold put on after the readiness read still stops this merge: the labels are read again right before it, against every stop
+    // label that holds it — the default and the repo's configured one (`stop`, ship's `stop_label` for a custom value).
     const labels = await d.gh("GET", `/repos/${repo}/issues/${number}/labels?per_page=100`);
-    if (labels.status < 300 && (labels.body ?? []).some((l: { name?: string }) => l?.name === HOLD_LABEL)) throw Object.assign(new Error(`held: it carries the \`${HOLD_LABEL}\` label`), { status: 409 });
+    const stopLabels = new Set([HOLD_LABEL, ...(stop ? [stop] : [])]);
+    const held = labels.status < 300 ? (labels.body ?? []).find((l: { name?: string }) => stopLabels.has(String(l?.name))) : undefined;
+    // A label put on since the gate read it holds this attempt, never the merge: the caller waits and reads the labels again, so
+    // the merge goes ahead once it is removed (a terminal failure would leave ship stalled at this head).
+    if (held) throw Object.assign(new Error(`it carries the \`${String(held.name)}\` stop label`), { held: String(held.name) });
     // GitHub's async merge API, the one merge call (a PR in a native stack is refused by every other): its result is polled for
     // a short while, and a request still pending is the next poll's to read from the PR itself (an unanswered call).
     // The merge attempt's one actor: the App where installed with contents write, else the owner (client.ts actorFor).
@@ -475,7 +480,7 @@ export function createMerges(d: {
       if (!method) return fail(`\`${p.repo}\` allows no merge method I can use`);
       // An adoption's merge is still that adoption's right before the call: a hand-back, a stop or a pause since ends it.
       // The same call asks ship's final tier check (the tier's merge, no App approval of another policy standing), with the live head, base and author.
-      const at = q.ship || (q.byShip && d.ship) ? await d.ship?.generation(p.repo, p.number, p.head, { do: "merge", head: p.head, base: String(pull?.baseRefName ?? ""), association: String(pull?.authorAssociation ?? "") }) : undefined;
+      const at = q.ship || (q.byShip && d.ship) ? await d.ship?.generation(p.repo, p.number, p.head, { do: "merge", head: p.head, base: String(pull?.baseRefName ?? ""), association: String(pull?.authorAssociation ?? ""), labels: (pull?.labels?.nodes ?? []).map((l: { name?: string }) => String(l?.name)) }) : undefined;
       // A hold ends the merge whatever its kind: a stalled one admits only the push that resumes it, never an approve, an enqueue or a
       // merge. The reason stays "adoption ended or moved on": rounds.ts retries a merge on that (and files a new one once the hold
       // lifts), and treats anything else as the PR's own failure to hold on.
@@ -529,8 +534,15 @@ export function createMerges(d: {
       // Persisted before the call: a restart mid-PUT must still hold the nonce that proves whether that PUT merged the PR.
       save();
       try {
-        p.sha = await mergePut(id, p.repo, p.number, p.head, method, body, token);
+        p.sha = await mergePut(id, p.repo, p.number, p.head, method, body, token, at?.stop);
       } catch (e) {
+        // A stop label seen on the live labels right before the merge call: nothing was sent, so this attempt's token is dropped
+        // and the poll waits — once the label is removed the next poll merges at the same head.
+        if ((e as { held?: string }).held) {
+          p.mergeCalls = (p.mergeCalls ?? []).filter((c) => c !== attempt);
+          if (!p.mergeCalls.length) delete p.mergeCalls;
+          return wait("retry", `it carries the \`${(e as { held: string }).held}\` stop label: waiting for it to be removed`);
+        }
         // Another merge to the same base a moment ago: GitHub asks to try again, which the next poll does. This answer rules out
         // this attempt's commit only; an earlier PUT that went unanswered may still have landed, so its token is kept.
         if (/try the merge again|base branch was modified/i.test(says(e))) {

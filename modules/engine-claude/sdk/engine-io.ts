@@ -3,6 +3,7 @@
 // is capped.
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readSync, writeSync } from "node:fs";
+import { constants as os } from "node:os";
 import { join } from "node:path";
 import type { EngineEvent, InboxLine, JobSpec } from "./types.ts";
 
@@ -115,6 +116,6 @@ export function runProgram(argv: string[], { env, input, onJson }: { env: NodeJS
     if (stdin && typeof input === "function") input({ write: (s) => !stdin.writableEnded && (stdin.write(s), true), end: () => stdin.end() });
     else stdin?.end(input);
     child.on("error", (e: any) => resolve({ code: 127, error: `couldn't start ${argv[0]}: ${e.code ?? e.message}` }));
-    child.on("close", (code: number | null, signal: string | null) => resolve({ code: code ?? (signal ? 128 + 15 : 1) }));
+    child.on("close", (code: number | null, signal: string | null) => resolve({ code: code ?? (signal ? 128 + ((os.signals as Record<string, number>)[signal] ?? 15) : 1) }));
   });
 }

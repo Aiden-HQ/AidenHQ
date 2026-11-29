@@ -109,6 +109,7 @@ export function shipRoutes(o: {
       if (op === "openers" && req.method === "GET") return send(res, 200, readPrTasks(o.cacheDir)), true;
       if (req.method !== "POST") return send(res, 405, { error: "POST" }), true;
       let raw = "";
+      req.setEncoding("utf8"); // whole characters across chunk boundaries
       for await (const c of req) { raw += c; if (raw.length > 4_000_000) return send(res, 413, { error: "too large" }), true; }
       const b = JSON.parse(raw || "{}");
       if (op === "gh") {

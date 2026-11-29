@@ -86,7 +86,8 @@ export function churn(prs: ChurnPr[], opts: { windowDays: number; exclude: strin
             shift--;
           } else {
             const c: Cell = { text: l.text, owner: { pr: p.pr, at } };
-            cells.splice(Math.min(i, cells.length), 0, c);
+            while (cells.length < i) cells.push({ text: "", owner: null }); // untracked history before the insertion: pad so it lands where it is, as a removal does
+            cells.splice(i, 0, c);
             fresh.push(c);
             i++; shift++;
           }

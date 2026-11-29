@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SignInRequired, api } from "./api";
-import type { AuthorKind, FlowSummary, IdleItem, Insights, JourneyInfo, JourneyItem, JourneyList, JourneySort, Metric, Waterfall } from "../../src/flow";
+import type { AuthorKind, FlowSummary, IdleItem, IdleList, Insights, JourneyInfo, JourneyItem, JourneyList, JourneySort, Metric, Waterfall } from "../../src/flow";
 import { BarList, Columns, DotPlot, EMPTY, Legend, Lines, Sparkline, TipBody, TipLayer, day, logScale, series, tipProps, useTip, useWidth } from "./flow-charts";
 import { Banner, Dialog, EmptyState, Page, PageHeader, Section, Segmented, Select, StatBlock, Tabs } from "./ui";
 import { agoLabel } from "./util";
@@ -61,7 +61,7 @@ let mounted = 0;
 export function FlowView({ onSignIn }: { onSignIn: () => void }) {
   const [tab, setTab] = useState<Tab>(tabOf);
   const [days, setDays] = useState<(typeof PERIODS)[number][0]>("7");
-  const [data, setData] = useState<{ summary: FlowSummary | null; idle: IdleItem[] } | null>(null);
+  const [data, setData] = useState<{ summary: FlowSummary | null; idle: IdleList } | null>(null);
   // The declared journeys (null until read): the first, a piece of work's, is the default.
   const [journeys, setJourneys] = useState<JourneyInfo[] | null>(null);
   const [journey, setJourneyState] = useState("");
@@ -129,7 +129,7 @@ export function FlowView({ onSignIn }: { onSignIn: () => void }) {
     if (x?.url) window.open(x.url, "_blank", "noopener");
     else if (x?.task) setItem(x.task);
   }, []);
-  const ctx: Ctx = { ins, summary: data?.summary ?? null, idle: data?.idle ?? [], color, phases, days: Number(days), openSubject, openTask: setItem };
+  const ctx: Ctx = { ins, summary: data?.summary ?? null, idle: data?.idle ?? { items: [], truncated: false }, color, phases, days: Number(days), openSubject, openTask: setItem };
 
   return (
     <Page className="flow-page" label="Flow">
@@ -159,7 +159,7 @@ export function FlowView({ onSignIn }: { onSignIn: () => void }) {
             color={color}
             onTask={setItem}
           />
-        ) : !ins && !(tab === "queue" && ctx.idle.length) ? (
+        ) : !ins && !(tab === "queue" && ctx.idle.items.length) ? (
           <FlowEmpty />
         ) : tab === "overview" ? (
           <Overview c={ctx} />
@@ -181,7 +181,7 @@ export function FlowView({ onSignIn }: { onSignIn: () => void }) {
 interface Ctx {
   ins: Insights | null;
   summary: FlowSummary | null;
-  idle: IdleItem[];
+  idle: IdleList;
   color: (phase: string) => string;
   phases: { name: string; label: string }[];
   days: number;
@@ -748,8 +748,9 @@ function Queue({ c }: { c: Ctx }) {
           <Lines label="Items per phase per day, stacked" stacked xs={ins.cfd.map((d) => d.day)} series={cfdPhases.map((p) => ({ key: p.name, label: p.label, color: c.color(p.name) }))} value={(i, s) => ins.cfd[i]!.counts[s] ?? 0} fmt={(v) => String(Math.round(v))} height={240} />
         </Section>
       )}
-      <Section title="Idle now" count={c.idle.length} hint="Oldest first">
-        {c.idle.length === 0 ? <EmptyState>Nothing is waiting without a reason.</EmptyState> : <IdleList items={c.idle} onOpen={c.openTask} />}
+      <Section title="Idle now" count={c.idle.items.length} hint="Oldest first">
+        {c.idle.items.length === 0 ? <EmptyState>{c.idle.truncated ? "No idle task in the newest facts; older ones may be waiting (the read was cut at the fact limit)." : "Nothing is waiting without a reason."}</EmptyState> : <IdleList items={c.idle.items} onOpen={c.openTask} />}
+        {c.idle.truncated && c.idle.items.length > 0 && <p className="flow-dim">The read was cut at the newest 50,000 facts: a task idle since before them and unmentioned since may be missing.</p>}
       </Section>
     </>
   );

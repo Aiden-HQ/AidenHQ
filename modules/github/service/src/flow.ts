@@ -211,13 +211,13 @@ export function createFlow(d: FlowDeps) {
   let status: Status = savedProgress().status ?? { state: "idle", emitted: 0 };
   if (status.state === "running") status = { ...status, state: "paused", message: "the service restarted: it goes on at the next pass" };
   let buffer: FactIn[] = [];
-  /** One batch to the kernel. A refusal (4xx; not a rate limit or timeout) splits the batch to find the fact it won't take, which is dropped and logged, so one bad fact never wedges the rest; anything else throws and the caller retries later. */
+  /** One batch to the kernel. A refusal (4xx; not a sign-in, missing route, rate limit or timeout) splits the batch to find the fact it won't take, which is dropped and logged, so one bad fact never wedges the rest; anything else throws and the caller retries later. */
   async function postBatch(batch: FactIn[]): Promise<void> {
     try {
       await client.call("POST", "/v1/facts", { facts: batch });
     } catch (e) {
       const status = (e as KernelError).status;
-      if (!(status >= 400 && status < 500) || status === 408 || status === 429) throw e;
+      if (!(status >= 400 && status < 500) || [401, 404, 408, 429].includes(status)) throw e; // those can clear on a retry; facts' ids are deterministic, so resending is harmless
       if (batch.length > 1) { const mid = batch.length >> 1; await postBatch(batch.slice(0, mid)); return postBatch(batch.slice(mid)); }
       d.log("facts: the kernel refused a fact, dropped", { status, type: batch[0]!.type, subject: batch[0]!.subject, error: String((e as Error).message).slice(0, 200) });
     }
@@ -235,6 +235,7 @@ export function createFlow(d: FlowDeps) {
   let lowBudget = "";
   async function gh(repo: string, path: string): Promise<Json> {
     const r = await d.gh!("GET", path).catch((e: { need?: { cause?: string } }) => { throw e?.need?.cause === "rate_limited" ? new Paused("GitHub's rate limit") : e; });
+    if (r.status === 410) return { ...r, body: [] }; // issues disabled on the repo: nothing to read
     if (r.status >= 300) throw new Error(`GitHub GET ${path.split("?")[0]}: ${r.status} ${r.body?.message ?? ""}`.trim());
     const remaining = Number(r.headers?.get("x-ratelimit-remaining")), limit = Number(r.headers?.get("x-ratelimit-limit"));
     if (limit > 0 && remaining < limit * LOW_SHARE) lowBudget = `GitHub's rate limit is nearly used (${remaining} left)`;
@@ -278,7 +279,9 @@ export function createFlow(d: FlowDeps) {
     for (const h of heads) h.at = utc(h.at || currentAt);
     return heads.sort((a, b) => a.at.localeCompare(b.at));
   }
+  const FINISHED = Number.MAX_SAFE_INTEGER; // a repo's `done` marker once all of it is walked: a retry after a later repo fails skips it
   async function backfillRepo(repo: string, done: Record<string, number>) {
+    if (done[repo.toLowerCase()] === FINISHED) return;
     status.repo = repo;
     await pages(repo, `/repos/${repo}/issues?state=all&sort=created&direction=asc`, async (i) => {
       if (i.pull_request) return;
@@ -289,6 +292,9 @@ export function createFlow(d: FlowDeps) {
       f.issueLabeled(repo, e.issue.number, e.id, String(e.label?.name ?? ""), String(e.actor?.login ?? "ghost"), e.created_at, "backfill");
     });
     const key = repo.toLowerCase();
+    // The checkpoint is advanced only once the walk's facts are accepted (below): a page whose POST /v1/facts is refused must not
+    // leave the PRs it held looking done, or a restart would skip them.
+    let walked = done[key] ?? 0;
     await pages(repo, `/repos/${repo}/pulls?state=all&sort=created&direction=asc`, async (p) => {
       if (p.number <= (done[key] ?? 0)) return;
       const head = String(p.head?.sha ?? ""), task = taskOf(repo, p.number);
@@ -304,10 +310,12 @@ export function createFlow(d: FlowDeps) {
       }
       if (p.merged_at) f.merged(repo, p.number, head, String(p.merge_commit_sha ?? ""), p.merged_at, String(p.title ?? ""), String(p.body ?? ""), task, "backfill");
       else if (p.state === "closed") f.closed(repo, p.number, head, p.closed_at ?? p.updated_at, task, "backfill");
-      done[key] = p.number;
+      walked = p.number;
     });
-    delete done[key];
+    await backfillFlush();
+    done[key] = walked;
     await churnRepo(repo, { all: true, source: "backfill" }).then(backfillFlush);
+    done[key] = FINISHED;
   }
   let running: Promise<void> | undefined;
   /** The GitHub backfill, once: on the first pass (nothing recorded as done in the data dir). Idempotent, resumable after a pause, one at a time. */

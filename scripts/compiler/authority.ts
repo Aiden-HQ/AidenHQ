@@ -23,7 +23,7 @@ export type ModuleDiff = { module: string; changes: Change[]; code: boolean; off
  * it is read from the product's own modules/ at the pinned commit (sources.ts officialSides), so CI, the AI reviewer and
  * its eval passed it at merge; absent is not official.
  */
-export type ModuleInput = { base?: ModuleDef; head?: ModuleDef; codeChanged: boolean; textChanged?: boolean; replacing?: { name: string; def?: ModuleDef }[]; origin?: { base?: string; head?: string }; conns?: Dict; official?: boolean };
+export type ModuleInput = { base?: ModuleDef; head?: ModuleDef; codeChanged: boolean; textChanged?: boolean; replacing?: { name: string; def?: ModuleDef }[]; origin?: { base?: string; head?: string }; conns?: Dict; caps?: Dict; official?: boolean };
 
 const isMap = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.isArray(v);
 const map = (v: unknown): Dict => (isMap(v) ? v : {});
@@ -33,6 +33,41 @@ const keys = (...ds: unknown[]) => [...new Set(ds.flatMap((d) => Object.keys(map
 /** Own keys only: a manifest name like `constructor` must never match what every object inherits. */
 const has = (o: object, k: string) => Object.hasOwn(o, k);
 const getOwn = <T>(o: Record<string, T>, k: string): T | undefined => (has(o, k) ? o[k] : undefined);
+/**
+ * A module's `jobcaps:` entry as a job of an agent holding it gets it: its `tools: read` expanded to the connection's read
+ * tools (the ones not `named`, which only a grant names), from the module that declares it, the connection, and whether it
+ * reads a secret. Undefined when the declaration can't be read (an older product's shape): the diff then falls back to the
+ * ids alone.
+ */
+const jobcapTools = (def: ModuleDef, j: Dict): { connection: string; tools: string[]; secret: boolean } | undefined => {
+  if (j.connection == null) return undefined;
+  const tools = map(map(getOwn(map(def.connections), String(j.connection))).tools);
+  const expanded = j.tools === "read" ? list(tools.read).filter((t) => !list(tools.named).includes(t)) : list(j.tools);
+  return { connection: String(j.connection), tools: expanded.map(String), secret: j.read_secret != null };
+};
+
+/**
+ * How a job capability an agent already holds widened between the two sides, as a card line (undefined: nothing it reaches
+ * changed). Its tools, its connection, or a `read_secret` that only now puts a credential behind it. A new secret read is the
+ * owner's; the rest is the reviewer's. `whose` names the agent or agents the line is about.
+ */
+const jobcapWidening = (caps: Dict, cap: string): { secret: boolean; what: string } | undefined => {
+  const [before, after] = [map(getOwn(map(caps[cap]), "base")), map(getOwn(map(caps[cap]), "head"))];
+  if (!after.connection) return undefined;
+  const had = list(before.tools).map(String);
+  const gained = list(after.tools).map(String).filter((t) => !had.includes(t));
+  const retarget = before.connection != null && before.connection !== after.connection;
+  const secretOpened = after.secret === true && before.secret !== true;
+  if (!gained.length && !retarget && !secretOpened) return undefined;
+  const secret = after.secret === true;
+  const parts = [
+    retarget ? `moves from ${id(before.connection)} to ${id(after.connection)}` : "",
+    gained.length ? `now reads ${gained.map(id).join(", ")}` : "",
+    secretOpened ? "and now carries its read secret" : "",
+  ].filter(Boolean);
+  return { secret, what: `job capability ${id(cap)} ${parts.join(" ")}` };
+};
+
 /** An id as shown: printable, short, no spaces. */
 export const id = (v: unknown) => String(v).replace(/[^\w.:@/~-]/g, "_").slice(0, 80) || "_";
 const added = (b: unknown, h: unknown) => list(h).map((x) => (isMap(x) ? x.name ?? x.id : x)).filter((x) => !list(b).map((y) => (isMap(y) ? y.name ?? y.id : y)).includes(x));
@@ -45,9 +80,9 @@ const CHECKED = new Set(["facts", "writes", "privileged", "secrets", "generated_
 export const MANIFEST_KEYS = new Set([...PLAIN, ...CHECKED]);
 /** Agent fields that hand out nothing (model and engine choice, scheduling, presentation, the module text it reads: skills, like
  * prompts). Others are new authority. */
-const AGENT_PLAIN = new Set(["department", "adapter", "max_parallel", "model", "models", "reasoning_effort", "timeout_sec", "heartbeat", "persona", "graded", "brief", "engine", "dispatch", "image", "web_search", "delegate_to", "jobcaps", "builder", "description", "name", "title", "skills", "engines"]);
+const AGENT_PLAIN = new Set(["department", "adapter", "max_parallel", "model", "models", "reasoning_effort", "timeout_sec", "heartbeat", "persona", "graded", "brief", "engine", "dispatch", "image", "web_search", "delegate_to", "builder", "description", "name", "title", "skills", "engines"]);
 /** Service fields that change what runs or how much, not what it may reach (the code diff and the panel judge those). */
-const SERVICE_PLAIN = new Set(["image", "build", "command", "entrypoint", "env", "secrets", "port", "healthcheck", "cpus", "memory", "pids", "tmp", "on_demand"]);
+const SERVICE_PLAIN = new Set(["image", "build", "command", "entrypoint", "env", "secrets", "port", "healthcheck", "cpus", "memory", "pids", "tmp", "on_demand", "when"]);
 /** What each kernel role a module requests opens (kinds.ts KERNEL_ROLES, backplane.ts), as its line on the card says. */
 const KERNEL_ROLE_GRANTS: Record<string, string> = {
   "kernel.apply": "files instance applies",
@@ -176,7 +211,7 @@ function join(b: Dict, a: Dict, h: Dict, conflict: (where: string) => void, path
  * its own base joined with A's def renamed into B's namespace (join), so authority moved from A is not new; without it, the
  * claim alone is the owner's.
  */
-export function authorityDiff(name: string, base: ModuleDef | undefined, head: ModuleDef | undefined, codeChanged: boolean, replacing: { name: string; def?: ModuleDef }[] = [], origin: { base?: string; head?: string } = {}, conns: Dict = {}, official = false): ModuleDiff {
+export function authorityDiff(name: string, base: ModuleDef | undefined, head: ModuleDef | undefined, codeChanged: boolean, replacing: { name: string; def?: ModuleDef }[] = [], origin: { base?: string; head?: string } = {}, conns: Dict = {}, official = false, caps: Dict = {}): ModuleDiff {
   const changes: Change[] = [];
   const owner = (what: string) => changes.push({ what, owner: true, ...(official ? {} : { ownerOnly: true as const }) });
   const review = (what: string) => changes.push({ what, owner: false });
@@ -371,6 +406,26 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
       (w.length ? owner : review)(`${at}: ${w.length ? "write grant on" : "reads"} ${id(c)}${w.length && w[0] !== "write" ? ` (${w.map(id).join(", ")})` : ""}`);
     }
     for (const r of added(was.roles, now.roles)) owner(`${at}: role ${id(r)}`);
+    // A job capability it gains is what its jobs may read (jobcaps.json); one that reads a secret is the owner's.
+    for (const j of added(was.jobcaps, now.jobcaps)) {
+      // One this module doesn't declare comes from another module: its secret use isn't visible here, so it is the owner's too.
+      const decl = list(head.jobcaps).map(map).find((d) => d.id === String(j).replace(/\?$/, ""));
+      const secret = !decl || decl.read_secret != null;
+      (secret ? owner : review)(`${at}: job capability ${id(j)}${secret ? " (may read a secret)" : ""}`);
+    }
+    // A capability it already held can still widen: the module declaring it (this one or another) lets more through, and the
+    // kernel hands its jobs the new reads under the same id (identity.ts). Compare what its jobs get on each side, so the
+    // card says what access the apply grants.
+    const held = (x: Dict) => list(x.jobcaps).map((raw) => String(raw).replace(/\?$/, ""));
+    for (const cap of held(was).filter((j) => held(now).includes(j))) {
+      const widened = jobcapWidening(caps, cap);
+      if (!widened) continue;
+      // One this module does not declare comes from another module: as when the agent gains such a capability (`!decl`
+      // above), its secret use is not visible here, so the widening reaching this module's agent is the owner's too.
+      const decl = list(head.jobcaps).map(map).find((d) => d.id === cap);
+      const why = widened.secret ? " (may read a secret)" : decl ? "" : " (declared by another module)";
+      (widened.secret || !decl ? owner : review)(`${at}: ${widened.what}${why}`);
+    }
     const eff = (a: Dict, m: Dict) => a.isolation ?? m.isolation;
     if (iso(eff(now, head)) > iso(has(ba, key) ? eff(was, b) : base ? head.isolation : "untrusted")) owner(`${at}: isolation ${id(eff(now, head) ?? "trusted")}`);
     // Its profile decides the tools, writes and computer its jobs get (admission.ts): any but check (none of them) is the
@@ -378,7 +433,18 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
     const profile = (x: Dict) => String(x.profile ?? "crew");
     if (profile(now) !== profile(was) && profile(now) !== "check") owner(`${at}: profile ${id(profile(now))} (the tools, writes and computer its jobs get)`);
     else if (profile(now) !== profile(was)) review(`${at}: profile check (its jobs get no tools or writes)`);
-    for (const f of keys(was, now).filter((f) => !eq(was[f], now[f]) && !AGENT_PLAIN.has(f) && !["connections", "roles", "isolation", "profile"].includes(f))) owner(`${at}: unrecognised field ${id(f)}`);
+    for (const f of keys(was, now).filter((f) => !eq(was[f], now[f]) && !AGENT_PLAIN.has(f) && !["connections", "roles", "isolation", "profile", "jobcaps"].includes(f))) owner(`${at}: unrecognised field ${id(f)}`);
+  }
+  // A capability this module declares can widen with no agent's list changing (its `tools:` list grows, or `tools: read`
+  // follows a connection that gained a read tool): every agent holding it gets the new reads under the same id. Agents this
+  // module defines are counted in the loop above; name the others (another module's agent), so the card says who gains what.
+  for (const j of list(head.jobcaps).filter(isMap)) {
+    const cap = String(map(j).id);
+    const widened = jobcapWidening(caps, cap);
+    if (!widened) continue;
+    const elsewhere = list(map(getOwn(map(caps[cap]), "head")).holders).map(String).filter((k) => !has(ha, k) && !has(ba, k));
+    if (!elsewhere.length) continue;
+    (widened.secret ? owner : review)(`agents ${elsewhere.map(id).join(", ")}: ${widened.what}${widened.secret ? " (may read a secret)" : ""}`);
   }
   if (base) for (const k of [...PLAIN].filter((k) => !eq(b[k], head[k]) && k !== "name")) review(`changes ${id(k)}`);
   if (codeChanged) review("code changes");
@@ -459,6 +525,21 @@ export function moduleInputs(a: { baseInstance: Dict; headInstance: Dict; baseDe
   const tagsOf = (defs: Record<string, ModuleDef>) => Object.fromEntries(Object.values(defs).flatMap((d) => Object.entries(map(d?.connections))));
   const [bt, ht] = [tagsOf(a.baseDefs), tagsOf(a.headDefs)];
   const conns = Object.fromEntries(keys(bt, ht).map((c) => [c, { base: getOwn(bt, c), head: getOwn(ht, c) }]));
+  // Each module's jobcaps as a job holding one gets its tools, on each side, so a capability that widens (its `tools: read`
+  // grows, or the module declaring it does) is judged by the reads it now gives, not only by the ids an agent lists.
+  const capsOf = (defs: Record<string, ModuleDef>) => {
+    const agents = Object.values(defs).flatMap((d) => Object.entries(map(d?.agents)));
+    const out: Dict = {};
+    for (const d of Object.values(defs)) for (const j of list(d?.jobcaps).filter(isMap)) {
+      const cap = String(map(j).id), at = jobcapTools(d!, j);
+      if (!at) continue;
+      const holders = agents.filter(([, a]) => list(map(a).jobcaps).map((x) => String(x).replace(/\?$/, "")).includes(cap)).map(([k]) => k).sort();
+      out[cap] = { ...at, holders };
+    }
+    return out;
+  };
+  const [bcap, hcap] = [capsOf(a.baseDefs), capsOf(a.headDefs)];
+  const caps = Object.fromEntries(keys(bcap, hcap).map((c) => [c, { base: getOwn(bcap, c), head: getOwn(hcap, c) }]));
   const staged = [...after].map((n) => ({ name: n, enabled: true, replaces: list(a.headDefs[n]?.replaces).map(String) }));
   const out: Record<string, ModuleInput> = {};
   for (const m of [...new Set([...before, ...after])].sort()) {
@@ -467,7 +548,7 @@ export function moduleInputs(a: { baseInstance: Dict; headInstance: Dict; baseDe
     const head = after.has(m) ? a.headDefs[m] : undefined;
     const from = head ? list(head.replaces).map(String).filter((r) => before.has(r) && !after.has(r) && a.baseDefs[r]) : [];
     if (!from.length && !fs.length && before.has(m) === after.has(m) && eq(base, head) && a.origins?.base[m] === a.origins?.head[m]) continue;
-    const input: ModuleInput = { base, head, codeChanged: Boolean(head) && fs.some((f) => f !== `modules/${m}/module.yaml` && !f.endsWith(".md")), textChanged: fs.length > 0, conns };
+    const input: ModuleInput = { base, head, codeChanged: Boolean(head) && fs.some((f) => f !== `modules/${m}/module.yaml` && !f.endsWith(".md")), textChanged: fs.length > 0, conns, caps };
     // Official on the side it comes from now (base for a removal).
     if ((head ? a.official?.head : a.official?.base)?.includes(m)) input.official = true;
     const origin = { base: base && a.origins?.base[m], head: head && a.origins?.head[m] };
@@ -482,7 +563,7 @@ export function moduleInputs(a: { baseInstance: Dict; headInstance: Dict; baseDe
 }
 
 /** The authority diff of every module input. */
-export const diffAll = (inputs: Record<string, ModuleInput>) => Object.entries(inputs).map(([m, i]) => authorityDiff(m, i.base, i.head, i.codeChanged, i.replacing, i.origin, i.conns, i.official === true));
+export const diffAll = (inputs: Record<string, ModuleInput>) => Object.entries(inputs).map(([m, i]) => authorityDiff(m, i.base, i.head, i.codeChanged, i.replacing, i.origin, i.conns, i.official === true, i.caps));
 
 /**
  * Module defs as an instance runs them: each agent's `overrides.agents.<key>.connections` merged per connection over its
