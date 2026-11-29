@@ -396,7 +396,7 @@ function UpdatesPage({ data }: { data: SettingsData }) {
             ))}
           </ul>
           <a href={safeHref(a.compare)} target="_blank" rel="noreferrer">
-            Every change since {name}
+            Every change since {u.current?.name}
           </a>
         </div>
       )}

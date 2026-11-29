@@ -445,3 +445,16 @@ test("Re-apply runs the pin again with --force only while it didn't install, and
   await assert.rejects(u.reapply("account:a1"), /nothing to re-apply/);
   assert.equal(launched.length, 1);
 });
+
+test("a failed install shows as not installed at once: its pin is read from main in the same pass", async () => {
+  const w = world();
+  w.d.gens = join(w.root, "generations.jsonl");
+  const filed = [];
+  const u = kernelSide(w, { filed, now: NIGHT });
+  await u.tick();
+  failedPin(w);
+  w.records[filed[0].record] = { state: "failed", outcome: { text: "**Landed, but the apply failed**" } };
+  await u.tick();
+  const st = readState(w.d.dir);
+  assert.deepEqual([st.current.name, st.running.name, st.running.why, filed.length], ["2026.11.3", "2026.11.2", "the board didn't answer its health check", 1]);
+});

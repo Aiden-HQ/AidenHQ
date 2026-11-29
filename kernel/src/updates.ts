@@ -456,8 +456,8 @@ async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<St
         try {
           const { text: pinned, ...c } = await verify(d, text, tag.name, tag.sha, !!candidate);
           if (!(s.events ?? []).some((e) => e.id === `available:${c.name}`)) event(s, `available:${c.name}`, s.auto
-            ? `AidenHQ ${c.name} is available. It is filed for install tonight between ${hourWords(NIGHT.from, s.timeFormat)} and ${hourWords(NIGHT.to, s.timeFormat)} (${s.timezone}), for the AI reviewer; to file it now or see what changed, open Settings > Instance.`
-            : `AidenHQ ${c.name} is available. Auto-updates are off: file it from Settings > Instance (Update now), where what changed is listed; it installs on your approval.`);
+            ? `AidenHQ ${c.name} is available. It is filed for install tonight between ${hourWords(NIGHT.from, s.timeFormat)} and ${hourWords(NIGHT.to, s.timeFormat)} (${s.timezone}), for the AI reviewer; to file it now or see what changed, open Settings > Updates.`
+            : `AidenHQ ${c.name} is available. Auto-updates are off: file it from Settings > Updates (Update now), where what changed is listed; it installs on your approval.`);
           s.available = c;
           next = pinned;
           break;
@@ -668,7 +668,9 @@ export function createUpdates({ db, dir, board, inst, gens, ownerLine, alert = (
       const why = !r ? "its record is gone" : r.state === "failed" ? plain(String(r.outcome?.text ?? "").split("\n")[0], 400) || "the apply failed" : `the card was ${r.state}`;
       s.last = { release: f.release, outcome: "failed", why, at, by: f.by, task: f.task };
       s.failed = [...new Set([...(s.failed ?? []), f.release])];
-      event(s, `failed:${f.release}:${at}`, `AidenHQ ${labelOf(f.release)} didn't install: ${why}. This server stays on ${f.from}: a failed apply puts the host back on it and holds it there (if that revert fails too, a separate apply alert says so). The night won't file it again; Update now in Settings > Instance does.`);
+      event(s, `failed:${f.release}:${at}`, `AidenHQ ${labelOf(f.release)} didn't install: ${why}. This server stays on ${f.from}: a failed apply puts the host back on it and holds it there (if that revert fails too, a separate apply alert says so). The night won't file it again; Re-apply in Settings > Updates installs it again.`);
+      // Its pin landed on main: the check this pass reads it, so `running` shows it didn't install now, not at the next hourly check.
+      checked = 0;
     }
     delete s.flight;
     writeState(d, s);
@@ -681,17 +683,17 @@ export function createUpdates({ db, dir, board, inst, gens, ownerLine, alert = (
     await close(f.task, body, status).catch((e: Error) => log("update task not closed", { task: f.task, err: e.message }));
   }
 
-  /** The Re-apply's end: the first normal generation after its mark (it queued with no other apply running or waiting), once settled. */
+  /**
+   * The Re-apply's end, once its unit has ended (a failed generation's auto-revert runs in the same unit): the first normal
+   * generation after its mark (it queued with no other apply running or waiting).
+   */
   async function followReapply(s: State) {
     const r = s.reapply!;
-    const settled = () => { const g = fleetGenerations(gens); return "error" in g ? undefined : g.generations.filter((x) => (x.n ?? 0) > r.mark && x.revert_of === null && x.lkg === null && x.health !== "pending").at(-1); };
-    let g = settled();
-    if (!g) {
-      let u;
-      try { u = await unit(r.unit); } catch { return; } // systemd unreadable for a moment: the next pass
-      if (u.loaded && u.active !== "failed" && u.active !== "inactive" && !(u.active === "active" && u.sub === "exited")) return;
-      g = settled();
-    }
+    let u;
+    try { u = await unit(r.unit); } catch { return; } // systemd unreadable for a moment: the next pass
+    if (u.loaded && u.active !== "failed" && u.active !== "inactive" && !(u.active === "active" && u.sub === "exited")) return;
+    const all = fleetGenerations(gens);
+    const g = "error" in all ? undefined : all.generations.filter((x) => (x.n ?? 0) > r.mark && x.revert_of === null && x.lkg === null && x.health !== "pending").at(-1);
     const at = new Date(now()).toISOString();
     const why = g ? plain(g.reason, 300) || `the apply ${g.health}` : `its apply ended without a generation (journalctl --user -u ${r.unit})`;
     s.last = g?.health === "good" ? { release: r.release, outcome: "installed", at, by: r.by } : { release: r.release, outcome: "failed", why, at, by: r.by };
@@ -807,14 +809,10 @@ export function createUpdates({ db, dir, board, inst, gens, ownerLine, alert = (
         // Recorded before the launch, so a restart in between can't lose who asked or let a second tap through.
         s.reapply = { release: run.name === s.current.name ? s.current.product : s.current.name, by: String(by).slice(0, 100), unit: `aidenhq-apply-reapply-${now()}`, mark: "error" in g ? 0 : (g.generations[0]?.n ?? 0) };
         writeState(d, s);
+        // Launched under the state lock, so a pass never reads the record before its unit exists.
+        try { await launch(s.reapply.unit, ["--force"]); } catch (e) { const r = s.reapply; delete s.reapply; writeState(d, s); log("re-apply not launched", { unit: r.unit, err: (e as Error).message.slice(0, 300) }); throw e; }
         return s.reapply;
       }, 10_000).catch((e: Error) => { throw /state is locked/.test(e.message) ? new Refused("the updater is busy checking for a release; try again in a minute") : e; });
-      try {
-        await launch(r.unit, ["--force"]);
-      } catch (e) {
-        await locked(dir, async () => { const s = readState(dir); delete s.reapply; writeState(d, s); });
-        throw e;
-      }
       log("re-apply launched", { unit: r.unit, release: r.release, by: r.by });
       return `Re-applying ${labelOf(r.release)} now. The board and this page restart while it installs; you'll get a message when it is done.`;
     },
