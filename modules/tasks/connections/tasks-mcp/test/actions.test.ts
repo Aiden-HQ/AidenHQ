@@ -65,6 +65,13 @@ test("task_cancel cancels a child the caller delegated, refuses another's task",
   assert.equal(writes.length, 2);
 });
 
+test("task_cancel refuses to carry a duplicate's source onto another agent's survivor", async () => {
+  const { call, writes } = world();
+  const r = parse(await call("task_cancel", { issue: "WOR-8", duplicate_of: "WOR-6", comment: "Duplicate of WOR-6" }));
+  assert.match(r.error, /neither assigned to you nor one you delegated/);
+  assert.deepEqual(writes, [], "nothing is written on the task the caller does not hold");
+});
+
 test("task_cancel on a duplicate carries its source markers onto the survivor first", async () => {
   const { call, writes } = world();
   parse(await call("task_cancel", { issue: "WOR-8", duplicate_of: "WOR-10", comment: "Duplicate of WOR-10" }));

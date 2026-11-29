@@ -2077,7 +2077,7 @@ const TOOLS: Record<string, Tool> = {
   },
   task_cancel: {
     description: "Cancel a task that is no longer needed, with a `comment` saying why: the current run's task, or with `issue` another task assigned to you or one you delegated (a fleet settler: an agent-filed task, stale or superseded); an owner task that duplicates another says `Duplicate of <identifier>` and passes `duplicate_of: <identifier>` (skill owner-triage), so its source markers join that open task before the cancel. Only a task you filed, one assigned to you, any owner task (with its evidence), or (a fleet settler) any agent-filed stale or superseded task can be cancelled. Your part of the owner's open task stays open for their replies: finish it with task_handoff (once the owner closed their task, finish or cancel your part).",
-    inputSchema: { type: "object", properties: { issue: { type: "string", description: "a task you filed, one assigned to you, or (a fleet settler) any agent-filed stale or superseded task; default: the current task" }, comment: { type: "string" }, duplicate_of: { type: "string", description: "when `issue` duplicates another open task: its identifier or id; `issue`'s source markers are carried to it first" } }, required: ["comment"], additionalProperties: false },
+    inputSchema: { type: "object", properties: { issue: { type: "string", description: "a task you filed, one assigned to you, or (a fleet settler) any agent-filed stale or superseded task; default: the current task" }, comment: { type: "string" }, duplicate_of: { type: "string", description: "when `issue` duplicates another open task: its identifier or id; `issue`'s source markers are carried to it first (it must be yours, one you filed, or the owner's)" } }, required: ["comment"], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     run: async ({ issue, comment, duplicate_of }: Args) => {
       const target = issue ?? CURRENT();
@@ -2085,8 +2085,8 @@ const TOOLS: Record<string, Tool> = {
       const t = issue ? await requireHeld(issue) : await api("GET", `/api/issues/${issueRef(CURRENT())}`);
       await closablePart(t);
       if (duplicate_of) {
-        const survivor = await readIfExists(String(duplicate_of));
-        if (!survivor?.id) throw new Error(`unknown task ${duplicate_of} to keep as the duplicate's survivor`);
+        // The survivor's source is written on it, so it takes the same authority as any task this caller changes.
+        const survivor = await requireHeld(String(duplicate_of));
         if (survivor.id === t.id) throw new Error("a task cannot duplicate itself");
         if (["done", "cancelled"].includes(String(survivor.status))) throw new Error(`${survivor.identifier ?? survivor.id} is ${survivor.status}: a duplicate points at the open task that keeps the ask`);
         await carryMergedSource(t, survivor);
