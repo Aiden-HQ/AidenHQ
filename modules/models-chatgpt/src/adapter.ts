@@ -36,10 +36,15 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
     let token: string;
     try { token = await access(); } catch (e) { return failure(e); }
     const go = (t: string) => f(`${api}${path}`, { method, headers: { authorization: `Bearer ${t}`, ...(body ? { "content-type": "application/json", accept: "text/event-stream" } : {}) }, ...(body ? { body } : {}), signal });
+    const sub = read(s)?.sub;
     let res = await go(token);
     if (res.status === 401) {
       await res.body?.cancel().catch(() => {});
-      try { token = (await refresh(s, o, token)).access_token; } catch (e) { return failure(e); }
+      try {
+        const t = await refresh(s, o, token);
+        if (t.sub !== sub) return json(401, "subscription_sharing_invalid_user", "the ChatGPT account changed while this request ran"); // never replay one account's request on another
+        token = t.access_token;
+      } catch (e) { return failure(e); }
       res = await go(token);
     }
     return res;

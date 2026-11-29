@@ -184,11 +184,13 @@ export class SourceStore {
     this.db.prepare("UPDATE sources SET attempts = attempts + 1 WHERE id = ?").run(id);
   }
 
-  listByStatus(statuses: SourceStatus[], limit = 50): SourceRow[] {
+  /** Oldest first. Given `maxAttempts`, an unmatched or failed row that used its attempts is left out before the limit applies. */
+  listByStatus(statuses: SourceStatus[], limit = 50, maxAttempts?: number): SourceRow[] {
     const placeholders = statuses.map(() => "?").join(",");
+    const open = maxAttempts === undefined ? "" : " AND (status NOT IN ('unmatched','failed') OR attempts < ?)";
     return this.db
-      .prepare(`SELECT * FROM sources WHERE status IN (${placeholders}) ORDER BY first_seen_at ASC LIMIT ?`)
-      .all(...statuses, limit) as unknown as SourceRow[];
+      .prepare(`SELECT * FROM sources WHERE status IN (${placeholders})${open} ORDER BY first_seen_at ASC LIMIT ?`)
+      .all(...statuses, ...(maxAttempts === undefined ? [] : [maxAttempts]), limit) as unknown as SourceRow[];
   }
 
   metadata(row: SourceRow): SourceMetadata {
