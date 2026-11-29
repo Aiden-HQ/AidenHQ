@@ -1129,7 +1129,7 @@ export function App() {
       )}
       </ErrorBoundary>
 
-      <ErrorBoundary resetKey={`overlay:${JSON.stringify(route)}`}>
+      <ErrorBoundary noun="panel" resetKey={`overlay:${JSON.stringify(route)}`}>
       {route.kind === "task" && (
         <Drawer
           key={route.ref}
