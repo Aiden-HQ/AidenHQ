@@ -843,7 +843,7 @@ as_user systemctl --user enable aidenhq-apply-recover
 ci_n="$(sed -n 's/^AIDENHQ_CI_RUNNERS=\([0-9]*\)$/\1/p' "$ENVF" 2>/dev/null | tail -1 || true)"; ci_n="${CI_RUNNERS:-${ci_n:-0}}"
 if [ "$ci_n" -gt 0 ]; then
   if [ "$DRY" = 1 ]; then echo "  + CI runners: aidenhq-ci-runner@1..$ci_n, once github_fleet_org is set and the ci module is on"
-  elif grep -Eq '^[[:space:]]+github_fleet_org:[[:space:]]*["'"'"']?[A-Za-z0-9]' "$INST/instance.yaml" && grep -Eq '^modules:.*[[ ,]ci[],]' "$INST/instance.yaml"; then
+  elif grep -Eq '^[[:space:]]+github_fleet_org:[[:space:]]*["'"'"']?[A-Za-z0-9]' "$INST/instance.yaml" && grep -Eq '^modules:.*[[ ,"'"'"']ci[]"'"'"',]' "$INST/instance.yaml"; then
     say "CI runners: $ci_n"
     as_user cp "$REPO/ops/units/aidenhq-ci-runner@.service" "$H/.config/systemd/user/"
     as_user systemctl --user daemon-reload

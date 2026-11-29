@@ -79,6 +79,8 @@ export function createSessionProxy({ key, lease }: { key: string; lease: (id: st
     /** Takes a session route's WebSocket upgrade; false: not one. */
     async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<boolean> {
       if (!isSessionRoute(req.url)) return false;
+      // Before any await: a client reset or an unauthenticated upgrade's error must never be unhandled.
+      socket.on("error", () => socket.destroy());
       const end = (status: number, why: string) => void socket.end(`HTTP/1.1 ${status} ${why}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
       if (!keyed(req)) return end(401, "Unauthorized"), true;
       const to = await aim(req);

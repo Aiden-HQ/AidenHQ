@@ -45,9 +45,9 @@ const CHECKED = new Set(["facts", "writes", "privileged", "secrets", "generated_
 export const MANIFEST_KEYS = new Set([...PLAIN, ...CHECKED]);
 /** Agent fields that hand out nothing (model and engine choice, scheduling, presentation, the module text it reads: skills, like
  * prompts). Others are new authority. */
-const AGENT_PLAIN = new Set(["department", "adapter", "max_parallel", "model", "models", "reasoning_effort", "timeout_sec", "heartbeat", "persona", "graded", "brief", "engine", "dispatch", "image", "web_search", "delegate_to", "jobcaps", "builder", "description", "name", "title", "skills", "engines"]);
+const AGENT_PLAIN = new Set(["department", "adapter", "max_parallel", "model", "models", "reasoning_effort", "timeout_sec", "heartbeat", "persona", "graded", "brief", "engine", "dispatch", "image", "web_search", "delegate_to", "builder", "description", "name", "title", "skills", "engines"]);
 /** Service fields that change what runs or how much, not what it may reach (the code diff and the panel judge those). */
-const SERVICE_PLAIN = new Set(["image", "build", "command", "entrypoint", "env", "secrets", "port", "healthcheck", "cpus", "memory", "pids", "tmp", "on_demand"]);
+const SERVICE_PLAIN = new Set(["image", "build", "command", "entrypoint", "env", "secrets", "port", "healthcheck", "cpus", "memory", "pids", "tmp", "on_demand", "when"]);
 /** What each kernel role a module requests opens (kinds.ts KERNEL_ROLES, backplane.ts), as its line on the card says. */
 const KERNEL_ROLE_GRANTS: Record<string, string> = {
   "kernel.apply": "files instance applies",
@@ -371,6 +371,11 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
       (w.length ? owner : review)(`${at}: ${w.length ? "write grant on" : "reads"} ${id(c)}${w.length && w[0] !== "write" ? ` (${w.map(id).join(", ")})` : ""}`);
     }
     for (const r of added(was.roles, now.roles)) owner(`${at}: role ${id(r)}`);
+    // A job capability it gains is what its jobs may read (jobcaps.json); one that reads a secret is the owner's.
+    for (const j of added(was.jobcaps, now.jobcaps)) {
+      const decl = list(head.jobcaps).map(map).find((d) => d.id === j);
+      (decl?.read_secret != null ? owner : review)(`${at}: job capability ${id(j)}${decl?.read_secret != null ? " (reads a secret)" : ""}`);
+    }
     const eff = (a: Dict, m: Dict) => a.isolation ?? m.isolation;
     if (iso(eff(now, head)) > iso(has(ba, key) ? eff(was, b) : base ? head.isolation : "untrusted")) owner(`${at}: isolation ${id(eff(now, head) ?? "trusted")}`);
     // Its profile decides the tools, writes and computer its jobs get (admission.ts): any but check (none of them) is the
@@ -378,7 +383,7 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
     const profile = (x: Dict) => String(x.profile ?? "crew");
     if (profile(now) !== profile(was) && profile(now) !== "check") owner(`${at}: profile ${id(profile(now))} (the tools, writes and computer its jobs get)`);
     else if (profile(now) !== profile(was)) review(`${at}: profile check (its jobs get no tools or writes)`);
-    for (const f of keys(was, now).filter((f) => !eq(was[f], now[f]) && !AGENT_PLAIN.has(f) && !["connections", "roles", "isolation", "profile"].includes(f))) owner(`${at}: unrecognised field ${id(f)}`);
+    for (const f of keys(was, now).filter((f) => !eq(was[f], now[f]) && !AGENT_PLAIN.has(f) && !["connections", "roles", "isolation", "profile", "jobcaps"].includes(f))) owner(`${at}: unrecognised field ${id(f)}`);
   }
   if (base) for (const k of [...PLAIN].filter((k) => !eq(b[k], head[k]) && k !== "name")) review(`changes ${id(k)}`);
   if (codeChanged) review("code changes");

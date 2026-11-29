@@ -296,7 +296,8 @@ export async function routesCommand(argv: string[]): Promise<number> {
       await s.page.goBack({ timeout: 10_000 }).catch(() => {});
       await settle(s);
       const back = await look(s);
-      if (back.route !== start.route) c.problems.push(`Back goes to ${back.route}, not ${start.route}`);
+      if (clicked.route === start.route) { /* a dead link went nowhere: Back and Forward say nothing about it */ }
+      else if (back.route !== start.route) c.problems.push(`Back goes to ${back.route}, not ${start.route}`);
       else if (alike(back.all, start.all) < 0.8) c.problems.push(alike(back.all, clicked.all) >= 0.8 ? `Back to ${start.route} changes the address, but the page it left stays on screen` : `Back to ${start.route} doesn't show that page again`);
       await s.page.goForward({ timeout: 10_000 }).catch(() => {});
       await settle(s);

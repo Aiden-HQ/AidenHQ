@@ -289,7 +289,7 @@ const netTimeout = (deadline?: number) => Math.max(1_000, Math.min(120_000, dead
 /** The bare cache repository of a URL, holding `sha` (fetched by sha, else every branch). Past `deadline` a fetch is killed. */
 export function repoAt(w: Where, f: Fetch, deadline?: number): string {
   const repo = cacheRepo(w.url, f);
-  if (!existsSync(repo)) {
+  if (!existsSync(join(repo, "HEAD"))) { // a repo cut off mid-init has no HEAD: it is initialised again
     mkdirSync(repo, { recursive: true });
     execFileSync("git", ["init", "-q", "--bare", repo]);
   }
@@ -315,7 +315,8 @@ export function checkout(w: Where, f: Fetch, deadline?: number): string {
   rmSync(tmp, { recursive: true, force: true });
   mkdirSync(tmp, { recursive: true });
   execFileSync("tar", ["-x", "-C", tmp], { input: git(f, repo, ["archive", "--format=tar", tree], { timeout: netTimeout(deadline) }), maxBuffer: 256 << 20, timeout: netTimeout(deadline) });
-  renameSync(tmp, dest);
+  // Another process extracting the same tree got there first: its copy is the same content.
+  try { renameSync(tmp, dest); } catch (e) { if (!["ENOTEMPTY", "EEXIST"].includes((e as NodeJS.ErrnoException).code ?? "")) throw e; rmSync(tmp, { recursive: true, force: true }); }
   return dest;
 }
 
