@@ -72,7 +72,9 @@ export function providerAuthority(s: ProviderState, catalog: string[], adapter: 
     const m = named ?? pick;
     return { engine: own.engine, model: m.model, effort: own.effort || m.effort || pick.effort || "" };
   }
-  const listed = named && (ROLE_ID.test(own.model) || catalog.includes(named.model)) ? named : undefined;
+  // A role resolves to a model too: on a plan it is listed only when the catalog lists what it resolves to, or the job
+  // would freeze a model the plan no longer offers (an engine sizes every model it is handed and stops at start).
+  const listed = named && catalog.includes(named.model) ? named : undefined;
   const m = listed ?? pick;
   return { engine: engineFor(adapter.engine, own.profile), model: m.model, effort: own.effort || m.effort || pick.effort || "", ...(named && !listed ? { dormant: own.model } : {}) };
 }

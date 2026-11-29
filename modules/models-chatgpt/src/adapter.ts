@@ -103,6 +103,13 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
       // An explicit system message is rejected; a developer message says the same.
       if (typeof b.input === "string") b.input = [{ role: "user", content: b.input }]; // the preview takes an input array only
       if (Array.isArray(b.input)) b.input = b.input.map((i) => (i && typeof i === "object" && (i as { role?: unknown }).role === "system" ? { ...i, role: "developer" } : i));
+      // The preview takes function tools grouped in namespaces or supplied through an `additional_tools` input item, never flat
+      // top-level `tools` (Codex already sends them that way; @ai-sdk/openai does not). The item's tools join the top-level list
+      // and keep their names, so the engine's calls still match; it goes first, available for the whole turn.
+      if (Array.isArray(b.tools) && b.tools.length && Array.isArray(b.input) && b.input.length) {
+        b.input = [{ type: "additional_tools", role: "developer", tools: b.tools }, ...b.input];
+        delete b.tools;
+      }
       b.store = false;
       b.stream = true;
       return send("POST", "/responses", JSON.stringify(b), signal);

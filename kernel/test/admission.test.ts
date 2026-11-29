@@ -160,7 +160,9 @@ test("foreign override is dormant: on a plan an agent's model the catalog doesn'
   const { engine, model, dormant } = providerAuthority(chatgpt, ["gpt-6-luna"], plan, { engine: "opencode", model: "openrouter/moonshotai/kimi-k3", effort: "high" });
   assert.deepEqual({ engine, model, dormant }, { engine: "codex-openrouter", model: "gpt-6-luna", dormant: "openrouter/moonshotai/kimi-k3" });
   assert.deepEqual(providerAuthority(chatgpt, ["gpt-6-luna", "gpt-6.1-sol"], plan, { engine: "codex-openrouter", model: "gpt-6.1-sol", effort: "" }), { engine: "codex-openrouter", model: "gpt-6.1-sol", effort: "medium" });
-  assert.deepEqual(providerAuthority(chatgpt, ["gpt-6-luna"], plan, { engine: "codex-openrouter", model: "role:advisor", effort: "" }).model, "gpt-6.1-sol");
+  // A role is checked against what it resolves to: an advisor model the plan stopped listing falls back to the plan's default.
+  assert.deepEqual(providerAuthority(chatgpt, ["gpt-6-luna"], plan, { engine: "codex-openrouter", model: "role:advisor", effort: "" }), { engine: "codex-openrouter", model: "gpt-6-luna", effort: "medium", dormant: "role:advisor" });
+  assert.deepEqual(providerAuthority(chatgpt, ["gpt-6-luna", "gpt-6.1-sol"], plan, { engine: "codex-openrouter", model: "role:advisor", effort: "" }), { engine: "codex-openrouter", model: "gpt-6.1-sol", effort: "medium" });
   // A plan whose session takes live input on an engine of its own: a session job runs there, every other profile on the default.
   const claude = { provider: "claude", picks: { claude: { default: { model: "sonnet", effort: "medium" }, checker: { model: "sonnet", effort: "" }, advisor: { model: "opus", effort: "" } } } };
   const byProfile = { billing: "plan", engine: { default: "claude", session: "claude-session" } };
