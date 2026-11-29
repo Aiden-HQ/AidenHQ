@@ -191,6 +191,7 @@ test("a final's sentinels are stripped from its edges only, in time linear in it
   assert.equal(sanitizeReply(`Progress.\n<${bar}DSML${bar}invoke name="x"`), "Progress.", "an opening tag cut mid-tag is not prose");
   assert.equal(sanitizeReply(`Progress.\n<${bar}DSML${bar}invoke> name="x"`), `Progress.\n<${bar}DSML${bar}invoke> name="x"`, "text after a complete tag is the reply's own");
   assert.equal(sanitizeReply(`Progress.\n<${bar}DSM`), "Progress.", "a name cut short at the very end is a dangling tag");
+  assert.equal(sanitizeReply("<@U0123>\nshipped it"), "<@U0123>\nshipped it", "a reply opening with a mention and a newline returns instead of hanging");
   const long = `prose\n${`${tag("function_calls", true)}\n`.repeat(20_000)}`;
   const closeRun = `prose\n${"</invoke>\n".repeat(20_000)}`;
   const t0 = Date.now();

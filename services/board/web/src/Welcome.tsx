@@ -134,20 +134,39 @@ export function Onboarding({ session, onSignIn }: { session: Session | null; onS
   useEffect(() => void load(), [load]);
 
   const finishing = useRef(false);
+  // True from the finish's first save check to the end: queue changes stop, so nothing is saved after the check.
+  const [finishingNow, setFinishingNow] = useState(false);
   // The queue saves in order, and finishing waits for the last: Aiden's welcome task reads the saved choices.
   const saving = useRef<Promise<unknown>>(Promise.resolve());
+  // The newest save's failure: finishing with a queue that didn't save would lose the owner's picks.
+  const saveError = useRef<unknown>(null);
+  const lastQueue = useRef<TeammateQueue | null>(null);
+  const persist = (q: TeammateQueue) => (saving.current = saving.current.then(() => api.setTeammateQueue(q)).then(() => (saveError.current = null), (e) => ((saveError.current = e), fail(e))));
+  // Waits until no save was appended while waiting: a save started mid-wait joins the chain and is awaited too.
+  const saved = async () => {
+    for (;;) {
+      const at = saving.current;
+      await at;
+      if (at === saving.current) return;
+    }
+  };
   const finish = async () => {
     if (finishing.current) return;
     finishing.current = true;
+    setFinishingNow(true);
     setError("");
     try {
-      await saving.current;
+      await saved();
+      if (saveError.current && lastQueue.current) persist(lastQueue.current);
+      await saved();
+      if (saveError.current) throw saveError.current;
       await api.welcomeFinish();
       write(STEP, null);
       write(WELCOME_SESSION, "1");
       go("#/");
     } catch (e) {
       finishing.current = false;
+      setFinishingNow(false);
       fail(e);
     }
   };
@@ -157,7 +176,7 @@ export function Onboarding({ session, onSignIn }: { session: Session | null; onS
       <Stepper steps={STEPS} current={current} label="Getting started" />
       <span className="wl-top-note">
         {quiet && <span>Nothing runs on its own until you say so.</span>}
-        <Button variant="quiet" size="sm" onClick={() => void finish()}>Finish setup later</Button>
+        <Button variant="quiet" size="sm" disabled={finishingNow} onClick={() => void finish()}>Finish setup later</Button>
       </span>
     </div>
   );
@@ -171,7 +190,13 @@ export function Onboarding({ session, onSignIn }: { session: Session | null; onS
   // The teammate this owner chose (Set up writes it before anything is filed), else the recommended one.
   const ref = queue.first ?? first;
   const row = rows.find((r) => r.ref === ref);
-  const save = (q: TeammateQueue) => (setQueue(q), void (saving.current = saving.current.then(() => api.setTeammateQueue(q)).catch(fail)));
+  // A queue change while finishing would be saved after the finish's last check: refuse it, and the picks stay what they were.
+  const save = (q: TeammateQueue) => {
+    if (finishing.current) return;
+    setQueue(q);
+    lastQueue.current = q;
+    void persist(q);
+  };
   return (
     <Page className="wl" label="Getting started">
       {top(screen === "first" ? 0 : 1)}
@@ -179,7 +204,7 @@ export function Onboarding({ session, onSignIn }: { session: Session | null; onS
       {screen === "first" && !asked ? (
         <AskFirst hello={session?.account?.name?.split(/\s+/)[0]} onDone={() => (write(ASKED, "done"), setAsked(true))} fail={fail} onSignIn={onSignIn} />
       ) : screen === "first" ? (
-        <FirstScreen rows={rows} row={row} queue={queue} save={save} hello={session?.account?.name?.split(/\s+/)[0]} onNext={() => setScreen("reach")} onSignIn={onSignIn} />
+        <FirstScreen rows={rows} row={row} queue={queue} save={save} hello={session?.account?.name?.split(/\s+/)[0]} onNext={() => setScreen("reach")} onSignIn={onSignIn} locked={finishingNow} />
       ) : (
         <ReachScreen row={row} settings={settings} onFinish={finish} onSignIn={onSignIn} fail={fail} />
       )}
@@ -269,7 +294,7 @@ function AskFirst({ hello, onDone, fail, onSignIn }: { hello?: string; onDone: (
 }
 
 /** Screen 1: start with one teammate (or, everyone hired, only the roster), and everyone else Aiden can bring in. */
-function FirstScreen({ rows, row, queue, save, hello, onNext, onSignIn }: { rows: HireRow[]; row?: HireRow; queue: TeammateQueue; save: (q: TeammateQueue) => void; hello?: string; onNext: () => void; onSignIn: () => void }) {
+function FirstScreen({ rows, row, queue, save, hello, onNext, onSignIn, locked }: { rows: HireRow[]; row?: HireRow; queue: TeammateQueue; save: (q: TeammateQueue) => void; hello?: string; onNext: () => void; onSignIn: () => void; locked: boolean }) {
   const setting = !!row && queue.first === row.ref;
   const [trial, setTrial] = useState<TrialView | null>(null);
   const others = rows.filter((r) => r !== row && !r.onTeam);
@@ -344,8 +369,8 @@ function FirstScreen({ rows, row, queue, save, hello, onNext, onSignIn }: { rows
                   <p className="wl-mate-desc">{r.description}</p>
                   {r.sample && <blockquote className="wl-quote">{quoted(r.sample)}</blockquote>}
                   <div className="wl-mate-actions">
-                    <Button variant="quiet" size="sm" className="press" aria-pressed={later} onClick={() => toggle(r, "later")}>{later ? "Later ✓" : "Later"}</Button>
-                    <Button size="sm" variant={next ? "primary" : "default"} className="press" aria-pressed={next} onClick={() => toggle(r, "next")}>{next ? "Next ✓" : "Set up next"}</Button>
+                    <Button variant="quiet" size="sm" className="press" aria-pressed={later} disabled={locked} onClick={() => toggle(r, "later")}>{later ? "Later ✓" : "Later"}</Button>
+                    <Button size="sm" variant={next ? "primary" : "default"} className="press" aria-pressed={next} disabled={locked} onClick={() => toggle(r, "next")}>{next ? "Next ✓" : "Set up next"}</Button>
                   </div>
                 </article>
               );

@@ -119,6 +119,8 @@ function toolMarkup(args: Json) {
 
 const paperclip = paperclipClient({ url: KERNEL, token: SERVICE_KEY, lane: "agent", headers: () => ({ "x-aidenhq-caller": cx().assertion }) });
 const api = (method: string, path: string, body?: Json, o?: { timeoutMs?: number }) => paperclip.request(method, path, body, o);
+/** A task read where only "not found" means unknown: a timeout or a 5xx is the read's failure, not the task's absence. */
+const readIfExists = (ref: string) => api("GET", `/api/issues/${issueRef(ref)}`).catch((e) => { if ((e as { status?: number }).status === 404) return undefined; throw e; });
 
 /** The kernel records a wait on the caller's own task (POST /v1/wait, kernel idle.ts): its reason, and when it resumes. */
 async function kernelWait(body: Json) {
@@ -305,7 +307,7 @@ async function patchIssue(issue: Json, body: Json) {
 async function blockerIds(blockedBy: string[]) {
   const ids: string[] = [];
   for (const ref of blockedBy) {
-    const blocker = await api("GET", `/api/issues/${issueRef(ref)}`).catch(() => undefined);
+    const blocker = await readIfExists(ref);
     if (!blocker?.id) throw new Error(`unknown blocking task ${ref}`);
     if (blocker.id === CURRENT()) throw new Error("a task cannot block itself");
     if (["done", "cancelled"].includes(blocker.status)) throw new Error(`cannot be blocked by ${blocker.identifier ?? blocker.id}: it is ${blocker.status}`);
@@ -455,7 +457,12 @@ async function findByMarker(marker: string, statuses = OPEN_STATUSES) {
   const list = await api("GET", `/api/companies/${encodeURIComponent(COMPANY())}/issues?${q}`);
   // A task merged into another (the board's merge) left its source there as merged-source.
   const needles = [`<!-- source:${marker} -->`, `<!-- merged-source:${marker} -->`];
-  return list.find((i: Json) => needles.some((n) => String(i.description ?? "").includes(n)));
+  const has = (description: unknown) => needles.some((n) => String(description ?? "").includes(n));
+  for (const i of list) {
+    // A list row cuts a long description, and the source marker sits at its end: the whole task is read to find it.
+    if (has(i.description) || (i.descriptionTruncated && has((await readIfExists(String(i.id)))?.description))) return i;
+  }
+  return undefined;
 }
 
 /**
@@ -672,7 +679,7 @@ async function afterIds(after: Json, parent: Json) {
   if (after.length > 10) throw new Error("after takes at most 10 tasks");
   const ids: string[] = [];
   for (const ref of after) {
-    const t = await api("GET", `/api/issues/${issueRef(ref)}`).catch(() => undefined);
+    const t = await readIfExists(ref);
     if (!t?.id) throw new Error(`unknown task in after: ${ref}`);
     if (t.id === parent?.id || t.id === CURRENT()) throw new Error(`${t.identifier ?? ref} is the task you delegate from: a child waiting on it would never start. Name the sibling tasks it waits on.`);
     if (!["done", "cancelled"].includes(t.status) && !ids.includes(t.id)) ids.push(t.id);
@@ -1432,6 +1439,7 @@ const TOOLS: Record<string, Tool> = {
       // A recurring request: its schedule is checked first, so a refusal creates nothing, and its message id is the marker.
       const chat = recurring ? await chatSchedule(recurring, assignee) : undefined;
       const done = async (task: Json) => (chat ? { ...task, ...(await chat.set(task.identifier)) } : task);
+      if (!chat && (typeof marker !== "string" || !marker.trim())) throw new Error("marker is required");
       const m = chat?.marker ?? String(marker).trim().replace(/^(source:)+/, ""); // agents sometimes include the prefix
       if (!/^[A-Za-z0-9:._\/-]{3,200}$/.test(m)) throw new Error("invalid marker");
       let assigneeAgent, target, origin = "", warning;

@@ -894,6 +894,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    */
   async function chatView(ref: string, peek = false) {
     const { ctx, issue } = await editableIssue(ref, "this chat isn't yours");
+    // Read up to when the first read started: a reply that lands while the rest loads stays unread.
+    const readAt = new Date().toISOString();
     const [comments, files, busy, live, kids, parent, names, cards, runs, facts] = await Promise.all([
       pc.comments(issue.id),
       pc.attachments(issue.id).catch(() => []),
@@ -948,7 +950,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const messages = foldOutcomeLines(said.map((m) => (m.kind === "reply" ? { ...m, answers: answersOf(bodies.get(m.id) ?? ""), run: runLineOf(bodies.get(m.id) ?? "", facts, ctx.agents) } : m)), mine.map((a) => a.id));
     const agentOf = (id: string | null | undefined) => ctx.agents.find((a) => a.id === id);
     const agent = agentOf(chatAgent(issue));
-    if (!peek) store.markSeen(issue.id);
+    if (!peek) store.markSeen(issue.id, readAt);
     const [liveWork, handedOut, asks] = await Promise.all([
       withSession(busy.map.get(issue.identifier), live, issue.id, true),
       // Work handed out from this chat (Aiden's delegations are children of the chat).
@@ -2312,9 +2314,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           records.allOf("pending").then((rows) => Promise.all(rows.map(named))),
         ]);
         const held = [...live.filter((a) => isLive(a.state)), ...all.filter((a) => a.state === "auto" || isLive(a.state)), ...undecided];
-        const seen = new Set(cards.map((c) => c.id));
-        const rest = held.filter((a) => !seen.has(a.id) && (seen.add(a.id), true));
-        return { approvals: [...cards, ...rest].map((a) => shownApproval(names, a)) };
+        // The reads are not one snapshot: a card moved on between them is shown as its newest record.
+        const byId = new Map<string, Approval>();
+        for (const a of [...cards, ...held]) {
+          const had = byId.get(a.id);
+          if (!had || newer(a, had)) byId.set(a.id, a);
+        }
+        return { approvals: [...byId.values()].map((a) => shownApproval(names, a)) };
       }, APPROVALS_WAIT_MS),
     },
     {

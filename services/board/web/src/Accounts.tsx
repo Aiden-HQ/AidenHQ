@@ -1,6 +1,7 @@
 // Board accounts: the Accounts page (people and your own signed-in browsers), and the pointer to the kernel's sign-in pages.
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { SignInRequired, accountsApi, api, type Account, type AppAdmins, type AuthSession, type McpClient, type Session } from "./api";
+import { clearCache } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { agoLabel, clockOpts } from "./util";
 import { StatusDot, Tag, type StatusTone } from "./ui";
@@ -116,7 +117,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
             <a className="link-btn" href={`${session.adminUrl ?? ""}/auth/password`}>
               Password
             </a>{" "}
-            <button className="link-btn" onClick={() => void api.signOut().then(() => location.reload())}>
+            <button className="link-btn" onClick={() => void api.signOut().then(() => (clearCache(), location.reload()))}>
               Sign out of the board
             </button>
           </p>

@@ -52,13 +52,29 @@ export type FactIn = { type: string; subject: string; version: string; at: strin
  * A module's fact emitter: `emit` queues and returns at once; the queue is sent every `everyMs` (≤ 500 per call); a batch the
  * kernel refuses (4xx) is dropped and logged, and one it couldn't take (5xx, network) is kept on a
  * failure for the next flush, so emitting never fails or slows the module's own work. Deterministic ids make resends harmless.
- * `flush` sends now (tests, shutdown) and waits for a flush already on the wire rather than skipping it, so a caller that exits
- * after it never drops a batch mid-send; `stop` clears the timer.
+ * `flush` sends now (tests, shutdown) and, when the send it joined or made failed, makes one bounded retry so a shutdown's flush
+ * does not resolve with the batch still queued over a passing 5xx. `stop` clears the timer.
  */
+const FLUSH_ATTEMPTS = 2;
+const RETRY_AFTER_FAIL_MS = 250;
 export function factEmitter(client: KernelClient, log: (msg: string, f?: Record<string, unknown>) => void, { everyMs = 5_000, max = 10_000 } = {}) {
   let queue: FactIn[] = [];
-  let current: Promise<boolean> | undefined;
-  async function send(): Promise<boolean> {
+  let inflight: Promise<void> | undefined;
+  let failed = false;
+  // A flush while one runs joins it (its loop sends all that is queued), so a shutdown flush resolves only when the queue is sent.
+  // A joined send that failed leaves the batch queued (a 5xx, a reset): the flush waits its end and makes one more attempt, so a
+  // shutdown's flush does not resolve with the fact still unsent when the kernel was briefly unavailable.
+  const flush = async () => {
+    for (let attempt = 0; attempt < FLUSH_ATTEMPTS; attempt++) {
+      // The wait sits before a retry, not after the last attempt: a brief outage is waited out, then tried once more.
+      if (attempt > 0) await new Promise((r) => setTimeout(r, RETRY_AFTER_FAIL_MS));
+      const run = (inflight ??= send().finally(() => { inflight = undefined; }));
+      await run;
+      if (!failed || !queue.length) return;
+    }
+  };
+  async function send() {
+    if (!queue.length) return;
     try {
       while (queue.length) {
         const batch = queue.slice(0, 500);
@@ -74,17 +90,11 @@ export function factEmitter(client: KernelClient, log: (msg: string, f?: Record<
         const sent = new Set(batch);
         queue = queue.filter((f) => !sent.has(f));
       }
-      return true;
+      failed = false;
     } catch (e) {
+      failed = true;
       log("facts: send failed, kept for the next flush", { queued: queue.length, error: String((e as Error).message).slice(0, 200) });
-      return false;
-    } finally { current = undefined; }
-  }
-  /** Send what is queued now. A batch already on the wire is awaited first, never skipped: the caller's exit must wait for it too.
-   * A failed send ends this flush: the queue is kept for the next tick, never retried back-to-back by every caller that waited on it. */
-  async function flush() {
-    while (current) if (!(await current)) return;
-    while (queue.length) if (!(await (current ??= send()))) return;
+    }
   }
   const timer = setInterval(() => void flush(), everyMs);
   timer.unref?.();

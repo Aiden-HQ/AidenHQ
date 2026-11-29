@@ -311,7 +311,7 @@ export function AsidePanel({ target, anchor, drawer, thread, keep, onExpand, onC
           placeholder={messages.length ? "Ask a follow-up" : "Ask about this task"}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) e.preventDefault(), void send();
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) e.preventDefault(), void send();
           }}
         />
         <span className="faint small">esc closes</span>

@@ -25,12 +25,12 @@ export function createRoutines(kernel: Kernel, log: (msg: string, f?: Record<str
     /** A routine run's task: cancelled when an earlier run of its routine is in flight (true), else left to run. */
     async coalesce(task: Issue): Promise<boolean> {
       if (task.originKind !== "routine_execution" || !task.originId || !task.companyId || (await perEvent(task.originId))) return false;
-      const earlier = (await runs(task.companyId, `originId=${encodeURIComponent(task.originId)}&status=${OPEN}&limit=100`))
-        .find((o) => o.id !== task.id && (ms(o.createdAt) < ms(task.createdAt) || (ms(o.createdAt) === ms(task.createdAt) && o.id < task.id)));
-      if (!earlier) return false;
-      // An earlier run that is not in flight is idle, not the run this one belongs to: this run starts, and the idle one is left
-      // to the kernel's idle sweep.
-      if (!(await inFlight(earlier))) return false;
+      const open = (await runs(task.companyId, `originId=${encodeURIComponent(task.originId)}&status=${OPEN}&limit=100`))
+        .filter((o) => o.id !== task.id && (ms(o.createdAt) < ms(task.createdAt) || (ms(o.createdAt) === ms(task.createdAt) && o.id < task.id)));
+      // An earlier run that is not in flight is idle, not the run this one belongs to, and hides no other: the first one in flight is.
+      let earlier: Issue | undefined;
+      for (const o of open) if (await inFlight(o)) { earlier = o; break; }
+      if (!earlier) return false; // this run starts; an idle one is left to the kernel's idle sweep
       await kernel.cancelRoutineRun(task.id, "coalesced", "Cancelled: an earlier run of this routine is still in flight, so this one is folded into it.");
       log("routine run coalesced", { task: task.id, into: earlier.id, routine: task.originId });
       return true;
