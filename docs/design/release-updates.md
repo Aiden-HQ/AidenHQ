@@ -52,6 +52,13 @@ is `kernel/src/updates.ts`.
   state file; the kernel sends each once through the owner channels' line (kernel.db `update_notices`).
 - **Update now.** Settings > Updates links to the kernel's `/updates` page (admin listener, signed-in admin, CSRF); its button
   files the release now.
+- **What runs, and Re-apply.** The state's `current` is the pin on the instance's main; `running` is the newest `good` generation
+  (apply's last known good), read at its own instance commit (an auto-revert's commit is the host's own). Its `why` is set only
+  when that isn't the pin and nothing is being installed: the reason of the failed or refused apply since. Settings > Updates
+  then says the pin didn't install and links to the kernel's `/updates` page, whose Re-apply runs `aidenhq-apply --force` at once
+  (no card: the pin was approved when it landed; validation, the health check and the auto-revert still run). It is refused
+  unless the pin still didn't install at the tap, while a release is being installed, or while an apply runs or waits; the
+  kernel follows its unit to the first generation after the tap and tells the owner the outcome once.
 - **A main commit** (the owner MCP's `update { to: "main" | <sha> }`, for an owner waiting on a fix that just merged). The
   board posts it to the kernel's `/v1/owner/update` with the MCP bearer (beside `/v1/owner/decide`; who is the bearer's
   account). The kernel checks it at once in a child (`node kernel/src/updates.ts main <to>`, `verifyMain`) and answers with
