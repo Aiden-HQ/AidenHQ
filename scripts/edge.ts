@@ -436,12 +436,12 @@ export async function waitForTunnel(o: { board: string; admin: string; myApps: s
 
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "image") console.log(CLOUDFLARED_IMAGE);
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "zone") {
-  // zone <domain>: a zone of its own on Cloudflare (its NS are Cloudflare's), not a name inside one: the routed names must
-  // be one label under the zone, or Universal SSL doesn't cover them.
+  // zone <domain>: a zone apex (it has NS records), not a name inside one: the routed names must be one label under the zone,
+  // or Universal SSL doesn't cover them. Which zone the owner authorises, setup's routed names confirm.
   const d = process.argv[3]!;
-  const ns = await (await import("node:dns")).promises.resolveNs(d).catch(() => [] as string[]);
-  if (!ns.length || !ns.every((n) => n.toLowerCase().endsWith(".ns.cloudflare.com"))) {
-    console.error(`${d} is not a zone on Cloudflare (its nameservers: ${ns.join(", ") || "none"}): give the domain you added to your Cloudflare account, for example example.com, not a name under it`);
+  const why = await (await import("node:dns")).promises.resolveNs(d).then((ns) => (ns.length ? "" : "none"), (e: NodeJS.ErrnoException) => (["ENODATA", "ENOTFOUND"].includes(String(e.code)) ? "none" : `lookup failed (${e.code}): check this host's DNS and run setup again`));
+  if (why) {
+    console.error(why === "none" ? `${d} is not a zone of its own (it has no NS records): give the domain you added to your Cloudflare account, for example example.com, not a name under it` : `${d}: ${why}`);
     process.exit(1);
   }
 }

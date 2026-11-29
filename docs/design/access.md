@@ -197,7 +197,7 @@ Owner rulings (2026-11-28, 2026-11-29): in `cloudflare` mode the board gets its 
 and a domain, and every feature (module door, app doors) works there as in the other modes.
 
 - **Setup.** `sudo ops/setup.sh --unattended --exposure cloudflare --domain example.com` (or `AIDENHQ_DOMAIN`) prints
-  Cloudflare's sign-in link (after checking the domain is a zone of its own on Cloudflare: its nameservers are Cloudflare's);
+  Cloudflare's sign-in link (after checking the domain is a zone apex: it has NS records);
   the owner picks the domain and clicks Authorize. Setup runs `cloudflared` from the pinned
   image as the service user in a private folder: it makes the tunnel (or reuses the instance's), writes its credentials to
   the vault (`cloudflared_credentials.json`) before any DNS record, and routes `board`, `signin`, `apps`, `door` and `*`
