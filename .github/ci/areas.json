@@ -40,7 +40,7 @@
     {"name": "modules/warehouse/search", "secs": 28, "job": "modules", "run": "bun install --frozen-lockfile --ignore-scripts && bun run test && bun run typecheck", "paths": ["modules/warehouse/search"]},
     {"name": "modules/code-review", "secs": 37, "job": "modules", "run": "bun run test", "paths": ["modules/code-review", "kernel/src", "modules/ci/template/.github", "modules/github/connections/github-mcp/src/review-render.ts", "services/computer/images/engineer/Dockerfile"]},
     {"name": "modules/design", "secs": 1, "job": "modules", "run": "bun run test", "paths": ["modules/design", "kernel/sdk/src/caller.ts"]},
-    {"name": "modules/maintainer", "secs": 1, "job": "modules", "run": "bun test --parallel=2 --timeout=60000 ./test/", "paths": ["modules/maintainer"]},
+    {"name": "modules/maintainer", "secs": 1, "job": "modules", "run": "bun test --parallel=2 --timeout=60000 ./test/", "paths": ["modules/maintainer", "modules/grading/service/src/store.ts"]},
     {"name": "modules/security/scanner", "secs": 4, "job": "modules", "run": "bun install --frozen-lockfile --ignore-scripts && bun run test && bun run typecheck", "paths": ["modules/security/scanner"]},
     {"name": "modules/server-manager", "secs": 22, "job": "modules", "run": "NODE_PATH=../../scripts/node_modules bun run test", "paths": ["modules/server-manager", "services/shared/page-kit.css", "services/shared/page-kit.js", "kernel/sdk/src/caller.ts"]},
     {"name": "modules/engine-opencode", "secs": 15, "job": "modules", "run": "NODE_PATH=../../scripts/node_modules bun test --parallel=2 --timeout=60000 ./test/", "paths": ["modules/engine-opencode", "kernel/sdk"]},

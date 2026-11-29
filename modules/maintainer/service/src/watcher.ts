@@ -429,7 +429,7 @@ const token = (env: NodeJS.ProcessEnv) => {
 
 /** The labelled-issue task's done condition, once, as "Done conditions" in the handbook says it: its three rubric criteria. */
 const ISSUE_DONE = [
-  "The issue is resolved on GitHub: closed, or left open with the Maintainer's verdict comment (and the repo's verdict label, fix label off), or parked by the owner or a member in a comment.",
+  "The issue is resolved on GitHub: closed, or left open with the Maintainer's verdict comment (and its verdict label, where the repo's action is label), or parked by the owner or a member in a comment.",
   "Its resolution is shown there: closed as completed with a merged fixing PR cited, or as not planned or a duplicate with the reason, or that verdict comment, or the parking word.",
   "The task's comment names the issue as owner/name#number with its URL, the resolution and the close's citation.",
 ];
