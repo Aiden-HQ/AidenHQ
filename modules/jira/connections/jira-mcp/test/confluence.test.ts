@@ -68,3 +68,20 @@ it("reads the live search shape: results wrapped in data, expand asked for, next
   const { searchPage } = await import("../src/confluence.js");
   expect(searchPage({ content: [{ type: "text", text: JSON.stringify(live) }] })).toMatchObject({ next: "abc" });
 });
+
+it("a Confluence outage that merely mentions permission is a transient error, not an unreadable page", async () => {
+  const due = [{ page_id: "1", title: "Plan", version: "4" }];
+  const { store, writes } = fakeStore(due);
+  const call = async () => ({ isError: true, content: [{ type: "text", text: "503: permission service unavailable" }] });
+  const summarise = async () => "An Atlas plan.";
+  await expect(summarisePages(store, call, summarise, "m1")).rejects.toThrow(/permission service unavailable/);
+  expect(writes).toEqual([]); // not stamped: the page stays due and its previous summary stands
+});
+
+it("src_jira: the Confluence summaries pass stops at its deadline and leaves the rest due", async () => {
+  const due = [{ page_id: "1", title: "Plan", version: "4" }, { page_id: "2", title: "Other", version: "2" }];
+  const { store, writes } = fakeStore(due);
+  const call = async () => json({ body: { storage: { value: "<p>text</p>" } } });
+  await expect(summarisePages(store, call, async () => "Summary.", "m1", Date.now() - 1)).rejects.toThrow(/deadline/);
+  expect(writes).toEqual([]);
+});

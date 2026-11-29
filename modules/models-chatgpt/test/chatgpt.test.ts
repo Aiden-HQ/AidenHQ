@@ -121,3 +121,33 @@ describe("models-chatgpt", () => {
     expect(a.classify(200, JSON.stringify({ type: "error", code: "subscription_sharing_usage_limit_exceeded" }))).toMatchObject({ kind: "quota", status: 429 });
   });
 });
+
+describe("models-chatgpt account pinning", () => {
+  test("a sign-in swapped while the token refreshed ends the request on 409 before its body is sent", async () => {
+    // A signed-in account A, near expiry, that a sign-in to account B replaces mid-refresh: the refresh's answer names B.
+    write(vault, { ...signedIn(), access_token: "old", sub: "user-A", expires_at: Date.now() + 1_000 }); // under SKEW_MS: a refresh runs
+    const swap = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === "/api/accounts/oauth/token") {
+          await Bun.sleep(5);
+          // A sign-in to account B completes while this refresh runs: the vault now holds B's set (what the refresh then returns).
+          write(vault, { ...signedIn(), access_token: "b", refresh_token: "r-b", sub: "user-B", expires_at: Date.now() + 3600_000 });
+          return Response.json({ access_token: "b", refresh_token: "r-b", expires_in: 3600 });
+        }
+        return new Response("body sent", { status: 200 }); // a request that reaches the API here is the leak
+      },
+    });
+    const before = responses.length;
+    try {
+      const a = createAdapter(vault, { tokenUrl: `http://127.0.0.1:${swap.port}/api/accounts/oauth/token`, apiBase: `http://127.0.0.1:${swap.port}/v1` });
+      const r = await a.invoke("responses", { model: "gpt-6-luna", input: [{ role: "user", content: "secret prompt" }] }, { signal: AbortSignal.timeout(10_000), headers: {} });
+      expect(r.status).toBe(409);
+      expect((await r.json()).error.code).toBe("account_changed");
+      expect(responses.length).toBe(before); // the real API never saw the prompt
+    } finally {
+      swap.stop(true);
+    }
+  });
+});

@@ -20,7 +20,20 @@ const MAX_FILES = 500;
 const QUIET_HOURS = 3;
 const MAX_SUMMARIES = 20;
 const MODEL_INPUT_CHARS = 60_000;
+/** How long one summaries pass may run: the refresh is every 15 minutes and this leaves the drive pass its own room. */
+const SUMMARY_BUDGET_MS = 10 * 60_000;
 export const PROMPT_VERSION = "docs-summary-v1";
+
+/** A 400, 413 or 422 the provider pinned to this document's input or output (the request's own fields unnamed); a shared field's rejection is not. */
+export function isDocumentRefusal(err: unknown): boolean {
+  if (err instanceof ModelError) return err.kind === "other" && [400, 413, 422].includes(err.status) && !SHARED_FIELD.test(String(err.param ?? ""));
+  return /^the summary was cut off/.test(String((err as Error)?.message ?? err));
+}
+/**
+ * The request fields every document shares (the Responses body, and the gateway's own): a 400 naming one of these fails every document, so it is never stamped as this document's.
+ * `input`/`messages`/`prompt` are per-document, and a missing `param` (the vendor said only 400) is treated as this document's, as before.
+ */
+const SHARED_FIELD = /^(model|reasoning|reasoning\.effort|effort|instructions|tools|text|stream|store|include|max_output_tokens|schema|temperature|top_p|service_tier|metadata|user|parallel_tool_calls)$/;
 const SUMMARISABLE = ["application/vnd.google-apps.document", "application/vnd.google-apps.presentation"];
 
 const DOC: Table = {
@@ -106,9 +119,9 @@ const RATE_LIMITED = /rateLimitExceeded|quotaExceeded/i;
 /**
  * The summaries pass: Docs and Slides whose revision (or the model or prompt) differs from their summary's, quiet for
  * QUIET_HOURS. A doc that can't be read for good (gone, forbidden, unsupported type) records summary_error for that revision (not retried until it changes); a transient failure skips that doc for this pass (its revision unstamped, so it is retried next time), the pass goes on, and it ends by reporting the failure; a model
- * failure of that document alone (a 400, 413 or 422, a cut-off answer) is stamped like an unreadable doc, any other is skipped and retried next time. Summary writes keep the row's baseline flag and log no change.
+ * failure of that document alone (a 400, 413 or 422 naming an input field, a cut-off answer) is stamped like an unreadable doc, any other is skipped and retried next time. The whole pass has a deadline: once it passes, the remaining docs are left due for the next one, so a slow provider delays the next refresh by at most MAX_SUMMARIES per-request timeouts, never a queue of them. Summary writes keep the row's baseline flag and log no change.
  */
-export async function summariseDocs(store: SourceStore, drive: Drive, summarise: Summarise, model: string): Promise<number> {
+export async function summariseDocs(store: SourceStore, drive: Drive, summarise: Summarise, model: string, deadline = Date.now() + SUMMARY_BUDGET_MS): Promise<number> {
   await store.migrate(DDL);
   const due = await store.pool.query(
     `SELECT doc_id, title, revision, baseline FROM src_docs.doc
@@ -120,6 +133,8 @@ export async function summariseDocs(store: SourceStore, drive: Drive, summarise:
   let n = 0;
   let transient: unknown;
   for (const d of due.rows as { doc_id: string; title: string | null; revision: string; baseline: boolean }[]) {
+    // The pass's own deadline (source writers are time-bounded): a document not reached stays due, unstamped.
+    if (Date.now() >= deadline) { transient ??= new Error(`the summaries pass hit its deadline, ${due.rows.length - n} left for the next pass`); break; }
     const stamp = { source: "drive", doc_id: d.doc_id, summary_rev: d.revision, summary_model: model, summary_prompt: PROMPT_VERSION, summarized_at: new Date().toISOString() };
     let text: string;
     try {
@@ -137,8 +152,8 @@ export async function summariseDocs(store: SourceStore, drive: Drive, summarise:
     try {
       summary = capText((await summarise(d.title ?? "", text)).trim(), 2000).text;
     } catch (err) {
-      // This document's own failure (a 400, 413 or 422 refusal, a cut-off answer) is stamped so it can't block the queue; anything else is retried next time.
-      if (!(err instanceof ModelError ? err.kind === "other" && [400, 413, 422].includes(err.status) : /^the summary was cut off/.test(String((err as Error).message)))) {
+      // The document's own refusal (a 400, 413 or 422 naming its input, a cut-off answer) is stamped so it can't block the queue; a bad request naming a shared field (its model, the effort) or any other failure is retried next time.
+      if (!isDocumentRefusal(err)) {
         transient ??= err;
         continue;
       }

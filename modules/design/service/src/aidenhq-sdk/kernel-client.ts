@@ -52,13 +52,28 @@ export type FactIn = { type: string; subject: string; version: string; at: strin
  * A module's fact emitter: `emit` queues and returns at once; the queue is sent every `everyMs` (≤ 500 per call); a batch the
  * kernel refuses (4xx) is dropped and logged, and one it couldn't take (5xx, network) is kept on a
  * failure for the next flush, so emitting never fails or slows the module's own work. Deterministic ids make resends harmless.
- * `flush` sends now (tests, shutdown); `stop` clears the timer.
+ * `flush` sends now (tests, shutdown) and, when the send it joined or made failed, makes one bounded retry so a shutdown's flush
+ * does not resolve with the batch still queued over a passing 5xx. `stop` clears the timer.
  */
+const FLUSH_ATTEMPTS = 2;
+const RETRY_AFTER_FAIL_MS = 250;
 export function factEmitter(client: KernelClient, log: (msg: string, f?: Record<string, unknown>) => void, { everyMs = 5_000, max = 10_000 } = {}) {
   let queue: FactIn[] = [];
   let inflight: Promise<void> | undefined;
+  let failed = false;
   // A flush while one runs joins it (its loop sends all that is queued), so a shutdown flush resolves only when the queue is sent.
-  const flush = () => (inflight ??= send().finally(() => { inflight = undefined; }));
+  // A joined send that failed leaves the batch queued (a 5xx, a reset): the flush waits its end and makes one more attempt, so a
+  // shutdown's flush does not resolve with the fact still unsent when the kernel was briefly unavailable.
+  const flush = async () => {
+    let first = true;
+    for (let attempt = 0; attempt < FLUSH_ATTEMPTS; attempt++) {
+      const run = (inflight ??= send().finally(() => { inflight = undefined; }));
+      await run;
+      if (!failed || !queue.length) return;
+      if (!first) await new Promise((r) => setTimeout(r, RETRY_AFTER_FAIL_MS));
+      first = false;
+    }
+  };
   async function send() {
     if (!queue.length) return;
     try {
@@ -76,7 +91,9 @@ export function factEmitter(client: KernelClient, log: (msg: string, f?: Record<
         const sent = new Set(batch);
         queue = queue.filter((f) => !sent.has(f));
       }
+      failed = false;
     } catch (e) {
+      failed = true;
       log("facts: send failed, kept for the next flush", { queued: queue.length, error: String((e as Error).message).slice(0, 200) });
     }
   }

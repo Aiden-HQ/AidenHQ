@@ -42,10 +42,13 @@ export type RespondResult = { text: string; calls: { id: string; name: string; a
 export class ModelError extends Error {
   kind: ErrorKind | "cap" | "other";
   status: number;
-  constructor(kind: ModelError["kind"], status: number, message: string) {
+  /** The request field the provider blamed, when it named one (a rejected shared field fails every caller, not only this input). */
+  param?: string;
+  constructor(kind: ModelError["kind"], status: number, message: string, param?: string) {
     super(message);
     this.kind = kind;
     this.status = status;
+    if (param) this.param = param;
   }
 }
 
@@ -53,14 +56,14 @@ const RETRY_MS = [1000, 3000, 9000];
 
 /** A gateway or vendor error body (`{error: {type, code, message}}`), or an SSE error event → its ModelError. */
 function errorOf(status: number, j: unknown, fallback: string): ModelError {
-  const e = (j && typeof j === "object" ? ((j as { error?: unknown; response?: { error?: unknown } }).error ?? (j as { response?: { error?: unknown } }).response?.error ?? j) : {}) as { type?: unknown; code?: unknown; message?: unknown };
+  const e = (j && typeof j === "object" ? ((j as { error?: unknown; response?: { error?: unknown } }).error ?? (j as { response?: { error?: unknown } }).response?.error ?? j) : {}) as { type?: unknown; code?: unknown; message?: unknown; param?: unknown };
   // A streamed failure arrives on an HTTP 200: its own error code (or type) names an overload, rate limit or vendor fault,
   // which is `unavailable`, so `retry` tries it like a 5xx. A definite answer (a refusal, a bad request) stays `other`.
   const TRANSIENT = new Set(["server_error", "api_error", "overloaded_error", "rate_limit_error", "rate_limit_exceeded", "timeout"]);
   const codes = [e.type, e.code].map((c) => String(c ?? ""));
   if (status < 400 && codes.some((c) => TRANSIENT.has(c))) return new ModelError("unavailable", status, String(e.message ?? fallback).slice(0, 500));
   const kind = codes.map(errorKind).find(Boolean) ?? (codes.includes("cap_reached") ? "cap" : status >= 500 ? "unavailable" : "other");
-  return new ModelError(kind, status, String(e.message ?? fallback).slice(0, 500));
+  return new ModelError(kind, status, String(e.message ?? fallback).slice(0, 500), typeof e.param === "string" ? e.param : undefined);
 }
 
 function body(o: RespondOpts) {

@@ -13,6 +13,8 @@ const CATALOG_MS = 300_000;
 const SKEW_MS = 120_000;
 
 const json = (status: number, code: string, message: string) => new Response(JSON.stringify({ error: { code, message } }), { status, headers: { "content-type": "application/json" } });
+/** The sign-in changed mid-request: request-local (the new sign-in stays in use), never a replay on another account. */
+class AccountChanged extends Error {}
 
 /** `gpt-6.1-sol` → [6, 1]; a model that isn't a family's numbered release → undefined. */
 const version = (id: string, family: string) => { const m = new RegExp(`^gpt-(\\d+(?:\\.\\d+)*)-${family}$`).exec(id); return m ? m[1]!.split(".").map(Number) : undefined; };
@@ -25,11 +27,17 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
   const f = o.fetch ?? fetch;
   let cached: { at: number; sub: string; list: CatalogModel[] } | undefined;
 
-  /** A live access token: refreshed before it expires. */
+  /**
+   * A live access token: refreshed before it expires. A refresh that returns another account (a sign-in swapped while it ran) is
+   * rejected here, before the request's body goes anywhere, so one account's prompt never reaches another.
+   */
   async function access(): Promise<{ token: string; sub: string }> {
     const t = read(s);
     if (!usable(t)) throw new RefreshError(true, "not signed in to ChatGPT");
-    return t.expires_at - deps.now() > SKEW_MS ? { token: t.access_token, sub: t.sub } : (({ access_token: token, sub }) => ({ token, sub }))(await refresh(s, o, t.access_token));
+    if (t.expires_at - deps.now() > SKEW_MS) return { token: t.access_token, sub: t.sub };
+    const next = await refresh(s, o, t.access_token);
+    if (next.sub !== t.sub) throw new AccountChanged();
+    return { token: next.access_token, sub: next.sub };
   }
   /** The request with the plan token; a 401 refreshes once and tries again. A login that ended answers as `auth`, a refresh that failed in passing as `unavailable`. */
   async function send(method: "GET" | "POST", path: string, body: string | undefined, signal: AbortSignal): Promise<Response> {
@@ -48,7 +56,7 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
     }
     return res;
   }
-  const failure = (e: unknown) => e instanceof RefreshError && !e.terminal ? json(503, "subscription_sharing_user_unavailable", e.message) : json(401, "subscription_sharing_invalid_user", e instanceof Error ? e.message : String(e));
+  const failure = (e: unknown) => e instanceof AccountChanged ? json(409, "account_changed", "the ChatGPT account changed while this request ran") : e instanceof RefreshError && !e.terminal ? json(503, "subscription_sharing_user_unavailable", e.message) : json(401, "subscription_sharing_invalid_user", e instanceof Error ? e.message : String(e));
 
   const a: Adapter = {
     id: "chatgpt",
