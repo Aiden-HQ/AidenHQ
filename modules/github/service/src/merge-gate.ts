@@ -289,7 +289,12 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
     case "BEHIND":
       return { do: "fail", why: `it is behind \`${def}\`: merge \`${def}\` into it and ask for its merge again` };
     case "BLOCKED": {
-      if (!ship) return { do: "fail", why: "GitHub won't merge it (blocked by a branch rule)" };
+      if (!ship) {
+        // GitHub reads BLOCKED for a few seconds after the head's last check lands (see below): a merge filed then waits, judged again.
+        const landed = Math.max(0, ...(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? []).map((c: Json) => Date.parse(c.completedAt ?? c.createdAt ?? "") || 0));
+        if (Date.now() - landed < SETTLE_MS) return { do: "wait", why: "GitHub is still working out whether it can merge" };
+        return { do: "fail", why: "GitHub won't merge it (blocked by a branch rule)" };
+      }
       // With the head's approval in, a code owner (or another required review) is what GitHub still waits for.
       if (pr.reviewDecision === "REVIEW_REQUIRED") return { do: "wait", why: reviewWait(pr) };
       // On a merge-queue branch a direct merge is always blocked (the queue is the path), and everything above has passed: the

@@ -69,6 +69,12 @@ async function watchRollback(p: Platform, app: App, last: Deploy, s: Streak, now
   if (app.stateful || last.by !== "auto-deploy" || last.status !== "healthy" || s.first - last.at > WATCH_MS) return false;
   if (s.count < WATCH_FAILS || now() - s.first < WATCH_SPAN_MS) return false;
   if (await p.noAutoRollback(app, last.sha)) return false;
+  // A deploy landed during the awaits above: these failures are the superseded one's, so nothing is raised for them (they are not
+  // this new deploy's outage) and the streak starts over on what is current now.
+  if (p.store.lastDeploy(app.name)?.id !== last.id) {
+    streaks.delete(app.name);
+    return true;
+  }
   let r: Result;
   try {
     r = await p.engine.rollback(app, { by: "watch-rollback" });
@@ -115,6 +121,7 @@ export async function reconcileTick(p: Platform, log: Log): Promise<void> {
     let head = "";
     try {
       head = await remoteHead(p.cfg.git, app);
+      if (p.engine.locked(app)) continue; // a manual deploy started during the read: not ours to race or page
       if (settled(p.store.deploysOf(app.name, head))) continue;
       const r = await p.engine.deploy(app, { sha: head, by: last ? "auto-deploy" : "reconcile" });
       p.errors.delete(app.name);

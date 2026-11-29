@@ -80,6 +80,12 @@ function fakeGitHub(prs) {
       if (p?.noRules) return { status: 403, body: { message: "Upgrade to GitHub Pro or make this repository public to enable this feature." } };
       return rules[2].startsWith("rules") ? { status: 200, body: [] } : { status: 404, body: { message: "Branch not protected" } };
     }
+    // The live PR labels, read again right before a merge call (a custom stop label put on since the readiness read still ends it).
+    const lab = /^\/repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/labels\?/.exec(path);
+    if (lab) {
+      const p = prs[`${lab[1]}#${lab[2]}`] ?? prs[lab[1]];
+      return { status: 200, body: (p?.issueLabels ?? []).map((name) => ({ name })) };
+    }
     // Workflows: a repo has CI unless the PR says `noCi`.
     const wf = /^\/repos\/([^/]+\/[^/]+)\/actions\/workflows/.exec(path);
     if (wf) {

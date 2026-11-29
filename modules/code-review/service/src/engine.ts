@@ -1795,6 +1795,8 @@ export function createEngine(d: EngineDeps) {
    */
   async function observe(cfg: Entry, p: PullRequest) {
     const was = prRow(p.repo, p.number);
+    // A reopened PR: what was still open when it closed gates again (a merged PR's stay terminal).
+    if (was && !was.open) run("UPDATE findings SET outcome = NULL, outcome_at = NULL WHERE repo = ? AND number = ? AND outcome = 'open_at_close'", p.repo, p.number);
     upsertPr(p);
     mirrorDue = true;
     await classifyPr(cfg, p);
@@ -1963,7 +1965,7 @@ export function createEngine(d: EngineDeps) {
     }
     if (!mandatory(p.head)) trigger(cfg, p, pushed(p) && mandatory() ? "push" : "open");
   }
-  const runsOn = (p: PullRequest) => !!one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND status != 'skipped'", p.repo, p.number);
+  const runsOn = (p: PullRequest) => !!one("SELECT 1 FROM runs WHERE repo = ? AND number = ? AND head = ? AND status != 'skipped'", p.repo, p.number, p.head);
 
   const CLOSE_MS = 10_000;
   /** Closes the review tasks of PRs found closed, side by side and each bounded; one that fails or hangs is tried again next tick. */

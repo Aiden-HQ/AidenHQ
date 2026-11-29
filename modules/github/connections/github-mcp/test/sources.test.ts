@@ -58,6 +58,55 @@ it("src_github: an org's first sync is a baseline (issues, PRs, boards); later p
   expect(writes.filter((w) => w.table === "project_item")).toEqual([{ table: "project_item", row: { project: "o/5", item_id: "I1", removed: true }, baseline: false }]);
 });
 
+it("src_github: a walk that can't account for every item leaves the cursor where it was, so nothing is skipped", async () => {
+  const { store, scopes } = fakeStore();
+  const issue = (n: number, updated: string) => ({ number: n, title: `t${n}`, state: "open", user: { id: 1, login: "ann" }, assignees: [], labels: [], html_url: `https://github.com/o/r/issues/${n}`, repository_url: "https://api.github.com/repos/o/r", created_at: updated, updated_at: updated });
+  // Past 1000 matches (only the oldest 1000 are asked for), one item moves on and shifts the next onto a page already read:
+  // every attempt comes back one short, so the cursor must not move past the item that was never seen.
+  let shifted = true;
+  let calls = 0;
+  const gh = {
+    account: async () => ({ user: false, projects: false }),
+    request: async (_o: string, _m: string, path: string) => {
+      if (!path.startsWith("/search/issues")) return {};
+      if (path.includes("pull-request")) return { total_count: 0, items: [] };
+      const page = Number(/[?&]page=(\d+)/.exec(path)![1]);
+      calls++;
+      const items = [];
+      for (let i = 0; i < 100; i++) {
+        // The oldest item of each attempt jumps to the end (its update moved it), so the walk's distinct count is one short.
+        const n = shifted && page === 1 && i === 0 ? 1001 : (page - 1) * 100 + i + 1;
+        items.push(issue(n, `2026-11-10T00:${String(Math.floor(n / 60) % 60).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}Z`));
+      }
+      return { total_count: 5000, items };
+    },
+  };
+  await syncOrg(store, gh as any, "o", Date.parse("2026-11-11T00:00:00Z"));
+  shifted = false;
+  expect(scopes.get("issues:o")?.cursor).toBeNull(); // never past a gap
+  expect(calls).toBe(30); // ten pages, three attempts
+});
+
+it("src_github: past 1000 matches the next window starts on a re-read boundary, so a later update can't slip between windows", async () => {
+  const { store, scopes } = fakeStore();
+  const issue = (n: number) => ({ id: n, number: n, title: `t${n}`, state: "open", user: { id: 1, login: "ann" }, assignees: [], labels: [], html_url: `https://github.com/o/r/issues/${n}`, repository_url: "https://api.github.com/repos/o/r", created_at: "2026-01-01T00:00:00Z", updated_at: `${new Date(Date.parse("2026-01-01T00:00:00Z") + n * 60_000).toISOString().replace(/\.\d{3}Z$/, "Z")}` });
+  const gh = {
+    account: async () => ({ user: false, projects: false }),
+    request: async (_o: string, _m: string, path: string) => {
+      if (!path.startsWith("/search/issues")) return {};
+      if (path.includes("pull-request")) return { total_count: 0, items: [] };
+      const page = Number(/[?&]page=(\d+)/.exec(path)![1]);
+      return { total_count: 5000, items: Array.from({ length: 100 }, (_, i) => issue((page - 1) * 100 + i + 1)) };
+    },
+  };
+  await syncOrg(store, gh as any, "o", Date.parse("2026-11-11T00:00:00Z"));
+  const cursor = scopes.get("issues:o")!.cursor!;
+  // Not the newest item (which would leave a gap for anything updated mid-walk): 100 items back from it.
+  const newest = issue(1000).updated_at!;
+  expect(cursor).toBe(issue(900).updated_at!);
+  expect(cursor < newest).toBe(true);
+});
+
 it("an item whose content GitHub refused writes only the board's own columns", () => {
   const row = itemRow("acme/1", { id: "i1", content: null, updatedAt: "t", fieldValues: { nodes: [] } }, true);
   expect(Object.keys(row).sort()).toEqual(["archived", "fields", "item_id", "project", "removed", "source_updated_at"]);

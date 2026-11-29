@@ -99,7 +99,7 @@ function suggestions(files: Record<string, string>): Suggestion[] {
   for (const [path, text] of Object.entries(files)) {
     if (!/^\.github\/workflows\/[^/]+\.ya?ml$/.test(path)) continue;
     const name = base(path);
-    const regen = REGEN.test(name) || jobsOf(text).some((j) => j.runs.some((r) => GEN_RUN.test(r) || /\bgit\s+rebase\b/.test(r)));
+    const regen = REGEN.test(name) || jobsOf(text).some((j) => j.runs.some((r) => GEN_RUN.test(r.cmd) || /\bgit\s+rebase\b/.test(r.cmd)));
     const after = text.slice(Math.max(0, text.search(/\bworkflow_dispatch:/)));
     const input = /^\s+((?:pr|pull)(?:[_-]?(?:number|request))?):\s*$/im.exec(after)?.[1];
     if (input && regen) out.push({ stage: "conflict", step: { workflow: name, inputs: { [input]: "{pr}" } }, from: path });
@@ -142,7 +142,7 @@ function jobsOf(yaml: string) {
     if (wd) { if (step && indent >= stepIndent) step.dir = clean(wd[1]!); else cur.dir = clean(wd[1]!); }
     const run = /^(?:-\s+)?run:\s*(.*)$/.exec(line);
     if (run && step) {
-      if (/^[|>][-+]?$/.test(run[1]!.trim())) block = { indent };
+      if (/^[|>][-+]?$/.test(run[1]!.trim())) block = { indent: indent + (line.startsWith("- ") ? line.length - line.replace(/^-\s+/, "").length : 0) }; // the `run` key's own column: a sibling key ends the block
       else step.runs.push(run[1]!.trim().replace(/^(["'])(.*)\1$/, "$2"));
     }
   }
