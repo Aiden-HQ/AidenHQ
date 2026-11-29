@@ -37,7 +37,7 @@ describe("board", () => {
   it("groups by bucket and rank, keeps the brief apart and lists recently closed tasks", () => {
     const brief = issue({ id: "b", identifier: "PEN-9", title: "Daily Brief", labels: [{ id: "l", name: "daily-brief", color: "#000" }], description: "# Brief\n<!-- x -->" });
     const a = issue({ id: "a", identifier: "PEN-2", lastActivityAt: "2026-10-07T12:00:00.000Z" });
-    const c = issue({ id: "c", identifier: "PEN-3", assigneeUserId: null, assigneeAgentId: CLAUDE, assigneeAdapterOverrides: { adapterConfig: { effort: "high" } } });
+    const c = issue({ id: "c", identifier: "PEN-3" });
     const done = issue({ id: "d", identifier: "PEN-4", status: "done", completedAt: "2026-10-07T11:00:00.000Z" });
     const board = buildBoard({
       open: [brief, a, c, a],
@@ -50,10 +50,25 @@ describe("board", () => {
     expect(board.buckets.today.map((x) => x.identifier)).toEqual(["PEN-3"]);
     expect(board.buckets.triage.map((x) => x.identifier)).toEqual(["PEN-2"]);
     expect(board.buckets.triage[0]!.unread).toBe(true);
-    expect(board.buckets.today[0]).toMatchObject({ assignee: CLAUDE, executor: { effort: "high" }, unread: false, carried: 2 });
+    expect(board.buckets.today[0]).toMatchObject({ assignee: "me", unread: false, carried: 2 });
     expect(board.buckets.triage[0]!.carried).toBeUndefined();
     expect(board.brief).toEqual({ id: "b", identifier: "PEN-9", title: "Daily Brief", description: "# Brief" });
     expect(board.done.map((x) => x.identifier)).toEqual(["PEN-4"]);
+  });
+
+  // An audit found code-review records, chats and delegated requests in the owner's columns and Done: a module files its
+  // record through the owner's client (no agent creator), so "made by an agent and held by one" missed them.
+  it("keeps agent work out of the owner's columns and Done: only what the owner holds, with no agent and no chat label", () => {
+    const chat = [{ id: "ch", name: "chat", color: "#000" }];
+    const review = issue({ id: "r", identifier: "PEN-5", title: "Code review: acme/app#12", assigneeUserId: null, assigneeAgentId: CLAUDE });
+    const delegated = issue({ id: "g", identifier: "PEN-6", assigneeUserId: null, assigneeAgentId: CLAUDE, createdByUserId: "user-1" });
+    const talk = issue({ id: "t", identifier: "PEN-7", labels: chat });
+    const mine = issue({ id: "m", identifier: "PEN-8" });
+    const closedReview = issue({ id: "rc", identifier: "PEN-10", status: "done", assigneeUserId: null, assigneeAgentId: CLAUDE, completedAt: "2026-10-07T11:00:00.000Z" });
+    const closedChat = issue({ id: "tc", identifier: "PEN-11", status: "done", labels: chat, completedAt: "2026-10-07T11:00:00.000Z" });
+    const board = buildBoard({ open: [review, delegated, talk, mine], closed: [closedReview, closedChat], placements: new Map(), seen: new Map(), installedAt: "2026-10-07T09:00:00.000Z", assignees: list });
+    expect(Object.values(board.buckets).flat().map((x) => x.identifier)).toEqual(["PEN-8"]);
+    expect(board.done).toEqual([]);
   });
 });
 

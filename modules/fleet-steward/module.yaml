@@ -40,9 +40,15 @@ agents:
       grafana?: read
       # Where the product-bug issues the Maintainer filed for it stand: a read. Filing is the Maintainer's; github_issue_link is
       # the report as the owner's prefilled link, for an install where GitHub isn't connected (prompt product-bugs).
-      github?: [ github_product_issue_status, github_issue_link, github_issue_list ]
+      github?: [ github_product_issue_status, github_issue_link, github_issue_list, github_issue_read ]
       # Ship's status (a read): the weekly review's Dependabot step reads the product repo's `dependabot` from it.
       ship?: [ ship_status ]
+      # The owner-task recheck (skill owner-triage) reads each task's source and the related ones: reads only, each when installed.
+      slack?: read
+      slack_live?: [ slack_owner ]
+      telegram_account?: read
+      whatsapp_account?: read
+      google_workspace?: [ gmail_search, gmail_read_thread, calendar_list_events, calendar_search_events, calendar_get_event ]
       # fleet_status through fleet-read (no fleet_control, no relaying, no approvals decided); coach_record through fleet-audit;
       # handbook_list/handbook_read through librarian; task_route, and task_finish/task_cancel on any agent's
       # task, through fleet-settle. task_create/task_delegate only to delegate_to below. task_handoff only on its own part of the
@@ -55,8 +61,8 @@ agents:
       # The detector's open and recovered incidents (fleet-read), the Coach's reads (fleet-audit) and the apply generations.
       # routing_* through routing-tuner: the routing learning loop.
       # fleet_operate: pause/resume, stop a run, restart a module's service, roll back (kernel.fleet_op, AI-reviewed); fleet_owner_cards:
-      # what reached the owner, for the daily interruption pass.
-      fleet_steward: [ fleet_detector, coach_due, coach_evidence, fleet_generation_status, routing_evidence, routing_replay, routing_tune, routing_judge, fleet_operate, fleet_owner_cards ]
+      # what reached the owner, for the daily interruption pass. owner_tasks_recheck: the recheck pass's next slice (skill owner-triage).
+      fleet_steward: [ fleet_detector, coach_due, coach_evidence, fleet_generation_status, routing_evidence, routing_replay, routing_tune, routing_judge, fleet_operate, fleet_owner_cards, owner_tasks_recheck ]
     # It reads untrusted content broadly: the tasks module lets it assign work only to these. Fixes are theirs, under tiers:
     # the Engineer (product and module changes), an app's owner (app-owners; the app builder (`app-maintainer`) for an app with none), the
     # Agent Architect (an agent's definition), the Maintainer (product bugs upstream), the chief of staff (another agent's rule
@@ -65,14 +71,18 @@ agents:
     roles: [ fleet-read, fleet-settle, fleet-audit, librarian, routing-tuner, product-issues ]
 # Routine titles stay as they were: setup matches routines by title. The check task itself is filed by the service (kernel.tasks).
 routines:
-  # The owner's open backlog re-triaged once by the first-pass rules (skill owner-triage): no schedule, run on demand (the
-  # routine's Run now, or the chief of staff's run_routine on the owner's words).
+  # The owner's open tasks rechecked against their sources (skill owner-triage, "The recheck pass"): every 6 hours, each run
+  # the next slice of at most 20 untouched for 48 hours (owner_tasks_recheck picks it in code), so the backlog rotates through.
   owner-triage:
     title: "Owner tasks: re-triage"
     agent: fleet-steward
     description: |
-      Today is {{date}}. Follow your owner-triage skill's re-triage pass. Then close this task with the counts.
+      Now {{timestamp}}. Follow your owner-triage skill's recheck pass: `owner_tasks_recheck` gives this run's slice (at most
+      20 of the owner's open tasks untouched for 48 hours, least recently checked first). Close each one its source shows
+      handled, with the evidence, and cancel duplicates. Then close this task with the counts.
     concurrency: skip_if_active
+    schedules:
+      - { schedule: "40 */6 * * *", timezone: "${settings.timezone}", label: "every 6 hours" }
   fleet-ops-digest:
     title: "Fleet Ops: daily digest"
     agent: fleet-steward
@@ -158,15 +168,20 @@ connections:
     auth: fleet_steward_service_key
     returns: untrusted
     tools:
-      read: [ fleet_detector, coach_due, coach_evidence, fleet_generation_status, fleet_stale_followups, flow_report, routing_evidence, routing_replay, fleet_owner_cards ]
+      read: [ fleet_detector, coach_due, coach_evidence, fleet_generation_status, fleet_stale_followups, flow_report, routing_evidence, routing_replay, fleet_owner_cards, owner_tasks_recheck ]
       # fleet_generation_status: the apply generations; fleet_stale_followups: the owner's stale todos for the daily brief. Tagged named,
       # so the read shorthand keeps them to the agents that name them (the Fleet Steward, the Maintainer and the chief of staff).
       # fleet_owner_cards: the cards that went to the owner, for the Steward's daily interruption pass (role fleet-settle).
-      named: [ fleet_generation_status, fleet_stale_followups, flow_report, routing_evidence, routing_replay, fleet_owner_cards ]
+      # owner_tasks_recheck: the recheck pass's slice, marked checked by the read (role fleet-settle).
+      named: [ fleet_generation_status, fleet_stale_followups, flow_report, routing_evidence, routing_replay, fleet_owner_cards, owner_tasks_recheck ]
       # fleet_followup_snooze: the owner's snooze of a brief line, a note in the steward's own record (role fleet-admin).
       # routing_tune, routing_judge: a routing change or its rollback, each filed as a reviewed kernel.apply (role routing-tuner).
       # fleet_operate: the Steward's fleet operations, the kernel's kernel.fleet_op write (kernel/src/fleet-ops.ts, role fleet-settle).
       write: [ fleet_followup_snooze, routing_tune, routing_judge, fleet_operate ]
+# The PR a task names, read as the owner inside the github module (POST /v1/codehost/read): the recheck's one decisive check,
+# a merged PR on a task's `PR:` line. Read-only.
+codehost:
+  read: { repos: ["*/*"] }
 services:
   data: true
   run:

@@ -4,7 +4,8 @@
 
 Intake (`inbox-agent`) turns what needs you into one deduplicated task each: your inbox, your Slack messages (asks,
 promises, the messages you pin with 📌) and the Primer digest. Your meeting action items are Nora's (`meetings`). It pages you only for an
-urgent ask, and flags a task answered, unpinned or unlabelled for you to close (it never closes one).
+urgent ask, and closes a task once its source shows it handled (your answer in the thread or the DM, the thing delivered,
+the label or pin removed after you answered), citing the evidence; you reopen any of them with one tap.
 
 **Email.** Each scan reads every account's inbox since the last one. Code sets the noise aside before any model sees it:
 Gmail's Promotions, Social, Updates and Forums tabs, mailing-list and bulk mail (`List-Unsubscribe`, `List-Id`,

@@ -173,10 +173,11 @@ const isBrief = (i: Issue) => (i.labels ?? []).some((l) => l.name === BRIEF_LABE
 export const REPORT_LABEL = "report";
 const isReport = (i: Issue) => (i.labels ?? []).some((l) => l.name === REPORT_LABEL);
 /**
- * Whether a task gets a place in the owner's columns: the owner's tasks (held by them, or made by them for an agent). A task an
- * agent made that an agent holds is that agent's work (Agent work shows it), never one to sort.
+ * Whether a task gets a place in the owner's columns (open and Done): one the owner holds, with no agent on it and no `chat`
+ * label. Anything an agent holds (a code review, a chat, a request the owner delegated) is agent work, which Delegated shows.
  */
-export const inColumns = (i: { assigneeAgentId?: string | null; createdByAgentId?: string | null }) => !(i.assigneeAgentId && i.createdByAgentId);
+export const inColumns = (i: Pick<Issue, "assigneeAgentId" | "assigneeUserId" | "labels">) =>
+  Boolean(i.assigneeUserId) && !i.assigneeAgentId && !(i.labels ?? []).some((l) => l.name === "chat");
 /** The owner's settings task as the board files it (made by no agent, held by none): a label alone hides nothing. */
 const isSettings = (i: Issue) => !i.assigneeAgentId && !i.createdByAgentId && (i.labels ?? []).some((l) => l.name === SETTINGS_LABEL);
 /** A task My day holds (app.ts mine(), and older search hits): assigned to a crew agent, or else to the owner. */
@@ -244,7 +245,7 @@ export function buildBoard(input: BoardInput): Board {
   recurring.sort((a, b) => (a.recurring!.nextRunAt ?? "~").localeCompare(b.recurring!.nextRunAt ?? "~"));
   for (const b of BUCKETS) buckets[b].sort((x, y) => ranked.get(x.id)! - ranked.get(y.id)! || y.createdAt.localeCompare(x.createdAt));
   const brief = briefs[0];
-  const done = [...new Map(input.closed.filter((i) => !isBrief(i) && !isSettings(i) && !folded.has(i.id) && !unique.has(i.id)).map((i) => [i.id, i])).values()]
+  const done = [...new Map(input.closed.filter((i) => !isBrief(i) && !isSettings(i) && !folded.has(i.id) && !unique.has(i.id) && inColumns(i)).map((i) => [i.id, i])).values()]
     .sort((a, b) => closedAt(b).localeCompare(closedAt(a)))
     .map((i) => withCrew(toCard(i, input.assignees, seen(i.id)), i));
   return {

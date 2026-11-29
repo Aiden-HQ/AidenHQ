@@ -213,7 +213,7 @@ const brief = async (i: Json, s?: Json) => ({
   id: i.id,
   identifier: i.identifier,
   title: i.title,
-  ...(s ? { state: { kind: s.kind, reason: s.reason, ...(s.ref ? { ref: s.ref } : {}), since: s.since, ...(s.note ? { note: s.note } : {}), attention: s.attention } } : {}),
+  ...(s ? { state: { kind: s.kind, reason: s.reason, ...(s.ref ? { ref: s.ref } : {}), since: s.since, ...(s.note ? { note: s.note } : {}), ...(s.reopened_at ? { reopened_at: s.reopened_at } : {}), attention: s.attention } } : {}),
   priority: i.priority,
   labels: (i.labels ?? []).map((l: Json) => l.name),
   ...(await assigneeOf(i)),
@@ -1052,7 +1052,7 @@ const TOOLS: Record<string, Tool> = {
     },
   },
   task_get: {
-    description: "Get a Paperclip task by id or identifier (e.g. PEN-12), with its `state`: {kind: working|waiting|idle|done, reason, ref?, since, attention[]} as the kernel computes it. A description over 8000 chars is cut with a marker.",
+    description: "Get a Paperclip task by id or identifier (e.g. PEN-12), with its `state`: {kind: working|waiting|idle|done, reason, ref?, since, reopened_at?, attention[]} as the kernel computes it (`reopened_at`: when it was last reopened; a close needs evidence newer than that). A description over 8000 chars is cut with a marker.",
     inputSchema: { type: "object", properties: { issue: { type: "string" }, ...FULL }, required: ["issue"], additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async ({ issue, full }: Args) => {

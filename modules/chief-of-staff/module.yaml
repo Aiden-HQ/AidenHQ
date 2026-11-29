@@ -12,7 +12,7 @@ roles:
   requests: [ ship-admin? ]
 agents:
   chief-of-staff:
-    skills: [ chief-of-staff.library, tasks.delegate-work ]
+    skills: [ chief-of-staff.library, tasks.delegate-work, tasks.owner-triage ]
     department: leadership
     # The owner's message must not queue behind a long wake on another task: on 2026-11-14 a Telegram question waited
     # 5m48s for two runs on the chief of staff's notice chat (WOR-2275). Paperclip still runs one at a time per task.
@@ -49,7 +49,7 @@ agents:
     # from their own message); the board moves and the Researcher's other board tools stay the Researcher's grants.
     roles: [ fleet-admin, product-issues, board-writer, ship-admin? ]
   assistant:
-    skills: [ chief-of-staff.recurring-reports, chief-of-staff.research-tasks, chief-of-staff.research-tools, chief-of-staff.task-replies, google.calendar-changes, google.gmail-writes, primer.primer-docs, tasks.delegate-work ]
+    skills: [ chief-of-staff.recurring-reports, chief-of-staff.research-tasks, chief-of-staff.research-tools, chief-of-staff.task-replies, google.calendar-changes, google.gmail-writes, primer.primer-docs, tasks.delegate-work, tasks.owner-triage ]
     department: leadership
     max_parallel: 3 # research asks are independent
     reasoning_effort: high
