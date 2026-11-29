@@ -212,6 +212,34 @@ test("a standing decision lands in the profile as it is now: added under its hea
   assert.throws(() => withDecision(`${two}${"- filler line of owner style\n".repeat(200)}`, "One more"), /over 4096 bytes/);
 });
 
+test("a duplicate owner decision without `replaces` is refused, naming the existing line; distinct ones still append", async () => {
+  const { withDecision } = await import("../src/settings-change.ts");
+  const base = "# How the owner works\n\n## Owner decisions\n\n- No shadow mode (2026-11-23, WOR-1)\n- Steward owns operations (2026-11-23, WOR-2)\n";
+  // The same decision, exactly or varied in case, spacing and punctuation, is refused and the error names the existing line.
+  for (const dup of [
+    "No shadow mode (2026-11-23, WOR-1)",
+    "- no  SHADOW mode (2026-11-23, WOR-1)",
+    "No shadow mode! (2026-11-23, WOR-1)",
+    "No shadow mode",
+  ]) assert.throws(() => withDecision(base, dup), /already under "Owner decisions" as `- No shadow mode \(2026-11-23, WOR-1\)`[^]*`replaces`/, dup);
+  assert.throws(() => withDecision(base, "Steward owns operations (2026-11-23, WOR-2)"), /as `- Steward owns operations/);
+  // A near-identical reword under the same (date, ticket) tag is the same decision too.
+  assert.throws(() => withDecision(base, "No shadow mode for now (2026-11-23, WOR-1)"), /as `- No shadow mode \(2026-11-23, WOR-1\)`/);
+  // An empty "Owner decisions" section still takes its first decision.
+  assert.equal(withDecision("# How\n\n## Owner decisions\n", "No shadow mode (2026-11-23, WOR-1)"), "# How\n\n## Owner decisions\n\n- No shadow mode (2026-11-23, WOR-1)\n");
+  // Two genuinely different decisions both land; a same-tag line with different wording is not the same decision.
+  const grown = withDecision(base, "Answer briefly in the owner's timezone (2026-11-24, WOR-3)");
+  assert.match(grown, /- No shadow mode \(2026-11-23, WOR-1\)\n- Steward owns operations \(2026-11-23, WOR-2\)\n- Answer briefly/);
+  // `replaces` still replaces the line it names, and its own line is not refused as a duplicate of itself.
+  const replaced = withDecision(grown, "Shadow mode for a week (2026-11-24, WOR-4)", "No shadow mode (2026-11-23, WOR-1)");
+  assert.equal(replaced.includes("No shadow mode (2026-11-23, WOR-1)"), false);
+  assert.match(replaced, /- Shadow mode for a week \(2026-11-24, WOR-4\)/);
+  // The same wording under a different tag is the same decision (the reported duplicate), so it is refused too.
+  assert.throws(() => withDecision(grown, "No shadow mode (2026-11-25, WOR-5)"), /as `- No shadow mode \(2026-11-23, WOR-1\)`/);
+  // A genuinely different decision sharing that tag still lands.
+  assert.match(withDecision(grown, "Answer in the owner's timezone (2026-11-23, WOR-1)"), /- Answer in the owner's timezone \(2026-11-23, WOR-1\)/);
+});
+
 test("a module installs by name@marketplace; the same bare name from another source is refused", () => {
   const catalog = [{ name: "twin", marketplace: "acme", enabled: false, chosen: false, browse: true }, { name: "notes", marketplace: "aidenhq", enabled: false, chosen: false }];
   checkTyped({ kind: "module", name: "twin@acme", on: true }, { compiled: {}, catalog });

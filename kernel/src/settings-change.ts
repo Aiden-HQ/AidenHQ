@@ -74,9 +74,43 @@ const plain = (s: unknown) => typeof s === "string" && !/[\x00-\x1f\x7f$]/.test(
 const isMap = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.isArray(v);
 /** An own key of a map (never `constructor` or another prototype key). */
 const has = (o: unknown, k: string) => isMap(o) && Object.hasOwn(o, k);
+/** A decision line's words: lowercased, punctuation dropped, whitespace collapsed. */
+const decisionWords = (line: string) => line.replace(/^-\s+/, "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+/** The trailing `(date, <ticket>)` tag a decision carries: its date and ticket, lowercased, when it is such a tag. */
+const decisionTag = (line: string) => {
+  const m = line.trim().match(/\(([^()]*)\)\s*$/);
+  if (!m) return undefined;
+  const parts = (m[1] ?? "").split(",").map((p) => p.trim().toLowerCase());
+  const date = parts.find((p) => /^\d{4}-\d{1,2}-\d{1,2}$/.test(p));
+  const ticket = parts.find((p) => /^[a-z][a-z0-9]*-\d+$/.test(p));
+  return date || ticket ? { date, ticket, at: m.index! } : undefined;
+};
+/** A decision line's words without its trailing tag (only a real `(date, ticket)` tag is stripped). */
+const decisionBody = (line: string) => { const tag = decisionTag(line); return decisionWords(tag ? line.trim().slice(0, tag.at) : line); };
+/** Two word strings that are the same, or nearly so (most of their words shared, for a reworded duplicate). */
+const sameWords = (a: string, b: string) => {
+  if (a === b) return true;
+  const ta = new Set(a.split(" ").filter(Boolean)), tb = new Set(b.split(" ").filter(Boolean));
+  if (!ta.size || !tb.size) return false;
+  let shared = 0;
+  for (const t of ta) if (tb.has(t)) shared++;
+  return shared / Math.max(ta.size, tb.size) >= 0.6;
+};
+/** The existing "Owner decisions" line this decision duplicates, if any: the same words (the tag ignored), or near-identical words under the same tag. */
+const duplicateOf = (decision: string, lines: string[], head: number, end: number) => {
+  const body = decisionBody(decision), tag = decisionTag(decision);
+  return lines.find((l, i) => {
+    if (i <= head || i >= end || !/^-\s/.test(l.trim())) return false;
+    if (decisionBody(l) === body) return true;
+    // Near-identical words are the same decision when both carry the same (date, ticket) tag.
+    const otherTag = decisionTag(l);
+    return sameWords(decisionBody(l), body) && !!tag?.date && !!tag?.ticket && tag.date === otherTag?.date && tag.ticket === otherTag?.ticket;
+  });
+};
 /**
  * The profile with one standing decision under its "Owner decisions" heading (made when missing): `replaces` names the line
- * it supersedes, replaced in place (with or without its "- "), else the decision is added at the end of that section.
+ * it supersedes, replaced in place (with or without its "- "), else the decision is added at the end of that section, unless
+ * that same decision is already there (then it is refused, naming the line, rather than recorded twice).
  */
 export function withDecision(profile: string, decision: string, replaces?: string): string {
   const lines = profile.replace(/\n+$/, "").split("\n");
@@ -97,6 +131,8 @@ export function withDecision(profile: string, decision: string, replaces?: strin
     lines[at] = entry;
     return done();
   }
+  const dup = head < 0 ? undefined : duplicateOf(decision, lines, head, sectionEnd());
+  if (dup !== undefined) refuse(`profile: that decision is already under "Owner decisions" as \`${dup.trim()}\`; to change it, send \`replaces\` with that line`);
   if (head < 0) { if (lines.length && lines.at(-1)!.trim()) lines.push(""); lines.push("## Owner decisions"); head = lines.length - 1; }
   let end = sectionEnd();
   while (end > head + 1 && !lines[end - 1]!.trim()) end--;
