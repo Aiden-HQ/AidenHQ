@@ -135,7 +135,8 @@ outcomes:
   through the kernel's proxy with the box's run token; no connection URL or token enters a job. A module declares them under
   `jobcaps:` (`id`, `connection`, `tools` or `read`, `tool_timeout_s`, `read_url`, `read_secret`). `engine:` on an
   agent names the engine its jobs run on; without one, the one enabled engine that runs in a computer (compile fails when
-  there are none or several).
+  there are none or several). An engine that takes live input (`live_input`) is a session's: only a `profile: session`
+  agent may name it in `engine:` or `engines:`.
 - `profile:` on an agent: `crew` (the default), `engineer`, `check` or `session` (a long-lived session, the sessions module's): which tools, writes and computer its kernel jobs get.
 - `max_parallel` on an agent: how many of its kernel jobs run at once, each on its own task.
 - `prompts:` in a module: handbook sections it adds after the kernel's Approvals, to every crew (`profile: crew`) agent
