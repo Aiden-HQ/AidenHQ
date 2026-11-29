@@ -43,7 +43,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import { parseCommand, type Command } from "./commands.ts";
-import { combos as parseCombos, DEFAULT_MODEL, ENGINES, gated, gatesAny, label, openOnly, policyOf, PRESETS, tierCfg, type Combo, type Config, type Entry, type Repo } from "./config.ts";
+import { combos as parseCombos, DEFAULT_MODEL, ENGINES, gated, gatesAny, label, modelFits, openOnly, optionMisfit, optionModel, policyOf, PRESETS, tierCfg, type Combo, type Config, type Entry, type Repo } from "./config.ts";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type Facts, type Tier } from "./aidenhq-sdk/tiers.ts";
 import type { Ack, CodeHost, Feed, Finding, Posted, Poster, PrComment, PrSource, Publisher, PullRequest, Review, ReviewRunner, ReviewSpec, RunResult, Status as Mirror, Thread, Unsafe } from "./seams.ts";
 import { detect, toolSpec, whyNot, type Option } from "./catalog.ts";
@@ -233,6 +233,9 @@ export type EngineDeps = {
   db: DatabaseSync; config: () => Config; source: PrSource; runner: ReviewRunner; poster: Poster;
   /** Repo reviews: the code host (snapshots, the deepsec setup PR), the option catalog, and Primer (the report's document). */
   codehost: CodeHost; catalog: () => Option[]; publisher: Publisher;
+  /** The active model provider (main.ts reads it from the kernel each tick): a repo review's options and their models are fitted to
+   * it, since a check box holds no plan login and a plan's adapter serves Responses only. Absent: openrouter. */
+  provider?: () => string;
   /** deepsec's records per repo (this service's /data). */
   deepsec: DeepsecStore;
   /** The kernel's log of the github change feed's events this module subscribes to (module.yaml `subscribes:`). */
@@ -249,6 +252,7 @@ const permanent = (e: unknown) => { const s = (e as { status?: number }).status;
 
 export function createEngine(d: EngineDeps) {
   const { db } = d;
+  const provider = () => d.provider?.() ?? "openrouter";
   const now = d.now ?? Date.now;
   const log: Log = d.log ?? (() => {});
   const version = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
@@ -2549,7 +2553,9 @@ export function createEngine(d: EngineDeps) {
     /** The options a repo's tree fits at a commit (default: its default branch's head, resolved now), and the commit. */
     async catalogFor(q: { repo?: unknown; commit?: unknown }) {
       const { repo, tree } = await readTree(q.repo, q.commit);
-      const { available, recommended } = detect(tree.paths, catalog(), "one_off");
+      const p = provider(), { available } = detect(tree.paths, catalog(), "one_off");
+      // Ticked by default: the recommended options that both fit the tree and can run on the active provider.
+      const recommended = available.filter((o) => o.recommended.includes("one_off") && !optionMisfit(o, p)).map((o) => o.id);
       // What past repo reviews cost, per option, model and effort (finished runs of one option; the board's cost hint reads it).
       const past = new Map<string, { model: string; effort: string; n: number; usd: number }[]>();
       // An option's cost in one review: every run of it there (one per area, failed ones' billing too), where any finished.
@@ -2557,7 +2563,7 @@ export function createEngine(d: EngineDeps) {
         past.set(r.option, [...(past.get(r.option) ?? []), { model: r.model, effort: r.effort, n: r.n, usd: r.usd }]);
       }
       // Every option, the ones that can't run here with why (the board lists them last, greyed).
-      return { repo, sha: tree.sha, recommended, options: catalog().map((o) => ({ id: o.id, name: o.name, description: o.description, lens: o.lens, kind: o.kind, runs_code: o.runs_code, cost: o.cost, recommended: recommended.includes(o.id), source: o.source, ...(o.kind !== "tool" ? optionCombo(o) : {}), ...(past.has(o.id) ? { past: past.get(o.id) } : {}), ...(whyNot(o, tree.paths, "one_off") ? { unavailable: whyNot(o, tree.paths, "one_off") } : {}) })) };
+      return { repo, sha: tree.sha, provider: p, recommended, options: catalog().map((o) => ({ id: o.id, name: o.name, description: o.description, lens: o.lens, kind: o.kind, runs_code: o.runs_code, cost: o.cost, recommended: recommended.includes(o.id), source: o.source, ...(o.kind !== "tool" ? optionModel(o, p) : {}), ...(past.has(o.id) ? { past: past.get(o.id) } : {}), ...unavailableOf(o, tree.paths, p) })) };
     },
     /**
      * A repo review: `target` { repo, commit? } (no commit: the default branch's head, resolved once now and kept), its options
@@ -2566,16 +2572,18 @@ export function createEngine(d: EngineDeps) {
     async repoReview(b: { target?: unknown; options?: unknown; combo?: unknown; author?: unknown; full?: unknown }) {
       const t = (b.target ?? {}) as { repo?: unknown; commit?: unknown };
       const c = (b.combo ?? {}) as { model?: unknown; effort?: unknown };
-      // An explicit combo overrides every model option; without one each option runs its own catalog default.
+      const p = provider();
+      // An explicit combo overrides every model option; without one each option runs its own catalog default, fitted to the provider.
       const asked = { ...(c.model !== undefined ? { model: c.model } : {}), ...(c.effort !== undefined ? { effort: c.effort } : {}) };
-      const comboFor = (o: Option) => ({ ...optionCombo(o), ...asked });
-      if ((asked.model !== undefined && (typeof asked.model !== "string" || !/^~?[\w.-]+\/[\w.:~-]+$/.test(asked.model))) || (asked.effort !== undefined && !EFFORTS.includes(asked.effort as string))) throw new RequestError(`combo is { model: an OpenRouter id, effort: ${EFFORTS.join("|")} }`);
+      const comboFor = (o: Option) => ({ ...optionModel(o, p), ...asked });
+      // A model id as the active provider lists it (an OpenRouter id there, a plan's own id elsewhere, or a role the gateway resolves on it).
+      if ((asked.model !== undefined && (typeof asked.model !== "string" || !modelFits(asked.model, p))) || (asked.effort !== undefined && !EFFORTS.includes(asked.effort as string))) throw new RequestError(`combo is { model: ${p === "openrouter" ? "an OpenRouter id" : `one of ${p}'s models or a role`}, effort: ${EFFORTS.join("|")} }`);
       if (b.options !== undefined && !(Array.isArray(b.options) && b.options.length <= 50 && b.options.every((o) => typeof o === "string"))) throw new RequestError("options lists catalog option ids");
       const { repo, tree } = await readTree(t.repo, t.commit);
       const { available, recommended } = detect(tree.paths, catalog(), "one_off");
       // Sorted: the same set in another order is the same review (what is stored and what a duplicate is looked up by).
       const ids = [...new Set((b.options as string[] | undefined) ?? recommended)].sort();
-      const unknown = ids.filter((id) => !available.some((o) => o.id === id));
+      const unknown = ids.filter((id) => !available.some((o) => o.id === id) || optionMisfit(available.find((o) => o.id === id)!, p));
       if (unknown.length) throw new RequestError(`not offered for ${repo}: ${unknown.join(", ").slice(0, 300)} (code_review_catalog lists what its tree fits)`);
       if (!ids.length) throw new RequestError(`pick at least one option for ${repo}`);
       const picked = available.filter((o) => ids.includes(o.id));
@@ -2638,6 +2646,12 @@ export type Engine = ReturnType<typeof createEngine>;
 
 /** The model and effort a repo review runs a model option on unless the request names its own: the one resolver for the run and the catalog. */
 const optionCombo = (o: Option) => ({ model: o.model ?? DEFAULT_MODEL, effort: o.effort ?? "medium" });
+/** Why an option can't run in a whole-repo review here: its tree (needs) first, then the active provider (a check box holds no plan
+ * login, so a harness a plan doesn't serve can't run), in the owner's words. */
+const unavailableOf = (o: Option, paths: string[], provider: string): { unavailable?: string } => {
+  const why = whyNot(o, paths, "one_off") ?? optionMisfit(o, provider);
+  return why ? { unavailable: why } : {};
+};
 const round = (n: number) => Math.round(n * 10_000) / 10_000;
 /** A run as the API shows it: the contract's fields (its engine, model and effort, billed cost, tokens, duration), the PR's title (a stranger's words:
  * plain text only) and, once posted, the review's link and the threads it resolved. */

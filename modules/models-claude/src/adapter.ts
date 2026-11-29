@@ -6,7 +6,7 @@
 // Usage and its API-equivalent cost come from claude's own result. Plan limits are claude's documented messages.
 import { randomUUID } from "node:crypto";
 import type { Adapter, AdapterDeps } from "../../../kernel/src/gateway/providers.ts";
-import { ProviderError, STATUS, type CatalogModel, type ErrorKind, type Picks } from "../../../kernel/sdk/src/provider.ts";
+import { ProviderError, STATUS, type CatalogModel, type ErrorKind, type Picks, type Usage } from "../../../kernel/sdk/src/provider.ts";
 import { envelopeSchema, outputItems, readAnswer, schemaFor, userContent, finalStreamer, type Answer, type Ask, type Block } from "./envelope.ts";
 import { claudeArgv, claudeEnv, createWarm, proc, type Proc, type Shape } from "./warm.ts";
 
@@ -171,8 +171,13 @@ export function createRunner(deps: Pick<AdapterDeps, "boxSpawn" | "now" | "log">
       const again = { ...shape, maxOutput: room };
       let second: Done;
       try { second = await once(content, proc(spawn(again), deps.now())); } catch (e) {
-        // A plan limit or a lost login is the call's answer; any other failure of the repair keeps the first try billed.
-        if (e instanceof ProviderError && e.kind !== "unavailable") throw e;
+        // A plan limit or a lost login is the call's answer; any other failure of the repair keeps the first try billed. The first
+        // attempt was billed (Claude returned a result), so its usage rides the refusal: the gateway pauses the provider and settles
+        // the spend it already incurred. Retried as a stream failure (unavailable) it stays an all-billed Invalid below.
+        if (e instanceof ProviderError && e.kind !== "unavailable") {
+          if (first.input || first.cached || first.output || first.cost) e.usage = { input: first.input, cached: first.cached, output: first.output, costUsd: first.cost, model: first.model || shape.model };
+          throw e;
+        }
         throw new Invalid(`Claude's repair failed: ${(e as Error).message}`, first);
       }
       done = { ...second, input: first.input + second.input, cached: first.cached + second.cached, output: first.output + second.output, cost: first.cost + second.cost };
@@ -196,7 +201,7 @@ export function createRunner(deps: Pick<AdapterDeps, "boxSpawn" | "now" | "log">
 
 const sse = (e: Record<string, unknown>) => `event: ${String(e.type)}\ndata: ${JSON.stringify(e)}\n\n`;
 /** A failure before any output: the gateway classifies its body (`classify` below). */
-const failed = (e: ProviderError) => new Response(JSON.stringify({ error: { code: e.kind, message: e.message, ...(e.resetAt ? { reset_at: e.resetAt } : {}), ...(e.param ? { param: e.param } : {}) } }), { status: e.status, headers: { "content-type": "application/json" } });
+const failed = (e: ProviderError) => new Response(JSON.stringify({ error: { code: e.kind, message: e.message, ...(e.resetAt ? { reset_at: e.resetAt } : {}), ...(e.param ? { param: e.param } : {}), ...(e.usage ? { usage: e.usage } : {}) } }), { status: e.status, headers: { "content-type": "application/json" } });
 
 export function createAdapter(deps: AdapterDeps): Adapter {
   const runner = createRunner(deps, { warm: true });
@@ -286,11 +291,14 @@ export function createAdapter(deps: AdapterDeps): Adapter {
       return first;
     },
     classify(_status, text) {
-      let e: { code?: unknown; message?: unknown; reset_at?: unknown; param?: unknown } = {};
+      let e: { code?: unknown; message?: unknown; reset_at?: unknown; param?: unknown; usage?: unknown } = {};
       try { const j = JSON.parse(text) as { error?: typeof e } & typeof e; e = j.error && typeof j.error === "object" ? j.error : j; } catch {}
       const said = typeof e.message === "string" ? e.message : text;
       const kind = typeof e.code === "string" && e.code in STATUS ? (e.code as ErrorKind) : kindOf(said);
-      return new ProviderError(kind, said.slice(0, 500), { ...(typeof e.reset_at === "string" ? { resetAt: e.reset_at } : {}), ...(typeof e.param === "string" ? { param: e.param } : {}) });
+      const u = e.usage as Partial<Usage> | undefined;
+      const usage = u && typeof u === "object" && typeof u.input === "number" && typeof u.cached === "number" && typeof u.output === "number" && typeof u.costUsd === "number"
+        ? { input: u.input, cached: u.cached, output: u.output, costUsd: u.costUsd, model: typeof u.model === "string" ? u.model : "" } : undefined;
+      return new ProviderError(kind, said.slice(0, 500), { ...(typeof e.reset_at === "string" ? { resetAt: e.reset_at } : {}), ...(typeof e.param === "string" ? { param: e.param } : {}), ...(usage ? { usage } : {}) });
     },
     // Switching back to a kept login: the launcher stopped the box while another provider ran, so it is started, then probed again.
     async probe(model) {

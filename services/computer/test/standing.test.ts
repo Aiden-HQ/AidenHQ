@@ -118,9 +118,12 @@ test("a lapsed lease drops only itself", async () => {
 test("the claude box follows the provider, and the model step can start it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "claude-box-"));
   let state = "missing";
+  let runningImage = "sha256:img";
   const calls: string[][] = [];
   const docker = async (args: string[]) => {
     calls.push(args);
+    if (args[0] === "image") return { exitCode: 0, stdout: "sha256:img\n", stderr: "" };
+    if (args[0] === "inspect" && args[2] === "{{.Image}}") return state === "running" ? { exitCode: 0, stdout: `${runningImage}\n`, stderr: "" } : { exitCode: 1, stdout: "", stderr: "no such object" };
     if (args[0] === "inspect") return state === "missing" ? { exitCode: 1, stdout: "", stderr: "Error: No such object: aidenhq-claude" } : { exitCode: 0, stdout: `${state}\n`, stderr: "" };
     if (args[0] === "run") state = "running";
     if (args[0] === "rm") state = "missing";
@@ -142,6 +145,11 @@ test("the claude box follows the provider, and the model step can start it", asy
   await box.ensure(200_000);
   await box.tick("openrouter", 200_000 + ON_DEMAND_MS - 1);
   assert.equal(state, "running", "the model step's start holds a while");
+  // A release rebuilds agent-base (a new image tag): the running box keeps the old pinned `claude` unless it is replaced.
+  runningImage = "sha256:older";
+  await box.ensure(200_000 + ON_DEMAND_MS);
+  assert.equal(runs().length, 3, "the changed image replaced the box");
+  assert.equal(state, "running");
   assert.throws(() => claudeLoginMount(loginDir), /isn't signed in/);
   writeFileSync(join(loginDir, ".credentials.json"), "");
   assert.equal(claudeLoginMount(loginDir), `${loginDir}:/claude-login`);

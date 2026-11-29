@@ -49,6 +49,8 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
   const a: Adapter = {
     id: "chatgpt",
     billing: "plan",
+    // The preview rejects max_output_tokens (STRIP above deletes it), so the gateway must reserve the model's whole output ceiling.
+    boundsOutput: false,
     engine: "codex-openrouter",
     routes: ["responses"],
     concurrency: { max: 4, interactive: 1 },

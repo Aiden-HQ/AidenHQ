@@ -205,12 +205,36 @@ export class ClaudeBox {
     const r = await this.#docker(["inspect", "-f", "{{.State.Status}}", this.#name], { timeoutMs: 15_000 });
     return r.exitCode === 0 ? r.stdout.trim() : /no such (object|container)/i.test(r.stderr) ? "missing" : "unknown";
   }
+  /** The running container's image ID, and the image `runArgs` names (its last argument before `sleep infinity`), as Docker ids. */
+  async #imageIds() {
+    const [cur, want] = await Promise.all([
+      this.#docker(["inspect", "-f", "{{.Image}}", this.#name], { timeoutMs: 15_000 }),
+      this.#runArgs().then(async (args) => {
+        // dockerRunArgs ends `<image> sleep infinity`; resolve a tag to its image ID the way `docker run` would.
+        const image = args[args.length - 3];
+        if (!image) return "";
+        const r = await this.#docker(["image", "inspect", "-f", "{{.Id}}", image], { timeoutMs: 15_000 });
+        return r.exitCode === 0 ? r.stdout.trim() : "";
+      }),
+    ]);
+    return { cur: cur.exitCode === 0 ? cur.stdout.trim() : "", want };
+  }
   /** Up, started if it isn't (a stopped or dead one is replaced). `now`: the model step asked, so it stays up a while. */
   ensure(now?: number) {
     if (now !== undefined) this.#until = now + ON_DEMAND_MS;
     return this.#serial(async () => {
       const state = await this.#state();
-      if (state === "running") return { box: this.#name, state };
+      if (state === "running") {
+        // A release that rebuilds agent-base produces a new image tag: the running box would keep the old pinned `claude` forever.
+        // Replace it when its image isn't the one the launcher now names (its login folder is a host bind mount, so it survives).
+        const { cur, want } = await this.#imageIds();
+        if (!want || !cur || cur === want) return { box: this.#name, state };
+        this.#log("claude box image changed; replacing it", this.#name);
+        await this.#docker(["rm", "-f", this.#name], { timeoutMs: 30_000 });
+        const r = await this.#docker(await this.#runArgs());
+        if (r.exitCode !== 0) throw Object.assign(new Error(`docker run failed: ${r.stderr.trim()}`), { status: 500 });
+        return { box: this.#name, state: "started" };
+      }
       if (state === "unknown") throw Object.assign(new Error(`the claude box's state is unknown; ask again`), { status: 503 });
       if (state !== "missing") await this.#docker(["rm", "-f", this.#name], { timeoutMs: 30_000 });
       const r = await this.#docker(await this.#runArgs());

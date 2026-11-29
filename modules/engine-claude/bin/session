@@ -38,10 +38,12 @@ async function session() {
     save();
     busy = true;
     start = Date.now();
+    io.emit({ t: "turn", busy: true });
     writer.write(userLine(q.text));
   };
   const events = claudeEvents(io.spec, io.emit, (end) => {
     busy = false;
+    io.emit({ t: "turn", busy: false });
     if (end.error) {
       // The budget spent ends this job quietly; any other failed turn ends it loudly, with its words.
       failed = end.subtype === "error_max_budget_usd" ? "" : end.text || `claude ended the turn with ${end.subtype}`;
@@ -53,8 +55,9 @@ async function session() {
     if (!said.silent && said.text.trim()) io.emit({ t: "reply", id: `turn-${start}-${++turns}`, text: said.text.trim(), start, end: Date.now() });
     next();
   });
-  // Stopped between turns: a turn that cost nothing tells the kernel no turn was cut off, so the session's standing hold goes back.
-  const idle = () => { if (!busy) io.emit({ t: "usage", input: 0, cached: 0, output: 0, model: io.spec.model.id || "claude", cost_usd: 0 }); };
+  // Stopped between turns: no turn is under way (the kernel's switch drains on this) and a turn that cost nothing tells the kernel
+  // no turn was cut off, so the session holds nothing between turns.
+  const idle = () => { if (!busy) io.emit({ t: "turn", busy: false }), io.emit({ t: "usage", input: 0, cached: 0, output: 0, model: io.spec.model.id || "claude", cost_usd: 0 }); };
   process.on("SIGTERM", () => { keepUnread(); idle(); process.exit(143); });
   void (async () => { for await (const c of io.comments()) { queue.push({ text: c.text, comment: true }); save(); next(); } })();
   const r = await runProgram(argv, { env, input: (w) => { writer = w; next(); }, onJson: events.take });

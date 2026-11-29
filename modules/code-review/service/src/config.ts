@@ -128,13 +128,42 @@ export function combo(raw: unknown, provider?: string): Combo | { error: string 
 /** What a plan's own model ids look like (the catalog is read live, so this is the family, not a list): another plan's id is a misfit. */
 const OWN_IDS: Record<string, RegExp> = { chatgpt: /^gpt-/, claude: /^(sonnet|opus|fable)$/ };
 
+/** Whether a model id is one the provider lists: an OpenRouter id (vendor/name, or a ~alias) there, a bare plan id elsewhere,
+ * and a role on any of them (the gateway resolves it for the provider). */
+export function modelFits(model: string, provider: string): boolean {
+  if (/^role:/.test(model)) return true;
+  return provider === "openrouter" ? /\//.test(model) : !/[/~]/.test(model) && (OWN_IDS[provider] ?? /./).test(model);
+}
+
 /** Why a combo can't run on this provider (its engine, or an id from another provider's list), or undefined when it can. */
 export function misfit(c: Pick<Combo, "engine" | "model">, provider: string): string | undefined {
   const e = ENGINES[c.engine];
   if (!(e.providers as readonly string[]).includes(provider)) return `${c.engine} doesn't run on ${provider} (it runs on ${e.providers.join(" and ")})`;
-  // A plan lists its own models by bare id (or a role): an OpenRouter id (vendor/name, or a ~alias) is another provider's.
-  if (/^role:/.test(c.model)) return undefined;
-  if (provider === "openrouter" ? !/\//.test(c.model) : /[/~]/.test(c.model) || !(OWN_IDS[provider] ?? /./).test(c.model)) return `${c.model} isn't one of ${provider}'s models`;
+  if (!modelFits(c.model, provider)) return `${c.model} isn't one of ${provider}'s models`;
+}
+
+/** Why a catalog option can't run on this provider at all, in the owner's words; undefined when it can (a tool always can). A
+ * model option runs on the harness the catalog names (a skill's Claude Code, an engine's own): only OpenRouter serves a harness
+ * other than Codex through the gateway, since a review box never holds the owner's Claude login and the plan adapters serve
+ * Responses only. Its model default is another matter (optionModel). */
+export function optionMisfit(o: { kind: string; run: { engine?: string; harness?: string } }, provider: string): string | undefined {
+  if (o.kind === "tool") return undefined;
+  const harness = o.kind === "engine" ? o.run.engine : o.run.harness;
+  if (harness === "deepsec" || harness === "ui-review") return provider === "openrouter" ? undefined : `${harness} runs on OpenRouter only`;
+  // A review box never holds the owner's Claude login, and a plan's adapter serves Responses only: Claude Code is OpenRouter's alone.
+  if (provider !== "openrouter" && harness === "claude-code") return `runs Claude Code, which only OpenRouter serves (a plan's review runs Codex)`;
+  const engines: readonly string[] | undefined = ENGINES[harness as Engine]?.providers;
+  if (!engines?.includes(provider)) return `${harness ?? "the option"} runs on ${engines?.join(" and ") ?? "OpenRouter"} only`;
+}
+
+/** A catalog option's default model and effort on this provider: the catalog's own where the provider lists it, else its checker
+ * role (a plan lists its own ids, and the gateway resolves the role for the provider). */
+export function optionModel(o: { kind: string; run: { engine?: string; harness?: string }; model?: string; effort?: string }, provider: string): { model: string; effort: string } {
+  const harness = o.kind === "engine" ? o.run.engine : o.run.harness;
+  const efforts: readonly string[] = harness === "deepsec" ? ["minimal", "low", "medium", "high", "xhigh"] : harness === "ui-review" ? ["low", "medium", "high"] : (ENGINES[harness as Engine]?.efforts ?? ["medium"]);
+  const effort = o.effort ?? "medium";
+  const model = o.model && modelFits(o.model, provider) ? o.model : provider === "openrouter" ? DEFAULT_MODEL : "role:checker";
+  return { model, effort: efforts.includes(effort) ? effort : "medium" };
 }
 
 /** The combo a provider runs where a saved one doesn't fit it: Codex on its checker model (the effort kept where the harness has it). */

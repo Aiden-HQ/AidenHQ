@@ -14,6 +14,9 @@ type Log = (msg: string, fields?: Record<string, unknown>) => void;
 export interface Adapter {
   id: string;
   billing: "metered" | "plan";
+  /** Whether this adapter passes `max_output_tokens` to its vendor. A plan adapter that strips it (the ChatGPT preview rejects the
+   * field) can return up to the model's whole output ceiling, so the gateway reserves that ceiling, not the room it sized. Absent: yes. */
+  boundsOutput?: boolean;
   /** The box engine agent jobs use on this provider: one for every profile, or one per profile (a session's takes live input). */
   engine: string | EngineByProfile;
   routes: Route[];

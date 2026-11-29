@@ -96,6 +96,7 @@ async function run() {
       while (await busy()) await sleep(300);
       if (stopping) return;   // a stop keeps the queued comment in pending.json for the next job
       sse.beginTurn();
+      io.emit({ t: "turn", busy: true });
       await server.call("POST", `/session/${session}/prompt_async`, { parts: [{ type: "text", text: next.text }] });
       queue.shift();
       save();
@@ -104,6 +105,7 @@ async function run() {
       if (stopping) return;
       await sleep(300);   // the turn's last text event can trail the status that says idle
       sse.endTurn();
+      io.emit({ t: "turn", busy: false });
     }
   })().catch(fail);
 

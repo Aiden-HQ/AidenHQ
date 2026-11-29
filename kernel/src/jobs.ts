@@ -27,7 +27,9 @@ export interface ControlPlane {
 }
 /** `stepCount` and `expired`: a finished job's progress after retention (retention.ts) keeps the last words and how many steps there were. */
 /** `replies`: a session's finished turns not yet dropped (the last REPLIES_KEPT), each posted on the task by its dispatcher once. */
-type Progress = { replies?: { id: string; text: string }[]; said?: string; saidAt?: string; plan?: unknown[]; steps?: unknown[]; stepCount?: number; expired?: boolean };
+type Progress = { replies?: { id: string; text: string }[]; said?: string; saidAt?: string; plan?: unknown[]; steps?: unknown[]; stepCount?: number; expired?: boolean;
+  /** A long-lived session engine's own turn boundary (`turn` events), kept across a restart: an idle session adopted by the next kernel reads as idle. */
+  turn?: boolean };
 export interface JobView {
   id: string; module: string; agent: string; task: string; state: string; pid: number; log: string; dir: string; at: number;
   jobcaps: string[]; observing: boolean; live_input: boolean; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (null: a row from before admission kept one). */ profile: string | null;
@@ -146,7 +148,7 @@ export function readEvents(jobDir: string, offset = 0) {
   const { values, used } = lines(buf);
   // A line longer than one read is skipped whole, not waited on forever.
   const next = offset + (used || (buf.length === 4 << 20 ? buf.length : 0));
-  const events = values.filter((e: any) => e && typeof e === "object" && ["progress", "usage", "session", "final", "reply"].includes(e.t)) as any[];
+  const events = values.filter((e: any) => e && typeof e === "object" && ["progress", "usage", "session", "final", "reply", "turn"].includes(e.t)) as any[];
   return { events, offset: next, skipped: values.length - events.length };
 }
 
@@ -199,14 +201,17 @@ const DDL = `CREATE TABLE IF NOT EXISTS jobs (
   box TEXT, session TEXT, offset INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, exit INTEGER, final TEXT NOT NULL DEFAULT '',
   why TEXT NOT NULL DEFAULT '{}', usage TEXT, progress TEXT NOT NULL DEFAULT '{}', ended INTEGER, full_prompt TEXT, resumed INTEGER)`;
 
-export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => true, beforeEnd = () => {} }: {
+export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => true, onBegin = () => true, beforeEnd = () => {} }: {
   /** A run is over, before its job.ended fact reads the ledger: a metered job's hold settles (meter.ts end). */
   beforeEnd?: (id: string) => void;
   /** A metered job's budget (meter.ts: its hold with headroom), passed on to its engine; undefined for any other job. */
   budget?: (id: string) => number | undefined;
-  /** A run reported a result's cost (an engine that calls its vendor itself): a session's turn settles (meter.ts turn). False: no
-   * room for its next turn, and the job stops. */
-  onTurn?: (id: string) => boolean;
+  /** A run reported a result's cost (an engine that calls its vendor itself): a session's turn settles (meter.ts turn), and a
+   * turn already queued is held for. False: no room for its next turn, and the job stops. */
+  onTurn?: (id: string, more?: boolean) => boolean;
+  /** A session is asked a new turn (send, before the comment reaches its inbox): its hold, taken now in that turn's spend period
+   * (meter.ts begin). False: no room under the spend limits, and the comment is not taken. */
+  onBegin?: (id: string) => boolean;
   /** Flow's fact log (facts.ts): job.started and job.ended. */
   facts?: Facts;
   /** An agent's key (grants), for the facts' actor. */
@@ -276,7 +281,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     exits.set(exitFile, fn);
     return () => { if (exits.get(exitFile) === fn) exits.delete(exitFile); };
   };
-  const watchers = new Map<string, { stop: () => void; send?: (text: string, from: string, comment?: string) => boolean; cancel: (by?: string) => void; turning: () => boolean }>();
+  const watchers = new Map<string, { stop: () => void; send?: (text: string, from: string, comment?: string) => boolean; cancel: (by?: string) => void; turnState: () => { seen: boolean; busy: boolean } }>();
   const versions = new Map<string, number>();
   const waiters = new Map<string, Set<() => void>>();
   const bump = (id: string) => {
@@ -348,8 +353,12 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     let over = false;
     /** Comments appended to the inbox that no step of the engine has followed yet (see read). */
     const pending: string[] = [];
-    // A turn under way (an engine that reports each result's cost, meter.ts): asked since its last result. The run's prompt is the first ask.
-    let asked = Date.now(), answered = 0;
+    // Turns asked for and results reported (an engine that reports each result's cost, meter.ts). The run's prompt is the first ask
+    // (this run resumed the session: its turn begins now).
+    let asked = 1, answered = 0;
+    // A session engine's own turn boundary (`turn` events): the run's prompt starts one, and an idle session adopted across a restart
+    // says it is not in one, so a provider switch waits for a real turn's end rather than assuming one from the watcher's start.
+    let turnSeen = typeof progress.turn === "boolean", turnBusy = progress.turn !== false;
     let retried = false;
     const save = () => db.prepare("UPDATE jobs SET offset = ?, session = ?, final = ?, vendor_error = ?, progress = ?, usage = ? WHERE id = ?").run(offset, session, final ?? "", vendorError, JSON.stringify(progress), usage.seen ? JSON.stringify({ input: usage.input, cached: usage.cached, output: usage.output, ...(usage.n ? { cost: usage.cost, n: usage.n } : {}) }) : null, id);
     /**
@@ -388,11 +397,13 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
           // no room for the next one stops the job.
           if (Number.isFinite(e.cost_usd) && e.cost_usd >= 0) {
             (usage.cost += e.cost_usd), (usage.n += 1);
-            answered = Date.now();
+            answered += 1;
             save();
-            if (!onTurn(id) && !cancelled) (cancelled = true), kill();
+            // `more`: a turn was asked after this one began (a queued comment), so the session holds again for it now.
+            if (!onTurn(id, asked > answered) && !cancelled) (cancelled = true), kill();
           }
         }
+        if (e.t === "turn" && typeof e.busy === "boolean") turnSeen = true, turnBusy = progress.turn = e.busy;
         if (e.t === "progress") {
           const steps = STEPS(e.steps);
           const text = clip(e.text, 600);
@@ -500,9 +511,12 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       ? (text: string, from: string, comment?: string) => {
           read();
           if (over || final !== undefined || exitStatus(exitFile) || !alive(pid)) return false;
+          // The turn's hold is taken before its text reaches the inbox: an idle session holds nothing, and a message after
+          // midnight is reserved against that day, not the one its last idle turn used.
+          if (!onBegin(id)) { (cancelled = true), kill(); return false; }
           try {
             appendLine(join(jobDir, "inbox.jsonl"), { t: "comment", from, text });
-            asked = Date.now();
+            asked += 1;
             if (comment && SAW.test(comment)) pending.push(comment);
             return true;
           } catch {
@@ -512,7 +526,10 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       : undefined;
     // A later cancel with no account (dispatch's progress stop racing the owner's Stop) keeps the account already recorded: only the
     // owner's Stop names one, and it is what tells the two apart downstream.
-    watchers.set(id, { stop: () => (quiet(), save()), send, cancel: (by) => { cancelled = true; if (by) stoppedBy = by; kill(); }, turning: () => asked >= answered });
+    // The turn state a provider switch drains on: the engine's own boundaries where it reports them (`seen`, an idle session adopted
+    // across a restart included), else asked-since-answered on an engine that reports each result's cost (main.ts decides which
+    // engines that fallback applies to).
+    watchers.set(id, { stop: () => (quiet(), save()), send, cancel: (by) => { cancelled = true; if (by) stoppedBy = by; kill(); }, turnState: () => ({ seen: turnSeen, busy: turnSeen ? turnBusy : asked > answered }) });
     timer = setInterval(tick, POLL_MS);
     // The deadline on its own timer, so a run is stopped when it runs out, not up to a poll later.
     if (deadline !== Infinity) deadlineTimer = setTimeout(tick, Math.max(0, deadline - Date.now()) + 5);
@@ -694,8 +711,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       return view(row(id)!);
     },
     /** The owner's Stop (the board, as `by`, an account id): every running job of a task, or of an agent, whatever module runs it; or one job (the Steward's reviewed stop). */
-    /** A followed run is in a turn (asked since its last costed result): only meaningful for an engine that reports each result's cost. */
-    turning: (id: string) => watchers.get(id)?.turning() ?? false,
+    /** A followed run's turn state: `seen` when its engine reports turn boundaries itself (`turn` events), else asked-since-answered
+     * (only meaningful for an engine that reports each result's cost); undefined for a run no watcher follows. */
+    turnState: (id: string) => watchers.get(id)?.turnState(),
     /** `by`: the account that stopped it; "" for the machinery (a provider switch), whose stop dispatch retries. */
     stopRunning(f: { task: string } | { agent: string } | { job: string }, by: string) {
       const [col, v] = "task" in f ? ["task", f.task] : "agent" in f ? ["agent", f.agent] : ["id", f.job];

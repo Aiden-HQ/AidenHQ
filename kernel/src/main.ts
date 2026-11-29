@@ -514,7 +514,7 @@ let meterGateway: MeterGateway | undefined;
 const meter = createMeter({ db: records.db, cfg: sandbox, gateway: () => meterGateway, log });
 const jobs = createJobs({
   db: records.db, cfg: sandbox, log, facts, agentKey, boxWrap: BOX_EXEC_WRAP, onEnd: (id) => boxes?.ended(id), mayDispatch, stateNeed: (e, episode) => warnStateNeed(e, episode),
-  budget: (id) => meter.budget(id), onTurn: (id) => meter.turn(id), beforeEnd: (id) => meter.end(id),
+  budget: (id) => meter.budget(id), onTurn: (id, more) => meter.turn(id, more), onBegin: (id) => meter.begin(id), beforeEnd: (id) => meter.end(id),
   cp: {
     task: async (id) => { const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`); return r.ok ? ((await r.json()) as never) : undefined; },
   },
@@ -686,7 +686,9 @@ const providerSwitch = createProviderSwitch({
   gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: () => gw.unpause(), inflight: () => gw.inflight() },
   // The machinery's stop (no account): dispatch starts the session again, fresh, on the new provider once it is up.
   stop: (job) => void jobs.stopRunning({ job }, ""),
-  turning: (job) => { const e = (records.db.prepare("SELECT engine FROM jobs WHERE id = ?").get(job) as { engine: string } | undefined)?.engine; return Boolean(e && meter.metered(e) && jobs.turning(job)); },
+  // A session is in a turn when its engine says so (opencode sends no per-turn cost, so asked-since-answered never moves for it);
+  // else, on an engine that reports each result's cost, asked-since-answered. Both say "not answering" for an idle session.
+  turning: (job) => { const e = (records.db.prepare("SELECT engine FROM jobs WHERE id = ?").get(job) as { engine: string } | undefined)?.engine; const s = jobs.turnState(job); return Boolean(e && s && (s.seen || meter.metered(e)) && s.busy); },
   busy: () => checkJobs.inflight(),
   parked: wakeCutOff,
   restart: () => process.kill(process.pid, "SIGUSR2"),

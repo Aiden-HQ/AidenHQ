@@ -51,6 +51,8 @@ const engine = createEngine({
   codehost: kernelCodeHost(kernelUrl, token, kernel),
   // The option catalog (catalog.json beside this file), read when a repo review asks for it.
   catalog: () => loadCatalog(readFileSync(new URL("./catalog.json", import.meta.url), "utf8")),
+  // The active provider, as refreshProvider read it: a repo review's options and models are fitted to it.
+  provider: () => provider,
   // Primer: the report as a primer.publish write record, a new private document per review.
   publisher: primerPublisher(kernel),
   // The github change feed's events on the watched repos (module.yaml subscribes:), with this module's token.

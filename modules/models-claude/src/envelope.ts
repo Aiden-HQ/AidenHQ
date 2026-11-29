@@ -129,7 +129,7 @@ export function outputItems(ans: Answer): Item[] {
  * come as an empty list (calls win), escapes decoded even when split across fragments. feed(fragment) → the new text.
  */
 export function finalStreamer() {
-  let buf = "", at = -1, done = false;
+  let buf = "", at = -1, done = false, high = "";
   return (frag: string): string => {
     if (done) return "";
     buf += frag;
@@ -143,13 +143,22 @@ export function finalStreamer() {
     while (at < buf.length) {
       const ch = buf[at]!;
       if (ch === '"') { done = true; break; }
-      if (ch !== "\\") { out += ch; at++; continue; }
+      if (ch !== "\\") { out += ch; high = ""; at++; continue; }
       const e = buf[at + 1];
       if (e === undefined) break;
       if (e === "u") {
         const hex = buf.slice(at + 2, at + 6);
         if (hex.length < 4) break;
-        out += String.fromCharCode(parseInt(hex, 16));
+        const code = parseInt(hex, 16);
+        // A high surrogate is held until its low half arrives: the pair must leave as one character in one SSE string, or a
+        // strict JSON client (Codex's Rust reader) sees an unpaired surrogate. A lone low surrogate simply completes none.
+        if (code >= 0xd800 && code <= 0xdbff) {
+          high = String.fromCharCode(code);
+          at += 6;
+          continue;
+        }
+        out += high + String.fromCharCode(code);
+        high = "";
         at += 6;
         continue;
       }

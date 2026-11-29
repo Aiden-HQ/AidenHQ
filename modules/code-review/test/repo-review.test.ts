@@ -32,7 +32,7 @@ const planResult = (s, areas) => ({ state: "done", billed_usd: areas ? 0.01 : 0,
   areas: (areas ?? [{ id: "a01", name: "the whole repository", tags: [], files: {} }]).map((a) => ({ count: Object.values(a.files).flat().length || 2, lines: 5, ...a })) } });
 
 /** `areas`: the plan every plan run answers (default one area); a plan run is answered by the next tick, which `tick` runs too. */
-function world({ db = new DatabaseSync(":memory:"), primer = true, areas = undefined } = {}) {
+function world({ db = new DatabaseSync(":memory:"), primer = true, areas = undefined, provider = undefined } = {}) {
   let t = Date.parse("2026-11-22T10:00:00Z");
   const heads = { HEAD: sha("1") };
   const started = [], results = new Map(), published = [], setups = [], branch = { setup: undefined, asked: [] };
@@ -49,6 +49,7 @@ function world({ db = new DatabaseSync(":memory:"), primer = true, areas = undef
     poster: {},
     codehost: { tree: async (_r, ref) => ({ sha: ref === "HEAD" ? heads.HEAD : ref, paths: ["package.json", "src/a.ts"] }), setupBranch: async (_r, name) => (branch.asked.push(name), branch.setup), setup: async (b) => (setups.push(b), { pr_url: "https://github.com/acme/app/pull/1", branch: "aidenhq/setup-abcdef123456", tip: sha("7") }) },
     catalog: () => CATALOG,
+    ...(provider ? { provider: () => provider } : {}),
     // Primer's publish record: approved on the next look, or refused (Primer not connected).
     publisher: { file: async (r) => (published.push(r), primer ? { state: "pending", write: `p-${published.length}` } : { state: "refused", write: "p-x", why: "Primer isn't connected" }),
       outcome: async (w) => ({ state: "done", write: w, documentId: "doc-1", version: Number(w.slice(2)), url: "https://primer.example.com/d/doc-1" }) },
@@ -440,4 +441,34 @@ test("ui.scan carries a blocking route finding as an important ui-rule finding",
   await w.tick();
   assert.equal(w.engine.batches({})[0].status, "done");
   assert.match(w.engine.report(b.batch), /Back: lands on a blank page/);
+});
+
+test("a one-off review's options are fitted to the active provider: a plan greys out Claude Code's harness and refuses its ids", async () => {
+  // On OpenRouter the cloudflare skill runs its Claude Code harness, and its own OpenRouter models are offered as they are.
+  const or = world();
+  const open = await or.engine.catalogFor({ repo: REPO });
+  const skill = open.options.find((o) => o.id === "sec.cloudflare")!;
+  assert.deepEqual([skill.model, skill.effort, skill.unavailable], ["openai/gpt-6.2-sol", "medium", undefined]);
+  assert.ok(open.recommended.includes("sec.cloudflare"));
+
+  // On Claude the same option runs Claude Code, which only OpenRouter serves: it is listed, greyed, and never ticked by default.
+  const cl = world({ provider: "claude" });
+  const cat = await cl.engine.catalogFor({ repo: REPO });
+  assert.equal(cat.provider, "claude");
+  const greyed = cat.options.find((o) => o.id === "sec.cloudflare")!;
+  assert.match(greyed.unavailable ?? "", /Claude Code|OpenRouter only/);
+  assert.equal(greyed.recommended, false);
+  assert.ok(!cat.recommended.includes("sec.cloudflare"));
+  // deepsec and the ui scan have no plan route: greyed too, in the owner's words.
+  assert.match(cat.options.find((o) => o.id === "sec.deepsec")!.unavailable!, /OpenRouter only/);
+
+  // The submission refuses the same option, and an OpenRouter id a plan doesn't list; a role and a plan id both pass.
+  await assert.rejects(cl.engine.repoReview({ target: { repo: REPO }, options: ["sec.cloudflare"] }), /not offered for acme\/app/);
+  await assert.rejects(cl.engine.repoReview({ target: { repo: REPO }, options: ["sec.gitleaks"], combo: { model: "~deepseek/deepseek-flash-latest" } }), /combo is \{ model: one of claude's models/);
+  // A plan's own id passes the same validator (this catalog's model options are all OpenRouter harnesses, so a tools option proves it).
+  const ok = await cl.engine.repoReview({ target: { repo: REPO }, options: ["sec.gitleaks"], combo: { model: "sonnet" } });
+  assert.equal(ok.repo, REPO);
+
+  // On OpenRouter a bare plan id is the misfit instead (the same validator, the other way round).
+  await assert.rejects(or.engine.repoReview({ target: { repo: REPO }, options: ["sec.gitleaks"], combo: { model: "sonnet" } }), /combo is \{ model: an OpenRouter id/);
 });

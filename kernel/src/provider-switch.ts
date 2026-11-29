@@ -57,7 +57,6 @@ export function createProviderSwitch(o: {
   }
 
   async function drive(next: ProviderState, swaps: string[]) {
-    const was = o.gw.paused(), sinceMs = was && was.kind !== "switch" ? Date.parse(was.at) : undefined;
     const fail = (why: string) => { status = { state: "failed", to: next.provider, blocked: [why] }; o.log("provider switch gave up", { to: next.provider, why }); };
     if (!(await until(() => finite() === 0, drainMs))) return fail(`${finite()} job${finite() === 1 ? " is" : "s are"} still running. Try again when they finish.`);
     // Standing sessions end between turns: nothing in flight, or after a short wait whatever is.
@@ -65,6 +64,10 @@ export function createProviderSwitch(o: {
     if (!(await until(() => o.gw.inflight() === 0 && !sessions().some((id) => o.turning?.(id)), 5 * 60_000))) return fail("An agent is still answering. Try again in a minute.");
     for (const id of sessions()) o.stop(id);
     if (!(await until(() => sessions().length === 0 && finite() === 0, 60_000))) return fail("A session didn't end. Try again in a minute.");
+    // The old provider's pause is read now, after the drain rather than before it: a job cut off at the plan limit during the drain
+    // paused the provider after the switch took its snapshot, and its work must be woken once the new provider is up too. The
+    // pause's own start is when the notice's work was cut off; a pause that began before this switch keeps its earlier start.
+    const was = o.gw.paused(), sinceMs = was && was.kind !== "switch" ? Date.parse(was.at) : undefined;
     // One step: the sessions go, then the state is written (without the old provider's pause), then the next kernel starts.
     o.db.prepare("UPDATE jobs SET session = NULL WHERE session IS NOT NULL").run();
     const { paused: _, ...clean } = next;

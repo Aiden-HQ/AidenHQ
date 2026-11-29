@@ -8,7 +8,7 @@ import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createJobs, firstError, stripSentinels, writeLastMessage } from "../src/jobs.ts";
 import { hasToolMarkup, sanitizeReply } from "../sdk/src/model-text.ts";
@@ -37,7 +37,7 @@ function sandbox() {
   writeFileSync(join(dir, "secrets/gateway_job_secret"), "s".repeat(32));
   const engine = (name, body) => {
     const f = join(dir, "engines", name);
-    writeFileSync(f, `#!/usr/bin/env node\nimport { appendFileSync, existsSync, readFileSync } from "node:fs";\nimport { join } from "node:path";\nconst dir = process.argv[2];\nconst spec = JSON.parse(readFileSync(join(dir, "job.json"), "utf8"));\nconst emit = (ev) => appendFileSync(join(dir, "events.jsonl"), JSON.stringify(ev) + "\\n");\n${body}\n`);
+    writeFileSync(f, `#!/usr/bin/env node\nimport { appendFileSync, existsSync, readFileSync } from "node:fs";\nimport { dirname, join } from "node:path";\nconst dir = process.argv[2];\nconst spec = JSON.parse(readFileSync(join(dir, "job.json"), "utf8"));\nconst emit = (ev) => appendFileSync(join(dir, "events.jsonl"), JSON.stringify(ev) + "\\n");\n${body}\n`);
     chmodSync(f, 0o755);
     return f;
   };
@@ -53,7 +53,10 @@ function sandbox() {
   const dies = engine("dies.mjs", `console.log(JSON.stringify({ type: "noise" }));\nconsole.error("Error: thread/resume failed: no rollout found for thread id s-gone; OPENROUTER_API_KEY=sk-or-v1-abc123 Bearer sk-or-v1-def456 run ahqj_body.sig");\nprocess.exit(1);`);
   // A session's three turns, once released: each a reply with its turn's bounds (epoch ms from 1.7e12, a second apart).
   const turns = engine("turns.mjs", `while (!existsSync(join(dir, "..", "..", "..", "state", "logs", "release"))) await new Promise((r) => setTimeout(r, 50));\nfor (const i of [0, 1, 2]) emit({ t: "reply", id: "prt_" + i, text: "turn " + i, start: 1.7e12 + i * 1000, end: 1.7e12 + (i + 1) * 1000 });\nemit({ t: "final", text: "" });`);
+  // A session engine that reports its own turn boundary: not busy while it waits, busy while it answers.
+  const boundary = engine("boundary.mjs", `emit({ t: "session", id: "live-1" });\nemit({ t: "turn", busy: false });\nawait new Promise((r) => setTimeout(r, 1200));\nemit({ t: "turn", busy: true });\nawait new Promise((r) => setTimeout(r, 2000));\nemit({ t: "turn", busy: false });\nemit({ t: "final", text: "done" });`);
   const engines = {
+    boundary: { module: "test", dir: join(dir, "engines"), bin: boundary, kind: "boundary", box: true },
     turns: { module: "test", dir: join(dir, "engines"), bin: turns, kind: "turns", box: true },
     dies: { module: "test", dir: join(dir, "engines"), bin: dies, kind: "dies", box: true },
     echo: { module: "engine-echo", dir: "fixtures/engine-echo", bin: "fixtures/engine-echo/bin/engine", kind: "echo", live_input: true, box: true },
@@ -409,4 +412,16 @@ test("a turn's reply is dropped only when its job commented on its own task insi
   writeFileSync(join(sb.cfg.logsDir, "release"), "");
   const v = await finished(jobs, j.id);
   assert.deepEqual(v.progress.replies.map((r) => r.id), ["prt_1", "prt_2"]);
+});
+
+test("a session engine's own turn boundary: an idle run reads as idle and a busy one as answering, and the boundary is saved on the row", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg);
+  const j = jobs.run(sb, "boundary");
+  const state = () => jobs.turnState(j.id);
+  await until("the run to say it is idle", () => state()?.seen === true && state()!.busy === false);
+  await until("the run to say it is answering", () => state()!.busy === true);
+  await finished(jobs, j.id);
+  // The engine's own last boundary is on the row, so a watcher adopted after a restart starts idle, never assuming a turn.
+  assert.equal((await jobs.get("acme-dispatch", j.id)).progress.turn, false);
 });

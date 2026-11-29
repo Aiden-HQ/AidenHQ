@@ -11,12 +11,16 @@ export class ProviderError extends Error {
   status: number;
   resetAt?: string;
   param?: string;
-  constructor(kind: ErrorKind, message: string, o: { status?: number; resetAt?: string; param?: string } = {}) {
+  /** What the vendor already billed before this refusal (a billed attempt that failed, then a repair the limit cut off): the gateway
+   * settles a classified error at it, so the spend reaches the ledger even though the call itself is refused. */
+  usage?: Usage;
+  constructor(kind: ErrorKind, message: string, o: { status?: number; resetAt?: string; param?: string; usage?: Usage } = {}) {
     super(message);
     this.kind = kind;
     this.status = o.status ?? STATUS[kind];
     if (o.resetAt) this.resetAt = o.resetAt;
     if (o.param) this.param = o.param;
+    if (o.usage) this.usage = o.usage;
   }
 }
 /** The status the gateway answers a kind with. */

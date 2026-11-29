@@ -37,7 +37,7 @@ export function createMeter({ db, cfg, gateway, log, holdUsd = METERED_HOLD_USD 
   log: (msg: string, fields?: Record<string, unknown>) => void; holdUsd?: number;
 }) {
   const metered = (engine: string) => { const e = readEngines(cfg)[engine]; return Boolean(e && e.gateway !== true); };
-  const row = (id: string) => db.prepare("SELECT state, log, profile, engine, vendor_error, usage, hold FROM jobs WHERE id = ?").get(id) as Record<string, string | null> | undefined;
+  const row = (id: string) => db.prepare("SELECT state, log, profile, agent, task, engine, authority, vendor_error, usage, hold FROM jobs WHERE id = ?").get(id) as Record<string, string | null> | undefined;
   const usageOf = (r: { usage?: string | null }): Usage => ({ input: 0, cached: 0, output: 0, cost: 0, n: 0, ...(r.usage ? JSON.parse(r.usage) : {}) });
 
   /** A new hold for the job (refused: 402 at a spend limit, 503 when calls in flight hold the rest), kept on its row. */
@@ -105,20 +105,39 @@ export function createMeter({ db, cfg, gateway, log, holdUsd = METERED_HOLD_USD 
       if (r?.hold && !r.log) settle(id, () => "zero");
     },
     /**
-     * A session's turn ended (jobs.ts, on a usage event): settled at what it cost, and held again for the next. False when the
-     * next hold is refused (a spend limit reached): the job stops, and the next one is refused at admission. A session stopped
-     * mid-turn reports nothing, so that turn settles at the hold.
+     * A session's turn ended (jobs.ts, on its result): settled at what it cost. A turn already asked for (`more`: a comment the
+     * engine queued while this one ran) is held again now, for the turn about to start; an idle session holds nothing, so the
+     * rest of the limit stays spendable and the next message is held in its own spend period (begin). A session stopped mid-turn
+     * reports nothing, so that turn settles at the hold.
      */
-    turn(id: string): boolean {
+    turn(id: string, more = false): boolean {
       const r = row(id);
       if (!r?.hold || r.profile !== "session") return true;
       const h = JSON.parse(r.hold) as Hold;
       const d = since(h, r);
       if (!d || !settle(id, () => d)) return true;
-      // A turn that cost nothing is the session going idle for good (the engine says so as it stops between turns): no new hold.
-      if (!(d.cost || d.input || d.cached || d.output)) return true;
+      // A turn that cost nothing is the session going idle for good (the engine says so as it stops between turns), and an idle
+      // session holds nothing until it is asked again (begin).
+      if (!more || !(d.cost || d.input || d.cached || d.output)) return true;
       try {
         take(id, h.who, h.model, usageOf(r));
+        return true;
+      } catch (e) {
+        log("a session's next turn has no room under the spend limits: its job stops", { job: id, err: (e as Error).message });
+        return false;
+      }
+    },
+    /**
+     * A session is asked for a new turn (jobs.ts send, before the comment reaches its inbox): its hold, unless one already stands
+     * for the turn under way, reserved now — in this turn's day and under this turn's budget, never left standing while it sat
+     * idle. False when the spend limits have no room for it: the job stops, as it does at admission.
+     */
+    begin(id: string): boolean {
+      const r = row(id);
+      if (!r || r.profile !== "session" || r.hold || !metered(String(r.engine ?? ""))) return true;
+      const model = (() => { try { return String((JSON.parse(String(r.authority ?? "{}")) as { model?: unknown }).model ?? ""); } catch { return ""; } })();
+      try {
+        take(id, { runKey: `job:${id}`, agentId: String(r.agent ?? ""), runId: id, issueId: String(r.task ?? ""), perpetual: true }, model, usageOf(r));
         return true;
       } catch (e) {
         log("a session's next turn has no room under the spend limits: its job stops", { job: id, err: (e as Error).message });

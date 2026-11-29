@@ -1080,7 +1080,10 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     // A wait may outlive the credential (a job that ended meanwhile): it is checked again.
     if (await cooledDown(body.model, res)) { t0 = now(); who = await identify(cred, routeKind, ci); }
     const inUsd = (Math.ceil(Buffer.byteLength(raw) / 3) * price.in) / 1e6;
-    const floor = a.billing === "plan" && path !== "embeddings" ? (price.out / 1e6) * 16000 : 0; // output a plan's adapter can't cap: held, and the room must cover it
+    // A plan's output can't be capped by the caller: an adapter that strips max_output_tokens (ChatGPT's preview rejects it) can
+    // return up to the model's whole ceiling, so the hold must cover that ceiling — not 16k tokens, which no vendor enforces — or
+    // settlement could push the spend far past the cap. An adapter that honours the field is bounded by the room it sizes.
+    const floor = a.billing === "plan" && path !== "embeddings" ? (price.out / 1e6) * (a.boundsOutput === false ? price.max_output : 16000) : 0;
     const r = reserve(who, t0, id, body.model, inUsd, path === "embeddings" ? 0 : price.out / 1e6, Math.min(price.max_output, ...asked), floor);
     if ("over" in r) {
       const over = r.over;
@@ -1241,7 +1244,9 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     // A vendor error the adapter named (not a passing one): nothing billed, told to the caller in the gateway's own words.
     if (classified && classified.kind !== "unavailable") {
       await reader?.cancel().catch(() => {});
-      settle(up.ok ? "stream_error" : `upstream_${up.status}`, undefined, true);
+      // A refusal that still carries what the vendor billed (a repair the plan limit cut off after a billed first attempt) settles
+      // at that, so the ledger sees the spend; one with nothing billed stays free.
+      settle(up.ok ? "stream_error" : `upstream_${up.status}`, classified.usage && { model: classified.usage.model, input: classified.usage.input, cached: classified.usage.cached, output: classified.usage.output, costUsd: classified.usage.costUsd ?? null }, !classified.usage);
       if (classified.kind === "quota" || classified.kind === "auth") pause(classified.kind, classified.resetAt);
       throw fail(classified.status, classified.kind, classified.message, { ...(classified.resetAt ? { reset_at: classified.resetAt } : {}), ...(classified.param ? { param: classified.param } : {}) });
     }
