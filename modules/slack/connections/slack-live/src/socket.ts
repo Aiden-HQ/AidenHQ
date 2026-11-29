@@ -2,6 +2,7 @@
 import socketMode from "@slack/socket-mode";
 import type { Logger } from "pino";
 import { toSourceEvent, type Route, type SourceEvent } from "./map.js";
+import { once } from "./once.js";
 import { carriesCode } from "./pair.js";
 import type { Store } from "./store.js";
 
@@ -91,6 +92,7 @@ export function listen({ appToken, onEvent, onState, log }: { appToken: string; 
 // Persist BEFORE ack: if the insert throws we do not ack, so Slack redelivers; a duplicate
 // event_id is a no-op. Events during a disconnect are lost (accepted; the scout scan covers it).
 export function startSocket({ appToken, store, chat, pair, bind, route, learnDm, tee, forward, onState, onIngress, log }: Deps): Listener {
+  const ownerDm = once(store);
   return listen({ appToken, onState, log, onEvent: async (msg) => {
     // Before any filter: "a DM arrived" is observable, whatever the pairing, chat and routing rules then do with it.
     const ingress = ingressLine(msg.type, msg.body);
@@ -121,10 +123,8 @@ export function startSocket({ appToken, store, chat, pair, bind, route, learnDm,
       if (msg.type === "events_api") tee?.(msg.body);
       const owner = chat?.owner();
       if (chat && owner?.channel && msg.type === "events_api" && ev?.type === "message" && !ev.subtype && !ev.bot_id && ev.user === owner.user && ev.channel === owner.channel && ev.text?.trim()) {
-        if (!store.getKv(`slack_chat:${ev.ts}`)) {
-          await chat.deliver(ev.text.trim());
-          store.setKv(`slack_chat:${ev.ts}`, "1");
-        }
+        // A redelivery while the first is still posting shares its outcome (once), so the owner's DM is one comment.
+        await ownerDm(`slack_chat:${ev.channel}:${ev.ts}`, () => chat.deliver(ev.text!.trim()));
         await msg.ack().catch(() => undefined);
         return;
       }

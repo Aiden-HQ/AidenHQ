@@ -2,7 +2,8 @@
 // own app), the dedicated apps run one worker each, and a reply as the agent is posted by the entry's bot under the agent's name.
 import { describe, expect, it } from "bun:test";
 import { toSourceEvent, type Route } from "../src/map.js";
-import { appIdOf, identity, once, proveApp, ScopeUnproven, reach, type Slack } from "../src/reach.js";
+import { once } from "../src/once.js";
+import { appIdOf, identity, proveApp, ScopeUnproven, reach, type Slack } from "../src/reach.js";
 import { summon } from "../src/summon.js";
 import { openStore } from "../src/store.js";
 
