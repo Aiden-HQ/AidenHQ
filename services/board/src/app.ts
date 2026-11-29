@@ -676,7 +676,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   const homeDeps = async (): Promise<HomeDeps> => {
     const names = await bylines();
     return {
-      pc, taskStates, records, views: opts.views, store, log, cache: homeCache,
+      pc, taskStates, records, views: opts.views, store, log, cache: homeCache, timezone: opts.timezone,
       compiled: () => readSources(settingsFiles()).compiled,
       roster: async () => { const [agents, routines, act] = await Promise.all([pc.agents(), pc.routines().catch(() => []), kernelActivity()]); return roster(agents, routines, new Map(), act); },
       shownRows: (rows) => shownRows(rows),

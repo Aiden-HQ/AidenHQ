@@ -12,7 +12,7 @@ import type { ViewHost } from "./module-views.js";
 import type { Comment, Issue, Paperclip } from "./paperclip.js";
 import type { Approval, Records } from "./records.js";
 import type { Compiled } from "./settings.js";
-import type { Store } from "./store.js";
+import { localDate, type Store } from "./store.js";
 import { displayText } from "./board.js";
 import { grantsKeyOf, teammateFor, teammateKeys } from "./teammates.js";
 
@@ -73,6 +73,8 @@ export type HomeDeps = {
   shownApproval: (a: Approval) => object;
   /** The calendar read's 5-minute cache (one per app). */
   cache: { today?: { at: number; value: Home["world"]["today"] } };
+  /** The board's timezone: a day's start for a task snoozed to a date. */
+  timezone: string;
   log: Logger;
   now?: () => number;
 };
@@ -196,11 +198,15 @@ export async function buildHome(d: HomeDeps, viewer: { accountId: string }, from
   };
 
   // Needs: every task with the owner's attention (a card on it is the card's row), every owner card.
+  // A task snoozed to a later date (the task page's Snooze parks it in a scheduled move) is out of Needs you until that day,
+  // whatever rows it has; the schedule fires on its date and deletes the move.
+  const day = localDate(d.timezone, new Date(nowMs));
+  const parked = new Set([...d.store.parkedUntil()].filter(([, date]) => date > day).map(([id]) => id));
   const snoozed = d.store.snoozed(viewer.accountId, as_of);
   const states = await d.shownRows(read.tasks.filter((r) => byId.has(r.task) && r.attention.some((a) => a.who === "owner" && ["owner_wait", "handback", "card"].includes(a.why))));
   const cardRows = new Map(cards.map((c) => [c.id, c]));
   /** `snooze`: the key a snooze hides it by: an answer row's task and wait (a new question on the task is a new row), else its id. */
-  type Pending = { id: string; snooze?: string; agentKey: string; build: () => NeedRow };
+  type Pending = { id: string; task: string; snooze?: string; agentKey: string; build: () => NeedRow };
   const pending: Pending[] = [];
   const onTask = new Set<string>();
   for (const st of states) {
@@ -210,22 +216,22 @@ export async function buildHome(d: HomeDeps, viewer: { accountId: string }, from
     const card = owner.map((a) => (a.why === "card" && a.ref.startsWith("record:") ? cardRows.get(a.ref.slice(7)) : undefined)).find(Boolean);
     if (card) {
       onTask.add(card.id);
-      pending.push({ id: card.id, agentKey: keyOfAgent(card.requesterId) || agentKey, build: () => approvalRow(card, i) });
+      pending.push({ id: card.id, task: i.id, agentKey: keyOfAgent(card.requesterId) || agentKey, build: () => approvalRow(card, i) });
       continue;
     }
     if (waitsForAnswer(st) && st.wait_since) {
       const q = boundQuestions(askedQuestions(await d.pc.comments(i.id).catch(() => [] as Comment[]), i.assigneeAgentId), st.question ?? "");
-      pending.push({ id: i.id, snooze: `${i.id}:${st.wait_since}`, agentKey, build: () => ({ id: i.id, kind: "answer", teammate: face(agentKey), since: st.wait_since!, task: ref(i), question: st.question ?? "", ...(st.detail ? { detail: st.detail } : {}), options: q[0]?.options ?? [], questions: q, waitSince: st.wait_since!, about: about(i) }) });
+      pending.push({ id: i.id, task: i.id, snooze: `${i.id}:${st.wait_since}`, agentKey, build: () => ({ id: i.id, kind: "answer", teammate: face(agentKey), since: st.wait_since!, task: ref(i), question: st.question ?? "", ...(st.detail ? { detail: st.detail } : {}), options: q[0]?.options ?? [], questions: q, waitSince: st.wait_since!, about: about(i) }) });
       continue;
     }
     const a = owner.find((x) => x.why !== "card");
-    if (a) pending.push({ id: i.id, agentKey, build: () => ({ id: i.id, kind: "open", teammate: face(agentKey), since: a.since, task: ref(i), question: st.question || st.note || i.title, about: about(i) }) });
+    if (a) pending.push({ id: i.id, task: i.id, agentKey, build: () => ({ id: i.id, kind: "open", teammate: face(agentKey), since: a.since, task: ref(i), question: st.question || st.note || i.title, about: about(i) }) });
   }
-  for (const c of cards) if (!onTask.has(c.id)) pending.push({ id: c.id, agentKey: keyOfAgent(c.requesterId), build: () => approvalRow(c, byId.get(c.issueId)) });
+  for (const c of cards) if (!onTask.has(c.id)) pending.push({ id: c.id, task: c.issueId, agentKey: keyOfAgent(c.requesterId), build: () => approvalRow(c, byId.get(c.issueId)) });
   function approvalRow(c: Approval, i: Issue | undefined): NeedRow {
     return { id: c.id, kind: "approval", teammate: face(keyOfAgent(c.requesterId)), since: c.createdAt, task: i ? ref(i) : null, question: c.sentence, card: d.shownApproval(c), ...(i ? { about: about(i) } : {}) };
   }
-  const shown = pending.filter((p) => !snoozed.has(p.snooze ?? p.id));
+  const shown = pending.filter((p) => !snoozed.has(p.snooze ?? p.id) && !parked.has(p.task));
   for (const p of shown) owners.add(teammateFor(p.agentKey, keys));
   const asks = shown.map((p) => p.build()).sort((a, b) => a.since.localeCompare(b.since));
   // People waiting on the owner's reply come after the teammates' asks (those hold a teammate's work), oldest first: a long
@@ -234,7 +240,7 @@ export async function buildHome(d: HomeDeps, viewer: { accountId: string }, from
   // (Snoozed asks count too: a snoozed ask hides its task, it does not turn it into a reply.)
   const asked = new Set(pending.flatMap((p) => { const r = p.build(); return [r.id, ...(r.task ? [r.task.identifier] : [])]; }));
   const replies = open
-    .filter((i) => labelled(i, "needs-response") && !asked.has(i.id) && !asked.has(i.identifier) && !snoozed.has(i.id))
+    .filter((i) => labelled(i, "needs-response") && !asked.has(i.id) && !asked.has(i.identifier) && !snoozed.has(i.id) && !parked.has(i.id))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     .map((i): NeedRow => {
       // Intake's task format: the description's Source block has `Type:` (Slack, Email) and `From:`; the title is "Reply to <person>: <topic>".

@@ -438,7 +438,7 @@ function RowActions({ row, answer, decided, snooze, done, dismiss }: { row: Need
     return (
       <>
         <Button size="sm" variant="primary" className="press" disabled={busy} onClick={run(() => done(row))}>Done</Button>
-        {row.reply && later}
+        {later}
         {row.reply && <Button size="sm" variant="quiet" className="press" disabled={busy} onClick={run(() => dismiss(row))}>Dismiss</Button>}
       </>
     );
@@ -546,7 +546,7 @@ function RowDetail({ row, projects, onClose, receipt, ...acts }: { row: NeedRow;
   ) : (
     <>
       <Button variant="primary" disabled={busy} onClick={run(() => acts.done(row))}>Done</Button>
-      {reply && later}
+      {later}
       {reply && <Button variant="quiet" disabled={busy} title="Close it as cancelled: it stays in history" onClick={run(() => acts.dismiss(row))}>Dismiss</Button>}
     </>
   );

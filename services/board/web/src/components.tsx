@@ -307,11 +307,23 @@ export function MoveMenu({ current, onPick, label }: { current?: Bucket; onPick:
   );
 }
 
+/** A menu's date step: a day from tomorrow on (the board's timezone) and the button that takes it. */
+export function DateForm({ today, action, primary, onPick }: { today: string; action: string; primary?: boolean; onPick: (date: string) => void }) {
+  const [date, setDate] = useState("");
+  return (
+    <form className="menu-date" onSubmit={(e) => (e.preventDefault(), date && onPick(date))}>
+      <input type="date" autoFocus min={addDays(today, 1)} value={date} onChange={(e) => setDate(e.target.value)} aria-label="Date" />
+      <button type="submit" className={`btn${primary ? " primary" : ""}`} disabled={!date}>
+        {action}
+      </button>
+    </form>
+  );
+}
+
 /** Snooze: park the task by its date (Tomorrow, Later or Backlog) and bring it back on top of Today on a date. */
 export function SnoozeMenu({ timezone, onPick, label }: { timezone: string; onPick: (date: string) => void; label?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [picking, setPicking] = useState(false);
-  const [date, setDate] = useState("");
   const ref = useRef<HTMLButtonElement>(null);
   const today = todayIn(timezone);
   const pick = (d: string) => {
@@ -325,7 +337,7 @@ export function SnoozeMenu({ timezone, onPick, label }: { timezone: string; onPi
         className={label ? "btn" : "icon-btn"}
         title="Snooze: back on top of Today on…"
         aria-label="Snooze"
-        onClick={() => (setOpen(!open), setPicking(false), setDate(""))}
+        onClick={() => (setOpen(!open), setPicking(false))}
       >
         {label ?? <ClockIcon />}
       </button>
@@ -339,12 +351,7 @@ export function SnoozeMenu({ timezone, onPick, label }: { timezone: string; onPi
             </button>
           ))}
           {picking ? (
-            <form className="menu-date" onSubmit={(e) => (e.preventDefault(), date && pick(date))}>
-              <input type="date" autoFocus min={addDays(today, 1)} value={date} onChange={(e) => setDate(e.target.value)} aria-label="Date" />
-              <button type="submit" className="btn" disabled={!date}>
-                Snooze
-              </button>
-            </form>
+            <DateForm today={today} action="Snooze" onPick={pick} />
           ) : (
             <button role="menuitem" onClick={() => setPicking(true)}>
               <span>Pick a date…</span>
