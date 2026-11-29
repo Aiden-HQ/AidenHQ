@@ -6,11 +6,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse } from "yaml";
-import { bases, ignored, meets, plan, readAccepted, readExceptions } from "../supply-chain/image-scan.ts";
+import { bases, ignored, main, meets, plan, readAccepted, readExceptions } from "../supply-chain/image-scan.ts";
 
 const root = join(import.meta.dirname, "../..");
 // The product's CI: its `find` step selects the service images a module.yaml-only change re-pins (an app repo's template has
@@ -159,15 +159,73 @@ test("a Dockerfile's apk upgrade step satisfies its RUN exception only as plain 
   assert.ok(bases(df).uses.some((u) => meets(caddy[0]!, u)), "services/caddy/Dockerfile satisfies the caddy RUN apk upgrade exception");
 });
 
-test("an accepted risk's 14-day cap is measured to the end of its expiry date, not its start", () => {
+test("an accepted risk's 14-day cap is whole calendar days: 14 days out passes, 15 throws", () => {
   const d = "@sha256:" + "a".repeat(64);
   const entry = (date: string) => `- { id: CVE-2026-1234, image: postgres${d}, expires: ${date}, reason: "no release fixes it yet" }\n`;
-  // Renewed 2026-11-29 12:00 UTC: the entry is in force through the end of its date, so 2026-12-13 would last 14.5 days.
+  // Renewed 2026-11-29 12:00 UTC: 2026-12-13 is exactly 14 calendar days out and passes (the +1 day of "in force through
+  // the end of its date" must not push it over); 2026-12-14 is 15 days out and throws.
   const renewed = Date.parse("2026-11-29T12:00:00Z");
-  assert.throws(() => readAccepted(entry("2026-12-13"), renewed), /expires at most 14 days ahead/);
-  // 2026-12-12 ends exactly 14 days out: the furthest a renewal at that instant may reach.
-  assert.deepEqual(readAccepted(entry("2026-12-12"), renewed).entries.length, 1);
-  // And the day the cap accepts is exactly the day the entry stays in force: it expires at 2026-12-13 00:00 UTC.
-  assert.deepEqual(readAccepted(entry("2026-12-12"), Date.parse("2026-12-12T23:59:59Z")).entries.length, 1);
-  assert.deepEqual(readAccepted(entry("2026-12-12"), Date.parse("2026-12-13T00:00:00Z")).expired.length, 1);
+  assert.equal(readAccepted(entry("2026-12-13"), renewed).entries.length, 1);
+  assert.throws(() => readAccepted(entry("2026-12-14"), renewed), /expires at most 14 days ahead/);
+  // The boundary is the calendar date at UTC midnight, not the time of day: any instant on 2026-11-29 caps at 2026-12-13.
+  assert.equal(readAccepted(entry("2026-12-13"), Date.parse("2026-11-29T00:00:00Z")).entries.length, 1);
+  assert.equal(readAccepted(entry("2026-12-13"), Date.parse("2026-11-29T23:59:59Z")).entries.length, 1);
+  // An entry stays in force through the end of its expiry date, then expires.
+  assert.equal(readAccepted(entry("2026-12-13"), Date.parse("2026-12-13T23:59:59Z")).entries.length, 1);
+  assert.equal(readAccepted(entry("2026-12-13"), Date.parse("2026-12-14T00:00:00Z")).expired.length, 1);
+});
+
+// image-scan's exit code as CI sees it. grype exit 2 is a completed scan with findings, any other non-zero (or a spawn
+// failure, no grype on PATH) is a scan that did not run. --advisory lets findings through; a cannot-run failure and a
+// malformed accepted or exceptions file are non-zero in both modes. Runs `main()` for real in a scratch checkout with a
+// stub grype.
+const runScan = (t: { after: (f: () => void) => void }, { grype, accepted, exceptions }: { grype: number | "missing"; accepted?: string; exceptions?: string }) => {
+  const { dir, put } = scratch(t);
+  put("Dockerfile", `FROM postgres:17.12@sha256:${"a".repeat(64)}\n`);
+  const args: string[] = [];
+  if (accepted !== undefined) (put("accepted.yaml", accepted), args.push("--accepted", "accepted.yaml"));
+  if (exceptions !== undefined) (put("exceptions.yaml", exceptions), args.push("--exceptions", "exceptions.yaml"));
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  if (grype !== "missing") {
+    writeFileSync(join(bin, "grype"), `#!/bin/sh\n[ "$1" = version ] && exit 0\nexit ${grype}\n`);
+    chmodSync(join(bin, "grype"), 0o755);
+  }
+  return (advisory: boolean) => {
+    const cwd = process.cwd(), path = process.env.PATH, log = console.log;
+    console.log = () => {};
+    process.chdir(dir);
+    process.env.PATH = `${bin}:${path ?? ""}`;
+    try { return main([...(advisory ? ["--advisory"] : []), ...args, "--", "Dockerfile"]); }
+    finally { process.chdir(cwd); process.env.PATH = path; console.log = log; }
+  };
+};
+
+test("main: grype exit 2 is findings (advisory green, default red), any other non-zero is a scan that did not run", (t) => {
+  const d = "@sha256:" + "a".repeat(64);
+  const entry = `accepted:\n  - { id: CVE-2026-1234, image: postgres:17.12${d}, expires: ${new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)}, reason: "no release fixes it yet" }\n`;
+  // A completed scan with findings: --advisory (the product's CI) is 0, the default (app repos) fails.
+  const findings = runScan(t, { grype: 2, accepted: entry });
+  assert.equal(findings(true), 0);
+  assert.equal(findings(false), 1);
+  // A scan that did not run (grype's exit 1: database, pull or setup) is red in both modes.
+  const error = runScan(t, { grype: 1, accepted: entry });
+  assert.equal(error(true), 1);
+  assert.equal(error(false), 1);
+  // A spawn failure, grype not on PATH, is red in both modes too.
+  const missing = runScan(t, { grype: "missing", accepted: entry });
+  assert.equal(missing(true), 1);
+  assert.equal(missing(false), 1);
+  // A malformed accepted file is a cannot-run failure in both modes, whatever grype would have done.
+  const bad = runScan(t, { grype: 0, accepted: "accepted:\n  - this is not an entry\n" });
+  assert.equal(bad(true), 1);
+  assert.equal(bad(false), 1);
+  // So is a malformed exceptions file.
+  const badExceptions = runScan(t, { grype: 0, exceptions: "exceptions:\n  - { image: postgres }\n" });
+  assert.equal(badExceptions(true), 1);
+  assert.equal(badExceptions(false), 1);
+  // And a clean completed scan is green either way.
+  const clean = runScan(t, { grype: 0 });
+  assert.equal(clean(true), 0);
+  assert.equal(clean(false), 0);
 });
