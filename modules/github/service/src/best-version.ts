@@ -334,7 +334,8 @@ export async function bestVersion(kind: string, name: string, { minDays = 7, now
     return best;
   };
   const ok = all.filter((v) => now - Date.parse(v.published) >= minDays * DAY).sort((a, b) => order(b.version, a.version));
-  // A listed security exception wins only while it is newer than what the 7-day rule allows.
+  // A listed security exception wins only while it is newer than what the 7-day rule allows, and (as pins.ts reads it)
+  // only for the image build it names: its digest, when given, must be the one the registry serves for that tag.
   const pkg = kind === "docker" ? name.replace(/:[^:/]*$/, "") : name;
   // An exception that names a digest or sha covers only that exact image: a later rebuild of the same tag is not it.
   const scopedFor = (e: Exception, v: VersionInfo) => (e.digest === undefined || e.digest === v.digest) && (e.sha === undefined || e.sha === v.sha);
