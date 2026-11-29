@@ -272,4 +272,19 @@ describe("fast chat lane", () => {
     expect(store.getKv("interrupted:aria")).toBe("");
   });
 
+  it("a turn that fails after task_create succeeded tracks the task instead of re-running the ask (no second task)", async () => {
+    let n = 0;
+    const gw = await serve((req, res) => { req.resume().on("end", () => { if (++n === 1) callOf(res, "task_create", '{"title":"research"}'); else { res.writeHead(500); res.end("boom"); } }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const created: string[] = [];
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [{ type: "function", function: { name: "task_create", parameters: { type: "object" } } }], call: async (_a, name) => (created.push(name), '{"ok":true}') }, telegram: async () => {} });
+    m.owner("research the market");
+    await lane.poke("aria").catch(() => {});
+    expect(created).toEqual(["task_create"]);
+    expect(store.owesContinue("aria")).toBe(false); // no continuation: it would file the task again
+    expect(store.due("task", Date.now() + 3600_000 * 24)).toHaveLength(1); // the stall notice tracks the task
+    expect(m.texts().at(-1)).toMatch(/^On it/);
+  });
+
 });

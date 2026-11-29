@@ -329,6 +329,11 @@ export async function gapSync(store: SourceStore, api: Api, now = Date.now(), lo
         await readThread(id, typeById.get(id), ts, undefined, false, new Set());
       } catch (err) {
         const msg = String((err as Error)?.message ?? err);
+        if (PERMANENT.test(msg)) { // the channel is unreadable for good (left, archived): its pending threads are dropped, not retried forever
+          skipped.push(`${id}: ${msg.slice(0, 80)}`);
+          left.length = 0;
+          break;
+        }
         if (!GONE_THREAD.test(msg)) throw err;
         left.push(ts);
         skippedThreads.push(`${id}/${ts}: ${msg.slice(0, 80)}`);
