@@ -69,6 +69,7 @@ async function watchRollback(p: Platform, app: App, last: Deploy, s: Streak, now
   if (app.stateful || last.by !== "auto-deploy" || last.status !== "healthy" || s.first - last.at > WATCH_MS) return false;
   if (s.count < WATCH_FAILS || now() - s.first < WATCH_SPAN_MS) return false;
   if (await p.noAutoRollback(app, last.sha)) return false;
+  if (p.store.lastDeploy(app.name)?.id !== last.id) return false; // a deploy landed during the awaits above: the failing one is no longer current
   let r: Result;
   try {
     r = await p.engine.rollback(app, { by: "watch-rollback" });

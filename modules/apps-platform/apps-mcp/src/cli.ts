@@ -11,5 +11,10 @@ const res = await fetch("http://127.0.0.1:8090/internal/deploy", {
   headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
   body: JSON.stringify({ name, sha, by: "host-cli", approved_comment_id: "host" }),
 });
-console.log(await res.text());
-process.exit(res.ok ? 0 : 1);
+const body = await res.text();
+console.log(body);
+let status: unknown;
+try {
+  status = JSON.parse(body).status;
+} catch {}
+process.exit(res.ok && status === "healthy" ? 0 : 1);

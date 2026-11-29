@@ -82,8 +82,8 @@ export interface PreviewDeps {
   log: { warn: (o: object, m: string) => void; info: (o: object, m: string) => void };
 }
 
-/** Apps that get previews: agents-org repos, local, with a URL a preview can have (the tailnet node, or the gate's previews). */
-const eligible = (d: PreviewDeps, a: App): boolean => d.agentsRepo(a.repo) && !a.module && a.host === "local" && !!a.port && !!d.url(a);
+/** Apps that get previews: agents-org repos, local, with a port. Only those with a URL now (the tailnet node up, or the gate's previews) are deployed to. */
+const eligible = (d: PreviewDeps, a: App): boolean => d.agentsRepo(a.repo) && !a.module && a.host === "local" && !!a.port;
 
 const short = (e: unknown) => String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 200);
 /** The default when a failed preview's engine call gives no reason. */
@@ -171,6 +171,11 @@ export async function previewTick(d: PreviewDeps): Promise<void> {
   const want: [App, OpenPr][] = [];
   for (const app of d.apps().filter((a) => eligible(d, a))) {
     let prs: OpenPr[];
+    if (!d.url(app)) {
+      // No URL right now (the tailnet node not up yet at boot, or tailscale flapping) is not "no previews": keep what it has.
+      for (const r of d.store.previews()) if (r.app === app.name) keep.add(r.name);
+      continue;
+    }
     try {
       prs = await d.github.openPrs(app.repo);
     } catch (e) {
