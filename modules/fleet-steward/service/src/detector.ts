@@ -985,13 +985,13 @@ export async function staleFollowups(d: { kernel: KernelClient; kv: Pick<Kv, "ge
 }
 
 /** The owner-triage recheck's bounds (skill owner-triage, "The recheck pass"): each run takes this many open owner tasks, each untouched this long. */
-export const RECHECK = { batch: 20, untouchedMs: 2 * DAY_MS, pages: 20 } as const;
+export const RECHECK = { batch: 20, untouchedMs: 2 * DAY_MS, pages: 20, prReadsMs: 90_000 } as const;
 const RECHECKED = "owner_rechecked";
 /** Labels that are not an ask to recheck: reports, the brief, chats, settings changes and recurring definitions. */
 const NOT_ASKS = new Set(["report", "daily-brief", "chat", "settings-change", "recurring"]);
 /** A GitHub PR the task links, anywhere in its title or description. */
 const PR_LINK = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/g;
-/** The task's `PR:` line: its ask is to review, approve or merge that one PR (skill triage-slack), so the merge finishes it. */
+/** The `PR:` line an agent files on a task whose ask is to review, approve or merge that one PR (skill triage-slack): the merge finishes it. */
 const PR_LINE = /^PR:\s*https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/m;
 
 /**
@@ -1017,9 +1017,10 @@ async function prState(kernel: KernelClient, repo: string, number: number) {
 
 /**
  * The recheck batch (`owner_tasks_recheck`): up to 20 open owner tasks untouched for 48 hours, least recently checked first,
- * stamped as checked now. Each carries the PRs it links with their state; `close` is set when the PR on its `PR:` line merged
- * after the task was last reopened (or ever, when it never was): that merge finishes it, and the Steward closes it with
- * `task_finish` citing it. Any other PR is evidence for the Steward to judge.
+ * stamped as checked now. Each carries the PRs it links with their state; `close` is set when the PR on the `PR:` line an
+ * agent filed merged after the task was last reopened (or ever, when it never was, as the kernel's state for that task says):
+ * that merge finishes it, and the Steward closes it with `task_finish` citing it. Any other PR is evidence for the Steward to
+ * judge. PR reads share one deadline: a slow code host leaves the rest `unknown`, never the slice lost.
  */
 export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get" | "set">; now?: () => number }) {
   const t = (d.now ?? (() => Date.now()))();
@@ -1042,20 +1043,22 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
   // Each task's last reopen (task_get's `reopened_at`): without it no merge is decisive, as it may predate the owner's reopen.
   const states = picked.length ? ((await d.kernel.call("GET", `/v1/tasks/state?ids=${picked.map((i) => i.id).join(",")}`).catch(() => undefined))?.tasks as { task: string; reopened_at?: string }[] | undefined) : [];
   const tasks = [];
+  const deadline = Date.now() + RECHECK.prReadsMs;
   for (const i of picked) {
     const full = (await d.kernel.read(`/api/issues/${encodeURIComponent(i.id)}`).catch(() => i)) as IssueRow & { description?: string | null };
     // The `PR:` line's PR first, then the other links: three PR reads a task at most.
     const line = PR_LINE.exec(full.description ?? "");
     const links = [...(line ? [line] : []), ...`${full.title ?? ""}\n${full.description ?? ""}`.matchAll(PR_LINK)];
     const refs = [...new Map(links.map((m) => [`${m[1]}/${m[2]}#${m[3]}`.toLowerCase(), m])).values()].slice(0, 3);
-    const reopened = states?.find((s) => s.task === i.id)?.reopened_at;
+    const state = states?.find((s) => s.task === i.id);
+    const reopened = state?.reopened_at;
     const prs = [];
     for (const m of refs) {
-      const s = await prState(d.kernel, `${m[1]}/${m[2]}`, Number(m[3]));
+      const s = Date.now() < deadline ? await prState(d.kernel, `${m[1]}/${m[2]}`, Number(m[3])) : undefined;
       prs.push({ pr: `https://github.com/${m[1]}/${m[2]}/pull/${m[3]}`, ...(s ?? { state: "unknown" }) });
     }
-    const own = line ? prs.find((p) => p.pr === `https://github.com/${line[1]}/${line[2]}/pull/${line[3]}`) : undefined;
-    const merged = states && own && "merged_at" in own && own.merged_at && (!reopened || Date.parse(String(own.merged_at)) > Date.parse(reopened)) ? own : undefined;
+    const own = line && i.createdByAgentId ? prs.find((p) => p.pr === `https://github.com/${line[1]}/${line[2]}/pull/${line[3]}`) : undefined;
+    const merged = state && own && "merged_at" in own && own.merged_at && (!reopened || Date.parse(String(own.merged_at)) > Date.parse(reopened)) ? own : undefined;
     tasks.push({
       task: i.identifier ?? i.id, title: String(i.title ?? "").slice(0, 120), status: i.status,
       idle_days: Math.floor(age(i.updatedAt, t) / DAY_MS), filed_by: i.createdByAgentId ? "agent" : "user",

@@ -83,8 +83,8 @@ On the "Owner tasks: re-triage" run, every 6 hours, call `owner_tasks_recheck` o
 20 of the owner's open tasks untouched for 48 hours, least recently checked first, and marks them checked so the next run
 takes the next slice. For each task:
 
-1. A row with `close`: the PR on its `PR:` line merged after any reopen, which finishes it. `task_finish` it citing that
-   line.
+1. A row with `close`: the PR its filer put on its `PR:` line (an ask to review, approve or merge that PR) merged after
+   any reopen. `task_get` it; still open and not reopened since, `task_finish` it citing that line.
 2. Otherwise `task_get` and `task_comments`, then read its source (the `Source:` link or marker) and, where it points
    elsewhere, the related sources you can read: the conversation's later messages, the email thread, the calendar event,
    a linked issue or PR (`prs` gives each PR's state). Close it on evidence, cancel it when withdrawn or a duplicate, or

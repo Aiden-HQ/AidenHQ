@@ -665,7 +665,7 @@ test("the evidence scorecard reads the job ledger after the closed set, and says
 // reopened task re-closed on the same old evidence would undo the owner's tap. Each run takes the next slice of the backlog.
 test("the owner-task recheck rotates through the backlog and never offers a merge older than the owner's reopen", async () => {
   const pr = (n) => `Ask\n\nPR: https://github.com/acme/app/pull/${n}`;
-  const owned = (id, h, description = "Ask") => ({ id, identifier: `WOR-${id}`, title: `Task ${id}`, status: "todo", assigneeUserId: "u1", assigneeAgentId: null, updatedAt: ago(h), description });
+  const owned = (id, h, description = "Ask") => ({ id, identifier: `WOR-${id}`, title: `Task ${id}`, status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", updatedAt: ago(h), description });
   const issues = [
     owned("1", 100, pr(1)), // merged after its reopen: decisive
     owned("2", 90, pr(2)), // merged before its reopen: judgment only
