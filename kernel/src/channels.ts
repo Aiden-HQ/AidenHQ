@@ -78,7 +78,7 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
   const running = new Map<string, Promise<unknown>>();
   const once = async <T>(channel: string, key: string, fn: () => Promise<T>): Promise<T> => {
     const id = `${channel}\n${key}`;
-    const kept = db.prepare("SELECT result FROM channel_once WHERE channel = ? AND key = ?").get(channel, key) as { result: string } | undefined;
+    const kept = db.prepare("SELECT result FROM channel_once WHERE channel = ? AND key = ? AND at >= ?").get(channel, key, now() - ONCE_MS) as { result: string } | undefined;
     if (kept) return JSON.parse(kept.result) as T;
     const live = running.get(id);
     if (live) return live as Promise<T>;
