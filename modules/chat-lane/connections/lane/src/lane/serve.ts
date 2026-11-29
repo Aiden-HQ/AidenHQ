@@ -56,10 +56,12 @@ export function startLaneTelegram(o: { lane: Lane; agents: () => Record<string, 
   const polling = new Set<string>();
   const poll = async (key: string, token: string) => {
     const still = () => o.agents()[key]?.telegramToken === token;
+    const botId = token.split(":")[0]; // an offset belongs to the bot that issued it: a new token starts from zero
+    const offsetKey = `lane_tg_offset:${key}:${botId}`;
     o.log.info({ agent: key }, "lane telegram polling started");
     while (still()) {
       try {
-        const offset = Number(o.getKv(`lane_tg_offset:${key}`) ?? 0);
+        const offset = Number(o.getKv(offsetKey) ?? 0);
         const q = new URLSearchParams({ timeout: "30", offset: String(offset), allowed_updates: '["message"]' });
         const res = await fetch(`https://api.telegram.org/bot${token}/getUpdates?${q}`, { signal: AbortSignal.timeout(45_000) });
         const data = (await res.json()) as { ok?: boolean; result?: { update_id: number }[] };
@@ -67,8 +69,8 @@ export function startLaneTelegram(o: { lane: Lane; agents: () => Record<string, 
         // The offset moves past a message only once it is on the chat task (posted once per update id), so none is lost.
         for (const u of data.result ?? []) {
           const m = ownerText(u, o.ownerChatId());
-          if (m) await o.lane.heard(key, `tg-${key}-${u.update_id}`, m, "telegram");
-          o.setKv(`lane_tg_offset:${key}`, String(u.update_id + 1));
+          if (m) await o.lane.heard(key, `tg-${key}-${botId}-${u.update_id}`, m, "telegram");
+          o.setKv(offsetKey, String(u.update_id + 1));
         }
       } catch (err) {
         o.log.warn({ agent: key, err: String(err).replace(token, "***") }, "lane telegram poll failed; retrying");
@@ -94,7 +96,7 @@ export interface WakeDeps {
   lane: Lane;
   agents: () => Record<string, LaneAgent>;
   /** A wake for the task's agent in the kernel's wake inbox (POST /v1/wakes, keyed by the wake's id so it is filed once). */
-  wakeTask: (id: number, task: string, note: string) => Promise<void>;
+  wakeTask: (id: number, task: string, note: string, at?: number, agent?: string) => Promise<void>;
   /** Whether that task is done, cancelled or has no assignee (the kernel files wakes for an assignee only): a wake left on finished work is dropped, never posted back onto it. */
   taskIsClosed: (task: string) => Promise<boolean>;
   log: Log;
@@ -109,18 +111,31 @@ export async function wakePass(o: WakeDeps): Promise<void> {
   for (const w of o.store.takeDue()) {
     try {
       if (w.chat && o.agents()[w.agent])
-        void o.lane.wake(w.agent, w.note).catch((e: Error) => {
-          o.store.unfire(w.id); // nothing reached the chat (the post failed): due again next pass
-          o.log.warn({ wake: w.id, err: e.message }, "chat wake failed; retried next pass");
-        });
-      else if (!w.task) o.log.warn({ wake: w.id, agent: w.agent }, "wake had nowhere to go");
-      else if (await o.taskIsClosed(w.task)) o.log.info({ wake: w.id, agent: w.agent, task: w.task }, "wake dropped: its task is done or cancelled");
-      else await o.wakeTask(w.id, w.task, w.note);
+        void o.lane.wake(w.agent, w.note).then(
+          () => o.store.wakeDone(w.id), // taken-but-not-done wakes are due again after a restart
+          (e: Error) => {
+            o.store.unfire(w.id); // nothing reached the chat (the post failed): due again next pass
+            o.log.warn({ wake: w.id, err: e.message }, "chat wake failed; retried next pass");
+          },
+        );
+      else if (!w.task) {
+        o.store.wakeDone(w.id);
+        o.log.warn({ wake: w.id, agent: w.agent }, "wake had nowhere to go");
+      } else if (await o.taskIsClosed(w.task)) {
+        o.store.wakeDone(w.id);
+        o.log.info({ wake: w.id, agent: w.agent, task: w.task }, "wake dropped: its task is done or cancelled");
+      } else {
+        await o.wakeTask(w.id, w.task, w.note, undefined, w.caller ?? undefined);
+        o.store.wakeDone(w.id);
+      }
     } catch (e) {
       // Not delivered: due again next pass (the kernel files a wake once per id), unless its task is gone (404).
-      const gone = (e as { status?: number }).status === 404;
-      if (!gone) o.store.unfire(w.id);
-      o.log.warn({ wake: w.id, err: (e as Error).message }, gone ? "wake dropped: its task is gone" : "wake failed; retried next pass");
+      // 404: its task is gone; 400: the kernel refuses it for good (the caller isn't the task's assignee). Neither is retried.
+      const status = (e as { status?: number }).status;
+      const permanent = status === 404 || status === 400;
+      if (permanent) o.store.wakeDone(w.id);
+      else o.store.unfire(w.id);
+      o.log.warn({ wake: w.id, err: (e as Error).message }, permanent ? "wake dropped: the kernel refused it for good" : "wake failed; retried next pass");
     }
   }
   await o.lane.tick().catch((e: Error) => o.log.warn({ err: e.message }, "lane owed pass failed"));

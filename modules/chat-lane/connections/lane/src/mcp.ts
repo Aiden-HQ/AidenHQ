@@ -22,8 +22,8 @@ export interface LaneTools {
   agents: () => Record<string, LaneAgent>;
   timezone: string;
   taskIsClosed: (task: string) => Promise<boolean>;
-  /** Files a task wake in the kernel now, due at `at`, so the task's state sees it before it is due (the kernel refuses it unless `agent` is the assignee); never rejects. */
-  fileWake: (id: number, task: string, note: string, at: number, agent: string) => Promise<void>;
+  /** Files a task wake in the kernel now, due at `at`, so the task's state sees it before it is due (the kernel refuses it unless `agent` is the assignee); never rejects; resolves to the refusal when the kernel refuses it for good. */
+  fileWake: (id: number, task: string, note: string, at: number, agent: string) => Promise<string | undefined>;
 }
 export const MAX_WAKES = 50;
 
@@ -81,8 +81,14 @@ export function buildServer(lane: LaneTools, caller?: Caller): McpServer {
             pending: pending.length,
             wakes: pending.map((w) => ({ task: w.task, chat: Boolean(w.chat), due_local: `${localStamp(lane.timezone, w.due_at)} (${lane.timezone})` })),
           });
-        const id = lane.store.addWake(owner, due, a.note, Boolean(a.chat), a.task ?? null);
-        if (a.task) await lane.fileWake(id, a.task, a.note, Math.max(due, Date.now()), caller.id); // a time up to a minute past is filed as now
+        const id = lane.store.addWake(owner, due, a.note, Boolean(a.chat), a.task ?? null, Date.now(), caller.id);
+        if (a.task) {
+          const refused = await lane.fileWake(id, a.task, a.note, Math.max(due, Date.now()), caller.id); // a time up to a minute past is filed as now
+          if (refused) {
+            lane.store.dropWake(id);
+            return json({ ok: false, reason: `the kernel refused the wake: ${refused}` });
+          }
+        }
         return json({ ok: true, id, due_local: `${localStamp(lane.timezone, due)} (${lane.timezone})` });
       });
     },

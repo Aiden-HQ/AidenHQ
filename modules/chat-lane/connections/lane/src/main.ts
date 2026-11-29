@@ -71,8 +71,15 @@ const taskIsClosed = async (task: string): Promise<boolean> => {
 };
 const wakeTask = async (id: number, task: string, note: string, at?: number, agent?: string) => void (await kernel("POST", "/v1/wakes", { task, cause: note, id: `lane-${id}`, at, agent }));
 // A task wake is filed in the kernel when set (so its task state sees it); if that fails, the ticker files it when due.
+// A 400 is the kernel's refusal (the caller isn't the task's assignee): returned, so wake_at says so and drops the wake.
 const fileWake = (id: number, task: string, note: string, at: number, agent: string) =>
-  wakeTask(id, task, note, at, agent).catch((e: Error) => log.warn({ wake: id, task, err: e.message }, "wake not filed in the kernel yet; the ticker files it when due"));
+  wakeTask(id, task, note, at, agent).then(
+    () => undefined,
+    (e: Error & { status?: number }) => {
+      if (e.status === 400) return e.message;
+      log.warn({ wake: id, task, err: e.message }, "wake not filed in the kernel yet; the ticker files it when due");
+    },
+  );
 const laneTools = { store, lane, agents, timezone: process.env.OWNER_TIMEZONE || "UTC", taskIsClosed, fileWake };
 
 function authorized(req: IncomingMessage): boolean {

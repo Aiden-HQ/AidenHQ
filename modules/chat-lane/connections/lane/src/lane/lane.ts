@@ -88,7 +88,7 @@ export function makeLane(d: LaneDeps) {
   const now = d.now ?? Date.now;
   const running = new Map<string, Promise<void>>();
   const again = new Set<string>();
-  const wakes = new Map<string, string[]>();
+  const wakes = new Map<string, { note: string; done: () => void; fail: (e: Error) => void }[]>();
   const paused = new Map<string, number>();
   let active = 0;
   const waiting: (() => void)[] = [];
@@ -249,9 +249,13 @@ export function makeLane(d: LaneDeps) {
       if (c) d.store.settle(c.id, now());
       else if (wake === undefined) d.store.settleAsk(agent.key, ask, now()); // a failed try of this ask left a continuation owed: this answer is it
       if (tasked) d.store.owe(agent.key, "task", ask, now() + TASK_GRACE_MS, now());
-      else if (!c && promise && (await deferred(agent, ask, r.text))) {
-        d.store.owe(agent.key, "continue", ask, now(), now(), answered);
-        d.log.info({ agent: agent.key }, "lane reply only promised; continuing");
+      else if (!c && promise) {
+        // Owed before the judge runs (a restart in its few seconds keeps it), held a retry period out; the verdict releases or settles it.
+        const owedId = d.store.owe(agent.key, "continue", ask, now() + RETRY_MS, now(), answered);
+        if (await deferred(agent, ask, r.text)) {
+          d.store.retryAt(owedId, now());
+          d.log.info({ agent: agent.key }, "lane reply only promised; continuing");
+        } else d.store.settle(owedId, now());
       }
     } catch (e) {
       clearTimeout(ack);
@@ -271,10 +275,22 @@ export function makeLane(d: LaneDeps) {
         d.log.warn({ agent: agent.key, kind: e.kind }, "lane turn interrupted by the plan");
         return;
       }
+      if (tasked) {
+        // The background task is filed: re-running the ask would file it again, so the stall notice tracks it and the owner is told so.
+        if (c) d.store.settle(c.id, now());
+        else if (wake === undefined) d.store.settleAsk(agent.key, ask, now());
+        d.store.owe(agent.key, "task", ask, now() + TASK_GRACE_MS, now());
+        if (!first) d.store.firstSent(turnId, now());
+        first = true;
+        await send(agent, `t${turnId}`, ACK, telegram, answered);
+        d.log.warn({ agent: agent.key, err: msg }, "lane turn failed after its task was filed");
+        return;
+      }
       if (c) return await failed(agent, c, msg.slice(0, 160));
       if (!first) d.store.firstSent(turnId, now());
       first = true;
-      const owed = wake === undefined && !d.store.owesContinue(agent.key);
+      // A wake_at the turn already set would be set again by a rerun: the ask is not owed then, like a wake.
+      const owed = wake === undefined && !woke && !d.store.owesContinue(agent.key);
       if (owed) d.store.owe(agent.key, "continue", ask, now() + RETRY_MS, now(), answered); // before the notice: a notice that can't be sent still leaves the retry
       // A failed turn says so (the owner is never left in silence) but is not the answer: the ask stays owed and the lane
       // retries it after the pause, and only a turn that produces the answer settles it. A wake is not owed again.
@@ -303,10 +319,19 @@ export function makeLane(d: LaneDeps) {
         try {
           const a = d.agents()[k] ?? agent;
           await turn(a);
-          for (let w = wakes.get(k)?.shift(); w !== undefined; w = wakes.get(k)?.shift()) await turn(a, { wake: w });
+          for (let w = wakes.get(k)?.shift(); w !== undefined; w = wakes.get(k)?.shift()) {
+            try {
+              await turn(a, { wake: w.note });
+              w.done(); // this wake ran: a later turn's failure in this run is not its
+            } catch (e) {
+              w.fail(e as Error);
+              throw e;
+            }
+          }
           for (let c = d.store.dueIn(k, now()); c && !again.has(k); c = d.store.dueIn(k, now())) await turn(a, { c });
         } catch (e) {
           paused.set(k, now() + PAUSE_MS);
+          for (const w of wakes.get(k)?.splice(0) ?? []) w.fail(e as Error); // not run: handed back to the caller's retry
           throw e;
         } finally {
           free();
@@ -336,14 +361,10 @@ export function makeLane(d: LaneDeps) {
     wake(agentKey: string, note: string): Promise<void> {
       const agent = d.agents()[agentKey];
       if (!agent) return Promise.reject(new Error(`${agentKey} has no fast lane`));
-      wakes.set(agentKey, [...(wakes.get(agentKey) ?? []), note]);
-      // A rejection hands the wake back to the caller's retry, so it leaves this queue (else the retry would queue it twice).
-      return schedule(agent).catch((e) => {
-        const q = wakes.get(agentKey);
-        const i = q?.indexOf(note) ?? -1;
-        if (q && i >= 0) q.splice(i, 1);
-        throw e;
-      });
+      // Settles with this wake's own turn: a later turn of the same run that fails does not hand it back to a retry.
+      const ran = new Promise<void>((done, fail) => wakes.set(agentKey, [...(wakes.get(agentKey) ?? []), { note, done, fail }]));
+      void schedule(agent).catch(() => {}); // the failure reaches each queued wake through fail()
+      return ran;
     },
     /** A background run's follow-up (chat_send): posted as the agent in its chat, never starting a turn. */
     async followUp(agentKey: string, text: string): Promise<void> {

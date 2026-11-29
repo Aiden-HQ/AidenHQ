@@ -12,13 +12,13 @@ const aria: LaneAgent = { key: "aria", id: "ag-aria", name: "Aria", chatTask: "i
 
 async function server(closed: Set<string>, { slow = false }: { slow?: boolean } = {}) {
   const laneStore = openLaneStore(":memory:");
-  const lane = { followUp: vi.fn(async () => {}), wake: vi.fn(async () => {}), tick: vi.fn(async () => {}), resume: vi.fn(async () => {}) } as unknown as Lane;
+  const lane = { followUp: vi.fn(async () => undefined), wake: vi.fn(async () => {}), tick: vi.fn(async () => {}), resume: vi.fn(async () => {}) } as unknown as Lane;
   // `slow` holds each kernel answer open, so concurrent calls would all read the cap before any of them inserted.
   const taskIsClosed = async (task: string) => {
     if (slow) await new Promise((r) => setTimeout(r, 5));
     return closed.has(task);
   };
-  const fileWake = vi.fn(async () => {});
+  const fileWake = vi.fn(async () => undefined);
   const s = buildServer({ store: laneStore, lane, agents: () => ({ aria }), timezone: "UTC", taskIsClosed, fileWake }, { id: "ag-aria", name: "Aria", key: "aria" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await s.connect(a);
