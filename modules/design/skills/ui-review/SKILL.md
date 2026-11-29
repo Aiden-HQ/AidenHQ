@@ -74,6 +74,14 @@ After the capture (and the route check on a local build), work the app's flows l
 
 A bug reaches the report only through `ui-review repro`, which replays it twice in fresh browsers; report what `report.json`'s `bugs` holds, nothing else. `references/clicking-and-bugs.md` has the steps and the PR base check.
 
+## Blockers a capture proves
+
+A Clarity floor miss (the floors are `review-checklist.md`'s "Blocking" list) is a blocker on the capture itself, with no
+`ui-review repro`: a second filled primary action, a next step that lost its only one, a contrast miss on text or a control
+the PR introduced, a rename into internal jargon. Confirm it on the head's capture and the base's (`--baseline`), keep it
+only when the PR introduced it, and report it under "Blocking" by its floor's name with the screenshot (page, width, theme).
+Every other bug still needs the repro above.
+
 ## References
 
 `ui-review refs /opt/aidenhq/ui-review/refs/references.json --out review/refs` measures the best products' pages of each
@@ -106,7 +114,8 @@ the before|after pairs and each fix's diff with `ui-review put --run <run> <file
 `design_evidence_put` itself, 8 MB per call, a recording alone), then `design_run_finish { run, report }`. All three write
 only into the design module's own store.
 
-Then one comment on your task (`task_comment`, then `task_finish`): the improvements ranked, each with where, what is weak,
+Then one comment on your task (`task_comment`, then `task_finish`): the blockers first (each by its floor's name with its
+screenshot), then the improvements ranked, each with where, what is weak,
 the change, why, what the best product does and, for a fixed one, its before|after image attached with `task_file_upload`
 (`base64 -w0 <file>` as `data`, `type: "image/png"`) and the diff in words; then the bugs the checks confirmed (each with its
 capture and the fix); then a short list of cold-page notes for a PR. For a PR on GitHub also post one PR comment with the headline

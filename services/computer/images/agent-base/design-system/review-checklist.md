@@ -34,8 +34,10 @@ A PR that breaks one of these, where its base held it, is blocked.
 - [ ] The guidelines' Clarity floors hold on the changed pages: recognisable plain words (an action or heading the PR
       renames into internal jargon blocks; other copy stays a note); text at WCAG AA and icons, control borders and
       focus rings at 3:1 in light and dark (a colour-contrast finding from axe on text or a control the PR
-      introduced blocks); at most one filled primary action per view, visible without hover; no fact said twice on a
-      screen, and raw ids or hashes out of prose.
+      introduced blocks); a view with a next step keeps one filled primary action for it, visible without hover and
+      disabled until it can run, and a view with nothing to do has none (a next step whose only filled action the PR
+      turned quiet blocks as well as a second one added); no fact said twice on a screen, and raw ids or hashes out of
+      prose.
 - [ ] With a mockup the task names as its spec, the build matches it at a glance side by side: its sections, states
       and views, and its look (theme colours, type scale, density, depth, and the interactions it lists). Pixel-level
       nudges and differences that come from the real data are notes.
