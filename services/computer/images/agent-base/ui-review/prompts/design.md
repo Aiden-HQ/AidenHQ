@@ -12,7 +12,8 @@ Work like this:
    makes that obvious.
 2. Compare it with the reference pages: what would make this page as polished and clear as they are? Name the concrete
    difference (a value, a layout, a hierarchy), never a general quality.
-3. Check the page against each rule. A rule applies only when you can point to the failure on a capture.
+3. Check the page against each rule, the brand's Clarity floors (AA contrast, one visible primary action, low noise, plain
+   words) included when it carries them. A rule applies only when you can point to the failure on a capture.
 4. Check the measured table for things the eye misses: off-scale spacing, near-miss alignments, a stray type size, a
    third accent colour, low contrast. Use a measured value when you cite one.
 5. Write up to 9 improvements, the most valuable first. Each one is a change a developer can make without asking you

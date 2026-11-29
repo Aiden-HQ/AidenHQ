@@ -43,7 +43,7 @@ state folder on every start:
 | What | Result |
 | --- | --- |
 | `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `XDG_DATA_HOME` (session database `opencode/opencode.db`), `OPENCODE_SERVER_PASSWORD`, `OPENCODE_DISABLE_MODELS_FETCH`, `OPENCODE_DISABLE_AUTOUPDATE` | exist and behave as used here |
-| Provider package | `@ai-sdk/openai-compatible` is bundled in the binary: nothing installed |
+| Provider package | `@ai-sdk/openai-compatible` (chat/completions) and `@ai-sdk/openai` (Responses) are bundled in the binary: nothing installed. The job spec's `model.api` picks one: `chat` when the active provider serves chat/completions (OpenRouter), `responses` otherwise (a ChatGPT plan) |
 | Plugins | `plugin: ["/abs/path/to/node_modules/<name>"]` loads with no network and no cache. A bare `name@version` would be installed from npm at start, so the engine always passes the installed path |
 | Config dir with only `skills/` | no dependency install and no warning offline (a `package.json` there triggers an npm install of `@opencode-ai/plugin`, so the engine never writes one) |
 | Skills | `<config dir>/skills/<name>/SKILL.md` are listed by `GET /skill` and shown to the model |

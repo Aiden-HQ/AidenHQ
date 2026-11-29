@@ -72,6 +72,8 @@ export function TeammateSetup({ row, name, nameStep, onDone, onSignIn }: { row: 
   const [mods, setMods] = useState<ModuleRow[]>([]);
   const [filed, setFiled] = useState<FiledChange | undefined>();
   const [flows, setFlows] = useState<SetupFlowView[] | null>(null);
+  const flowsRead = useRef(false);
+  flowsRead.current = flows !== null;
   const [trial, setTrial] = useState<TrialView | null>(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -129,8 +131,23 @@ export function TeammateSetup({ row, name, nameStep, onDone, onSignIn }: { row: 
   }, [applied, mod, mods, waiting, stopped, refused, row.id, row.requires, retry, readModule, fail]);
 
   // Once on: the setup flows its modules still need. One the owner skipped (dismissed) is left for later.
-  const readFlows = useCallback(() => api.setupFlows().then((r) => setFlows(r.flows), fail), [fail]);
-  useEffect(() => void (applied && readFlows()), [applied, readFlows]);
+  // A failed read's message is dropped when a later read lands, and only that message (other setup errors stay).
+  const flowsError = useRef("");
+  const readFlows = useCallback(
+    () =>
+      api.setupFlows().then(
+        (r) => (setFlows(r.flows), flowsError.current && (setError((cur) => (cur === flowsError.current ? "" : cur)), (flowsError.current = ""))),
+        (e) => (e instanceof SignInRequired || (flowsError.current = (e as Error).message), fail(e)),
+      ),
+    [fail],
+  );
+  useEffect(() => {
+    if (!applied) return;
+    void readFlows();
+    // A failed read is tried again, so the setup goes on by itself once the board answers.
+    const t = setInterval(() => document.visibilityState === "visible" && !flowsRead.current && void readFlows(), 5000);
+    return () => clearInterval(t);
+  }, [applied, readFlows]);
   // Which flows it needs, read again once its module is on: a module that was off publishes no flow, so the row listed none.
   const [conns, setConns] = useState<string[] | null>(row.onTeam ? row.connections : null);
   useEffect(() => {

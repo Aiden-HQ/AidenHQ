@@ -63,7 +63,8 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
     billing: "plan",
     // The preview rejects max_output_tokens (STRIP above deletes it), so the gateway must reserve the model's whole output ceiling.
     boundsOutput: false,
-    engine: "codex-openrouter",
+    // A session takes live input on opencode over the Responses route; every other profile runs Codex.
+    engine: { default: "codex-openrouter", session: "opencode" },
     routes: ["responses"],
     concurrency: { max: 4, interactive: 1 },
     manageUrl: "https://chatgpt.com/#settings/Usage",
@@ -102,6 +103,18 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
       // An explicit system message is rejected; a developer message says the same.
       if (typeof b.input === "string") b.input = [{ role: "user", content: b.input }]; // the preview takes an input array only
       if (Array.isArray(b.input)) b.input = b.input.map((i) => (i && typeof i === "object" && (i as { role?: unknown }).role === "system" ? { ...i, role: "developer" } : i));
+      // The preview takes function tools grouped in namespaces or supplied through an `additional_tools` input item, never flat
+      // top-level `tools` (@ai-sdk/openai sends them flat; Codex groups them already). Only the function entries move, so a
+      // namespace or a hosted tool (web search) stays in `tools` where the preview accepts it. The item's tools join `tools`
+      // and keep their names, so the engine's calls still match; it goes first, available for the whole turn.
+      if (Array.isArray(b.tools) && Array.isArray(b.input) && b.input.length) {
+        const isFunction = (t: unknown) => Boolean(t) && typeof t === "object" && (t as { type?: unknown }).type === "function";
+        const functions = b.tools.filter(isFunction), rest = b.tools.filter((t) => !isFunction(t));
+        if (functions.length) {
+          b.input = [{ type: "additional_tools", role: "developer", tools: functions }, ...b.input];
+          if (rest.length) b.tools = rest; else delete b.tools;
+        }
+      }
       b.store = false;
       b.stream = true;
       return send("POST", "/responses", JSON.stringify(b), signal);

@@ -79,6 +79,10 @@ test("a schedule inside a chat message", () => {
   assert.equal(findSchedule("every other Monday at 9"), null, "never the shorter weekly schedule");
   assert.equal(findSchedule("every weekday at 8am and 8:05am"), null, "never the first time alone");
   assert.equal(findSchedule("every weekday at 8 and summarise my PRs")?.text, "every weekday at 8");
+  // "each" in a counted noun phrase is a count, not a cadence: no schedule from "each of the 3 open PRs".
+  assert.equal(findSchedule("Review each of the 3 open PRs."), null);
+  assert.equal(findSchedule("summarise each of the 2 reports"), null);
+  assert.equal(findSchedule("Review the PRs each day at 9am")?.text, "each day at 9am");
 });
 
 test("cron lines in words, including the ones the board's old cadences made", () => {

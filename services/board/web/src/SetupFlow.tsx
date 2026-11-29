@@ -306,7 +306,7 @@ function Choose({ flow, choose, picked, reload, fail }: { flow: SetupFlowView; c
       setBusy(false);
     }
   };
-  if (picked && !editing) {
+  if (picked && !waiting && !editing) {
     const was = choose.options.find((o) => o.value === choose.value);
     return (
       <div className="setup-actions setup-paired">

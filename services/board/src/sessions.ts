@@ -224,36 +224,40 @@ export function createTerminals(t: Terminals) {
       if (!hostOk(req)) throw new SessionError(403, "unknown host");
       if (!valid(m[2]!, m[1]!)) throw new SessionError(401, "this link has expired: open the session again");
       const l = need(), launcher = new URL(l.url);
-      const id = await lease(m[1]!);
-      const up: Socket = connect(Number(launcher.port || 80), launcher.hostname);
-      const fail = () => { socket.destroy(); up.destroy(); };
-      up.on("error", fail);
+      // Listening before the kernel lookup: Node hands the socket over without its error listener, and a reset during the wait would crash the board.
+      let up: Socket | undefined;
+      const fail = () => { socket.destroy(); up?.destroy(); };
       socket.on("error", fail);
+      socket.on("close", () => up?.destroy());
+      const id = await lease(m[1]!);
+      if (socket.destroyed) return;
+      const upstream: Socket = connect(Number(launcher.port || 80), launcher.hostname);
+      up = upstream;
+      upstream.on("error", fail);
       // Either side going away takes the other with it, also while the handshake is pending; a handshake that never answers ends.
-      up.on("close", () => socket.destroy());
-      socket.on("close", () => up.destroy());
+      upstream.on("close", () => socket.destroy());
       const shake = setTimeout(fail, 15_000);
-      up.on("close", () => clearTimeout(shake));
-      up.on("connect", () => {
+      upstream.on("close", () => clearTimeout(shake));
+      upstream.on("connect", () => {
         const headers = forward(req, l.key, launcher.host, true);
-        up.write([`${req.method} ${target(id, m, url.search)} HTTP/1.1`, ...Object.entries(headers).map(([k, v]) => `${k}: ${[v].flat().join(", ")}`), "", ""].join("\r\n"));
-        if (head.length) up.write(head);
+        upstream.write([`${req.method} ${target(id, m, url.search)} HTTP/1.1`, ...Object.entries(headers).map(([k, v]) => `${k}: ${[v].flat().join(", ")}`), "", ""].join("\r\n"));
+        if (head.length) upstream.write(head);
         // The 101 answer is read to its end and cut down to the handshake before it reaches the browser.
         let head101 = Buffer.alloc(0);
         const onData = (chunk: Buffer) => {
           head101 = Buffer.concat([head101, chunk]);
           const end = head101.indexOf("\r\n\r\n");
           if (end < 0) return head101.length > 16_384 ? fail() : undefined;
-          up.off("data", onData);
+          upstream.off("data", onData);
           clearTimeout(shake);
           const [status, ...lines] = head101.subarray(0, end).toString("latin1").split("\r\n");
           socket.write([status, ...lines.filter((l) => KEEP_UPGRADE.has(l.slice(0, l.indexOf(":")).toLowerCase())), "", ""].join("\r\n"));
           const rest = head101.subarray(end + 4);
           if (rest.length) socket.write(rest);
-          up.pipe(socket);
-          socket.pipe(up);
+          upstream.pipe(socket);
+          socket.pipe(upstream);
         };
-        up.on("data", onData);
+        upstream.on("data", onData);
       });
     },
   };

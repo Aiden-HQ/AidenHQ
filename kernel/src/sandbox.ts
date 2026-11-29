@@ -338,10 +338,12 @@ export interface Box { container: string; envFile: string; outDir: string; lease
  * read-only at /opt/aidenhq/engine. The model comes through the box gateway with the box's run token; its connections are in
  * its Codex home already (the launcher's). Only an engine that runs in a box (`box: true`) runs at all.
  */
-export function buildJob({ cfg, engine, worktree, jobDir, sessionId, prompt = "", job = {}, box, boxWrap, models = [], budgetUsd }: {
+export function buildJob({ cfg, engine, worktree, jobDir, sessionId, prompt = "", job = {}, box, boxWrap, models = [], budgetUsd, api }: {
   cfg: SandboxConfig; engine: Engine; worktree: string; jobDir: string; sessionId?: string; prompt?: string; job?: JobClaims; box: Box; boxWrap: string;
   /** The model ids the agent offers (its frozen authority's `models`). */
   models?: string[];
+  /** The gateway route the engine speaks (the frozen authority's `api`). */
+  api: "chat" | "responses";
   /** A metered job's budget (meter.ts): an engine that calls its vendor itself spends at most this. */
   budgetUsd?: number;
 }) {
@@ -350,7 +352,7 @@ export function buildJob({ cfg, engine, worktree, jobDir, sessionId, prompt = ""
   const spec = {
     contract: "engine@1", job: basename(jobDir), agent: job.agentId ?? "", task: job.issueId ?? "", prompt,
     ...(sessionId && SESSION.test(sessionId) ? { session: sessionId } : {}),
-    model: { base_url: `${cfg.boxGatewayUrl}/api/v1`, token_env: "AIDENHQ_RUN_TOKEN", id: engine.model ?? "", effort: engine.effort ?? "", models: [...models] },
+    model: { base_url: `${cfg.boxGatewayUrl}/api/v1`, token_env: "AIDENHQ_RUN_TOKEN", id: engine.model ?? "", effort: engine.effort ?? "", models: [...models], api },
     mcp: box.servers ?? [], env: [], limits: { timeout_s: (cfg.timeout_minutes ?? 60) * 60 }, web: !observes(engine), // no web search when its agent turns it off
     ...(box.stateIn ? { state: box.stateIn } : {}),
     ...(box.tools ? { tools: box.tools } : {}),

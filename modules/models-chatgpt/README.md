@@ -10,6 +10,8 @@ cloud server it is personal use of your own plan.
   can't load on the server: paste that address into the board and the server finishes the sign-in.
 - Only `POST /v1/responses` (`store:false`, `stream:true`, finished at `response.completed`). Fields the preview rejects
   (`max_output_tokens` and others) are removed. No chat completions, Anthropic messages or embeddings on this provider.
+- Sessions take live input here: a session job runs on opencode (the adapter's `session` engine) over the Responses route, while
+  every other profile runs Codex. The session offers only the models this list shows.
 - The model list is your account's (`GET /v1/models`, `visibility: "list"`). Suggested picks: default and checker
   `gpt-6-luna` (the largest 5-hour allowance on Plus and Business), default the newest Sol on Pro, advisor the newest Sol.
 - Plan limits: a limit stop pauses inference once and tells you (with a link to ChatGPT's usage page); an ended login asks

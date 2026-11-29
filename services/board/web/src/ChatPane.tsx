@@ -42,6 +42,8 @@ function usePoll(load: () => Promise<unknown>, fast: boolean, idleMs: number) {
 
 interface Pending {
   id: number;
+  /** The browser's id for this send: a retry (or a recovered one) sends it again so the board stores it once. */
+  sendId: string;
   text: string;
   files: string[];
   state: "sending" | "sent" | "failed";
@@ -74,6 +76,35 @@ function inTurn(ref: string, run: () => Promise<void>): Promise<void> {
 }
 const subscribeOutbox =(l: () => void) => (outbox.listeners.add(l), () => void outbox.listeners.delete(l));
 const useOutbox = (ref: string) => useSyncExternalStore(subscribeOutbox, () => outbox.byChat.get(ref) ?? NOTHING_PENDING);
+
+/**
+ * Words on their way are also kept in this browser until the send is confirmed, so a reload, a closed tab or a sleeping laptop
+ * mid-send doesn't lose them: the next time the chat opens each comes back as its own message with its send ID and a Retry, so
+ * retrying it stores the first copy rather than posting a second (files can't be kept). `liveSends` are this page's own sends,
+ * still tracked by the outbox: those are never restored.
+ */
+const liveSends = new Set<string>();
+const draftKeyOf = (chatId: string) => `draft:${chatId}`;
+function unsentEdit(draftKey: string, fn: (m: Record<string, string>) => Record<string, string>): Record<string, string> {
+  try {
+    const k = `${draftKey}:unsent`;
+    const next = fn(JSON.parse(localStorage.getItem(k) ?? "{}") as Record<string, string>);
+    if (Object.keys(next).length) localStorage.setItem(k, JSON.stringify(next));
+    else localStorage.removeItem(k);
+    return next;
+  } catch {
+    return {};
+  }
+}
+/** The sends whose page went away before they were confirmed, each with its own id and words (the oldest first). */
+const lostSends = (draftKey: string): [string, string][] => {
+  try {
+    const m = JSON.parse(localStorage.getItem(`${draftKey}:unsent`) ?? "{}") as Record<string, string>;
+    return Object.entries(m).filter(([id]) => !liveSends.has(id));
+  } catch {
+    return [];
+  }
+};
 
 type Ask = ChatDetail["asks"][number];
 type Item = { at: string; key: string } & ({ type: "message"; m: ChatMessage } | { type: "approval"; a: Approval } | { type: "ask"; q: Ask });
@@ -144,25 +175,59 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
    * The message shows at once (pending), the box is free for the next one straight away, and the send runs on its own:
    * a failure stays on the message with Retry, even after a switch to another chat and back.
    */
+  // A send whose page went away mid-flight: kept as the message it was, with its own id, so its Retry asks the board to store that
+  // one again (the server skips an already stored send) instead of posting a second. Run once per chat on opening.
+  useEffect(() => {
+    if (!chat) return;
+    const dk = draftKeyOf(chat.id);
+    for (const [sendId, text] of lostSends(dk)) {
+      liveSends.add(sendId);
+      const id = Date.now() + Math.random();
+      // Its stored copy stays until the send is confirmed, so closing the page again before a retry (or after a failed one) still recovers it.
+      setOutbox(refId, (p) => (p.some((x) => x.sendId === sendId) ? p : [...p, { id, sendId, text, files: [], state: "failed", error: "Not confirmed before the page closed", queued: false, retry: () => void inTurn(refId, () => attemptRecovered(sendId, text)) }]));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat?.id, refId]);
+
+  /** Send a recovered message again under its original id: the board posts it only if its first attempt wasn't stored. */
+  async function attemptRecovered(sendId: string, text: string) {
+    setOutbox(refId, (p) => p.map((x) => (x.sendId === sendId ? { ...x, state: "sending", error: undefined } : x)));
+    try {
+      const view = await api.comment(refId, text, false, true, sendId);
+      liveSends.delete(sendId);
+      // Confirmed: its stored copy is no longer needed.
+      if (chat) unsentEdit(draftKeyOf(chat.id), (m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== sendId)));
+      if (view.movedTo) (toast(`Sent to ${view.movedTo}`), setOutbox(refId, (p) => p.filter((x) => x.sendId !== sendId)));
+      else setOutbox(refId, (p) => p.map((x) => (x.sendId === sendId ? { ...x, text, state: "sent" } : x)));
+      await Promise.all([loadCached(chatQuery(refId).key, chatQuery(refId).fetch, false, true), reloadList()]).catch(() => {});
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      setOutbox(refId, (p) => p.map((x) => (x.sendId === sendId ? { ...x, state: "failed", error: (e as Error).message } : x)));
+    }
+  }
+
   async function send(text: string, files: File[], answer = false) {
     if (!answer && intercept && (await intercept(text, files))) return;
     const id = Date.now() + Math.random();
     const queued = live;
     const q = chatQuery(refId);
+    const sendId = String(id);
+    const dk = chat ? draftKeyOf(chat.id) : undefined;
+    // The body that gets posted, computed before anything is awaited: a recovery stored before the page went away must carry the
+    // same words (with its attachment names) so the server's exact-body check recognises the post it may already have made.
+    const body = !text.trim() ? "" : files.length ? `${text.trimEnd()}\n\nAttached: ${files.map((f) => `\`${f.name.replace(/`/g, "")}\``).join(", ")}` : text;
+    const settled = () => (liveSends.delete(sendId), dk && unsentEdit(dk, (m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== sendId))));
     const attempt = async () => {
       setOutbox(refId, (p) => p.map((x) => (x.id === id ? { ...x, state: "sending", error: undefined } : x)));
       try {
-        const names: string[] = [];
-        for (const f of files) {
-          await api.attach(refId, f);
-          names.push(f.name);
-        }
-        if (text.trim()) {
-          const body = names.length ? `${text.trimEnd()}\n\nAttached: ${names.map((n) => `\`${n.replace(/`/g, "")}\``).join(", ")}` : text;
-          const view = await api.comment(refId, body, answer, true);
-          if (view.movedTo) toast(`Sent to ${view.movedTo}`);
-          setOutbox(refId, (p) => p.map((x) => (x.id === id ? { ...x, text: body, state: "sent" } : x)));
-        } else setOutbox(refId, (p) => p.filter((x) => x.id !== id));
+        for (const f of files) await api.attach(refId, f);
+        if (body) {
+          const view = await api.comment(refId, body, answer, true, sendId);
+          settled();
+          // A message that went to another agent's chat never shows in this one: its placeholder has nothing to wait for.
+          if (view.movedTo) (toast(`Sent to ${view.movedTo}`), setOutbox(refId, (p) => p.filter((x) => x.id !== id)));
+          else setOutbox(refId, (p) => p.map((x) => (x.id === id ? { ...x, text: body, state: "sent" } : x)));
+        } else (settled(), setOutbox(refId, (p) => p.filter((x) => x.id !== id)));
       } catch (e) {
         if (e instanceof SignInRequired) onSignIn();
         setOutbox(refId, (p) => p.map((x) => (x.id === id ? { ...x, state: "failed", error: (e as Error).message } : x)));
@@ -172,7 +237,9 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
       // Through the cache, not this view: it may have closed by now.
       await Promise.all([loadCached(q.key, q.fetch, false, true), reloadList()]).catch(() => {});
     };
-    setOutbox(refId, (p) => [...p, { id, text, files: files.map((f) => f.name), state: "sending", queued, retry: () => void inTurn(refId, attempt) }]);
+    liveSends.add(sendId);
+    if (dk && body) unsentEdit(dk, (m) => ({ ...m, [sendId]: body }));
+    setOutbox(refId, (p) => [...p, { id, sendId, text, files: files.map((f) => f.name), state: "sending", queued, retry: () => void inTurn(refId, attempt) }]);
     (stick.current = true), setAtEnd(true);
     void inTurn(refId, attempt);
   }
@@ -412,7 +479,7 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
         <LiveRow chat={chat} retry={() => void send("Please try again.", [], true)} stop={stop} />
         <Composer
           placeholder={`Message ${chat.agent.name}${chat.open ? "" : " (this reopens the chat)"}`}
-          draftKey={`draft:${chat.id}`}
+          draftKey={draftKeyOf(chat.id)}
           mobile={mobile}
           crew={crew}
           autoFocus={!mobile}

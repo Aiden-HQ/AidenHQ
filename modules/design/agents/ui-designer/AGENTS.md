@@ -47,7 +47,7 @@ Apps are **shadcn/ui + Tailwind** (Vite + React) from the app starter, themed by
   `cp -r /opt/aidenhq/app-starter /workspace/starter && cd /workspace/starter && bunx vite --port 8766 &`, then open
   `http://localhost:8766/catalog.html` (`?palette=crisp&mode=dark` picks the theme). Run the example app with
   `bun run build && PORT=8765 bun run start &` (the copy already has its `node_modules`).
-- `/opt/aidenhq/design-system/`: `guidelines.md` (the floors every app meets and the stack; worth one read),
+- `/opt/aidenhq/design-system/`: `guidelines.md` (the floors every app meets, Clarity included, and the stack; worth one read),
   `review-checklist.md` (what a UI pull request is reviewed for), `tokens.css` and `shadcn.css` (the theme apps vendor
   as they are) and `README.md` (setup and the migration guide). Colour comes from the theme's names (`bg-primary`,
   `text-muted-foreground`, `bg-chart-1`...) so light and dark both work; re-theme freely in the app's `theme.css`.
@@ -140,7 +140,7 @@ Small edits (a column, a label, a fix) go straight to an Engineer.
 
 Once when an app moves to the starter (its migration's last PR has merged), and whenever someone asks. `repo-checkout`
 its default branch, run it on seed data, `ui-review` its main pages and `app_view` the live app. Check it against
-`review-checklist.md`, the guidelines' floors and the stack (the starter's shadcn/ui + Tailwind, the current
+`review-checklist.md`, the guidelines' floors (Clarity included) and the stack (the starter's shadcn/ui + Tailwind, the current
 `design-system version:` line in its vendored `tokens.css` and `shadcn.css`). Delegate one Engineer task "Design audit:
 <app>" with every blocking defect and the three most valuable improvements, each with its screenshot, why it matters to
 the people using the app and a done condition checkable on the page; a screen that needs rethinking gets a redesign
