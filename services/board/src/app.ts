@@ -2696,13 +2696,33 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           const others = named.filter((a) => a.key !== own);
           // Hidden markers are machine-only: the runner ignores comments that carry its marker.
           let posted: { id: string } | undefined;
+          // `sent:<…>` is a comment's id once written, `-` when this send posts none; `trying:<…>` is the instant of a post that
+          // may have committed before its answer was lost (a timeout), so a retry reconciles that instead of posting it again.
+          const tryingKey = sentKey && `trying:${issue.id}:${sendId}`;
+          const toPost = !others.length || named.length > others.length ? displayText(text) : issue.id === task!.id ? `${displayText(text)}\n\n${FOR_OTHERS}` : undefined;
           const before = sentKey ? store.meta(sentKey) : undefined;
           if (before) posted = before === "-" ? undefined : { id: before };
           else {
-            if (!others.length || named.length > others.length) posted = await pc.addComment(issue.id, displayText(text), true);
-            // On the user's own task the message stays in the team chat; the Researcher leaves it to the others.
-            else if (issue.id === task!.id) posted = await pc.addComment(issue.id, `${displayText(text)}\n\n${FOR_OTHERS}`, true);
-            if (sentKey) store.setMeta(sentKey, posted?.id ?? "-");
+            // A retry after a lost answer (a timeout after Paperclip committed): look for the comment it made before posting a
+            // second. When the read itself can't answer, refuse and let the client retry rather than risk a duplicate.
+            const since = tryingKey ? store.meta(tryingKey) : undefined;
+            if (since && Date.now() - Date.parse(since) > 10 * 60_000) {
+              store.delMeta(tryingKey!);
+            } else if (since && toPost) {
+              const there = await pc.comments(issue.id).then((cs) => cs.find((c) => c.authorType === "user" && c.body.trim() === toPost.trim() && Date.parse(c.createdAt) >= Date.parse(since)), () => undefined);
+              if (there === undefined) throw new HttpError(503, "the board couldn't confirm whether that message was stored: send it again");
+              if (there) {
+                posted = { id: there.id };
+                store.setMeta(sentKey!, there.id);
+                store.delMeta(tryingKey!);
+              }
+            }
+            if (!posted) {
+              if (tryingKey && toPost) store.setMeta(tryingKey, new Date(Date.now() - 5_000).toISOString());
+              if (toPost) posted = await pc.addComment(issue.id, toPost, true);
+              if (sentKey) store.setMeta(sentKey, posted?.id ?? "-");
+              if (tryingKey) store.delMeta(tryingKey);
+            }
           }
           log.info({ issue: issue.identifier, mentions: named.map((a) => a.name) }, "comment added");
           // A message to a finished chat reopens it.

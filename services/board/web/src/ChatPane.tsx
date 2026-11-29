@@ -183,9 +183,8 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
     for (const [sendId, text] of lostSends(dk)) {
       liveSends.add(sendId);
       const id = Date.now() + Math.random();
+      // Its stored copy stays until the send is confirmed, so closing the page again before a retry (or after a failed one) still recovers it.
       setOutbox(refId, (p) => (p.some((x) => x.sendId === sendId) ? p : [...p, { id, sendId, text, files: [], state: "failed", error: "Not confirmed before the page closed", queued: false, retry: () => void inTurn(refId, () => attemptRecovered(sendId, text)) }]));
-      // Recovered here: its stored copy is no longer needed (another chat's or a live send's stays).
-      unsentEdit(dk, (m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== sendId)));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat?.id, refId]);
@@ -196,6 +195,8 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
     try {
       const view = await api.comment(refId, text, false, true, sendId);
       liveSends.delete(sendId);
+      // Confirmed: its stored copy is no longer needed.
+      if (chat) unsentEdit(draftKeyOf(chat.id), (m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== sendId)));
       if (view.movedTo) (toast(`Sent to ${view.movedTo}`), setOutbox(refId, (p) => p.filter((x) => x.sendId !== sendId)));
       else setOutbox(refId, (p) => p.map((x) => (x.sendId === sendId ? { ...x, text, state: "sent" } : x)));
       await Promise.all([loadCached(chatQuery(refId).key, chatQuery(refId).fetch, false, true), reloadList()]).catch(() => {});

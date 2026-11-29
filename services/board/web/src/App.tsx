@@ -1095,7 +1095,7 @@ export function App() {
               onDraft={(title) => writeDraft(b, title)}
               // A failed add restores the title against the draft as it is now (the column may have unmounted and come back with a new one).
               readDraft={() => draftsNow.current[b]}
-              restoreDraft={(f) => (draftsNow.current = { ...draftsNow.current, [b]: f(draftsNow.current[b]) }, setDrafts((d) => ({ ...d, [b]: f(d[b]) })))}
+              restoreDraft={(f) => setDrafts((d) => { const v = f(d[b]); draftsNow.current = { ...draftsNow.current, [b]: v }; return { ...d, [b]: v }; })}
               timezone={board.timezone}
             />
           ))}
