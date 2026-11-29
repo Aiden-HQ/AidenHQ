@@ -11,14 +11,17 @@
  *   no run. A read that fails is retried on the next look, up to a bounded number of looks; then the event is skipped and its repo is
  *   bootstrapped again, so one failing event cannot hold the feed.
  * - `issues.labeled` with `feature-request` (duty `features`): the same trust read, and a trusted one joins the repo's `featured` set,
- *   the valid reports the per-author triage cap leaves uncounted.
+ *   the valid reports a held issue is let go for.
  * - `issues.opened` with none of the three labels (the fleet's own issues included), on a repo whose `triage` isn't off: one triage task
- *   (its repo and number only: the title is a stranger's text). An author who is not a member (the feed's `member`: the owner's login, an OWNER/MEMBER/COLLABORATOR association or write access; the fleet files as the owner) goes through the per-author cap on invalid issues a day (TRIAGE_CAP_PER_AUTHOR_DAY, 5); members have no limit. Past it the issue is `held` and
- *   filed once a slot frees (oldest first); a day on, the daily run has it (with `triage: new+backlog`; with `new` it waits for a slot). An issue is valid once it carries the fix label (trusted,
- *   in `fired`) or feature-request (`featured`), labels only a trusted collaborator adds.
+ *   (its repo and number only: the title is a stranger's text). An author who is not a member (the feed's `member`: the owner's login, an OWNER/MEMBER/COLLABORATOR association or write access; the fleet files as the owner) goes through the per-author cap on rejected issues a day (TRIAGE_CAP_PER_AUTHOR_DAY, 5); members have no limit. Past it the issue is `held` and
+ *   filed once a slot frees (oldest first); a day on, the daily run has it (with `triage: new+backlog`; with `new` it waits for a slot). An issue is rejected once it is closed as not planned or a
+ *   duplicate, or carries the `invalid` or `duplicate` label (a verdict left as a comment alone is not seen); only rejected issues count, so a productive author is never held. A
+ *   separate ceiling (TRIAGE_ADMISSION_PER_AUTHOR_DAY, 20) bounds the runs still unanswered, since a spam report takes no verdict and would otherwise spend forever.
  * - `issues.reopened`: the issue's labels are read afresh (a closed issue that already carried a label has no task yet), as for a label event.
  * - `issues.unlabeled` of `feature-request`: the issue leaves `featured`.
- * - `issues.closed`: a held issue is let go, and an issue opened and closed in the same read is not triaged.
+ * - `issues.labeled` with `invalid` or `duplicate`: the issue is rejected (a rejected issue whose label comes off stops being one unless it was also closed).
+ * - `issues.closed`: a held issue is let go, a close as not planned or a duplicate marks the issue rejected, and a completed close leaves the run
+ *   as it is (a self-closed spam run stays unanswered); an issue opened and closed in the same read is not triaged.
  * - `github.resync` (the feed read a repo afresh): that repo is bootstrapped.
  *
  * The bootstrap is github-mcp's read of every open labelled issue of the repo (its trust verdicts included): at the first start, after a
@@ -34,7 +37,7 @@
  */
 import { readFileSync } from "node:fs";
 import { kernelClient, type FactIn } from "./aidenhq-sdk/kernel-client.ts";
-import { BUILD_LABEL, FEATURE_LABEL, TRIAGE_CAP_PER_AUTHOR_DAY, type MaintainedRepo } from "./aidenhq-sdk/maintained-repos.ts";
+import { BUILD_LABEL, FEATURE_LABEL, TRIAGE_ADMISSION_PER_AUTHOR_DAY, TRIAGE_CAP_PER_AUTHOR_DAY, type MaintainedRepo } from "./aidenhq-sdk/maintained-repos.ts";
 
 const MIN = 60_000;
 const STATE_KEY = "maintainer_issues";
@@ -86,8 +89,11 @@ interface RepoState {
   /** The valid reports (trusted feature-request issues): uncounted by the per-author triage cap. */
   featured?: number[];
   triaged?: number[];
-  /** The triage runs fired in the last day, with their issue and its author: what the daily limits count (an issue that proves valid stops counting for its author). */
-  recent?: { at: number; author: string; issue?: number }[];
+  /** The triage runs fired in the last day, with their issue and its author. A run is rejected while the issue is closed as not planned
+   * or a duplicate (`closed_reject`) or still carries a rejection label (`reject_labels`, tracked so one label's removal does not clear the
+   * other's). `answered` marks a run that settled (a trusted fix label, a trusted feature-request, or the `fixed` verdict label
+   * cleared): the cap does not count it and the admission ceiling treats it as settled. */
+  recent?: { at: number; author: string; issue?: number; reject_labels?: string[]; closed_reject?: true; answered?: true }[];
   /** Issues over their author's cap, kept until a slot frees (oldest first), dropped once labelled valid, closed or a day old (the daily run has them). `member` is GitHub's own word, so a member is never capped. */
   held?: { number: number; author: string; created_at: string; member?: boolean }[];
 }
@@ -109,9 +115,76 @@ interface State {
 
 function readState(store: Kv): State {
   try {
-    return JSON.parse(store.meta(STATE_KEY) ?? "{}") as State;
+    const state = JSON.parse(store.meta(STATE_KEY) ?? "{}") as State & { repos?: Record<string, RepoState & { recent?: LegacyRecent[] }> };
+    // An older build kept one `rejected` flag per run, before the signal was tracked separately: a run it had rejected stays rejected
+    // through this day's window, so migrate the flag to the close's signal (cleared only by a reopen or a trusted validity label).
+    for (const st of Object.values(state.repos ?? {})) for (const x of st.recent ?? []) {
+      if (x.rejected) {
+        x.closed_reject = true;
+        delete x.rejected;
+      }
+    }
+    return state;
   } catch {
     return {};
+  }
+}
+
+type Recent = NonNullable<RepoState["recent"]>[number];
+/** A run saved by an older build, with the one `rejected` flag that this one tracks as `reject_labels`/`closed_reject`. */
+type LegacyRecent = Recent & { rejected?: true };
+/** A triage run is a rejection while the issue is closed as not planned or a duplicate, or still carries a rejection label. */
+const isRejected = (x: Recent) => Boolean(x.closed_reject || x.reject_labels?.length);
+/** How many of an author's triage runs of the last day ended in a rejection. */
+const rejectedBy = (recent: NonNullable<RepoState["recent"]>, author: string) => recent.filter((x) => x.author === author && isRejected(x)).length;
+/** How many of an author's triage runs of the last day got no verdict yet (pending, or spam's no action): what a burst costs. */
+const unansweredBy = (recent: NonNullable<RepoState["recent"]>, author: string) => recent.filter((x) => x.author === author && !isRejected(x) && !x.answered).length;
+const REJECT_LABELS = ["invalid", "duplicate"];
+/** The issue's triage run is a rejection (idempotent), and the issue is no longer held for a triage it doesn't need. */
+function reject(st: RepoState, number: number, label?: string) {
+  for (const x of st.recent ?? []) if (x.issue === number && label) x.reject_labels = [...new Set([...(x.reject_labels ?? []), label])];
+  if (st.held) st.held = st.held.filter((h) => h.number !== number);
+}
+/** A reopened issue is no longer closed as not planned or a duplicate: that signal stops counting (a rejection label may still stand). */
+function reopen(st: RepoState, number: number) {
+  for (const x of st.recent ?? []) if (x.issue === number) x.closed_reject = undefined;
+}
+/** One rejection label came off: it stops counting unless the other still stands or the issue was closed as not planned or a duplicate. */
+function unreject(st: RepoState, number: number, label: string) {
+  for (const x of st.recent ?? []) if (x.issue === number && x.reject_labels) {
+    const left = x.reject_labels.filter((l) => l !== label);
+    x.reject_labels = left.length ? left : undefined;
+  }
+}
+/** A trusted fix label or feature-request proves the report valid: its run settles, clearing every rejection signal. */
+function settle(st: RepoState, number: number) {
+  for (const x of st.recent ?? []) if (x.issue === number) {
+    x.reject_labels = undefined;
+    x.closed_reject = undefined;
+    x.answered = true;
+  }
+  if (st.held) st.held = st.held.filter((h) => h.number !== number);
+}
+/** A completed close resolves the issue but proves nothing about the report: it clears only the close's own signal, so a standing
+ * rejection label still counts, and a self-closed spam run stays unanswered. A run settles only on a trusted validity label (settle). */
+function resolve(st: RepoState, number: number) {
+  for (const x of st.recent ?? []) if (x.issue === number) x.closed_reject = undefined;
+  if (st.held) st.held = st.held.filter((h) => h.number !== number);
+}
+
+/** How many issues one author may hold at once: past it the author's own oldest is dropped, so a flood never evicts another author's hold. */
+const HELD_PER_AUTHOR = 50;
+type Held = NonNullable<RepoState["held"]>[number];
+/** Holds an issue for a later look. The oldest entry is dropped only from the same author's own queue (logged), never another's. */
+function hold(st: RepoState, h: Held, log?: Log) {
+  const held = (st.held = (st.held ?? []).filter((x) => x.number !== h.number));
+  held.push(h);
+  if (h.member === true) return;
+  const mine = held.filter((x) => x.author === h.author);
+  if (mine.length > HELD_PER_AUTHOR) {
+    const drop = new Set(mine.slice(0, mine.length - HELD_PER_AUTHOR).map((x) => x.number));
+    st.held = held.filter((x) => !drop.has(x.number));
+    log?.info({ author: h.author, dropped: [...drop] }, "held issues past the per-author bound dropped (that author's oldest)");
   }
 }
 
@@ -218,7 +291,7 @@ export async function maintainerPump(d: PumpDeps): Promise<number> {
           if (ev.kind === "issues.opened" && r.triage !== "off") {
             const st = of(r.repo);
             if (!(st.triaged ?? []).includes(number) && !(st.held ?? []).some((h) => h.number === number)) {
-              st.held = [...(st.held ?? []), { number, author: String(ev.author ?? "").toLowerCase(), created_at: String(ev.data?.created_at ?? new Date().toISOString()), member: ev.data?.member === true }].slice(-KEEP);
+              hold(st, { number, author: String(ev.author ?? "").toLowerCase(), created_at: String(ev.data?.created_at ?? new Date().toISOString()), member: ev.data?.member === true }, d.log);
             }
           }
           d.log.warn({ seq: ev.seq, kind: ev.kind, id: ev.id, resource: ev.resource, number, err: message }, `maintainer feed event skipped after ${EVENT_ATTEMPTS} looks; its repo is bootstrapped next look`);
@@ -289,10 +362,18 @@ async function handle(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoSta
   const number = Number(ev.data?.number);
   switch (ev.kind) {
     case "github.resync": return boot();
-    case "issues.closed":
+    case "issues.closed": {
       if (st.held) st.held = st.held.filter((h) => h.number !== number);
+      const reason = String(ev.data?.state_reason ?? "");
+      if (["not_planned", "duplicate"].includes(reason)) {
+        // A close as a duplicate is a rejection whatever labels it also carries.
+        for (const x of st.recent ?? []) if (x.issue === number) x.closed_reject = true;
+        reject(st, number);
+      } else resolve(st, number);
       return 0;
+    }
     case "issues.reopened": {
+      reopen(st, number);
       let count = 0;
       for (const [on, label, kind] of [[r.fixes, r.fix_label, "fix"], [r.features, BUILD_LABEL, "build"]] as const) {
         if (!on) continue;
@@ -302,19 +383,31 @@ async function handle(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoSta
       if (r.features && (await d.one(r.repo, number, FEATURE_LABEL))?.trusted) st.featured = keep([...(st.featured ?? []), number]);
       return count;
     }
-    case "issues.unlabeled":
-      if (String(ev.data?.label ?? "") === FEATURE_LABEL && st.featured) st.featured = st.featured.filter((n) => n !== number);
+    case "issues.unlabeled": {
+      const label = String(ev.data?.label ?? "");
+      if (label === FEATURE_LABEL && st.featured) st.featured = st.featured.filter((n) => n !== number);
+      // A rejected issue whose rejection label comes off stops counting unless another signal stands (its close, or the other label).
+      if (REJECT_LABELS.some((l) => same(l, label))) unreject(st, number, label.toLowerCase());
       return 0;
+    }
     case "issues.labeled": {
       const label = String(ev.data?.label ?? "");
+      if (REJECT_LABELS.some((l) => same(l, label))) reject(st, number, label.toLowerCase());
+      // The `fixed` verdict label (a maintainer's: only collaborators can label) proves the report valid, as a fix label does.
+      if (same(label, "fixed")) settle(st, number);
       const kind = r.fixes && same(label, r.fix_label) ? "fix" : r.features && label === BUILD_LABEL ? "build" : undefined;
       if (kind) {
         const issue = await d.one(r.repo, number, label);
+        // Only a trusted label proves the report valid: it settles the run even if a rejection had been given before.
+        if (issue?.trusted) settle(st, number);
         return issue ? file(d, r, issue, kind, st) : 0;
       }
       if (r.features && label === FEATURE_LABEL) {
         const issue = await d.one(r.repo, number, FEATURE_LABEL);
-        if (issue?.trusted) st.featured = keep([...(st.featured ?? []), number]);
+        if (issue?.trusted) {
+          settle(st, number);
+          st.featured = keep([...(st.featured ?? []), number]);
+        }
       }
       return 0;
     }
@@ -334,12 +427,19 @@ async function opened(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoSta
   // GitHub's own word for who belongs to the repo (the feed's `member`), never the text's marks; an event without it is capped.
   const outside = ev.data?.member !== true;
   const recent = (st.recent = (st.recent ?? []).filter((x) => Date.now() - x.at < DAY));
-  const valid = new Set([...(st.fired ?? []), ...(st.featured ?? [])]);
-  const byAuthor = recent.filter((x) => x.author === author && !valid.has(x.issue!)).length;
+  const byAuthor = rejectedBy(recent, author);
+  const unanswered = unansweredBy(recent, author);
   // An author with an issue already held queues behind it: a freed slot goes to the older one first.
   if (outside && (byAuthor >= TRIAGE_CAP_PER_AUTHOR_DAY || (st.held ?? []).some((h) => h.author === author))) {
-    d.log.info({ repo: r.repo, issue: number, author, invalid_today: byAuthor }, "triage limit reached (invalid issues per author): held until a slot frees");
-    st.held = [...(st.held ?? []), { number, author, created_at: String(ev.data?.created_at ?? new Date().toISOString()) }].slice(-KEEP);
+    d.log.info({ repo: r.repo, issue: number, author, rejected_today: byAuthor }, "triage limit reached (rejected issues per author): held until a slot frees");
+    hold(st, { number, author, created_at: String(ev.data?.created_at ?? new Date().toISOString()) }, d.log);
+    return 0;
+  }
+  // A verdict-less burst (spam takes no GitHub action, so no rejection ever counts) still stops at a ceiling: a productive author
+  // stays under it because each accepted report settles on its fix label or feature-request, or leaves as a rejection.
+  if (outside && unanswered >= TRIAGE_ADMISSION_PER_AUTHOR_DAY) {
+    d.log.info({ repo: r.repo, issue: number, author, unanswered_today: unanswered }, "triage admission ceiling reached (unanswered issues per author): held until the day turns");
+    hold(st, { number, author, created_at: String(ev.data?.created_at ?? new Date().toISOString()) }, d.log);
     return 0;
   }
   if (!(await d.triage(r.repo, number).catch(() => false))) throw new Error(`the triage task for ${r.repo}#${number} was not filed`);
@@ -357,7 +457,7 @@ async function releaseHeld(d: PumpDeps, r: MaintainedRepo, st: RepoState): Promi
   let count = 0;
   // With the backlog on, a held issue is the daily run's after a day; with `new` alone nothing else takes it, so it waits for a slot (or its close).
   for (const h of st.held.filter((x) => !valid.has(x.number) && (r.triage === "new" || Date.now() - Date.parse(x.created_at) < DAY))) {
-    if (h.member !== true && recent.filter((x) => x.author === h.author && !valid.has(x.issue!)).length >= TRIAGE_CAP_PER_AUTHOR_DAY) held.push(h);
+    if (h.member !== true && (rejectedBy(recent, h.author) >= TRIAGE_CAP_PER_AUTHOR_DAY || unansweredBy(recent, h.author) >= TRIAGE_ADMISSION_PER_AUTHOR_DAY)) held.push(h);
     else if (!(await d.triage(r.repo, h.number).catch(() => false))) {
       d.log.warn({ repo: r.repo, issue: h.number }, "maintainer triage task not filed; the next look retries it");
       held.push(h);
@@ -418,8 +518,8 @@ const token = (env: NodeJS.ProcessEnv) => {
 
 /** The labelled-issue task's done condition, once, as "Done conditions" in the handbook says it: its three rubric criteria. */
 const ISSUE_DONE = [
-  "The issue is resolved on GitHub: closed; or left open with the Maintainer's verdict, as the repo's settings ask (a comment by an owner, member or collaborator carrying a `Not fixing: <reason>`, `Duplicate of <owner>/<repo>#<n>` or `Fixed by` line, with the `invalid`, `duplicate` or `fixed` label where it labelled, and the fix label off); or parked by the repo's owner or a member in a comment on it.",
-  "Its resolution is shown there: closed as completed with a merged fixing PR cited, or as not planned or a duplicate with the reason, or that verdict comment, or the owner's parking word.",
+  "The issue is resolved on GitHub: closed, or left open with the Maintainer's verdict comment (and its verdict label, where the repo's action is label), or parked by the owner or a member in a comment.",
+  "Its resolution is shown there: closed as completed with a merged fixing PR cited, or as not planned or a duplicate with the reason, or that verdict comment, or the parking word.",
   "The task's comment names the issue as owner/name#number with its URL, the resolution and the close's citation.",
 ];
 
