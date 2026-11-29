@@ -7,7 +7,7 @@
 // Keys (never Paperclip's eventId): comment:<commentId>, issue:<issueId>:<updatedAt> (assigned or moved to todo),
 // routine-run:<issueId> (a routine run's new task, cause routine:<key>: the routine's compiled key, so admission applies its own
 // model; dispatch folds a run into an earlier open one of its routine, and cancels overtaken blocked ones), reopen:<issueId>:<statusVersion> (a comment reopened a finished task),
-// wake_at:<module>.<id> (a module's scheduled wake, due at `until`), wait:<issueId>:<until> (an agent's own wait, idle.ts),
+// wake_at:<module>.<id> (a module's scheduled wake, due at `until`), wait:<issueId>:<until> (an agent's own wait, idle.ts; re-keyed `:due` when idle.ts makes it due early),
 // idle:<issueId>:<since> (the idle sweep's nudge, idle.ts), unblocked:<issueId>:<closure> (a blocked task whose first-class
 // blockers (blockedBy) are all done, cancelled or deleted: the poll moves it to todo with one tagged notice, then files
 // this wake).
@@ -488,8 +488,9 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     const moved = prev ? prev.status !== status || prev.agent !== agent : handed || !lastJob(issue.id);
     // A task whose own wait is armed is the kernel's to settle (idle.ts): its park and restore move the status too, and a
     // status wake filed for one of those moves would start a second job beside the one the wait's wake starts. The wait's own
-    // wake is the only thing that dispatches it.
-    const armedWait = Boolean(q("SELECT 1 FROM wakes WHERE task = ? AND state = 'open' AND key LIKE 'wait:%'").get(issue.id));
+    // wake is the only thing that dispatches it, also once a dispatcher claimed it and its job is not yet bound (a wait made due
+    // by the owner's move to todo: that move must not file a second job beside it).
+    const armedWait = Boolean(q("SELECT 1 FROM wakes WHERE task = ? AND (state = 'open' OR (state = 'claimed' AND job IS NULL)) AND key LIKE 'wait:%'").get(issue.id));
     // The reopen above files the owner's comment's wake: no second status wake for the move itself. A chat whose comment wake
     // this scan filed is the same case seen from another scan (a concurrent one reopened it): the comment carries the run.
     // A reply already has a wake (another scan filed it while this one read an older cursor): its run is that comment's, not a
