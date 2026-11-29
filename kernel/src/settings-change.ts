@@ -75,8 +75,44 @@ const isMap = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.
 /** An own key of a map (never `constructor` or another prototype key). */
 const has = (o: unknown, k: string) => isMap(o) && Object.hasOwn(o, k);
 /**
+ * A decision line's words: lowercased, whitespace collapsed, and punctuation trimmed from the edges of each word
+ * (a comma, a trailing "!") — but punctuation inside a word (`ops+security@example.com`, `x.y`) is kept, so two
+ * addresses are not conflated.
+ */
+const decisionWords = (line: string) => line.replace(/^-\s+/, "").toLowerCase().split(/\s+/)
+  .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
+  .filter(Boolean).join(" ");
+/** The trailing `(date, ticket)` tag a decision carries: both its date and its ticket, lowercased, when it is such a tag. */
+const decisionTag = (line: string) => {
+  const m = line.trim().match(/\(([^()]*)\)\s*$/);
+  if (!m) return undefined;
+  const parts = (m[1] ?? "").split(",").map((p) => p.trim().toLowerCase());
+  const date = parts.find((p) => /^\d{4}-\d{1,2}-\d{1,2}$/.test(p));
+  const ticket = parts.find((p) => /^[a-z][a-z0-9]*-\d+$/.test(p));
+  // Only the documented `(date, ticket)` tag is a tag: `(EU-1)` names a subject, not a record of when it was made.
+  return date && ticket ? { date, ticket, at: m.index! } : undefined;
+};
+/** A decision line's words without its trailing tag (only a complete `(date, ticket)` tag is stripped). */
+const decisionBody = (line: string) => { const tag = decisionTag(line); return decisionWords(tag ? line.trim().slice(0, tag.at) : line); };
+/** A decision's words without filler words: the same rule reworded with a "please" or "the" is still the same rule. */
+const FILLER = new Set(["a", "an", "the", "please"]);
+const decisionCore = (line: string) => decisionBody(line).split(" ").filter((w) => w && !FILLER.has(w)).join(" ");
+/** The existing "Owner decisions" line this decision duplicates, if any: the same words (the tag ignored), or near-identical words under the same tag. */
+const duplicateOf = (decision: string, lines: string[], head: number, end: number) => {
+  const core = decisionCore(decision), tag = decisionTag(decision);
+  return lines.find((l, i) => {
+    if (i <= head || i >= end || !/^-\s/.test(l.trim())) return false;
+    // The same rule, however its tag or filler words read: one line, not two.
+    if (decisionCore(l) === core) return true;
+    // Near-identical wording counts only under the same (date, ticket) tag; a rule that differs in wording is a new rule.
+    const otherTag = decisionTag(l);
+    return decisionBody(l) === decisionBody(decision) && !!tag?.date && !!tag?.ticket && tag.date === otherTag?.date && tag.ticket === otherTag?.ticket;
+  });
+};
+/**
  * The profile with one standing decision under its "Owner decisions" heading (made when missing): `replaces` names the line
- * it supersedes, replaced in place (with or without its "- "), else the decision is added at the end of that section.
+ * it supersedes, replaced in place (with or without its "- "), else the decision is added at the end of that section, unless
+ * that same decision is already there (then it is refused, naming the line, rather than recorded twice).
  */
 export function withDecision(profile: string, decision: string, replaces?: string): string {
   const lines = profile.replace(/\n+$/, "").split("\n");
@@ -97,6 +133,8 @@ export function withDecision(profile: string, decision: string, replaces?: strin
     lines[at] = entry;
     return done();
   }
+  const dup = head < 0 ? undefined : duplicateOf(decision, lines, head, sectionEnd());
+  if (dup !== undefined) refuse(`profile: that decision is already under "Owner decisions" as \`${dup.trim()}\`; to change it, send \`replaces\` with that line`);
   if (head < 0) { if (lines.length && lines.at(-1)!.trim()) lines.push(""); lines.push("## Owner decisions"); head = lines.length - 1; }
   let end = sectionEnd();
   while (end > head + 1 && !lines[end - 1]!.trim()) end--;
