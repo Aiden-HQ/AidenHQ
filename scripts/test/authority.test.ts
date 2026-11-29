@@ -63,11 +63,25 @@ test("a job capability an agent already holds that widens (its tools grow, cross
   // The declaring module reports its own agent's gain (the Engineer holds it from here) ...
   const own = diff({ engineering: eng, primer }).find((d) => d.module === "primer")!;
   assert.ok(own.changes.some((c) => c.what === "agents engineer: job capability primer-read now reads primer_get_events"), JSON.stringify(own.changes));
+  // The holder's own module does not declare the cap: the widening on its agent is the owner's, failed closed.
+  const engChanged = { ...eng, description: "changed in the same PR" };
+  const holder = diffAll(moduleInputs({ baseInstance: { modules: ["engineering", "primer"] }, headInstance: { modules: ["engineering", "primer"] }, baseDefs: { engineering: eng, primer: was }, headDefs: { engineering: engChanged, primer }, changed: [] })).find((d) => d.module === "engineering")!;
+  const heldLine = holder.changes.find((c) => /agent engineer: job capability primer-read/.test(c.what));
+  assert.ok(heldLine, JSON.stringify(holder.changes));
+  assert.equal(heldLine.owner, true);
+  assert.match(heldLine.what, /declared by another module/);
   // ... and a holder this module doesn't define (the same id, another module's agent) is named when its definition doesn't
   // change at all, so the card still says who gains the read.
   const engElsewhere = { name: "engineer-mods", agents: { builder: { profile: "engineer", jobcaps: ["primer-read"] } } };
   const cross = diffAll(moduleInputs({ baseInstance: { modules: ["engineer-mods", "primer"] }, headInstance: { modules: ["engineer-mods", "primer"] }, baseDefs: { "engineer-mods": engElsewhere, primer: was }, headDefs: { "engineer-mods": engElsewhere, primer }, changed: [] })).find((d) => d.module === "primer")!;
   assert.ok(cross.changes.some((c) => c.what === "agents builder: job capability primer-read now reads primer_get_events"), JSON.stringify(cross.changes));
+  // primer declares it and it reads no secret: its own card of another module's agent is the reviewer's.
+  assert.equal(cross.changes.find((c) => c.what.startsWith("agents builder:"))?.owner, false);
+  // A cap the holder's own module declares, with no secret, stays the reviewer's.
+  const self = { name: "engineering", connections: primer.connections, jobcaps: [{ id: "eng-read", connection: "primer", tools: "read" }], agents: { engineer: { profile: "engineer", jobcaps: ["eng-read"] } } };
+  const selfBase = { ...self, connections: was.connections };
+  const local = diffAll(moduleInputs({ baseInstance: { modules: ["engineering", "primer"] }, headInstance: { modules: ["engineering", "primer"] }, baseDefs: { engineering: selfBase, primer: was }, headDefs: { engineering: self, primer }, changed: [] })).find((d) => d.module === "engineering")!;
+  assert.equal(local.changes.find((c) => /agent engineer: job capability eng-read/.test(c.what))?.owner, false, JSON.stringify(local.changes));
   // A capability that reads a secret puts its gain on the owner's card; one that reads none is the reviewer's.
   const secret = { ...primer, jobcaps: [{ id: "primer-read", connection: "primer", tools: "read", read_secret: "primer_mcp_read_token" }] };
   const withSecret = diffAll(moduleInputs({ baseInstance: { modules: ["engineering", "primer"] }, headInstance: { modules: ["engineering", "primer"] }, baseDefs: { engineering: eng, primer: { ...was, jobcaps: secret.jobcaps } }, headDefs: { engineering: eng, primer: secret }, changed: [] })).find((d) => d.module === "primer")!;

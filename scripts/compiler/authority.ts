@@ -420,7 +420,11 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
     for (const cap of held(was).filter((j) => held(now).includes(j))) {
       const widened = jobcapWidening(caps, cap);
       if (!widened) continue;
-      (widened.secret ? owner : review)(`${at}: ${widened.what}${widened.secret ? " (may read a secret)" : ""}`);
+      // One this module does not declare comes from another module: as when the agent gains such a capability (`!decl`
+      // above), its secret use is not visible here, so the widening reaching this module's agent is the owner's too.
+      const decl = list(head.jobcaps).map(map).find((d) => d.id === cap);
+      const why = widened.secret ? " (may read a secret)" : decl ? "" : " (declared by another module)";
+      (widened.secret || !decl ? owner : review)(`${at}: ${widened.what}${why}`);
     }
     const eff = (a: Dict, m: Dict) => a.isolation ?? m.isolation;
     if (iso(eff(now, head)) > iso(has(ba, key) ? eff(was, b) : base ? head.isolation : "untrusted")) owner(`${at}: isolation ${id(eff(now, head) ?? "trusted")}`);
