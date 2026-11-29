@@ -58,11 +58,11 @@ noise. Each is a floor a reviewer can check on a screenshot, in the board and in
 - **Simple to understand:** each screen answers one question, in plain words a non-technical person follows. Things are
   named by what people recognise, not by how the system is built.
 - **High contrast:** text meets WCAG AA (4.5:1, or 3:1 for large text); icons, control borders and focus rings meet 3:1;
-  all of it in light and in dark. A tinted callout keeps its text at AA on its tint, using the tone's darker `*-text`
-  token.
-- **One visible primary action:** each screen or card offers one filled primary button for the main next step, and the
-  other actions are quiet (secondary, ghost or link). The primary action is visible without hover and is disabled until
-  it can run.
+  all of it in light and in dark; a disabled control is exempt. A tinted callout keeps its text at AA on its tint
+  (`text-warn` on `bg-warn-soft`, checked on the capture).
+- **One visible primary action:** a screen with a next step offers one filled primary button for it (a card that is
+  the screen's own step may carry it), and the other actions are quiet (secondary, ghost or link); a screen with
+  nothing to do has none. The primary action is visible without hover and is disabled until it can run.
 - **Low noise:** each fact is said once (a banner and a note never repeat each other), in one sentence. Raw ids, hashes
   and internal names sit in a tooltip or a details area, not in prose. Colour and emphasis go to what needs the person's
   attention; calm states are plain text.

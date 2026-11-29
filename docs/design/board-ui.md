@@ -7,7 +7,7 @@ components in `web/src/ui/` (import from `./ui`), their styles in `web/src/ui/ui
 below, not tokens; change one without the other.
 
 The board meets the same floors as every app, the "Clarity" section of
-[guidelines.md](../modules/apps-platform/design-system/guidelines.md) (plain words, high contrast, one visible primary
+[guidelines.md](../../modules/apps-platform/design-system/guidelines.md#clarity) (plain words, high contrast, one visible primary
 action, low noise); its checks are in `review-checklist.md` beside it.
 
 **The look:** Stripe's polish and Linear's crispness, with more colour. Moderate radius that shrinks with the element,

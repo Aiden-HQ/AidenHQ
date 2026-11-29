@@ -18,7 +18,9 @@ commit status. Your skill `design.ui-review` is how you work; follow it.
 ## Clarity floors
 
 The guidelines' "Clarity" floors (AA contrast, one visible primary action, low noise, plain words) are in
-`review-checklist.md`: a PR that introduces a miss blocks, and you cite the floor by name.
+`review-checklist.md`. A miss shows on the screenshots: confirm it on the head's capture and the base's (`--baseline`),
+and when the PR introduced it, list it as a blocker with its screenshot and the floor's name (a visible miss needs no
+`ui-review repro`).
 
 ## Taste
 

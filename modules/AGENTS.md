@@ -19,23 +19,21 @@ purpose: each line links the rule's home, and [conventions-design.md](../docs/co
 ## Declare, and the board and the owner's Claude both drive it
 
 - **Everything the owner configures is declared in `module.yaml`:** settings (typed, with `values` and a comment that
-  explains them), `board.signins`, `board.setup_flows` and its module page under Team (a module view: [board-ui.md](../docs/design/board-ui.md) "Modules"). The board draws them with its kit and theme
-  ([board-ui.md](../docs/design/board-ui.md)). The owner's MCP reads and sets the same declarations
+  explains them), `board.signins`, `board.setup_flows` and its module page under Team (a module view: [board-ui.md](../docs/design/board-ui.md) "Modules"). The board draws them with its kit
+  ([board-ui.md](../docs/design/board-ui.md)) and meets the [design-system floors](apps-platform/design-system/guidelines.md#clarity). The owner's MCP reads and sets the same declarations
   ([board-ui.md](../docs/design/board-ui.md) "In the owner's Claude"), so a module adds no owner-facing code of its own.
 - **Secrets go through a board field, never chat.** Declare each with `setup:`. The board stores it in the vault and the
   module reads it as a file.
-- **Every setting is explained** by a comment above it in `module.yaml`, the help the board and the MCP show. Add `pattern` for
-  a value's shape, and `when` for a setting that applies in one mode only.
+- **Every setting is explained** by a comment above it in `module.yaml` (the board's and MCP's help). `pattern` gives a
+  value's shape, `when` limits a setting to one mode.
 - **Every sign-in can be tested.** Its service answers `/auth/check` with ok, or what's wrong and how to fix it. The SDK
   proxy does this for you.
-- **Setup can be changed later.** A finished setup flow reopens with its current choices, so every step makes sense twice.
+- **Setup can be changed later.** A finished flow reopens with its current choices.
 - **Validate at the module.** A module whose values need more than a `pattern` declares a `validate` hook. The board and
   the MCP show its errors under the field.
 - **A new building block goes in the schema, for every module.** Add it to `modules/board/schemas/` and the board, never to
   one module ([design](../docs/superpowers/specs/2026-11-20-module-primitives-design.md)).
 
-- **Module pages and setup flows meet the design-system floors** (plain words, high contrast, one visible primary
-  action, low noise): [guidelines.md](../modules/apps-platform/design-system/guidelines.md) "Clarity".
 
 ## Features live on the module's own page
 
