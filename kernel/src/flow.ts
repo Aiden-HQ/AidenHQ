@@ -31,6 +31,7 @@ const CLOSED = new Set(["done", "cancelled"]);
 const ROWS = 50_000; // the most facts one summary or idle read loads
 const TASK_ROWS = 5_000; // the most facts one waterfall loads
 const STALE = DAY; // how long a stage a module opened counts as work
+const IDLE_EXTRA = 200; // the most open tasks outside the read's window whose own facts one idle read loads
 /** A module's fact: its version carries the module (POST /v1/facts, codehost localFacts). */
 const moduleFact = (f: FactRow) => /^[a-z][a-z0-9-]*\//.test(f.version);
 const ms = (s: string) => Date.parse(s);
@@ -571,8 +572,12 @@ export function createFlow({ db, file, stages, journeys = () => [], now = () => 
 
     /**
      * The open tasks idle right now (their current idle period), longest idle first: the board's "Idle now". `truncated` when
-     * the read was cut at ROWS (the newest 50,000 facts), so a task idle since before them and unmentioned since was never
-     * checked: the board says so, never presenting a partial list as complete (flow.md "Bounds").
+     * a read was cut at its fact bound, so the board says so rather than presenting a partial list as complete (flow.md
+     * "Bounds").
+     *
+     * The window reaches 97 days back (7 + the read's 90), so an open task waiting longer than that has no fact in it and is
+     * absent from `byTask` rather than truncated: those open tasks are found by a query outside the window and each one's own
+     * facts are read (bounded) to place its idle start, never dropped because the window never saw it.
      */
     idle() {
       const t1 = now().getTime(), c = context(t1 - 7 * DAY, t1);
@@ -580,7 +585,24 @@ export function createFlow({ db, file, stages, journeys = () => [], now = () => 
         const i = c.idleFor(task).at(-1);
         return i && i.end === null ? [{ task, identifier: c.x.ident.get(task) ?? null, since: i.start, reason: i.reason, holder: i.holder === "unknown" ? null : i.holder }] : [];
       });
-      return { items: items.sort((a, b) => ms(a.since) - ms(b.since)).slice(0, 100), truncated: c.truncated };
+      let truncated = c.truncated;
+      const seen = new Set(c.x.byTask.keys());
+      // Tasks created before the window, whose latest status leaves them open: the window holds none of their facts.
+      const older = (conn.prepare(`SELECT DISTINCT subject FROM facts WHERE type = 'task.created' AND subject LIKE 'task:%' AND at < ?`).all(iso(t1 - 97 * DAY)) as { subject: string }[])
+        .map((r) => r.subject.slice(5)).filter((t) => !seen.has(t));
+      const open = older.filter((t) => {
+        const last = all(`SELECT * FROM facts WHERE subject = ? AND type = 'task.status_changed' AND at < ? ORDER BY at DESC, seq DESC LIMIT 1`, `task:${t}`, iso(t1))[0];
+        return !last || !CLOSED.has(String(last.data.to ?? ""));
+      });
+      // One task's own facts at a time, each bounded like a waterfall: a cap on how many says the list is partial.
+      if (open.length > IDLE_EXTRA) truncated = true;
+      for (const task of open.slice(0, IDLE_EXTRA)) {
+        const { facts, ctx, truncated: cut } = load([task]);
+        if (cut) truncated = true;
+        const i = idleOf(ctx, task, t1, pair(facts, stages())).at(-1);
+        if (i && i.end === null) items.push({ task, identifier: ctx.ident.get(task) ?? null, since: i.start, reason: i.reason, holder: i.holder === "unknown" ? null : i.holder });
+      }
+      return { items: items.sort((a, b) => ms(a.since) - ms(b.since)).slice(0, 100), truncated };
     },
 
     /** The declared journeys and their phases. */

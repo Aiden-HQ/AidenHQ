@@ -31,14 +31,29 @@ test("the idle read lists an open task waiting on the owner, oldest first", () =
   assert.equal(r.truncated, false, "a small log is read whole");
 });
 
-test("the idle read carries `truncated` when the read was cut at the fact bound, so a partial list is never called complete", () => {
-  // One task waiting on the owner since well before the newest 50,000 facts, then 50,000 newer facts that never mention it: the
-  // window drops its facts, so it is not in `items`, and `truncated` says the read was cut rather than that nothing is waiting.
-  const old = NOW - 400 * 864e5;
-  const facts = waitingTask("T-old", old);
-  for (let i = 0; i < 50_001; i++) facts.push({ type: "noise.tick", subject: `noise:${i}`, at: NOW - 50_000_000 + i, data: {} });
-  const flow = flowWith(facts);
+test("an open task idle longer than the read's 97 days is listed, not dropped with the window", () => {
+  // Its facts are all older than the window's 97 days, so the window holds none of them: the task is found outside it and its own
+  // facts are read to place the idle start.
+  const since = NOW - 400 * 864e5;
+  const flow = flowWith(waitingTask("T-old", since));
   const r = flow.idle();
-  assert.equal(r.truncated, true, "the read was cut");
-  assert.ok(!r.items.some((i) => i.task === "T-old"), "the dropped task's facts are outside the window");
+  const item = r.items.find((i) => i.task === "T-old");
+  assert.ok(item, "the long-idle task is listed");
+  assert.equal(item!.reason, "owner_wait");
+  assert.equal(item!.since, new Date(since + 1000).toISOString(), "its own wait's start");
+  assert.equal(r.truncated, false, "a small log is read whole");
+});
+
+test("a closed task older than the window is not listed, and a cut read still says `truncated`", () => {
+  const since = NOW - 400 * 864e5;
+  const facts = [
+    ...waitingTask("T-old", since),
+    { type: "task.created", subject: "task:T-done", at: since, task: "T-done", data: { identifier: "T-done" } },
+    { type: "task.status_changed", subject: "task:T-done", at: since + 1000, task: "T-done", data: { to: "done" } },
+  ];
+  for (let i = 0; i < 50_001; i++) facts.push({ type: "noise.tick", subject: `noise:${i}`, at: NOW - 50_000_000 + i, data: {} });
+  const r = flowWith(facts).idle();
+  assert.equal(r.truncated, true, "the window read was cut");
+  assert.ok(r.items.some((i) => i.task === "T-old"), "the long-idle open task is still listed");
+  assert.ok(!r.items.some((i) => i.task === "T-done"), "a closed task is not idle now");
 });
