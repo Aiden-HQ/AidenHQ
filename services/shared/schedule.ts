@@ -488,6 +488,8 @@ function inQuote(before: string, body: string): boolean {
   return open > 0;
 }
 
+const SCHEDULE_SIGNAL = new RegExp(`\\b(?:every|each|daily|hourly|weekly|monthly|weekdays?|weekends?|noon|midnight|at|between|from|${DAY})\\b|\\d\\s*(?:a\\.?m\\.?|p\\.?m\\.?)|\\d:\\d\\d`, "i");
+
 /**
  * The schedule phrase in a chat message ("please summarise my GitHub every weekday at 8" → "every weekday at 8"), or null when there
  * is none, it follows a negation in its clause ("don't do this every day at 8"), or it sits in quotes or a `>` quote line. The
@@ -505,6 +507,8 @@ export function findSchedule(message: string, fmt: ClockFormat = "12h"): { text:
       if (/^(?:and|or|&|at|on|every|each|the|of|from|to|between|then)$/.test(word(tokens[j - 1]))) continue; // a schedule doesn't end on a connector
       const parsed = parseSchedule(text, fmt);
       if (isRefusal(parsed)) continue;
+      // A bare number after "the" or "on" ("review the 3 open PRs") is a count, not a time of day: a schedule in a message says when with a cadence word, "at", a day, or a clock time (am/pm or a colon).
+      if (!SCHEDULE_SIGNAL.test(text)) continue;
       // A schedule cut short by one the parser refuses ("every other Monday at 9", "at 8am and 8:05am") is that refusal, never the shorter one.
       // The next words continue it only within the same sentence and line.
       const gap = j < tokens.length ? body.slice(tokens[j - 1]!.at + tokens[j - 1]!.word.length, tokens[j]!.at) : "";
