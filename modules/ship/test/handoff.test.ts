@@ -302,6 +302,9 @@ test("a conflict runs ship's repair job first and wakes the Engineer only for wh
   assert.match(wake, /aidenhq ship title https:\/\/github\.com\/a\/b\/pull\/7 1111111111111111111111111111111111111111 1 /);
   assert.doesNotMatch(wake, /maintainer edits|one commit/);
   assert.equal((t.state.get("a/b", 7) as any).hold, null, "the fork is not held for a title edit");
+  // A fork's Engineer task is filed untrusted: the kernel gives its jobs no GitHub token. A same-repo PR's isn't.
+  assert.deepEqual(t.of("POST /v1/tasks").filter((c) => !(c.body as any).quiet).map((c) => (c.body as any).untrusted), [true]);
+  assert.ok(w.of("POST /v1/tasks").every((c) => (c.body as any).untrusted === undefined));
 
   // Unreadable steps: the same fork is told to wait on ship's re-run, not held for its branch's permission.
   const u = world();

@@ -15,14 +15,17 @@ const repos = { agentsOrgs: ["acme-agents"], product: "acme/widgets-product", li
 const setup = (autonomy = "full") => {
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, agent TEXT, task TEXT, state TEXT, authority TEXT)");
+  db.exec("CREATE TABLE task_filers (task TEXT PRIMARY KEY, filer TEXT NOT NULL, source TEXT, untrusted INTEGER NOT NULL DEFAULT 0)");
+  db.exec("INSERT INTO task_filers VALUES ('t5', 'module:ship', 'ship:acme/widgets-product/9:1', 1)");
   const ins = db.prepare("INSERT INTO jobs VALUES (?, 'ag1', ?, 'running', ?)");
   ins.run("j-session", "t1", JSON.stringify({ profile: "session", roles: ["session"] }));
   ins.run("j-crew", "t2", JSON.stringify({ profile: "crew", roles: [] }));
   ins.run("j-check", "t3", JSON.stringify({ profile: "check", roles: [] }));
   ins.run("j-scoped", "t4", JSON.stringify({ profile: "crew", roles: [], scope: "acme.recipe" }));
+  ins.run("j-fork", "t5", JSON.stringify({ profile: "engineer", roles: [] }));
   const tools = createJobTools({ db, secret: () => "s", engines: () => [], reach: (r) => covers(r, ["@agents/*", "@product", "@listed"], repos), autonomy: () => autonomy });
   const tok = (job: string, task: string) => mintToken("s", { kind: "job", job, agentId: "ag1", issueId: task });
-  return { tools, session: tok("j-session", "t1"), crew: tok("j-crew", "t2"), check: tok("j-check", "t3"), scoped: tok("j-scoped", "t4") };
+  return { tools, session: tok("j-session", "t1"), crew: tok("j-crew", "t2"), check: tok("j-check", "t3"), scoped: tok("j-scoped", "t4"), fork: tok("j-fork", "t5") };
 };
 
 test("a session gets a narrowed token", async () => {
@@ -50,6 +53,11 @@ test("a crew job gets one; a check job and a scoped recipe run are refused", () 
   assert.deepEqual(tools.gitToken(crew, { repo: "acme/widgets-product" }), { repo: "acme/widgets-product" });
   assert.throws(() => tools.gitToken(check, { repo: "acme-agents/widgets" }), { status: 403 });
   assert.throws(() => tools.gitToken(scoped, { repo: "acme-agents/widgets" }), { status: 403 });
+});
+
+test("a job on a task marked untrusted (a fork's PR) is refused", () => {
+  const { tools, fork } = setup();
+  assert.throws(() => tools.gitToken(fork, { repo: "acme/widgets-product" }), { status: 403, message: /runs a fork's code: GitHub reads go through the github tools/ });
 });
 
 test("an outside repo is refused", () => {

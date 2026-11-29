@@ -70,6 +70,8 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
   // the task's text, which its assignee may edit.
   db.exec("CREATE TABLE IF NOT EXISTS task_filers (task TEXT PRIMARY KEY, filer TEXT NOT NULL)");
   if (!(db.prepare("PRAGMA table_info(task_filers)").all() as { name: string }[]).some((c) => c.name === "source")) db.exec("ALTER TABLE task_filers ADD COLUMN source TEXT");
+  // A task whose jobs run outside code (ship's task for a fork's PR): its jobs get no GitHub token (jobtools.ts gitToken).
+  if (!(db.prepare("PRAGMA table_info(task_filers)").all() as { name: string }[]).some((c) => c.name === "untrusted")) db.exec("ALTER TABLE task_filers ADD COLUMN untrusted INTEGER NOT NULL DEFAULT 0");
   /**
    * Close a task this module filed (its marker, and no agent made it): done or cancelled, with one line why. The line carries
    * the kernel's tag (wakes.ts SELF_TAG), so it wakes nobody and is never read as the owner's words.
@@ -143,12 +145,13 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
     return { tasks: tasks.filter((t) => t.id) };
   }
 
-  async function file(module: string, b: { title?: unknown; description?: unknown; role?: unknown; agent?: unknown; source?: unknown; parent?: unknown; deliverable?: unknown; rubric?: unknown; quiet?: unknown }) {
+  async function file(module: string, b: { title?: unknown; description?: unknown; role?: unknown; agent?: unknown; source?: unknown; parent?: unknown; deliverable?: unknown; rubric?: unknown; quiet?: unknown; untrusted?: unknown }) {
     const title = typeof b.title === "string" ? neutral(b.title).trim().slice(0, 200) : "";
     const description = typeof b.description === "string" ? neutral(b.description).trim().slice(0, 20_000) : "";
     const by = typeof b.role === "string" ? "role" : typeof b.agent === "string" ? "agent" : "";
-    if (!title || !description || !by || (b.role !== undefined && b.agent !== undefined) || typeof b.source !== "string" || !SOURCE.test(b.source)) throw new TaskError(400, "send {title, description, role | agent, source, parent?, deliverable?, rubric?, quiet?}");
+    if (!title || !description || !by || (b.role !== undefined && b.agent !== undefined) || typeof b.source !== "string" || !SOURCE.test(b.source)) throw new TaskError(400, "send {title, description, role | agent, source, parent?, deliverable?, rubric?, quiet?, untrusted?}");
     if (b.quiet !== undefined && typeof b.quiet !== "boolean") throw new TaskError(400, "quiet is true or false");
+    if (b.untrusted !== undefined && typeof b.untrusted !== "boolean") throw new TaskError(400, "untrusted is true or false");
     // A rubric goes with its deliverable: both or neither (grading checks their contents).
     const graded = b.deliverable !== undefined || b.rubric !== undefined;
     if (graded && !(b.deliverable && typeof b.deliverable === "object" && Array.isArray(b.rubric) && b.rubric.every((c) => typeof c === "string"))) throw new TaskError(400, "deliverable {kind, ref} and rubric [criteria] go together");
@@ -170,7 +173,7 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
     if (r.status >= 300 || !r.json?.id) throw new TaskError(502, `the control plane answered ${r.status}`);
     // A dedup hit records the filing too when this module made the task (its marker, no agent): a filing whose first answer was
     // lost before the row was written is recorded on its retry.
-    if (!r.json.deduplicated || (!r.json.createdByAgentId && ownTask(module, String(r.json.description ?? "")))) db.prepare("INSERT OR IGNORE INTO task_filers (task, filer, source) VALUES (?, ?, ?)").run(String(r.json.id), `module:${module}`, b.source);
+    if (!r.json.deduplicated || (!r.json.createdByAgentId && ownTask(module, String(r.json.description ?? "")))) db.prepare("INSERT OR IGNORE INTO task_filers (task, filer, source, untrusted) VALUES (?, ?, ?, ?)").run(String(r.json.id), `module:${module}`, b.source, b.untrusted === true ? 1 : 0);
     // The rubric module records its filer (this module, the kernel's word): a retry files the same rubric again, a no-op.
     if (graded) await rubric!({ id: String(r.json.id), identifier: String(r.json.identifier ?? "") }, module, { rubric: b.rubric as string[], deliverable: b.deliverable }).catch((e: { name?: string; status?: number; message: string }) => { throw new TaskError(e.status ?? 502, `the task is filed but its rubric isn't (${e.message}): file it again`); });
     log("module task filed", { module, task: r.json.identifier, agent, source: b.source, deduplicated: Boolean(r.json.deduplicated) });

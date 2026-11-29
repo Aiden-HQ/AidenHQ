@@ -42,7 +42,7 @@
 //                              agent it dispatches, cancelled as that agent (wakes.ts)
 //   POST /v1/wakes/:key/note   (the module that claimed it) {body}: a note on its task as its agent, once (no job answers it)
 //   POST /v1/board-tasks       (the board's key) {title, description, role | agent, source}: the same, as module "board" (app incidents for the chief of staff)
-//   POST /v1/tasks             (a module with role kernel.tasks) {title, description, role | agent, source, parent?, quiet?}: a task of the module's
+//   POST /v1/tasks             (a module with role kernel.tasks) {title, description, role | agent, source, parent?, quiet?, untrusted?}: a task of the module's
 //                              fixed text for the agent holding `role` (or `agent`, by id), once per source (modtasks.ts); GET /v1/tasks?source=
 //                              the open tasks of a source family of the module's own (`<module>:…`, or the code host's `release:instance:`); POST /v1/tasks/:task/close
 //                              {status: done|cancelled, body}: one it filed. `quiet: true` files it in the backlog, a holder for

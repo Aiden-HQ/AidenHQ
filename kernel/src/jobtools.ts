@@ -102,14 +102,17 @@ export function createJobTools({ db, secret, engines, orgs = () => [], reach = (
     },
     /**
      * A live agent job's git credential (`git-credential-aidenhq`, `gh`): the repo to ask the code host's `app_token` for, once it
-     * names a repo the merge rules reach. Never a check job's (it runs a change's code, credential-free) nor a scoped recipe run's
+     * names a repo the merge rules reach. Never a check job's (it runs a change's code, credential-free), a task's marked untrusted (a
+     * fork's PR: outside code runs there), nor a scoped recipe run's
      * (it gets only the tools its recipe declares). Its writes skip the kernel's records: own agents are trusted (owner, 2026-11-29).
      * The token itself is the code host's, narrowed to that repo, and lasts at most an hour (codehost.ts appToken); the owner's never leaves it.
      */
     gitToken(token: string, b: { repo?: unknown }): { repo: string } {
-      const r = db.prepare("SELECT authority FROM jobs WHERE id = ?").get(jobOf(token)) as { authority: string | null } | undefined;
+      const r = db.prepare("SELECT task, authority FROM jobs WHERE id = ?").get(jobOf(token)) as { task: string; authority: string | null } | undefined;
       const a = (r?.authority ? JSON.parse(r.authority) : {}) as { profile?: string; scope?: string };
       if (!a.profile || a.profile === "check") throw new JobToolError(403, "no-role", "a check job gets no git token");
+      // A task its filer marked as running outside code (ship's task for a fork's PR; modtasks.ts `untrusted`).
+      if ((db.prepare("SELECT untrusted FROM task_filers WHERE task = ?").get(r!.task) as { untrusted: number } | undefined)?.untrusted) throw new JobToolError(403, "untrusted", "this job runs a fork's code: GitHub reads go through the github tools");
       if (a.scope) throw new JobToolError(403, "no-role", "a scoped recipe run gets no git token: it has only its recipe's tools");
       if (autonomy() === "off") throw new JobToolError(403, "autonomy-off", "autonomy is off: an agent job gets no git token until the owner turns it on");
       const m = /^([\w.-]+)\/([\w.-]+)$/.exec(String(b?.repo ?? "").trim());
