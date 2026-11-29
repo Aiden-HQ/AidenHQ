@@ -350,7 +350,7 @@ export class Maintainer {
   }
 
   /**
-   * A repo's open pull requests (all of them: a repo with more than PAGE_CAP pages of open PRs is an error, never a partial list), each with who wrote it (bot, the fleet, or a human) and, for a
+   * A repo's open pull requests (all of them: a repo with at least PAGE_CAP pages of open PRs is an error, never a partial list), each with who wrote it (bot, the fleet, or a human) and, for a
    * human's, the author's latest activity and what is waiting on them. Titles and bodies are a stranger's words and are not
    * returned. Ship's quiet-PR read (prRepos) is its only caller: `slug` is one of the repos it asked for, already checked.
    */
@@ -359,7 +359,7 @@ export class Maintainer {
     const r = { repo: slug, owner, name } as MaintainedRepo;
     const listed = await this.readAll(r, "/pulls?state=open&sort=created&direction=desc");
     // A partial list would read as closed PRs to Ship (it forgets a nudged PR missing from the list): fail the repo's read instead.
-    if (listed.length >= PAGE_CAP * 100) throw new Error(`${slug} has more than ${PAGE_CAP * 100} open PRs; not read`);
+    if (listed.length >= PAGE_CAP * 100) throw new Error(`${slug} has at least ${PAGE_CAP * 100} open PRs; not read`);
     const prs: MaintainerPr[] = [];
     for (const p of listed) {
       const login = String(p.user?.login ?? "");
