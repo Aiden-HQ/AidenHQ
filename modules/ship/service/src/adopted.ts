@@ -324,7 +324,9 @@ export function adoptedPass(o: AdoptedOptions) {
             else { await round(rounds, view, { do: "stall", why: `GitHub refused to bring \`${main.name}\` into it after its retarget: ${why.slice(0, 200)}` }); return; }
           }
           if (a.stack) { a = await report(rounds, a, view, { kind: "active", text: UPDATED.stacked(main.name) }); o.state.put({ ...a, stack: { ...a.stack, landed: view.head } }); return; }
-        } else if (a.stack.landed === view.head) return;
+        // The new head is being made: nothing moves on the old one. A report the landing asked for that failed to post is retried
+        // here, so the update is still explained after the awaiting passes that skip the round.
+        } else if (a.stack.landed === view.head) { if (a.reportStale) await retryReport(rounds, a, view); return; }
         else { const { stack: _, ...rest } = a; a = rest as Kept; o.state.put(a); }
       }
       const cs = o.settings(repo);
