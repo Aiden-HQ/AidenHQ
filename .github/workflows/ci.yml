@@ -788,13 +788,18 @@ jobs:
               }
               judged.splice(0, judged.length, ...again.values());
             }
-            const red = judged.filter((r) => ["failure", "timed_out", "action_required"].includes(String(r.conclusion ?? "").toLowerCase()));
+            const failed = (r) => ["failure", "timed_out", "action_required"].includes(String(r.conclusion ?? "").toLowerCase());
+            // `image-scan` is advisory in this repo (owner, 2026-11-22): it is not in `ci-required` and a red scan is an
+            // annotation, so a restated verdict from a body edit must not promote it into the required result. Its red is excluded
+            // only where a real `ci-required` run also stands on the head, so the repo is one with an aggregate gate (an app repo has
+            // none and keeps its scan blocking). Every other red still fails the edit, and a red aggregate still fails it below.
+            const red = judged.filter((r) => failed(r) && !(cut > 0 && r.name === "image-scan"));
             // A failure the components do not show is still the head own: the newest real aggregate can fail for a reason of its
             // own (the reviewer-eval guard on a fork PR), and the edit did not re-run the jobs that would show it. The one
             // exception is `policy` on a same-repo PR: the edit runs the whole job on the same head (title and supply-chain
             // vets), so its green clears an aggregate that failed because `policy` was red, and a supply-chain red is not
             // excused by a green title. A fork PR keeps its red: its aggregate can fail for the reviewer-eval guard alone.
-            const failing = (r) => ["failure", "timed_out", "action_required"].includes(String(r.conclusion ?? "").toLowerCase());
+            const failing = failed;
             const priorGate = gateRuns.filter((r) => r.id <= cut).sort((a, b) => b.id - a.id)[0];
             const priorPolicy = runs.filter((r) => r.name === "policy" && r.id <= cut).sort((a, b) => b.id - a.id)[0];
             const policyOnly = Boolean(priorPolicy && failing(priorPolicy) && process.env.TITLE === "success" && process.env.FORK !== "true");

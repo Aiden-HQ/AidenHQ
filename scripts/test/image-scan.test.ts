@@ -195,7 +195,9 @@ const runScan = (t: { after: (f: () => void) => void }, { grype, accepted, excep
     const cwd = process.cwd(), path = process.env.PATH, log = console.log;
     console.log = () => {};
     process.chdir(dir);
-    process.env.PATH = `${bin}:${path ?? ""}`;
+    // The missing case gets the scratch bin alone: the CI runner image installs grype at /usr/local/bin (modules/ci/runner),
+    // so a prefix would leave the real binary on PATH and run a real scan (network) instead of testing its absence.
+    process.env.PATH = grype === "missing" ? bin : `${bin}:${path ?? ""}`;
     try { return main([...(advisory ? ["--advisory"] : []), ...args, "--", "Dockerfile"]); }
     finally { process.chdir(cwd); process.env.PATH = path; console.log = log; }
   };
