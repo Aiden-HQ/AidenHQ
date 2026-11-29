@@ -420,7 +420,7 @@ export async function waitForTunnel(o: { board: string; admin: string; myApps: s
   const until = Date.now() + seconds * 1000;
   const get = (url: string) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
   const checks: [string, () => Promise<boolean>][] = [
-    [`https://${o.board}/api/tasks answers 401`, async () => (await get(`https://${o.board}/api/tasks`))?.status === 401],
+    [`https://${o.board}/api/board answers 401`, async () => (await get(`https://${o.board}/api/board`))?.status === 401],
     [`https://${o.admin}/healthz answers ok`, async () => { const r = await get(`https://${o.admin}/healthz`); return r?.status === 200 && (await r.text().catch(() => "")).trim() === "ok"; }],
     [`https://${o.myApps}/ sends you to sign in`, async () => (await get(`https://${o.myApps}/`))?.status === 302],
     ...(o.door ? [[`https://${o.door}/ sends you to ${o.admin}`, async () => { const r = await get(`https://${o.door}/`); return r?.status === 302 && (r.headers.get("location") ?? "").startsWith(`https://${o.admin}/auth/handoff?`); }] as [string, () => Promise<boolean>]] : []),
@@ -435,6 +435,16 @@ export async function waitForTunnel(o: { board: string; admin: string; myApps: s
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "image") console.log(CLOUDFLARED_IMAGE);
+if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "zone") {
+  // zone <domain>: a zone of its own on Cloudflare (its NS are Cloudflare's), not a name inside one: the routed names must
+  // be one label under the zone, or Universal SSL doesn't cover them.
+  const d = process.argv[3]!;
+  const ns = await (await import("node:dns")).promises.resolveNs(d).catch(() => [] as string[]);
+  if (!ns.length || !ns.every((n) => n.toLowerCase().endsWith(".ns.cloudflare.com"))) {
+    console.error(`${d} is not a zone on Cloudflare (its nameservers: ${ns.join(", ") || "none"}): give the domain you added to your Cloudflare account, for example example.com, not a name under it`);
+    process.exit(1);
+  }
+}
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "wait") {
   // wait <board> <admin> <gate.json> [seconds]: exits 1 naming what never answered. My apps and the module door: gate.json's.
   const [board, admin, gateFile, seconds] = process.argv.slice(3);

@@ -197,14 +197,15 @@ Owner rulings (2026-11-28, 2026-11-29): in `cloudflare` mode the board gets its 
 and a domain, and every feature (module door, app doors) works there as in the other modes.
 
 - **Setup.** `sudo ops/setup.sh --unattended --exposure cloudflare --domain example.com` (or `AIDENHQ_DOMAIN`) prints
-  Cloudflare's sign-in link; the owner picks the domain and clicks Authorize. Setup runs `cloudflared` from the pinned
+  Cloudflare's sign-in link (after checking the domain is a zone of its own on Cloudflare: its nameservers are Cloudflare's);
+  the owner picks the domain and clicks Authorize. Setup runs `cloudflared` from the pinned
   image as the service user in a private folder: it makes the tunnel (or reuses the instance's), writes its credentials to
   the vault (`cloudflared_credentials.json`) before any DNS record, and routes `board`, `signin`, `apps`, `door` and `*`
   under the domain to it (one proxied CNAME each; a record already pointing there is kept, one pointing elsewhere stops
   setup naming it; the names cloudflared reports prove the authorised zone is the domain). The login (`cert.pem`, which can
   make tunnels and DNS records) is deleted when that step ends. It writes `domain`, `board_hostname`, `admin_hostname`,
   `app_login: password` and (when the instance has none) `edge: { tunnel_id, my_apps: { host: apps.<domain> } }`, applies,
-  and waits until the board's API refuses without a session (401), `signin.<domain>/healthz` says ok and My apps and the
+  and waits until the board's API refuses without a session (401 on `/api/board`), `signin.<domain>/healthz` says ok and My apps and the
   module door send a visitor to sign in, all through the tunnel. Otherwise it falls back to `local` loudly, as public mode
   does. A lock serialises runs; a rerun resumes from the vault. An instance with Access audiences keeps them (password
   mode still checks a host's `aud`).

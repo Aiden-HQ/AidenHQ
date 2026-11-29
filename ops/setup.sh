@@ -522,6 +522,7 @@ cf_provision() {
   id="${CF_TUNNEL:-$(jq -r '.TunnelID // empty' "$CF_CREDS" 2>/dev/null || true)}"
   [ -z "$CF_TUNNEL" ] || [ -s "$CF_CREDS" ] || die "the instance names tunnel $CF_TUNNEL, but $CF_CREDS is gone: restore it from a backup (or remove settings.edge from $INST/instance.yaml for a new tunnel), then run setup again"
   if [ -n "$id" ] && [ "$(cat "$CF_ROUTED" 2>/dev/null || true)" = "$id $CF_DOMAIN ${CF_NAMES[*]}" ]; then CF_TUNNEL="$id"; say "Cloudflare: tunnel $id serves $CF_DOMAIN (made before)"; return 0; fi
+  node "$SRC/scripts/edge.ts" zone "$CF_DOMAIN" || die "--domain $CF_DOMAIN (above)"
   uid="$(id -u "$U")" gid="$(id -g "$U")" img="$(node "$SRC/scripts/edge.ts" image)"
   CF_DIR="$(mktemp -d /run/aidenhq-cloudflared.XXXXXX)"
   trap 'rm -rf "$CF_DIR"' EXIT
