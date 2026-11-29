@@ -365,7 +365,8 @@ function UpdatesPage({ data }: { data: SettingsData }) {
   const pinned = u?.current && run?.name !== u.current.name ? u.current.name : "The pinned update";
   // "Didn't install" only when the pin's own apply failed (a rollback also leaves it behind); its reason when that is a short
   // sentence (an apply's outcome with its log is not).
-  const failed = differs && u?.last?.outcome === "failed" && u.last.release === u.current?.name;
+  // A re-apply records the pin by its commit, a release apply by its name.
+  const failed = differs && u?.last?.outcome === "failed" && [u.current?.name, u.current?.product].includes(u.last.release);
   const why = failed && u?.last?.why && !/[`*\n]|[0-9a-f]{9}/.test(u.last.why) ? u.last.why.replace(/\.$/, "") : null;
   const state = failed ? "didn't install" : "isn't running here";
   const name = differs ? run?.name : (run?.name ?? u?.current?.name);
