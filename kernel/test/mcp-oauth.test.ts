@@ -117,6 +117,12 @@ async function connect(k) {
   assert.equal(consentPage.status, 200, consentPage.body);
   assert.match(consentPage.body, /Claude Code<\/b> wants to manage AidenHQ as you/);
   assert.match(String(consentPage.headers["content-security-policy"]), /form-action 'self' http:\/\/127\.0\.0\.1:5555;/);
+  // A native client's custom-scheme redirect has no origin ("null"): its scheme is the form-action source, so Allow reaches it.
+  const native = new URL(relative(consent.headers.location), ISSUER);
+  native.searchParams.set("redirect_uri", "cursor://anysphere.cursor-mcp/oauth/callback");
+  const nativePage = await b("GET", `${native.pathname}${native.search}`);
+  assert.match(String(nativePage.headers["content-security-policy"]), /form-action 'self' cursor:;/);
+  assert.match(nativePage.body, /It goes back to cursor:\/\/anysphere\.cursor-mcp\./);
   const oauthQuery = /name="oauth_query" value="([^"]+)"/.exec(consentPage.body)[1].replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
   const allow = await b("POST", "/oauth/consent", { form: { csrf: consentPage.csrf, oauth_query: oauthQuery, accept: "true" }, headers: page });
   assert.equal(allow.status, 303, allow.body);

@@ -197,7 +197,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
       const req = http.request({ host: to.host, port: to.port, path: to.path, method: "POST", timeout: 30_000, headers: { host: new URL(k.executor!.url).host, authorization: `Bearer ${key}`, "content-type": "application/json", "content-length": data.length } }, (res) => {
         let text = "";
         // A connection that drops mid-body ends neither in 'end' nor in the request's 'error': settle it here, or the call hangs.
-        res.on("error", () => {}).on("close", () => { if (!res.complete) reject(fail(502, "bad_executor", `${k.module}'s ${op} answer was cut off`)); });
+        res.on("error", () => {}).on("close", () => { if (!res.complete) reject(fail(502, "bad_executor", `${k.module}'s ${op} answer was cut off`, "cut_off")); });
         res.setEncoding("utf8").on("data", (c) => { if (text.length < PLAN_MAX) text += c; }).on("end", () => {
           let j: any;
           try { j = JSON.parse(text); } catch { return reject(fail(502, "bad_executor", `${k.module}'s ${op} answered ${res.statusCode} with no JSON`)); }
@@ -404,7 +404,12 @@ export function createWrites({ records, registry, connections, secret, resolver,
       const o = await own.execute({ id: r.id, kind: r.kind, args: r.args, digest: r.digest, idempotency_key: r.id, ...(r.task ? { task: r.task } : {}), ...(r.identifier ? { identifier: r.identifier } : {}) }).catch((e: Error) => ({ ok: false, text: e.message }));
       return void outcomeOf(r.id, o.ok, o.text, (o as { objects?: string[] }).objects);
     }
-    await call(k!, "execute", { id: r.id, kind: r.kind, args: r.args, digest: r.digest, idempotency_key: r.id, tier: r.tier, ...(r.task ? { task: r.task } : {}), ...(r.identifier ? { identifier: r.identifier } : {}) }).catch((e: Error) => outcomeOf(r.id, false, `not executed: ${e.message}`));
+    await call(k!, "execute", { id: r.id, kind: r.kind, args: r.args, digest: r.digest, idempotency_key: r.id, tier: r.tier, ...(r.task ? { task: r.task } : {}), ...(r.identifier ? { identifier: r.identifier } : {}) }).catch((e: Error & { code?: string }) => {
+      // An acknowledgement cut off mid-body: the executor may have started it, so the record stays claimed for its outcome (or
+      // reconcile's status read), never called not executed.
+      if (e.code === "cut_off") return void log("write's execute answer was cut off: left to its outcome", { record: r.id, kind: r.kind });
+      outcomeOf(r.id, false, `not executed: ${e.message}`);
+    });
   }
 
   /**

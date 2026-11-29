@@ -40,6 +40,8 @@ export type Ctx = {
   rows: FactRow[]; bySubject: Map<string, FactRow[]>; byTask: Map<string, FactRow[]>; ident: Map<string, string>; now: number;
   /** Tasks known to have filed a write on a subject (lowercase `<subject>:<key>`) that no fact names: the records' own links. */
   links: Map<string, string[]>;
+  /** The subjects of every deploy fact in the whole log (not only the window): which repos deploy at all. */
+  deployed: string[];
   idle: (tasks: string[], subject: string, s: number, e: number) => Record<string, number>;
 };
 
@@ -142,9 +144,9 @@ export function buildItems(j: Journey, c: Ctx): Built[] {
   const phaseOf = (f: FactRow) => j.phases.findIndex((p) => p.from.includes(f.type) && matches(f, p.where));
   const byKey = new Map<string, FactRow[]>();
   for (const f of c.rows) push(byKey, key(f.subject), f);
-  // the repos the log has seen deploy: a merged PR of one waits for its deploy before its item ends
+  // the repos the log has ever seen deploy: a merged PR of one waits for its deploy before its item ends
   const repoOf = (k: string) => k.slice(k.indexOf(":") + 1).replace(/#.*$/, "");
-  const deploys = new Set(c.rows.filter((f) => /\.deployed$/.test(f.type)).map((f) => repoOf(key(f.subject))));
+  const deploys = new Set(c.deployed.map((s) => repoOf(key(s))));
   const out: Built[] = [];
   for (const g of j.subject === "task" ? taskGroups(c, byKey) : subjectGroups(j, c, byKey)) {
     const k = g.k, facts = g.facts;

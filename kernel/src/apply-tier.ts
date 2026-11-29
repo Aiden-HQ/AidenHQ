@@ -136,8 +136,8 @@ export function routingDiff(baseText: string | undefined, headText: string | und
 /**
  * The module side of an apply (its authority lines, spec §5.7): when the product pin, the `modules:` list, a marketplace, a
  * release, a fork or an agent's grants override moves, each module's manifest on both sides (the loader reads them at the
- * product commits, which `product` must hold) and whether its code changed. { modulesError } when anything can't be read (the
- * planner answers 503, to be filed again); { pinError } when a pin isn't a full commit (refused).
+ * product commits, which `product` must hold) and whether its code changed. { modulesError } when anything can't be read or resolved
+ * (with `unread` when a git or tar process failed: the planner answers 503, to be filed again); { pinError } when a pin isn't a full commit (refused).
  */
 export function moduleTierState(baseText: string | undefined, headText: string | undefined, product: string) {
   if (baseText === undefined || headText === undefined) return {};
@@ -157,7 +157,11 @@ export function moduleTierState(baseText: string | undefined, headText: string |
     const sides = { ...read, baseDefs: withGrantOverrides(read.baseDefs, bi), headDefs: withGrantOverrides(read.headDefs, hi) };
     return { modules: moduleInputs({ ...sides, always: [] }), marketplaces: [...marketplaceChanges(eb, eh), ...forkChanges(bi, hi)], effective: { base: eb, head: eh }, remote: remoteCodeText(lb, lh, fetch, product) };
   } catch (err) {
-    return { modulesError: String((err as Error).message ?? err).split("\n")[0]!.slice(0, 200) };
+    // A git or tar process that failed or timed out (a fetch that didn't reach the host) is a read to try again; an Error the
+    // compiler throws itself (a bad marketplace entry, a name conflict) is the change's own problem.
+    const e = err as { status?: unknown; signal?: unknown; code?: unknown };
+    const unread = typeof e.status === "number" || Boolean(e.signal) || typeof e.code === "string";
+    return { modulesError: String((err as Error).message ?? err).split("\n")[0]!.slice(0, 200), ...(unread ? { unread: true } : {}) };
   }
 }
 
@@ -330,8 +334,8 @@ export function createApplyPlanner(h: {
     // both sides compiled with the running product, so a product pin move (judged by the module authority diff) has none.
     const config = c.files.some((f) => f === "instance.yaml" || f === "apps.yaml" || f.startsWith("modules/") || f.startsWith("agents/"));
     const st = { ...(config ? h.modules(baseI, headI) : {}) } as ReturnType<typeof moduleTierState> & { remote?: string };
-    // The module side couldn't be read (a fetch that failed, a git read): no answer yet, never a refusal, so the caller files again.
-    if (st.modulesError) throw new Unread(`couldn't read the module changes (${st.modulesError}); try again`);
+    // The module side couldn't be read (a fetch or git read that failed): no answer yet, never a refusal, so the caller files again.
+    if ("unread" in st && st.unread) throw new Unread(`couldn't read the module changes (${st.modulesError}); try again`);
     // Both sides compiled: a head that doesn't compile is refused here, before it could land on main.
     const sides = config && !bump && h.skills ? await h.skills(c).catch((e: Error) => { throw new Refused(`it doesn't compile: ${String(e.message).split("\n")[0]!.slice(0, 300)}`); }) : undefined;
     const skills = sides ? skillLines(sides) : [];

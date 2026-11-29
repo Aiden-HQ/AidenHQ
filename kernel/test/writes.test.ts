@@ -323,6 +323,24 @@ test("a claimed record whose task lookup is refused settles it, so its queue end
   assert.deepEqual([down.records.get(owed.id).identifier, down.records.get(owed.id).identifier_checked], [null, false], "a 503 is retried, never settled");
 });
 
+test("an executor that died with a write this kernel claimed (its status: unknown) settles it a minute on, without a restart", async (t) => {
+  const ex = await serve((req, res) => {
+    if (req.url?.endsWith("/status")) return void res.writeHead(200, { "content-type": "application/json" }).end('{"state":"unknown"}');
+    res.writeHead(404).end();
+  });
+  t.after(() => { ex.s.closeAllConnections?.(); ex.s.close(); });
+  const executor = { module: "twin", url: `${ex.url}/aidenhq/v1/executor`, auth_secret: "twin_service_key", rev: "r1" };
+  const k = await kernel(t, { issues: { ...HEARTBEAT, ...TRIAGE }, secrets: { twin_service_key: "twin-key" }, writes: { "twin.merge": { module: "twin", floor: 1, tools: [], executor } } });
+  const card = { sentence: "Merge.", changes: "", reads: "", cost: "", details: "" };
+  const file = () => k.records.file({ kind: "twin.merge", module: "twin", args: { prs: [], task: "TASK-9" }, targets: {}, executor, policy: "p", tier: 1, card,
+    requester: { agent: "", key: "", name: "ship", roles: [], kind: "module", module: "ship" }, task: "TASK-9", identifier: "WOR-1", state: "claimed" });
+  const started = new Date(Date.now() - 3_600_000).toISOString(); // this kernel started an hour ago: both claims are its own
+  const lost = file(), fresh = file();
+  k.records.db.prepare("UPDATE records SET updated_at = ? WHERE id = ?").run(new Date(Date.now() - 5 * 60_000).toISOString(), lost.id);
+  assert.deepEqual(await k.writes.reconcile(undefined, started), [`${lost.id} twin.merge unknown`]);
+  assert.deepEqual([k.records.get(lost.id).state, k.records.get(fresh.id).state], ["unknown", "claimed"], "a claim under a minute old may still be starting");
+});
+
 test("a job's plan-time refusal keeps its rule's stable code beside its words, and a write that goes through clears both", async (t) => {
   const { k, fx } = await twin(t);
   // The executor refuses this plan with a code, as the code host's platform-only rule does: the job's row keeps both, so a
