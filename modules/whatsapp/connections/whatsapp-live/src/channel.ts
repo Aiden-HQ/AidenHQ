@@ -118,27 +118,29 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
      * after the ack can't lose it. Anything not the owner's own JID, and the echo of our own messages, is dropped.
      */
     inbound(m: Msg, aiden: string): void {
+      // Keyed by the owner's message id (a decision is keyed by its token at the kernel).
+      const send = (p: OwnerPayload) => enqueue(p.t === "decide" ? p : { ...p, key: m.id });
       if (agentSent.get(aiden, m.id)) return;
       if (!(m.from_me || owner().has(canon(m.sender)))) return;
       const text = (m.text ?? "").trim();
       if (!text) return;
       // A forward is someone else's text the owner passed along: the kernel fences it as information, never a decision, an answer or an instruction.
-      if (m.forwarded) return enqueue({ t: "message", key: m.id, text, forward: { from: "WhatsApp", date: new Date(m.ts > 1e12 ? m.ts : m.ts * 1000).toISOString() } });
+      if (m.forwarded) return send({ t: "message", text, forward: { from: "WhatsApp", date: new Date(m.ts > 1e12 ? m.ts : m.ts * 1000).toISOString() } });
       const quoted = m.quoted_id ?? undefined;
       const meta = quoted ? (JSON.parse((posted.get(quoted) as { body: string } | undefined)?.body ?? "null") as Posted | null) : null;
       const issue = quoted ? (threadOf.get(quoted) as { issue_id: string } | undefined)?.issue_id : undefined;
       if (meta?.kind === "card") {
         const decision = YES.test(text) ? meta.approve : NO.test(text) ? meta.reject : undefined;
-        if (decision) return enqueue({ t: "decide", token: decision, identifier: meta.identifier });
-        return enqueue({ t: "message", key: m.id, text: `Re ${meta.identifier}: ${text}`, ...(issue ? { task: issue } : {}) });
+        if (decision) return send({ t: "decide", token: decision, identifier: meta.identifier });
+        return send({ t: "message", text: `Re ${meta.identifier}: ${text}`, ...(issue ? { task: issue } : {}) });
       }
       if (meta?.kind === "options") {
         const n = /^\s*([1-9])\s*[.!]?\s*$/.exec(text)?.[1];
         const pick = n ? meta.options[Number(n) - 1] : undefined;
-        if (pick && meta.task && meta.since) return enqueue({ t: "answer", key: m.id, task: meta.task, since: meta.since, text: pick });
-        return enqueue({ t: "message", key: m.id, text: pick ?? text, ...(meta.task ? { task: meta.task } : {}) });
+        if (pick && meta.task && meta.since) return send({ t: "answer", task: meta.task, since: meta.since, text: pick });
+        return send({ t: "message", text: pick ?? text, ...(meta.task ? { task: meta.task } : {}) });
       }
-      enqueue({ t: "message", key: m.id, text, ...(issue ? { task: issue } : {}) });
+      send({ t: "message", text, ...(issue ? { task: issue } : {}) });
     },
 
     /** The owner drain's delivery of one queued payload; throws when the kernel can't be reached (it stays queued). */

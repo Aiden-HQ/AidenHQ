@@ -72,19 +72,19 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
     CREATE INDEX IF NOT EXISTS channel_tokens_card ON channel_tokens (card, channel);
     CREATE TABLE IF NOT EXISTS channel_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS channel_noticed (card TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (card, digest));
-    CREATE TABLE IF NOT EXISTS channel_once (channel TEXT NOT NULL, key TEXT NOT NULL, result TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (channel, key));`);
+    CREATE TABLE IF NOT EXISTS channel_once (id TEXT PRIMARY KEY, result TEXT NOT NULL, at INTEGER NOT NULL);`);
   // The first result for a channel's key; a repeat that arrives while the first still runs (the channel timed out) waits for it.
   // Only a success is kept: a call that failed acted on nothing the channel was told about, so its retry runs again.
   const running = new Map<string, Promise<unknown>>();
   const once = async <T>(channel: string, key: string, fn: () => Promise<T>): Promise<T> => {
     const id = `${channel}\n${key}`;
-    const kept = db.prepare("SELECT result FROM channel_once WHERE channel = ? AND key = ? AND at >= ?").get(channel, key, now() - ONCE_MS) as { result: string } | undefined;
+    const kept = db.prepare("SELECT result FROM channel_once WHERE id = ? AND at >= ?").get(id, now() - ONCE_MS) as { result: string } | undefined;
     if (kept) return JSON.parse(kept.result) as T;
     const live = running.get(id);
     if (live) return live as Promise<T>;
     const p = fn().then((r) => {
       db.prepare("DELETE FROM channel_once WHERE at < ?").run(now() - ONCE_MS);
-      db.prepare("INSERT OR REPLACE INTO channel_once (channel, key, result, at) VALUES (?, ?, ?, ?)").run(channel, key, JSON.stringify(r), now());
+      db.prepare("INSERT OR REPLACE INTO channel_once (id, result, at) VALUES (?, ?, ?)").run(id, JSON.stringify(r), now());
       return r;
     }).finally(() => running.delete(id));
     running.set(id, p);
