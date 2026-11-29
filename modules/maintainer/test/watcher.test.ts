@@ -427,6 +427,45 @@ test("a run the previous build rejected stays rejected after the deploy, and cou
   assert.deepEqual(w.state().repos[R.toLowerCase()].held.map((h) => h.number), [6], "five pre-deploy rejections still hold the sixth");
 });
 
+test("an author who self-closes issues as completed still hits the admission ceiling", async () => {
+  const w = world();
+  await w.look();
+  const opened = (seq, number) => ev(seq, "issues.opened", { number, author_kind: "outside", member: false, created_at: new Date().toISOString() }, { author: "spam", labels: [] });
+  w.log.push(...Array.from({ length: 20 }, (_, i) => opened(i + 1, i + 1)));
+  await w.look();
+  assert.equal(w.triaged.length, 20);
+  // The spammer closes each itself: GitHub records `completed`, which must not settle the run.
+  w.log.push(...Array.from({ length: 20 }, (_, i) => ev(i + 21, "issues.closed", { number: i + 1, state_reason: "completed" })));
+  await w.look();
+  w.log.push(opened(50, 21));
+  await w.look();
+  assert.deepEqual(w.state().repos[R.toLowerCase()].held.map((h) => h.number), [21], "a self-close as completed does not lift the ceiling");
+  assert.ok(w.state().repos[R.toLowerCase()].recent.every((x) => !x.answered), "no run settled on a completed close");
+  // The `fixed` verdict label is a validity signal and does settle it; the hold then frees.
+  w.log.push(ev(51, "issues.labeled", { number: 1, label: "fixed" }));
+  await w.look();
+  assert.deepEqual(w.state().repos[R.toLowerCase()].recent.find((x) => x.issue === 1).answered, true, "the fixed label settles a run");
+});
+
+test("one author's flood never evicts another author's held issue", async () => {
+  const w = world();
+  await w.look();
+  const opened = (seq, number, author) => ev(seq, "issues.opened", { number, author_kind: "outside", member: false, created_at: new Date().toISOString() }, { author, labels: [] });
+  // A legitimate reporter's issue is held first (its author is over the rejection cap).
+  w.log.push(...[1, 2, 3, 4, 5].map((n) => opened(n, n, "legit")));
+  await w.look();
+  w.log.push(...[1, 2, 3, 4, 5].map((n) => ev(n + 10, "issues.closed", { number: n, state_reason: "not_planned" })), opened(20, 100, "legit"));
+  await w.look();
+  assert.deepEqual(w.state().repos[R.toLowerCase()].held.map((h) => h.number), [100], "the legitimate reporter's issue is held");
+  // A spammer floods well past the old KEEP: it must not drop the legitimate hold.
+  w.log.push(...Array.from({ length: 600 }, (_, i) => opened(1000 + i, 1000 + i, "spam")));
+  await w.look();
+  const held = w.state().repos[R.toLowerCase()].held;
+  assert.ok(held.some((h) => h.number === 100), "the other author's hold survives the flood");
+  assert.ok(held.filter((h) => h.author === "spam").length <= 20 + 50, "the spammer's own holds are bounded, past the ceiling plus the per-author cap");
+  assert.equal(w.logs.infoLines.filter((l) => /per-author bound/.test(l.m)).length > 0, true, "an eviction is logged");
+});
+
 test("a filed fix issue emits issue.triaged at its label time, on the filed task", async () => {
   const facts = [];
   const labelled = { ...issue(7), labeled_at: "2026-01-02T03:04:05Z", created_at: "2026-01-01T00:00:00Z", labels: ["fix"] };
