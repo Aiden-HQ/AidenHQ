@@ -13,7 +13,7 @@
 //   comment anywhere) and `listed` (a task the grants table names for the agent: its memory inbox, review log or chat) are
 //   the kernel's word alone: a comment, nothing else. `settle` (a fleet settler, role fleet-settle, on a task an agent made) is
 //   the kernel's word too: a comment, a status or a patch on that task (handing it to the one agent in `delegateTo`), never a
-//   new task. `evidence` (the kernel's evidence close) closes a task an agent made that the owner holds: a comment, a done or
+//   new task. `evidence` (the kernel's evidence close) closes a task the owner holds: a comment, a done or
 //   cancelled status and at most its labels.
 // - Writes (a project as its id: the kernel resolved the agent's name, kernel/src/projects.ts): a comment; a status from STATUSES (`blocked` names its blockers, as the REST route requires; `done` only with
 //   `gated`, the kernel's word that its finish gate passed); a `patch` of PATCH_KEYS; a new task (`child`: under `issueId`,
@@ -138,7 +138,7 @@ export async function post(ctx, params, context, postKey, now = Date.now()) {
   if (issue && scope === "own" && issue.assigneeAgentId !== agent) return { refused: "the task isn't assigned to this agent" };
   if (issue && scope === "created" && issue.createdByAgentId !== agent) return { refused: "this agent didn't create the task" };
   if (issue && scope === "child" && (!issue.parentId || (await ctx.issues.get(issue.parentId, companyId))?.assigneeAgentId !== agent)) return { refused: "the task's parent isn't assigned to this agent" };
-  if (issue && scope === "evidence" && (!issue.assigneeUserId || issue.assigneeAgentId || !issue.createdByAgentId || issue.createdByUserId)) return { refused: "scope evidence closes only a task an agent made that the owner holds" };
+  if (issue && scope === "evidence" && (!issue.assigneeUserId || issue.assigneeAgentId)) return { refused: "scope evidence closes only a task the owner holds" };
   if (issue && scope === "source" && (!issue.assigneeUserId || issue.assigneeAgentId || issue.createdByAgentId !== agent || issue.createdByUserId)) return { refused: "scope source adds a source marker to an owner task the caller filed" };
   if (scope === "part" && p.child.assigneeAgentId !== agent) return { refused: "a part is assigned to the agent itself" };
   const may = (to) => !to || to === agent || (p.delegateTo ?? []).includes(to);

@@ -26,8 +26,8 @@
 // - early ends: a wait is made due now (its own wake, re-dated, so it still starts the one job that ends it) when what it waits
 //   for is recorded after it: a task its `on` names by identifier closes (done or cancelled), or a PR or commit its `on` names
 //   is deployed (a good generation carries it: `pr.deployed`, `deploy.applied`), read each settle pass from the fact log; and
-//   when the owner moves its task to todo on the board (reopened). Only an agent's own wait (agent_wait): one on the owner's or
-//   the delegator's answer ends only at that answer. A ref that resolves to nothing, or an event recorded before the wait,
+//   when the owner moves its task to todo on the board (reopened), whatever the wait is on, an answer included. The `on` refs
+//   end only an agent's own wait (agent_wait): one on the owner's or the delegator's answer ends at that answer. A ref that resolves to nothing, or an event recorded before the wait,
 //   changes nothing: the wait keeps its time.
 import type { Api } from "./channels.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -564,12 +564,12 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     /** The wait-park reconcile pass (see settle above): exposed for the backplane's tick and its tests. */
     settle,
     /**
-     * The owner moved `task` to todo on the board (cp.ts createBoardCp): its agent's own wait is due now, as an answer would make
-     * it. A wait on the owner's or the delegator's answer keeps waiting for that answer (task-state ends it only there).
+     * The owner moved `task` to todo on the board (cp.ts createBoardCp): its agent's wait is due now, whatever it waits for (its
+     * own time, an event, or the owner's or the delegator's answer): the owner's move wakes the agent (owner, 2026-11-29).
      */
     reopened(task: string) {
       const x = waitOf(task);
-      if (x?.reason === "agent_wait") due(x.w, "the owner moved this task to todo");
+      if (x) due(x.w, "the owner moved this task to todo");
     },
     /**
      * One task's reconcile, from its own issue as Paperclip just reported it (wakes.ts event): a task put back into a scanned

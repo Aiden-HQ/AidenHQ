@@ -1248,7 +1248,7 @@ test("a wait naming a PR or its merge commit is due when a good generation carri
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: 0123456789ab (acme/product#12) is deployed (generation 7). You waited: the merge goes live"]);
 });
 
-test("the owner moving a task to todo makes its agent's own wait due; a wait on the owner's answer keeps waiting", async (t) => {
+test("the owner moving a task to todo makes its agent's wait due, a wait on the owner's answer included", async (t) => {
   const w = world(t);
   await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "retry later", until: new Date(w.now() + 24 * 60 * MIN).toISOString() });
   w.idle.reopened("t1");
@@ -1256,5 +1256,5 @@ test("the owner moving a task to todo makes its agent's own wait due; a wait on 
   w.add("work.waiting", "wait:t2", "t2", { reason: "owner_wait", note: "q", until: new Date(w.now() + 60 * MIN).toISOString() });
   w.wakes.open({ key: `wait:t2:${w.now() + 60 * MIN}:${w.now()}`, task: "t2", agent: AGENT, cause: "wait: q", at: w.now() + 60 * MIN });
   w.idle.reopened("t2");
-  assert.deepEqual(w.wakes.claim("dispatch"), []);
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => [r.task, r.cause]), [["t2", "wait: the owner moved this task to todo. You waited: q"]]);
 });
