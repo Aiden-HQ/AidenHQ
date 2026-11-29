@@ -904,6 +904,65 @@ test("a job's commit never reaches what snapshot and bundle serve as GitHub's", 
   assert.deepEqual(readdirSync(join(root, "cache")).filter((d) => d.startsWith("bundle-")), [], "the scratch bundle is gone once sent");
 });
 
+test("a bundle names a fork PR's head as code from outside the repo, and a same-repo PR's head as trusted", async (t) => {
+  // A contributor's fork head reaches the base repo as refs/pull/<n>/head: the kernel marks the box's task untrusted from this
+  // header (backplane.ts, jobtools.ts gitToken), so a checkout of it never leaves a GitHub token in that box. A same-repo PR's
+  // head is trusted even once its branch has advanced past it (GitHub's branches-where-head would wrongly call that outside).
+  const { root, raw } = await setup(t, {
+    routes: (m, p) => {
+      const prs = /^\/repos\/acme-agents\/widget\/commits\/([0-9a-f]{40})\/pulls$/.exec(p);
+      if (m !== "GET" || !prs) return undefined;
+      // The head's PR: in a fork for `forkSha`, in this repo for `ownSha`.
+      const forkSha = root && readFileSync(join(root, "sha.txt"), "utf8").trim();
+      return { status: 200, body: prs[1] === forkSha ? [{ head: { repo: { full_name: "contributor/widget" } } }] : [{ head: { repo: { full_name: "acme-agents/widget" } } }] };
+    },
+  });
+  const bare = join(root, "github", "acme-agents", "widget.git");
+  // A same-repo branch whose tip advanced past its PR's head: the PR's head is still in the repo, not a branch tip.
+  const seed = join(root, "seed2");
+  sh(root, "clone", "--quiet", bare, seed);
+  sh(seed, "checkout", "--quiet", "-b", "feature");
+  writeFileSync(join(seed, "feature.txt"), "feature\n");
+  sh(seed, "add", "feature.txt");
+  sh(seed, "commit", "--quiet", "-m", "feature");
+  const ownSha = sh(seed, "rev-parse", "HEAD");
+  writeFileSync(join(seed, "later.txt"), "later\n");
+  sh(seed, "add", "later.txt");
+  sh(seed, "commit", "--quiet", "-m", "later");
+  sh(seed, "push", "--quiet", bare, "feature");
+  // A fork's PR head: a commit on no branch of this repo (refs/pull/<n>/head), which the cache fetches by sha.
+  sh(seed, "checkout", "--quiet", "--orphan", "fork");
+  writeFileSync(join(seed, "fork.txt"), "fork\n");
+  sh(seed, "add", "fork.txt");
+  sh(seed, "commit", "--quiet", "-m", "fork change");
+  const forkSha = sh(seed, "rev-parse", "HEAD");
+  sh(seed, "push", "--quiet", bare, `HEAD:refs/pull/9/head`);
+  writeFileSync(join(root, "sha.txt"), `${forkSha}\n`);
+  // A branch's tip: outside 0.
+  const mainBundle = await raw("/ops/bundle", { repo: "acme-agents/widget", ref: "HEAD" });
+  assert.equal(mainBundle.status, 200);
+  assert.equal(mainBundle.headers.get("x-aidenhq-outside"), "0");
+  // The same-repo PR's head, its branch advanced past it: trusted, outside 0.
+  const ownBundle = await raw("/ops/bundle", { repo: "acme-agents/widget", ref: ownSha });
+  assert.equal(ownBundle.status, 200);
+  assert.equal(ownBundle.headers.get("x-aidenhq-outside"), "0");
+  // The fork's head by its sha: outside 1.
+  const forkBundle = await raw("/ops/bundle", { repo: "acme-agents/widget", ref: forkSha });
+  assert.equal(forkBundle.status, 200);
+  assert.equal(forkBundle.headers.get("x-aidenhq-outside"), "1");
+  // A snapshot carries the same rule: a job's `repo-checkout` of a fork's head is code from outside the repo (the kernel marks
+  // its task untrusted from this header), while the same-repo PR's head and a branch's tip are trusted.
+  const mainSnap = await raw("/ops/snapshot", { repo: "acme-agents/widget", ref: "HEAD" });
+  assert.equal(mainSnap.status, 200);
+  assert.equal(mainSnap.headers.get("x-aidenhq-outside"), "0");
+  const ownSnap = await raw("/ops/snapshot", { repo: "acme-agents/widget", ref: ownSha });
+  assert.equal(ownSnap.status, 200);
+  assert.equal(ownSnap.headers.get("x-aidenhq-outside"), "0");
+  const forkSnap = await raw("/ops/snapshot", { repo: "acme-agents/widget", ref: forkSha });
+  assert.equal(forkSnap.status, 200);
+  assert.equal(forkSnap.headers.get("x-aidenhq-outside"), "1");
+});
+
 test("the apply read refuses what it can't read whole", async (t) => {
   const { root, call } = await setup(t, { routes: (m, p) => (m === "GET" && p === "/repos/acme-agents/aidenhq-instance" ? { status: 200, body: { default_branch: "main" } } : undefined) });
   const origin = join(root, "github", "acme-agents", "aidenhq-instance.git");

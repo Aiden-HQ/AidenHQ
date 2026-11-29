@@ -1,0 +1,3 @@
+# ~/.npmrc in a box (copied into the job's HOME when missing): global installs go under HOME, and only versions published 7+ days ago.
+min-release-age=7
+prefix=${HOME}/.local

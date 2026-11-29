@@ -259,7 +259,7 @@ function imageTag(name: unknown): string {
   if (!tag) throw fail(400, `no computer image ${name} (computers.json)`);
   return tag;
 }
-const imageNamed = (name: unknown) => builtImage(imageTag(name), docker, log);
+const imageNamed = async (name: unknown) => (await builtImage(imageTag(name), docker, log)).id;
 /**
  * A free slot for a new box: the least recently used idle box goes (never a leased job's; one Docker didn't remove, the next is
  * tried); all busy → wait. 45 s in all, so the kernel (120 s a call) is still waiting for the box this frees.
@@ -322,12 +322,12 @@ const jobControl = {
       const stateName = `${agentId}/${issueId}`.replace(/[^\w.-]/g, "_");
       const stateRoot = path.join(CFG.runnerState, engine);
       jobFolder(state, stateRoot, stateName);
-      const image = await builtImage(tag, docker, log);
-      return standing.lease({
+      const { id: image, tools } = await builtImage(tag, docker, log);
+      return { ...(await standing.lease({
         agentId, job, issueId, identifier, workspace, token, roles, stateIn: `/engine-state/${stateName}`,
         runArgs: (name) => dockerRunArgs({ name, image, agentId: STANDING_AGENT, network: CFG.network, limits: { ...CFG.limits, ...CFG.limits.session }, mounts: [...standingMounts({ resolvConf, sessionsDir: sessions, outDir: standingOutDir, stateDir: stateRoot, runnerWork: CFG.runnerWork, repo, engineDir: entry.dir }), ...login], user: JOB_USER, labels: ["aidenhq.standing=1"], home: "/aidenhq-out", workdir: "/sessions" }),
         env: (lease) => jobEnvFile({ token, mcp, gatewayUrl: GATEWAY_URL, identity, lease }),
-      });
+      })), shellTools: tools };
     }
     // Exactly this task's folder and its engine's state folder, real directories with no symlink below the work dirs: never
     // the cache clones, another task's folder or anything a path trick reaches. A job's state is its agent's on this task
@@ -337,7 +337,7 @@ const jobControl = {
     const codexHome = state;
     const runArgs = (name: string, image: string) => dockerRunArgs({ name, image, agentId, network: CFG.network, limits: CFG.limits, mounts: [...jobMounts({ resolvConf, workspace, outDir: path.join(jobEnvDir, name), codexHome, runnerWork: CFG.runnerWork, repo, engineDir: entry.dir, roles }), ...login], user: JOB_USER, labels: [`aidenhq.job=${issueId}`], home: JOB_HOME });
     // The image by ID: a tag rebuilt since a box started is another image (and a tag not built yet is a 503).
-    const image = await builtImage(tag, docker, log);
+    const { id: image, tools } = await builtImage(tag, docker, log);
     const envText = jobEnvFile({ token, mcp, gatewayUrl: GATEWAY_URL, identity });
     // One box per task, leased to one job at a time. A box still parking is waited for; a box leased to a job is never shared.
     let before = jobs.byIssue(issueId);
@@ -362,7 +362,7 @@ const jobControl = {
         jobs.lease(name, { job, tokenHash: tokenHash(token), roles }); saveJobs();
         const b = boxes.get(name);
         if (b) b.lastUsed = Date.now();
-        return { container: name, envFile, outDir: path.join(jobEnvDir, name), gen: before.gen, warm: true };
+        return { container: name, envFile, outDir: path.join(jobEnvDir, name), gen: before.gen, warm: true, shellTools: tools };
       }
       // A competing launch for the task changed it during the inspect (leased, retired, gone): refused, never retired here.
       if (jobs.get(name) !== before || !before.parked || before.retired) throw fail(409, `the task's box ${name} changed while this launch checked it; ask again`);
@@ -390,7 +390,7 @@ const jobControl = {
       throw e;
     }
     boxes.get(name)!.busy = 0;
-    return { container: name, envFile, outDir, gen: 1 };
+    return { container: name, envFile, outDir, gen: 1, shellTools: tools };
   },
   async "/job/renew"({ container, issueId, gen, lease }: { container: string; issueId?: string; gen?: number; lease?: string }, { kernel = false }: { kernel?: boolean } = {}) {
     if (!ours(container)) throw fail(400, "not a computer");

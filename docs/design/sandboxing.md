@@ -28,7 +28,8 @@ host: a repo's checks are check jobs.
 `--cpus`, `--shm-size` 1g and `--pids-limit` 1024 (`dockerRunArgs` in `services/computer/lib.ts`).
 
 - **Credentials.** A box's only credential is its job token (`ahqj_`), minted by the kernel (`kernel/src/boxes.ts`),
-  authority frozen at admission, revocable. The box's env file is built from an allowlist (`JOB_ENV_NAMES`). The model key
+  authority frozen at admission, revocable; with it an agent job's box (not a check's) asks for a one-hour, repo-narrowed GitHub
+  App token per `git` or `gh` call (`docs/design/github-identity.md`). The box's env file is built from an allowlist (`JOB_ENV_NAMES`). The model key
   and every connection's key stay outside: the box reaches the model and connections only through the launcher's
   gateway (`10.231.2.1:8200`), which passes calls to the kernel's model gateway and proxy with the token; the kernel
   checks grants. The OpenRouter key never reaches a box.
@@ -41,6 +42,11 @@ host: a repo's checks are check jobs.
   shared cache is writable by every job box, so one task's box could plant metadata another task's lockfile-less
   `npm install` reads: the same trust as the agents themselves (own agents are trusted; the box is the boundary). `repo-checkout` is mounted only for a job whose roles include it. A check box gets only its snapshot (no
   `.git`, no credentials; read-only when the recipe says so) and its out folder.
+- **Tools and installs.** Each image names its shell tools in an `aidenhq.tools` label (its build fails if one is missing);
+  the launcher returns it with the box and the kernel leads every job prompt with it (not a check job's). A job installs what
+  else it needs under its HOME, no root: npm, pnpm, bun, uv/pip and Go, their bin folders on PATH. npm, pnpm and bun take
+  only versions published 7+ days ago through defaults the box copies into HOME (`images/agent-base/home`), uv and pip through
+  `/etc/uv/uv.toml` and `/etc/pip.conf`; Go modules have no age gate (the checksum database verifies them).
 - **Codex inside.** The box is the boundary, so Codex's own sandbox is off (`danger-full-access`, approval `never`;
   [codex-openrouter-engine.md](codex-openrouter-engine.md)). A job whose agent sets `web_search: disabled` gets no web search.
 - **Lifecycle.** The kernel owns the box: it asks the launcher (`POST /job`, bearer `launcher_kernel_key`), renews the

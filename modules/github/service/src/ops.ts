@@ -182,10 +182,10 @@ export async function answerOp(op: string, b: Body, ctx: OpsContext): Promise<An
     return { status: 200, json: { token: r.body?.token, expires_at: r.body?.expires_at }, actor: "owner" };
   }
   const s = slugOf(b.repo);
-  // A session box's git credential: an installation token for this one repo, narrowed to contents and pull requests (each only
+  // An agent job box's git credential: an installation token for this one repo, narrowed to contents and pull requests (each only
   // where the installation accepted it), exactly what a box held before every write went as the App: never the App's wider grants
   // (no workflows, no issues). The App's token, never the owner's (none where the App isn't installed): the kernel asks only for a
-  // repo a session may reach (jobtools.ts gitToken).
+  // repo an agent job may reach (jobtools.ts gitToken).
   if (op === "app_token") {
     const inst = await ctx.app?.installed(s.slug);
     if (!inst) throw fail(409, `the GitHub App isn't set up or isn't installed on ${s.slug}: set up the GitHub App (/setup/github-app) and install it there`);

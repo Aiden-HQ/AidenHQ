@@ -18,8 +18,8 @@ Part 2 of 2; [conventions-design.md](conventions-design.md) comes first.
   `gate_board_secret`); app hosts get host-only `__Host-` cookies through a one-time handoff, never a shared cookie.
   Every agent job and every check (fast checks, the reviewer eval) runs in an agent computer (gVisor box,
   `services/computer/`); no process on the host runs repo code. A job box's only credential is its kernel job token (`ahqj_`),
-  with one exception: a `session` job's box asks the kernel for a one-hour GitHub App installation token narrowed to one repo and to
-  contents and pull requests (never the App's wider grants), each only where the installation accepted it (`git-credential-aidenhq`, `POST /v1/jobtools/git-token`; the owner's token never enters a box), so plain `git push` and `gh` work;
+  with one exception: an agent job's box (never a check job's, nor a scoped recipe run's) asks the kernel for a one-hour GitHub App installation token narrowed to one repo and to
+  contents and pull requests (never the App's wider grants), each only where the installation accepted it (`git-credential-aidenhq`, `POST /v1/jobtools/git-token`; the owner's token never enters a box), so plain `git push` and `gh` work, reads and writes, outside the kernel's records (own agents are trusted);
   and a second: a job on an engine that calls its vendor itself (engine-claude, on the Claude provider) gets the owner's Claude login
   folder read-write at `/claude-login` (owner decision 5: a refresh rewrites it), never a check job or a check box;
   it sees only what the launcher mounts: its workspace, engine home and out folder, never the secrets dir, the data
