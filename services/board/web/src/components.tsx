@@ -265,17 +265,48 @@ export function Popover({ anchor, onClose, className, children }: { anchor: HTML
   }, []);
   useEffect(() => {
     const outside = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && !anchor?.contains(e.target as Node) && close.current();
+    // The menu's own keys: arrows walk its items, Tab stays in it and leaves back to the button at either end, and
     // Escape closes the menu only, not the task behind it.
-    // Tab leaves the menu back to its button, so focus never walks out of a drawer behind it.
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") (e.stopPropagation(), close.current(), anchor?.focus());
-      else if (e.key === "Tab" && ref.current?.contains(e.target as Node)) (e.preventDefault(), close.current(), anchor?.focus());
+    const controls = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [tabindex="0"]')];
+    const keys = (e: KeyboardEvent) => {
+      const el = ref.current;
+      if (!el || !el.contains(e.target as Node)) return;
+      const items = controls(el);
+      const at = items.indexOf(e.target as HTMLElement);
+      // In a text field the arrows, Home and End belong to the caret and to the field's own list handling.
+      const typing = e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        close.current();
+        anchor?.focus();
+      } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !typing) {
+        if (!items.length) return;
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        items[(at + step + items.length) % items.length]?.focus();
+      } else if ((e.key === "Home" || e.key === "End") && !typing) {
+        if (!items.length) return;
+        e.preventDefault();
+        items[e.key === "Home" ? 0 : items.length - 1]?.focus();
+      } else if (e.key === "Tab") {
+        // Focus stays among the menu's own controls and, past either end, goes back to the button: never into the
+        // drawer behind the portal, where a keyboard user would be lost.
+        const next = at + (e.shiftKey ? -1 : 1);
+        if (at < 0 || next < 0 || next >= items.length) {
+          e.preventDefault();
+          close.current();
+          anchor?.focus();
+        } else if (items[next] !== document.activeElement) {
+          e.preventDefault();
+          items[next]!.focus();
+        }
+      }
     };
     document.addEventListener("pointerdown", outside);
-    document.addEventListener("keydown", esc, true);
+    document.addEventListener("keydown", keys, true);
     return () => {
       document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("keydown", esc, true);
+      document.removeEventListener("keydown", keys, true);
     };
   }, [anchor]);
   return createPortal(
