@@ -163,7 +163,8 @@ export function taskState(task: string, facts: FactRow[], now: number, stages: S
         const r = records.get(f.subject);
         if (!r) break;
         const toOwner = f.type === "record.held" || (f.type === "record.decided" && /^(owner|escalate)$/.test(String(f.data.decision)));
-        if (toOwner) { if (!r.owner) r.since = ms(f.at); r.owner = true; } else r.done = true;
+        // A held card (an approved one moved back to the owner, e.g. autonomy tightened before it ran) is his obligation again.
+        if (toOwner) { if (!r.owner || r.done) r.since = ms(f.at); r.owner = true; r.done = false; } else r.done = true;
         break;
       }
     }

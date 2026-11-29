@@ -297,6 +297,14 @@ test("summons: an excluded chat files nothing, summon off passes everything to t
   p.grants.agents["ag-aria"] = undefined as never;
   await p.summon.pump();
   assert.deepEqual([p.issues.size, p.queued().sort()], [0, ["D1:1", "D1:2"]]);
+  // So does a message to a paused teammate's entry point: handed back as a plain event (routing refuses one naming an agent).
+  const e = rig();
+  e.reach("DBOT:1", "are you there?", { to_agent: "aria" });
+  await e.summon.pump();
+  e.tick(6000);
+  e.grants.agents["ag-aria"] = undefined as never;
+  await e.summon.pump();
+  assert.deepEqual([e.issues.size, e.queued()], [0, ["DBOT:1"]]);
 
   // A claim with no task yet (the kernel stopped after accepting it) is filed by the next kernel's first pass.
   const r = rig();
@@ -353,7 +361,7 @@ test("entry points: a stranger then the owner keep their own authorship; unnamed
   const c5 = r.comments.filter((c) => c.task === t5.id);
   assert.deepEqual(c5.map((c) => c.typed), [false, true]);
   assert.match(c5[0]!.body, /the deck is late[\s\S]*aidenhq-for-others/);
-  assert.match(c5[1]!.body, /^\[slack\] please chase it$/);
+  assert.match(c5[1]!.body, /^\[slack\] please chase it\n\n<!-- summon-line:\d+ -->$/);
 
   // An unnamed DM to the bot: the chief of staff's.
   r.reach("DBOT:1", "who can help me with expenses?");

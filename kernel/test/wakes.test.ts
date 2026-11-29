@@ -354,6 +354,17 @@ test("task facts: one change seen by the event and the poll is one fact; an unas
   assert.deepEqual(of("t1", "task.blocked_changed").map((f) => f.data.blocked_by), [["b1", "b2"]]);
 });
 
+test("someone else's words relayed with the owner's key are no account's comment: they never answer an owner wait", async () => {
+  const w = world();
+  w.issue("t1", { status: "in_progress" });
+  await w.wakes.poll();
+  w.tick();
+  w.comment("t1", "c1", { authorUserId: "u-1", body: "[slack · Bo] Someone else wrote this.\n\n<!-- aidenhq-for-others -->" });
+  w.comment("t1", "c2", { authorUserId: "u-1", body: "yes, ship it" });
+  await w.wakes.event({ issueId: "t1" });
+  assert.deepEqual(w.facts.forTask("t1").filter((f) => f.type === "task.commented").map((f) => [f.version, f.actor]).sort(), [["c1", "unknown"], ["c2", "account:u-1"]]);
+});
+
 test("a wake's facts: opened with its author, and dropped with why", async () => {
   const w = world();
   w.issue("t1", { status: "in_progress" });

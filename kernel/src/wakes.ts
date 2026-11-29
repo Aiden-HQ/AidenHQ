@@ -317,7 +317,7 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
   };
   // A job with `at`: what it covers, the claim of the wake that started it (its spawn time for a job no claimed wake started).
   const liveJob = (task: string) => q(`SELECT j.id, j.profile, j.agent, COALESCE(w.claimed_at, j.at) AS at FROM jobs j LEFT JOIN wakes w ON w.job = j.id WHERE j.task = ? AND j.state IN ${LIVE} ORDER BY j.at DESC LIMIT 1`).get(task) as { id: string; profile: string | null; agent: string; at: number } | undefined;
-  const lastJob = (task: string) => q("SELECT j.id, COALESCE(w.claimed_at, j.at) AS at FROM jobs j LEFT JOIN wakes w ON w.job = j.id WHERE j.task = ? ORDER BY j.at DESC LIMIT 1").get(task) as { id: string; at: number } | undefined;
+  const lastJob = (task: string) => q("SELECT j.id, COALESCE(w.claimed_at, j.at) AS at, w.cause FROM jobs j LEFT JOIN wakes w ON w.job = j.id WHERE j.task = ? ORDER BY j.at DESC LIMIT 1").get(task) as { id: string; at: number; cause: string | null } | undefined;
 
   /** One task's wakes: new comments past its cursor, and a move to todo (or a first sight of an unstarted todo task). */
   /**
@@ -372,9 +372,11 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     // kernel notice (notices.ts) is posted with the owner's key but is never the owner's word, so it is no task.commented at all
     // (it would end an owner wait).
     for (const c of all) {
-      // A session's timer or wait notice (dispatch's `w-<sha1>` wake id) is the module's, never the owner's word either.
+      // A comment the owner key posted with a marker (another person's relayed words, FOR_OTHERS; a module's notice) is no account's
+    // word: it never answers an owner wait (the same test as a chat reopen, `ownerWord`).
+    // A session's timer or wait notice (dispatch's `w-<sha1>` wake id) is the module's, never the owner's word either.
       if (c.deletedAt || /<!-- aidenhq(:(job|op)=|-kernel-notice:|-wake-id:w-[0-9a-f]{40}@)/.test(c.body ?? "")) continue;
-      fact({ type: "task.commented", subject: `task:${issue.id}`, version: String(c.id), at: iso(ms(c.createdAt) || now()), actor: c.authorAgentId ? `agent:${keyOf(c.authorAgentId)}` : c.authorUserId ? `account:${c.authorUserId}` : "unknown", task: issue.id, source, data: { kind: "comment" } });
+      fact({ type: "task.commented", subject: `task:${issue.id}`, version: String(c.id), at: iso(ms(c.createdAt) || now()), actor: c.authorAgentId ? `agent:${keyOf(c.authorAgentId)}` : ownerWord(c) ? `account:${c.authorUserId}` : "unknown", task: issue.id, source, data: { kind: "comment" } });
     }
     // An owner's word on a finished chat reopens it before its wake is filed: admission refuses a wake on a done task, and a
     // comment through any route but the board's chat composer or a channel never reopened it. Only a word said after the close
@@ -581,6 +583,9 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     if (failed) return;
     const settled = blockers.every((b) => resolved(b) || deleted.has(b.id));
     if (!half && (!settled || (!blockers.length && !deleted.size))) { save(); return; }
+    // An unblock left half done whose task got a new open blocker since: that blocker stands (never cleared by a 409 retry below),
+    // and the unblock is over.
+    if (half && !settled) { q("DELETE FROM unblocking WHERE task = ?").run(task.id); save(); return; }
     const nameOf = (id: string) => names[id] ?? id;
     const closed = blockers.filter((b) => resolved(b));
     const deletedIds = [...deleted].sort();
@@ -1131,7 +1136,10 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
             continue;
           }
           const last = lastJob(w.task);
-          if (last && w.at < last.at) { const why = `before the job ${last.id} was claimed`; set(w, comment ? { done: why, job: last.id } : { dropped: why }); continue; }
+          // A module's timer with its own note (`scheduled: <note>`) that the job's prompt didn't carry is not covered by it: it
+          // starts the next job, so its note reaches the agent.
+          const ownNote = /^scheduled: /.test(w.cause) && w.cause !== "scheduled: retry" && w.cause !== last?.cause;
+          if (last && w.at < last.at && !ownNote) { const why = `before the job ${last.id} was claimed`; set(w, comment ? { done: why, job: last.id } : { dropped: why }); continue; }
           // One starter per task: a pending one (claimed, no job yet, still leased) or the first here.
           const pending = q("SELECT key FROM wakes WHERE task = ? AND state = 'claimed' AND job IS NULL AND until > ? AND key != ?").get(w.task, t, w.key) as { key: string } | undefined;
           // Others stay open: the job the starter brings consumes them (older than its claim); a starter dropped without a job doesn't.
@@ -1191,11 +1199,13 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
      * kernel only lets it cancel an open or blocked routine run of an agent it dispatches, never any other task.
      */
     async cancelRoutineRun(module: string, b: { task?: unknown; why?: unknown; body?: unknown }) {
-      if (typeof b.task !== "string" || (b.why !== "coalesced" && b.why !== "stale") || typeof b.body !== "string" || !b.body.trim()) return { status: 400, error: "send {task, why: coalesced|stale, body}" };
+      if (typeof b.task !== "string" || (b.why !== "coalesced" && b.why !== "stale") || typeof b.body !== "string" || !b.body.trim()) return { status: 400, code: "bad_request", error: "send {task, why: coalesced|stale, body}" };
       const r = await owner("GET", `/api/issues/${encodeURIComponent(b.task)}`);
+      // A read that failed says nothing about the task: retried (502), never refused as not a routine run.
+      if (r.status !== 200 && r.status !== 404) return { status: 502, code: "upstream", error: `the control plane answered ${r.status} reading ${b.task}` };
       const t = r.json as Issue;
       if (r.status !== 200 || t.originKind !== "routine_execution" || !t.assigneeAgentId || !`${OPEN},blocked`.split(",").includes(String(t.status)) || !dispatches.may(module, t.assigneeAgentId))
-        return { status: 409, error: `${b.task} isn't an open routine run of an agent ${module} dispatches` };
+        return { status: 409, code: "conflict", error: `${b.task} isn't an open routine run of an agent ${module} dispatches` };
       return post({ id: t.id, agent: t.assigneeAgentId, task: t.id }, { kind: b.why, status: "cancelled", body: b.body.slice(0, 2000) });
     },
     /** A claimed comment delivered into the live job that took it (the input's ack): bound to that job. */
