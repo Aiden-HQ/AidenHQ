@@ -1,22 +1,22 @@
-import { createHash } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * The web build's id: a hash over the names of its hashed assets. A deploy writes a new entry chunk name, so the id changes
- * even when a tab's cached chunks keep the old page running (main.tsx's build check).
+ * The web build's id: the main entry chunk's hashed filename, as index.html names it (`/assets/index-<hash>.js`). The page
+ * reads the same name from its own module script, so a deploy's new entry is the one value both sides compare. A build
+ * without a readable index.html (a dev server, or a test) has no id, and no tab reloads.
  */
 export function buildIdOf(staticDir: string): string {
-  const names = readdirSync(join(staticDir, "assets")).filter((name) => name.endsWith(".js")).sort();
-  return createHash("sha256").update(names.join("\n")).digest("hex").slice(0, 16);
+  const html = readFileSync(join(staticDir, "index.html"), "utf8");
+  const src = /<script[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/.exec(html)?.[1] ?? "";
+  return /\/assets\/([^/]+)$/.exec(src)?.[1] ?? "";
 }
 
-/** Read once per process: the assets a deploy writes replace the directory and restart the board. */
+/** Read once per process: a deploy writes a new index.html and restarts the board. */
 export function buildIdOnce(staticDir: string): string {
   try {
     return buildIdOf(staticDir);
   } catch {
-    // No build beside the server (a dev server, or a test): no id, so no tab reloads on a comparison that can't differ.
     return "";
   }
 }

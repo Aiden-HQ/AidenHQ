@@ -7,7 +7,7 @@
 /** How often a visible tab asks. A deploy is rare; a five-minute check costs one small request. */
 export const BUILD_CHECK_MS = 5 * 60_000;
 
-/** The build id the page booted with: its module script's hashed filename (`/assets/index-<hash>.js`), or "" in dev. */
+/** The build id the page booted with: its module script's hashed filename (`index-<hash>.js`), or "" in dev. */
 export function bootedBuild(doc: Document = document): string {
   const src = doc.querySelector<HTMLScriptElement>('script[type="module"][src*="/assets/"]')?.getAttribute("src") ?? "";
   return /\/assets\/([^/]+)$/.exec(src)?.[1] ?? "";
