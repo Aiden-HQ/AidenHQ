@@ -240,16 +240,9 @@ export function acceptedFor(ref: string, entries: Accepted[]) {
 function covers(paths: string[], glob: string) {
   const lit = glob.includes("*") ? glob.slice(0, glob.indexOf("*")).replace(/\/[^/]*$/, "") : glob; // its literal directory
   return paths.some((p) => {
-    if (/[?[\]"'$\\]|(^|\/)\.\.(\/|$)/.test(p)) return true; // another glob, JSON form, variable or parent: assume it does
+    if (/[*?[\]"'$\\]|(^|\/)\.\.(\/|$)/.test(p)) return true; // a glob, JSON form, variable or parent: assume it does
     const n = `/${p}`.replace(/\/+/g, "/").replace(/\/\.(?=\/|$)/g, "").replace(/\/$/, "") || "/";
-    const at = n.indexOf("*");
-    if (at === -1) return n === "/" || n === lit || lit.startsWith(`${n}/`) || n.startsWith(`${lit}/`);
-    // A `*` matches within its segment and never crosses `/`, so everything `/a/b/x*` copies lies under `/a/b` and cannot
-    // carry `/c/d`. But its last literal segment may be partial (`/a/b*` matches `/a/bc` and, if a directory, its whole
-    // tree): only two complete directories above it prove anything, so `/a/b*`, `/a*`, and `*` still assume it carries.
-    const dir = n.slice(0, at).replace(/[^/]*$/, "").replace(/\/$/, "") || "/";
-    if (dir.split("/").length < 3) return true;
-    return lit === dir || lit.startsWith(`${dir}/`) || dir.startsWith(`${lit}/`);
+    return n === "/" || n === lit || lit.startsWith(`${n}/`) || n.startsWith(`${lit}/`);
   });
 }
 
