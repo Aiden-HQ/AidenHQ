@@ -1,8 +1,9 @@
 // Cards decided with the kernel's single-use tokens: kept here, never in Telegram; a card routed here is shown once with its
 // buttons, a button maps to its card, a typed reply to the one card waiting on its task.
 import { describe, expect, it } from "bun:test";
-import { approvalPress, decideByReply, decideCard, decideList, parseReply, showCard } from "../src/approvals.js";
+import { approvalPress, cardText, decideByReply, decideCard, decideList, parseReply, showCard } from "../src/approvals.js";
 import type { Card } from "../src/kernel.js";
+import { toTelegramHtml } from "../src/telegram.js";
 import { openStore } from "../src/store.js";
 
 const card = (id: string, identifier: string, extra: Partial<Card> = {}): Card => ({ id, identifier, kind: "push", tier: 2, digest: `d-${id}`, sentence: `Push ${identifier}.`, changes: "c", reads: "r", cost: "none", requestedBy: "Eng", replaced: false, ...extra });
@@ -97,5 +98,27 @@ describe("cards", () => {
     expect(r.retry).toEqual(["A00000011"]); // the one that threw, not the one decided or the whole list
     expect(r.text).toContain("Approved 1: WOR-12");
     expect(store.getKv("tok:A00000011")).toBeTruthy();
+  });
+});
+
+describe("the card message", () => {
+  it("names the task, why it is the owner's and what was asked; agent text is escaped data", () => {
+    const text = cardText(card("A00000001", "WOR-1", { task_title: "Ship the *login* fix", why: "Merges to main are yours to approve. Engineer filed it.", asked: { text: "Please fix login https://evil.example/x", from: "the parent" } }));
+    expect(text).toContain("🔐 **Approve this?** **Push WOR-1.**");
+    expect(text).toContain("📋 WOR-1 · Ship the \\*login\\* fix");
+    expect(text).toContain("⚠️ **Why you:** Merges to main are yours to approve. Engineer filed it.");
+    expect(text).toContain("💬 _Asked: “Please fix login \\[link removed\\] · From your request: the parent”_");
+    expect(text).toContain("The diff is [on the board](#/approvals/A00000001). Or reply `apply WOR-1` / `reject WOR-1`.");
+  });
+  it("still shows a card whose task couldn't be read", () => {
+    const text = cardText(card("A00000002", "WOR-2"));
+    expect(text).toContain("📋 WOR-2\n");
+    expect(text).not.toContain("Asked");
+  });
+  it("renders a title with ( ) _ * as plain text once formatted", () => {
+    const html = toTelegramHtml(cardText(card("A00000003", "WOR-3", { task_title: "Fix export (rows) in a_b *now*" })));
+    expect(html).toContain("📋 WOR-3 · Fix export (rows) in a_b *now*");
+    expect(html).not.toContain("\\");
+    expect(html).not.toContain("<i>Fix");
   });
 });

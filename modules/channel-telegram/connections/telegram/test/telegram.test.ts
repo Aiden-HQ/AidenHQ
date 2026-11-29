@@ -94,3 +94,11 @@ describe("toTelegramHtml chat subset", () => {
     expect(toTelegramHtml("> Run `cmd` now [docs](https://a.b/_docs_)")).toBe("<blockquote>Run <code>cmd</code> now docs (https://a.b/_docs_)</blockquote>");
   });
 });
+
+describe("toTelegramHtml literal escapes", () => {
+  it("shows a backslash-escaped character as itself, never as markup", () => {
+    expect(toTelegramHtml("Fix export \\(rows\\) \\_a\\_ \\*b\\* \\`c\\` \\[x\\]\\(y\\)")).toBe("Fix export (rows) _a_ *b* `c` [x](y)");
+    expect(toTelegramHtml("**Fix \\*export\\***")).toBe("<b>Fix *export*</b>");
+    expect(toTelegramHtml("dir `C:\\x\\` and [l](https://a.b/c\\_d)")).toBe("dir <code>C:\\x\\</code> and l (https://a.b/c_d)");
+  });
+});

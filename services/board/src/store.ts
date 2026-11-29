@@ -239,6 +239,12 @@ export class Store {
     return new Map(rows.filter((r) => isBucket(r.bucket)).map((r) => [r.issue_id, { date: r.date, bucket: r.bucket as Bucket, position: r.position === "bottom" ? "bottom" : "top" }]));
   }
 
+  /** The tasks a snooze parked until a date: id to that date (a local `YYYY-MM-DD`). */
+  parkedUntil(): Map<string, string> {
+    const rows = this.db.prepare("SELECT issue_id, date FROM scheduled_moves WHERE parked = 1").all() as { issue_id: string; date: string }[];
+    return new Map(rows.map((r) => [r.issue_id, r.date]));
+  }
+
   /** Apply the moves due on or before `today` (catching up after downtime). Returns the moved task ids. */
   applySchedules(today: string): string[] {
     const due = this.db.prepare("SELECT issue_id, bucket, position FROM scheduled_moves WHERE date <= ? ORDER BY date, created_at").all(today) as { issue_id: string; bucket: string; position: string }[];

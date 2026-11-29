@@ -395,24 +395,13 @@ const summon = createSummon({
 const pumpSummons = () => void (previousGone() ? summon.pump() : Promise.resolve()).catch((e: Error) => log("summon pass failed", { err: String(e.message).slice(0, 300) }));
 // Once the previous kernel has exited (it may be filing the same rows): at once (claimed rows left by a restart), then every 2 s.
 afterPrevious(() => { pumpSummons(); every(pumpSummons, 2_000); });
-// An apply runs or waits: the host's apply lock is taken (a non-blocking flock fails), or an apply unit is queued
-// (ops/aidenhq-apply's transient units, before they reach the lock). The Steward's rollback and the owner's Re-apply ask it.
-const applying = async () => {
-  const locked = await new Promise<boolean>((ok) => execFile("flock", ["-n", path.join(env("AIDENHQ_DIR", repo), "data", "apply.lock"), "true"], (err) => ok(Boolean(err))));
-  if (locked) return true;
-  const any = (args: string[]) => new Promise<boolean>((ok) => execFile("systemctl", ["--user", ...args, "--no-legend", "aidenhq-apply-*"], (err, out) => ok(Boolean(err) || String(out).trim() !== "")));
-  // A unit starting or running, or a start job still pending for one.
-  return (await any(["list-units", "--type=service", "--state=activating,active"])) || (await any(["list-jobs"]));
-};
 const updates = createUpdates({
-  db: records.db, dir: path.join(dataDir, "updates"), inst: env("AIDENHQ_INSTANCE_DIR", path.join(process.env.HOME ?? "", "aidenhq-instance")), board: path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "board/updates.json"),
-  gens: path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "generations.jsonl"),
-  launch: (unit, args) => applyHost.launch(unit, args), unit: (u) => applyHost.unit(u), applying,
+  db: records.db, dir: path.join(dataDir, "updates"), inst: env("AIDENHQ_INSTANCE_DIR", path.join(process.env.HOME ?? "", "aidenhq-instance")), board: path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "board/updates.json"), generations: path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "generations.jsonl"),
   ownerLine: toOwner("done"), alert: toOwner("alert"), check: runCheck(repo), main: runMain(repo), log,
   file: async (r) => {
     const task = await moduleTasks.file("kernel", updateTask(r));
     try {
-      return { record: (await writes.fileKernel("kernel.apply", { args: { repo: repos().instance, branch: r.branch, sha: r.sha }, task: task.id, requester: UPDATER })).id, task: task.id };
+      return { record: (await writes.fileKernel("kernel.apply", { args: { repo: repos().instance, branch: r.branch, sha: r.sha, ...(r.reapply ? { reapply: true } : {}) }, task: task.id, requester: UPDATER })).id, task: task.id };
     } catch (e) {
       await moduleTasks.close("kernel", task.id, { status: "cancelled", body: `Not filed: ${(e as Error).message.slice(0, 500)}` }).catch(() => {});
       throw e;
@@ -640,7 +629,15 @@ const fleetOps = createFleetOps({
   note: (j, body) => outcomes.post(j, { kind: "notice", body }),
   generations: () => { const g = work.generations(); return "error" in g ? [] : g.generations; },
   launch: (unit, args) => applyHost.launch(unit, args),
-  applying,
+  // An apply runs or waits: the host's apply lock is taken (a non-blocking flock fails), or an apply unit is queued
+  // (ops/aidenhq-apply's transient units, before they reach the lock).
+  applying: async () => {
+    const locked = await new Promise<boolean>((ok) => execFile("flock", ["-n", path.join(env("AIDENHQ_DIR", repo), "data", "apply.lock"), "true"], (err) => ok(Boolean(err))));
+    if (locked) return true;
+    const any = (args: string[]) => new Promise<boolean>((ok) => execFile("systemctl", ["--user", ...args, "--no-legend", "aidenhq-apply-*"], (err, out) => ok(Boolean(err) || String(out).trim() !== "")));
+    // A unit starting or running, or a start job still pending for one.
+    return (await any(["list-units", "--type=service", "--state=activating,active"])) || (await any(["list-jobs"]));
+  },
   recreate: (services) => composeRecreate({ dir: env("AIDENHQ_DIR", repo), composeFile: env("COMPOSE_FILE", "") })(services),
 });
 const work = createWork({ db: records.db, records, timezone: () => zone(modulesFile().owner?.timezone), sessionAgents: () => Object.entries(grantsTable().agents ?? {}).filter(([, g]) => String((g as { profile?: unknown }).profile) === "session").map(([id]) => id), pauses: () => fleetOps.pauses(), generationsFile: path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "generations.jsonl"), capacity: () => Number(computers().max) || 0 });
@@ -850,7 +847,7 @@ const compileCheck = createCompileCheck({
   cache: path.join(process.env.HOME ?? "/root", ".bun/install/cache"), log,
 });
 const answers = createAnswers({ db: records.db, states: taskStates });
-const backplane = createBackplane({ switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, idle, memory, sharing, boardApi: moduleBoardApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), appToken: codehost.appToken, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), recoveryKeyWaiting: () => Boolean(firstRun.recoveryKey()), modelReady: model.status, modelProvider, operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
+const backplane = createBackplane({ switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, idle, memory, sharing, boardApi: moduleBoardApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), appToken: codehost.appToken, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), recoveryKeyWaiting: () => Boolean(firstRun.recoveryKey()), modelReady: model.status, modelProvider, operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, reopened: (id) => idle.reopened(id), facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
 // The admin listener's accounts (data/kernel/auth/auth.db) and pages. Accounts not moved yet, or a malformed URL setting: the
 // listener refuses while every other part of the kernel serves.
 const urlOf = (v: string) => { try { return v ? new URL(v) : undefined; } catch { log("ignoring a malformed URL setting", { value: v.slice(0, 100) }); return undefined; } };

@@ -299,3 +299,21 @@ test("a card newly waiting for the owner is queued once for the owner's router, 
   k.records.db.prepare("UPDATE records SET state = 'rejected' WHERE id = ?").run(card.id);
   assert.deepEqual((await k.v1("POST", "/v1/notify/send", { to: "channel-telegram", message: { kind: "decision", text: "x", card: { id: card.id } } }, "router-key")).json, { sent: true, reason: "the card no longer waits: not sent" });
 });
+
+test("a card waiting on the owner names its task, what was asked and why it is his; an unreadable task leaves them empty", async (t) => {
+  const { k, cards } = await setup(t, { issues: { "t-1": { id: "t-1", title: "Ship the login fix", description: "<!-- x -->Please fix login.", createdByUserId: "u1" } } });
+  const all = (await cards(TG)).json.cards;
+  const push = all.find((c) => c.identifier === "WOR-1");
+  assert.equal(push.task_title, "Ship the login fix");
+  assert.deepEqual(push.asked, { text: "Please fix login." });
+  assert.equal(push.why, "You vetoed this action on this task: it is yours. Eng filed it.");
+  // The board's list (default board key) carries the same for records waiting on the owner.
+  const listed = (await k.v1("GET", "/v1/writes?state=owner")).json.records.find((r) => r.id === push.id);
+  assert.deepEqual([listed.task_title, listed.asked.text], ["Ship the login fix", "Please fix login."]);
+  const one = (await cards(TG, `?card=${push.id}`)).json.cards[0];
+  assert.equal(one.task_title, "Ship the login fix");
+  // The other record's task is unknown to the control plane: the card still shows, with its why.
+  const other = all.find((c) => c.identifier !== "WOR-1");
+  assert.deepEqual([other.task_title, other.asked ?? null], ["", null]);
+  assert.ok(other.why.length > 0);
+});

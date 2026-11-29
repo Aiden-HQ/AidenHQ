@@ -34,6 +34,12 @@ an autonomy he set below full.
   expire after 7 days. `claimed` is live: its executor may report why it is still running (`POST /v1/writes/:id/wait`), the board
   shows that state as `running` with the reason (clipped for display; the whole reason is what identifies a change), and the
   record's task hears the reason once when the wait starts and again only when it changes.
+- **A card says what it is about and why it is the owner's.** A record waiting on the owner is served (`GET /v1/channel/cards`,
+  the board's `GET /v1/writes`) with `task_title`, `asked` (the task's own text, and for an agent's sub-task the owner's request
+  as `from`) and `why` (one plain sentence: the tier rule's reason, autonomy, or the AI reviewer's note, and who filed it).
+  `kernel/src/card-context.ts` reads the task from the control plane as the owner (kept 60 s per task; a failed read leaves
+  the title and the asked text empty, the card still shows); the words are `services/shared/card-words.ts`, the same the
+  board's Explain panel uses. The board's card and Telegram's message lead with them.
 - **Earlier decisions bind, narrowly** (`tier.ts` `priorDecisions`). The owner's rejection of an action on a task is his veto:
   every later request of it there is his card until he approves one. A reviewer's reject never binds: a resubmission, even of identical content, is reviewed afresh. Nothing else binds: no retry bound, no park, no lift.
 - **A rejected head stays inspectable.** A `pr` card's head is reviewed before anything is pushed, so the code host keeps each

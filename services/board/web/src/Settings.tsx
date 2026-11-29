@@ -358,31 +358,23 @@ function UpdatesPage({ data }: { data: SettingsData }) {
   const a = u?.available;
   const i = data.instance;
   const auto = data.settings.find((s) => s.key === "auto_update");
-  // The pin on main didn't install (the kernel's judgement: `running.why`): the server is still on the last good release.
-  const r = u?.running;
-  const off = Boolean(u?.current && r?.why);
-  const pinned = r && u?.current && r.name !== u.current.name ? u.current.name : "The pinned update";
-  const log = off && u?.last?.outcome === "failed" && u.last.task && [u.current?.name, u.current?.product].includes(u.last.release) ? `#/t/${u.last.task}` : null;
-  const name = r?.name ?? u?.current?.name;
-  const sha = r?.product ?? i.product;
+  // What the pin actually runs: its kernel fork when it names one, so an applied fork is not shown as the pin unapplied.
+  const eff = u?.current ? u.current.kernel ?? u.current.product : undefined;
+  const run: { name: string | null; product: string } | null = u?.running ?? (u?.current && eff ? { name: u.current.name, product: eff } : null);
+  const differs = !!run && !!eff && run.product !== eff;
+  const pinned = u?.current && run?.name !== u.current.name ? u.current.name : "The pinned update";
+  // The pin's own failure, said in the banner when its reason is a short sentence (an apply's outcome with its log is not).
+  const why = differs && u?.last?.outcome === "failed" && u.last.release === u.current?.name && u.last.why && !/[`*\n]|[0-9a-f]{9}/.test(u.last.why) ? u.last.why.replace(/\.$/, "") : null;
+  const name = run?.name ?? u?.current?.name;
+  const sha = run?.product ?? i.product;
   return (
     <Page title="Updates" sub={u ? `Checked ${when(u.checkedAt)}.` : "This server's product is pinned by hand: a newer one is a change to instance.yaml's product: pin."}>
-      {off && (
-        <Banner
-          tone="warn"
-          action={
-            <span className="st-banner-actions">
-              <LinkButton variant="primary" size="sm" href={`${admin.url}/updates`}>
-                {pinned === "The pinned update" ? "Re-apply" : `Re-apply ${pinned}`}
-              </LinkButton>
-              {log && <a href={log}>See the apply log</a>}
-            </span>
-          }
-        >
-          {pinned} didn't install ({r!.why!.replace(/\.$/, "")}). This server is still on {r!.name ?? "an earlier version"}.
+      {differs && (
+        <Banner tone="warn" action={<LinkButton variant="primary" size="sm" href={`${admin.url}/updates`}>{pinned === "The pinned update" ? "Re-apply" : `Re-apply ${pinned}`}</LinkButton>}>
+          {pinned} didn't install{why ? ` (${why})` : ""}. This server is still on {run?.name ?? "an earlier version"}.
         </Banner>
       )}
-      {u && a && !off && (
+      {u && a && !differs && (
         <Banner action={<LinkButton variant="primary" size="sm" href={`${admin.url}/updates`}>Update now</LinkButton>}>
           AidenHQ {a.name} is available.{" "}
           {u.auto ? `It installs tonight between ${clockText(2)} and ${clockText(5)} (${u.timezone ?? "UTC"}).` : "Auto-updates are off: install it when you're ready."}
@@ -400,9 +392,9 @@ function UpdatesPage({ data }: { data: SettingsData }) {
           </a>
         </div>
       )}
-      {u?.last && !off && (
+      {u?.last && !differs && (
         <p className="st-note">
-          Last update: {u.last.release} {u.last.outcome === "installed" ? "installed" : `failed (${u.last.why ?? "see the apply log"}); this server went back to the release before it`}, {when(u.last.at)}.
+          Last update: {u.last.release} {u.last.outcome === "installed" ? "installed" : "didn't install"}, {when(u.last.at)}.
         </p>
       )}
       <SettingsCard
@@ -410,7 +402,7 @@ function UpdatesPage({ data }: { data: SettingsData }) {
         all={data.settings}
         opts={{ auto_update: { sub: "New releases install by themselves overnight; turn it off to install when you choose.", labels: { on: "On", off: "Off" } } }}
         lead={
-          <FieldRow title="Version" help={!u ? "Pinned by hand." : u.error ? `Update check: ${u.error}` : off ? `${pinned} didn't install.` : a ? `${a.name} is available.` : "Up to date."}>
+          <FieldRow title="Version" help={!u ? "Pinned by hand." : u.error ? `Update check: ${u.error}` : differs ? `${pinned} didn't install.` : a ? `${a.name} is available.` : "Up to date."}>
             <span className="st-versions">
               {name && <b>{name}</b>}
               {sha ? <code title={sha}>{sha.slice(0, 12)}</code> : <span className="muted">unknown</span>}

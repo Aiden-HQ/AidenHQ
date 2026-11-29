@@ -17,6 +17,10 @@ export interface Card {
   replaced: boolean;
   reason?: string;
   review?: string | null;
+  /** The card's task title, what was asked (`from`: the owner's own request a delegated task belongs to) and why it is his (kernel card-context.ts); empty when the task couldn't be read. */
+  task_title?: string;
+  asked?: { text: string; from?: string } | null;
+  why?: string;
   tokens?: { approve: string; reject: string };
 }
 export type Finished = { id: string; identifier: string; state: string; outcome: "applied" | "failed" | null; outcomeText: string | null; sentence: string };
@@ -70,6 +74,8 @@ export function kernelClient(url: string, token: string, f: Fetch = fetch) {
     stop: async (task: string): Promise<{ stopped: number }> => ok("POST", "/v1/channel/stop", { task }),
     /** Every open task's one state with the fleet's counts (role kernel.flow-read). */
     openTasks: async (): Promise<any> => ok("GET", "/v1/tasks/state?open=1"),
+    /** One task's state (role kernel.flow-read): `kind` working, or `reason` job_queued / job_held, while its run is live. */
+    taskState: async (id: string): Promise<{ tasks: { kind: string; reason: string }[] }> => ok("GET", `/v1/tasks/state?ids=${encodeURIComponent(id)}`),
     read,
   };
 }

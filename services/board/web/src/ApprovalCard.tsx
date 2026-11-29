@@ -1,11 +1,12 @@
 // An approval card (the exact request, its outcome on the same card), its Approve and Reject, and the batch bar for
 // several cards picked on Home's Needs you. Shown on Home, in chats, in the lineage list and on Insight › Decisions.
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Markdown } from "./markdown";
 import { deciderOf, headOf, foldsInChat, outcomeOf } from "./conversation";
 import { Explain } from "./Explain";
 import type { Approval } from "./types";
+import { agoLabel } from "./util";
 import { Button, Input } from "./ui";
 
 const OUTCOME: Record<Approval["state"], string> = {
@@ -113,6 +114,42 @@ export function BatchBar({ cards, done, busy, setBusy, hold }: { cards: Approval
   );
 }
 
+/** What was asked (the task's own text, then the owner's request it belongs to, muted), clamped to two lines with a toggle when it overflows. Untrusted text, shown as plain text. */
+function Asked({ asked }: { asked: NonNullable<Approval["asked"]> }) {
+  const [all, setAll] = useState(false);
+  const [long, setLong] = useState(false);
+  const ref = useRef<HTMLElement>(null);
+  // Measured again whenever the card's width changes (a resize, a phone turning), while collapsed.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || all) return;
+    const measure = () => setLong(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [asked, all]);
+  return (
+    <dl className="ap2-ask">
+      <dt>Asked</dt>
+      <dd ref={ref} className={all ? "all" : undefined}>
+        {asked.text}
+        {asked.from && (
+          <>
+            {asked.text && " "}
+            <span className="from">From your request:</span> {asked.from}
+          </>
+        )}
+      </dd>
+      {(long || all) && (
+        <button className="ap2-more" onClick={() => setAll(!all)} aria-expanded={all}>
+          {all ? "Show less" : "Show all"}
+        </button>
+      )}
+    </dl>
+  );
+}
+
 /**
  * One approval card: one sentence, what it reads and changes, the cost, Details; the outcome stays here. A pending Tier 2 card
  * is decided here (Decide); its id opens it alone (#/approvals/<id>).
@@ -155,39 +192,81 @@ export function ApprovalCard({ a, open, inline, prefix = "", unfold, pick, hold 
     );
   }
   const buttons = forOwner(a) && <Decide a={a} hold={hold} />;
+  // A card waiting on the owner that carries its task and why it is his (the kernel's card-context.ts).
+  const v2 = forOwner(a) && Boolean(a.why);
   const label = a.outcome === "applied" ? "Applied." : a.outcome === "failed" ? "Failed:" : OUTCOME[a.state];
   const text = a.outcome === "applied" ? (a.outcomeText ?? "") : a.outcome === "failed" ? (a.outcomeText ?? "no reason given") : a.state === "running" ? (a.wait ?? "") : "";
   return (
     <li className={`approval-card ap-${a.outcome ?? a.state}${inline ? " inline" : ""}${pick?.on ? " picked" : ""}`}>
-      <div className="approval-head">
-        {pick && (
-          <label className="approval-pick" title="Select for a batch decision">
-            <input type="checkbox" checked={pick.on} onChange={pick.toggle} disabled={hold} aria-label={`Select ${a.identifier}: ${a.sentence}`} />
-          </label>
-        )}
-        <button className="chat-open" onClick={() => open(a.identifier)}>
-          <span className="chat-agent">{a.requestedBy}</span>
-          <span className="chat-title">{inline ? headOf(a) : "Open the chat"}</span>
-        </button>
-        <a className="muted small approval-id" href={`#/approvals/${a.id}`} title="Open this card alone">{a.id}</a>
-        {inline && shown && (
-          <button className="link-btn small" onClick={() => setShown(false)} aria-label="Fold this card to one line">
-            Fold
+      {v2 ? (
+        <div className="ap2-head">
+          {pick && (
+            <label className="approval-pick" title="Select for a batch decision">
+              <input type="checkbox" checked={pick.on} onChange={pick.toggle} disabled={hold} aria-label={`Select ${a.identifier}: ${a.sentence}`} />
+            </label>
+          )}
+          <button className="ap2-task" onClick={() => open(a.identifier)} title="Open the chat">
+            <span className="ap2-id">{a.identifier}</span>
+            <span className="ap2-title">{a.taskTitle || "Open the chat"}</span>
           </button>
-        )}
-      </div>
+          <span className="ap2-meta">{a.requestedBy} · {agoLabel(a.createdAt)}</span>
+          <a className="muted small approval-id" href={`#/approvals/${a.id}`} title="Open this card alone">{a.id}</a>
+          {inline && shown && (
+            <button className="link-btn small" onClick={() => setShown(false)} aria-label="Fold this card to one line">
+              Fold
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="approval-head">
+          {pick && (
+            <label className="approval-pick" title="Select for a batch decision">
+              <input type="checkbox" checked={pick.on} onChange={pick.toggle} disabled={hold} aria-label={`Select ${a.identifier}: ${a.sentence}`} />
+            </label>
+          )}
+          <button className="chat-open" onClick={() => open(a.identifier)}>
+            <span className="chat-agent">{a.requestedBy}</span>
+            <span className="chat-title">{inline ? headOf(a) : "Open the chat"}</span>
+          </button>
+          <a className="muted small approval-id" href={`#/approvals/${a.id}`} title="Open this card alone">{a.id}</a>
+          {inline && shown && (
+            <button className="link-btn small" onClick={() => setShown(false)} aria-label="Fold this card to one line">
+              Fold
+            </button>
+          )}
+        </div>
+      )}
+      {v2 && <p className="ap2-eyebrow">Approve this?</p>}
       <p className="approval-sentence">{a.sentence}</p>
+      {v2 && (
+        <>
+          <p className="ap2-why"><b>Why you</b><span>{a.why}</span></p>
+          {a.asked && <Asked asked={a.asked} />}
+          <div className="ap2-rule" />
+        </>
+      )}
       <dl className="approval-facts">
-        <dt>Reads</dt>
-        <dd>{a.reads}</dd>
-        <dt>Changes</dt>
-        <dd className="pre">{a.changes}</dd>
+        {v2 ? (
+          <>
+            <dt>Changes</dt>
+            <dd className="pre">{a.changes}</dd>
+            <dt>Reads</dt>
+            <dd>{a.reads}</dd>
+          </>
+        ) : (
+          <>
+            <dt>Reads</dt>
+            <dd>{a.reads}</dd>
+            <dt>Changes</dt>
+            <dd className="pre">{a.changes}</dd>
+          </>
+        )}
         <dt>Cost</dt>
         <dd>{a.cost}</dd>
         <dt>Tier</dt>
         <dd>
           {TIER_WORDS[a.tier] ?? `Tier ${a.tier}`}
-          {a.reason && <span className="muted"> ({a.reason})</span>}
+          {a.reason && !v2 && <span className="muted"> ({a.reason})</span>}
           {a.baseTier != null && a.baseTier < a.tier && <span className="muted"> · Tier {a.baseTier} on its merits</span>}
         </dd>
         {by && (

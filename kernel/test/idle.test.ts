@@ -1201,3 +1201,60 @@ test("a hold released with no row and the wait ending mid-pass: the row is recor
   assert.deepEqual(w.parks(), []);
   assert.deepEqual(await w.idle.settle(), { parked: [], resumed: [], resolved: [] }, "exactly once");
 });
+
+test("a wait whose `on` names a task is due once that task closes after the wait, not for a close from before it", async (t) => {
+  const w = world(t);
+  const seen = w.db.prepare("INSERT INTO task_facts_seen (task, identifier, status, at) VALUES (?, ?, ?, 0) ON CONFLICT(task) DO UPDATE SET identifier = excluded.identifier");
+  seen.run("t9", "ACME-9", "todo");
+  seen.run("t8", "ACME-8", "done");
+  w.add("task.status_changed", "task:t8", "t8", { from: "todo", to: "done" });
+  w.tick(MIN);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "ACME-9 merges, as ACME-8 did" });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "ACME-8 closed before the wait, ACME-9 is open: not due");
+  w.tick(MIN);
+  w.add("task.status_changed", "task:t9", "t9", { from: "todo", to: "done" });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => [r.task, r.cause]), [["t1", "wait: ACME-9 closed (done). You waited: the fix lands"]]);
+});
+
+test("a wait is due for a task that closed and was reopened between settle passes", async (t) => {
+  const w = world(t);
+  const seen = w.db.prepare("INSERT INTO task_facts_seen (task, identifier, status, at) VALUES (?, ?, ?, 0) ON CONFLICT(task) DO UPDATE SET identifier = excluded.identifier");
+  seen.run("t9", "ACME-9", "todo");
+  w.tick(MIN);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "ACME-9 closes" });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "ACME-9 is open: not due");
+  // Both happen before the next pass: the newest status fact is the reopen, the closure is still there behind it.
+  w.tick(MIN);
+  w.add("task.status_changed", "task:t9", "t9", { from: "todo", to: "done" });
+  w.add("task.status_changed", "task:t9", "t9", { from: "done", to: "todo" });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => [r.task, r.cause]), [["t1", "wait: ACME-9 closed (done). You waited: the fix lands"]]);
+});
+
+test("a wait naming a PR or its merge commit is due when a good generation carries it", async (t) => {
+  const w = world(t);
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  w.add("pr.merged", "pr:acme/product#12", null, { sha, head: "f".repeat(40) });
+  w.tick(MIN);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the merge goes live", on: "a good generation carries 0123456789ab" });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "merged, not deployed: not due");
+  w.tick(MIN);
+  w.add("pr.deployed", "pr:acme/product#12", null, { pr: "acme/product#12", generation: 7 });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: 0123456789ab (acme/product#12) is deployed (generation 7). You waited: the merge goes live"]);
+});
+
+test("the owner moving a task to todo makes its agent's own wait due; a wait on the owner's answer keeps waiting", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "retry later", until: new Date(w.now() + 24 * 60 * MIN).toISOString() });
+  w.idle.reopened("t1");
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => [r.task, r.cause]), [["t1", "wait: the owner moved this task to todo. You waited: retry later"]]);
+  w.add("work.waiting", "wait:t2", "t2", { reason: "owner_wait", note: "q", until: new Date(w.now() + 60 * MIN).toISOString() });
+  w.wakes.open({ key: `wait:t2:${w.now() + 60 * MIN}:${w.now()}`, task: "t2", agent: AGENT, cause: "wait: q", at: w.now() + 60 * MIN });
+  w.idle.reopened("t2");
+  assert.deepEqual(w.wakes.claim("dispatch"), []);
+});
