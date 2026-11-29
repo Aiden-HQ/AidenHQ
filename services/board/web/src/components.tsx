@@ -258,10 +258,15 @@ export function Popover({ anchor, onClose, className, children }: { anchor: HTML
       removeEventListener("scroll", place, true);
     };
   }, [anchor]);
+  // A menu opened from the keyboard takes focus (the drawer's Tab trap would otherwise keep it on the button).
+  useEffect(() => {
+    const el = ref.current;
+    if (el && !el.contains(document.activeElement)) el.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+  }, []);
   useEffect(() => {
     const outside = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && !anchor?.contains(e.target as Node) && close.current();
     // Escape closes the menu only, not the task behind it.
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && (e.stopPropagation(), close.current());
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && (e.stopPropagation(), close.current(), anchor?.focus());
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", esc, true);
     return () => {

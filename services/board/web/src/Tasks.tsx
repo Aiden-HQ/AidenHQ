@@ -270,6 +270,7 @@ export function TasksList(p: TasksProps) {
           onFlip={flip}
           onOpen={(c) => (setAt(c.id), setOpen(c.id))}
           limit={DELEGATED_ROWS}
+          moreDone={p.moreDone}
         />
         {drawer}
       </main>

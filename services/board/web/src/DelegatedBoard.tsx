@@ -116,7 +116,7 @@ function BoardCard({ c, board, active, onOpen }: { c: WorkCard; board: Board; ac
 }
 
 /** The list's four groups as columns, in the list's order (one at a time on a phone, picked from the tabs). */
-export function DelegatedColumns({ columns, board, at, narrowed, expanded, onFlip, onOpen, limit }: {
+export function DelegatedColumns({ columns, board, at, narrowed, expanded, onFlip, onOpen, limit, moreDone }: {
   columns: { id: DelegatedGroup; name: string; cards: WorkCard[] }[];
   board: Board;
   at: string | null;
@@ -125,6 +125,8 @@ export function DelegatedColumns({ columns, board, at, narrowed, expanded, onFli
   onFlip: (id: string) => void;
   onOpen: (c: WorkCard) => void;
   limit: number;
+  /** A search has more closed matches to read: the Done column offers them. */
+  moreDone?: () => void;
 }) {
   const [phone, setPhone] = useState<DelegatedGroup>("working");
   return (
@@ -149,6 +151,7 @@ export function DelegatedColumns({ columns, board, at, narrowed, expanded, onFli
               <div className="aw-cards">
                 {cards.length ? (cut ? cards.slice(0, limit) : cards).map((c) => <BoardCard key={c.id} c={c} board={board} active={at === c.id} onOpen={() => onOpen(c)} />) : <p className="aw-empty-lane">{narrowed ? "No matches." : "Nothing here."}</p>}
               </div>
+              {id === "done" && moreDone && <button type="button" className="aw-more" onClick={moreDone}>Show more</button>}
               {cut && <button type="button" className="aw-more" onClick={() => onFlip(id)}>Show all {cards.length}</button>}
               {expanded.has(id) && !narrowed && cards.length > limit && <button type="button" className="aw-more" onClick={() => onFlip(id)}>Show fewer</button>}
             </section>
