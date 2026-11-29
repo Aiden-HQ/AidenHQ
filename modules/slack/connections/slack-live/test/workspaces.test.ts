@@ -1,0 +1,95 @@
+import { expect, it } from "bun:test";
+import { PGlite } from "@electric-sql/pglite";
+import { gapPass, migrateLegacy, ready, type Api, type Workspaces } from "../src/sources.js";
+import { SourceStore, tableDdl, type Table } from "../src/source-store.js";
+
+// src_slack across workspaces against real Postgres SQL (PGlite): a store made before team_id is migrated to the primary
+// workspace, two workspaces' rows stay apart, one failing workspace doesn't fail the others, a removed one is deleted.
+
+/** pg.Pool's surface the store uses, over one PGlite connection. */
+function poolOf(db: PGlite) {
+  const query = async (sql: string, params?: unknown[]) => {
+    if (params?.length) {
+      const r = await db.query(sql, params);
+      return { rows: r.rows as any[], rowCount: r.affectedRows ?? r.rows.length };
+    }
+    const last = (await db.exec(sql)).at(-1);
+    return { rows: (last?.rows ?? []) as any[], rowCount: last?.affectedRows ?? last?.rows.length ?? 0 };
+  };
+  return { query, connect: async () => ({ query, release: () => undefined }) };
+}
+
+// Slack timestamps near the real clock (the store stamps sync state with the database's now()): an old message, the cursor, a new one.
+const NOW = Date.now();
+const S = Math.floor(NOW / 1000);
+const OLD_TS = `${S - 1000}.0`, CURSOR = `${S - 500}.0`, NEW_TS = `${S - 400}.0`;
+const p = (ts: string) => `p${ts.replace(".", "")}`;
+
+// The tables and a view as they were before workspaces: keyed without team_id, permalinks on slack.com.
+const OLD_MESSAGE: Table = { name: "message", key: ["channel_id", "ts"], cols: { channel_id: "text", ts: "text", channel_type: "text", user_id: "text", bot_id: "text", subtype: "text", text: "text", text_truncated: "boolean", thread_ts: "text", source_ts: "timestamptz", edited_at: "timestamptz", deleted: "boolean", permalink: "text" }, tracked: ["text", "deleted"], scope: "channel_id", url: "permalink", search: ["text"] };
+const OLD = `${tableDdl("src_slack", OLD_MESSAGE)}
+${tableDdl("src_slack", { name: "channel", key: ["channel_id"], cols: { channel_id: "text", name: "text", channel_type: "text" }, tracked: [] })}
+${tableDdl("src_slack", { name: "users", key: ["user_id"], cols: { user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean" }, tracked: [] })}
+CREATE VIEW src_slack.messages AS SELECT m.channel_id, c.name AS channel_name, m.ts, m.text, m.permalink FROM src_slack.message m LEFT JOIN src_slack.channel c USING (channel_id);
+INSERT INTO src_slack.message (channel_id, ts, text, deleted, permalink) VALUES ('C1', '${OLD_TS}', 'from before', false, 'https://slack.com/archives/C1/${p(OLD_TS)}');
+INSERT INTO src_slack.channel (channel_id, name) VALUES ('C1', 'general');
+INSERT INTO src_slack.change (entity, entity_id, scope, field, old_value, new_value, url) VALUES ('message', 'C1/${OLD_TS}', 'C1', 'text', 'frm', 'from before', 'https://slack.com/archives/C1/${p(OLD_TS)}');
+INSERT INTO src_slack.scope (scope, cursor, baselined_at, updated_at) VALUES ('channel:C1', '${CURSOR}', now(), now() - interval '1 hour'), ('users', '0', now(), now() - interval '1 hour');`;
+
+const ws = (o: Partial<Workspaces>): Workspaces => ({ primary: "T1", bot: "T1", workspaces: [], removed: [], ...o });
+const A = { team_id: "T1", domain: "acme" }, B = { team_id: "T2", domain: "globex" }, C = { team_id: "T3", domain: "initech" };
+
+/** A workspace's Slack: channel C1 (the same id in every workspace) with one new message, and user U1. */
+const slackOf = (text: string): Api => async (method, p) => {
+  if (method === "users.list") return { ok: true, members: [{ id: "U1", name: "al" }] };
+  if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "general", is_channel: true }] };
+  if (method === "conversations.history") return { ok: true, messages: [{ ts: NEW_TS, text, user: "U1" }].filter((m) => Number(m.ts) > Number(p.oldest)) };
+  return { ok: true, messages: [] };
+};
+
+it("migrates a pre-workspace store to the primary, keeps two workspaces apart, isolates a failing one, deletes a removed one", async () => {
+  const db = new PGlite();
+  await db.exec(`CREATE ROLE agents_open; CREATE SCHEMA src_meta; CREATE SEQUENCE src_meta.seq; CREATE SCHEMA src_slack;
+    CREATE TABLE src_meta.ingest_run (source text, scope text, started_at timestamptz, rows int, error text, commit text, total int, fetched int, status text, finished_at timestamptz DEFAULT clock_timestamp());`);
+  const pool = poolOf(db) as never;
+  await new SourceStore("src_slack", pool).migrate(OLD);
+  const store = new SourceStore("src_slack", pool);
+  const q = async (sql: string) => (await db.query(sql)).rows as any[];
+
+  // Never under a guessed workspace: with no primary named, the old store stays as it was.
+  await expect(migrateLegacy(store, ws({ primary: null }))).rejects.toThrow(/primary/);
+  expect(await q(`SELECT 1 FROM information_schema.columns WHERE table_schema = 'src_slack' AND column_name = 'team_id'`)).toEqual([]);
+
+  const logs: string[] = [];
+  const log = { info: () => undefined, warn: () => undefined, error: (_o: unknown, m?: string) => void logs.push(String(m)) } as never;
+  const relay = (team: string): Api => (team === "T1" ? slackOf("acme news") : team === "T2" ? slackOf("globex news") : async () => { throw new Error("slack users.list: ratelimited"); });
+  await gapPass(store, relay, ws({ workspaces: [B, A, C] }), log, {}, undefined, NOW);
+
+  // The old rows are the primary's, on its domain; the scope and change keys carry the team.
+  expect(await q(`SELECT team_id, channel_id, ts, text, permalink FROM src_slack.messages ORDER BY team_id, ts`)).toEqual([
+    { team_id: "T1", channel_id: "C1", ts: OLD_TS, text: "from before", permalink: `https://acme.slack.com/archives/C1/${p(OLD_TS)}` },
+    { team_id: "T1", channel_id: "C1", ts: NEW_TS, text: "acme news", permalink: `https://acme.slack.com/archives/C1/${p(NEW_TS)}` },
+    { team_id: "T2", channel_id: "C1", ts: NEW_TS, text: "globex news", permalink: `https://globex.slack.com/archives/C1/${p(NEW_TS)}` },
+  ]);
+  expect(await q(`SELECT team_id, entity_id, url FROM src_slack.changes`)).toEqual([{ team_id: "T1", entity_id: `T1/C1/${OLD_TS}`, url: `https://acme.slack.com/archives/C1/${p(OLD_TS)}` }]);
+  expect((await q(`SELECT scope FROM src_slack.scope ORDER BY scope`)).map((r) => r.scope)).toEqual(["T1:channel:C1", "T1:reconcile", "T1:reconcile-cycle", "T1:users", "T2:channel:C1", "T2:reconcile", "T2:reconcile-cycle", "T2:users"]);
+  expect(await q(`SELECT team_id, channel_id FROM src_slack.channel ORDER BY team_id`)).toEqual([{ team_id: "T1", channel_id: "C1" }, { team_id: "T2", channel_id: "C1" }]);
+  expect(await q(`SELECT team_id, user_id FROM src_slack.users ORDER BY team_id`)).toEqual([{ team_id: "T1", user_id: "U1" }, { team_id: "T2", user_id: "U1" }]);
+  // Each workspace its own pass record: the failing one is recorded and logged, the others are not failed by it.
+  expect(await q(`SELECT scope, error IS NOT NULL AS failed FROM src_meta.ingest_run ORDER BY scope`)).toEqual([
+    { scope: "gap-sync", failed: false }, { scope: "gap-sync:T2", failed: false }, { scope: "gap-sync:T3", failed: true },
+  ]);
+  expect(logs).toEqual(["src_slack gap sync failed for this workspace"]);
+
+  // Disconnected: only the listed workspace's rows go, and slack-mcp is told.
+  const purged: string[] = [];
+  await gapPass(store, relay, ws({ workspaces: [A], removed: ["T2"] }), log, {}, async (t) => void purged.push(t), NOW + 60_000);
+  expect(purged).toEqual(["T2"]);
+  expect(await q(`SELECT status FROM src_meta.ingest_run WHERE scope = 'gap-sync:T2' ORDER BY finished_at DESC LIMIT 1`)).toEqual([{ status: "retired" }]);
+  for (const t of ["message", "channel", "users"]) expect(await q(`SELECT DISTINCT team_id FROM src_slack.${t}`)).toEqual([{ team_id: "T1" }]);
+  expect((await q(`SELECT scope FROM src_slack.scope`)).every((r) => r.scope.startsWith("T1:"))).toBe(true);
+  expect(await q(`SELECT count(*)::int AS n FROM src_slack.threads`)).toEqual([{ n: 0 }]);
+  // A restart runs it all again: nothing left to migrate, the same views.
+  await ready(new SourceStore("src_slack", pool), ws({ primary: null }));
+  expect(await q(`SELECT count(*)::int AS n FROM src_slack.messages`)).toEqual([{ n: 2 }]);
+});

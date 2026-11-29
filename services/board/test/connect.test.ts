@@ -29,6 +29,14 @@ const proxy = (offer: boolean, configured = true) =>
     if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=s" });
     return Response.json({}, { status: 404 });
   }) as typeof fetch);
+// A sign-in with several accounts: Connect passes the account or the app's client on, and a refused return says the sign-in's own sentence.
+const multi = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL, init?: RequestInit) => {
+  const path = new URL(String(u)).pathname;
+  seen.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+  if (path === "/auth/status") return Response.json({ state: "ok", configured: true, since: "2026-11-18T00:00:00Z", blocked: "Acme's admin must approve the app first.", accounts: [{ id: "T1", label: "One", state: "ok", primary: true }] });
+  if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=s" });
+  return Response.json({}, { status: 404 });
+}) as typeof fetch);
 const signIn = (id: string, auth: McpAuth, fields: { secret: string; label: string; pattern: string }[] = []) => ({ id, label: "Acme", connect: `/${id}/connect`, callback: `/${id}/callback`, missing: "m", stopped: "s", fields, auth });
 const kernelOk: string[] = [];
 const records = { ...fakeRecords(), connectionOk: async (m: string) => void kernelOk.push(m) };
@@ -39,7 +47,7 @@ const app = createApp({
   log: pino({ level: "silent" }),
   staticDir: "/nonexistent",
   timezone: "UTC",
-  signIns: [signIn("acme", proxy(true)), signIn("plain", proxy(false)), signIn("site", proxy(false, false), [{ secret: "site_url", label: "Site address", pattern: "^https://.+$" }])],
+  signIns: [signIn("acme", proxy(true)), signIn("plain", proxy(false)), signIn("multi", multi), signIn("site", proxy(false, false), [{ secret: "site_url", label: "Site address", pattern: "^https://.+$" }])],
   session: () => ({ accountId: "owner", role: "admin" as const }),
   allowedHosts: ["localhost:3121", "board.example.ts.net"],
   mode: "lan",
@@ -152,4 +160,13 @@ it("a finished sign-in tells the kernel once", async () => {
   kernelOk.length = 0;
   await post("/api/sign-ins/plain/finish", { url: "http://localhost:3121/plain/callback?state=s&code=c0de" });
   expect(kernelOk).toEqual(["plain"]);
+});
+
+it("passes the account or app to the proxy, and words a refused return with the sign-in's own sentence", async () => {
+  expect(await get("/multi/connect?account=T1&client_id=123456.789012", "board.example.ts.net")).toMatchObject({ status: 302, location: "https://auth.example.com/authorize?state=s" });
+  expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/multi/callback", account: "T1", client_id: "123456.789012" } });
+  expect((await get("/multi/connect?account=a/b", "board.example.ts.net")).location).toContain("error=");
+  const refused = await get("/multi/callback?error=admin_approval_request_sent", "board.example.ts.net");
+  expect(decodeURIComponent(refused.location!)).toContain("Acme's admin must approve the app first. Acme says your request is waiting for an admin.");
+  expect(decodeURIComponent((await get("/multi/callback?error=access_denied", "board.example.ts.net")).location!)).not.toContain("waiting for an admin");
 });

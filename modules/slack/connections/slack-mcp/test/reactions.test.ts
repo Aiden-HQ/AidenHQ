@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,7 +9,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import pino from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { servedTool } from "../src/admission.js";
-import { interceptReactionSearch, planReactionSearch, readUserId, scanMyReactions } from "../src/reactions.js";
+import { interceptReactionSearch, planReactionSearch, scanMyReactions, userIdOf } from "../src/reactions.js";
 import { upstreamArgs } from "../src/slack.js";
 import { servedSignedIn } from "../src/vendor/needs.js";
 import { createVendorProxy, type VendorProxy } from "../src/vendor/proxy.js";
@@ -396,13 +396,14 @@ describe("servedTool", () => {
   });
 });
 
-describe("readUserId", () => {
+/** A stored sign-in as the workspaces file holds it, from a test's token.json. */
+const stored = (file: string) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined);
+
+describe("userIdOf", () => {
   it("reads the user id, and is undefined when it is missing", () => {
-    expect(readUserId(join(stateDir(), "token.json"))).toBe(ME);
-    const bare = mkdtempSync(join(tmpdir(), "slack-reactions-"));
-    writeFileSync(join(bare, "token.json"), JSON.stringify({ access_token: "xoxp-user" }));
-    expect(readUserId(join(bare, "token.json"))).toBeUndefined();
-    expect(readUserId(join(bare, "missing.json"))).toBeUndefined();
+    expect(userIdOf(stored(join(stateDir(), "token.json")))).toBe(ME);
+    expect(userIdOf({ access_token: "xoxp-user" } as never)).toBeUndefined();
+    expect(userIdOf(undefined)).toBeUndefined();
   });
 });
 
@@ -459,7 +460,7 @@ describe("interception through the proxy", () => {
       instructions: "test",
       stateDir: dir,
       hooks: { args: (name, args) => upstreamArgs(name, args) },
-      routes: (req, res) => interceptReactionSearch(req, res, { tokenFile: join(dir, "token.json"), headers: async () => ({ authorization: "Bearer xoxp-user" }), authState: () => "ok", served: async (_r, n) => ({ served: n.startsWith("slack_search_public"), confirmed: true }), serviceKey: "svc", readKey: "rd", caller: async (r) => { if (r.headers["x-aidenhq-caller"] !== "ok") throw new Error("no caller assertion"); }, fetchImpl: slack }),
+      routes: (req, res) => interceptReactionSearch(req, res, { signIn: () => ({ token: stored(join(dir, "token.json")), headers: async () => ({ authorization: "Bearer xoxp-user" }), state: "ok" }), served: async (_r, n) => ({ served: n.startsWith("slack_search_public"), confirmed: true }), serviceKey: "svc", readKey: "rd", caller: async (r) => { if (r.headers["x-aidenhq-caller"] !== "ok") throw new Error("no caller assertion"); }, fetchImpl: slack }),
     });
     base = await listen(proxy);
   });
@@ -545,7 +546,7 @@ describe("interception through the proxy", () => {
       caller: async () => ({}),
       instructions: "test",
       stateDir: dir,
-      routes: (req, res) => interceptReactionSearch(req, res, { tokenFile: join(dir, "token.json"), headers: async () => ({ authorization: "Bearer xoxp-user" }), authState: () => "ok", served: async () => ({ served: false, confirmed: true }), readKey: "rd", caller: async () => ({}) }),
+      routes: (req, res) => interceptReactionSearch(req, res, { signIn: () => ({ token: stored(join(dir, "token.json")), headers: async () => ({ authorization: "Bearer xoxp-user" }), state: "ok" }), served: async () => ({ served: false, confirmed: true }), readKey: "rd", caller: async () => ({}) }),
     });
     const strictBase = await listen(strict);
     const res = await fetch(`${strictBase}/mcp/read`, { method: "POST", headers: { authorization: "Bearer rd", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "slack_search_public", arguments: { filters: "hasmy::pushpin:" } } }) });
@@ -568,7 +569,7 @@ describe("interception through the proxy", () => {
       caller: async () => ({}),
       instructions: "test",
       stateDir: dir,
-      routes: (req, res) => interceptReactionSearch(req, res, { tokenFile: join(dir, "token.json"), headers: async () => ({ authorization: "Bearer xoxp-user" }), authState: () => "ok", served: async () => ({ served: false, confirmed: true }), serviceKey: "svc", caller: async () => ({}) }),
+      routes: (req, res) => interceptReactionSearch(req, res, { signIn: () => ({ token: stored(join(dir, "token.json")), headers: async () => ({ authorization: "Bearer xoxp-user" }), state: "ok" }), served: async () => ({ served: false, confirmed: true }), serviceKey: "svc", caller: async () => ({}) }),
     });
     const unlistedBase = await listen(unlisted);
     const res = await fetch(`${unlistedBase}/mcp`, { method: "POST", headers: { authorization: "Bearer svc", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "slack_search_public", arguments: { filters: "hasmy::pushpin:" } } }) });
@@ -588,7 +589,7 @@ describe("interception through the proxy", () => {
       caller: async () => ({}),
       instructions: "test",
       stateDir: dir,
-      routes: (req, res) => interceptReactionSearch(req, res, { tokenFile: join(dir, "token.json"), headers: async () => ({ authorization: "Bearer xoxp-user" }), authState: () => "ok", serviceKey: "svc", caller: async () => ({}), fetchImpl: (async () => Response.json({ ok: false, error: "missing_scope", needed: "reactions:read" })) as unknown as typeof fetch }),
+      routes: (req, res) => interceptReactionSearch(req, res, { signIn: () => ({ token: stored(join(dir, "token.json")), headers: async () => ({ authorization: "Bearer xoxp-user" }), state: "ok" }), serviceKey: "svc", caller: async () => ({}), fetchImpl: (async () => Response.json({ ok: false, error: "missing_scope", needed: "reactions:read" })) as unknown as typeof fetch }),
     });
     const base = await listen(noReactions);
     const res = await fetch(`${base}/mcp`, { method: "POST", headers: { authorization: "Bearer svc", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "slack_search_public", arguments: { filters: "hasmy::pushpin:" } } }) });
@@ -617,7 +618,7 @@ describe("interception through the proxy", () => {
       caller: async () => ({}),
       instructions: "test",
       stateDir: dir,
-      routes: (req, res) => interceptReactionSearch(req, res, { tokenFile: join(dir, "token.json"), headers: async () => ({ authorization: "Bearer xoxp-user" }), authState: () => "ok", serviceKey: "svc", caller: async () => ({}), fetchImpl: (async () => Response.json({ ok: false, error: "ratelimited" })) as unknown as typeof fetch }),
+      routes: (req, res) => interceptReactionSearch(req, res, { signIn: () => ({ token: stored(join(dir, "token.json")), headers: async () => ({ authorization: "Bearer xoxp-user" }), state: "ok" }), serviceKey: "svc", caller: async () => ({}), fetchImpl: (async () => Response.json({ ok: false, error: "ratelimited" })) as unknown as typeof fetch }),
     });
     const brokenBase = await listen(broken);
     const res = await fetch(`${brokenBase}/mcp`, { method: "POST", headers: { authorization: "Bearer svc", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "slack_search_public", arguments: { filters: "hasmy::pushpin:" } } }) });
@@ -637,7 +638,7 @@ describe("interception through the proxy", () => {
       caller: async () => ({}),
       instructions: "test",
       stateDir: dir,
-      routes: (req, res) => interceptReactionSearch(req, res, { tokenFile: join(dir, "token.json"), headers: async () => ({ authorization: "Bearer x" }), authState: () => "ok", serviceKey: "svc", caller: async () => ({}), fetchImpl: (async () => Response.json({ ok: false, error: "token_revoked" })) as unknown as typeof fetch }),
+      routes: (req, res) => interceptReactionSearch(req, res, { signIn: () => ({ token: stored(join(dir, "token.json")), headers: async () => ({ authorization: "Bearer x" }), state: "ok" }), serviceKey: "svc", caller: async () => ({}), fetchImpl: (async () => Response.json({ ok: false, error: "token_revoked" })) as unknown as typeof fetch }),
     });
     const refusedBase = await listen(refused);
     const call = (base: string) => fetch(`${base}/mcp`, { method: "POST", headers: { authorization: "Bearer svc", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "slack_search_public", arguments: { filters: "hasmy::pushpin:" } } }) }).then((r) => r.json() as any);
@@ -653,7 +654,7 @@ describe("interception through the proxy", () => {
       caller: async () => ({}),
       instructions: "test",
       stateDir: dir,
-      routes: (req, res) => interceptReactionSearch(req, res, { tokenFile: join(dir, "absent.json"), headers: async () => ({}), authState: () => "missing", serviceKey: "svc", caller: async () => ({}) }),
+      routes: (req, res) => interceptReactionSearch(req, res, { signIn: () => ({ token: stored(join(dir, "absent.json")), headers: async () => ({}), state: "missing" }), serviceKey: "svc", caller: async () => ({}) }),
     });
     const noneBase = await listen(none);
     const body = await call(noneBase);
@@ -671,7 +672,7 @@ describe("interception through the proxy", () => {
       caller: async () => ({}),
       instructions: "test",
       stateDir: dir,
-      routes: (req, res) => interceptReactionSearch(req, res, { tokenFile: join(dir, "token.json"), headers: async () => ({}), authState: () => "expired", served: async () => ({ served: false, confirmed: true }), readKey: "rd", caller: async () => ({}) }),
+      routes: (req, res) => interceptReactionSearch(req, res, { signIn: () => ({ token: stored(join(dir, "token.json")), headers: async () => ({}), state: "expired" }), served: async () => ({ served: false, confirmed: true }), readKey: "rd", caller: async () => ({}) }),
     });
     const signedOutBase = await listen(signedOut);
     const readRes = await fetch(`${signedOutBase}/mcp/read`, { method: "POST", headers: { authorization: "Bearer rd", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "slack_search_public", arguments: { filters: "hasmy::pushpin:" } } }) });

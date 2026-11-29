@@ -176,3 +176,14 @@ it("an app belongs to one setup: the instance's app is refused for an agent befo
   expect(called).toBe(0);
   expect(apps(store).status().app_id).toBe("A0INST000");
 });
+
+it("an app for another workspace answers its client id only, and never becomes the instance's app", async () => {
+  let n = 0;
+  const slack = (async () => new Response(JSON.stringify({ ok: true, app_id: `A0WORK${++n}AB`, credentials: { client_id: `999.${n}` } }))) as unknown as typeof fetch;
+  const store = openStore(":memory:");
+  installs(store).put("A0BOT0001", { part: "advanced" });
+  const a = apps(store, slack);
+  expect(await a.workspaceApp(TOKEN)).toEqual({ app_id: "A0WORK1AB", client_id: "999.1", url: "https://api.slack.com/apps/A0WORK1AB" });
+  expect(a.status().app_id).toBe("A0BOT0001");
+  await expect(a.apply({ token: TOKEN, part: "advanced", app_id: "A0WORK1AB" })).rejects.toThrow(/another Slack workspace/);
+});

@@ -47,7 +47,7 @@ import { ledgerRange, ledgerSummary, ledgerTop } from "./cost-ledger.js";
 import { descendants, featureCost, recentFeatures, runsOf } from "./feature-cost.js";
 import { MergeSchema, mergedDescription } from "./merge.js";
 import { deviceRoutes } from "./device-signin.js";
-import { McpAuthFailed, SIGNIN_LOOPBACK, asksValues, pastedCallback, vendorWords, type McpAuth, type McpAuthStatus } from "./mcpauth.js";
+import { McpAuthFailed, SIGNIN_LOOPBACK, asksValues, pastedCallback, refusalWords, type McpAuth, type McpAuthStatus } from "./mcpauth.js";
 import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organisations.js";
 import { setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
 import type { SetupField } from "./config.js";
@@ -1868,7 +1868,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const { url: pasted } = parse(z.object({ url: z.string().max(8000) }).strict(), body);
         try {
           const back = pastedCallback(pasted, `${SIGNIN_LOOPBACK}${s.callback}`);
-          if (!back.code) throw new McpAuthFailed(`${s.label} didn't grant access: ${vendorWords(back.error ?? "", back.description)}`);
+          if (!back.code) throw new McpAuthFailed(`${s.label} didn't grant access: ${refusalWords(s.label, back.error ?? "", back.description, (await s.auth.status(0))?.blocked)}`);
           await s.auth.finish(back.state, back.code);
         } catch (err) {
           log.warn({ err: String((err as Error).message ?? err).slice(0, 500) }, `${s.label} sign-in failed`);
@@ -3053,7 +3053,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       },
     },
     ...(opts.accounts && opts.organisations?.length ? organisationRoutes({ orgs: opts.organisations, accounts: opts.accounts, store, onApplied: () => store.events.emit("connections") }) : []),
-    ...((opts.signIns ?? []).some((s) => s.mode === "device" || s.mode === "qr" || s.disconnect) ? deviceRoutes({ signIns: opts.signIns!, onSignedIn: connected }) : []),
+    ...((opts.signIns ?? []).length ? deviceRoutes({ signIns: opts.signIns!, onSignedIn: connected }) : []),
     // App admins (docs/design/access.md, Per-app roles): every shared app, its admins and default; name or remove one.
     ...(setupFlows?.routes ?? []),
     { method: "GET", path: /^\/api\/app-admins$/, handle: async (_m, _b, who) => opts.accounts!.call("app_admins", who) },
@@ -3222,7 +3222,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   /** The setup flow (board.setup_flows) whose sign-in this is: Connect starts there while its secrets are missing. */
   const flowOf = (s: SignIn) => opts.setupFlows?.flows.find((f) => f.signin === s.id);
   /** The connection's dialog on Settings, Connections: its Connect asks for values, offers scopes, or says what failed. */
-  const dialogOf = (id: string, error?: string) => `/#/settings/connections?connect=${id}${error ? `&error=${encodeURIComponent(error)}` : ""}`;
+  const dialogOf = (id: string, error?: string, which = "") => `/#/settings/connections?connect=${id}${which}${error ? `&error=${encodeURIComponent(error)}` : ""}`;
   /**
    * Whether a Connect must open the flow first: it asks for secrets the vault hasn't got and the sign-in has never worked (a
    * Reconnect of an expired sign-in goes on: an upgraded instance can work with its values outside the vault).
@@ -3244,10 +3244,20 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const host = String(req.headers.host ?? "");
     const origin = url.pathname === connect ? redirectOrigin(s, host, url.searchParams.has("oneclick")) : vendorOrigin(host);
     if (!origin) return signInFailed(res, s.id, `Couldn't connect ${name}: ${httpsBoard ? `sign in from ${httpsBoard.origin}` : `sign in from ${TUNNEL}`}`);
+    // Which of the sign-in's accounts this Connect is for (`account`: reconnect it) or which app to sign a new one in with
+    // (`client_id`): passed on to the proxy, and kept when the dialog comes first.
+    const pick = (key: string) => {
+      const v = url.searchParams.get(key);
+      if (v == null) return undefined;
+      if (!/^[\w.-]{1,100}$/.test(v)) throw new McpAuthFailed(`that ${key.replace("_", " ")} doesn't look right`);
+      return v;
+    };
     try {
+      const which = { account: pick("account"), client_id: pick("client_id") };
+      const kept = Object.entries(which).flatMap(([k, v]) => (v ? [`&${k}=${encodeURIComponent(v)}`] : [])).join("");
       // A device or QR sign-in has no redirect: its Connect dialog shows the code or the QR.
       if (url.pathname === connect && (s.mode === "device" || s.mode === "qr")) {
-        res.writeHead(302, { ...SECURITY_HEADERS, location: dialogOf(s.id), "cache-control": "no-store" }).end();
+        res.writeHead(302, { ...SECURITY_HEADERS, location: dialogOf(s.id, undefined, kept), "cache-control": "no-store" }).end();
         return;
       }
       if (url.pathname === connect && (await needsSetup(req, s))) {
@@ -3259,10 +3269,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // a Connect from elsewhere (an old link) gets that dialog first: values missing, or a choice of scopes not yet made.
         const picked = url.searchParams.has("picked");
         if ((s.fields.length && asksValues(await auth.status(0))) || (!picked && (await auth.offers()))) {
-          res.writeHead(302, { ...SECURITY_HEADERS, location: dialogOf(s.id), "cache-control": "no-store" }).end();
+          res.writeHead(302, { ...SECURITY_HEADERS, location: dialogOf(s.id, undefined, kept), "cache-control": "no-store" }).end();
           return;
         }
-        const { url: signIn } = await auth.start(`${origin}${callback}`, picked ? url.searchParams.getAll("scope") : undefined);
+        const { url: signIn } = await auth.start(`${origin}${callback}`, picked ? url.searchParams.getAll("scope") : undefined, which);
         log.info(`${name} sign-in started`);
         res.writeHead(302, { ...SECURITY_HEADERS, location: signIn, "cache-control": "no-store" }).end();
         return;
@@ -3270,7 +3280,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       if (url.pathname === callback) {
         const state = url.searchParams.get("state") ?? "";
         const code = url.searchParams.get("code");
-        if (!code) throw new McpAuthFailed(`${name} didn't grant access: ${vendorWords(url.searchParams.get("error") ?? "no_code", url.searchParams.get("error_description"))}`);
+        if (!code) throw new McpAuthFailed(`${name} didn't grant access: ${refusalWords(name, url.searchParams.get("error") ?? "no_code", url.searchParams.get("error_description"), (await auth.status(0))?.blocked)}`);
         await auth.finish(state, code);
         log.info(`${name} connected`);
         // The tab that pressed Connect turns Connected now (events.ts); this one, opened for the sign-in, closes itself or shows it.

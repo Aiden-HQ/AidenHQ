@@ -17,7 +17,16 @@ export interface Connectable {
   id: string;
   label: string;
   signIn: Pick<SignIn, "state" | "offer" | "fields" | "mode"> | null;
+  /** Extra query parameters on its connect path (an account to reconnect, an app to sign a new one in with). */
+  params?: Record<string, string>;
 }
+
+/** The connect path's own query: the Connectable's extra parameters first, then the picker's. */
+const connectPath = (base: string, c: Connectable, more?: URLSearchParams) => {
+  const q = new URLSearchParams(c.params);
+  more?.forEach((v, k) => q.append(k, v));
+  return q.size ? `${base}?${q}` : base;
+};
 
 export type Can = { signIn: boolean };
 
@@ -68,7 +77,7 @@ export function ConnectButton({ c, variant, size, word, open: startOpen, error, 
   const press = () => {
     if (direct) {
       const w = newTab();
-      if (w) w.location.href = abs(`/${c.id}/connect`);
+      if (w) w.location.href = abs(connectPath(`/${c.id}/connect`, c));
       setStarted(w ? "tab" : "link");
     }
     setOpen(true);
@@ -98,7 +107,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
   const [view, setView] = useState<SignInView | null>(null);
   // "paste": the sign-in is open; waiting for the address it ended on. `link`: where it is, when the browser refused a tab.
   const [phase, setPhase] = useState<"ask" | "paste">(started ? "paste" : "ask");
-  const [link, setLink] = useState<string | null>(started === "link" ? abs(`/${c.id}/connect`) : null);
+  const [link, setLink] = useState<string | null>(started === "link" ? abs(connectPath(`/${c.id}/connect`, c)) : null);
   const [pasted, setPasted] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
   const [on, setOn] = useState<Set<string> | null>(null);
@@ -109,7 +118,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
     api.signIn(c.id).then(
       (v) => {
         // A vendor that takes only https redirects (Slack) finishes on the board by itself: nothing to paste.
-        if (started && !v.redirect) return started === "link" ? go(null, v.connect) : onClose();
+        if (started && !v.redirect) return started === "link" ? go(null, connectPath(v.connect, c)) : onClose();
         setView(v);
         setOn(v.scopes ? new Set((v.scopes.granted ?? v.scopes.recommended).filter((s) => v.scopes!.supported.includes(s))) : null);
       },
@@ -134,7 +143,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
   const oneClick = () => {
     const q = picked();
     q.set("oneclick", "1");
-    go(newTab(), `${view!.connect}?${q}`);
+    go(newTab(), connectPath(view!.connect, c, q));
     onClose();
   };
   const finish = async () => {
@@ -184,7 +193,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
           return;
         }
       }
-      const path = `${view.connect}${on ? `?${picked()}` : ""}`;
+      const path = connectPath(view.connect, c, on ? picked() : undefined);
       if (!view.redirect) return (go(w, path), onClose());
       if (w) w.location.href = abs(path);
       setLink(w ? null : abs(path));

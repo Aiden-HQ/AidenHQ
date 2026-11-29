@@ -1,5 +1,9 @@
-// The sign-in, lent narrowly to slack-live (the module's other service), so the owner has one Slack user token, kept and
-// renewed here (src/vendor/oauth.ts), and it never leaves this service:
+// The sign-ins, lent narrowly to slack-live (the module's other service): the owner's Slack user token in each connected
+// workspace is kept and renewed here (src/workspaces.ts), and it never leaves this service. Every route takes `?team=<team id>`
+// (default: the primary workspace, where the bot lives):
+//   GET /internal/workspaces     the connected workspaces: { primary, bot, workspaces: [{ team_id, name, domain, user_id }], removed }
+//   POST /internal/workspaces/purged?team=  slack-live deleted that disconnected workspace's src_slack rows
+//   POST /internal/primary?team= the bot's verified workspace: the primary is bound to it (when it is connected)
 //   GET /internal/owner          whose sign-in it is: { user_id, team_id } (slack_owner); 409 while Slack isn't connected
 //   GET /internal/slack/<method> one read the src_slack gap sync and summoning make, sent to Slack as the owner; Slack's answer as given
 //   POST /internal/post-message  one message posted as the owner (chat.postMessage): {channel, text, thread_ts?}   (summoning's reply)
@@ -8,7 +12,6 @@
 // All need slack-live's own key (slack_relay_key). Only those read methods pass, and the two writes have a fixed shape: the
 // token stays here, and slack-live can't send anything else as the owner.
 import { timingSafeEqual } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Posted } from "./posted.js";
 
@@ -26,27 +29,34 @@ export function writeCall(path: string, b: Record<string, unknown>): { method: s
   return { method: "reactions.add", body: { channel: b.channel, timestamp: b.timestamp, name: b.name } };
 }
 
+/** One workspace's sign-in as the relay uses it. */
+export interface RelayAccount {
+  team_id: string;
+  user_id?: string;
+  /** The owner's Authorization header there; renews an access token about to expire. */
+  headers: () => Promise<Record<string, string>>;
+  /** Messages posted for an agent as the owner there (posted.ts): the relay's own post-message is recorded, and `GET /internal/posted` answers. */
+  posted: Posted;
+}
+
 export interface RelayDeps {
   key: string | undefined;
-  tokenFile: string;
-  /** The owner's Authorization header; renews an access token about to expire. */
-  headers: () => Promise<Record<string, string>>;
-  signedIn: () => boolean;
+  /** The workspace `team` names (none: the primary); undefined when it isn't connected. */
+  account: (team: string | undefined) => RelayAccount | undefined;
+  /** GET /internal/workspaces. */
+  workspaces: () => unknown;
+  /** POST /internal/workspaces/purged: false when `team` wasn't waiting to be purged. */
+  purged: (team: string) => boolean;
+  /** POST /internal/primary: the bot's workspace. */
+  primary: (team: string) => void;
   fetchImpl?: typeof fetch;
-  /** Messages posted for an agent as the owner (posted.ts): the relay's own post-message is recorded, and `GET /internal/posted` answers. */
-  posted?: Posted;
 }
+
+const TEAM = /^[TE][A-Z0-9]{1,20}$/;
 
 /** Answers the relay's paths; false for every other path. */
 export function relay(o: RelayDeps) {
   const doFetch = o.fetchImpl ?? fetch;
-  // auth.test's answer for the stored sign-in, kept until the token file changes (a new sign-in).
-  let whoami: { at: number; p: Promise<{ user_id: string | null; team_id: string | null }> } | undefined;
-  const ask = async () => {
-    const r = (await (await doFetch("https://slack.com/api/auth.test", { headers: await o.headers(), signal: AbortSignal.timeout(15_000) })).json()) as { ok?: boolean; user_id?: unknown; team_id?: unknown; error?: unknown };
-    if (!r.ok || typeof r.user_id !== "string") throw new Error(`auth.test: ${String(r.error ?? "no user")}`);
-    return { user_id: r.user_id, team_id: typeof r.team_id === "string" ? r.team_id : null };
-  };
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     const url = new URL(req.url ?? "/", "http://x");
     if (!url.pathname.startsWith("/internal/")) return false;
@@ -55,39 +65,41 @@ export function relay(o: RelayDeps) {
     const presented = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
     const expected = Buffer.from(o.key ?? "");
     if (!o.key || presented.length !== expected.length || !timingSafeEqual(presented, expected)) return (send(401, { error: "unauthorized" }), true);
+    // `team` is this relay's own parameter: it never reaches Slack.
+    const team = url.searchParams.get("team") || undefined;
+    url.searchParams.delete("team");
+    if (team && !TEAM.test(team)) return (send(400, { error: "team is a Slack team id" }), true);
+    if (url.pathname === "/internal/workspaces") return (req.method === "GET" ? send(200, o.workspaces()) : send(405, { error: "method not allowed" }), true);
+    if (url.pathname === "/internal/workspaces/purged" || url.pathname === "/internal/primary") {
+      if (req.method !== "POST") return (send(405, { error: "method not allowed" }), true);
+      if (!team) return (send(400, { error: "team is required" }), true);
+      if (url.pathname === "/internal/primary") o.primary(team);
+      else o.purged(team);
+      return (send(200, { ok: true }), true);
+    }
     const write = url.pathname === "/internal/post-message" || url.pathname === "/internal/add-reaction";
+    const account = o.account(team);
     // The provenance lookup is this service's own record: it needs no Slack sign-in.
-    if (req.method === "GET" && url.pathname === "/internal/posted") return (send(200, { posted: Boolean(o.posted?.has(url.searchParams.get("channel") ?? "", url.searchParams.get("ts") ?? "", url.searchParams.get("text") ?? undefined)) }), true);
+    if (req.method === "GET" && url.pathname === "/internal/posted") return (send(200, { posted: Boolean(account?.posted.has(url.searchParams.get("channel") ?? "", url.searchParams.get("ts") ?? "", url.searchParams.get("text") ?? undefined)) }), true);
     if (req.method !== (write ? "POST" : "GET")) return (send(405, { error: "method not allowed" }), true);
-    if (!o.signedIn()) return (send(409, { error: "Slack is not connected" }), true);
+    if (!account) return (send(409, { error: team ? `Slack workspace ${team} is not connected` : "Slack is not connected" }), true);
     if (write) {
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(c as Buffer);
       const body = (() => { try { return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<string, unknown>; } catch { return undefined; } })();
       const call = body && typeof body === "object" && !Array.isArray(body) ? writeCall(url.pathname, body) : "a JSON object is required";
       if (typeof call === "string") return (send(400, { error: call }), true);
-      if (call.method === "chat.postMessage") o.posted?.sending(String(call.body.channel), String(call.body.text)); // before: Slack may deliver it first
-      const up = await doFetch(`https://slack.com/api/${call.method}`, { method: "POST", headers: { ...(await o.headers()), "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(call.body), signal: AbortSignal.timeout(30_000) });
+      if (call.method === "chat.postMessage") account.posted.sending(String(call.body.channel), String(call.body.text)); // before: Slack may deliver it first
+      const up = await doFetch(`https://slack.com/api/${call.method}`, { method: "POST", headers: { ...(await account.headers()), "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(call.body), signal: AbortSignal.timeout(30_000) });
       const retry = up.headers.get("retry-after");
       const answer = await up.text();
-      if (call.method === "chat.postMessage") { try { const r = JSON.parse(answer) as { ok?: boolean; channel?: string; ts?: string }; if (r.ok && r.channel && r.ts) o.posted?.record(r.channel, r.ts); } catch { /* not JSON: nothing to record */ } }
+      if (call.method === "chat.postMessage") { try { const r = JSON.parse(answer) as { ok?: boolean; channel?: string; ts?: string }; if (r.ok && r.channel && r.ts) account.posted.record(r.channel, r.ts); } catch { /* not JSON: nothing to record */ } }
       return (send(up.status, answer, retry ? { "retry-after": retry } : {}), true);
     }
-    if (url.pathname === "/internal/owner") {
-      const t = JSON.parse(readFileSync(o.tokenFile, "utf8")) as { user_id?: unknown; team_id?: unknown };
-      if (typeof t.user_id === "string") return (send(200, { user_id: t.user_id, team_id: typeof t.team_id === "string" ? t.team_id : null }), true);
-      // A sign-in stored without its user id: Slack's auth.test says whose token it is (asked once per sign-in).
-      const at = statSync(o.tokenFile).mtimeMs;
-      if (whoami?.at !== at) whoami = { at, p: ask() };
-      const r = await whoami.p.catch((e: unknown) => {
-        whoami = undefined;
-        throw e;
-      });
-      return (send(200, r), true);
-    }
+    if (url.pathname === "/internal/owner") return (send(200, { user_id: account.user_id ?? null, team_id: account.team_id }), true);
     const method = url.pathname.slice("/internal/slack/".length);
     if (!url.pathname.startsWith("/internal/slack/") || !RELAYED.has(method)) return (send(404, { error: "not relayed" }), true);
-    const up = await doFetch(`https://slack.com/api/${method}${url.search}`, { headers: await o.headers(), signal: AbortSignal.timeout(30_000) });
+    const up = await doFetch(`https://slack.com/api/${method}${url.search}`, { headers: await account.headers(), signal: AbortSignal.timeout(30_000) });
     const retry = up.headers.get("retry-after");
     return (send(up.status, await up.text(), retry ? { "retry-after": retry } : {}), true);
   };

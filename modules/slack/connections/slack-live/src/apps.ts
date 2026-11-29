@@ -186,6 +186,7 @@ export function apps(store: Store, fetchImpl: typeof fetch = fetch) {
       let id = input.app_id;
       // An app belongs to one setup: the instance's, or one agent's. Another's is refused before Slack or the record is touched.
       const held = id ? records.get(id) : undefined;
+      if (held?.workspace) throw new AppError(409, "That app is another Slack workspace's sign-in app, not the instance's or an agent's.");
       if (held && (held.agent ?? "") !== (agent?.key ?? "")) throw new AppError(409, held.agent ? `That app is ${held.agent}'s own app.` : "That app is the instance's own app: an agent needs an app of its own.");
       let clientId: string | undefined;
       if (id) {
@@ -208,6 +209,21 @@ export function apps(store: Store, fetchImpl: typeof fetch = fetch) {
       }
       records.put(id, { part: input.part, hash: hash(manifest), ...(agent ? { agent: agent.key } : {}) });
       return { ...status(agent?.key), ...(clientId && !agent ? { secrets: { slack_client_id: clientId } } : {}) };
+    },
+    /**
+     * A new sign-in app for another Slack workspace, made in the token's workspace from the basic manifest and named like the
+     * instance's. Its public client id is the answer (slack-mcp's Connect signs that workspace in with it); it is recorded as a
+     * workspace's app, so the instance's own app, and the bot's identity, never change.
+     */
+    async workspaceApp(token: string): Promise<{ app_id: string; client_id: string; url: string }> {
+      if (!CONFIG_TOKEN.test(token)) throw new AppError(400, "That isn't an App Configuration Token: paste the Access Token (it starts xoxe.xoxp-).");
+      const manifest = MANIFESTS.basic;
+      const r = await call("apps.manifest.create", token, { manifest: JSON.stringify(named(manifest, slugOf(process.env.INSTANCE_NAME || process.env.OWNER_NAME))) });
+      const id = String(r.app_id ?? "");
+      const clientId = typeof r.credentials?.client_id === "string" ? r.credentials.client_id : "";
+      if (!APP_ID.test(id) || !clientId) throw new AppError(502, "Slack made the app but its answer was incomplete. Open api.slack.com/apps, find the new AidenHQ app and copy its Client ID.");
+      records.put(id, { part: "basic", hash: hash(manifest), workspace: true });
+      return { app_id: id, client_id: clientId, url: `https://api.slack.com/apps/${id}` };
     },
   };
 }

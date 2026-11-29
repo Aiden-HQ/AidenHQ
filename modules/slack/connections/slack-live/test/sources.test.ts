@@ -2,6 +2,8 @@ import { describe, expect, it } from "bun:test";
 import { eventWrite, gapSync, MESSAGE, messageWrite, type Api } from "../src/sources.js";
 import type { SourceStore } from "../src/source-store.js";
 
+const A = { team: "T1", domain: "acme" };
+
 // The writer side against a fake store: what lands, and with which baseline flag (the SQL itself was smoke-run on postgres:17).
 function fakeStore() {
   const scopes = new Map<string, { baselined: boolean; cursor: string | null; syncedAt: number }>();
@@ -20,29 +22,29 @@ function fakeStore() {
 
 describe("src_slack", () => {
   it("tees every message event: bots and their attachments kept, edits as the new text, deletes as tombstones", () => {
-    const bot = eventWrite({ event: { type: "message", subtype: "bot_message", bot_id: "B1", channel: "C1", channel_type: "channel", ts: "1.1", text: "", attachments: [{ title: "Deploy", text: "v1.2 released" }] } });
-    expect(bot?.row).toMatchObject({ channel_id: "C1", ts: "1.1", channel_type: "public", bot_id: "B1", text: "Deploy\nv1.2 released", deleted: false });
-    const edit = eventWrite({ event: { type: "message", subtype: "message_changed", channel: "D1", channel_type: "im", message: { ts: "2.2", text: "fixed", user: "U1", edited: { ts: "3" } } } });
+    const bot = eventWrite({ event: { type: "message", subtype: "bot_message", bot_id: "B1", channel: "C1", channel_type: "channel", ts: "1.1", text: "", attachments: [{ title: "Deploy", text: "v1.2 released" }] } }, A);
+    expect(bot?.row).toMatchObject({ team_id: "T1", channel_id: "C1", ts: "1.1", permalink: "https://acme.slack.com/archives/C1/p11", channel_type: "public", bot_id: "B1", text: "Deploy\nv1.2 released", deleted: false });
+    const edit = eventWrite({ event: { type: "message", subtype: "message_changed", channel: "D1", channel_type: "im", message: { ts: "2.2", text: "fixed", user: "U1", edited: { ts: "3" } } } }, A);
     expect(edit?.row).toMatchObject({ channel_id: "D1", ts: "2.2", channel_type: "im", text: "fixed", user_id: "U1" });
-    const del = eventWrite({ event: { type: "message", subtype: "message_deleted", channel: "D1", deleted_ts: "2.2" } });
+    const del = eventWrite({ event: { type: "message", subtype: "message_deleted", channel: "D1", deleted_ts: "2.2" } }, A);
     expect(del?.row).toMatchObject({ ts: "2.2", deleted: true, text: null });
     expect(del?.row).not.toHaveProperty("channel_type"); // Slack didn't say: never guessed (the view falls back to the channel's type)
     // A deleted thread parent comes as an edit to subtype "tombstone": still a tombstone, never a text revision.
-    expect(eventWrite({ event: { type: "message", subtype: "message_changed", channel: "C1", message: { ts: "5.5", subtype: "tombstone", text: "This message was deleted." } } })?.row).toMatchObject({ ts: "5.5", deleted: true, text: null });
-    expect(eventWrite({ event: { type: "reaction_added", channel: "C1" } })).toBeNull();
-    expect(eventWrite({ event: { type: "message", channel: "C1", ts: "4.4", text: "x".repeat(5000) } })?.row).toMatchObject({ text_truncated: true });
+    expect(eventWrite({ event: { type: "message", subtype: "message_changed", channel: "C1", message: { ts: "5.5", subtype: "tombstone", text: "This message was deleted." } } }, A)?.row).toMatchObject({ ts: "5.5", deleted: true, text: null });
+    expect(eventWrite({ event: { type: "reaction_added", channel: "C1" } }, A)).toBeNull();
+    expect(eventWrite({ event: { type: "message", channel: "C1", ts: "4.4", text: "x".repeat(5000) } }, A)?.row).toMatchObject({ text_truncated: true });
     // A pairing code read by the gap sync is a live credential: its row keeps its metadata and loses its text.
-    expect(eventWrite({ event: { type: "message", channel: "D1", channel_type: "im", ts: "6.6", user: "U1", text: "A".repeat(22) } })?.row).toMatchObject({ text: null, user_id: "U1", ts: "6.6" });
+    expect(eventWrite({ event: { type: "message", channel: "D1", channel_type: "im", ts: "6.6", user: "U1", text: "A".repeat(22) } }, A)?.row).toMatchObject({ text: null, user_id: "U1", ts: "6.6" });
     // In a public channel the same shape is ordinary text and is kept.
-    expect(eventWrite({ event: { type: "message", channel: "C1", channel_type: "channel", ts: "7.7", user: "U1", text: "A".repeat(22) } })?.row).toMatchObject({ text: "A".repeat(22) });
+    expect(eventWrite({ event: { type: "message", channel: "C1", channel_type: "channel", ts: "7.7", user: "U1", text: "A".repeat(22) } }, A)?.row).toMatchObject({ text: "A".repeat(22) });
     // A private channel is not a DM either: its ordinary text is kept, live and in history.
-    expect(eventWrite({ event: { type: "message", channel: "G1", channel_type: "group", ts: "7.8", user: "U1", text: "A".repeat(22) } })?.row).toMatchObject({ text: "A".repeat(22) });
-    expect(messageWrite("G1", { ts: "7.9", text: "A".repeat(22) }, "private")?.row).toMatchObject({ text: "A".repeat(22) });
+    expect(eventWrite({ event: { type: "message", channel: "G1", channel_type: "group", ts: "7.8", user: "U1", text: "A".repeat(22) } }, A)?.row).toMatchObject({ text: "A".repeat(22) });
+    expect(messageWrite(A, "G1", { ts: "7.9", text: "A".repeat(22) }, "private")?.row).toMatchObject({ text: "A".repeat(22) });
     // An edit carries its new text under `message`, and Slack may omit channel_type on it: blanked all the same.
-    expect(eventWrite({ event: { type: "message", subtype: "message_changed", channel: "D1", message: { ts: "8.8", user: "U1", text: "B".repeat(22) } } })?.row).toMatchObject({ ts: "8.8", text: null });
-    expect(eventWrite({ event: { type: "message", subtype: "message_changed", channel: "D1", channel_type: "im", message: { ts: "8.9", user: "U1", text: "B".repeat(22) } } })?.row).toMatchObject({ ts: "8.9", text: null });
+    expect(eventWrite({ event: { type: "message", subtype: "message_changed", channel: "D1", message: { ts: "8.8", user: "U1", text: "B".repeat(22) } } }, A)?.row).toMatchObject({ ts: "8.8", text: null });
+    expect(eventWrite({ event: { type: "message", subtype: "message_changed", channel: "D1", channel_type: "im", message: { ts: "8.9", user: "U1", text: "B".repeat(22) } } }, A)?.row).toMatchObject({ ts: "8.9", text: null });
     // An edit in a public channel keeps its ordinary text.
-    expect(eventWrite({ event: { type: "message", subtype: "message_changed", channel: "C1", channel_type: "channel", message: { ts: "9.0", user: "U1", text: "B".repeat(22) } } })?.row).toMatchObject({ ts: "9.0", text: "B".repeat(22) });
+    expect(eventWrite({ event: { type: "message", subtype: "message_changed", channel: "C1", channel_type: "channel", message: { ts: "9.0", user: "U1", text: "B".repeat(22) } } }, A)?.row).toMatchObject({ ts: "9.0", text: "B".repeat(22) });
   });
 
   it("gap sync: a channel's first pass is a baseline, later passes are new rows from its cursor", async () => {
@@ -55,14 +57,14 @@ describe("src_slack", () => {
       return { ok: true, messages: [] };
     };
     const now = 200_000;
-    await gapSync(store, api, now);
+    await gapSync(store, api, A, now);
     expect(writes.filter((w) => w.table === MESSAGE.name)).toEqual([{ table: "message", row: expect.objectContaining({ ts: "100.0", channel_type: "public" }), baseline: true }]);
-    expect(scopes.get("channel:C1")).toMatchObject({ baselined: true, cursor: "100.0" });
+    expect(scopes.get("T1:channel:C1")).toMatchObject({ baselined: true, cursor: "100.0" });
     expect(writes.find((w) => w.table === "users")?.row).toMatchObject({ user_id: "U1", display_name: "Al" });
 
     writes.length = 0;
     history.C1!.push({ ts: "150.0", text: "new", user: "U1" });
-    await gapSync(store, api, now + 60_000);
+    await gapSync(store, api, A, now + 60_000);
     expect(writes.filter((w) => w.table === MESSAGE.name)).toEqual([{ table: "message", row: expect.objectContaining({ ts: "150.0", text: "new" }), baseline: false }]);
   });
 
@@ -76,13 +78,13 @@ describe("src_slack", () => {
     };
     const sent: any[] = [];
     const forward = async (e: unknown) => void sent.push(e);
-    await gapSync(store, api, 200_000, undefined, undefined, forward); // the baseline
+    await gapSync(store, api, A, 200_000, undefined, undefined, forward); // the baseline
     // After the baseline: a plain DM, a code DM, then ordinary text.
     history.push({ ts: "150.0", text: "hello there", user: "U1" });
     history.push({ ts: "151.0", text: "C".repeat(22), user: "U1" });
     history.push({ ts: "152.0", text: "ordinary", user: "U1" });
     const before = sent.length;
-    await gapSync(store, api, 260_000, undefined, undefined, forward);
+    await gapSync(store, api, A, 260_000, undefined, undefined, forward);
     expect(sent.slice(before).map((e) => e.text)).toEqual(["hello there", "ordinary"]);
   });
 
@@ -96,10 +98,10 @@ describe("src_slack", () => {
     };
     const sent: any[] = [];
     const forward = async (e: unknown) => void sent.push(e);
-    await gapSync(store, api, 200_000, undefined, undefined, forward); // the baseline
+    await gapSync(store, api, A, 200_000, undefined, undefined, forward); // the baseline
     const before = sent.length;
     history.push({ ts: "150.0", text: "D".repeat(22), user: "U1" });
-    await gapSync(store, api, 260_000, undefined, undefined, forward);
+    await gapSync(store, api, A, 260_000, undefined, undefined, forward);
     expect(sent.slice(before).map((e) => e.text)).toEqual(["D".repeat(22)]);
   });
 
@@ -113,10 +115,10 @@ describe("src_slack", () => {
     };
     const sent: any[] = [];
     const forward = async (e: unknown) => void sent.push(e);
-    await gapSync(store, api, 200_000, undefined, undefined, forward);
+    await gapSync(store, api, A, 200_000, undefined, undefined, forward);
     expect(sent).toEqual([]);
     history.push({ ts: "150.0", text: "missed while down", user: "U2" });
-    await gapSync(store, api, 260_000, undefined, undefined, forward);
+    await gapSync(store, api, A, 260_000, undefined, undefined, forward);
     expect(sent).toEqual([expect.objectContaining({ connection: "slack", resource: "C1", id: "C1:150.0", kind: "message", author: "U2", text: "missed while down", bot: false })]);
   });
 });

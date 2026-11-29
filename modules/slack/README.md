@@ -3,7 +3,7 @@
 ## What it does
 
 Slack in two parts. Basic: agents read Slack as you (search, channel and thread history, canvases) through Slack's MCP
-server, save drafts, and send after review. Advanced, with your own Slack app: the instance's bot and live listener
+server, in every Slack workspace you connect, save drafts, and send after review. Advanced, with your own Slack app: the instance's bot and live listener
 (Socket Mode) that feeds triage and the warehouse (`src_slack`), a command channel to chat with Aiden, Slack DMs as a
 transport for owner-channel's notify, and reviewed posting.
 
@@ -18,6 +18,18 @@ Board, Settings, Slack (`#/setup/slack`). The page shows two options side by sid
   the app made for the sign-in; beside an organisation's sign-in it is your own app). Install it on its page in Slack,
   paste the bot token (`slack_live_bot_token`) and the app-level token (`slack_live_app_token`: no Slack API makes it),
   Connect, then DM the bot the pairing code.
+
+### More workspaces
+
+Settings, Connections, Slack lists each connected workspace (Working, Stopped working, Reconnect) and marks the primary: the
+first one connected, or where Aiden's bot lives. **Add a Slack workspace** makes an app in that workspace from an App
+Configuration Token for it (or takes the Client ID of an app already there), then signs in with it. Each workspace keeps its
+own app and sign-in in slack-mcp's `/state/workspaces.json`; Slack's MCP server serves only a workspace's own app, so one app
+can't sign in to several. Reconnect uses the workspace's own app, and a sign-in that lands in another workspace changes
+nothing. Disconnect signs a workspace out and deletes its `src_slack` rows; the primary stays while the bot lives there or
+other workspaces are connected. When a workspace's admins approve apps, the sign-in comes back refused: ask them to approve
+it and press Connect again (the app is kept), or ask them to share the channels you need into the primary with Slack Connect.
+The bot, its live events, summoning and the command channel stay in the primary workspace.
 
 An app made before this page lacks the 📌 reaction events: the page offers "Update your bot app" (`apps.manifest.update`),
 then a reinstall in Slack. The bot is never installed by an OAuth redirect: Slack refuses bot scopes on a PKCE app's
@@ -44,7 +56,11 @@ summon path). slack-live is the Slack side of the contract:
 
 ## What agents get
 
-- `slack`: reads such as `slack_search_public`, `slack_read_channel`, `slack_read_thread`; write
+- `slack`: every tool takes an optional `workspace` (a team id; default the primary). The four searches
+  (`slack_search_public`, `slack_search_public_and_private`, `slack_search_channels`, `slack_search_users`) run in every
+  workspace when it is left out, each result block naming its workspace, with one cursor for the next page of all of them;
+  a workspace that failed is named with its error. Writes go to one workspace, never several. Reads such as
+  `slack_search_public`, `slack_read_channel`, `slack_read_thread`; write
   `slack_send_message_draft`; destructive (reviewed, named grants only) `slack_send_message`, `slack_schedule_message`,
   `slack_add_reaction`, `slack_create_canvas` and others.
 - `slack_live` (advanced): read `slack_owner` (the paired account, else the sign-in's), `slack_channel_context`; write `slack_post` and
@@ -83,5 +99,6 @@ mention of the bot there goes to the bound agent, 30 an hour per channel), an ad
 
 In the default bundle. Until you connect, a banner says the agents can't read Slack, and nothing is posted. Once you are
 signed in without a bot, Settings, Connections shows Slack live as needing you: Slack triage and 📌 tasks need the bot.
-src_slack's gap sync reads as you through slack-mcp's relay of the sign-in (`slack_relay_key`); slack-live never holds
-your user token.
+src_slack's gap sync reads as you, in every connected workspace, through slack-mcp's relay of the sign-ins
+(`slack_relay_key`); slack-live never holds your user tokens. An instance from before several workspaces moves its one
+sign-in into `workspaces.json` on start, as the primary.

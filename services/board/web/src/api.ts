@@ -346,7 +346,7 @@ export const api = {
   deviceStart: (id: string) => call<DeviceCode>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device`, {}),
   deviceProgress: (id: string) => call<DeviceProgress>("GET", `/api/sign-ins/${encodeURIComponent(id)}/device`),
   deviceSecret: (id: string, value: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/secret`, { value }),
-  disconnect: (id: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/disconnect`, {}),
+  disconnect: (id: string, account?: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/disconnect`, account ? { account } : {}),
   devicePhone: (id: string, phone: string) => call<{ code: string; expires_in: number }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/phone`, { phone }),
   deviceCancel: (id: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/cancel`, {}),
   googleFinish: (url: string) => call<{ ok: boolean }>("POST", "/api/google/finish", { url }),
@@ -358,6 +358,8 @@ export const api = {
   setupChoose: (module: string, value: string, inputs: Record<string, string>) => call<{ ok: boolean; identifier?: string }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/choose`, { value, inputs }),
   setupDismiss: (module: string) => call<{ ok: boolean }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/dismiss`, {}),
   setupApp: (module: string, token: string, part: "basic" | "advanced", appId?: string, own?: boolean) => call<{ status?: SetupAppStatus; saved: string[] }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/app`, { token, part, ...(appId ? { app_id: appId } : {}), ...(own ? { own: true } : {}) }),
+  /** An app for one more workspace of the same service: its public client ID back, nothing saved. */
+  setupWorkspaceApp: (module: string, token: string) => call<{ client_id: string }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/app`, { token, part: "basic", workspace: true }),
   setupPair: (module: string) => call<{ code: string; link?: string; link_label?: string; minted_at: number; expires_in?: number }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/pair`, {}),
   setupPaired: (module: string) => call<{ paired: boolean; paired_at?: string | number; stalled?: { observed: string[]; check: string[] } }>("GET", `/api/setup-flows/${encodeURIComponent(module)}/pair`),
   welcome: () => call<WelcomeState>("GET", "/api/welcome"),
