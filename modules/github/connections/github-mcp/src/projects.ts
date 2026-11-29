@@ -162,8 +162,9 @@ export class Projects {
     }
     const all = await this.byFingerprint(owner, repo, input.fingerprint, false);
     const hit = all.find((i) => i.state === "open") ?? all.sort((a, b) => b.number - a.number)[0];
+    // A deduplicated comment carries the fingerprint too, so it stays the issue a later report finds (body or comments).
     const r = hit
-      ? await actor.rest("POST", `/repos/${owner}/${repo}/issues/${hit.number}/comments`, { body: signed })
+      ? await actor.rest("POST", `/repos/${owner}/${repo}/issues/${hit.number}/comments`, { body: `${signed}\n\n${input.fingerprint}` })
       : await actor.rest("POST", `/repos/${owner}/${repo}/issues`, { title: input.title, body: `${signed}\n\n${input.fingerprint}` });
     if (r.status !== 201) throw new Error(`GitHub refused it (${r.status} ${r.body?.message ?? ""})`.trim());
     return { deduplicated: Boolean(hit), number: hit?.number ?? (r.body.number as number), state: hit?.state ?? "open", url: r.body.html_url as string, ...(hit ? { comment: r.body.id as number } : {}) };
