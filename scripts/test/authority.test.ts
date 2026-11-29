@@ -50,6 +50,30 @@ test("a new write kind, privileged entry, secret, role, write tool, services.gra
   }
 });
 
+test("a job capability an agent already holds that widens (its tools grow, cross-module) gets a line naming the new reads", () => {
+  // The Engineer's list is unchanged: primer-read is the same id, and only its `tools: read` follows the connection's reads.
+  const primer = {
+    name: "primer",
+    connections: { primer: { url: "http://primer-mcp:8084/mcp", tools: { read: ["primer_get_document", "primer_get_events"], named: [], write: [] } } },
+    jobcaps: [{ id: "primer-read", connection: "primer", tools: "read" }],
+  };
+  const was = { ...primer, connections: { primer: { ...primer.connections.primer, tools: { read: ["primer_get_document"], named: [], write: [] } } } };
+  const eng = { name: "engineering", agents: { engineer: { profile: "engineer", jobcaps: ["primer-read"] } } };
+  const diff = (headDefs) => diffAll(moduleInputs({ baseInstance: { modules: ["engineering", "primer"] }, headInstance: { modules: ["engineering", "primer"] }, baseDefs: { engineering: eng, primer: was }, headDefs, changed: [] }));
+  // The declaring module reports its own agent's gain (the Engineer holds it from here) ...
+  const own = diff({ engineering: eng, primer }).find((d) => d.module === "primer")!;
+  assert.ok(own.changes.some((c) => c.what === "agents engineer: job capability primer-read now reads primer_get_events"), JSON.stringify(own.changes));
+  // ... and a holder this module doesn't define (the same id, another module's agent) is named when its definition doesn't
+  // change at all, so the card still says who gains the read.
+  const engElsewhere = { name: "engineer-mods", agents: { builder: { profile: "engineer", jobcaps: ["primer-read"] } } };
+  const cross = diffAll(moduleInputs({ baseInstance: { modules: ["engineer-mods", "primer"] }, headInstance: { modules: ["engineer-mods", "primer"] }, baseDefs: { "engineer-mods": engElsewhere, primer: was }, headDefs: { "engineer-mods": engElsewhere, primer }, changed: [] })).find((d) => d.module === "primer")!;
+  assert.ok(cross.changes.some((c) => c.what === "agents builder: job capability primer-read now reads primer_get_events"), JSON.stringify(cross.changes));
+  // A capability that reads a secret puts its gain on the owner's card; one that reads none is the reviewer's.
+  const secret = { ...primer, jobcaps: [{ id: "primer-read", connection: "primer", tools: "read", read_secret: "primer_mcp_read_token" }] };
+  const withSecret = diffAll(moduleInputs({ baseInstance: { modules: ["engineering", "primer"] }, headInstance: { modules: ["engineering", "primer"] }, baseDefs: { engineering: eng, primer: { ...was, jobcaps: secret.jobcaps } }, headDefs: { engineering: eng, primer: secret }, changed: [] })).find((d) => d.module === "primer")!;
+  assert.equal(withSecret.changes.find((c) => /job capability primer-read now reads/.test(c.what))?.owner, true);
+});
+
 test("a name every object inherits (constructor, hasOwnProperty) is still new: a new write kind so named is the owner's", () => {
   for (const kind of ["constructor", "hasOwnProperty"]) {
     const owners = authorityDiff("acme-crm", base, with_({ writes: { [kind]: { floor: 1 } } }), false).changes.filter((c) => c.owner).map((c) => c.what);

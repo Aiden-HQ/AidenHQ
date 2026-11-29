@@ -7,6 +7,45 @@ import { fileURLToPath } from "node:url";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "../paperclip-setup.ts");
 
+// The startup wait is bounded by elapsed time, not by a probe count: a server that accepts connections but stops answering
+// /api/health must not stretch it to a 30 s deadline per probe (it runs the stale-Postgres recovery at a minute and fails at
+// three). Measured here, so the budget is what the loop does, not what a comment says.
+test("the health wait is bounded by elapsed time, not by a probe count", async () => {
+  const { createServer } = await import("node:http");
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { spawn } = await import("node:child_process");
+  let probes = 0;
+  const server = createServer((req) => {
+    // Accepts the connection and then never answers: the shape the finding is about.
+    if (req.url === "/api/health") { probes++; return; }
+    res.setHeader("content-type", "application/json");
+    res.end("{}");
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const dir = mkdtempSync(join(tmpdir(), "pcs-h-"));
+  writeFileSync(join(dir, "paperclip_owner_password"), "vault-pass-123");
+  writeFileSync(join(dir, "paperclip.yaml"), "company: { name: work }\n");
+  writeFileSync(join(dir, ".env"), `AIDENHQ_SECRETS_DIR=${dir}\n`);
+  const started = Date.now();
+  // A short budget for the test: the loop's shape (elapsed-time bound, ~2 s between probes) is what is measured, not the
+  // production three minutes.
+  const budget = 12_000;
+  const child = spawn(process.execPath, [script], { stdio: ["pipe", "pipe", "pipe"], env: { PATH: process.env.PATH, HOME: dir, AIDENHQ_ENV_FILE: join(dir, ".env"), AIDENHQ_PAPERCLIP_CONFIG: join(dir, "paperclip.yaml"), PAPERCLIP_URL: `http://127.0.0.1:${server.address().port}`, AIDENHQ_HEALTH_TIMEOUT_MS: String(budget) } });
+  let err = "";
+  child.stderr.on("data", (d) => (err += d));
+  const code = await new Promise((r) => child.on("close", r));
+  const secs = (Date.now() - started) / 1000;
+  server.close();
+  assert.notEqual(code, 0);
+  assert.match(err, /Paperclip did not become healthy/, err);
+  // The bound is elapsed time, and a probe never outlives what is left of it: the old count (90 probes of up to 30 s) ran
+  // far past any budget a server that accepts but never answers would give.
+  assert.ok(secs >= budget / 1000 - 1 && secs < budget / 1000 + 4, `the wait ran ${secs.toFixed(1)}s`);
+  // The server sees the request it never answered; the loop moved on past it rather than waiting out a 30 s deadline.
+  assert.ok(probes >= 1, `no probe reached the server`);
+}, { timeout: 40_000 });
+
 // An unattended install or a rerun from a script has no terminal: setup signs in with what ops/setup.sh made the account
 // from (the owner's email, the vault's password), and when something is still missing it stops instead of waiting on a prompt.
 test("setup never waits on a prompt without a terminal; the owner's email and the vault's password sign it in", async () => {

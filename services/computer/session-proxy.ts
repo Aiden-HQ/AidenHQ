@@ -79,11 +79,22 @@ export function createSessionProxy({ key, lease }: { key: string; lease: (id: st
     /** Takes a session route's WebSocket upgrade; false: not one. */
     async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<boolean> {
       if (!isSessionRoute(req.url)) return false;
-      // Before any await: a client reset or an unauthenticated upgrade's error must never be unhandled.
+      // Before any await: a client reset or an unauthenticated upgrade's error must never be unhandled. Its end or close
+      // while the lease lookup runs is noted too (`destroyed` turns true only later, on the close), so that lookup returning
+      // for a client that is already gone never opens an upstream connection whose `close` would then have no listener.
+      let gone = false;
+      const left = () => ((gone = true), undefined);
       socket.on("error", () => socket.destroy());
+      socket.on("end", left);
+      socket.on("close", left);
       const end = (status: number, why: string) => void socket.end(`HTTP/1.1 ${status} ${why}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
       if (!keyed(req)) return end(401, "Unauthorized"), true;
       const to = await aim(req);
+      socket.off("end", left);
+      socket.off("close", left);
+      // The client can close or reset while aim() waits on Docker: the socket is gone, and a connection made now would
+      // outlive it until ttyd hangs up. No client, no upstream.
+      if (gone || socket.destroyed) return true;
       if (!to) return end(404, "Not Found"), true;
       const up = connect(to.port, to.t.host);
       const fail = () => (socket.destroy(), up.destroy());

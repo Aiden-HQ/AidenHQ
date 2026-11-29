@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -48,6 +48,30 @@ test("dry run prints the plan and no secrets", () => {
 // the output says so right above it, keeps the AIDENHQ_SETUP_URL line a bare URL, and says nothing when there is one.
 const local = ["AIDENHQ_USER=alice", "OWNER_NAME=Alice Doe", "OWNER_EMAIL=alice@example.com"];
 const CAVEAT = /^This address is loopback-only: open it on this host or through the SSH tunnel printed above\. For a public address, run: sudo ops\/setup\.sh --unattended --exposure public \(or --exposure tailscale\)\.$/;
+
+// Whether setup starts the CI runner units is the apply's decision, read from the compiled catalog it just wrote
+// (config/modules.json, `enabled`); grep on instance.yaml missed `ci` in a block-style `modules:` list and matched it inside
+// a comment. The condition is lifted verbatim from ops/setup.sh, so the test tracks the line it guards.
+test("CI runners start from the compiled catalog's `ci` state, not from a grep of instance.yaml", () => {
+  const src = readFileSync(setup, "utf8");
+  const line = src.split("\n").find((l) => l.includes("jq -e 'any(.[]; .name == \"ci\""));
+  assert.ok(line, "the CI-runner branch reads config/modules.json's `ci` entry");
+  const body = line!.trim().replace(/^elif /, "").replace(/; then$/, "");
+  const on = (modules, instance = "  github_fleet_org: acme\n") => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-runners-"));
+    mkdirSync(join(dir, "config"));
+    writeFileSync(join(dir, "config", "modules.json"), JSON.stringify(modules));
+    writeFileSync(join(dir, "instance.yaml"), instance);
+    return execFileSync("bash", ["-c", `REPO=${JSON.stringify(dir)} INST=${JSON.stringify(dir)}; if ${body}; then echo yes; else echo no; fi`], { encoding: "utf8" }).trim() === "yes";
+  };
+  assert.equal(on([{ name: "kernel", enabled: true }, { name: "ci", enabled: true }]), true);
+  assert.equal(on([{ name: "kernel", enabled: true }, { name: "ci", enabled: false }]), false);
+  assert.equal(on([{ name: "kernel", enabled: true }]), false, "no ci entry, no runners");
+  // A block-style list, and `ci` named only in a comment: the catalog says off, so off.
+  assert.equal(on([{ name: "ci", enabled: false }], "  github_fleet_org: acme\nmodules:\n  - github\n  # add \"ci\" later\n"), false);
+  assert.equal(on([{ name: "ci", enabled: true }], "  github_fleet_org: acme\nmodules:\n  - github\n  - ci\n"), true);
+  assert.equal(on([{ name: "ci", enabled: true }], "  owner_name: Sam\n"), false, "no fleet org, no runners");
+});
 
 test("unattended local: one loopback caveat line immediately before the setup link, which stays a bare URL", () => {
   const out = dry(conf(local), "--unattended", "--exposure", "local").split("\n");
