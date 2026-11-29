@@ -140,7 +140,7 @@ createServer((req, res) => void (async () => {
     }
     const kept = (what === "approve" || what === "merge") && s?.fix.includes("review") && gen.generation !== null && !gen.hold ? (state.get(repo, n) as Kept | undefined)?.commentsFor : undefined;
     const comments = kept ? { ...kept, ...(s!.ignore_authors.length ? { ignore: s!.ignore_authors } : {}) } : undefined;
-    return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...gen, ...(comments ? { comments } : {}), ...(refused ? { refused: refused.why, ...(refused.retry ? { retry: true } : {}) } : {}) }));
+    return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...gen, ...(s ? { stop: s.stop_label } : {}), ...(comments ? { comments } : {}), ...(refused ? { refused: refused.why, ...(refused.retry ? { retry: true } : {}) } : {}) }));
   }
   res.writeHead(req.url === "/healthz" ? 200 : 404).end();
 })().catch((e) => { log("request failed", { err: String(e?.message ?? e).slice(0, 200) }); if (!res.headersSent) res.writeHead(500); res.end(); })).listen(8101, "0.0.0.0", () => log("ship listening", { port: 8101 }));

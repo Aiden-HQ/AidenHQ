@@ -52,14 +52,13 @@ export type FactIn = { type: string; subject: string; version: string; at: strin
  * A module's fact emitter: `emit` queues and returns at once; the queue is sent every `everyMs` (≤ 500 per call); a batch the
  * kernel refuses (4xx) is dropped and logged, and one it couldn't take (5xx, network) is kept on a
  * failure for the next flush, so emitting never fails or slows the module's own work. Deterministic ids make resends harmless.
- * `flush` sends now (tests, shutdown); `stop` clears the timer.
+ * `flush` sends now (tests, shutdown) and waits for a flush already on the wire rather than skipping it, so a caller that exits
+ * after it never drops a batch mid-send; `stop` clears the timer.
  */
 export function factEmitter(client: KernelClient, log: (msg: string, f?: Record<string, unknown>) => void, { everyMs = 5_000, max = 10_000 } = {}) {
   let queue: FactIn[] = [];
-  let busy = false;
-  async function flush() {
-    if (busy || !queue.length) return;
-    busy = true;
+  let current: Promise<boolean> | undefined;
+  async function send(): Promise<boolean> {
     try {
       while (queue.length) {
         const batch = queue.slice(0, 500);
@@ -75,9 +74,17 @@ export function factEmitter(client: KernelClient, log: (msg: string, f?: Record<
         const sent = new Set(batch);
         queue = queue.filter((f) => !sent.has(f));
       }
+      return true;
     } catch (e) {
       log("facts: send failed, kept for the next flush", { queued: queue.length, error: String((e as Error).message).slice(0, 200) });
-    } finally { busy = false; }
+      return false;
+    } finally { current = undefined; }
+  }
+  /** Send what is queued now. A batch already on the wire is awaited first, never skipped: the caller's exit must wait for it too.
+   * A failed send ends this flush: the queue is kept for the next tick, never retried back-to-back by every caller that waited on it. */
+  async function flush() {
+    while (current) if (!(await current)) return;
+    while (queue.length) if (!(await (current ??= send()))) return;
   }
   const timer = setInterval(() => void flush(), everyMs);
   timer.unref?.();
