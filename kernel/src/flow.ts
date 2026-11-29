@@ -540,7 +540,7 @@ export function createFlow({ db, file, stages, journeys = () => [], now = () => 
     // insights: the asked journey's, else the first declared one with items (flow-insights.md §3)
     const j = journey ? journeys().find((j) => j.name === journey) : journeys().find((j) => c.built.get(j.name)?.length);
     const idleNow = (b: Built) => b.tasks.map((t) => idleFor(t).at(-1)).find((i) => i && i.end === null)?.reason ?? null;
-    const insight = j ? insights(j, c.built.get(j.name)!, { t0, t1, now: t1, previous: !truncated && t1 - t0 <= 90 * DAY, dora: c.dora, idleNow }) : null;
+    const insight = j ? insights(j, c.built.get(j.name) ?? [], { t0, t1, now: t1, previous: !truncated && t1 - t0 <= 90 * DAY, dora: c.dora, idleNow }) : null;
     return { since: iso(t0), to: iso(t1), by, scope: scope ?? "all", truncated, stages: stageRows, dora, churn, fleet, journey: j?.name ?? null, insights: insight };
   }
   const cache = new Map<string, { at: number; value: ReturnType<typeof summarize> }>();
@@ -563,6 +563,16 @@ export function createFlow({ db, file, stages, journeys = () => [], now = () => 
       for (const [k, v] of cache) if (Date.now() - v.at >= cacheMs) cache.delete(k);
       if (cacheMs > 0) cache.set(key, { at: Date.now(), value });
       return value;
+    },
+
+    /** The open tasks idle right now (their current idle period), longest idle first: the board's "Idle now". */
+    idle() {
+      const t1 = now().getTime(), c = context(t1 - 7 * DAY, t1);
+      const items = [...c.x.byTask.keys()].flatMap((task) => {
+        const i = c.idleFor(task).at(-1);
+        return i && i.end === null ? [{ task, identifier: c.x.ident.get(task) ?? null, since: i.start, reason: i.reason, holder: i.holder === "unknown" ? null : i.holder }] : [];
+      });
+      return { items: items.sort((a, b) => ms(a.since) - ms(b.since)).slice(0, 100) };
     },
 
     /** The declared journeys and their phases. */

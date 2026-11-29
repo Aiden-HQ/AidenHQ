@@ -173,6 +173,8 @@ export function buildItems(j: Journey, c: Ctx): Built[] {
       ended = d === undefined ? null : Math.max(ended!, d);
       if (ended === null) break;
     }
+    // a merged subject of a repo the log has never seen deploy ends at its merge: no deploy fact will ever come for it
+    if (ended === null && !endFact && mergedOf.has(k) && !deploys.has(repoOf(k))) ended = mergedOf.get(k)!;
     const blocks: { p: number; s: number; rounds: number; seen: Map<string, number>; own: boolean }[] = [];
     for (const f of sorted) {
       const t = at(f);
@@ -197,7 +199,7 @@ export function buildItems(j: Journey, c: Ctx): Built[] {
     const own = k.slice(k.indexOf(":") + 1), hosted = HOSTED.test(own), merged = mergedOf.get(k) ?? null, kind = meta(mine, "author_kind");
     const to = str(endFact?.data.to);
     const state: State = ended === null ? (merged !== null ? "merged" : "open")
-      : /\.deployed$/.test(endFact!.type) ? "deployed" : /\.closed$/.test(endFact!.type) ? (merged !== null ? "merged" : "closed") : to === "cancelled" ? "cancelled" : "done";
+      : !endFact ? "merged" : /\.deployed$/.test(endFact.type) ? "deployed" : /\.closed$/.test(endFact.type) ? (merged !== null ? "merged" : "closed") : to === "cancelled" ? "cancelled" : "done";
     const last = ended ?? c.now;
     const linked = [...new Set(sorted.map((f) => key(f.subject)))].filter((s) => s !== k && /^(pr|issue):/.test(s) && HOSTED.test(s.slice(s.indexOf(":") + 1))).sort();
     out.push({

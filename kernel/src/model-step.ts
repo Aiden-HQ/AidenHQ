@@ -81,6 +81,10 @@ export function createModelStep(o: {
       accounts.delete(id);
       return { ok: true, switching: true };
     }
+    // Ready means a real reply: the chosen default answers a test call before the step is saved (a sign-in alone proves only
+    // the tokens, not that the account can answer, e.g. a plan with its quota spent). A switch probes in provider-switch.ts.
+    const probe = await a.probe(picks.default.model).catch((e: Error) => ({ message: e.message }));
+    if (probe !== true) return fail(`${x.label} didn't answer a test call with ${picks.default.model}: ${probe.message}`);
     o.gw.setProvider(next);
     // A reconnect (a lost sign-in, a plan limit that has reset) goes again now, not at the next probe.
     const p = o.gw.paused();

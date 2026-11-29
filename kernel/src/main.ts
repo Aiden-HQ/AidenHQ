@@ -430,6 +430,7 @@ const settingsChange = createSettingsChanges({
   filed: (task) => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 50, { task, kinds: ["kernel.apply"] }).some((r) => r.requester.kind === SETTINGS.kind && r.requester.name === SETTINGS.name),
   write: applyHost.codehost.write,
   file: (args, task, requester, owner) => writes.fileKernel("kernel.apply", { args, task, requester: requester ?? SETTINGS, ...(owner ? { owner } : {}) }),
+  provider: () => gw.provider().provider,
   credentialAccount: async (c) => {
     if ("mcp" in c) return (await accounts?.mcpGrant(c.mcp.token, c.mcp.resource))?.account.id;
     const who = await accounts?.uiSession("board", c.board);

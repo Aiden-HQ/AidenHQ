@@ -128,7 +128,7 @@ never from the request.
   turns a team's proposal down, that team gets no other for 3 days, whatever its values, and the same change can't be filed
   again unchanged.
 - **Revert** (`routing_judge`): the criterion is a finite schema (`metric`: `reopen_rate`, `cycle_hours` or `blocked_rate`;
-  `min_sample` 1 to 500; `threshold`; `deadline_days` 1 to 30). Past the threshold the kernel files a rollback of only the
+  `min_sample` 1 to 200; `threshold`; `deadline_days` 1 to 30). Past the threshold the kernel files a rollback of only the
   experiment's own leaves still at the values it applied, through the same reviewed apply, so a later owner change stays. A
   rollback that can't be filed any more (the team gone, or nothing left to revert) closes the experiment as superseded. At the
   deadline it is kept, or closed as inconclusive when the sample is too small.

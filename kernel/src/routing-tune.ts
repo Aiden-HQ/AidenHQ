@@ -37,7 +37,7 @@ export type Criterion = { metric: keyof typeof METRICS; min_sample: number; thre
 export function criterionProblem(c: unknown): string | undefined {
   if (!isMap(c) || Object.keys(c).some((k) => !["metric", "min_sample", "threshold", "deadline_days"].includes(k))) return "revert: { metric, min_sample, threshold, deadline_days }";
   if (!Object.hasOwn(METRICS, String(c.metric))) return `revert.metric: one of ${Object.keys(METRICS).join(", ")}`;
-  if (!Number.isInteger(c.min_sample) || c.min_sample < 1 || c.min_sample > 500) return "revert.min_sample: 1 to 500";
+  if (!Number.isInteger(c.min_sample) || c.min_sample < 1 || c.min_sample > 200) return "revert.min_sample: 1 to 200";
   const max = c.metric === "cycle_hours" ? 720 : 1;
   if (typeof c.threshold !== "number" || !Number.isFinite(c.threshold) || c.threshold < 0 || c.threshold > max) return `revert.threshold: 0 to ${max}`;
   if (!Number.isInteger(c.deadline_days) || c.deadline_days < 1 || c.deadline_days > 30) return "revert.deadline_days: 1 to 30";
@@ -266,7 +266,7 @@ export function createRouting(d: RoutingDeps) {
         const head = edited(was, leafSets(team, ch));
         const leaves = checked(was, head);
         const content = createHash("sha256").update(canonical({ team, after: leaves.map((l) => [l.path, l.after ?? null]) })).digest("hex");
-        const prior = q("SELECT id FROM routing_experiments WHERE content = ? AND state = 'rejected'").get(content) as { id: string } | undefined;
+        const prior = q("SELECT id FROM routing_experiments WHERE content = ? AND state = 'rejected' AND rejected_at IS NOT NULL").get(content) as { id: string } | undefined;
         if (prior) refuse(`the same change was not approved as experiment ${prior.id}: change it rather than filing it again`);
 
         const r = replay(replayRows(key, 7), ch);
