@@ -182,6 +182,11 @@ function effectiveRun(inst: string | undefined, pin: { product: string; kernel?:
   if (!inst) return pin.product;
   try { return effectiveProduct((YAML.parse(instanceText(inst)) ?? {}) as Dict) ?? pin.product; } catch { return pin.product; }
 }
+/** The pin's effective product on the instance's origin main, or undefined when it can't be read (an offline pass is not a failure here). */
+function effectiveNow(inst: string | undefined): string | undefined {
+  if (!inst) return undefined;
+  try { return effectiveProduct((YAML.parse(instanceText(inst)) ?? {}) as Dict); } catch { return undefined; }
+}
 /** git's own per-command settings, from git's config env (GIT_CONFIG_COUNT/KEY_n/VALUE_n) rather than argv: the checkout's credential.* values are not for `ps`. */
 type GitConfig = [key: string, value: string][];
 // Its entries come after any GIT_CONFIG_* the process already has (the harnesses set their own), so both apply and these win.
@@ -667,9 +672,10 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
     if (r?.state === "done") {
       s.last = { release: f.release, outcome: "installed", at, by: f.by };
       // A main commit keeps the release it follows: the next one after that commit rejoins.
-      const kernel = s.current?.product === f.kernel ? s.current.kernel : undefined;
+      // The pin the apply landed keeps its own fork when it names one: that, not the pin, is what the ledger about to record runs.
+      const eff = effectiveNow(inst), kernel = eff && eff !== f.kernel ? eff : undefined;
       s.current = { name: isMain(f.release) ? f.from : f.release, product: f.kernel, ...(kernel ? { kernel } : {}) };
-      s.running = runningRelease(generations, s.current, kernel) ?? { name: s.current.name, product: f.kernel, generation: null, at };
+      s.running = runningRelease(generations, s.current, kernel) ?? { name: s.current.name, product: kernel ?? f.kernel, generation: null, at };
       if (!isMain(f.release)) s.available = null;
       s.failed = (s.failed ?? []).filter((n) => n !== f.release);
       delete s.moved;
