@@ -87,24 +87,19 @@ const decisionTag = (line: string) => {
 };
 /** A decision line's words without its trailing tag (only a real `(date, ticket)` tag is stripped). */
 const decisionBody = (line: string) => { const tag = decisionTag(line); return decisionWords(tag ? line.trim().slice(0, tag.at) : line); };
-/** Two word strings that are the same, or nearly so (most of their words shared, for a reworded duplicate). */
-const sameWords = (a: string, b: string) => {
-  if (a === b) return true;
-  const ta = new Set(a.split(" ").filter(Boolean)), tb = new Set(b.split(" ").filter(Boolean));
-  if (!ta.size || !tb.size) return false;
-  let shared = 0;
-  for (const t of ta) if (tb.has(t)) shared++;
-  return shared / Math.max(ta.size, tb.size) >= 0.6;
-};
+/** A decision's words without filler words: the same rule reworded with a "please" or "the" is still the same rule. */
+const FILLER = new Set(["a", "an", "the", "please", "just", "now"]);
+const decisionCore = (line: string) => decisionBody(line).split(" ").filter((w) => w && !FILLER.has(w)).join(" ");
 /** The existing "Owner decisions" line this decision duplicates, if any: the same words (the tag ignored), or near-identical words under the same tag. */
 const duplicateOf = (decision: string, lines: string[], head: number, end: number) => {
-  const body = decisionBody(decision), tag = decisionTag(decision);
+  const core = decisionCore(decision), tag = decisionTag(decision);
   return lines.find((l, i) => {
     if (i <= head || i >= end || !/^-\s/.test(l.trim())) return false;
-    if (decisionBody(l) === body) return true;
-    // Near-identical words are the same decision when both carry the same (date, ticket) tag.
+    // The same rule, however its tag or filler words read: one line, not two.
+    if (decisionCore(l) === core) return true;
+    // Near-identical wording counts only under the same (date, ticket) tag; a rule that differs in wording is a new rule.
     const otherTag = decisionTag(l);
-    return sameWords(decisionBody(l), body) && !!tag?.date && !!tag?.ticket && tag.date === otherTag?.date && tag.ticket === otherTag?.ticket;
+    return decisionBody(l) === decisionBody(decision) && !!tag?.date && !!tag?.ticket && tag.date === otherTag?.date && tag.ticket === otherTag?.ticket;
   });
 };
 /**

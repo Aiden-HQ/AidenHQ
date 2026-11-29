@@ -223,8 +223,11 @@ test("a duplicate owner decision without `replaces` is refused, naming the exist
     "No shadow mode",
   ]) assert.throws(() => withDecision(base, dup), /already under "Owner decisions" as `- No shadow mode \(2026-11-23, WOR-1\)`[^]*`replaces`/, dup);
   assert.throws(() => withDecision(base, "Steward owns operations (2026-11-23, WOR-2)"), /as `- Steward owns operations/);
-  // A near-identical reword under the same (date, ticket) tag is the same decision too.
-  assert.throws(() => withDecision(base, "No shadow mode for now (2026-11-23, WOR-1)"), /as `- No shadow mode \(2026-11-23, WOR-1\)`/);
+  // A reword with only filler words added is the same decision too.
+  assert.throws(() => withDecision(base, "Please, no shadow mode now (2026-11-23, WOR-1)"), /as `- No shadow mode \(2026-11-23, WOR-1\)`/);
+  // A decision that shares most of its words but adds a distinct rule is a new decision, and still lands.
+  const shared = "# How\n\n## Owner decisions\n\n- Keep alerts in email for routine updates (2026-11-23, WOR-1)\n";
+  assert.match(withDecision(shared, "Keep alerts in email for security incidents (2026-11-23, WOR-1)"), /- Keep alerts in email for security incidents/);
   // An empty "Owner decisions" section still takes its first decision.
   assert.equal(withDecision("# How\n\n## Owner decisions\n", "No shadow mode (2026-11-23, WOR-1)"), "# How\n\n## Owner decisions\n\n- No shadow mode (2026-11-23, WOR-1)\n");
   // Two genuinely different decisions both land; a same-tag line with different wording is not the same decision.
