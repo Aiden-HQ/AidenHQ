@@ -292,6 +292,9 @@ export function createFlow(d: FlowDeps) {
       f.issueLabeled(repo, e.issue.number, e.id, String(e.label?.name ?? ""), String(e.actor?.login ?? "ghost"), e.created_at, "backfill");
     });
     const key = repo.toLowerCase();
+    // The checkpoint is advanced only once the walk's facts are accepted (below): a page whose POST /v1/facts is refused must not
+    // leave the PRs it held looking done, or a restart would skip them.
+    let walked = done[key] ?? 0;
     await pages(repo, `/repos/${repo}/pulls?state=all&sort=created&direction=asc`, async (p) => {
       if (p.number <= (done[key] ?? 0)) return;
       const head = String(p.head?.sha ?? ""), task = taskOf(repo, p.number);
@@ -307,8 +310,10 @@ export function createFlow(d: FlowDeps) {
       }
       if (p.merged_at) f.merged(repo, p.number, head, String(p.merge_commit_sha ?? ""), p.merged_at, String(p.title ?? ""), String(p.body ?? ""), task, "backfill");
       else if (p.state === "closed") f.closed(repo, p.number, head, p.closed_at ?? p.updated_at, task, "backfill");
-      done[key] = p.number;
+      walked = p.number;
     });
+    await backfillFlush();
+    done[key] = walked;
     await churnRepo(repo, { all: true, source: "backfill" }).then(backfillFlush);
     done[key] = FINISHED;
   }

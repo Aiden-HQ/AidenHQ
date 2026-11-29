@@ -279,6 +279,11 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
   };
   /** A preview's URL (previews.ts): its gate host when the gate serves previews, else the apps' tailnet node (none without one). */
   const previewUrl = (app: App): string | undefined => (app.share?.host ? (gatePreviews() ? `https://${app.share.host}` : undefined) : nodeUrl(app));
+  /**
+   * Whether this app's previews are switched off for good (previews.ts): a shared app's only door is the gate, and with
+   * settings.edge.previews off the gate serves none. A missing URL for any other reason is a flap, which keeps them.
+   */
+  const previewOff = (app: App): boolean => !!app.share?.host && !gatePreviews();
 
   async function status(app: App) {
     const last = store.lastDeploy(app.name);
@@ -564,6 +569,6 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     }
     return renderWith(network, script, input, timeout, before);
   };
-  return { previewUrl, gateTestUser, dropPreviewDb, healthFailure, appAnswered, noAutoRollback, sign, checkNow, qualityOf, qualityFor, syncEdge, node, nodeState: () => ({ up: nodeUp, ...(nodeLogin ? { login_url: nodeLogin } : {}) }), warehouse, render, canaryRun, lookup, auditView, auditApi, resolveApi, sendApi, runPlan, store, engine, probe, apps, find, status, cached, refresh, errors, listing, raise, notifyPending, cfg, commit };
+  return { previewUrl, previewOff, gateTestUser, dropPreviewDb, healthFailure, appAnswered, noAutoRollback, sign, checkNow, qualityOf, qualityFor, syncEdge, node, nodeState: () => ({ up: nodeUp, ...(nodeLogin ? { login_url: nodeLogin } : {}) }), warehouse, render, canaryRun, lookup, auditView, auditApi, resolveApi, sendApi, runPlan, store, engine, probe, apps, find, status, cached, refresh, errors, listing, raise, notifyPending, cfg, commit };
 }
 export type Platform = ReturnType<typeof createPlatform>;

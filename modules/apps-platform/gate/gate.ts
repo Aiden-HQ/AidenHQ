@@ -712,6 +712,13 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
       if (size > AUTH_BODY_MAX) return void r.destroy(), res.writeHead(502, { "content-type": "text/plain" }).end("bad gateway\n");
       chunks.push(c);
     });
+    // A response whose body never ends (the kernel restarted after its headers) would otherwise leave the browser waiting: the
+    // buffered path answers as a bad gateway, and one whose headers are already sent has its client stream closed to reconnect.
+    r.on("close", () => {
+      if (r.complete || res.writableEnded) return;
+      if (!res.headersSent) void res.writeHead(502, { "content-type": "text/plain" }).end("bad gateway\n");
+      else res.destroy();
+    });
     r.on("end", () => {
       if (res.headersSent) return;
       let body = Buffer.concat(chunks);

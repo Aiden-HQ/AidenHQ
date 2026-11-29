@@ -2161,6 +2161,12 @@ export function createService(o: Options) {
       // The branch alone as a git bundle (its HEAD and refs/heads/<branch>), for a running job's box to clone or fetch itself
       // (`aidenhq clone`): host git never runs in a workspace a box can write. GitHub's objects only (the github cache).
       const stream = await packBundle({ cacheDir: o.cacheDir, git, initBare }, dir, new Map([[`refs/heads/${name}`, sha]]), `refs/heads/${name}`);
+      // The job may have gone while the bundle was packed: its `close` already fired, so a listener added now would never run and
+      // the stream's open descriptor would be left behind.
+      if (res.destroyed || res.writableEnded) {
+        stream.destroy();
+        return;
+      }
       res.writeHead(200, { "content-type": "application/octet-stream", "x-aidenhq-commit": sha });
       res.on("close", () => stream.destroy());
       stream.pipe(res);

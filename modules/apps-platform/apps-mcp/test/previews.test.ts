@@ -42,6 +42,7 @@ function setup() {
     apps: () => [app], store, engine, secretsDir, gitDir,
     agentsRepo: (r) => r.startsWith("acme-agents/"),
     url: (a) => `https://apps.example.ts.net:${a.port}`,
+    off: () => false,
     syncEdge: async () => undefined,
     dropDb: async (n) => void dropped.push(n),
     github: {
@@ -88,6 +89,27 @@ describe("PR previews", () => {
     s.setOpen(new Error("502"));
     await previewTick(s.d);
     expect(s.store.previews().map((r) => r.pr)).toEqual([5, 6, 8]);
+  });
+
+  it("a shared app whose previews are switched off is torn down, while a missing URL alone keeps them", async () => {
+    const s = setup();
+    const shared = { ...app, share: { host: "demo.example.com", groups: [] } };
+    s.d.apps = () => [shared];
+    const url = s.d.url;
+    s.d.url = (a) => (a.share?.host ? `https://${a.share.host}` : url(a));
+    s.setOpen([pr(6)]);
+    await previewTick(s.d);
+    expect(s.store.previews().map((r) => r.pr)).toEqual([6]);
+    // No URL right now (a flap): kept, not torn down.
+    s.d.url = () => undefined;
+    await previewTick(s.d);
+    expect(s.store.previews().map((r) => r.pr)).toEqual([6]);
+    // The serving mode switched off for good: removed, with its database and comments.
+    s.d.off = (a) => !!a.share?.host;
+    await previewTick(s.d);
+    expect(s.store.previews()).toEqual([]);
+    expect(s.dropped).toEqual(["demo-pr-6"]);
+    expect(s.comments.at(-1)).toMatchObject({ pr: 6, id: 106 });
   });
 
   it("a comment GitHub refused is posted on a later tick, without redeploying", async () => {

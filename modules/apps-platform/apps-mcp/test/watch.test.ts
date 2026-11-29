@@ -158,6 +158,28 @@ describe("post-deploy watch", () => {
     expect(store.openIncident("demo")?.detail).not.toContain("teardown failed");
   });
 
+  // A fix deployed while the watch was deciding (the rollback-policy read is an await) supersedes the failing deploy: its
+  // failures are not the new deploy's outage, so no incident is opened for them.
+  it("raises nothing for failures of a deploy a newer one replaced during the watch", async () => {
+    const { p, st, store, raised, deployed, ticks } = setup();
+    await deployed();
+    st.good.delete("v2");
+    st.good.add("v5");
+    st.failure = "health answered HTTP 500";
+    await ticks(3);
+    expect(raised.map((r) => r.kind)).toEqual(["unhealthy"]);
+    const decide = p.noAutoRollback;
+    p.noAutoRollback = async (app, sha) => {
+      st.app = { ...st.app, pin: "v5" };
+      await reconcileTick(p, quiet); // the fix lands while the watch is still deciding about v2
+      return decide(app, sha);
+    };
+    store.closeIncident("demo");
+    await ticks(1);
+    expect(st.running).toBe("v5");
+    expect(raised.map((r) => r.kind)).toEqual(["unhealthy"]); // nothing new for v2's superseded failures
+  });
+
   // Dedupe follows the open incident, not the commit: a teardown failure after the app recovered and its incident closed
   // pages again, even on the same commit.
   it("raises a torn-down commit again once its incident has closed", async () => {

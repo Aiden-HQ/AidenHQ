@@ -190,6 +190,7 @@ test("password mode: sign-in only on the my-apps host; app hosts get a host-only
   const people = { "s-ann": "ann@example.com", "s-gone": "gone@example.com", "s-nobody": "nobody@example.com" };
   const codes = new Map(); // the board's side (lane 1), as the gate expects it: 60 s, single use, bound to one host and state
   const revoked = [];
+  let truncated = false;
   let n = 0;
   const auth = createServer((q, s) => {
     let raw = "";
@@ -216,6 +217,15 @@ test("password mode: sign-in only on the my-apps host; app hosts get a host-only
       if (q.url === "/.auth/api/handoff/revoke") {
         revoked.push(sid);
         delete people[sid];
+        return json(200, { ok: true });
+      }
+      // A sign-in API answer whose body is cut off (the kernel restarted after its headers): the client must not wait forever.
+      if (q.url === "/.auth/api/reset-password") {
+        if (truncated) {
+          s.writeHead(200, { "content-type": "application/json", "content-length": 200 });
+          s.write('{"ok":');
+          return void setTimeout(() => s.destroy(), 20);
+        }
         return json(200, { ok: true });
       }
       if (q.url === "/.auth/api/sign-in/email") return json(200, { redirect: false, token: "s-ann", user: { email: "ann@example.com" } }, { "set-auth-token": "s-ann", "set-cookie": [`${SC}=s-ann; Path=/; Secure; HttpOnly`, `${SC}=wide; Domain=example.com; Path=/; Secure`] });
@@ -351,6 +361,13 @@ test("password mode: sign-in only on the my-apps host; app hosts get a host-only
     const mine = await send("/", { host: MY, cookie: `${SC}=s-ann` });
     assert.equal(mine.status, 200);
     assert.match(mine.body, /roadmap\.example\.com/);
+    // An upstream whose JSON body never ends is answered at once as a bad gateway, not left hanging.
+    truncated = true;
+    const cut = await Promise.race([
+      send("/.auth/api/reset-password", { host: MY, method: "POST", origin: `https://${MY}`, cookie: `${SC}=s-ann` }),
+      new Promise((ok) => setTimeout(() => ok({ status: "hung", body: "" }), 3000)),
+    ]);
+    assert.equal(cut.status, 502, JSON.stringify(cut));
   } finally {
     for (const s of [g, auth]) { s.close(); s.closeAllConnections(); }
   }

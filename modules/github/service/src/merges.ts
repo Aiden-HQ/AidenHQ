@@ -313,7 +313,9 @@ export function createMerges(d: {
     const labels = await d.gh("GET", `/repos/${repo}/issues/${number}/labels?per_page=100`);
     const stopLabels = new Set([HOLD_LABEL, ...(stop ? [stop] : [])]);
     const held = labels.status < 300 ? (labels.body ?? []).find((l: { name?: string }) => stopLabels.has(String(l?.name))) : undefined;
-    if (held) throw Object.assign(new Error(`held: it carries the \`${String(held.name)}\` label`), { status: 409 });
+    // A label put on since the gate read it holds this attempt, never the merge: the caller waits and reads the labels again, so
+    // the merge goes ahead once it is removed (a terminal failure would leave ship stalled at this head).
+    if (held) throw Object.assign(new Error(`it carries the \`${String(held.name)}\` stop label`), { held: String(held.name) });
     // GitHub's async merge API, the one merge call (a PR in a native stack is refused by every other): its result is polled for
     // a short while, and a request still pending is the next poll's to read from the PR itself (an unanswered call).
     // The merge attempt's one actor: the App where installed with contents write, else the owner (client.ts actorFor).
@@ -534,6 +536,13 @@ export function createMerges(d: {
       try {
         p.sha = await mergePut(id, p.repo, p.number, p.head, method, body, token, at?.stop);
       } catch (e) {
+        // A stop label seen on the live labels right before the merge call: nothing was sent, so this attempt's token is dropped
+        // and the poll waits — once the label is removed the next poll merges at the same head.
+        if ((e as { held?: string }).held) {
+          p.mergeCalls = (p.mergeCalls ?? []).filter((c) => c !== attempt);
+          if (!p.mergeCalls.length) delete p.mergeCalls;
+          return wait("retry", `it carries the \`${(e as { held: string }).held}\` stop label: waiting for it to be removed`);
+        }
         // Another merge to the same base a moment ago: GitHub asks to try again, which the next poll does. This answer rules out
         // this attempt's commit only; an earlier PUT that went unanswered may still have landed, so its token is kept.
         if (/try the merge again|base branch was modified/i.test(says(e))) {

@@ -808,7 +808,7 @@ test("plan: an adopted PR's merge is refused when the generation is stale or shi
   assert.deepEqual(planParts("merge", { ...st, prs: [pr({ ...ship, byShip: false })] })[0].map((p) => p.rule), ["ship-only"], "an adoption's merge is ship's alone");
 });
 
-test("an adoption's direct merge: no checks and none required merges at its bound target; a hand-back before the call ends it", async () => {
+test("a stop label put on before the merge call holds it as a retryable wait, and merges once the label is gone", async () => {
   const H = "a".repeat(40);
   const run = async (adopted, plain = false, taskStatus = "in_progress", classic = 404, runs = [], o = {}) => {
     const calls = [];
@@ -828,12 +828,13 @@ test("an adoption's direct merge: no checks and none required merges at its boun
       return { status: 404, body: {} };
     };
     const outcomes = [];
+    const waits = [];
     const { createMerges } = await import("../service/src/merges.ts");
-    const m = createMerges({ actorFor: async () => ({ key: "owner", rest: gh }), actorByKey: async () => ({ rest: gh }), dir: mkdtempSync(join(tmpdir(), "ship-merge-")), gh, fleetOrg: "acme-agents", reviewGate: async () => undefined, report: async (id, o) => void outcomes.push(o), ship: { generation: async () => ({ generation: adopted ? 2 : null, ...(adopted && o.hold ? { hold: o.hold } : {}), ...(o.stop ? { stop: o.stop } : {}) }) }, taskStatus: async () => taskStatus, ...(o.approvals ? { approvals: o.approvals } : {}) });
+    const m = createMerges({ actorFor: async () => ({ key: "owner", rest: gh }), actorByKey: async () => ({ rest: gh }), dir: mkdtempSync(join(tmpdir(), "ship-merge-")), gh, fleetOrg: "acme-agents", reviewGate: async () => undefined, report: async (id, o) => void outcomes.push(o), waiting: async (id, reason) => void waits.push({ id, reason }), ship: { generation: async () => ({ generation: adopted ? 2 : null, ...(adopted && o.hold ? { hold: o.hold } : {}), ...(o.stop ? { stop: o.stop } : {}) }) }, taskStatus: async () => taskStatus, ...(o.approvals ? { approvals: o.approvals } : {}) });
     if (plain) void m.enqueue("k-1", { prs: [{ repo: REPO, number: 7, head: H }] }, "T1", undefined, undefined, true);
     else void m.enqueue("k-1", { prs: [{ repo: REPO, number: 7, head: H, base: "main" }], generation: 2, attempt: 1 });
     await m.step();
-    return { calls, outcomes };
+    return { calls, outcomes, waits, step: () => m.step() };
   };
   const merged = await run(true);
   assert.equal(merged.calls.filter((c) => c.startsWith("PUT")).length, 1, merged.calls.join("\n"));
@@ -850,10 +851,18 @@ test("an adoption's direct merge: no checks and none required merges at its boun
   const stalled = await run(true, false, "in_progress", 404, [], { hold: { kind: "stalled" } });
   assert.equal(stalled.calls.filter((c) => c.startsWith("PUT")).length, 0, stalled.calls.join("\n"));
   assert.match(stalled.outcomes[0]?.text ?? "", /on hold by ship \(stalled\)/);
-  // The repo's own stop label, put on after the readiness read and seen on the live labels right before the merge call, holds it.
-  const custom = await run(true, false, "in_progress", 404, [], { stop: "hold-the-merge", labels: ["hold-the-merge"] });
+  // The repo's own stop label, put on after the readiness read and seen on the live labels right before the merge call, holds it
+  // as a retryable wait: the record is not failed, so the merge goes ahead on a later poll once the label is removed.
+  const labels = ["hold-the-merge"];
+  const custom = await run(true, false, "in_progress", 404, [], { stop: "hold-the-merge", labels });
   assert.equal(custom.calls.filter((c) => c.startsWith("PUT")).length, 0, custom.calls.join("\n"));
-  assert.match(custom.outcomes[0]?.text ?? "", /hold-the-merge/);
+  assert.equal(custom.outcomes.length, 0, "a stop label waits, it does not end the merge");
+  assert.ok(custom.waits.some((w) => /hold-the-merge/.test(String(w.reason))), JSON.stringify(custom.waits));
+  // The label is removed: the next poll reads the live labels again and merges at the same head.
+  labels.length = 0;
+  await custom.step();
+  assert.equal(custom.calls.filter((c) => c.startsWith("PUT")).length, 1, custom.calls.join("\n"));
+  assert.equal(custom.outcomes[0]?.ok, true, JSON.stringify(custom.outcomes));
   // The default ship:stop label still holds it, and neither label present merges.
   assert.equal((await run(true, false, "in_progress", 404, [], { labels: ["ship:stop"] })).calls.filter((c) => c.startsWith("PUT")).length, 0);
   assert.equal((await run(true, false, "in_progress", 404, [], { stop: "hold-the-merge", labels: ["bug"] })).calls.filter((c) => c.startsWith("PUT")).length, 1);
