@@ -343,8 +343,10 @@ export function createEngine(d: Deps) {
   }
 
   async function restart(app: App): Promise<{ healthy: boolean }> {
-    await compose(app, ["restart"]);
-    return { healthy: await waitHealthy(app) };
+    return exclusive(app, async () => {
+      await compose(app, ["restart"]);
+      return { healthy: await waitHealthy(app) };
+    });
   }
 
   const deployed = (app: App) => existsSync(sandboxed(app)) && !!d.store.lastDeploy(app.name);
