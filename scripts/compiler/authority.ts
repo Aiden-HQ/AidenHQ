@@ -373,8 +373,10 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
     for (const r of added(was.roles, now.roles)) owner(`${at}: role ${id(r)}`);
     // A job capability it gains is what its jobs may read (jobcaps.json); one that reads a secret is the owner's.
     for (const j of added(was.jobcaps, now.jobcaps)) {
-      const decl = list(head.jobcaps).map(map).find((d) => d.id === j);
-      (decl?.read_secret != null ? owner : review)(`${at}: job capability ${id(j)}${decl?.read_secret != null ? " (reads a secret)" : ""}`);
+      // One this module doesn't declare comes from another module: its secret use isn't visible here, so it is the owner's too.
+      const decl = list(head.jobcaps).map(map).find((d) => d.id === String(j).replace(/\?$/, ""));
+      const secret = !decl || decl.read_secret != null;
+      (secret ? owner : review)(`${at}: job capability ${id(j)}${secret ? " (may read a secret)" : ""}`);
     }
     const eff = (a: Dict, m: Dict) => a.isolation ?? m.isolation;
     if (iso(eff(now, head)) > iso(has(ba, key) ? eff(was, b) : base ? head.isolation : "untrusted")) owner(`${at}: isolation ${id(eff(now, head) ?? "trusted")}`);

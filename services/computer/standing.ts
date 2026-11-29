@@ -161,8 +161,8 @@ export class Standing {
     if (!d.jobs.revokeLease(container, lease)) return false;
     d.save();
     const r = await d.docker(["exec", container, SESSION_STOP, lease], { timeoutMs: 30_000 });
-    // A box that is not running (missing, exited, dead) holds no process: its lease is simply over.
-    const gone = r.exitCode !== 0 && !["running", "unknown"].includes(await d.jobState(container));
+    // A box Docker confirms missing, exited or dead holds no process (a paused one still does): its lease is simply over.
+    const gone = r.exitCode !== 0 && ["missing", "exited", "dead"].includes(await d.jobState(container));
     // A failed stop stays revoked and lapsed (leaseUntil 0): the reaper tries it again, and its ports stay reserved until it ends.
     if (r.exitCode !== 0 && !gone) { d.log("session-stop failed; the lease stays to be retried", container, lease, r.stderr.trim() || `exit ${r.exitCode}`); return false; }
     d.jobs.releaseLease(container, lease);
