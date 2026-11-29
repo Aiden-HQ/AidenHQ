@@ -71,6 +71,20 @@ test("pins: unpinned images, actions, installs and apt after a repo fail; new pi
   assert.deepEqual(await checkAges({ pins: [img], exceptions: advisory({ digest: img.digest }), date: fresh, now }), []);
   assert.equal((await checkAges({ pins: [img], exceptions: advisory({ digest: `sha256:${"e".repeat(64)}` }), date: fresh, now })).length, 1);
   assert.deepEqual(await checkAges({ pins: [img], exceptions: advisory({}), date: fresh, now }), []);
+  // best-version.ts recommends an exception's version only for the digest it names, so the pin it recommends is the pin
+  // pins.ts accepts: a matching digest picks the tag, a different digest falls back to the 7-day rule, no digest matches.
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => String(url).startsWith("https://hub.docker.com/")
+    ? new Response(JSON.stringify({ results: [{ name: "17.12", digest: img.digest, tag_last_pushed: day(2) }] }), { status: 200, headers: { "content-type": "application/json" } })
+    : new Response("not found", { status: 404 })) as typeof fetch;
+  try {
+    const { bestVersion } = await import("../supply-chain/best-version.ts");
+    assert.equal((await bestVersion("docker", "postgres:17.12", { exceptions: advisory({ digest: img.digest }), now })).version, "17.12");
+    await assert.rejects(bestVersion("docker", "postgres:17.12", { exceptions: advisory({ digest: `sha256:${"e".repeat(64)}` }), now }), /no version is 7 days old/);
+    assert.equal((await bestVersion("docker", "postgres:17.12", { exceptions: advisory({}), now })).version, "17.12");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test("pins: a module.yaml service image is a pin, and an agent-level image line is not", async () => {

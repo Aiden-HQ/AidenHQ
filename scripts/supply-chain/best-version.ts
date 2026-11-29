@@ -334,9 +334,11 @@ export async function bestVersion(kind: string, name: string, { minDays = 7, now
     return best;
   };
   const ok = all.filter((v) => now - Date.parse(v.published) >= minDays * DAY).sort((a, b) => order(b.version, a.version));
-  // A listed security exception wins only while it is newer than what the 7-day rule allows.
+  // A listed security exception wins only while it is newer than what the 7-day rule allows, and (as pins.ts reads it)
+  // only for the image build it names: its digest, when given, must be the one the registry serves for that tag.
   const pkg = kind === "docker" ? name.replace(/:[^:/]*$/, "") : name;
-  const listed = exceptions.find((e) => !e.owner && e.package === pkg && (e.ecosystem || "npm") === exceptionKind(kind) && (!ok.length || order(e.version!, ok[0]!.version) > 0));
+  const listed = exceptions.find((e) => !e.owner && e.package === pkg && (e.ecosystem || "npm") === exceptionKind(kind) && (!ok.length || order(e.version!, ok[0]!.version) > 0)
+    && (e.digest === undefined || (kind === "docker" && all.some((v) => v.version === e.version && v.digest === e.digest))));
   if (listed) {
     const v = all.find((x) => x.version === listed.version) || { version: listed.version!, published: new Date(now).toISOString() };
     return finish(v, `security exception ${listed.advisory} (listed in the exceptions file)`);
