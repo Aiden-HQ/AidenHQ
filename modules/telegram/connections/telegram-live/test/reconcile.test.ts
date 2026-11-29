@@ -2,7 +2,7 @@
 // between commit and drain, before an update commits (at an update or at an invoke), or with live messages racing reconcile.
 import { describe, expect, it } from "bun:test";
 import { writeRow, messageRow } from "../src/sources.js";
-import { READ_STATE_METHODS } from "../src/td.js";
+import { READ_STATE_METHODS, TdError } from "../src/td.js";
 import type * as Td from "../src/tdlib-types.js";
 import { chat, fakeKernel, fakeWarehouse, ingestOn, msg, newMessage, openStore, outbox, scriptedTd, tmpDb } from "./helpers.js";
 
@@ -174,6 +174,31 @@ describe("reconcile", () => {
     expect(wh.rows.get("message:8/2")).toMatchObject({ deleted: true, text: null });
     await writeRow(wh.store, { t: "message", row: messageRow(msg(8, 2), { mentions_me: false, replies_to_me: false }), history: true });
     expect(wh.rows.get("message:8/2")).toMatchObject({ deleted: true, text: null });
+    p.crash();
+  });
+
+  it("chats the owner is not in: no checkpoint, and a lost chat is dropped without retries", async () => {
+    const db = tmpDb();
+    const seen = chat(-100, "channel", { last: 5, lists: [] }); // loaded by TDLib (a forward's origin), never joined
+    const spam = chat(-200, "group", { last: 9 }); // added by a spammer, then removed
+    const p = boot(db, [seen, spam], {});
+    p.td.emit({ _: "updateNewChat", chat: seen });
+    p.td.emit({ _: "updateNewChat", chat: spam });
+    await p.ingest.idle();
+    expect(checkpoint(db, -100)).toBeUndefined();
+    expect(outbox(p.store, "warehouse").some((i) => i.row.chat_id === "-100")).toBe(false);
+    expect(checkpoint(db, -200)).toBe(9);
+
+    let asked = 0;
+    p.td.on("getChatHistory", () => {
+      asked++;
+      throw new TdError(400, "Can't access the chat");
+    });
+    p.td.emit({ _: "updateChatLastMessage", chat_id: -200, last_message: msg(-200, 12), positions: [] });
+    await p.ingest.idle();
+    await p.ingest.reconcile([-200]);
+    expect(asked).toBe(1);
+    expect(checkpoint(db, -200)).toBeUndefined();
     p.crash();
   });
 });

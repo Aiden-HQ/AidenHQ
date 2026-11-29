@@ -53,8 +53,10 @@ const permanent = (e: unknown) => /^2[23]/.test(String((e as { code?: unknown })
 const transient = (e: unknown) => !(e instanceof TdError) || e.code === 429 || e.code >= 500 || e.retryAfterS !== undefined;
 const RETRY_MS = 30_000;
 const STRIKES = 3;
+/** TDLib's answer for a chat the owner is no longer in (left, removed, banned, or never joined): nothing there to recover. */
+const noAccess = (e: unknown) => e instanceof TdError && e.code === 400 && /can't access the chat|chat not found/i.test(e.message);
 
-export function createIngest(o: { td: TdClient; store: Store; me: () => Me | undefined; settings: Settings; kernel?: Pick<Kernel, "notify">; log: Pick<Logger, "info" | "warn" | "error">; now?: () => number }): Ingest {
+export function createIngest(o: { td: TdClient; store: Store; me: () => Me | undefined; settings: Settings; log: Pick<Logger, "info" | "warn" | "error">; now?: () => number }): Ingest {
   const { td, store, settings, log } = o;
   const now = o.now ?? Date.now;
   const db = store.db;
@@ -70,6 +72,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     cp: db.prepare(`SELECT last_message_id AS id FROM checkpoint WHERE chat_id = ?`),
     cps: db.prepare(`SELECT chat_id AS id FROM checkpoint`),
     seedCp: db.prepare(`INSERT OR IGNORE INTO checkpoint (chat_id, last_message_id) VALUES (?, ?)`),
+    dropCp: db.prepare(`DELETE FROM checkpoint WHERE chat_id = ?`),
     advanceCp: db.prepare(`INSERT INTO checkpoint (chat_id, last_message_id) VALUES (?, ?) ON CONFLICT (chat_id) DO UPDATE SET last_message_id = max(last_message_id, excluded.last_message_id)`),
     pending: db.prepare(`SELECT write_id FROM agent_pending WHERE chat_id = ? AND temp_message_id = ?`),
     pendingDone: db.prepare(`UPDATE agent_pending SET final_message_id = ? WHERE chat_id = ? AND temp_message_id = ?`),
@@ -154,6 +157,15 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     return { id: c.id, type: c.kind, muted };
   }
   const stores = async (c: ChatState) => storesChat(await view(c), settings.muted, settings.exclude);
+  /** In one of the owner's chat lists. TDLib also loads chats the owner is not in (a forward's origin, a link preview, a group
+   * they were added to and removed from): those get no checkpoint and no chat row. */
+  const member = (c: ChatState) => c.lists.length > 0;
+  /** A chat that left every list stops being reconciled; a message it still delivers seeds it again. */
+  function forget(id: number) {
+    q.dropCp.run(id);
+    strikes.delete(id);
+    frozen.delete(id);
+  }
 
   function chatRow(c: ChatState, muted: boolean): Row {
     return {
@@ -163,6 +175,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     };
   }
   async function writeChat(c: ChatState): Promise<void> {
+    if (!member(c)) return;
     const v = await view(c);
     if (!storesChat(v, settings.muted, settings.exclude)) return;
     store.tx(() => pushRow({ t: "chat", row: chatRow(c, v.muted) }, `chat:${c.id}`));
@@ -276,7 +289,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       case "updateNewChat": {
         const c = fromTd((u as unknown as Td.updateNewChat).chat);
         chats.set(c.id, c);
-        if (await stores(c)) seed(c);
+        if (member(c) && (await stores(c))) seed(c);
         return writeChat(c);
       }
       case "updateChatTitle":
@@ -289,10 +302,14 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
         if (!c) return; // TDLib sends updateNewChat first; a chat we never loaded is read with getChat when it matters
         if (u._ === "updateChatTitle") c.title = (u as unknown as Td.updateChatTitle).title;
         if (u._ === "updateChatNotificationSettings") c.notif = (u as unknown as Td.updateChatNotificationSettings).notification_settings;
-        if (u._ === "updateChatAddedToList") c.lists.push((u as unknown as Td.updateChatAddedToList).chat_list);
+        if (u._ === "updateChatAddedToList") {
+          c.lists.push((u as unknown as Td.updateChatAddedToList).chat_list);
+          if (await stores(c)) seed(c);
+        }
         if (u._ === "updateChatRemovedFromList") {
           const gone = JSON.stringify((u as unknown as Td.updateChatRemovedFromList).chat_list);
           c.lists = c.lists.filter((l) => JSON.stringify(l) !== gone);
+          if (!member(c)) forget(c.id);
         }
         if (u._ === "updateChatLastMessage") {
           const last = (u as unknown as Td.updateChatLastMessage).last_message;
@@ -301,7 +318,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
             const cp = checkpoint(c.id);
             // First sight of its last message (TDLib may send the chat without one): seed, never reconcile.
             if (cp === undefined) {
-              if (await stores(c)) seed(c);
+              if (member(c) && (await stores(c))) seed(c);
               return;
             }
             // A gap signal: TDLib's newest message for a chat we hold, above its checkpoint, never ingested.
@@ -394,6 +411,10 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       frozen.delete(id);
     } catch (err) {
       if (stopped) return;
+      if (noAccess(err)) {
+        log.info({ chat: id }, "chat no longer accessible; stopped reconciling it");
+        return forget(id);
+      }
       if (transient(err)) {
         log.warn({ chat: id, err: String(err).slice(0, 200) }, "reconcile failed; retrying");
         return retryLater(id);
@@ -403,9 +424,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       if (n < STRIKES) return retryLater(id);
       strikes.delete(id);
       const c = chats.get(id);
-      const since = new Date(now()).toISOString().slice(0, 16).replace("T", " "); // UTC, said in the notice
-      log.error({ chat: id, err: String(err).slice(0, 200) }, "reconcile gave up; owner told");
-      void o.kernel?.notify(`Telegram: messages in ${c?.title ?? `chat ${id}`} since checkpoint ${cp} could not be recovered (checked ${since} UTC). Open the chat in Telegram to read them.`, `telegram:gap:${id}`)?.catch((e: unknown) => log.warn({ chat: id, err: String(e).slice(0, 200) }, "gap notice not delivered"));
+      log.error({ chat: id, err: String(err).slice(0, 200) }, "reconcile gave up; messages since the checkpoint skipped");
       q.advanceCp.run(id, Math.max(newest, c?.last?.id ?? 0));
       frozen.delete(id);
     }

@@ -16,13 +16,13 @@ export const log = { info() {}, warn() {}, error() {} };
 export const tmpDb = () => join(mkdtempSync(join(tmpdir(), "tg-live-")), "telegram-live.sqlite");
 
 type Kind = "dm" | "group" | "supergroup" | "channel";
-export function chat(id: number, kind: Kind, o: { muted?: boolean; last?: number; title?: string } = {}): Td.chat {
+export function chat(id: number, kind: Kind, o: { muted?: boolean; last?: number; title?: string; lists?: unknown[] } = {}): Td.chat {
   const type =
     kind === "dm" ? { _: "chatTypePrivate", user_id: id }
     : kind === "group" ? { _: "chatTypeBasicGroup", basic_group_id: -id }
     : { _: "chatTypeSupergroup", supergroup_id: 1, is_channel: kind === "channel" };
   return {
-    _: "chat", id, type, title: o.title ?? `chat ${id}`, chat_lists: [{ _: "chatListMain" }], positions: [],
+    _: "chat", id, type, title: o.title ?? `chat ${id}`, chat_lists: o.lists ?? [{ _: "chatListMain" }], positions: [],
     notification_settings: { _: "chatNotificationSettings", use_default_mute_for: false, mute_for: o.muted ? 1 << 30 : 0 },
     ...(o.last ? { last_message: msg(id, o.last) } : {}),
   } as unknown as Td.chat;
