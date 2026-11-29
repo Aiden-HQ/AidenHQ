@@ -86,7 +86,7 @@ settings:
   const rel = (t) => ({ tag_name: t, draft: false, prerelease: pre.has(t) });
   const runs = { 11: { path: ".github/workflows/release.yml", head_sha: D1, head_branch: "2026.11.2", event: "push", status: "completed", conclusion: "success" }, 22: { path: ".github/workflows/release.yml", head_sha: D2, head_branch: "2026.11.3", event: "push", status: "completed", conclusion: "success" } };
   const d = {
-    base, fetch: { cacheDir: join(root, "cache") }, inst: join(root, "inst"), product: join(root, "product"), dir: join(root, "state", "updates"), board: join(root, "state", "board", "updates.json"),
+    base, fetch: { cacheDir: join(root, "cache") }, inst: join(root, "inst"), product: join(root, "product"), dir: join(root, "state", "updates"), board: join(root, "state", "board", "updates.json"), generations: join(root, "state", "generations.jsonl"),
     download: async (u) => {
       const list = /\/releases\?per_page=100&page=(\d+)$/.exec(u), tag = /\/releases\/tags\/([\d.]+)$/.exec(u);
       if (list) return list[1] === "1" ? tags.map(rel) : [];
@@ -94,6 +94,7 @@ settings:
       const a = /releases\/download\/([\d.]+)\//.exec(u), r = /actions\/runs\/(\d+)$/.exec(u);
       if (a) return published[a[1]];
       if (r) return runs[r[1]];
+      if (/\/commits\/[0-9a-f]{40}\/check-runs/.test(u)) return { check_runs: [{ app: { slug: "github-actions" }, status: "completed", conclusion: "success", started_at: "2026-11-18T00:00:00Z" }] };
       throw new Error(`unexpected ${u}`);
     },
   };
@@ -108,7 +109,7 @@ function kernelSide(w, { lines = [], filed = [], closed = [], now = DAY } = {}) 
   w.records = {};
   let n = 0, due = false;
   const u = createUpdates({
-    db: new DatabaseSync(":memory:"), dir: w.d.dir, board: w.d.board, ownerLine: (t) => lines.push(t),
+    db: new DatabaseSync(":memory:"), dir: w.d.dir, board: w.d.board, inst: w.d.inst, generations: w.d.generations, ownerLine: (t) => lines.push(t),
     check: async (asked) => void (await check({ ...w.d, now: () => now }, asked)),
     main: async (to) => { const m = await verifyMain(w.d, git(w.d.inst, "show", "origin/main:instance.yaml"), to); return { sha: m.sha, compare: m.compare }; },
     file: async (r) => { const record = `rec-${++n}`; filed.push({ ...r, record }); w.records[record] = { state: "review" }; return { record, task: `task-${n}` }; },
@@ -135,6 +136,48 @@ test("a newer release is found and verified; by day nothing installs, and the ow
   await u.tick(); await u.tick();
   assert.equal(lines.length, 1);
   assert.match(lines[0], /2026\.11\.3 is available\. It is filed for install tonight between 2:00 AM and 5:00 AM \(Asia\/Dubai\)/);
+});
+
+test("the state reports the running generation apart from the followed pin", async () => {
+  const w = world();
+  // A failed apply left the instance pin on 2026.11.3 (K2) while the host reverted to 2026.11.2 (K1).
+  writeFileSync(join(w.d.inst, "instance.yaml"), YAML.stringify({ ...w.pinned(), product: w.K2, release: { name: "2026.11.3", source: { source: "github", repo: "Aiden-HQ/aidenhq-distro" }, sha: w.D2 } }));
+  git(w.d.inst, "add", "-A"); git(w.d.inst, "commit", "-qm", "pin 2026.11.3"); git(w.d.inst, "push", "-q", "origin", "HEAD:main"); git(w.d.inst, "fetch", "-q", "origin");
+  mkdirSync(join(w.root, "state"), { recursive: true });
+  writeFileSync(w.d.generations!, `${JSON.stringify({ n: 7, at: "2026-11-29T08:00:00Z", product: w.K1, instance: "a".repeat(40), health: "good" })}\n`);
+  const s = await check({ ...w.d, now: () => DAY });
+  assert.deepEqual([s.running?.product, s.running?.name, s.running?.generation], [w.K1, null, 7]);
+  assert.deepEqual([s.current?.name, s.current?.product], ["2026.11.3", w.K2]);
+  const board = JSON.parse(readFileSync(w.d.board!, "utf8"));
+  assert.deepEqual([board.running.product, board.current.name], [w.K1, "2026.11.3"], "the board's copy carries both");
+});
+
+test("the pin already on main re-applies when this host is not running it", async () => {
+  const w = world();
+  writeFileSync(join(w.d.inst, "instance.yaml"), YAML.stringify({ ...w.pinned(), product: w.K2, release: { name: "2026.11.3", source: { source: "github", repo: "Aiden-HQ/aidenhq-distro" }, sha: w.D2 } }));
+  git(w.d.inst, "add", "-A"); git(w.d.inst, "commit", "-qm", "pin 2026.11.3"); git(w.d.inst, "push", "-q", "origin", "HEAD:main"); git(w.d.inst, "fetch", "-q", "origin");
+  mkdirSync(join(w.root, "state"), { recursive: true });
+  writeFileSync(w.d.generations!, `${JSON.stringify({ n: 7, at: "2026-11-29T08:00:00Z", product: w.K1, instance: "a".repeat(40), health: "good" })}\n`);
+  const text = git(w.d.inst, "show", "origin/main:instance.yaml");
+  const m = await verifyMain(w.d, text, w.K2);
+  assert.deepEqual([m.sha, m.reapply], [w.K2, true]);
+  // The running generation is that pin: nothing to re-apply, it already runs.
+  writeFileSync(w.d.generations!, `${JSON.stringify({ n: 8, at: "2026-11-29T09:00:00Z", product: w.K2, instance: "b".repeat(40), health: "good" })}\n`);
+  await assert.rejects(verifyMain(w.d, text, w.K2), (e) => e instanceof Refused && /already runs/.test(e.message));
+});
+
+test("Re-apply files the pin already on main as the updater's apply", async () => {
+  const w = world();
+  writeFileSync(join(w.d.inst, "instance.yaml"), YAML.stringify({ ...w.pinned(), product: w.K2, release: { name: "2026.11.3", source: { source: "github", repo: "Aiden-HQ/aidenhq-distro" }, sha: w.D2 } }));
+  git(w.d.inst, "add", "-A"); git(w.d.inst, "commit", "-qm", "pin 2026.11.3"); git(w.d.inst, "push", "-q", "origin", "HEAD:main"); git(w.d.inst, "fetch", "-q", "origin");
+  mkdirSync(join(w.root, "state"), { recursive: true });
+  writeFileSync(w.d.generations!, `${JSON.stringify({ n: 7, at: "2026-11-29T08:00:00Z", product: w.K1, instance: "a".repeat(40), health: "good" })}\n`);
+  const filed = [], closed = [], lines = [];
+  const u = kernelSide(w, { filed, closed, lines, now: DAY });
+  assert.match(await u.requestPin("account:a1"), /Filing it as an apply that reinstalls it/);
+  await u.tick();
+  assert.equal(filed.length, 1);
+  assert.deepEqual([filed[0].release, filed[0].reapply], [w.K2, true]);
 });
 
 test("verification refuses a mismatched sha, a stamp from another or a failed run, a kernel off main, a module off history and a downgrade", async () => {

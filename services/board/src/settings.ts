@@ -148,6 +148,7 @@ export interface Sources {
 /** What the release updater recorded (kernel/src/updates.ts writeState), as the board shows it. Display only. */
 export interface UpdatesView {
   current: { name: string; product: string } | null;
+  running?: { name: string | null; product: string; generation: number | null; at?: string | null } | null;
   auto: boolean | null;
   timezone: string | null;
   checkedAt: string | null;

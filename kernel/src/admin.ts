@@ -63,7 +63,7 @@ type Deps = {
   /** Code review's optional GitHub App (github-app.ts), while the github module is on: made from the manifest flow, saved by the kernel alone. */
   githubApp?: { name: () => string; ready: () => boolean; convert: (code: string) => Promise<MadeApp>; save: (app: MadeApp) => void; remove: () => void };
   /** Release updates (updates.ts): what the updater recorded, and Update now (an admin's tap) for the release it shows. */
-  updates?: { view: () => UpdateState; requestNow: (release: string, by: string) => string };
+  updates?: { view: () => UpdateState; requestNow: (release: string, by: string) => string; requestPin: (by: string) => Promise<string> };
   log?: (msg: string, f?: Record<string, unknown>) => void;
 };
 
@@ -141,18 +141,28 @@ a.b{display:inline-block;text-decoration:none}button.b,a.b{font:inherit;font-wei
 .pick{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;align-items:start}.pick .card{margin:0}.pick h2{margin:0 0 4px}
 @media(max-width:600px){button.b{min-height:44px}}`;
 
-/** The /updates page: the release this server follows, the one available with what changed, the last install, and Update now. */
+/** The /updates page: the running release, the followed pin when it differs, the one available with what changed, the last install, and Update now. */
 function updatesPage(u: UpdateState, form: (inner: string) => string): string {
   const when = (t?: string | null) => (t ? new Date(t).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "never");
   if (!u.current) return `<h1>Updates</h1><p>This server doesn't follow a release, so it never updates itself: its product is pinned by hand (docs/setup.md, Upgrading the product).</p>`;
-  const a = u.available;
+  const a = u.available, pin = u.current;
+  const running = u.running ?? { name: pin.name, product: pin.product, generation: null };
+  const run = running.name ? esc(running.name) : `product ${esc(running.product.slice(0, 12))}`;
+  const generation = running.generation != null ? ` (generation ${running.generation})` : "";
+  const differs = running.product !== pin.product;
+  const state = differs
+    ? `This server runs <b>${run}</b>${generation}, not the release pinned on main: the instance follows <b>${esc(pin.name)}</b> (${esc(pin.product.slice(0, 12))}). A failed apply or a rollback leaves this behind; the pin has not been applied here.`
+    : `This server runs <b>${run}</b>${generation}, following <b>${esc(pin.name)}</b>.`;
+  const reapply = differs
+    ? `<div class="card"><h2>Re-apply ${esc(pin.name)}</h2><p class="muted">The pin ${esc(pin.product.slice(0, 12))} is already on the instance's main, but this host is running ${esc(running.product.slice(0, 12))}. Re-applying files the pin as an apply again.</p>${form(`<input type="hidden" name="reapply" value="1"><button class="b">Re-apply ${esc(pin.name)}</button>`)}</div>`
+    : "";
   const last = u.last ? `<div class="card"><b>Last update:</b> ${esc(u.last.release)} ${u.last.outcome === "installed" ? `<span class="ok">installed</span>` : `<span class="err">failed</span>: ${esc(u.last.why ?? "")}`} · ${esc(when(u.last.at))} · by ${esc(u.last.by)}</div>` : "";
   const avail = a
     ? `<div class="card"><h2>${esc(a.name)} is available</h2>${a.notes.length ? `<ul>${a.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}<p class="muted">Every change since ${esc(a.from.name)}: <a href="${esc(a.compare)}" target="_blank" rel="noopener">${esc(a.compare)}</a></p>
 <p class="muted">Verified against the official release: its commits, its tested stamp and its image digests. Update now files it as an apply, like any change to this server: the AI reviewer checks it while auto-updates are on, else it waits for your approval; a failed health check puts this server back on ${esc(a.from.name)}.</p>
 ${form(`<input type="hidden" name="release" value="${esc(a.name)}"><button class="b">Update now</button>`)}</div>`
     : `<p>${u.error ? `<span class="err">${esc(u.error)}</span>` : "Nothing newer is out."}</p>`;
-  return `<h1>Updates</h1><p>This server runs <b>${esc(u.current.name)}</b>. Auto-updates are <b>${u.auto ? "on" : "off"}</b>${u.auto ? `: a newer release is filed between ${hourWords(NIGHT.from, u.timeFormat)} and ${hourWords(NIGHT.to, u.timeFormat)} (${esc(u.timezone ?? "UTC")}) and installs on the AI reviewer's yes` : ": you're told, and Update now files it for your approval"}. Change it in the board's Settings (auto_update). Last checked ${esc(when(u.checkedAt))}.</p>${avail}${last}`;
+  return `<h1>Updates</h1><p>${state} Auto-updates are <b>${u.auto ? "on" : "off"}</b>${u.auto ? `: a newer release is filed between ${hourWords(NIGHT.from, u.timeFormat)} and ${hourWords(NIGHT.to, u.timeFormat)} (${esc(u.timezone ?? "UTC")}) and installs on the AI reviewer's yes` : ": you're told, and Update now files it for your approval"}. Change it in the board's Settings (auto_update). Last checked ${esc(when(u.checkedAt))}.</p>${reapply}${avail}${last}`;
 }
 
 export function createAdmin(d: Deps) {
@@ -580,11 +590,18 @@ export function createAdmin(d: Deps) {
         }
         case "POST /updates": {
           if (!d.updates) throw new Refusal(404, "not found");
-          const release = String(f.get("release") ?? "");
-          if (!/^\d{4}\.\d{1,2}(\.\d+){0,2}$/.test(release)) throw new Refusal(400, "which release?");
+          const reapply = f.get("reapply") === "1", release = String(f.get("release") ?? "");
           let said: string;
-          try { said = d.updates.requestNow(release, by); } catch (e) { throw new Refusal(409, (e as Error).message); }
-          log("update now", { release, by });
+          try {
+            if (reapply) {
+              said = await d.updates.requestPin(by);
+              log("update re-apply", { by });
+            } else {
+              if (!/^\d{4}\.\d{1,2}(\.\d+){0,2}$/.test(release)) throw new Refusal(400, "which release?");
+              said = d.updates.requestNow(release, by);
+              log("update now", { release, by });
+            }
+          } catch (e) { throw new Refusal(409, (e as Error).message); }
           return send(res, 200, doc("Updating", `<p class="ok">${esc(said)}</p><a href="/updates">Back to updates</a>`, s));
         }
       }
