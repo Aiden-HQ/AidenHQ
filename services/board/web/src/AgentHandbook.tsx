@@ -255,18 +255,20 @@ export function AgentHandbook({ agentKey, onSignIn }: { agentKey: string; onSign
   const [data, setData] = useState<HandbookData | null>(null);
   const [error, setError] = useState("");
   const [sub, setSub] = useState<(typeof SUBS)[number][0]>("edit");
-  // Read again each time the editor opens, and mount it only on that read: it starts from this text, and a change that
-  // applied since would be written over. A failed re-read keeps the text already shown.
-  const [fresh, setFresh] = useState(false);
+  // Read again each time the editor opens, and mount it only on a read that succeeded for it: it starts from this text,
+  // and a change that applied since would be written over. A failed re-read keeps the editor closed on the text it has.
+  const [fresh, setFresh] = useState<(typeof SUBS)[number][0] | null>(null);
+  const [tries, setTries] = useState(0);
   useEffect(() => {
     let stale = false;
-    if (sub === "edit") setFresh(false);
+    const forSub = sub;
+    if (forSub === "edit") setFresh(null);
     void api.handbook(agentKey).then(
-      (d) => stale || (setData(d), setError(""), setFresh(true)),
-      (e) => stale || (e instanceof SignInRequired ? onSignIn() : (setFresh(true), setError((e as Error).message))),
+      (d) => stale || (setData(d), setError(""), setFresh(forSub)),
+      (e) => stale || (e instanceof SignInRequired ? onSignIn() : (forSub === "edit" && setFresh(null), setError((e as Error).message))),
     );
     return () => void (stale = true);
-  }, [agentKey, onSignIn, sub]);
+  }, [agentKey, onSignIn, sub, tries]);
   if (error && !data) return <p className="fleet-empty">Couldn't load the handbook: {error}</p>;
   if (!data) return <SkeletonLines lines={5} />;
   return (
@@ -274,7 +276,17 @@ export function AgentHandbook({ agentKey, onSignIn }: { agentKey: string; onSign
       <div className="hb-subs">
         <Segmented label="Handbook" options={SUBS} value={sub} onChange={setSub} />
       </div>
-      {sub === "edit" && (fresh ? <Edit agentKey={agentKey} data={data} /> : <SkeletonLines lines={5} />)}
+      {sub === "edit" &&
+        (fresh === "edit" ? (
+          <Edit key={agentKey} agentKey={agentKey} data={data} />
+        ) : error ? (
+          <div>
+            <p className="fleet-empty" role="alert">Couldn't refresh the handbook: {error}</p>
+            <button className="btn" onClick={() => setTries((n) => n + 1)}>Try again</button>
+          </div>
+        ) : (
+          <SkeletonLines lines={5} />
+        ))}
       {sub === "reads" && <Reads data={data} />}
       {sub === "memory" && <Memory agentKey={agentKey} onSignIn={onSignIn} />}
       {sub === "history" && <History agentKey={agentKey} data={data} onSignIn={onSignIn} />}
