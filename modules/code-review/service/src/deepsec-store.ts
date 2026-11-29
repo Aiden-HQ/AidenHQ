@@ -29,7 +29,8 @@ export function mergeRecords(held: Buffer | undefined, left: Buffer, tree: boole
 export function deepsecStore(dir: string) {
   const file = (repo: string) => join(dir, `${repo.toLowerCase().replace(/\//g, "__")}.json.gz`);
   return {
-    read(repo: string): Buffer | undefined { try { return readFileSync(file(repo)); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw e; } // only a missing file is "no records": any other failure must not read as empty and be overwritten },
+    // Only a missing file is "no records": any other failure must not read as empty and be overwritten.
+    read(repo: string): Buffer | undefined { try { return readFileSync(file(repo)); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw e; } },
     write(repo: string, data: Buffer) {
       mkdirSync(dir, { recursive: true });
       writeFileSync(`${file(repo)}.tmp`, data);
