@@ -42,6 +42,13 @@ export function say(f: Facts): { text: string; act: boolean } {
   return { text: f.text ?? FIXED[f.kind as keyof typeof FIXED], act: ACT.has(f.kind) };
 }
 
+/** Why Ship merged the base branch into a PR's branch: said in the status comment where it exists, never as a comment of its own. */
+export const UPDATED = {
+  behind: (base: string) => `Merged \`${base}\` into this branch: it was behind the base branch, and Ship keeps it up to date so it can merge.`,
+  red: (base: string) => `Merged \`${base}\` into this branch: a required check failed while the branch was behind the base branch, so the base's changes may fix it. Checks run again on the new commit.`,
+  stacked: (base: string) => `Merged \`${base}\` into this branch: the PR below it merged and this one now targets \`${base}\`. Checks run again on the new commit.`,
+};
+
 /** What a hold says, in plain words, with what a person can do. A hold's own reason stays on the adoption and in the task's wake. */
 export const HOLD = {
   cap: "Ship stopped: it reached its limit of tries on this PR. A new commit lets it continue; otherwise a person takes it from here.",

@@ -9,8 +9,9 @@ import { discovered } from "./actions.ts";
 import { withFooter } from "./aidenhq-sdk/attribution.ts";
 import { latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
 import type { Recovery } from "./ci-recover.ts";
+import { UPDATED } from "./report.ts";
 import { closeHeld, handBack, intake, recordTask, tasksOf, type HandoffDeps, type Kept, type PrView, type TriggerEvent } from "./handoff.ts";
-import { retryReport, round, tell, type Decision, type RoundDeps } from "./rounds.ts";
+import { report, retryReport, round, tell, type Decision, type RoundDeps } from "./rounds.ts";
 import { canApprove, judge, sameChange, riskOf, type ChangedFile, type Judged, type Risk, type Verdict } from "./safe.ts";
 import type { ShipSettings } from "./settings.ts";
 import type { State } from "./state.ts";
@@ -82,7 +83,7 @@ export function adoptedPass(o: AdoptedOptions) {
   const roles = new Map<string, string | null>(); // `<repo>:<login>` -> role, for one pass
   const seen = new Map<string, { head: string; at: string }>(); // `<repo>#<n>` -> its head, and when this process first saw it
   const handoff: HandoffDeps = {
-    state: o.state, settings: o.settings, paused: o.paused, kernel: o.kernel, askReview: o.effects.askReview, log: o.log,
+    state: o.state, settings: o.settings, paused: o.paused, kernel: o.kernel, askReview: o.effects.askReview, comment: o.effects.comment, log: o.log,
     async permission(repo, login) {
       const k = `${repo.toLowerCase()}:${login.toLowerCase()}`;
       if (!roles.has(k)) {
@@ -322,7 +323,7 @@ export function adoptedPass(o: AdoptedOptions) {
             if (/: 422\b/.test(why) && /conflict|no new commits|up to date/i.test(why)) { const { stack: _, ...rest } = a; a = rest as Kept; o.state.put(a); }
             else { await round(rounds, view, { do: "stall", why: `GitHub refused to bring \`${main.name}\` into it after its retarget: ${why.slice(0, 200)}` }); return; }
           }
-          if (a.stack) { o.state.put({ ...a, stack: { ...a.stack, landed: view.head } }); return; }
+          if (a.stack) { a = await report(rounds, a, view, { kind: "active", text: UPDATED.stacked(main.name) }); o.state.put({ ...a, stack: { ...a.stack, landed: view.head } }); return; }
         } else if (a.stack.landed === view.head) return;
         else { const { stack: _, ...rest } = a; a = rest as Kept; o.state.put(a); }
       }

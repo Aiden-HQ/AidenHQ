@@ -11,7 +11,7 @@
 // repair, approval or merge, until a member hands it off again at the new head. A PR in the base repo (a member's, the fleet's) has
 // no such binding.
 import type { ActionRun } from "./actions.ts";
-import { HOLD } from "./report.ts";
+import { ACK, HOLD, renderReport } from "./report.ts";
 import type { ShipSettings } from "./settings.ts";
 import type { Adoption, State } from "./state.ts";
 
@@ -104,6 +104,8 @@ export interface HandoffDeps {
   kernel: { call(method: string, path: string, body?: unknown): Promise<any> };
   /** Code review's ask path for a fork: a review of the PR, its summary on the adoption's task. */
   askReview(url: string, task: string): Promise<void>;
+  /** The report comment (effects.ts): the hand-off's acknowledgement is its first text. */
+  comment(repo: string, number: number, body: string, id?: number): Promise<number>;
   /** Removes these assignees (the ones ship added on a hold). */
   unassign(repo: string, number: number, logins: string[]): Promise<void>;
   /** How a fork's head that moved on from `from` came to be: made by one of this adoption's own writes (a push, a repair) from
@@ -226,8 +228,25 @@ async function adopt(d: HandoffDeps, pr: PrView, was: Kept | undefined, trigger:
   if (pr.fork) a.holder = await recordTask(d.kernel, pr, a);
   d.state.put(a);
   d.log("adopted", { pr: pr.url, generation, trigger: trigger.kind, actor: trigger.actor });
-  if (pr.fork) return ask(d, pr, a);
-  return a;
+  const acked = trigger.kind === "label" || trigger.kind === "comment" ? await acknowledge(d, pr, a) : a;
+  if (pr.fork) return ask(d, pr, acked);
+  return acked;
+}
+
+/**
+ * A member's hand-off is answered the moment it is adopted, with the PR's one report comment (the round's later status edits it in
+ * place): nobody waits on a round to learn Ship saw it. A failed post is only logged; the first round posts it.
+ */
+async function acknowledge(d: HandoffDeps, pr: PrView, a: Kept): Promise<Kept> {
+  try {
+    const id = await d.comment(pr.repo, pr.number, renderReport(ACK), a.report);
+    const next: Kept = { ...a, report: id, said: ACK };
+    d.state.put(next);
+    return next;
+  } catch (e) {
+    d.log("hand-off acknowledgement failed; the first round posts it", { pr: pr.url, err: String((e as Error).message).slice(0, 200) });
+    return a;
+  }
 }
 
 /**
