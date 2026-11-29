@@ -587,9 +587,12 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
 
   /** The kernel restarted: runs still going (or ended while no kernel followed them) are followed again; the rest are lost. */
   /** `by`: the account that stopped it; "" for the machinery (a provider switch), whose stop dispatch retries. */
-  function stopRunning(f: { task: string } | { agent: string } | { job: string }, by: string) {
+  function stopRunning(f: { task: string; agent?: string } | { agent: string } | { job: string }, by: string) {
+    // A task's stop may name the agent whose job ends (a hand-off stops the outgoing holder's run): a job the task's new
+    // holder was admitted into between the move and this request is not that agent's, and stays.
     const [col, v] = "task" in f ? ["task", f.task] : "agent" in f ? ["agent", f.agent] : ["id", f.job];
-    return (db.prepare(`SELECT * FROM jobs WHERE state IN ('admitted', 'running') AND ${col} = ?`).all(v) as Record<string, any>[]).flatMap((r) => {
+    const only = "task" in f && typeof f.agent === "string" ? f.agent : undefined;
+    return (db.prepare(`SELECT * FROM jobs WHERE state IN ('admitted', 'running') AND ${col} = ?${only ? " AND agent = ?" : ""}`).all(...(only ? [v, only] : [v])) as Record<string, any>[]).flatMap((r) => {
       if (r.state === "admitted") {
         // Still launching (its computer or clones): ended now, so runAdmitted refuses to start it ("isn't waiting to start").
         inTx(db, "job_stopped_early", () => {

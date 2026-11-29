@@ -160,10 +160,14 @@ export function MineCard({ c, board, active, onOpen, onAssign, assigning, onDone
 }
 
 /** A tab's sections as columns, in the list's order (one at a time on a phone, picked from the tabs). `onDrop` lets cards be dragged between them. */
-export function BoardColumns<Id extends string, C extends Card>({ columns, start, narrowed, expanded, onFlip, limit, moreDone, card, onDrop }: {
+export function BoardColumns<Id extends string, C extends Card>({ columns, start, phone, onPhone, narrowed, expanded, onFlip, limit, moreDone, card, onDrop }: {
   columns: { id: Id; name: string; cards: C[] }[];
   /** The column a phone starts on. */
   start: Id;
+  /** The column a phone shows now (tasks.css, one at a time below 861px), owned by the page so J/K can move it with the
+   * selection and the keys never act on a card in a hidden column. */
+  phone: string;
+  onPhone: (id: string) => void;
   narrowed: boolean;
   expanded: Set<string>;
   onFlip: (id: string) => void;
@@ -174,15 +178,14 @@ export function BoardColumns<Id extends string, C extends Card>({ columns, start
   /** A dragged card's id landed on this column; `at` is the column's header, where a follow-up question can open. */
   onDrop?: (card: string, to: Id, at: HTMLElement) => void;
 }) {
-  const [picked, setPhone] = useState<Id>(start);
-  // The tab picked may not be a column here (the other tab's, or a Done column a search closed).
-  const phone = columns.some((c) => c.id === picked) ? picked : start;
+  // The column picked may not be a column here (the other tab's, or a Done column a search closed).
+  const on = columns.some((c) => c.id === phone) ? phone : start;
   const [over, setOver] = useState<Id | null>(null);
   return (
     <>
       <nav className="aw-phone-tabs" role="tablist" aria-label="Columns">
         {columns.map(({ id, name, cards }) => (
-          <button key={id} type="button" role="tab" className={`l-${id}`} aria-selected={id === phone} onClick={() => setPhone(id)}>
+          <button key={id} type="button" role="tab" className={`l-${id}`} aria-selected={id === on} onClick={() => onPhone(id)}>
             <i aria-hidden />
             {name} <em>{cards.length}</em>
           </button>
@@ -194,7 +197,7 @@ export function BoardColumns<Id extends string, C extends Card>({ columns, start
           return (
             <section
               key={id}
-              className={`aw-lane l-${id}${id === phone ? " on" : ""}${over === id ? " over" : ""}`}
+              className={`aw-lane l-${id}${id === on ? " on" : ""}${over === id ? " over" : ""}`}
               aria-label={name}
               onDragOver={onDrop && ((e) => (e.preventDefault(), setOver(id)))}
               onDragLeave={onDrop && ((e) => !e.currentTarget.contains(e.relatedTarget as Node) && setOver(null))}

@@ -55,13 +55,14 @@ describe("PATCH /api/issues/:ref with an assignee", () => {
   it("agent to agent: the new holder, the old run stopped, then the owner's note as a comment", async () => {
     const r = await patch({ assignee: P, note: "Start with the venue shortlist" });
     expect(r.status).toBe(200);
-    expect(calls).toEqual([`patch ${JSON.stringify({ assigneeAgentId: P, assigneeUserId: null, assigneeAdapterOverrides: null })}`, `stop {"task":"${issue.id}"} by owner`, "comment as owner: Start with the venue shortlist"]);
+    expect(calls).toEqual([`patch ${JSON.stringify({ assigneeAgentId: P, assigneeUserId: null, assigneeAdapterOverrides: null })}`, `stop ${JSON.stringify({ task: issue.id, agent: R })} by owner`, "comment as owner: Start with the venue shortlist"]);
   });
 
   it("agent to me: no run left, back in Today", async () => {
     store.move(issue.id, "triage", "top");
     expect((await patch({ assignee: "me" })).status).toBe(200);
-    expect(calls).toEqual([`patch ${JSON.stringify({ assigneeUserId: "me", assigneeAgentId: null, assigneeAdapterOverrides: null })}`, `stop {"task":"${issue.id}"} by owner`]);
+    // The stop names the outgoing agent, not every job on the task.
+    expect(calls).toEqual([`patch ${JSON.stringify({ assigneeUserId: "me", assigneeAgentId: null, assigneeAdapterOverrides: null })}`, `stop ${JSON.stringify({ task: issue.id, agent: R })} by owner`]);
     expect(store.placements().get(issue.id)?.bucket).toBe("today");
   });
 

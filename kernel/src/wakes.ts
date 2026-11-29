@@ -319,6 +319,24 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
   const liveJob = (task: string) => q(`SELECT j.id, j.profile, j.agent, COALESCE(w.claimed_at, j.at) AS at FROM jobs j LEFT JOIN wakes w ON w.job = j.id WHERE j.task = ? AND j.state IN ${LIVE} ORDER BY j.at DESC LIMIT 1`).get(task) as { id: string; profile: string | null; agent: string; at: number } | undefined;
   const lastJob = (task: string) => q("SELECT j.id, COALESCE(w.claimed_at, j.at) AS at, w.cause FROM jobs j LEFT JOIN wakes w ON w.job = j.id WHERE j.task = ? ORDER BY j.at DESC LIMIT 1").get(task) as { id: string; at: number; cause: string | null } | undefined;
 
+  /**
+   * Ends the open waits of every agent but `keep` (all of them for a task the owner has taken back: `null`): a wait is its
+   * agent's. Its park row (idle.ts) goes with it, recorded as resumed, so the next reconcile doesn't restore the status the
+   * wait moved the task out of.
+   */
+  const endOtherWaits = (issue: Issue, keep: string | null) => {
+    const rows = (keep
+      ? q("SELECT key, task FROM wakes WHERE task = ? AND state = 'open' AND key LIKE 'wait:%' AND agent <> ?").all(issue.id, keep)
+      : q("SELECT key, task FROM wakes WHERE task = ? AND state = 'open' AND key LIKE 'wait:%'").all(issue.id)) as { key: string; task: string }[];
+    for (const w of rows) {
+      q("UPDATE wakes SET state = 'dropped', until = NULL WHERE key = ?").run(w.key);
+      dropped(w, "the task changed hands");
+      // Its park (idle.ts: the status the wait moved the task out of) goes too, or the next reconcile would put that status back. The
+      // table is idle.ts's, made after this inbox.
+      try { if (keep) q("DELETE FROM wait_parks WHERE task = ? AND agent <> ?").run(issue.id, keep); else q("DELETE FROM wait_parks WHERE task = ?").run(issue.id); } catch { /* idle.ts not made yet */ }
+      fact({ type: "work.resumed", subject: `wait:${issue.id}`, version: `resumed@${now()}`, at: iso(now()), actor: "kernel", task: issue.id, data: { reason: "reassigned" } });
+    }
+  };
   /** One task's wakes: new comments past its cursor, and a move to todo (or a first sight of an unstarted todo task). */
   /**
    * `joined`: the polled agents, read once by the caller (a poll's whole pass); `fresh`: read the comments whatever the stamp says
@@ -333,6 +351,9 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     const agent = box.has(issue.id) || (issue.identifier && box.has(issue.identifier)) ? null : issue.assigneeAgentId;
     const joined = agent ? (members ?? polled()).get(agent) : undefined;
     if (!agent || joined === undefined || grants()[agent]?.team) {
+      // A task the owner has taken back has no agent to scan, but the outgoing agent's wait is still the outgoing agent's: it
+      // ends here as on a transfer between agents, so the owner never inherits its unanswered question (with its park row).
+      if (!agent && !issue.assigneeAgentId) endOtherWaits(issue, null);
       const st = String(issue.status ?? ""), mem = memory(seen, st, issue);
       q("INSERT INTO wake_tasks (task, agent, status, blocked, blocked_names, blocked_deleted, blocked_exists, polled) VALUES (?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT(task) DO UPDATE SET agent = excluded.agent, status = excluded.status, blocked = excluded.blocked, blocked_names = excluded.blocked_names, blocked_deleted = excluded.blocked_deleted, blocked_exists = excluded.blocked_exists, polled = 0").run(issue.id, agent ?? null, st, mem.blocked, mem.names, mem.deleted, mem.exists);
       if (agent && joined !== undefined) return serial(() => place(issue, agent));
@@ -474,10 +495,15 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     // owner rather than passing the words silently. On a closed task only the owner's own word is filed: an agent's or a
     // module's comment there (a grader's verdict on the task it just closed) needs no run and must not reach the owner.
     const stillClosed = closed(issue.status);
+    // A task still blocked by an open dependency runs when that closes (the unblock path files its own wake). The owner's own
+    // word, such as a hand-off note, stays on the task without a wake now: the unblock's run reads it as their newest words. A
+    // notice (a sub-task's question relayed by the kernel) still wakes: it is what tells the delegator the sub-task is stuck.
+    const heldOpen = (issue.blockedBy ?? []).some((b) => b.status !== "done" && b.status !== "cancelled");
     let commentFiled = false;
     for (const c of all) {
       if (c.deletedAt || c.authorAgentId === agent || SELF_TAG.test(c.body ?? "")) continue;
       if (stillClosed && !ownerWord(c)) continue;
+      if (heldOpen && ownerWord(c)) continue;
       if (ms(c.createdAt) <= boundary && !(reopenedHere && ownerWord(c) && ms(c.createdAt) > finishedAt)) continue;
       commentFiled = insert(`comment:${c.id}`, issue.id, agent, "comment", ms(c.createdAt) || now(), null, c.authorAgentId ? `agent:${keyOf(c.authorAgentId)}` : c.authorUserId ? `account:${c.authorUserId}` : "unknown") || commentFiled;
     }
@@ -492,21 +518,16 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     // by the owner's move to todo: that move must not file a second job beside it).
     // A wait is its agent's: once the task is another agent's (the owner reassigned it) the old wait is over, so it neither holds
     // the new holder's "handed to you" wake back nor wakes the old agent, whom admission would refuse.
-    for (const w of q("SELECT key, task FROM wakes WHERE task = ? AND state = 'open' AND key LIKE 'wait:%' AND agent <> ?").all(issue.id, agent) as { key: string; task: string }[]) {
-      q("UPDATE wakes SET state = 'dropped', until = NULL WHERE key = ?").run(w.key);
-      dropped(w, "the task changed hands");
-      // Its park (idle.ts: the status the wait moved the task out of) goes too, or the next reconcile would put that status back. The
-      // table is idle.ts's, made after this inbox.
-      try { q("DELETE FROM wait_parks WHERE task = ? AND agent <> ?").run(issue.id, agent); } catch { /* idle.ts not made yet */ }
-      fact({ type: "work.resumed", subject: `wait:${issue.id}`, version: `resumed@${now()}`, at: iso(now()), actor: "kernel", task: issue.id, data: { reason: "reassigned" } });
-    }
+    endOtherWaits(issue, agent);
     const armedWait = Boolean(q("SELECT 1 FROM wakes WHERE task = ? AND (state = 'open' OR (state = 'claimed' AND job IS NULL)) AND key LIKE 'wait:%' AND agent = ?").get(issue.id, agent));
     // The reopen above files the owner's comment's wake: no second status wake for the move itself. A chat whose comment wake
     // this scan filed is the same case seen from another scan (a concurrent one reopened it): the comment carries the run.
     // A reply already has a wake (another scan filed it while this one read an older cursor): its run is that comment's, not a
     // second status wake for the same move. A chat that went done -> todo is exactly the reopen that reply caused.
     const replyWake = chat && prev?.status === "done" && status === "todo" && Boolean(q("SELECT 1 FROM wakes WHERE task = ? AND key LIKE 'comment:%' AND state IN ('open', 'claimed')").get(issue.id));
-    const fileable = !armedWait && !reopenedHere && !(chat && commentFiled) && !replyWake && (status === "todo" || (handed && status === "in_progress")) && (reopened || moved);
+    // A task with an open dependency waits for its unblock path, whatever moved it here (a hand-off leaves it a blocked task,
+    // and its note above was not a run): no status wake starts it early either.
+    const fileable = !heldOpen && !armedWait && !reopenedHere && !(chat && commentFiled) && !replyWake && (status === "todo" || (handed && status === "in_progress")) && (reopened || moved);
     // A move made while a job runs is filed once that job ends: until then the cursor keeps what it last saw (`deferred`).
     const deferred = fileable && Boolean(liveJob(issue.id));
     if (fileable && !deferred) {

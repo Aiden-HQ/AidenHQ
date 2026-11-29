@@ -354,6 +354,24 @@ test("the owner stops a running job from the board; a module or agent token cann
   assert.deepEqual((await stop("the-boards-key")).json, { stopped: [] }, "nothing running is left to stop");
 });
 
+// A stop that names a task and an agent (the board's hand-off) ends only that agent's job on it: a job the task's new holder
+// was admitted into between the move and the request is not the outgoing agent's.
+test("a stop naming a task and an agent leaves another agent's job on that task alone", async (t) => {
+  const { kernel } = await import("./helpers.ts");
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg);
+  const k = await kernel(t, { jobs, outcomes: { post: async () => {} } });
+  const row = (id, agent) => jobs.db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, final, why, progress) VALUES (?, 'acme-dispatch', ?, 'task-1', 'echo', 0, '', '', ?, '[]', 0, 0, 'admitted', '', '{}', '{}')").run(id, agent, Date.now());
+  row("j-out", "agent-1");
+  row("j-new", "agent-2");
+  const stop = (body) => fetch(`${k.url}/v1/stop`, { method: "POST", headers: { authorization: "Bearer the-boards-key", "content-type": "application/json", "x-aidenhq-account": "acct-1" }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, json: await r.json() }));
+  assert.deepEqual((await stop({ task: "task-1", agent: "agent-1" })).json, { stopped: ["j-out"] }, "only the named agent's job on the task");
+  const state = (id) => jobs.db.prepare("SELECT state FROM jobs WHERE id = ?").get(id).state;
+  assert.deepEqual([state("j-out"), state("j-new")], ["cancelled", "admitted"], "the new holder's job on the same task stands");
+  assert.equal((await stop({ task: "task-1", agent: 7 })).status, 400, "an agent that isn't a string is refused");
+  assert.equal(state("j-new"), "admitted");
+});
+
 // Two openers setup at once on one jobs database (a body and its map, a test and the service): the schema is one
 // BEGIN IMMEDIATE behind a busy timeout, each column read inside it, so the second opener sees the first's ALTERs instead of
 // trying them again. Both start while a third connection holds the write lock, so neither can win it before the other.

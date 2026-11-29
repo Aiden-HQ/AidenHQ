@@ -68,4 +68,23 @@ describe("assigning a task", () => {
     await key("a");
     expect(document.querySelector(".ap")).toBeTruthy();
   });
+
+  it("on a phone's one-column board, J moves to the column it picks, so A acts on a card in view", async () => {
+    localStorage.setItem("aidenhq.tasks.mine", "board");
+    const width = (window as unknown as { innerWidth: number }).innerWidth;
+    (window as unknown as { innerWidth: number }).innerWidth = 768;
+    try {
+      await mountApp("#/tasks", routes);
+      const shown = () => document.querySelector(".aw-lane.on")?.getAttribute("aria-label");
+      expect(shown()).toBe("New");
+      await key("j");
+      expect(shown()).toBe("Today");
+      await key("a");
+      expect(document.querySelector(".ap-sheet .ap-head")?.textContent).toContain("Assign");
+      expect(document.querySelector(".ap-sheet .ap-id")?.textContent).toBe("WOR-1");
+    } finally {
+      (window as unknown as { innerWidth: number }).innerWidth = width;
+      localStorage.clear();
+    }
+  });
 });

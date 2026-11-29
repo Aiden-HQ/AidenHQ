@@ -104,6 +104,18 @@ function blocksOf(p: TasksProps, open: Set<string>): Block[] {
   ];
 }
 
+/** A media query, live: the board's phone layout is CSS (tasks.css), and the keys must know which column is in view. */
+function useMedia(query: string) {
+  const [on, setOn] = useState(() => matchMedia(query).matches);
+  useEffect(() => {
+    const m = matchMedia(query);
+    const f = () => setOn(m.matches);
+    m.addEventListener("change", f);
+    return () => m.removeEventListener("change", f);
+  }, [query]);
+  return on;
+}
+
 const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, clockOpts());
 
 /** The one time column of a row: how long ago for New and delegated work, a clock time for today's activity, else how long ago. */
@@ -163,6 +175,13 @@ export function TasksList(p: TasksProps) {
   // Every row on screen in order: what J and K walk and the drawer steps through.
   const asBoard = p.mode === "board";
   const rows = useMemo(() => blocks.flatMap((b) => (collapsed.has(b.id) && !asBoard ? [] : b.groups.flatMap((g) => g.items)).slice(0, asBoard ? (expanded.has(b.id) || p.narrowed ? Infinity : BOARD_ROWS) : b.cap ?? Infinity)), [blocks, collapsed, asBoard, expanded, p.narrowed]);
+  // Below 861px a board shows one column (tasks.css): J/K take the column of the row they pick, so they never act on a card
+  // in a hidden one (docs/design/board-ui.md). The first column is the tab's own (`start` in BoardColumns).
+  const phoneBoard = useMedia("(max-width: 860px)");
+  const startLane = p.tab === "work" ? "working" : "new";
+  const [lane, setLane] = useState(startLane);
+  const laneOf = useMemo(() => new Map(blocks.flatMap((b) => b.groups.flatMap((g) => g.items.map((it) => [it.card.id, b.id] as const)))), [blocks]);
+  const shownLane = blocks.some((b) => b.id === lane) ? lane : startLane;
   const cardOf = (id: string | null) => rows.find((r) => r.card.id === id);
   const openItem = cardOf(open);
   // A row that leaves (done, moved) closes its drawer.
@@ -176,6 +195,7 @@ export function TasksList(p: TasksProps) {
     const next = rows[Math.min(rows.length - 1, Math.max(0, cur < 0 ? (delta > 0 ? 0 : rows.length - 1) : cur + delta))];
     if (!next) return;
     setAt(next.card.id);
+    if (asBoard && phoneBoard) setLane(laneOf.get(next.card.id) ?? shownLane);
     if (open) setOpen(next.card.id);
     requestAnimationFrame(() => {
       const row = document.querySelector(`[data-row="${CSS.escape(next.card.id)}"]`);
@@ -183,7 +203,7 @@ export function TasksList(p: TasksProps) {
       // Focus follows the pick, so Enter and the action keys act on the row that is highlighted.
       if (!open) row?.querySelector<HTMLElement>(".ui-digest-open, .aw-title")?.focus({ preventScroll: true });
     });
-  }, [rows, at, open]);
+  }, [rows, at, open, asBoard, phoneBoard, laneOf, shownLane]);
 
   // The list's keys. Typing, a modifier or another layer (a dialog, the palette, the task page) over the list turns them off;
   // inside the drawer J and K step to the next task.
@@ -313,6 +333,8 @@ export function TasksList(p: TasksProps) {
           <BoardColumns
             columns={lanes.map((l) => ({ ...l, id: l.id as DelegatedGroup, cards: l.cards as WorkCard[] }))}
             start="working"
+            phone={shownLane}
+            onPhone={setLane}
             narrowed={p.narrowed}
             expanded={expanded}
             onFlip={flip}
@@ -324,6 +346,8 @@ export function TasksList(p: TasksProps) {
           <BoardColumns
             columns={lanes.map((l) => ({ ...l, id: l.id as Section }))}
             start="new"
+            phone={shownLane}
+            onPhone={setLane}
             narrowed={p.narrowed}
             expanded={expanded}
             onFlip={flip}

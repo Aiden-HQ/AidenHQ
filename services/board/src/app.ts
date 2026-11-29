@@ -2698,7 +2698,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           // reaches the new holder); the new agent's own wake is filed by the kernel's scan once that run has ended. The move is
           // already made when a later step fails, so the answer says so.
           const after = async (what: string, step: () => Promise<unknown>) => step().catch((e: Error) => { throw new HttpError(502, `${issue.identifier} did change hands, but ${what} failed (${e.message})`); });
-          if (issue.assigneeAgentId) await after("stopping the previous run", () => work.stop({ task: issue.id }, stopper()));
+          // Scoped to the outgoing agent: a job the new holder was admitted into between the move and this request stays.
+          const outgoing = issue.assigneeAgentId;
+          if (outgoing) await after("stopping the previous run", () => work.stop({ task: issue.id, agent: outgoing }, stopper()));
           // The owner's words to the new agent, as a comment after the hand-off: they wake it through the usual comment wake.
           if (update.note) await after("posting your note", () => pc.addComment(issue.id, displayText(update.note!), true));
           log.info({ issue: issue.identifier, to: update.assignee, note: Boolean(update.note) }, "task handed over");

@@ -39,8 +39,11 @@ export interface Work {
   agent(id: string, since?: string): Promise<AgentJob[]>;
   /** What runs now, what waits and who is failing, per agent id (GET /v1/work). */
   activity(): Promise<KernelActivity>;
-  /** The owner's Stop (POST /v1/stop, `account` the signed-in admin): the running jobs of a task or an agent end cancelled; their ids. */
-  stop(what: { task: string } | { agent: string }, account: string): Promise<string[]>;
+  /**
+   * The owner's Stop (POST /v1/stop, `account` the signed-in admin): the running jobs of a task or an agent end cancelled; their
+   * ids. A task's stop names `agent` when only that agent's job on it ends (a hand-off stops the outgoing holder's run).
+   */
+  stop(what: { task: string; agent?: string } | { agent: string }, account: string): Promise<string[]>;
   /** An agent's memory as its jobs read it (GET /v1/memory/:key, kernel memory.ts), or null for no such agent. */
   memory?(key: string): Promise<AgentMemory | null>;
 }

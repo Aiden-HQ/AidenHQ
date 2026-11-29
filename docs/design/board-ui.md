@@ -234,7 +234,8 @@ them, see "Kept" below).
   instructions plus the previous agent's notes); every other pick applies at once. All of them end in a toast with **Undo**, which hands the task back through the same
   call. A done or cancelled task has no control. The write is `PATCH /api/issues/<id>` with `assignee` (`me` or an agent id) and an optional `note`: the board moves the
   task (back to you: on top of Today), a parked task (backlog, blocked with no open dependency, in review) becomes todo so the kernel's wake scan files "handed to you" for the new agent,
-  the previous agent's live run is stopped through the kernel's job stop, and the note is posted after the move as the owner's comment. `POST /api/issues/<id>/handover`
+  the previous agent's live run is stopped through the kernel's job stop (scoped to that agent, so a run the task's new holder starts meanwhile stands), and the note is posted after the move as the owner's comment
+  (a task still blocked by an open dependency keeps it without starting a run: the unblock starts it, and the run reads the note). `POST /api/issues/<id>/handover`
   is a different thing (a crew part of the task passed to another agent, on the task page).
 - **Layout** (List | Board, in the tool row on Mine and Delegated; each tab keeps its own choice per browser): Delegated opens as a board, Mine as a list. Mine's board
   columns are the list's sections (New, Today, Upcoming, Later), so counts match. A card shows the task, what it waits on or its source, an **Assign** button next to
@@ -246,7 +247,7 @@ them, see "Kept" below).
   Subtasks (the agents' sub-tasks and their state) and Linked task on the left, Activity (comments and the task's milestones) with the
   comment box on the right. The comment box is the one way to write on a task. Updated and "Open task" (`#/t/<id>`, the full page) at the
   foot. A section with no data is left out. `GET /api/issues/<id>` carries `about` (`aboutTask`, as Home's rows do).
-- **Keys** (`Tasks.tsx`; `App.tsx` on All): J/K move (and step the open drawer), Enter opens, A assigns, 1 Today, 2 Upcoming, 3 Later, X Dismiss, E Done. Off while typing
+- **Keys** (`Tasks.tsx`; `App.tsx` on All): J/K move (and step the open drawer; on a phone's one-column board the shown column follows the pick), Enter opens, A assigns, 1 Today, 2 Upcoming, 3 Later, X Dismiss, E Done. Off while typing
   or with another layer open.
 - **Filters** are one choice each, kept in the page's filters: Project, Source (the labels that say where a task came from) and Agent
   (Mine: who filed it; Delegated: who holds it).
