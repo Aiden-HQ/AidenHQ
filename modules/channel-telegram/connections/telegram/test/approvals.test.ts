@@ -3,6 +3,7 @@
 import { describe, expect, it } from "bun:test";
 import { approvalPress, cardText, decideByReply, decideCard, decideList, parseReply, showCard } from "../src/approvals.js";
 import type { Card } from "../src/kernel.js";
+import { toTelegramHtml } from "../src/telegram.js";
 import { openStore } from "../src/store.js";
 
 const card = (id: string, identifier: string, extra: Partial<Card> = {}): Card => ({ id, identifier, kind: "push", tier: 2, digest: `d-${id}`, sentence: `Push ${identifier}.`, changes: "c", reads: "r", cost: "none", requestedBy: "Eng", replaced: false, ...extra });
@@ -113,5 +114,11 @@ describe("the card message", () => {
     const text = cardText(card("A00000002", "WOR-2"));
     expect(text).toContain("📋 WOR-2\n");
     expect(text).not.toContain("Asked");
+  });
+  it("renders a title with ( ) _ * as plain text once formatted", () => {
+    const html = toTelegramHtml(cardText(card("A00000003", "WOR-3", { task_title: "Fix export (rows) in a_b *now*" })));
+    expect(html).toContain("📋 WOR-3 · Fix export (rows) in a_b *now*");
+    expect(html).not.toContain("\\");
+    expect(html).not.toContain("<i>Fix");
   });
 });
