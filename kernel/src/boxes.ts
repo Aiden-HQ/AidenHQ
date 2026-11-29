@@ -278,8 +278,10 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
       // which runs the full prompt) leads with the handoff; a resumed one already holds it.
       const full = pubs.length ? `${handoff(job.task, pubs)}\n\n${job.fullPrompt ?? job.prompt}` : job.fullPrompt ?? job.prompt;
       const prompt = withNotes(session ? job.prompt : full);
-      if (freeze) writeFrozen(stateRoot, frozenName, book);
       jobs.runAdmitted(job.id, { box: spec as Box, worktree: workspace, prompt, session, fullPrompt: withNotes(full), label: job.identifier });
+      // Only a run that started (not one stopped or refused on the way) freezes its handbook. A copy that can't be written leaves
+      // the next job a fresh session, never a failed launch of this running one.
+      if (freeze) try { writeFrozen(stateRoot, frozenName, book); } catch (e) { log("a session's handbook couldn't be frozen: its next job starts fresh", { job: job.id, err: (e as Error).message }); }
     } catch (e) {
       await release(job.id).catch(() => {});
       throw e;

@@ -519,6 +519,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       // A queued turn's hold a transient refusal kept from being taken (meter.ts turn): retried here, cheaper than every event,
       // through begin(), which takes it from the settled turn's base (turn() has no hold left to settle, so it would take nothing).
       // begin()'s hold (a comment that arrived meanwhile) covers the same queued turn, so the flag is already cleared then.
+      // A turn owed no more (the queued turn's result was read meanwhile) holds nothing: the next comment's begin() takes its hold.
+      if (holdDue && asked <= answered) holdDue = false;
       if (holdDue) { holdDue = false; const held = onBegin(id); if (held === "over" && !cancelled) { (cancelled = true), kill(); } else if (held === "wait") holdDue = true; }
       if (!timedOut && Date.now() > deadline) (timedOut = true), kill();
     };
@@ -565,7 +567,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       dirWatch.unref();
     } catch {}
     offExit = onExit(exitFile, nudge);
-    if (cancelled) kill(); // a Stop its last kernel signalled: signalled again, with the SIGKILL that died with that kernel
+    // A Stop its last kernel signalled, on a run still going (adopt verified it is that run): signalled again, with the SIGKILL
+    // that died with that kernel.
+    if (cancelled && exitStatus(exitFile) === "") kill();
     tick();
   }
 
@@ -595,23 +599,24 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       const status = exitStatus(`${r.log}.exit`);
       // Killed by a signal (above 128) while no kernel followed it, e.g. a reboot: lost, like a run gone without a status.
       const ended = status !== "" && Number(status) >= 0 && Number(status) <= 128;
-      // A run stopped before its last kernel saw it end is followed to that end too: it ends cancelled, never lost (a retry).
-      const stopped = JSON.parse(r.why || "{}").cancelled === true;
-      if (ended || stopped || (status === "" && runAlive(r.pid, r.log))) {
+      // A run stopped before its last kernel saw it end (its Stop is on the row) ends cancelled, never lost (a retry).
+      const why = JSON.parse(r.why || "{}") as { cancelled?: boolean; by?: string };
+      const stopped = why.cancelled === true;
+      if (ended || (stopped && status !== "") || (status === "" && runAlive(r.pid, r.log))) {
         log("adopted a running job", { job: r.id, task: r.task, pid: r.pid });
         watch(r.id, adoptRestart(r));
         continue;
       }
       try {
         inTx(db, "job_lost", () => {
-          db.prepare("UPDATE jobs SET state = 'lost', exit = NULL, ended = ? WHERE id = ?").run(Date.now(), r.id);
-          jobFact(r, "job.ended", { state: "lost", exit: null, why: "no kernel followed it" });
+          db.prepare("UPDATE jobs SET state = ?, exit = NULL, ended = ? WHERE id = ?").run(stopped ? "cancelled" : "lost", Date.now(), r.id);
+          jobFact(r, "job.ended", stopped ? { state: "cancelled", exit: null, stopped_by: why.by ?? null, why: why.by ? `stopped by ${why.by}` : "stopped" } : { state: "lost", exit: null, why: "no kernel followed it" });
         });
       } catch (e) {
         log("lost job not recorded; the next kernel tries again", { job: r.id, task: r.task, err: (e as Error).message });
         continue;
       }
-      log("job lost while no kernel followed it", { job: r.id, task: r.task });
+      log(stopped ? "stopped job ended while no kernel followed it" : "job lost while no kernel followed it", { job: r.id, task: r.task });
       onEnd(r.id);
     }
   }

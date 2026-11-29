@@ -1170,7 +1170,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         }
       } finally { clearTimeout(timer); }
     };
-    const hungUp = new Error("the caller hung up");
+    const hungUp: Error & { free?: boolean } = new Error("the caller hung up");
     try {
       // A transient refusal (rate limit, "high demand" 502, a reset) is retried with backoff before any byte reaches the caller;
       // an answer that failed before any output (incomplete, nothing sent yet) once, when its error is transient.
@@ -1238,10 +1238,12 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
           await new Promise((r) => setTimeout(r, ms));
         }
         // Nor one who hung up during the wait: the failed attempt is settled (its own row, when it ran) and nothing more is sent.
-        if (res.destroyed) throw hungUp;
+        // An attempt that may have been billed settles as any failure does (its error rethrown); an answered refusal, or an in-band
+        // failure (its own row above), leaves this reservation free.
+        if (res.destroyed) { if (err) throw err; throw Object.assign(hungUp, { free: up.ok || !!failed }); }
       }
     } catch (e) {
-      if (e === hungUp) { settle("upstream_error", undefined, true); throw fail(503, "unavailable", "the caller hung up"); }
+      if (e === hungUp) { settle("upstream_error", undefined, hungUp.free); throw fail(503, "unavailable", "the caller hung up"); }
       // Refused before the request left (nothing reached OpenRouter): free. Any other failure may have been billed.
       settle("upstream_error", undefined, ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes(String(((e as Error).cause as { code?: string } | undefined)?.code)));
       throw fail(502, "upstream_error", `${a.id} unreachable (${(e as Error).message})`);
