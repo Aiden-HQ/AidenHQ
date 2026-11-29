@@ -112,7 +112,8 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => http.clo
 // Each routed message is acknowledged (one no channel took is in notify()'s own retry store by then); one this router never
 // acknowledges (it crashed, its answer was lost, notify() failed inside) the kernel hands over again.
 // Each message is acknowledged as soon as it is routed, so a slow later send can't let the batch's lease lapse and hand the earlier ones over again.
-const ack = (id: number) => kernel.ack([id]).catch((err) => log.warn({ err: String(err) }, "acknowledging a kernel owner message failed"));
+// Not awaited: a slow ack must not hold up the next message (an ack that never lands hands the message over again).
+const ack = (id: number) => void kernel.ack([id]).catch((err) => log.warn({ err: String(err) }, "acknowledging a kernel owner message failed"));
 const take = async () => {
   try {
     const taken = await kernel.take();
@@ -120,13 +121,13 @@ const take = async () => {
     for (const m of taken.messages) {
       // A connection line the old kernel queued for the digest (`batch`): acknowledged, never routed; the digest pulls what is broken now.
       if (m.batch === true) {
-        if (Number.isInteger(m.id)) await ack(m.id);
+        if (Number.isInteger(m.id)) ack(m.id);
         continue;
       }
       const r = await notify(d, { kind: (KINDS.includes(m.kind) ? m.kind : "alert") as Kind, text: String(m.text ?? ""), ...(m.task ? { task: String(m.task) } : {}), ...(m.dedupe_key ? { dedupe_key: String(m.dedupe_key) } : {}), ...(m.reply && Object.hasOwn(transportOf, m.reply.via) ? { relay: { via: m.reply.via as keyof typeof transportOf, agentName: String(m.reply.agent), issueId: String(m.reply.issue) } } : {}), ...(m.head ? { head: { agentName: String(m.head.agent), issueId: String(m.head.issue) } } : {}), ...(m.asker ? { asker: { id: String(m.asker.id), key: String(m.asker.key), roles: Array.isArray(m.asker.roles) ? m.asker.roles.map(String) : [] } } : {}), ...(m.card ? { card: { id: String(m.card.id), identifier: String(m.card.identifier), sentence: String(m.card.sentence), url: String(m.card.url) } } : {}) });
       if (!r.sent) log.warn({ kind: m.kind, reason: r.reason }, "an owner message reached nobody");
       // notify() threw inside (its bare "error"): not routed, so the kernel hands it over again.
-      if (Number.isInteger(m.id) && !(r.reason === "error" && !r.note)) await ack(m.id);
+      if (Number.isInteger(m.id) && !(r.reason === "error" && !r.note)) ack(m.id);
     }
   } catch (err) {
     log.warn({ err: String(err) }, "taking the kernel's owner messages failed");

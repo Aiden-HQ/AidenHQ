@@ -283,6 +283,7 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
         const cbId = (u as { callback_query?: { id?: string } }).callback_query?.id;
         if (cbId) await tg("answerCallbackQuery", { callback_query_id: cbId, ...(said ? { text: said } : {}) });
         store.setKv("tg_offset", String(u.update_id + 1));
+        for (const k of ["msg", "heard", "echoed"]) store.setKv(`${k}:${u.update_id}`, ""); // the retry cache (a voice transcript included) goes once the update is done
       }
     } catch (err) {
       // An update the kernel refuses for good (a deleted chat task, a removed agent) is skipped, or it blocks every later message.

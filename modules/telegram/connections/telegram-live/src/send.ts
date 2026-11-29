@@ -154,7 +154,7 @@ export function sender(d: {
       if (!td) return { ok: false, text: "Telegram isn't connected: set it up on the board (#/setup/telegram)" };
       const a = normalise(rec.args, String(rec.args?.agent ?? ""), rec.kind);
       const chatId = Number(a.chat_id);
-      if (d.excluded?.has(chatId)) return { ok: false, text: "This chat is excluded (telegram_exclude_chats)." };
+      if (d.excluded?.has(chatId) || (a.action === "forward" && d.excluded?.has(Number(a.from_chat_id)))) return { ok: false, text: "This chat is excluded (telegram_exclude_chats)." };
       const t = now();
 
       const recent = db.prepare(`SELECT at FROM send_log WHERE at > ? ORDER BY at`).all(t - HOUR_MS) as { at: number }[];
