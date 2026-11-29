@@ -160,7 +160,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
   /** In one of the owner's chat lists. TDLib also loads chats the owner is not in (a forward's origin, a link preview, a group
    * they were added to and removed from): those get no checkpoint and no chat row. */
   const member = (c: ChatState) => c.lists.length > 0;
-  /** A chat that left every list stops being reconciled; a message it still delivers seeds it again. */
+  /** A chat the owner can no longer read stops being reconciled; a message it still delivers seeds it again. */
   function forget(id: number) {
     q.dropCp.run(id);
     strikes.delete(id);
@@ -309,7 +309,6 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
         if (u._ === "updateChatRemovedFromList") {
           const gone = JSON.stringify((u as unknown as Td.updateChatRemovedFromList).chat_list);
           c.lists = c.lists.filter((l) => JSON.stringify(l) !== gone);
-          if (!member(c)) forget(c.id);
         }
         if (u._ === "updateChatLastMessage") {
           const last = (u as unknown as Td.updateChatLastMessage).last_message;
