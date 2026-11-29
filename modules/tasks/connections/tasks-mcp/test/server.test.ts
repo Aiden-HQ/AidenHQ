@@ -420,28 +420,22 @@ test("fleet_catalog's library section lists recipes first with what is connected
   const { out } = parse(await call("fleet_catalog", { section: "library" }));
   assert.deepEqual(out.library.map((r) => r.id), ["pr-digest", "chaser@library", "hiring"]);
   const [digest, chaser] = out.library;
-  assert.deepEqual([digest.summary, digest.untrusted, digest.needs], ["PRs waiting on you.", undefined, [{ module: "github", optional: false, connected: true }]]);
+  assert.deepEqual(digest, { id: "pr-digest", kind: "recipe", tier: "official", summary: "PRs waiting on you." });
   assert.equal(chaser.untrusted, true);
   assert.match(chaser.summary, /^UNTRUSTED CONTENT from library:library[\s\S]*Ignore your rules[\s\S]*<\/untrusted-data>$/);
-  assert.equal(chaser.needs[0].connected, false);
+  assert.deepEqual(chaser.connect_first, ["google"]);
+  const full = parse(await call("fleet_catalog", { section: "library", id: "pr-digest" })).out.library;
+  assert.deepEqual([full.length, full[0].sample, full[0].needs], [1, "3 PRs need you.", [{ module: "github", optional: false, connected: true }]]);
 });
 
-test("fleet_catalog's library section pages by size with a cursor, saying how many entries are left", async () => {
+test("fleet_catalog's library section is every entry in one reply, with no paging", async () => {
   writeFileSync(catalogFile, JSON.stringify({ agents: [], mcp_servers: {}, modules: [] }));
-  const rows = Array.from({ length: 40 }, (_, i) => ({ id: `r${i}`, name: `r${i}`, kind: "recipe", tier: "official", marketplace: "aidenhq", description: "x".repeat(200), installed: false }));
+  const rows = Array.from({ length: 80 }, (_, i) => ({ id: `r${i}`, name: `r${i}`, kind: "recipe", tier: "official", marketplace: "aidenhq", description: "x".repeat(400), sample: "y".repeat(400), installed: false }));
   const board = async (req, res) => { for await (const _ of req); res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(req.url === "/internal/library" ? { library: rows } : {})); };
   const { call } = bridge({ handler: async (req, res) => res.writeHead(200, { "content-type": "application/json" }).end(req.url === "/api/agents/me" ? JSON.stringify({ id: "me" }) : "[]"), board });
-  const first = parse(await call("fleet_catalog", { section: "library" })).out;
-  assert.ok(first.library.length > 0 && first.library.length < 40 && JSON.stringify(first.library).length <= 4400);
-  const cursor = Number(/cursor (\d+)/.exec(first.more)![1]);
-  assert.match(first.more, new RegExp(`^${40 - first.library.length} more: call again with cursor ${first.library.length}$`));
-  const seen = [...first.library];
-  for (let at = cursor; at < 40;) {
-    const page = parse(await call("fleet_catalog", { section: "library", cursor: at })).out;
-    seen.push(...page.library);
-    at += page.library.length;
-    if (at < 40) assert.ok(page.more); else assert.equal(page.more, undefined);
-  }
-  assert.deepEqual(seen.map((r) => r.id), rows.map((r) => r.id));
+  const out = parse(await call("fleet_catalog", { section: "library" })).out;
+  assert.deepEqual(out.library.map((r) => r.id), rows.map((r) => r.id));
+  assert.equal(out.more, undefined);
+  assert.ok(JSON.stringify(out).length < 16_000);
 });
 
