@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AccountsView } from "./Accounts";
 import { ModelProviderPage } from "./ModelProvider";
 import { SignInRequired, admin, api, type Session } from "./api";
 import { PoweredBy } from "./components";
 import { needsAttention, type ConnectionsData } from "./connections";
+import { VIEW_CHUNKS } from "./queries";
 import { useEvents } from "./events";
 import { PhoneApp } from "./PhoneApp";
 import { ConnectionsPage, RowsSkeleton } from "./SettingsConnections";
@@ -15,6 +16,9 @@ import "./settings.css";
 import { Banner, Button, Disclosure, FieldRow, LinkButton, Select, StatusDot, safeHref } from "./ui";
 import { Steps } from "./SetupFlow";
 import { clockOpts, clockText } from "./util";
+
+// Team > Modules' own panel, loaded with its chunk only when the page opens.
+const ModulesPanel = lazy(() => VIEW_CHUNKS.modules().then((m) => ({ default: m.ModulesPanel })));
 
 // Claude Desktop and claude.ai call from Anthropic's cloud, so they need a public https address: not a tailnet name (*.ts.net) or loopback.
 const cloudReachable = (origin: string) => { const u = new URL(origin); return u.protocol === "https:" && !u.hostname.endsWith(".ts.net"); };
@@ -168,6 +172,16 @@ function Pane({ cat, data, conns, session, onSignIn, can, checking, check }: { c
   if (cat === "accounts") return session ? <div className="st-embedded"><AccountsView session={session} onSignIn={onSignIn} /></div> : null;
   if (cat === "model") return <ModelProviderPage session={session} onSignIn={onSignIn} />;
   if (cat === "connections") return <ConnectionsPage conns={conns} can={can} refresh={checking} onRefresh={check} />;
+  if (cat === "modules")
+    return (
+      <div className="st-embedded">
+        <div className="mods page wide">
+          <Suspense fallback={<RowsSkeleton />}>
+            <ModulesPanel onSignIn={onSignIn} can={can} />
+          </Suspense>
+        </div>
+      </div>
+    );
   const title = CATEGORIES.find((c) => c.key === cat)!.name;
   if (!data)
     return (
@@ -336,8 +350,8 @@ function NotificationsPage({ rows, all, conns, installed, owner, onSignIn }: { r
   );
 }
 
-// Release updates (docs/design/release-updates.md): the release this server follows, the one available with what changed, and
-// Update now, which is the kernel's own page (an owner tap happens there, never on the board).
+// Release updates (docs/design/release-updates.md): the release this server runs, the one available with what changed, and
+// Update now or Re-apply, which are the kernel's own page (an owner tap happens there, never on the board).
 function UpdatesPage({ data }: { data: SettingsData }) {
   const u = data.updates;
   const when = (t: string | null) => (t ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", ...clockOpts() }) : "never");
@@ -348,10 +362,28 @@ function UpdatesPage({ data }: { data: SettingsData }) {
   const eff = u?.current ? u.current.kernel ?? u.current.product : undefined;
   const run: { name: string | null; product: string } | null = u?.running ?? (u?.current && eff ? { name: u.current.name, product: eff } : null);
   const differs = !!run && !!eff && run.product !== eff;
-  const runName = run?.name ?? `product ${run?.product.slice(0, 12)}`;
+  const pinned = u?.current && run?.name !== u.current.name ? u.current.name : "The pinned update";
+  // "Didn't install" only when the pin's own apply failed (a rollback also leaves it behind); its reason when that is a short
+  // sentence (an apply's outcome with its log is not).
+  // A re-apply records the pin by its commit, a release apply by its name. A failed main-commit move (or re-apply) is that
+  // commit's, never the release's: the release it moved from was installed, and what waits to be applied again is the commit.
+  const commit = u?.last && /^[0-9a-f]{40}$/.test(u.last.release) && u.current?.product === u.last.release ? u.last.release : null;
+  const failed = differs && u?.last?.outcome === "failed" && (commit !== null || u.last.release === u.current?.name);
+  const why = failed && u?.last?.why && !/[`*\n]|[0-9a-f]{9}/.test(u.last.why) ? u.last.why.replace(/\.$/, "") : null;
+  const state = failed ? "didn't install" : "isn't running here";
+  const target = commit ? `main commit ${commit.slice(0, 12)}` : pinned;
+  // A move recorded by its commit reads as that commit (no bare 40-character sha in a sentence).
+  const moved = u?.last ? (/^[0-9a-f]{40}$/.test(u.last.release) ? `main commit ${u.last.release.slice(0, 12)}` : u.last.release) : "";
+  const name = differs ? run?.name : (run?.name ?? u?.current?.name);
+  const sha = run?.product ?? i.product;
   return (
-    <Page title="Updates" sub={u ? differs ? `Running ${runName}; pinned ${u.current?.name}, checked ${when(u.checkedAt)}.` : `Release ${u.current?.name}, checked ${when(u.checkedAt)}.` : "This server's product is pinned by hand: a newer one is a change to instance.yaml's product: pin."}>
-      {u && a && (
+    <Page title="Updates" sub={u ? `Checked ${when(u.checkedAt)}.` : "This server's product is pinned by hand: a newer one is a change to instance.yaml's product: pin."}>
+      {differs && (
+        <Banner tone="warn" action={<LinkButton variant="primary" size="sm" href={`${admin.url}/updates`}>{target === "The pinned update" ? "Re-apply" : `Re-apply ${target}`}</LinkButton>}>
+          {target} {state}{why ? ` (${why})` : ""}. This server is still on {run?.name ?? "an earlier version"}.
+        </Banner>
+      )}
+      {u && a && !differs && (
         <Banner action={<LinkButton variant="primary" size="sm" href={`${admin.url}/updates`}>Update now</LinkButton>}>
           AidenHQ {a.name} is available.{" "}
           {u.auto ? `It installs tonight between ${clockText(2)} and ${clockText(5)} (${u.timezone ?? "UTC"}).` : "Auto-updates are off: install it when you're ready."}
@@ -369,9 +401,9 @@ function UpdatesPage({ data }: { data: SettingsData }) {
           </a>
         </div>
       )}
-      {u?.last && (
+      {u?.last && !differs && (
         <p className="st-note">
-          Last update: {u.last.release} {u.last.outcome === "installed" ? "installed" : `failed (${u.last.why ?? "see the apply log"}); this server went back to the release before it`}, {when(u.last.at)}.
+          Last update: {moved} {u.last.outcome === "installed" ? "installed" : "didn't install"}, {when(u.last.at)}.
         </p>
       )}
       <SettingsCard
@@ -379,9 +411,10 @@ function UpdatesPage({ data }: { data: SettingsData }) {
         all={data.settings}
         opts={{ auto_update: { sub: "New releases install by themselves overnight; turn it off to install when you choose.", labels: { on: "On", off: "Off" } } }}
         lead={
-          <FieldRow title="Version" help={u ? (u.error ? `Update check: ${u.error}` : differs ? `${runName} is running; ${u.current?.name} is pinned on main. Re-apply it from Update now.` : a ? `${u.current?.name} is running; ${a.name} is available.` : `${u.current?.name} is running, the newest release.`) : "Pinned by hand."}>
+          <FieldRow title="Version" help={!u ? "Pinned by hand." : u.error ? `Update check: ${u.error}` : differs ? `${target} ${state}.${a ? ` ${a.name} is available.` : ""}` : a ? `${a.name} is available.` : "Up to date."}>
             <span className="st-versions">
-              {i.product ? <code title={i.product}>{i.product.slice(0, 12)}</code> : <span className="muted">unknown</span>}
+              {name && <b>{name}</b>}
+              {sha ? <code title={sha}>{sha.slice(0, 12)}</code> : <span className="muted">unknown</span>}
               <span className="muted">last change {when(i.lastChangeAt)}</span>
             </span>
           </FieldRow>

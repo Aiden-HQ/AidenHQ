@@ -256,7 +256,7 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
       </div>
       )}
       <footer className="setup-foot">
-        <span className={flow.done ? "setup-ok-line" : "setup-hint"}>{flow.done ? `${flow.title} is set up.` : <>You can finish this later from <a href="#/settings">Settings</a>.</>}</span>
+        <span className={flow.done ? "setup-ok-line" : "setup-hint"}>{flow.done ? `${flow.title} is set up.` : <>You can finish this later in <a href="#/settings/modules">Settings → Modules</a>.</>}</span>
         {flow.done ? (
           <button className="btn primary" onClick={onDone}>
             Done

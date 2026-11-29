@@ -3,7 +3,7 @@
 // Neutral sample data only. Writes answer ok and change nothing (an answer to WOR-821 is refused 409, the "already answered" case). GET /__mock?welcome=1|0 starts or ends onboarding
 // (a fresh install: only Aiden on the team; hiring and onboarding's writes are kept in memory, a module change goes live in 5 s, a trial finds 4 tasks in 3 s,
 // none with ?empty=1); ?connected=1 marks every setup flow done; ?key=1 shows the recovery key screen first;
-// GET /__mock?empty=1 empties every list (empty states, Home's fresh install); ?nocal=1 drops Home's calendar block; ?quiet=1 is Home after the owner has looked (nothing needs him, nothing new); ?slow=<ms> delays every answer (loading states); ?search=keyword|down
+// GET /__mock?empty=1 empties every list (empty states, Home's fresh install); ?nocal=1 drops Home's calendar block; ?quiet=1 is Home after the owner has looked (nothing needs him, nothing new); ?updates=diverged shows a pin that didn't install; ?slow=<ms> delays every answer (loading states); ?search=keyword|down
 // answers task search with keyword hits only, or fails it (its degraded notes). ?email=<address> signs the mock owner in as it;
 // ?org=1 lists an organisation with its own Google app. The Google flow is a short sample of modules/google/module.yaml's `ways`. ?slack=none|signin|org|full|old sets the
 // Slack setup page's state (nothing yet, sign-in only, an organisation's sign-in, sign-in and bot, a bot app that predates the manifest).
@@ -446,7 +446,9 @@ const settingsData = () => ({
       { title: "Repeats: WOR-790", task: "WOR-790", summary: "Every 2 weeks on Friday 17:00", paused: true },
     ],
   }], choices: { heartbeatHours: [1, 4, 24], models: ["deepseek-flash", "gpt-luna"] }, approvals: { pending: 2 },
-  updates: { current: { name: "2026.11.19", product: "9c1496b" }, auto: true, timezone: "Asia/Dubai", checkedAt: ago(60), available: null, error: null, last: { release: "2026.11.19", outcome: "installed", at: ago(1300), by: "auto" } },
+  updates: homeMock.updates === "diverged"
+    ? { current: { name: "2026.11.29.4", product: "9f3c1a7e5b20d4c8a1f6e2b9d7c3a5e8f1b4d6c2" }, running: { name: null, product: "c71d08b4e92f3a6c5d1e8b7f2a4c9d0e6b3f5a17", generation: 412 }, auto: true, timezone: "Asia/Dubai", checkedAt: ago(60), available: null, error: null, last: { release: "2026.11.29.4", outcome: "failed", why: "the health check failed", at: ago(150), by: "auto-update" } }
+    : { current: { name: "2026.11.19", product: "9c1496b" }, running: { name: "2026.11.19", product: "9c1496b", generation: 410 }, auto: true, timezone: "Asia/Dubai", checkedAt: ago(60), available: null, error: null, last: { release: "2026.11.19", outcome: "installed", at: ago(1300), by: "auto" } },
 });
 
 const connections = () => ({
@@ -658,7 +660,7 @@ const REPORT = "# Repo review: acme/payments\n\n**Verdict:** concerns, at `4e1a9
 
 // Home (GET /api/home), as V3Home shows it. Snoozed rows leave the next read; `nocal` drops the calendar block.
 let lastBody: any = {};
-const homeMock = { snoozed: new Set<string>(), nocal: false, quiet: false, many: false };
+const homeMock = { snoozed: new Set<string>(), nocal: false, quiet: false, many: false, updates: "" };
 const fref = (key: string, state: "idle" | "working" | "needs" = "idle") => {
   const a = roster.find((r) => r.key === key)!;
   return { key, name: a.name, job: a.teammate?.job ?? "", face: a.teammate?.face ?? null, state };
@@ -901,6 +903,7 @@ createServer((req, res) => {
     if (url.searchParams.has("many")) homeMock.many = url.searchParams.get("many") === "1";
     if (url.searchParams.has("nocal")) homeMock.nocal = url.searchParams.get("nocal") === "1";
     if (url.searchParams.has("quiet")) homeMock.quiet = url.searchParams.get("quiet") === "1";
+    if (url.searchParams.has("updates")) homeMock.updates = url.searchParams.get("updates") ?? "";
     if (url.searchParams.has("qr")) mock.qr = url.searchParams.get("qr") ?? "missing";
     if (url.searchParams.has("reach")) mock.reach = url.searchParams.get("reach") ?? "full";
     if (url.searchParams.has("slack")) mock.slack = url.searchParams.get("slack") ?? "none";
