@@ -439,11 +439,18 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
         const f = flow(m[1]!);
         if (!f.app) throw new AccountError(404, "this module makes no app");
         // `own`: the owner's own app replaces the organisation's sign-in client (a bot beside it never does).
-        const parsed = z.object({ token: z.string().min(1).max(600), part: z.enum(["basic", "advanced"]), app_id: z.string().max(40).optional(), own: z.boolean().optional() }).strict().safeParse(body);
+        const parsed = z.object({ token: z.string().min(1).max(600), part: z.enum(["basic", "advanced"]), app_id: z.string().max(40).optional(), own: z.boolean().optional(), workspace: z.boolean().optional() }).strict().safeParse(body);
         if (!parsed.success) throw new AccountError(400, "a token and an option are required");
         if (!new RegExp(f.app.pattern).test(parsed.data.token.trim())) throw new AccountError(400, `That doesn't look like an ${f.app.label}.`);
         const { own, ...sent } = parsed.data;
         const r = await appCall(f, { ...sent, token: sent.token.trim() });
+        // `workspace`: an app for one more workspace of the same service. Its public client goes back to be signed in with; nothing
+        // is saved (the flow's own value is the first workspace's), and the token was used once.
+        if (sent.workspace) {
+          const pattern = f.fields?.[0]?.pattern;
+          if (typeof r.client_id !== "string" || !pattern || !new RegExp(pattern).test(r.client_id)) throw new AccountError(502, `${f.module} didn't return the new app's client`);
+          return { client_id: r.client_id, saved: [] as string[] };
+        }
         // Only the basic flow's fields: a new app's public client. Never a token of the advanced part, whatever the module says.
         const fields = f.fields ?? [];
         const supplied = new Set(own ? [] : (d.orgSecrets?.(f.module) ?? []));

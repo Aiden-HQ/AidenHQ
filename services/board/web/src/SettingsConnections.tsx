@@ -7,6 +7,7 @@ import { OrganisationPicker } from "./Organisation";
 import { STATUS_LABEL, connectionStatus, displayName, sourceStatus, type ConnectionRow, type ConnectionsData, type Status, type Verdict } from "./connections";
 import { Group, Page, Row } from "./settings-ui";
 import { SetupButton } from "./SetupButton";
+import { SignInAccounts } from "./SignInAccounts";
 import { SignInLines, linesNeeding } from "./SignInLines";
 import { Banner, Button, Dialog, LinkButton, Section, StatusDot, Tile, TileGrid, type StatusTone } from "./ui";
 import { clockOpts } from "./util";
@@ -41,7 +42,7 @@ export function ConnectionsPage({ conns, can, refresh, onRefresh }: { conns: Con
   const tiles = (list: typeof rows) => (
     <TileGrid>
       {list.map(({ r, v }) => (
-        <ConnectionTile key={r.name} r={r} v={v} can={can} connect={target === r.name ? { error: q.get("error"), account: q.get("account"), redo: redoOf(q) } : undefined} onAsked={clear} />
+        <ConnectionTile key={r.name} r={r} v={v} can={can} connect={target === r.name ? { error: q.get("error"), account: q.get("account"), clientId: q.get("client_id"), redo: redoOf(q) } : undefined} onAsked={clear} onRefresh={onRefresh} />
       ))}
     </TileGrid>
   );
@@ -84,7 +85,7 @@ export function ConnectionsPage({ conns, can, refresh, onRefresh }: { conns: Con
 }
 
 /** One connection: a tile with its state and its one action (Connect, Reconnect, Set up); everything else in its dialog. */
-function ConnectionTile({ r, v, can, connect: asked, onAsked }: { r: ConnectionRow; v: Verdict; can: Can; connect?: { error: string | null; account?: string | null; redo?: Redo | null }; onAsked: () => void }) {
+function ConnectionTile({ r, v, can, connect: asked, onAsked, onRefresh }: { r: ConnectionRow; v: Verdict; can: Can; connect?: { error: string | null; account?: string | null; clientId?: string | null; redo?: Redo | null }; onAsked: () => void; onRefresh: () => void }) {
   const [open, setOpen] = useState(false);
   const c = { id: r.signIn?.id ?? r.name, label: displayName(r.name), signIn: r.signIn };
   // A module sign-in connects in one click (Connect.tsx); Google's own Connect is a link; one that needs its client made first
@@ -126,8 +127,9 @@ function ConnectionTile({ r, v, can, connect: asked, onAsked }: { r: ConnectionR
       >
         {v.reason}
       </Tile>
-      {asked && (r.google ? <GoogleConnect account={asked.account} error={asked.error} redo={asked.redo} onClose={onAsked} /> : <ConnectDialog c={c} error={asked.error} onClose={onAsked} />)}
-      <Dialog open={open} onClose={() => setOpen(false)} title={displayName(r.name)} wide actions={connect ?? again}>
+      {asked && (r.google ? <GoogleConnect account={asked.account} error={asked.error} redo={asked.redo} onClose={onAsked} /> : <ConnectDialog c={{ ...c, params: { ...(asked.account ? { account: asked.account } : {}), ...(asked.clientId ? { client_id: asked.clientId } : {}) } }} error={asked.error} onClose={onAsked} />)}
+      {/* A sign-in that lists its accounts acts on each one in its row: no footer action that leaves the account unsaid. */}
+      <Dialog open={open} onClose={() => setOpen(false)} title={displayName(r.name)} wide actions={r.signIn?.accounts?.length ? undefined : connect ?? again}>
         <div className="st-conn">
           <p className="st-conn-state">
             {status} <span>{v.reason}</span>
@@ -135,6 +137,7 @@ function ConnectionTile({ r, v, can, connect: asked, onAsked }: { r: ConnectionR
           {v.hint && <p className="st-hint">{v.hint}</p>}
           <SignInLines c={c} can={can.signIn} />
           {r.signIn?.state === "ok" && <TestSignIn id={r.signIn.id ?? r.name} />}
+          {r.signIn && <SignInAccounts c={c} s={r.signIn} can={can.signIn} onChanged={onRefresh} />}
           {r.signIn?.state === "ok" && r.signIn.disconnect && can.signIn && <DisconnectSignIn id={r.signIn.id ?? r.name} label={displayName(r.name)} />}
           {r.google?.accounts.some((a) => a.state === "ok") && <TestSignIn id={r.name} google />}
           {!connect && r.setup && v.status === "not_configured" && <p className="st-hint">{r.setup}</p>}

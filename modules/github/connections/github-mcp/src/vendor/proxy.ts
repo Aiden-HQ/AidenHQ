@@ -56,6 +56,11 @@ export interface Hooks {
   health?(): string | undefined;
   /** More of the sign-in's state for the board (GitHub: scopes, per-org problems, the rate limit), merged into /auth/status. */
   status?(): Record<string, unknown>;
+  /**
+   * Serves a call itself instead of this proxy's own session (Slack: one session per workspace, each its own proxy). Admission is
+   * done by then (bearer, caller, deny); the hook applies the read rule (`readOnly`) and answers every failure as a result.
+   */
+  call?(name: string, args: Record<string, unknown>, readOnly: boolean): Promise<CallToolResult>;
 }
 
 export interface ProxyOptions {
@@ -92,8 +97,17 @@ export interface ProxyOptions {
 }
 
 export type VendorProxy = HttpServer & {
-  /** One tool call from this service's own code (a warehouse sync, an executor), through the same sign-in and hooks. */
-  call(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
+  /** One tool call from this service's own code (a warehouse sync, an executor), through the same sign-in and hooks; `readOnly`: the read endpoint's rule. */
+  call(name: string, args: Record<string, unknown>, readOnly?: boolean): Promise<CallToolResult>;
+  /** A new sign-in saved elsewhere (another proxy's Connect): the session opened with the old one is retired. */
+  signedIn(): Promise<void>;
+  /** The tools this proxy's current session advertises (the connection's view applied); undefined when it couldn't list them. */
+  list(): Promise<Tool[] | undefined>;
+  /**
+   * Drops the session without opening another: the sign-out whose grant is already gone, or a check that failed, so the next call
+   * (or Connect) opens a session from the sign-in that is there now. Nothing waits on an upstream handshake.
+   */
+  forget(): void;
 };
 
 // The upstream refused the token: refresh once and retry. A refresh that failed (AuthError) already marked what it meant
@@ -197,6 +211,14 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
   function retire(old: Upstream): void {
     old.retired = true;
     if (old.active === 0) void old.client.close().catch(() => undefined);
+  }
+
+  /** The session only: invalidated and retired, nothing connecting in its place (the sign-in is gone, or a check just failed). */
+  function drop(): void {
+    generation += 1;
+    const old = upstream;
+    upstream = undefined;
+    if (old) retire(old);
   }
 
   /**
@@ -374,6 +396,7 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
 
   async function call(name: string, args: Record<string, unknown>, readOnly = false): Promise<CallToolResult> {
     if (denied(name)) throw new Error(`${name} is not available through AidenHQ`);
+    if (hooks.call) return hooks.call(name, args, readOnly);
     return withUpstream(async (u) => {
       const tool = u.tools.find((t) => t.name === name);
       // Only what the upstream lists: its schema is what the hooks pin arguments against.
@@ -413,7 +436,8 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
       try {
         // Upstream answered through the owner's sign-in: a success says so, and clears a down state in the kernel (needs.ts).
         const result = await call(name, req.params.arguments ?? {}, readOnly);
-        return result.isError ? result : signedIn(result);
+        // A connection that serves its calls itself (`hooks.call`) marks what its sign-ins served, and what they didn't.
+        return result.isError || hooks.call ? result : signedIn(result);
       } catch (err) {
         log.warn({ tool: name, err: String(err).slice(0, 300) }, `${o.name} tool failed`);
         // A refused sign-in (marked expired) needs the owner; a vendor 5xx on refresh leaves it unknown and stays a plain error.
@@ -456,7 +480,11 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
       // A sign-in the vendor refused is marked expired by the refresh path; a 401 it still refuses is the same answer. An AuthError
       // from the token endpoint (a 5xx, a timeout) leaves the grant untouched, so it is the vendor's outage, not the owner's sign-in.
       const expired = auth.status().state === "expired";
-      const refused = !expired && !(err instanceof AuthError) && isAuthFailure(err) && (await auth.refused?.() ?? true);
+      const authFailure = !expired && !(err instanceof AuthError) && isAuthFailure(err);
+      const refused = authFailure && (await auth.refused?.() ?? true);
+      // A session this proxy itself had, that the upstream no longer accepts, is not moved to the next sign-in: retired here, so
+      // the next check (when a bind changes the primary) opens one from the sign-in that is there now.
+      if (authFailure && upstream) drop();
       return expired || refused ? { ok: false, message: `${o.name} no longer accepts the sign-in.`, fix: "Reconnect" } : { ok: false, message: `${o.name} didn't answer: ${String((err as Error).message).slice(0, 200)}` };
     }
   }
@@ -486,11 +514,24 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
         });
         return sendJson(res, 200, started);
       }
-      if (path === "/auth/scopes" && req.method === "GET") return sendJson(res, 200, await flow.scopes());
+      if (path === "/auth/scopes" && req.method === "GET") {
+        const q = new URL(req.url ?? "/", "http://x").searchParams;
+        const target = { account: q.get("account")?.slice(0, 200) || undefined, client_id: q.get("client_id")?.slice(0, 200) || undefined };
+        return sendJson(res, 200, await flow.scopes(target.account || target.client_id ? target : undefined));
+      }
       if (req.method !== "POST") return sendJson(res, 405, { error: "method not allowed" });
       if (path === "/auth/start") {
-        const { redirect_uri, scopes } = z.object({ redirect_uri: z.string().max(200), scopes: z.array(z.string().max(200)).max(200).optional() }).parse(await readJson(req));
-        return sendJson(res, 200, await flow.start(redirect_uri, scopes));
+        const { redirect_uri, scopes, account, client_id } = z.object({ redirect_uri: z.string().max(200), scopes: z.array(z.string().max(200)).max(200).optional(), account: z.string().max(200).optional(), client_id: z.string().max(200).optional() }).parse(await readJson(req));
+        return sendJson(res, 200, await flow.start(redirect_uri, scopes, account || client_id ? { account, client_id } : undefined));
+      }
+      // One account signed out, on a connection with several (the board's per-account Disconnect).
+      if (path === "/auth/disconnect" && auth.disconnect) {
+        const { account } = z.object({ account: z.string().max(200).optional() }).parse((await readJson(req)) ?? {});
+        await auth.disconnect(account);
+        // Its session is retired with the sign-in gone (nothing can reconnect it), and the answer never waits on the primary:
+        // a disconnect of one workspace must not outlast the board's 20 s on an unrelated workspace's handshake.
+        drop();
+        return sendJson(res, 200, { ok: true });
       }
       if (path === "/auth/finish") {
         const { state, code } = z.object({ state: z.string().max(200), code: z.string().max(4096) }).parse(await readJson(req));
@@ -551,5 +592,16 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
       if (!res.headersSent) res.writeHead(500).end();
     }
   });
-  return Object.assign(http, { call });
+  // The current session's tools as agents see them, opened (or refreshed) like any call; undefined when it couldn't list them.
+  async function listTools(): Promise<Tool[] | undefined> {
+    if (!o.upstream || !auth.signedIn()) return [];
+    try {
+      return await withUpstream(async (u) => shown(u.tools, false));
+    } catch (err) {
+      log.warn({ err: String(err).slice(0, 300) }, `listing ${o.name} tools failed`);
+      return undefined;
+    }
+  }
+
+  return Object.assign(http, { call, signedIn: () => reset(false, true).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "connecting after sign-in failed")), forget: drop, list: listTools });
 }

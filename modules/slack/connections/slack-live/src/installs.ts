@@ -1,5 +1,5 @@
-// One installation record per Slack app, in this module's store (`inst:<app id>`): the instance's own app and every dedicated agent
-// app. It joins what the two flows each learn: apps.ts (the app was made or updated, from which manifest) and reach.ts (its token
+// One installation record per Slack app, in this module's store (`inst:<app id>`): the instance's own app, every dedicated agent
+// app and every sign-in app made for another Slack workspace. It joins what the two flows each learn: apps.ts (the app was made or updated, from which manifest) and reach.ts (its token
 // pair was checked: which workspace, which bot user). The board's list and the socket workers are both derived from these records.
 import type { Store } from "./store.js";
 
@@ -8,6 +8,8 @@ export type Install = {
   at: number;
   /** Absent for the instance's own app; the agent key for a dedicated app. */
   agent?: string;
+  /** A sign-in app made for another Slack workspace (apps.ts workspaceApp): never the instance's own. */
+  workspace?: true;
   part?: string;
   /** The manifest hash it was made or updated from (apps.ts). */
   hash?: string;
@@ -33,8 +35,8 @@ export const installs = (store: Store) => {
       return next;
     },
     del: (id: string) => store.delKv(`inst:${id}`),
-    /** The instance's own app: the newest record without an agent. */
-    instance: (): Install | undefined => all().filter((i) => !i.agent).sort((a, b) => b.at - a.at)[0],
+    /** The instance's own app: the newest record that is neither an agent's nor another workspace's. */
+    instance: (): Install | undefined => all().filter((i) => !i.agent && !i.workspace).sort((a, b) => b.at - a.at)[0],
     ofAgent: (agent: string): Install | undefined => all().filter((i) => i.agent === agent).sort((a, b) => b.at - a.at)[0],
   };
 };

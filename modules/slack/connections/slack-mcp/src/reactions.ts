@@ -6,7 +6,6 @@
 // `reactions.list` with the sign-in's own user token is exactly the set `hasmy::<emoji>:` names, so this module plans
 // that call, scans every page and answers in the search tool's result shape. Anything it cannot answer is an explicit
 // error that says the set is unknown, never an empty successful page a caller could read as "no matches".
-import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { CallToolRequestSchema, JSONRPCRequestSchema, SUPPORTED_PROTOCOL_VERSIONS, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -147,26 +146,22 @@ export function planReactionSearch(name: string, args: Record<string, unknown>):
   return { kind: "mine", emoji: match[2]!, filter: only, publicOnly, ...(limit ? { limit } : {}), ...(cursor ? { cursor } : {}) };
 }
 
-/** The signed-in user's id from the OAuth flow's token.json; undefined when it isn't there (an old or absent sign-in). */
-export function readUserId(file: string): string | undefined {
-  try {
-    if (!existsSync(file)) return undefined;
-    const t = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
-    return typeof t.user_id === "string" && t.user_id ? t.user_id : undefined;
-  } catch {
-    return undefined;
-  }
-}
+/** A workspace's stored sign-in, as the reaction path reads it: whose it is and what it granted. */
+export type StoredSignIn = { user_id?: unknown; scope?: unknown } | undefined;
 
-/** The scopes the sign-in granted (token.json's `scope`), so a reaction read never exceeds what the search tool may see. */
-export function readScopes(file: string): Set<string> | undefined {
-  try {
-    const t = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
-    if (typeof t.scope !== "string") return undefined;
-    return new Set(t.scope.split(/[,\s]+/).filter(Boolean));
-  } catch {
-    return undefined;
-  }
+/** The signed-in user's id; undefined when the sign-in doesn't have it. */
+export const userIdOf = (t: StoredSignIn): string | undefined => (typeof t?.user_id === "string" && t.user_id ? t.user_id : undefined);
+
+/** The scopes the sign-in granted, so a reaction read never exceeds what the search tool may see. */
+export const scopesOf = (t: StoredSignIn): Set<string> | undefined => (typeof t?.scope === "string" ? new Set(t.scope.split(/[,\s]+/).filter(Boolean)) : undefined);
+
+/** One workspace's sign-in for a reaction search: its stored token, its request headers (refreshed like any call) and its state. */
+export interface ReactionSignIn {
+  token: StoredSignIn;
+  /** The sign-in's request headers (src/vendor/oauth.ts `headers()`), so an expiring token is refreshed like any other call. */
+  headers: () => Promise<Record<string, string>>;
+  /** The sign-in's state, as the proxy reads it: a transient refresh failure is not the owner's to fix. */
+  state: string;
 }
 
 /** A `conversations.info` channel as the kind its search scope names; undefined when Slack's flags don't say. */
@@ -576,17 +571,16 @@ function peekJson(req: IncomingMessage, limit: number): Promise<Peeked> {
 }
 
 export interface InterceptOptions {
-  /** token.json: the sign-in's user id (the token comes from `headers`, which refreshes it). */
-  tokenFile: string;
-  /** The sign-in's request headers (src/vendor/oauth.ts `headers()`), so an expiring token is refreshed like any other call. */
-  headers: () => Promise<Record<string, string>>;
-  /** The sign-in's state, as the proxy reads it: a transient refresh failure is not the owner's to fix. */
-  authState: () => string;
+  /** The sign-in of the workspace a call names (`workspace`; none: the primary). Undefined: no such workspace is connected. */
+  signIn: (workspace: string | undefined) => ReactionSignIn | undefined;
+  /** Whether several workspaces are connected: a reaction search then names the one it is for. */
+  several?: () => boolean;
   /**
-   * Whether the proxy admits `name` on the endpoint the call came to (`readOnly`): the same rule the proxy applies there,
-   * asked of the proxy itself, so the reaction path can't answer where the proxy would refuse.
+   * Whether the proxy admits `name` on the endpoint the call came to (`readOnly`) for the workspace the call is for: the same rule
+   * the proxy applies there, asked of that workspace's own session, so a healthy workspace is never refused because another
+   * workspace's sign-in failed. Undefined: the session couldn't say (a retry).
    */
-  served?: (readOnly: boolean, name: string) => Promise<{ served: boolean; confirmed: boolean }>;
+  served?: (readOnly: boolean, name: string, workspace: string | undefined) => Promise<{ served: boolean; confirmed: boolean } | undefined>;
   /** The kernel's bearer on /mcp. */
   serviceKey?: string;
   /** The kernel's read bearer on /mcp/read. */
@@ -644,8 +638,11 @@ export async function interceptReactionSearch(req: IncomingMessage, res: ServerR
   const essence = String(req.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
   if (essence !== "application/json") return false;
   const name = nameOf(message);
-  const plan = planReactionSearch(name, argsOf(message));
+  // The workspace is this module's own argument (src/workspaces.ts), never part of the search.
+  const { workspace, ...args } = argsOf(message);
+  const plan = planReactionSearch(name, args);
   if (plan.kind === "pass") return false;
+  const signIn = o.signIn(typeof workspace === "string" && workspace ? workspace : undefined);
 
   // The proxy's own admission, in its order: nothing is answered before the caller is the kernel's and the tool is one
   // the proxy itself would serve (on /mcp, the upstream's advertised catalog; on /mcp/read, its read rule).
@@ -659,12 +656,15 @@ export async function interceptReactionSearch(req: IncomingMessage, res: ServerR
       return true;
     }
   }
-  const admission = o.served ? await o.served(readOnly, name).catch(() => ({ served: false, confirmed: false })) : { served: true, confirmed: true };
+  // reactions.list reads one workspace: with several, an answer for the primary alone would pass for "none" in the others.
+  if (!workspace && o.several?.()) return (send(res, 200, answer(message.id, reactionError("workspace_required", "Several Slack workspaces are connected: a reaction search reads one, so call it once per workspace with `workspace` (a team id)."))), true);
+  if (!signIn && workspace) return (send(res, 200, answer(message.id, reactionError("refused", `No connected Slack workspace is ${String(workspace)}.`))), true);
+  const admission = o.served ? (await o.served(readOnly, name, typeof workspace === "string" && workspace ? workspace : undefined).catch(() => undefined)) ?? { served: false, confirmed: false } : { served: true, confirmed: true };
   if (!admission.served) {
     // Signed out (no token, or one Slack refused), the proxy lists nothing: that is a sign-in to fix, not a tool that
     // isn't served. An `unknown` state is not that: it means the state couldn't be read right now, so it falls through
     // to the retryable admission error rather than telling the owner to reconnect over a transient problem.
-    const state = o.authState();
+    const state = signIn?.state ?? "missing";
     if (state === "missing" || state === "expired" || state === "none") return (send(res, 200, answer(message.id, needsOwner({ cause: "not_connected", detail: "The reaction set is unknown: Slack isn't signed in, so reactions.list can't be read." }))), true);
     // A probe that couldn't answer says nothing about the tool: that is a retry, not a policy refusal.
     if (!admission.confirmed) {
@@ -678,7 +678,8 @@ export async function interceptReactionSearch(req: IncomingMessage, res: ServerR
     return true;
   }
 
-  send(res, 200, answer(message.id, await serveReaction(name, plan, readOnly, o)));
+  if (!signIn) return (send(res, 200, answer(message.id, needsOwner({ cause: "not_connected", detail: "The reaction set is unknown: Slack isn't signed in, so reactions.list can't be read." }))), true);
+  send(res, 200, answer(message.id, await serveReaction(name, plan, signIn, o)));
   return true;
 }
 
@@ -686,28 +687,28 @@ const nameOf = (m: Record<string, any>): string => (typeof m.params?.name === "s
 const argsOf = (m: Record<string, any>): Record<string, unknown> => (m.params?.arguments && typeof m.params.arguments === "object" && !Array.isArray(m.params.arguments) ? (m.params.arguments as Record<string, unknown>) : {});
 
 /** One reaction search as a tool result: the set, or the explicit error that says it is unknown. */
-async function serveReaction(name: string, plan: Exclude<ReactionPlan, { kind: "pass" }>, readOnly: boolean, o: InterceptOptions): Promise<CallToolResult> {
+async function serveReaction(name: string, plan: Exclude<ReactionPlan, { kind: "pass" }>, signIn: ReactionSignIn, o: InterceptOptions): Promise<CallToolResult> {
   if (plan.kind === "unsupported") {
     o.log?.({ tool: name, filter: plan.filter }, "refused a reaction search reactions.list cannot compute");
     return reactionError("unsupported_reaction_filter", `The reaction set is unknown: ${plan.reason}.`, { filter: plan.filter });
   }
   // Only the owner can fix a sign-in: the same needs_owner answer every other call gives, so the kernel routes it.
   const need = (detail: string): CallToolResult => needsOwner({ cause: "not_connected", detail });
-  const userId = readUserId(o.tokenFile);
+  const userId = userIdOf(signIn.token);
   if (!userId) return need("The reaction set is unknown: Slack's sign-in has no stored user id, so reactions.list can't be read.");
   let authorization: string | undefined;
   try {
-    authorization = (await o.headers()).authorization;
+    authorization = (await signIn.headers()).authorization;
   } catch (err) {
     // The proxy's own rule: only an expired sign-in is the owner's; a vendor hiccup on refresh stays a plain error.
     const detail = `The reaction set is unknown: Slack's sign-in couldn't be read (${String((err as Error).message).slice(0, 200)}).`;
-    return o.authState() === "expired" ? need(detail) : reactionError("reactions_list_failed", detail, { filter: plan.filter });
+    return signIn.state === "expired" ? need(detail) : reactionError("reactions_list_failed", detail, { filter: plan.filter });
   }
   if (!authorization) return need("The reaction set is unknown: Slack's sign-in has no user token.");
   // The tool's own scope split: a public-only search shows public channels (and needs search:read.public); the
   // all-channels one shows only the kinds the sign-in granted a search scope for. Without the stored scopes there is no
   // honest answer.
-  const scopes = readScopes(o.tokenFile);
+  const scopes = scopesOf(signIn.token);
   if (!scopes) return reactionError("scopes_unknown", "The reaction set is unknown: the sign-in's granted scopes couldn't be read (Reconnect on the board).", { filter: plan.filter });
   if (plan.publicOnly && !scopes.has(SEARCH_SCOPE.public)) {
     return reactionError("scope", "The reaction set is unknown: the sign-in has no search:read.public scope, so public search isn't granted (Reconnect on the board and allow it).", { filter: plan.filter });

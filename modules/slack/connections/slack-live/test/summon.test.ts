@@ -72,19 +72,19 @@ describe("gap sync", () => {
     const sent: any[] = [];
     let down = true;
     const forward = async (e: unknown) => { if (down) throw new Error("POST /v1/events -> 503"); sent.push(e); };
-    await gapSync(store, api, 200_000, undefined, undefined, forward, OWNER, queue); // the baseline
+    await gapSync(store, api, { team: "T1", domain: "acme" }, 200_000, undefined, undefined, forward, OWNER, queue); // the baseline
     history.push({ ts: "150.0", text: "ok, cc Aria", user: OWNER });
-    await gapSync(store, api, 260_000, undefined, undefined, forward, OWNER, queue); // the kernel is down
+    await gapSync(store, api, { team: "T1", domain: "acme" }, 260_000, undefined, undefined, forward, OWNER, queue); // the kernel is down
     expect(sent).toEqual([]);
     down = false;
-    await gapSync(store, api, 320_000, undefined, undefined, forward, OWNER, queue);
+    await gapSync(store, api, { team: "T1", domain: "acme" }, 320_000, undefined, undefined, forward, OWNER, queue);
     expect(sent).toEqual([expect.objectContaining({ id: "C1:150.0", from_owner: true, thread: "150.0", text: "ok, cc Aria" })]);
-    await gapSync(store, api, 380_000, undefined, undefined, forward, OWNER, queue);
+    await gapSync(store, api, { team: "T1", domain: "acme" }, 380_000, undefined, undefined, forward, OWNER, queue);
     expect(sent).toHaveLength(1); // delivered once
     // A message older than the cutoff by its own timestamp is never replayed, first time or retry.
     history.push({ ts: "1000.0", text: "cc Aria", user: OWNER });
     clock.t = 1000_000 + 7 * 3_600_000;
-    await gapSync(store, api, clock.t, undefined, undefined, forward, OWNER, queue);
+    await gapSync(store, api, { team: "T1", domain: "acme" }, clock.t, undefined, undefined, forward, OWNER, queue);
     expect(sent).toHaveLength(1);
   });
 });

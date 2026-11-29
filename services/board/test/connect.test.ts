@@ -29,6 +29,22 @@ const proxy = (offer: boolean, configured = true) =>
     if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=s" });
     return Response.json({}, { status: 404 });
   }) as typeof fetch);
+// A sign-in with several accounts: Connect passes the account or the app's client on, and a refused return says the sign-in's own sentence.
+const multi = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL, init?: RequestInit) => {
+  const path = new URL(String(u)).pathname;
+  seen.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+  if (path === "/auth/status") return Response.json({ state: "ok", configured: true, since: "2026-11-18T00:00:00Z", blocked: "Acme's admin must approve the app first.", accounts: [{ id: "T1", label: "One", state: "ok", primary: true }] });
+  if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=s" });
+  return Response.json({}, { status: 404 });
+}) as typeof fetch);
+// A sign-in whose app offers reads and writes, in an instance whose organisation app is read-only for this module: the read-only
+// filter follows the app in place for the primary, never a workspace signing in with its own app.
+const scopes = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL) => {
+  const path = new URL(String(u)).pathname;
+  if (path === "/auth/status") return Response.json({ state: "missing", configured: true, since: "2026-11-18T00:00:00Z", accounts: [{ id: "T1", label: "One", state: "ok", primary: true, scope: "read:things write:things" }, { id: "T2", label: "Two", state: "ok" }] });
+  if (path === "/auth/scopes") return Response.json({ supported: ["read:things", "write:things"], recommended: ["read:things"] });
+  return Response.json({}, { status: 404 });
+}) as typeof fetch);
 const signIn = (id: string, auth: McpAuth, fields: { secret: string; label: string; pattern: string }[] = []) => ({ id, label: "Acme", connect: `/${id}/connect`, callback: `/${id}/callback`, missing: "m", stopped: "s", fields, auth });
 const kernelOk: string[] = [];
 const records = { ...fakeRecords(), connectionOk: async (m: string) => void kernelOk.push(m) };
@@ -39,7 +55,8 @@ const app = createApp({
   log: pino({ level: "silent" }),
   staticDir: "/nonexistent",
   timezone: "UTC",
-  signIns: [signIn("acme", proxy(true)), signIn("plain", proxy(false)), signIn("site", proxy(false, false), [{ secret: "site_url", label: "Site address", pattern: "^https://.+$" }])],
+  signIns: [signIn("acme", proxy(true)), signIn("plain", proxy(false)), signIn("multi", multi), signIn("scope", scopes), signIn("site", proxy(false, false), [{ secret: "site_url", label: "Site address", pattern: "^https://.+$" }])],
+  organisations: [{ id: "acmeorg", name: "Acme", domains: ["acme.example.com"], clients: [{ module: "acme", secret: "acme_client_id", value: "1234.5678" }, { module: "scope", secret: "scope_client_id", value: "2222.3333" }], read_only: ["scope"] }],
   session: () => ({ accountId: "owner", role: "admin" as const }),
   allowedHosts: ["localhost:3121", "board.example.ts.net"],
   mode: "lan",
@@ -100,6 +117,36 @@ it("sends a failed sign-in back to its Connect dialog, the reason in the address
   expect(new URLSearchParams(denied.location!.split("?")[1]).get("error")).toBe("Couldn't connect Acme: Acme didn't grant access: access was declined on the sign-in page; press Connect and choose Allow");
 });
 
+it("applies an organisation app's read-only limits to the app a sign-in targets, not to a workspace's own app", async () => {
+  // Nothing chosen: the organisation's read-only app for this module isn't in place, so the whole offer stands.
+  expect(JSON.parse((await get("/api/sign-ins/scope")).body).scopes).toEqual({ supported: ["read:things", "write:things"], recommended: ["read:things"] });
+  // With its read-only app in place, the primary sign-in offers reads only; a workspace signing in with its own app still offers both.
+  const orgStore = new Store(":memory:");
+  orgStore.setMeta("organisation_client:scope", "acmeorg");
+  orgStore.setMeta("organisation", "acmeorg");
+  const org = createApp({
+    records, paperclip: {} as Paperclip, store: orgStore, log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC",
+    signIns: [signIn("scope", scopes)], session: () => ({ accountId: "owner", role: "admin" as const }), allowedHosts: ["localhost:3121"], mode: "lan",
+    organisations: [{ id: "acmeorg", name: "Acme", domains: [], clients: [], read_only: ["scope"] }],
+    setupFlows: { flows: [{ module: "scope", title: "Acme", signin: "scope" } as never] },
+  });
+  await new Promise<void>((r) => org.listen(0, "127.0.0.1", r));
+  const port = (org.address() as AddressInfo).port;
+  const view = (path: string) => new Promise<string>((resolve, reject) => {
+    request(`http://127.0.0.1:${port}${path}`, { headers: { host: "localhost:3121" } }, (res) => { let b = ""; res.on("data", (c) => (b += c)); res.on("end", () => resolve(b)); }).on("error", reject).end();
+  });
+  try {
+    // Reads only: nothing to choose, so no picker (the writes were dropped from the offer).
+    expect(JSON.parse(await view("/api/sign-ins/scope")).scopes).toBeNull();
+    // A workspace with its own app: its app governs its scopes, so the write is offered.
+    expect(JSON.parse(await view("/api/sign-ins/scope?account=T2")).scopes).toEqual({ supported: ["read:things", "write:things"], recommended: ["read:things"] });
+    // The primary account is the organisation app's own sign-in: its read-only limit still holds when it is reconnected by name.
+    expect(JSON.parse(await view("/api/sign-ins/scope?account=T1")).scopes).toBeNull();
+  } finally {
+    void org.close();
+  }
+});
+
 it("offers the scopes a signed-in connection already grants, so the picker opens on them", async () => {
   signedIn = true;
   const view = JSON.parse((await get("/api/sign-ins/acme")).body);
@@ -152,4 +199,15 @@ it("a finished sign-in tells the kernel once", async () => {
   kernelOk.length = 0;
   await post("/api/sign-ins/plain/finish", { url: "http://localhost:3121/plain/callback?state=s&code=c0de" });
   expect(kernelOk).toEqual(["plain"]);
+});
+
+it("passes the account or app to the proxy, and words a refused return with the sign-in's own sentence", async () => {
+  expect(await get("/multi/connect?account=T1&client_id=123456.789012", "board.example.ts.net")).toMatchObject({ status: 302, location: "https://auth.example.com/authorize?state=s" });
+  expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/multi/callback", account: "T1", client_id: "123456.789012" } });
+  expect((await get("/multi/connect?account=a/b", "board.example.ts.net")).location).toContain("error=");
+  await get("/multi/connect?account=T1", "board.example.ts.net");
+  const refused = await get("/multi/callback?state=s&error=admin_approval_request_sent", "board.example.ts.net");
+  expect(refused.location).toContain("&account=T1&error=");
+  expect(decodeURIComponent(refused.location!)).toContain("Acme's admin must approve the app first. Acme says your request is waiting for an admin.");
+  expect(decodeURIComponent((await get("/multi/callback?error=access_denied", "board.example.ts.net")).location!)).not.toContain("waiting for an admin");
 });

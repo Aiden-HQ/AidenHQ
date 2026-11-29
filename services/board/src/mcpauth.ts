@@ -18,6 +18,15 @@ export interface McpAuthStatus {
   lines?: { label: string; value: string; time?: string; state: "ok" | "warn" | "error"; hint?: string; dismiss?: string; action?: { label: string; href?: string; admin?: string; reconnect?: true } }[];
   /** Signs in by a pasted value (a service token), never a browser sign-in: Connect asks for it until the state is ok. */
   paste?: boolean;
+  /**
+   * Several accounts behind one sign-in (Slack workspaces): each with its state, the primary marked, and whether it can be
+   * disconnected on its own. Reconnect and Disconnect name one by its `id`.
+   */
+  accounts?: { id: string; label: string; detail?: string; scope?: string; state: "ok" | "expired" | "unknown"; primary?: boolean; note?: string; disconnect?: boolean }[];
+  /** An app made for an account not connected yet (waiting on an admin): Connect again signs in with it. */
+  staged?: { client_id: string };
+  /** The sentence to show when the vendor sends a sign-in back refused. */
+  blocked?: string;
 }
 
 /** Whether Connect must ask for the sign-in's own values: its address isn't set, or its pasted value isn't working yet. */
@@ -73,7 +82,10 @@ export class McpAuth {
    * The scopes the owner may grant on this sign-in, and the ones pre-selected. Undefined when the proxy offers no choice (it
    * asks for none, or predates the choice).
    */
-  async scopes(): Promise<{ supported: string[]; recommended: string[] } | undefined> {
+  async scopes(which: { account?: string; client_id?: string } = {}): Promise<{ supported: string[]; recommended: string[] } | undefined> {
+    // One account's or one new app's own offer: asked each time, never kept.
+    const q = new URLSearchParams(Object.entries(which).flatMap(([k, v]) => (v ? [[k, v]] : [])));
+    if (q.size) return this.call<{ supported: string[]; recommended: string[] }>("GET", `/auth/scopes?${q}`).catch(() => undefined);
     // The offer is the proxy's own config: kept ten minutes once it answers (every Connections and board load reads it). A
     // proxy without its address yet answers nothing, so that is asked again each time.
     if (this.offered && Date.now() - this.offered.at < 600_000) return this.offered.scopes;
@@ -88,8 +100,8 @@ export class McpAuth {
   }
 
   /** The vendor's sign-in URL, asking for `scopes` (the owner's pick; unset: the proxy's recommended ones). */
-  start(redirectUri: string, scopes?: string[]) {
-    return this.call<{ url: string }>("POST", "/auth/start", { redirect_uri: redirectUri, ...(scopes ? { scopes } : {}) });
+  start(redirectUri: string, scopes?: string[], which: { account?: string; client_id?: string } = {}) {
+    return this.call<{ url: string }>("POST", "/auth/start", { redirect_uri: redirectUri, ...(scopes ? { scopes } : {}), ...(which.account ? { account: which.account } : {}), ...(which.client_id ? { client_id: which.client_id } : {}) });
   }
 
   async finish(state: string, code: string): Promise<void> {
@@ -133,9 +145,9 @@ export class McpAuth {
     return this.call<{ code: string; expires_in: number }>("POST", "/auth/phone", { phone });
   }
 
-  /** Revokes the sign-in at the vendor (signins `disconnect`). */
-  async disconnect(): Promise<void> {
-    await this.call<{ ok: true }>("POST", "/auth/disconnect", {});
+  /** Revokes the sign-in at the vendor (signins `disconnect`), or one of its accounts. */
+  async disconnect(account?: string): Promise<void> {
+    await this.call<{ ok: true }>("POST", "/auth/disconnect", account ? { account } : {});
     this.cached = undefined;
   }
 }
@@ -174,6 +186,19 @@ export function vendorWords(error: string, description?: string | null): string 
   const code = error.slice(0, 100);
   const said = description?.replace(/\s+/g, " ").trim().slice(0, 200);
   return `${OAUTH_WORDS[code] ?? `the vendor said ${code}`}${said ? ` (${said})` : ""}`;
+}
+
+/** Codes that mean the vendor refused the sign-in (an admin's policy or approval, not a slip): the sign-in's own sentence says why. */
+const refused = (code: string) => ["access_denied", "admin_policy_enforced", "app_not_admin_approved", "workspace_denied_app"].includes(code) || /approv|restrict/.test(code);
+
+/**
+ * A sign-in's return with an error, in words: a refusal on a sign-in that has its own sentence (`blocked`) says that, plus (when
+ * the vendor says a request was filed) that it waits for an admin; every other error keeps the vendor's words.
+ */
+export function refusalWords(name: string, error: string, description: string | null | undefined, blocked?: string): string {
+  const code = error.slice(0, 100);
+  if (!blocked || !refused(code)) return vendorWords(error, description);
+  return `${blocked}${code.includes("request") ? ` ${name} says your request is waiting for an admin.` : ""}`;
 }
 
 export class McpAuthFailed extends Error {}

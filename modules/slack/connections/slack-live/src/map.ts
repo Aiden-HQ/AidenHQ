@@ -6,8 +6,9 @@ const SYSTEM_SUBTYPES = new Set(["channel_join", "channel_leave", "group_join", 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined);
 const rec = (v: unknown): Record<string, unknown> | undefined => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
 
-export function permalink(channel: string, ts: string): string {
-  return `https://slack.com/archives/${channel}/p${ts.replace(".", "")}`;
+/** A message's link; with the workspace's `domain` (its <domain>.slack.com), the link opens in that workspace. */
+export function permalink(channel: string, ts: string, domain?: string): string {
+  return `https://${domain ? `${domain}.` : ""}slack.com/archives/${channel}/p${ts.replace(".", "")}`;
 }
 
 /** A routine's event (the kernel's event router, POST /v1/events). `to_agent` and `entry` are the reach path's (agent-reach design):

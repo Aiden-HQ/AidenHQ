@@ -1,5 +1,5 @@
 name: slack
-description: "Slack, basic and advanced. Basic: sign in and agents read Slack as you through Slack's MCP server (search, read, drafts, reviewed sends). Advanced, with your own Slack app: the instance's bot and live listener (Socket Mode) that feeds triage and src_slack, the owner's Slack command channel as chat with Aiden, a transport for owner-channel's notify (Slack DMs to the owner), slack_post (the slack.post write kind) and channel binding (/aiden assign-channel: @mentions in a bound channel become the agent's tasks)."
+description: "Slack, basic and advanced. Basic: sign in and agents read Slack as you through Slack's MCP server, in every workspace you connect (search, read, drafts, reviewed sends). Advanced, with your own Slack app: the instance's bot and live listener (Socket Mode) that feeds triage and src_slack, the owner's Slack command channel as chat with Aiden, a transport for owner-channel's notify (Slack DMs to the owner), slack_post (the slack.post write kind) and channel binding (/aiden assign-channel: @mentions in a bound channel become the agent's tasks)."
 replaces: [ channel-slack ] # an instance written for the two modules runs on this one: its tokens, data and grants carry over
 requires:
   - warehouse # src_slack lives in the shared warehouse
@@ -82,8 +82,8 @@ providers:
     auth: slack_live_service_key
 connections:
   slack:
-    setup: "Open its setup on the board (#/setup/slack): choose your organisation's app or paste an App Configuration Token to make yours, then press Connect."
-    guide: "Slack directly: a full thread or channel history, exact messages and their timestamps, the newest messages Glean hasn't indexed yet. Search Glean first to find where to look."
+    setup: "Open its setup on the board (#/setup/slack): choose your organisation's app or paste an App Configuration Token to make yours, then press Connect. More workspaces: Settings, Connections, Slack, Add a Slack workspace."
+    guide: "Slack directly: a full thread or channel history, exact messages and their timestamps, the newest messages Glean hasn't indexed yet, in every connected workspace (`workspace` picks one; searches name each result's). Search Glean first to find where to look."
     url: http://slack-mcp:8082/mcp
     auth: slack_service_key
     # Every tool Slack's server lists (probed 2026-11-18). Reads added since the first eight are `named`: only a grant naming

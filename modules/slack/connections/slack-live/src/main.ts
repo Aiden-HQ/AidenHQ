@@ -22,11 +22,11 @@ import { postMessage, transportSend, type SlackConfig } from "./send.js";
 import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.js";
 import { serveExecutor } from "./aidenhq-sdk/executor.js";
 import { SourceStore } from "./source-store.js";
-import { replayQueue, slackApi as relayApi, slackTee, startGapSync } from "./sources.js";
+import { primaryTeam, replayQueue, slackApi as relayApi, slackTee, startGapSync, type Workspaces } from "./sources.js";
 import { attest, postedByAgent, relayWrites, summon, SummonError } from "./summon.js";
 import { AppError, apps as appsOf, type Part } from "./apps.js";
 import { adoptLegacy } from "./installs.js";
-import { ownerReader } from "./signin.js";
+import { ownerReader, relayNotice, workspacesReader } from "./signin.js";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "slack-live" }, redact: ["authorization", "*.authorization", "token", "*.token", "config_token"] });
 const jwks = kernelJwks();
@@ -82,9 +82,34 @@ const appToken = env("SLACK_APP_TOKEN");
 const slackMcp = (process.env.SLACK_MCP_URL ?? "http://slack-mcp:8082").replace(/\/$/, "");
 const relayKey = env("RELAY_KEY");
 const owner = ownerReader(slackMcp, relayKey);
+const notice = relayNotice(slackMcp, relayKey);
+// The connected workspaces (slack-mcp's), asked fresh by each gap pass. The live tee reuses the last answer for up to 5 minutes,
+// and keeps it while slack-mcp can't be asked (a restart), so live events aren't lost meanwhile.
+const readWorkspaces = workspacesReader(slackMcp, relayKey);
+let known: { at: number; ws: Workspaces } | undefined;
+const workspaces = async (maxAgeMs = 0): Promise<Workspaces> => {
+  if (known && Date.now() - known.at <= maxAgeMs) return known.ws;
+  try {
+    known = { at: Date.now(), ws: await readWorkspaces() };
+  } catch (err) {
+    if (!known || !maxAgeMs) throw err;
+  }
+  return known.ws;
+};
 // The instance bot's own identity, and every dedicated agent app (reach.ts): one Socket Mode worker per app, all feeding `forward`.
 const botIdentity = identity(cfg.botToken);
-const retryIdentity = () => void botIdentity.load().catch((err: unknown) => log.warn({ err: String(err) }, "bot identity not known yet"));
+// Once the bot's workspace is verified, slack-mcp binds the primary workspace to it (once per change; a failure is retried). With
+// no bot, slack-mcp is told so too: it clears the bot flag, and the last workspace isn't held as the bot's forever.
+let primarySent: string | undefined;
+const retryIdentity = () => void botIdentity.load().then(async () => {
+  if (!relayKey) return;
+  const team = botIdentity.team;
+  const wanted = cfg.botToken ? team : ""; // no bot: nothing to hold the primary for
+  if (wanted === undefined || wanted === primarySent) return;
+  // Bound only once that workspace's sign-in is there (nothing to wait for when it is no bot): until then it is told again on the
+  // next identity check.
+  if ((await notice("/internal/primary", wanted)).bound === true) primarySent = wanted;
+}).catch((err: unknown) => log.warn({ err: String(err) }, "bot identity not known yet, or slack-mcp not told its workspace"));
 // The setting is a list of `{ agent }`; the compiler renders it as JSON, or (bare names) as a comma list. Both read the same.
 const settingList = (name: string): { agent?: unknown }[] => {
   const raw = (process.env[name] ?? "").trim();
@@ -247,8 +272,14 @@ const http = createServer(async (req, res) => {
     try {
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(c as Buffer);
-      const b = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as { token?: unknown; part?: unknown; app_id?: unknown; agent?: unknown };
+      const b = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as { token?: unknown; part?: unknown; app_id?: unknown; agent?: unknown; workspace?: unknown };
       if (typeof b.token !== "string" || (b.part !== "basic" && b.part !== "advanced") || (b.app_id !== undefined && typeof b.app_id !== "string") || (b.agent !== undefined && typeof b.agent !== "string")) return json(400, { error: "token and part are required" });
+      // `workspace: true`: a new sign-in app for another Slack workspace (made in the token's workspace), never the instance's own.
+      if (b.workspace !== undefined && b.workspace !== true) return json(400, { error: "workspace is true or absent" });
+      if (b.workspace) {
+        if (b.part !== "basic" || b.app_id !== undefined || b.agent !== undefined) return json(400, { error: "a workspace's app is a new basic app: no app_id, no agent" });
+        return json(200, await slackApps.workspaceApp(b.token));
+      }
       // An agent's own app is named after the agent: the kernel knows its name.
       let agent: { key: string; name: string } | undefined;
       if (b.agent) {
@@ -345,11 +376,37 @@ const pair = (body: unknown, ack?: () => Promise<void>) =>
 // src_slack (shared sources): every event teed to the warehouse, and a gap sync read as the owner through slack-mcp's relay.
 // Off until the warehouse password (WAREHOUSE_PASSWORD_FILE) is there.
 const sources = SourceStore.fromEnv("slack");
-const tee = sources ? slackTee(sources, log) : undefined;
+// The bot's own workspace (auth.test with its token: team and domain), for its live rows and for rows from before workspaces.
+const botTeam = async () => {
+  await botIdentity.load().catch(() => undefined);
+  return botIdentity.team && botIdentity.domain ? { team: botIdentity.team, domain: botIdentity.domain } : undefined;
+};
+// Rows from before several workspaces are the workspace the old sign-in read (slack-mcp's primary, the sign-in it adopted), and
+// only without one the bot's (then its live events were all there was).
+const legacyTeam = async () => {
+  let ws: Workspaces;
+  try {
+    if (!relayKey) return await botTeam();
+    ws = await workspaces(5 * 60_000);
+  } catch {
+    return undefined; // slack-mcp can't say yet: nothing is migrated under a guess
+  }
+  if (!ws.primary) return botTeam();
+  try {
+    return primaryTeam(ws);
+  } catch {
+    return undefined; // its address isn't known yet
+  }
+};
+const tee = sources && cfg.botToken ? slackTee(sources, log, botTeam, legacyTeam) : undefined;
 const retry = replayQueue(store);
-// Missed messages go on to the event router (triage) only with the bot: without it, triage is off, as the setup page says.
-if (sources && relayKey) startGapSync(sources, relayApi(slackMcp, relayKey), owner, log, channelToken && bot ? (e) => forward(e) : undefined, undefined, () => cfg.ownerId || undefined, retry, route);
-else log.warn(sources ? "RELAY_KEY not set; src_slack gets live events only (no gap sync)" : "warehouse not configured; src_slack is off");
+// Missed messages of the primary workspace go on to the event router (triage) only with the bot: without it, triage is off, as the
+// setup page says. Other workspaces are only stored.
+if (sources && relayKey)
+  startGapSync(sources, (team) => relayApi(slackMcp, relayKey, team), () => workspaces(), log,
+    () => ({ ...(channelToken && bot ? { forward: (e) => forward(e) } : {}), ...(cfg.ownerId ? { ownerId: cfg.ownerId } : {}), retry, route: route() }),
+    async (team) => void (await notice("/internal/workspaces/purged", team)));
+else log.warn(sources ? "RELAY_KEY not set; src_slack gets the bot's live events only (the gap sync reads through slack-mcp)" : "warehouse not configured; src_slack is off");
 
 // Channel binding: the owner's /aiden commands (a kernel record each).
 const binding = cfg.botToken ? {
@@ -408,6 +465,9 @@ const listen = async () => {
 let listenRetry: ReturnType<typeof setInterval> | undefined;
 if (appToken && cfg.botToken) { void listen(); listenRetry = setInterval(() => void listen(), 30_000).unref(); }
 else log.warn("SLACK_APP_TOKEN or SLACK_BOT_TOKEN not set; not listening to Slack");
-// The bot's own user id (so a mention of it is known) and the agents' own apps, checked and started on a timer.
+// The bot's own user id (so a mention of it is known) and the agents' own apps, checked and started on a timer. Without the bot the
+// whole instance may still hold a sign-in (basic mode), so its workspace's bot flag is cleared by the same check.
+// The identity load (auth.test) runs whether or not slack-mcp can be told: the reach and app checks that read botIdentity need it
+// even with no relay key (basic mode), so the timer is the bot's, and only telling slack-mcp waits for the key.
 if (cfg.botToken) { retryIdentity(); setInterval(retryIdentity, 30_000).unref(); }
 agentApps.run();

@@ -47,7 +47,7 @@ import { ledgerRange, ledgerSummary, ledgerTop } from "./cost-ledger.js";
 import { descendants, featureCost, recentFeatures, runsOf } from "./feature-cost.js";
 import { MergeSchema, mergedDescription } from "./merge.js";
 import { deviceRoutes } from "./device-signin.js";
-import { McpAuthFailed, SIGNIN_LOOPBACK, asksValues, pastedCallback, vendorWords, type McpAuth, type McpAuthStatus } from "./mcpauth.js";
+import { McpAuthFailed, SIGNIN_LOOPBACK, asksValues, pastedCallback, refusalWords, type McpAuth, type McpAuthStatus } from "./mcpauth.js";
 import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organisations.js";
 import { setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
 import type { SetupField } from "./config.js";
@@ -1778,16 +1778,29 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     {
       method: "GET",
       path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})$/,
-      handle: async (m, _b, _u, req) => {
+      handle: async (m, _b, u, req) => {
         const id = m[1]!;
         const s = (opts.signIns ?? []).find((x) => x.id === id);
         if (!s) throw new HttpError(404, "no such sign-in");
-        const [status, offered] = await Promise.all([s.auth.status(0), s.auth.scopes()]);
-        // The chosen organisation's app for this module grants reads only: its writes aren't offered (Slack would refuse them).
+        // The account being reconnected, or the app a new one signs in with: its own offer and what it holds.
+        const target = (key: string) => {
+          const v = u.searchParams.get(key) ?? undefined;
+          if (v !== undefined && !/^[\w.-]{1,100}$/.test(v)) throw new HttpError(400, `that ${key.replace("_", " ")} doesn't look right`);
+          return v;
+        };
+        const which = { account: target("account"), client_id: target("client_id") };
+        const [status, offered] = await Promise.all([s.auth.status(0), s.auth.scopes(which)]);
+        // The chosen organisation's app for this module grants reads only: its writes aren't offered (Slack would refuse them). That is
+        // the app in place for the primary sign-in; a workspace or app signed in here with its own app is governed by that one.
         const module = opts.setupFlows?.flows.find((f) => f.signin === s.id)?.module;
-        const offer = offered && module && appliedOrganisation(module)?.read_only?.includes(module) ? { supported: offered.recommended, recommended: offered.recommended } : offered;
+        // The organisation app governs the sign-in with no target and the primary account (that app is its own); a secondary
+        // workspace, or an app named by client_id, has its own app, so the organisation's read-only limit doesn't apply to it.
+        const governed = !which.client_id && (!which.account || status?.accounts?.find((a) => a.id === which.account)?.primary === true);
+        const offer = offered && module && governed && appliedOrganisation(module)?.read_only?.includes(module) ? { supported: offered.recommended, recommended: offered.recommended } : offered;
         // Signed in: the picker opens on what the token grants now, not on the recommended set.
-        const granted = status?.state === "ok" && offer ? (status.scope ?? "").split(/[\s,]+/).filter((x) => x && x !== "offline_access" && offer.supported.includes(x)) : [];
+        const held = which.client_id ? "" : which.account ? (status?.accounts?.find((a) => a.id === which.account)?.scope ?? "") : (status?.scope ?? "");
+        // A targeted account opens on its own grant, whatever the primary's state.
+        const granted = (which.account || status?.state === "ok") && offer ? held.split(/[\s,]+/).filter((x) => x && x !== "offline_access" && offer.supported.includes(x)) : [];
         return {
           id,
           label: s.label,
@@ -1880,7 +1893,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const { url: pasted } = parse(z.object({ url: z.string().max(8000) }).strict(), body);
         try {
           const back = pastedCallback(pasted, `${SIGNIN_LOOPBACK}${s.callback}`);
-          if (!back.code) throw new McpAuthFailed(`${s.label} didn't grant access: ${vendorWords(back.error ?? "", back.description)}`);
+          if (!back.code) throw new McpAuthFailed(`${s.label} didn't grant access: ${refusalWords(s.label, back.error ?? "", back.description, (await s.auth.status(0))?.blocked)}`);
           await s.auth.finish(back.state, back.code);
         } catch (err) {
           log.warn({ err: String((err as Error).message ?? err).slice(0, 500) }, `${s.label} sign-in failed`);
@@ -3113,7 +3126,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       },
     },
     ...(opts.accounts && opts.organisations?.length ? organisationRoutes({ orgs: opts.organisations, accounts: opts.accounts, store, onApplied: () => store.events.emit("connections") }) : []),
-    ...((opts.signIns ?? []).some((s) => s.mode === "device" || s.mode === "qr" || s.disconnect) ? deviceRoutes({ signIns: opts.signIns!, onSignedIn: connected }) : []),
+    ...((opts.signIns ?? []).length ? deviceRoutes({ signIns: opts.signIns!, onSignedIn: connected }) : []),
     // App admins (docs/design/access.md, Per-app roles): every shared app, its admins and default; name or remove one.
     ...(setupFlows?.routes ?? []),
     { method: "GET", path: /^\/api\/app-admins$/, handle: async (_m, _b, who) => opts.accounts!.call("app_admins", who) },
@@ -3282,7 +3295,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   /** The setup flow (board.setup_flows) whose sign-in this is: Connect starts there while its secrets are missing. */
   const flowOf = (s: SignIn) => opts.setupFlows?.flows.find((f) => f.signin === s.id);
   /** The connection's dialog on Settings, Connections: its Connect asks for values, offers scopes, or says what failed. */
-  const dialogOf = (id: string, error?: string) => `/#/settings/connections?connect=${id}${error ? `&error=${encodeURIComponent(error)}` : ""}`;
+  const dialogOf = (id: string, error?: string, which = "") => `/#/settings/connections?connect=${id}${which}${error ? `&error=${encodeURIComponent(error)}` : ""}`;
   /**
    * Whether a Connect must open the flow first: it asks for secrets the vault hasn't got and the sign-in has never worked (a
    * Reconnect of an expired sign-in goes on: an upgraded instance can work with its values outside the vault).
@@ -3298,16 +3311,30 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     return (unchosen || (f.secrets ?? []).some((x) => !secrets[x])) && (await s.auth.status())?.state === "missing";
   }
 
+  /** The account or app a targeted sign-in started for, by its state, so a failed return opens the dialog on the same target (ten minutes, once). */
+  const targets = new Map<string, { kept: string; expires: number }>();
+
   async function handleSignIn(req: IncomingMessage, res: ServerResponse, url: URL, s: SignIn) {
     const { label: name, connect, callback, auth } = s;
     // A callback lands only where a redirect can: the loopback board (a tunnel) or its https name.
     const host = String(req.headers.host ?? "");
     const origin = url.pathname === connect ? redirectOrigin(s, host, url.searchParams.has("oneclick")) : vendorOrigin(host);
     if (!origin) return signInFailed(res, s.id, `Couldn't connect ${name}: ${httpsBoard ? `sign in from ${httpsBoard.origin}` : `sign in from ${TUNNEL}`}`);
+    // Which of the sign-in's accounts this Connect is for (`account`: reconnect it) or which app to sign a new one in with
+    // (`client_id`): passed on to the proxy, and kept when the dialog comes first.
+    const pick = (key: string) => {
+      const v = url.searchParams.get(key);
+      if (v == null) return undefined;
+      if (!/^[\w.-]{1,100}$/.test(v)) throw new McpAuthFailed(`that ${key.replace("_", " ")} doesn't look right`);
+      return v;
+    };
+    let back = "";
     try {
+      const which = { account: pick("account"), client_id: pick("client_id") };
+      const kept = Object.entries(which).flatMap(([k, v]) => (v ? [`&${k}=${encodeURIComponent(v)}`] : [])).join("");
       // A device or QR sign-in has no redirect: its Connect dialog shows the code or the QR.
       if (url.pathname === connect && (s.mode === "device" || s.mode === "qr")) {
-        res.writeHead(302, { ...SECURITY_HEADERS, location: dialogOf(s.id), "cache-control": "no-store" }).end();
+        res.writeHead(302, { ...SECURITY_HEADERS, location: dialogOf(s.id, undefined, kept), "cache-control": "no-store" }).end();
         return;
       }
       if (url.pathname === connect && (await needsSetup(req, s))) {
@@ -3319,18 +3346,27 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // a Connect from elsewhere (an old link) gets that dialog first: values missing, or a choice of scopes not yet made.
         const picked = url.searchParams.has("picked");
         if ((s.fields.length && asksValues(await auth.status(0))) || (!picked && (await auth.offers()))) {
-          res.writeHead(302, { ...SECURITY_HEADERS, location: dialogOf(s.id), "cache-control": "no-store" }).end();
+          res.writeHead(302, { ...SECURITY_HEADERS, location: dialogOf(s.id, undefined, kept), "cache-control": "no-store" }).end();
           return;
         }
-        const { url: signIn } = await auth.start(`${origin}${callback}`, picked ? url.searchParams.getAll("scope") : undefined);
+        back = kept; // a start that fails retries on the same target
+        const { url: signIn } = await auth.start(`${origin}${callback}`, picked ? url.searchParams.getAll("scope") : undefined, which);
+        const state = kept && URL.canParse(signIn) ? new URL(signIn).searchParams.get("state") : null;
+        if (state) {
+          for (const [k, t] of targets) if (t.expires < Date.now()) targets.delete(k);
+          targets.set(state, { kept, expires: Date.now() + 600_000 });
+        }
         log.info(`${name} sign-in started`);
         res.writeHead(302, { ...SECURITY_HEADERS, location: signIn, "cache-control": "no-store" }).end();
         return;
       }
       if (url.pathname === callback) {
         const state = url.searchParams.get("state") ?? "";
+        const t = targets.get(state);
+        targets.delete(state);
+        if (t && t.expires > Date.now()) back = t.kept;
         const code = url.searchParams.get("code");
-        if (!code) throw new McpAuthFailed(`${name} didn't grant access: ${vendorWords(url.searchParams.get("error") ?? "no_code", url.searchParams.get("error_description"))}`);
+        if (!code) throw new McpAuthFailed(`${name} didn't grant access: ${refusalWords(name, url.searchParams.get("error") ?? "no_code", url.searchParams.get("error_description"), (await auth.status(0))?.blocked)}`);
         await auth.finish(state, code);
         log.info(`${name} connected`);
         // The tab that pressed Connect turns Connected now (events.ts); this one, opened for the sign-in, closes itself or shows it.
@@ -3340,7 +3376,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       }
     } catch (err) {
       log.warn({ err: String((err as Error).message ?? err).slice(0, 500) }, `${name} sign-in failed`);
-      return signInFailed(res, s.id, `Couldn't connect ${name}: ${err instanceof McpAuthFailed ? err.message : `${name.toLowerCase()}-mcp isn't answering`}`);
+      return signInFailed(res, s.id, `Couldn't connect ${name}: ${err instanceof McpAuthFailed ? err.message : `${name.toLowerCase()}-mcp isn't answering`}`, undefined, back);
     }
     throw new HttpError(404, "not found");
   }
@@ -3580,10 +3616,10 @@ async function readJson(req: IncomingMessage, max = 256_000): Promise<unknown> {
 }
 
 /** A failed sign-in: back to its Connect dialog on Settings, Connections, which shows why and Try again (kept short: it rides in a header). */
-function signInFailed(res: ServerResponse, id: string, message: string, redo?: Redo) {
+function signInFailed(res: ServerResponse, id: string, message: string, redo?: Redo, target = "") {
   const why = message.length > 400 ? `${message.slice(0, 399)}…` : message;
   const step = redo ? `&redo=${encodeURIComponent(redo.step)}&redolink=${encodeURIComponent(redo.link)}` : "";
-  res.writeHead(302, { ...SECURITY_HEADERS, location: `/#/settings/connections?connect=${id}&error=${encodeURIComponent(why)}${step}`, "cache-control": "no-store" }).end();
+  res.writeHead(302, { ...SECURITY_HEADERS, location: `/#/settings/connections?connect=${id}${target}&error=${encodeURIComponent(why)}${step}`, "cache-control": "no-store" }).end();
 }
 
 function send(res: ServerResponse, status: number, body: string | Buffer, type: string, cache = "no-store") {

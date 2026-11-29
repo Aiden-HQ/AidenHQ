@@ -25,9 +25,17 @@ export class SignInError extends Error {}
 
 /** The board's sign-in: which scopes the owner may pick (and the ones pre-selected), then the round trip. */
 export interface SignInFlow {
-  scopes(): Promise<{ supported: string[]; recommended: string[] }>;
-  start(redirectUri: string, scopes?: string[]): Promise<{ url: string }>;
+  /** `target`: the account or new client a sign-in is for, whose own scopes are pre-selected (a connection with several). */
+  scopes(target?: SignInTarget): Promise<{ supported: string[]; recommended: string[] }>;
+  /** `target`: for a connection with several accounts, the one to reconnect, or the client a new one signs in with. */
+  start(redirectUri: string, scopes?: string[], target?: SignInTarget): Promise<{ url: string }>;
   finish(state: string, code: string): Promise<void>;
+}
+
+/** Which account a sign-in is for, on a connection with several (Slack's workspaces): one to reconnect, or the client a new one uses. */
+export interface SignInTarget {
+  account?: string;
+  client_id?: string;
 }
 
 /** A device sign-in (RFC 8628) as the board shows it: the code to type on the vendor's page, and how it is going. */
@@ -68,6 +76,8 @@ export interface Auth {
   signedIn(): boolean;
   signIn?: SignInFlow;
   device?: DeviceFlow;
+  /** Signs one account out (a connection with several): the board's per-account Disconnect. */
+  disconnect?(account?: string): Promise<void>;
 }
 
 /** A connection that signs in to nothing (a local server), with fixed headers. */
@@ -111,6 +121,35 @@ export interface OAuthOptions {
   healMs?: number;
   /** How a device sign-in waits between polls (tests: no wait). */
   wait?: (ms: number) => Promise<void>;
+  /** Where the token lives (default: token.json in `stateDir`): a connection with several accounts keeps one per account. */
+  store?: TokenStore;
+}
+
+/**
+ * Where a sign-in's token is kept. `read` answers the same object until `write` replaces it, so a refresh can tell that a
+ * new sign-in saved a token meanwhile; a `write` that throws (a sign-in for another account) saves nothing.
+ */
+export interface TokenStore {
+  read(): StoredToken | undefined;
+  write(t: StoredToken): void;
+}
+
+/** token.json (0600), written atomically; a file removed from outside reads as signed out. */
+export function fileStore(path: string): TokenStore {
+  let token: StoredToken | undefined;
+  return {
+    read() {
+      if (!existsSync(path)) return (token = undefined);
+      return (token ??= JSON.parse(readFileSync(path, "utf8")) as StoredToken);
+    },
+    write(t) {
+      const tmp = join(dirname(path), `.token.${process.pid}.tmp`);
+      writeFileSync(tmp, JSON.stringify(t, null, 2), { mode: 0o600 });
+      chmodSync(tmp, 0o600);
+      renameSync(tmp, path);
+      token = t;
+    },
+  };
 }
 
 /** token.json: the pair plus the client it belongs to. Extra fields a vendor answered (Slack's user_id) are kept. */
@@ -148,18 +187,17 @@ const strings = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filt
 /** The owner's OAuth sign-in to a vendor's MCP server. */
 export function oauth(o: OAuthOptions): Auth {
   const fetchImpl = o.fetchImpl ?? fetch;
-  const tokenPath = join(o.stateDir, "token.json");
+  const store = o.store ?? fileStore(join(o.stateDir, "token.json"));
   const clientPath = join(o.stateDir, "client.json");
   // The resource a token is for (RFC 8707): the MCP endpoint without its query (Atlassian's ?tools=all).
   const resourceOf = () => { if (o.resource === false) return undefined; const u = new URL(o.mcpUrl); return u.origin + u.pathname; };
   const pending = new Map<string, { verifier: string; redirectUri: string; ep: Endpoints; client: { id: string; secret?: string }; expires: number }>();
-  let token: StoredToken | undefined;
   let refreshing: Promise<StoredToken> | undefined;
   // A stored token that nothing has refused is signed in: "unknown" after every restart read as "Needs setup" on the board.
   const usable = () => {
     try {
-      const t = JSON.parse(readFileSync(tokenPath, "utf8")) as StoredToken;
-      return Boolean(t.access_token) && (Boolean(t.refresh_token) || !t.expires_at || t.expires_at > Date.now());
+      const t = store.read();
+      return Boolean(t?.access_token) && (Boolean(t!.refresh_token) || !t!.expires_at || t!.expires_at > Date.now());
     } catch {
       return false;
     }
@@ -215,20 +253,14 @@ export function oauth(o: OAuthOptions): Auth {
   }
 
   function load(): StoredToken {
-    if (!token) {
-      if (!existsSync(tokenPath)) throw new AuthError(`${o.name} isn't connected yet (Connect on the board)`);
-      token = JSON.parse(readFileSync(tokenPath, "utf8")) as StoredToken;
-    }
-    return token;
+    const t = store.read();
+    if (!t) throw new AuthError(`${o.name} isn't connected yet (Connect on the board)`);
+    return t;
   }
 
-  function save(t: StoredToken) {
-    const tmp = join(dirname(tokenPath), `.token.${process.pid}.tmp`);
-    writeFileSync(tmp, JSON.stringify(t, null, 2), { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, tokenPath);
-    token = t;
-  }
+  const save = (t: StoredToken) => store.write(t);
+  /** The token saved now (a new sign-in may have replaced the one a refresh started from). */
+  const token = () => store.read();
 
   async function doRefresh(): Promise<StoredToken> {
     const t = load();
@@ -236,7 +268,7 @@ export function oauth(o: OAuthOptions): Auth {
     const clientId = t.client_id ?? o.client?.()?.id;
     if (!t.refresh_token || !endpoint || !clientId) {
       const gone = await refused();
-      if (token !== t) return token!;
+      if (token() !== t) return token()!;
       if (gone) mark("expired", "the sign-in has no refresh token");
       throw new AuthError(`${o.name} token expired and can't be refreshed (Reconnect on the board)`);
     }
@@ -247,7 +279,7 @@ export function oauth(o: OAuthOptions): Auth {
     const res = await fetchImpl(endpoint, { method: "POST", body, headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
     const answer = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     // A reconnect saved a newer grant while this refresh was in flight: its answer, good or bad, is stale.
-    if (token !== t) return token!;
+    if (token() !== t) return token()!;
     let next;
     try {
       if (!res.ok && typeof answer.error !== "string") throw new AuthError(`${o.name} token endpoint answered ${res.status}`);
@@ -258,13 +290,13 @@ export function oauth(o: OAuthOptions): Auth {
       if (res.status < 500) {
         const gone = await refused();
         // A reconnect saved a newer grant while the probe was in flight: its verdict is on the old token.
-        if (token !== t) return token!;
+        if (token() !== t) return token()!;
         if (gone) mark("expired", String((err as Error).message));
       }
       throw err;
     }
     save({ ...t, ...next, refresh_token: next.refresh_token ?? t.refresh_token, scope: next.scope ?? t.scope });
-    return token!;
+    return token()!;
   }
 
   const refresh = (): Promise<StoredToken> => (refreshing ??= doRefresh().finally(() => (refreshing = undefined)));
@@ -472,13 +504,13 @@ export function oauth(o: OAuthOptions): Auth {
       await refresh();
     },
     status() {
-      if (!existsSync(tokenPath)) return { state: "missing", since: status.since, ...(o.device && !o.device.client_id ? { detail: `${o.name}'s sign-in isn't configured yet: it has no client ID` } : {}) };
+      if (!store.read()) return { state: "missing", since: status.since, ...(o.device && !o.device.client_id ? { detail: `${o.name}'s sign-in isn't configured yet: it has no client ID` } : {}) };
       const scope = (() => { try { return load().scope; } catch { return undefined; } })();
       return { ...status, ...(scope ? { scope } : {}) };
     },
     mark,
     ...(o.accepts ? { refused } : {}),
-    signedIn: () => existsSync(tokenPath),
+    signedIn: () => Boolean(store.read()),
     signIn,
     signInCount: () => signedInCount,
     ...(device ? { device } : {}),

@@ -137,11 +137,14 @@ export function deviceRoutes(d: { signIns: DeviceSignIn[]; onSignedIn: (id: stri
     {
       method: "POST",
       path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/disconnect$/,
-      handle: async (m) => {
-        const s = d.signIns.find((x) => x.id === m[1] && x.disconnect);
-        if (!s) throw new AccountError(404, "no such sign-in to disconnect");
+      handle: async (m, b) => {
+        const parsed = z.object({ account: z.string().regex(/^[\w.-]{1,100}$/).optional() }).strict().safeParse(b ?? {});
+        if (!parsed.success) throw new AccountError(400, "not an account of this sign-in");
+        // A sign-in that lists accounts disconnects them one by one (each says whether it can); any other needs `disconnect`.
+        const s = d.signIns.find((x) => x.id === m[1]);
+        if (!s || !(s.disconnect || (parsed.data.account && (await s.auth.status(0))?.accounts?.some((a) => a.id === parsed.data.account && a.disconnect)))) throw new AccountError(404, "no such sign-in to disconnect");
         try {
-          await s.auth.disconnect();
+          await s.auth.disconnect(parsed.data.account);
         } catch (e) {
           throw new AccountError(e instanceof McpAuthFailed ? 400 : 502, `Couldn't disconnect ${s.label}: ${String((e as Error).message).slice(0, 300)}`);
         }

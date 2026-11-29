@@ -455,7 +455,7 @@ const connections = () => ({
   compiled: true, sourcesError: false,
   connections: [
     { name: "google_workspace", module: "google", kind: "connection", transport: "http", tools: { read: 14, write: 6 }, grants: [{ agent: "chief-of-staff", name: "Aiden", access: "write", tools: 20 }], setup: "google", probe: { ok: true, checkedAt: ago(2) }, signIn: null, google: { accounts: [{ email: "alex@example.com", primary: true, state: "ok", since: ago(5000) }] } },
-    { name: "slack", module: "open-loops", kind: "connection", transport: "http", tools: { read: 9, write: 3 }, grants: [{ agent: "open-loops", name: "Tess", access: "read", tools: 9 }], setup: null, probe: { ok: true, checkedAt: ago(2) }, signIn: { state: "ok", configured: true, since: ago(9000) } },
+    { name: "slack", module: "open-loops", kind: "connection", transport: "http", tools: { read: 9, write: 3 }, grants: [{ agent: "open-loops", name: "Tess", access: "read", tools: 9 }], setup: null, probe: { ok: true, checkedAt: ago(2) }, signIn: { id: "slack", state: "ok", configured: true, since: ago(9000), accounts: slackAccounts } },
     { name: "github", module: "engineering", kind: "connection", transport: "http", tools: { read: 22, write: 11 }, grants: [], setup: null, probe: { ok: false, status: 401, detail: "Token expired", checkedAt: ago(2) }, signIn: { state: "expired", configured: true, since: ago(60) } },
     { name: "chatapp", module: "chatapp", kind: "connection", transport: "http", tools: { read: 4, write: 1 }, grants: [], setup: null, probe: null, signIn: { state: mock.qr, configured: true, since: ago(60), mode: "qr", disconnect: true } },
     { name: "jira", module: "engineering", kind: "connection", transport: "http", tools: { read: 7, write: 2 }, grants: [], setup: null, probe: null, signIn: { state: "missing", configured: false, since: ago(60) } },
@@ -494,6 +494,12 @@ const explanation = (id: string) => ({
 });
 
 const welcome = () => ({ finished: !mock.welcome, modelReady: true, recoveryKeyWaiting: mock.welcome && mock.key });
+/** The Slack sign-in's workspaces (a sample with two: the primary holds the bot; the other stopped working). */
+const slackAccounts = [
+  { id: "T0ACME001", label: "Acme", detail: "acme.slack.com", state: "ok" as const, primary: true, note: "Aiden's bot lives here" },
+  { id: "T0EXAMPL2", label: "Example Labs", detail: "example-labs.slack.com", state: "expired" as const, disconnect: true },
+];
+
 /** The Slack flow in the state ?slack= names (modules/slack/module.yaml, as GET /api/setup-flows serves it). */
 const slackFlow = () => {
   const k = mock.slack;
@@ -766,6 +772,9 @@ function route(method: string, url: URL): [number, unknown] {
     if (lastBody.trial !== false && !hireMock.trials.has(ref)) hireMock.trials.set(ref, Date.now());
     return [200, { resumed: ["inbox-scan", "open-loops-sweep"], trials: lastBody.trial === false ? [] : ["inbox-lookback"] }];
   }
+  if (method === "POST" && p === "/api/sign-ins/slack/disconnect") { const i = slackAccounts.findIndex((a) => a.id === lastBody.account); if (i > 0) slackAccounts.splice(i, 1); return [200, { ok: true }]; }
+  if (method === "GET" && p === "/api/sign-ins/slack") return [200, { id: "slack", label: "Slack", connect: "/slack/connect", configured: true, asks: false, fields: [], scopes: null, state: "ok", redirect: null, oneClick: null }];
+  if (method === "POST" && p === "/api/setup-flows/slack/app" && lastBody.workspace) return [200, { client_id: "1234567890.9876543210", saved: [] }];
   // The sample QR sign-in: start, then each poll walks pending (a fresh link) -> secret -> ok (after a secret other than "wrong").
   if (method === "POST" && p === "/api/sign-ins/chatapp/device") return (mock.qrStep = 0, [200, { qr: "chat://login?token=start", expires_in: 30, interval: 2 }]);
   if (method === "POST" && p === "/api/sign-ins/chatapp/device/secret") return lastBody.value === "wrong" ? [400, { error: "That password is not right. Try again." }] : (mock.qrStep = 99, [200, { ok: true }]);
