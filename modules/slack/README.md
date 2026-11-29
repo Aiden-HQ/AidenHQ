@@ -68,6 +68,7 @@ summon path). slack-live is the Slack side of the contract:
 - `slack_live` (advanced): read `slack_owner` (the paired account, else the sign-in's), `slack_channel_context`; write `slack_post` and
   `channel_memory`, granted per agent.
 - Every agent post is a record the AI reviewer reads first. A channel outside `slack_post_channels` needs your approval too.
+- `slack_post` takes a channel, a DM conversation id (D…) or a user id (U…, which the bot opens a DM with); the read and binding tools stay channel-only.
 - One Slack thread bound to an agent is one conversation for it (`conversation_reply` answers in it); its text is fenced data.
 
 ## How people reach an agent (advanced only)

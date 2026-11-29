@@ -21,6 +21,31 @@ export type PostResult = { ok: true; channel: string; ts: string; duplicate?: tr
 
 const DUPLICATE_MS = 10 * 60_000;
 
+/** conversations.open: a user id becomes the DM conversation id the post goes to, once, at plan time. */
+async function openDm(botToken: string, userId: string): Promise<string> {
+  const res = await fetch("https://slack.com/api/conversations.open", {
+    method: "POST",
+    headers: { authorization: `Bearer ${botToken}`, "content-type": "application/json; charset=utf-8" },
+    body: JSON.stringify({ users: userId }),
+  });
+  const r = (await res.json().catch(() => ({}))) as { ok?: boolean; channel?: { id?: string }; error?: string };
+  if (!r.ok || !r.channel?.id) throw new Error(`Slack couldn't open a DM: ${r.error ?? res.status}`);
+  return r.channel.id;
+}
+
+/** Slack's two refusals that can mean "not a member"; conversations.info tells a private channel from a missing one. */
+const MEMBERSHIP_ERRORS = new Set(["channel_not_found", "not_in_channel"]);
+async function membershipError(botToken: string, channel: string, error: string): Promise<string | undefined> {
+  if (!MEMBERSHIP_ERRORS.has(error)) return undefined;
+  let isPrivate = false;
+  const r = (await fetch(`https://slack.com/api/conversations.info?${new URLSearchParams({ channel })}`, {
+    headers: { authorization: `Bearer ${botToken}` },
+  }).then((res) => res.json()).catch(() => ({}))) as { ok?: boolean; channel?: { is_private?: boolean; is_group?: boolean } };
+  if (r.ok && (r.channel?.is_private || r.channel?.is_group)) isPrivate = true;
+  if (!isPrivate && error === "channel_not_found") return undefined;
+  return `Slack refused the post: the bot is not a member of ${isPrivate ? "private " : ""}channel ${channel}; invite it to the channel first`;
+}
+
 /** Posts as the labelled bot; the channel list is the kernel's tier (plan), not a refusal here. */
 export async function slackPost(store: Store, cfg: PostConfig, a: PostArgs, caller: { name: string } | undefined, now = Date.now()): Promise<PostResult> {
   if (!caller?.name) throw new Error("slack_post needs a known agent (its run key) to sign the message");
@@ -40,7 +65,10 @@ export async function slackPost(store: Store, cfg: PostConfig, a: PostArgs, call
     body: JSON.stringify({ channel: a.channel, text: `*${name}* (AI agent)\n${body}`, unfurl_links: false, ...(a.thread_ts ? { thread_ts: a.thread_ts } : {}) }),
   });
   const r = (await res.json().catch(() => ({}))) as { ok?: boolean; ts?: string; error?: string };
-  if (!r.ok || !r.ts) throw new Error(`Slack refused the post: ${r.error ?? res.status}`);
+  if (!r.ok || !r.ts) {
+    const membership = r.error ? await membershipError(cfg.botToken, a.channel, r.error) : undefined;
+    throw new Error(membership ?? `Slack refused the post: ${r.error ?? res.status}`);
+  }
   store.setKv(key, JSON.stringify({ at: now, ts: r.ts }));
   return { ok: true, channel: a.channel, ts: r.ts };
 }
@@ -56,10 +84,11 @@ function noSpecial(t: string): string {
   return out.replace(/<!/g, "‹!");
 }
 
-const CHANNEL = /^[CG][A-Z0-9]{6,}$/;
+/** slack_post alone takes DMs: a channel (C/G) or a DM conversation (D), plus a user id (U) that plan resolves to its D id. */
+const CHANNEL = /^[CGDU][A-Z0-9]{6,}$/;
 /** The post's args as recorded: the call's channel, text and thread, and the agent that heads it (the requester's name). */
 export function normalise(a: any, agent: string): PostArgs & { agent: string } {
-  if (typeof a?.channel !== "string" || !CHANNEL.test(a.channel)) throw new Error("channel must be a channel id, e.g. C0123ABCD");
+  if (typeof a?.channel !== "string" || !CHANNEL.test(a.channel)) throw new Error("channel must be a channel id (C…), a DM conversation id (D…) or a user id (U…)");
   if (typeof a?.text !== "string" || !a.text.trim()) throw new Error("the message is empty");
   if (!agent) throw new Error("slack_post needs a known agent (its run key) to sign the message");
   return { channel: a.channel, text: a.text.slice(0, 3000), ...(typeof a.thread_ts === "string" && a.thread_ts ? { thread_ts: a.thread_ts } : {}), agent };
@@ -69,6 +98,11 @@ export function poster(store: Store, cfg: PostConfig): Executor {
   return {
     async plan(req) {
       const args = normalise(req.args, String(req.requester?.name ?? ""));
+      // A user id is not a conversation: open (or reuse) the bot's DM with them and record the D id the post goes to.
+      if (args.channel.startsWith("U")) {
+        if (!cfg.botToken) throw new Error("no Slack bot is configured on this instance");
+        args.channel = await openDm(cfg.botToken, args.channel);
+      }
       // A channel bound to this agent is its own: the reviewer reads the post, the owner isn't asked about the channel again.
       const b = bindings(store).get(args.channel);
       const own = !!b && typeof req.requester?.key === "string" && req.requester.key !== "" && b.agent === req.requester.key;
@@ -82,6 +116,8 @@ export function poster(store: Store, cfg: PostConfig): Executor {
     },
     async execute(rec) {
       const a = normalise(rec.args, String(rec.args?.agent ?? ""));
+      // The record's args are what plan stored: a U id was resolved there, so one here is a record that skipped plan.
+      if (a.channel.startsWith("U")) throw new Error("a user id must be resolved to a DM conversation by plan");
       const r = await slackPost(store, cfg, a, { name: a.agent });
       return { ok: true, text: `Posted to ${r.channel} (ts ${r.ts})${r.duplicate ? ", the same message as 10 minutes ago" : ""}.` };
     },
