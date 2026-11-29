@@ -18,13 +18,14 @@ function setup() {
   const boxes = new Map<string, Box>();
   const calls: string[][] = [];
   let n = 0, image = "sha256:1";
-  const docker = async (args: string[]) => { calls.push(args); return { exitCode: 0, stdout: "", stderr: "" }; };
+  let boxState = "running";
+  const docker = async (args: string[]) => { calls.push(args); return boxState === "running" || args[0] !== "exec" ? { exitCode: 0, stdout: "", stderr: "" } : { exitCode: 1, stdout: "", stderr: "container is not running" }; };
   const removed: string[] = [];
   const destroy = async (name: string) => { removed.push(name); boxes.delete(name); jobs.delete(name); return true; };
   const standing = new Standing({
     jobs, boxes, docker, save: () => {}, log: () => {}, envDir,
     newName: () => `aidenhq-computer-b${++n}`,
-    jobState: async () => "running",
+    jobState: async () => boxState,
     retire: async (name) => { jobs.retire(name); return destroy(name); },
     destroy,
     draining: () => false,
@@ -36,7 +37,7 @@ function setup() {
     env: (l) => jobEnvFile({ token: `ahqj_${identifier}.sig`, gatewayUrl: "http://gw", lease: l }),
   });
   const done = () => rmSync(dir, { recursive: true, force: true });
-  return { dir, jobs, calls, removed, lease, standing, setImage: (i: string) => { image = i; }, done, runs: () => calls.filter((c) => c[0] === "run"), stops: () => calls.filter((c) => c[2] === SESSION_STOP).map((c) => c[3]) };
+  return { dir, jobs, calls, setState: (st: string) => { boxState = st; }, removed, lease, standing, setImage: (i: string) => { image = i; }, done, runs: () => calls.filter((c) => c[0] === "run"), stops: () => calls.filter((c) => c[2] === SESSION_STOP).map((c) => c[3]) };
 }
 
 test("two sessions share one box", async () => {
@@ -69,6 +70,15 @@ test("release stops only its lease", async () => {
   assert.ok(existsSync(b.outDir));
   assert.equal(await t.standing.stop(a.container, a.lease), false, "idempotent");
   assert.deepEqual(t.jobs.leases(a.container).map((l) => l.lease), [b.lease]);
+  t.done();
+});
+
+test("a box that exited releases its lease", async () => {
+  const t = setup();
+  const a = await t.lease("PEN-1");
+  t.setState("exited");
+  assert.equal(await t.standing.stop(a.container, a.lease), true, "an exited box holds no process: the lease is over");
+  assert.deepEqual(t.jobs.leases(a.container), []);
   t.done();
 });
 

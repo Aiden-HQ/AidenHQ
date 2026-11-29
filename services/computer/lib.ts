@@ -153,7 +153,7 @@ export function boxOf(boxes: Map<string, Box>, agentId: string) {
 }
 
 /** Last lines of the newest Codex session log in a job's box (its Codex home is /codex-home; sh -c). */
-export const PROGRESS_SCRIPT = 'f=$(ls -t $(find /codex-home/sessions -name "rollout-*.jsonl" 2>/dev/null) 2>/dev/null | head -1); [ -n "$f" ] && tail -n 400 "$f"';
+export const PROGRESS_SCRIPT = 'l=$(find /codex-home/sessions -name "rollout-*.jsonl" 2>/dev/null); [ -n "$l" ] || exit 0; f=$(ls -t $l 2>/dev/null | head -1); [ -n "$f" ] && tail -n 400 "$f"';
 
 /** Boxes idle longer than idleMs (a parked box since it was parked); a held one (a job's live lease) never is. */
 export const stale = (boxes: Map<string, Box>, idleMs: number, now = Date.now(), held: (name: string) => boolean = () => false) => [...boxes].filter(([n, b]) => !b.busy && !held(n) && now - b.lastUsed > idleMs).map(([n]) => n);

@@ -89,14 +89,14 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let boardKey = "";
 let sessionCookie = "";
 
-async function api(method: string, path: string, body?: unknown, { auth = "board", allow = [] }: { auth?: string; allow?: number[] } = {}) {
+async function api(method: string, path: string, body?: unknown, { auth = "board", allow = [], timeoutMs = 30_000 }: { auth?: string; allow?: number[]; timeoutMs?: number } = {}) {
   const headers: Record<string, string> = { accept: "application/json" };
   if (body !== undefined) headers["content-type"] = "application/json";
   if (auth === "board" && boardKey) headers.authorization = `Bearer ${boardKey}`;
   if (auth === "session") headers.cookie = sessionCookie;
   // Better Auth and the board-mutation guard both check Origin for browser-style calls.
   if (auth !== "board") headers.origin = origin;
-  const res = await fetch(new URL(path, baseUrl), { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const res = await fetch(new URL(path, baseUrl), { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
   const text = await res.text();
   let json: any;
   try {
@@ -128,18 +128,30 @@ function ask(question: string, { hidden = false }: { hidden?: boolean } = {}): P
 
 // ------------------------------------------------------------------ steps
 
+// The whole wait is bounded by elapsed time, not by a probe count: each probe carries api()'s 30 s deadline for ordinary
+// calls, so a server that accepts connections but stops answering /api/health must not stretch the wait to 30 s per probe.
+// A minute of silence tries the one known cause once (an unclean Postgres shutdown); three minutes is the wait either way.
+const HEALTH_TIMEOUT_MS = Number(process.env.AIDENHQ_HEALTH_TIMEOUT_MS || 180_000), HEALTH_RECOVER_AFTER_MS = Math.min(60_000, HEALTH_TIMEOUT_MS);
 async function waitForHealth() {
   step(`Waiting for Paperclip at ${baseUrl}`);
-  for (let i = 0; i < 90; i++) {
-    // After a minute without health, try the one known cause once (an unclean Postgres shutdown); else fail below.
-    if (i === 30) { try { recoverStalePid({ repo, dataDir: resolve(repo, env("AIDENHQ_DATA_DIR", "./data")), env: { ...process.env, ...dotenv } }); } catch { /* fail loudly below */ } }
+  const start = Date.now();
+  let recovered = false;
+  while (Date.now() - start < HEALTH_TIMEOUT_MS) {
+    if (!recovered && Date.now() - start >= HEALTH_RECOVER_AFTER_MS) {
+      recovered = true;
+      try { recoverStalePid({ repo, dataDir: resolve(repo, env("AIDENHQ_DATA_DIR", "./data")), env: { ...process.env, ...dotenv } }); } catch { /* fail loudly below */ }
+    }
+    // A probe never outlives what is left of the wait (nor runs past a short per-probe cap), so a server that accepts but
+    // never answers costs one bound, not a fixed deadline across a long loop.
+    const left = HEALTH_TIMEOUT_MS - (Date.now() - start);
     try {
-      const { json } = await api("GET", "/api/health", undefined, { auth: "none" });
+      const { json } = await api("GET", "/api/health", undefined, { auth: "none", timeoutMs: Math.max(1, Math.min(12_000, left)) });
       if (json.status === "ok") return json;
     } catch {
-      /* not up yet */
+      /* not up yet, or this probe timed out (it did not outlive the budget) */
     }
-    await sleep(2000);
+    const rest = HEALTH_TIMEOUT_MS - (Date.now() - start);
+    if (rest > 0) await sleep(Math.min(2000, rest));
   }
   fail("Paperclip did not become healthy (docker compose logs paperclip)");
 }
@@ -316,7 +328,7 @@ async function ensureOpsKey(agent: Obj) {
   // moved) is replaced.
   const existing = readSecret(`paperclip_ops_key${companySuffix}`);
   if (existing) {
-    const res = await fetch(new URL("/api/agents/me", baseUrl), { headers: { authorization: `Bearer ${existing}` } });
+    const res = await fetch(new URL("/api/agents/me", baseUrl), { headers: { authorization: `Bearer ${existing}` }, signal: AbortSignal.timeout(30_000) });
     if (res.ok && (await res.json()).id === agent.id) {
       step("ops-mcp agent key is valid");
       return false;

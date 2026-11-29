@@ -79,6 +79,8 @@ export function contractLockProblems(base: Lock | null, head: Lock, generated: R
     if (b.state === "stable" && h.state === "experimental") p.push(`${id}: a stable entry can't go back to experimental`);
     if (b.state === "stable" && h.state === "stable" && b.fp !== h.fp) p.push(`${id}: stable, so its shape can't change (add a new entry or bump the major)`);
     if (b.state === "stable" && h.state === "obsolete" && !(isDate(h.remove_after) && h.remove_after >= notice)) p.push(`${id}: stable -> obsolete needs remove_after of at least ${notice} (${NOTICE_DAYS} days from ${today})`);
+    if (b.state === "stable" && h.state === "removed") p.push(`${id}: a stable entry can't be removed; mark it obsolete with remove_after at least ${NOTICE_DAYS} days out, remove it after that date`);
+    if (b.state === "obsolete" && h.state === "obsolete" && isDate(b.remove_after) && !(isDate(h.remove_after) && h.remove_after >= b.remove_after)) p.push(`${id}: the remove_after date can't move earlier than ${b.remove_after}`);
     if (b.state === "obsolete" && h.state === "removed" && !passed(b, today)) p.push(`${id}: obsolete until ${b.remove_after ?? "an unscheduled date"}; it can't be removed before then`);
   }
   return p;

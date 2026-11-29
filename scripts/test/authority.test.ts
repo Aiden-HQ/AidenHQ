@@ -50,6 +50,58 @@ test("a new write kind, privileged entry, secret, role, write tool, services.gra
   }
 });
 
+test("a job capability an agent already holds that widens (its tools grow, cross-module) gets a line naming the new reads", () => {
+  // The Engineer's list is unchanged: primer-read is the same id, and only its `tools: read` follows the connection's reads.
+  const primer = {
+    name: "primer",
+    connections: { primer: { url: "http://primer-mcp:8084/mcp", tools: { read: ["primer_get_document", "primer_get_events"], named: [], write: [] } } },
+    jobcaps: [{ id: "primer-read", connection: "primer", tools: "read" }],
+  };
+  const was = { ...primer, connections: { primer: { ...primer.connections.primer, tools: { read: ["primer_get_document"], named: [], write: [] } } } };
+  const eng = { name: "engineering", agents: { engineer: { profile: "engineer", jobcaps: ["primer-read"] } } };
+  const diff = (headDefs) => diffAll(moduleInputs({ baseInstance: { modules: ["engineering", "primer"] }, headInstance: { modules: ["engineering", "primer"] }, baseDefs: { engineering: eng, primer: was }, headDefs, changed: [] }));
+  // The declaring module reports its own agent's gain (the Engineer holds it from here) ...
+  const own = diff({ engineering: eng, primer }).find((d) => d.module === "primer")!;
+  assert.ok(own.changes.some((c) => c.what === "agents engineer: job capability primer-read now reads primer_get_events"), JSON.stringify(own.changes));
+  // The holder's own module does not declare the cap: the widening on its agent is the owner's, failed closed.
+  const engChanged = { ...eng, description: "changed in the same PR" };
+  const holder = diffAll(moduleInputs({ baseInstance: { modules: ["engineering", "primer"] }, headInstance: { modules: ["engineering", "primer"] }, baseDefs: { engineering: eng, primer: was }, headDefs: { engineering: engChanged, primer }, changed: [] })).find((d) => d.module === "engineering")!;
+  const heldLine = holder.changes.find((c) => /agent engineer: job capability primer-read/.test(c.what));
+  assert.ok(heldLine, JSON.stringify(holder.changes));
+  assert.equal(heldLine.owner, true);
+  assert.match(heldLine.what, /declared by another module/);
+  // ... and a holder this module doesn't define (the same id, another module's agent) is named when its definition doesn't
+  // change at all, so the card still says who gains the read.
+  const engElsewhere = { name: "engineer-mods", agents: { builder: { profile: "engineer", jobcaps: ["primer-read"] } } };
+  const cross = diffAll(moduleInputs({ baseInstance: { modules: ["engineer-mods", "primer"] }, headInstance: { modules: ["engineer-mods", "primer"] }, baseDefs: { "engineer-mods": engElsewhere, primer: was }, headDefs: { "engineer-mods": engElsewhere, primer }, changed: [] })).find((d) => d.module === "primer")!;
+  assert.ok(cross.changes.some((c) => c.what === "agents builder: job capability primer-read now reads primer_get_events"), JSON.stringify(cross.changes));
+  // primer declares it and it reads no secret: its own card of another module's agent is the reviewer's.
+  assert.equal(cross.changes.find((c) => c.what.startsWith("agents builder:"))?.owner, false);
+  // A cap the holder's own module declares, with no secret, stays the reviewer's.
+  const self = { name: "engineering", connections: primer.connections, jobcaps: [{ id: "eng-read", connection: "primer", tools: "read" }], agents: { engineer: { profile: "engineer", jobcaps: ["eng-read"] } } };
+  const selfBase = { ...self, connections: was.connections };
+  const local = diffAll(moduleInputs({ baseInstance: { modules: ["engineering", "primer"] }, headInstance: { modules: ["engineering", "primer"] }, baseDefs: { engineering: selfBase, primer: was }, headDefs: { engineering: self, primer }, changed: [] })).find((d) => d.module === "engineering")!;
+  assert.equal(local.changes.find((c) => /agent engineer: job capability eng-read/.test(c.what))?.owner, false, JSON.stringify(local.changes));
+  // A capability that reads a secret puts its gain on the owner's card; one that reads none is the reviewer's.
+  const secret = { ...primer, jobcaps: [{ id: "primer-read", connection: "primer", tools: "read", read_secret: "primer_mcp_read_token" }] };
+  const withSecret = diffAll(moduleInputs({ baseInstance: { modules: ["engineering", "primer"] }, headInstance: { modules: ["engineering", "primer"] }, baseDefs: { engineering: eng, primer: { ...was, jobcaps: secret.jobcaps } }, headDefs: { engineering: eng, primer: secret }, changed: [] })).find((d) => d.module === "primer")!;
+  assert.equal(withSecret.changes.find((c) => /job capability primer-read now reads/.test(c.what))?.owner, true);
+
+  // A retarget to another connection is a widening too, and one that brings a read secret with it is the owner's, not
+  // skipped as the connection guard once did.
+  const docs = { name: "docs", connections: { docs: { url: "http://docs-mcp:9/mcp", tools: { read: ["docs_get"], named: ["docs_secret"], write: [] } } }, jobcaps: [{ id: "primer-read", connection: "docs", tools: ["docs_get", "docs_secret"], read_secret: "docs_mcp_read_token" }] };
+  const retarget = diffAll(moduleInputs({ baseInstance: { modules: ["engineering", "primer"] }, headInstance: { modules: ["engineering", "primer", "docs"] }, baseDefs: { engineering: eng, primer: was }, headDefs: { engineering: eng, primer: was, docs }, changed: [] })).find((d) => d.module === "docs")!;
+  const line = retarget.changes.find((c) => /job capability primer-read/.test(c.what));
+  assert.ok(line, JSON.stringify(retarget.changes));
+  assert.match(line!.what, /moves from primer to docs/);
+  assert.match(line!.what, /may read a secret/);
+  assert.equal(line!.owner, true);
+  // The same connection, and no secret before: a read secret that only now appears is the owner's.
+  const opened = { ...primer, jobcaps: [{ id: "primer-read", connection: "primer", tools: "read", read_secret: "primer_mcp_read_token" }] };
+  const gainedSecret = diffAll(moduleInputs({ baseInstance: { modules: ["engineering", "primer"] }, headInstance: { modules: ["engineering", "primer"] }, baseDefs: { engineering: eng, primer }, headDefs: { engineering: eng, primer: opened }, changed: [] })).find((d) => d.module === "primer")!;
+  assert.ok(gainedSecret.changes.some((c) => /now carries its read secret/.test(c.what) && c.owner), JSON.stringify(gainedSecret.changes));
+});
+
 test("a name every object inherits (constructor, hasOwnProperty) is still new: a new write kind so named is the owner's", () => {
   for (const kind of ["constructor", "hasOwnProperty"]) {
     const owners = authorityDiff("acme-crm", base, with_({ writes: { [kind]: { floor: 1 } } }), false).changes.filter((c) => c.owner).map((c) => c.what);

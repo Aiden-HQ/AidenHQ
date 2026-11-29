@@ -52,13 +52,15 @@ export function validateImages(agents: Record<string, ComputerAgent>) {
 
 /** `max`: settings.computers_max, the agent jobs' computers; `checks`: the check jobs' (CHECK_COMPUTERS_MAX). The launcher
  * keeps both (their sum); the kernel admits each kind against its own. */
-export function computersConfig(paperclip: Record<string, any>, productDir: string, max?: number, checks?: number, providers: string[] = []) {
+export function computersConfig(paperclip: Record<string, any>, productDir: string, max?: number, checks?: number, providers: string[] = [], hasCheckJobs = false) {
   validateImages(paperclip.agents);
   const used = [...new Set(Object.values<ComputerAgent>(paperclip.agents).map((a) => a.image ?? (a.profile === "session" ? "session" : null)).filter(Boolean) as string[])];
   // The claude box (services/computer/launcher.ts) runs the unmodified `claude` binary from agent-base, outside the pool: its image
   // must be built even when no agent names a computer image, or a fresh install's "Sign in with Claude" fails with "no computer
   // image agent-base". So agent-base is declared whenever a plan provider that needs it is enabled.
   if (providers.includes("claude")) used.push("agent-base");
+  // Every check job runs in the engineer image (kernel/src/checkjobs.ts), whether or not an agent names it.
+  if (hasCheckJobs) used.push("engineer");
   const connections: Record<string, { tool_timeout_sec: number }> = {};
   // Every connection is reached through the kernel's proxy (the launcher forwards a box's calls there with its run token).
   for (const [name, c] of Object.entries<{ tool_timeout_sec?: number }>(paperclip.mcp_servers)) connections[name] = { tool_timeout_sec: c.tool_timeout_sec ?? 300 };
