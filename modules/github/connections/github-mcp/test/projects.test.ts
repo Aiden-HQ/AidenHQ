@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { Projects, productTarget, upstreamReport } from "../src/projects.js";
+import { issueLink, Projects, productTarget, upstreamReport } from "../src/projects.js";
 import { originIds, ownerTerms } from "../src/scrub.js";
 import { accessFor } from "./fake-access.js";
 
@@ -26,6 +26,7 @@ it("product issue files as owner without agent-fix: deduped by fingerprint, stat
     }
     if (url.endsWith("/repos/acme/product/issues") && init.method === "POST") return filed.push({ number: 12, state: "open", body: body.body, labels: body.labels }), json(201, { number: 12, html_url: "u12" });
     if (url.endsWith("/issues/12/comments")) return json(201, { id: 77, html_url: "u12#c77" });
+    if (/\/issues\/\d+\/comments\?per_page=100&page=\d+$/.test(url)) return json(200, []);
     if (url.includes("/issues/12/events")) return json(200, [{ event: "referenced", commit_id: "a".repeat(40) }, { event: "closed", commit_id: "c".repeat(40) }]);
     return json(404, {});
   }));
@@ -86,4 +87,86 @@ it("A18: owner data in an upstream report is refused with the matches; a clean o
     ["an entity in the log", { evidence: { ...evidence, log: "host jira&#46;acme.example" } }, /jira\.acme\.example/],
   ];
   for (const [what, edit, want] of leaks) expect(() => upstreamReport({ ...report, ...edit } as typeof report, origin, terms), what).toThrow(want);
+});
+
+/** A fake product repo: issues by number with their comments, and every write recorded. */
+function repo(have: { number: number; state: string; comments: { id: number; body: string }[]; pull?: boolean }[]) {
+  const calls: { method: string; url: string; body?: any }[] = [];
+  const opened: any[] = [];
+  const p = new Projects(accessFor((url, init) => {
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ method: init.method!, url, body });
+    const json = (status: number, b: unknown) => ({ status, json: async () => b });
+    const found = (n: number) => have.find((i) => i.number === n);
+    if (url.includes("/search/issues")) {
+      const q = decodeURIComponent(url.split("q=")[1]!.split("&")[0]!);
+      const fp = q.split('"')[1]!;
+      const hits = have.filter((i) => String((i as any).body ?? "").includes(fp) || i.comments.some((c) => c.body.includes(fp)));
+      return json(200, { items: hits.map((i) => ({ number: i.number, state: i.state, body: "", html_url: `u${i.number}` })) });
+    }
+    const path = url.split("?")[0]!;
+    const m = path.match(/\/repos\/acme\/product\/issues\/(\d+)(\/comments)?$/) ?? path.match(/\/repos\/acme\/other\/issues\/(\d+)(\/comments)?$/);
+    if (m) {
+      const issue = url.includes("/acme/other/") ? undefined : found(Number(m[1]));
+      if (!issue) return json(404, { message: "Not Found" });
+      if (m[2] && init.method === "GET") return json(200, issue.comments);
+      if (m[2]) { const id = 1000 + issue.comments.length + 1; issue.comments.push({ id, body: body.body }); return json(201, { id, html_url: `u${issue.number}#c${id}` }); }
+      return json(200, { number: issue.number, state: issue.state, html_url: `u${issue.number}`, ...(issue.pull ? { pull_request: {} } : {}) });
+    }
+    if (path.endsWith("/repos/acme/product/issues") && init.method === "POST") {
+      const n = 90 + opened.length;
+      opened.push({ number: n, body: body.body });
+      have.push({ number: n, state: "open", comments: [] });
+      return json(201, { number: n, html_url: `u${n}` });
+    }
+    return json(404, {});
+  }));
+  return { p, calls, opened, have };
+}
+
+it("comments_on posts the report on the named issue and opens nothing, whatever the fingerprint", async () => {
+  const { p, opened, have } = repo([{ number: 600, state: "open", comments: [] }]);
+  const report = { fingerprint: "product-bug:correction-of-the-design", title: "correction", body: "the design's step 2 is wrong" };
+  expect(await p.reportIssue("acme", "product", { ...report, commentsOn: "#600" }, "Maintainer")).toEqual({ deduplicated: false, via: "comments_on", number: 600, state: "open", url: "u600", comment: 1001 });
+  expect(await p.reportIssue("acme", "product", { ...report, body: "again", commentsOn: "acme/product#600" }, "Maintainer")).toEqual({ deduplicated: false, via: "comments_on", number: 600, state: "open", url: "u600", comment: 1002 });
+  expect(opened).toHaveLength(0);
+  expect(have[0]!.comments[0]!.body.endsWith(report.fingerprint)).toBe(true);
+});
+
+it("comments_on refuses a closed, missing, pull-request or other-repo target and opens nothing", async () => {
+  const { p, opened } = repo([{ number: 601, state: "closed", comments: [] }, { number: 602, state: "open", comments: [], pull: true }]);
+  const report = { fingerprint: "product-bug:correction-of-the-design", title: "correction", body: "b" };
+  await expect(p.reportIssue("acme", "product", { ...report, commentsOn: "#601" }, "Maintainer")).rejects.toThrow(/closed/);
+  await expect(p.reportIssue("acme", "product", { ...report, commentsOn: "#999" }, "Maintainer")).rejects.toThrow(/names no issue/);
+  await expect(p.reportIssue("acme", "product", { ...report, commentsOn: "#602" }, "Maintainer")).rejects.toThrow(/pull request/);
+  await expect(p.reportIssue("acme", "product", { ...report, commentsOn: "acme/other#600" }, "Maintainer")).rejects.toThrow(/not the product repo/);
+  await expect(p.reportIssue("acme", "product", { ...report, commentsOn: "600" }, "Maintainer")).rejects.toThrow(/comments_on is/);
+  expect(opened).toHaveLength(0);
+});
+
+it("a fingerprint recorded by a comments_on filing dedupes a later report to that issue, not a third", async () => {
+  const { p, opened, have } = repo([{ number: 600, state: "open", comments: [] }]);
+  const fp = "product-bug:correction-of-the-design";
+  await p.reportIssue("acme", "product", { fingerprint: fp, title: "correction", body: "b", commentsOn: "#600" }, "Maintainer");
+  const again = await p.reportIssue("acme", "product", { fingerprint: fp, title: "correction", body: "follow-up" }, "Maintainer");
+  expect(again).toEqual({ deduplicated: true, number: 600, state: "open", url: "u600#c1002", comment: 1002 });
+  expect(opened).toHaveLength(0);
+  expect(have).toHaveLength(1);
+});
+
+it("a comment's fingerprint matches whole, not as a prefix of a longer one", async () => {
+  const { p, opened } = repo([{ number: 600, state: "open", comments: [{ id: 1, body: `longer report\n\nproduct-bug:telegram-typing-indicator` }] }]);
+  const shorter = { fingerprint: "product-bug:telegram-typing", title: "typing", body: "typing shows early" };
+  expect(await p.reportIssue("acme", "product", shorter, "Maintainer")).toEqual({ deduplicated: false, number: 90, state: "open", url: "u90" });
+  expect(opened).toHaveLength(1);
+  expect(opened[0]!.body.endsWith(shorter.fingerprint)).toBe(true);
+  const exact = await p.reportIssue("acme", "product", { ...shorter, fingerprint: "product-bug:telegram-typing-indicator", title: "indicator", body: "follow-up" }, "Maintainer");
+  expect(exact).toEqual({ deduplicated: true, number: 600, state: "open", url: "u600#c1002", comment: 1002 });
+  expect(opened).toHaveLength(1);
+});
+
+it("github_issue_link refuses comments_on: a prefilled link can only open a new issue", () => {
+  const report = { fingerprint: "product-bug:correction-of-the-design", title: "t", body: "b", evidence: { module: "kernel", version: "1.2.3", reproduction: "1. go", log: "boom" } };
+  expect(() => issueLink("acme/product", { ...report, comments_on: "#600" }, [])).toThrow(/comments_on needs GitHub connected/);
+  expect(issueLink("acme/product", report, []).url).toContain("https://github.com/acme/product/issues/new");
 });
