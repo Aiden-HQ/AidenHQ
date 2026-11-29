@@ -244,7 +244,7 @@ const providerModuleOf = (id: string): string | undefined => {
 const applyHost = hostApply({ repo, instanceDir, stateDir: env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), resolver, codehost: () => { const e = moduleKinds()["github.push"]?.executor; return e && { url: e.url, key: secret(e.auth_secret) }; },
   // codehost-local's instance repo: the bare repo setup made on this host (AIDENHQ_INSTANCE_REMOTE).
   local: () => (localHost() && repos().instance?.toLowerCase().startsWith(`${LOCAL_ORG}/`) ? { bare: localCode.bare(repos().instance!), repo: repos().instance!, ingest: (s) => ingest(tasksDir, localScratch, localCode.bare(s.repo), s.workspace, s) } : undefined) });
-const applies = createApply({ db: records.db, log, providerRefusal: (headText) => providerRemovalRefusal(headText, gw.provider().provider, providerModuleOf(gw.provider().provider)), ...applyHost });
+const applies = createApply({ db: records.db, log, providerRefusal: (headText, baseText) => providerRemovalRefusal(headText, baseText, gw.provider().provider, providerModuleOf(gw.provider().provider)), ...applyHost });
 // Its planner (apply-tier.ts): the same code host read and the product checkout.
 const applyPlanner = hostPlanner({ repo, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), skills: skillSides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir) }) });
 // The modules' checks (config/kernel/checks.json): the task.rubric ones (module-filed rubrics) and the write.filed ones every filing runs.

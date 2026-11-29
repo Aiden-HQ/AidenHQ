@@ -113,9 +113,10 @@ export type ApplyHost = {
   /**
    * Why this apply may not land: a module it turns off provides the active model provider, so after the restart every model
    * call would answer 503 no_provider. The planner checks it at filing, but the owner may switch providers before the apply is
-   * approved, so the same rule is read again here, against the live provider, right before the land. Absent: no check.
+   * approved, so the same rule is read again here, against the live provider, right before the land; it is told both sides so
+   * a module the change never listed (a bundle member) is not mistaken for one it turned off. Absent: no check.
    */
-  providerRefusal?(headText: string | undefined): string | undefined;
+  providerRefusal?(headText: string | undefined, baseText: string | undefined): string | undefined;
   /** The unit's last lines (its journal), for the outcome. */
   tail(unit: string): Promise<string>;
 };
@@ -229,7 +230,7 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
         if ("error" in official) return { ok: false, text: `Not applied: ${official.error}.` };
         // The provider guard read again against the live provider: the owner may have switched to the very module this turns
         // off since it was approved (settings-change.ts checks it at filing, but an apply can land later).
-        const provider = providerRefusal?.(c.texts.head["instance.yaml"]);
+        const provider = providerRefusal?.(c.texts.head["instance.yaml"], c.texts.base["instance.yaml"]);
         if (provider) return { ok: false, text: `Not applied: ${provider}.` };
         await codehost.land({ ...src, official });
         return { landed: a.sha };

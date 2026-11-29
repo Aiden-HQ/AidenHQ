@@ -202,19 +202,25 @@ test("a release move is the reviewer's only as the updater's verified move under
   assert.equal(k.h.lands.length, 1, "landed on the reviewer's yes");
 });
 
-test("the provider-removal rule: a head that stops enabling the active provider's module is refused, one that keeps it is not", () => {
+test("the provider-removal rule: a change that turns the active provider's module off is refused, one that leaves it alone is not", () => {
   const active = "chatgpt", mod = "models-chatgpt";
-  const off = (t) => providerRemovalRefusal(t, active, mod);
-  // Off by modules_removed, or by dropping it from modules: refused.
-  assert.match(off("modules: [core]\nmodules_removed: [models-chatgpt]\n")!, /models-chatgpt provides the active model provider \(chatgpt\)/);
-  assert.match(off("modules: [core]\n")!, /models-chatgpt provides the active model provider/);
+  const off = (head, base) => providerRemovalRefusal(head, base, active, mod);
+  // Off by a modules_removed entry, or by the change dropping its modules: listing: refused.
+  assert.match(off("modules: [core]\nmodules_removed: [models-chatgpt]\n", "modules: [core, models-chatgpt]\n")!, /models-chatgpt provides the active model provider \(chatgpt\)/);
+  assert.match(off("modules: [core]\n", "modules: [core, models-chatgpt]\n")!, /models-chatgpt provides the active model provider/);
   // Still enabled (listed, or by a requires this rule doesn't resolve): never refused here.
-  assert.equal(off("modules: [core, models-chatgpt]\n"), undefined);
-  assert.equal(off("modules: [core, models-chatgpt]\nmodules_removed: [models-claude]\n"), undefined);
+  assert.equal(off("modules: [core, models-chatgpt]\n", "modules: [core]\n"), undefined);
+  assert.equal(off("modules: [core, models-chatgpt]\nmodules_removed: [models-claude]\n", "modules: [core, models-chatgpt]\n"), undefined);
+  // A bundle member is enabled in memory, never listed in modules: (scripts/modules.ts): a head that never listed it is not a
+  // removal, so an unrelated change to such an instance still applies.
+  assert.equal(off("modules: [core]\nsettings: { timezone: UTC }\n", "modules: [core]\nsettings: { timezone: Dubai }\n"), undefined);
+  assert.equal(off("modules: [core]\n", "modules: [core]\n"), undefined);
+  // No base (a new file) says nothing about a drop; only an explicit modules_removed refuses there.
+  assert.equal(off("modules: [core]\n", undefined), undefined);
   // No active provider, no active module, or no instance.yaml: nothing to refuse.
-  assert.equal(off(undefined), undefined);
-  assert.equal(providerRemovalRefusal("modules: []\n", undefined, mod), undefined);
-  assert.equal(providerRemovalRefusal("modules: []\n", active, undefined), undefined);
+  assert.equal(off(undefined, "modules: [core, models-chatgpt]\n"), undefined);
+  assert.equal(providerRemovalRefusal("modules: []\n", "modules: []\n", undefined, mod), undefined);
+  assert.equal(providerRemovalRefusal("modules: []\n", "modules: []\n", active, undefined), undefined);
 });
 
 test("a release verification that is temporarily unavailable is retried (503), never taken as a refused move (422)", async () => {

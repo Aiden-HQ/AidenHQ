@@ -266,22 +266,30 @@ export class Refused extends Error {
   status = 422;
   type = "refused";
 }
+/** The module names an instance.yaml's `modules:` lists, each `name@marketplace` by its bare name. */
+const listedModules = (doc: any): Set<string> =>
+  new Set<string>((Array.isArray(doc.modules) ? doc.modules : []).map((m: any) => String(m?.id ?? m).split("@")[0]!));
+
 /**
- * Why an instance.yaml that stops enabling `activeModule` (the module providing the active model provider) may not land: after
- * the restart the gateway keeps that provider selected but has no adapter for it, so every model call answers 503 no_provider.
- * The same rule read at two moments: settings-change.ts on the change being written, and apply.ts right before a commit lands
- * (the owner may switch providers between the two). A module a `modules_removed` entry or a dropped `modules:` listing turns
- * off is off; a module still enabled by `modules:` (or its `requires`, which this cannot resolve) is not named here, so the
- * two moments agree. Returns the refusal text, or undefined when the change keeps the active module on.
+ * Why this instance.yaml change stops enabling `activeModule` (the module providing the active model provider) and so may not
+ * land: after the restart the gateway keeps that provider selected but has no adapter for it, so every model call answers 503
+ * no_provider. The same rule read at two moments: settings-change.ts on the change being written, and apply.ts right before a
+ * commit lands (the owner may switch providers between the two).
+ *
+ * What turns the module off is the change itself: a `modules_removed` entry for it, or its listing dropped from `modules:`.
+ * Absence from `modules:` alone says nothing — a default-bundle member is enabled in memory and never written to
+ * `instance.yaml` (scripts/modules.ts), and `requires` can enable one too — so a head that never listed it and a base that
+ * never listed it are the same, not a removal. Returns the refusal text, or undefined when the change keeps it on.
  */
-export function providerRemovalRefusal(headText: string | undefined, active: string | undefined, activeModule: string | undefined): string | undefined {
+export function providerRemovalRefusal(headText: string | undefined, baseText: string | undefined, active: string | undefined, activeModule: string | undefined): string | undefined {
   if (!active || !activeModule || headText === undefined) return undefined;
-  const doc = parse(headText);
-  if (!doc) return undefined;
-  const on = new Set<string>((Array.isArray(doc.modules) ? doc.modules : []).map((m: any) => String(m?.id ?? m).split("@")[0]!));
-  const removed = new Set<string>((Array.isArray(doc.modules_removed) ? doc.modules_removed : []).map((m: any) => String(m?.id ?? m).split("@")[0]!));
-  const off = removed.has(activeModule) || !on.has(activeModule);
-  if (!off) return undefined;
+  const head = parse(headText);
+  if (!head) return undefined;
+  const removed = new Set<string>((Array.isArray(head.modules_removed) ? head.modules_removed : []).map((m: any) => String(m?.id ?? m).split("@")[0]!));
+  // A `modules_removed` entry names it off outright; otherwise only a listing the change dropped counts as turning it off.
+  const base = baseText === undefined ? undefined : parse(baseText);
+  const dropped = base !== undefined && listedModules(base).has(activeModule) && !listedModules(head).has(activeModule);
+  if (!removed.has(activeModule) && !dropped) return undefined;
   return `${activeModule} provides the active model provider (${active}): switch providers first (Settings, Model), then turn it off`;
 }
 
