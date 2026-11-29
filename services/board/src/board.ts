@@ -274,8 +274,10 @@ export const REQUESTED_PARENT_MARKER = /<!--\s*aidenhq:requested-parent:[A-Za-z0
 export function keepMarkers(original: string | null | undefined, edited: string): string {
   const markers = String(original ?? "").match(SOURCE_MARKERS) ?? [];
   const requester = String(original ?? "").match(REQUESTED_PARENT_MARKER) ?? [];
+  // A chat's agent marker ends the description: without it the chat loses its opening message and its agent (chats.ts).
+  const chatAgent = String(original ?? "").match(/<!-- aidenhq-chat-agent:[A-Za-z0-9_-]+ -->\s*$/)?.[0].trim();
   const text = displayText(edited);
-  return [requester.join("\n"), text, markers.join("\n")].filter(Boolean).join("\n\n");
+  return [requester.join("\n"), text, markers.join("\n"), chatAgent].filter(Boolean).join("\n\n");
 }
 
 export interface CommentView {

@@ -86,6 +86,8 @@ describe("the recorded requester", () => {
 
   it("leaves a task that records no requester as it was", () => {
     expect(keepMarkers("<!-- source:delegate:WOR-2:api -->\n\nBuild it.", "Build it, again.")).toBe("Build it, again.\n\n<!-- source:delegate:WOR-2:api -->");
+    // A chat's agent marker ends its description, so the opening message and the agent survive an edit.
+    expect(keepMarkers("Hi\n\n<!-- aidenhq-chat-agent:a2 -->", "Hello")).toBe("Hello\n\n<!-- aidenhq-chat-agent:a2 -->");
     expect(mergedDescription({ description: "Build it." }, { identifier: "WOR-9", title: "Merge me", description: "Other work." })).not.toContain("requested-parent");
   });
 });

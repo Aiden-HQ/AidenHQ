@@ -276,6 +276,25 @@ describe("setup flows", () => {
     pairUnreachable = false;
   });
 
+  it("a secret-only flow done once is not done after its requirements gain a secret", async () => {
+    // A local module whose secret-only flow was already complete: the setup page's read stores what it counted.
+    const secretFlow = { module: "local-mod", order: 70, title: "Local", why: "m.", effort: "a minute", steps: "Add one.", secrets: ["local_key"] };
+    const stored = { done: true, secrets: ["local_key"] };
+    const routes = (f: typeof secretFlow) =>
+      setupFlowRoutes({
+        flows: [f], accounts: { call: async () => ({ secrets: { local_key: true } }) } as never, store,
+        signedIn: async () => false, scopeChoice: async () => false, connected: async () => undefined,
+        boardUrl: () => "http://localhost:3121", redirectUrl: () => undefined, settings: () => undefined,
+        file: async () => ({ identifier: "t-1" }), fetchImpl: fakePair,
+      });
+    store.setMeta("setup_secrets:local-mod", JSON.stringify(stored));
+    expect(await routes(secretFlow).states()).toEqual([expect.objectContaining({ module: "local-mod", done: true })]);
+    // An update adds a required secret: the old answer covered only the previous one, so it is not done.
+    const grown = { ...secretFlow, secrets: ["local_key", "local_new"] };
+    expect(await routes(grown).states()).toEqual([expect.objectContaining({ module: "local-mod", done: false })]);
+    store.delMeta("setup_secrets:local-mod");
+  });
+
   it("a save that restarted the service marks the flow as restarting, also after a reload", async () => {
     store.delMeta("setup_restarting:phone");
     const flow = async () => (await admin("GET", "/api/setup-flows")).json.flows.find((f: { module: string }) => f.module === "phone");

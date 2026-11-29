@@ -92,3 +92,48 @@ it("repeats stored with a cadence become their cron text, so their next runs sta
   expect(store.recurring("b")).toEqual({ routineId: "rb", schedule: "30 9 5 2,5,8,11 *", crons: ["30 9 5 2,5,8,11 *"], repos: ["acme/web"] });
   expect(store.recurring("c")?.crons).toEqual(["0 8 1-7 * 5"]);
 });
+
+it("a routine recorded before its triggers were made is resumed by a retry, not read as a finished repeat", async () => {
+  // Paperclip creates the routine, then fails every trigger write (and the archive): the record stays, unfinished.
+  const store = new Store(":memory:");
+  let fail = true;
+  let made = 0;
+  const routines = new Map<string, Routine & { triggers: Trigger[] }>();
+  const pc = {
+    companyId: "c1",
+    routine: async (id: string) => routines.get(id)!,
+    updateIssue: async () => {},
+    request: async (method: string, path: string, body: Record<string, unknown>) => {
+      let m: RegExpExecArray | null;
+      if (method === "POST" && path === "/api/companies/c1/routines") {
+        const r = { id: `r${++made}`, title: String(body.title), status: String(body.status), triggers: [] as Trigger[] };
+        routines.set(r.id, r);
+        return r;
+      }
+      if ((m = /^\/api\/routines\/([^/]+)\/triggers$/.exec(path)) && method === "POST") {
+        if (fail) throw new Error("paperclip down");
+        routines.get(m[1]!)!.triggers.push({ id: `t${++made}`, kind: "schedule", enabled: true, label: String(body.label), cronExpression: String(body.cronExpression), timezone: String(body.timezone), nextRunAt: "2026-12-01T04:00:00Z" });
+      } else if ((m = /^\/api\/routine-triggers\/([^/]+)$/.exec(path)) && method === "PATCH") {
+        Object.assign([...routines.values()].flatMap((r) => r.triggers).find((t) => t.id === m![1])!, body.cronExpression ? { cronExpression: body.cronExpression, timezone: body.timezone, enabled: true } : { enabled: body.enabled });
+      } else if ((m = /^\/api\/routines\/([^/]+)$/.exec(path)) && method === "PATCH") {
+        if (fail) throw new Error("paperclip down");
+        Object.assign(routines.get(m[1]!)!, body);
+      }
+      return {};
+    },
+  } as unknown as Paperclip;
+
+  await expect(set(pc, store, "every weekday at 8am")).rejects.toBeInstanceOf(Error);
+  expect(routines.size).toBe(1); // the routine was made and recorded
+  expect(store.recurring("i1")).toMatchObject({ routineId: "r1" });
+  expect(routines.get("r1")!.triggers).toEqual([]); // but no trigger, and the archive failed
+  expect(store.meta(`recurring_ready:i1`)).toBeUndefined();
+
+  // Retry once Paperclip answers: the same routine gets its trigger, no second routine is made.
+  fail = false;
+  const v = await set(pc, store, "every weekday at 8am");
+  expect(routines.size).toBe(1);
+  expect(routines.get("r1")!.triggers.map((t) => t.cronExpression)).toEqual(["0 8 * * 1-5"]);
+  expect(store.meta(`recurring_ready:i1`)).toBe("1");
+  expect(v).toMatchObject({ summary: "Mon–Fri at 8:00 AM" });
+});
