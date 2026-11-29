@@ -83,6 +83,24 @@ test("unattended local: one loopback caveat line immediately before the setup li
   assert.match(out[url]!, /AIDENHQ_SETUP_URL=(<url>|https?:\/\/[^\s"]+\/setup\?token=[A-Za-z0-9_-]+)$/);
 });
 
+test("unattended cloudflare: one sign-in link, then the tunnel, its DNS and the board on the domain, never an SSH tunnel", () => {
+  const out = dry(conf(local), "--unattended", "--exposure", "cloudflare", "--domain", "Example.com");
+  for (const want of [
+    "env AIDENHQ_EXPOSURE=cloudflare AIDENHQ_NO_TAILSCALE=1", // the firewall: tcp 22 only
+    "cloudflared tunnel login (prints Cloudflare's sign-in link: pick example.com, click Authorize)",
+    "cloudflared tunnel create aidenhq-alice-<random>; its credentials into /home/alice/.config/aidenhq/cloudflared_credentials.json",
+    ...["board", "signin", "apps", "door", "*"].map((n) => `cloudflared tunnel route dns <tunnel> ${n}.example.com`),
+    "instance.yaml: exposure cloudflare, domain example.com, board_hostname board.example.com, admin_hostname signin.example.com, app_login password, edge { tunnel_id, my_apps: { host: apps.example.com } }",
+    ".env: BOARD_LAN_URL=https://board.example.com",
+    ".env: AIDENHQ_ADMIN_URL=https://signin.example.com",
+    "wait until https://board.example.com, https://signin.example.com, My apps and the module door answer through the tunnel",
+    "AIDENHQ_BOARD_URL=https://board.example.com",
+  ]) assert.ok(out.includes(want), `missing: ${want}\n${out}`);
+  assert.doesNotMatch(out, /ssh -N|AIDENHQ_SSH_TUNNEL|loopback-only/);
+  assert.throws(() => dry(conf(local), "--unattended", "--exposure", "cloudflare"), /needs your domain/);
+  assert.throws(() => dry(conf(local), "--unattended", "--exposure", "public", "--domain", "example.com"), /--domain is for --exposure cloudflare/);
+});
+
 // A --link rerun prints only the link, so where it opens comes from the URL the kernel returned: a loopback one gets the
 // caveat and the tunnel command (built from the SSH destination the owner reached the host by), a tailnet one the
 // "on the tailnet" note and no caveat.

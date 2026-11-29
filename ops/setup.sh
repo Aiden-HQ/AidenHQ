@@ -2,7 +2,8 @@
 # One AidenHQ for one person, on a fresh Ubuntu or Debian host (ops/vm/setup.sh lists the releases). Run from the product
 # checkout, wherever it is (the user units find it through ~/.config/aidenhq-checkout.env):
 #   sudo ops/setup.sh --config person.env              set up (or finish, or repair: every step is idempotent)
-#   sudo OWNER_EMAIL=<email> ops/setup.sh --unattended [--exposure public|tailscale|local] [--fleet-org <github org>] [--kernel-token-file <file>]
+#   sudo OWNER_EMAIL=<email> ops/setup.sh --unattended [--exposure public|tailscale|local | --exposure cloudflare --domain <domain>]
+#                                                      [--fleet-org <github org>] [--kernel-token-file <file>]
 #                                                      the same with no config file and no questions (the installer's
 #                                                      handover): defaults for everything, and a last line
 #                                                      AIDENHQ_SETUP_URL=<url> (exactly one): the kernel's first-run page
@@ -22,11 +23,13 @@
 #                scripts/front-door.ts; AIDENHQ_PUBLIC_IP, else the default route's), password and authenticator. No
 #                certificate within 3 minutes (443 blocked upstream) or no public IPv4: a loud fallback to local.
 #     tailscale  the board on this host's tailnet name (the host on a tailnet already, or TS_AUTHKEY in --config).
-#     cloudflare the board and its sign-in at their own hostnames on the instance's Cloudflare tunnel (the host opens nothing
-#                inbound), behind password and authenticator, no Cloudflare Access: BOARD_HOSTNAME and ADMIN_HOSTNAME (in
-#                the environment or --config; a rerun reads the instance's board_hostname and admin_hostname). The tunnel
-#                itself (settings.edge, docs/setup.md, Shared access) is made first. Setup writes the two settings and routes
-#                their DNS to the tunnel (or prints the two `cloudflared tunnel route dns` commands when it can't).
+#     cloudflare everything on your own domain through a Cloudflare tunnel (the host opens nothing inbound): the board at
+#                board.<domain>, sign-in at signin.<domain>, My apps at apps.<domain>, the module door at door.<domain> and
+#                apps at <app>.<domain>, behind password and authenticator, no Cloudflare Access. --domain (or AIDENHQ_DOMAIN;
+#                a rerun reads the instance's `domain`) names a zone on your Cloudflare account. Setup prints Cloudflare's
+#                sign-in link: open it, pick the domain, click Authorize. Setup then makes the tunnel, keeps its credentials
+#                in the vault, writes the settings, routes the DNS (one record per name plus *.<domain>), applies and checks
+#                the board answers through the tunnel; if it doesn't, a loud fallback to local, as for public.
 #     local      the board on loopback, reached through the SSH tunnel it prints (AIDENHQ_SSH_TUNNEL=...).
 #     Unset: a rerun keeps the mode it has; a new install takes tailscale when this host is on a tailnet (or TS_AUTHKEY
 #     is given), else public, else (no public IPv4) local. Given on a rerun, it switches the instance to that mode.
@@ -60,13 +63,14 @@ umask 022
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # the code this run executes: root's verified copy, or the checkout
 ARGS=("$@")
-DRY=0 CONFIG="" RESTORE="" LINK_ONLY=0 RESET="" UNATTENDED=0 NO_TS=0 KTOKEN="" CHECKOUT="" EXPOSURE_ARG="" FLEET_ORG=""
+DRY=0 CONFIG="" RESTORE="" LINK_ONLY=0 RESET="" UNATTENDED=0 NO_TS=0 KTOKEN="" CHECKOUT="" EXPOSURE_ARG="" FLEET_ORG="" DOMAIN_ARG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1; shift ;;
     --unattended) UNATTENDED=1; shift ;;
     --no-tailscale) NO_TS=1; shift ;;
     --exposure) EXPOSURE_ARG="${2:-}"; shift 2 ;;
+    --domain) DOMAIN_ARG="${2:-}"; shift 2 ;;
     --fleet-org) FLEET_ORG="${2:-}"; shift 2 ;;
     --config) CONFIG="$2"; shift 2 ;;
     --kernel-token-file) KTOKEN="$2"; shift 2 ;;
@@ -74,7 +78,7 @@ while [ $# -gt 0 ]; do
     --restore) RESTORE="$2"; shift 2 ;;
     --link) LINK_ONLY=1; shift ;;
     --reset) RESET="${2:-}"; shift 2 ;;
-    *) echo "usage: ops/setup.sh (--config person.env | --unattended [--config person.env]) [--exposure public|tailscale|cloudflare|local] [--kernel-token-file <file>] [--dry-run] [--restore <backup.tar.gz>] [--link] [--reset <email>]" >&2; exit 2 ;;
+    *) echo "usage: ops/setup.sh (--config person.env | --unattended [--config person.env]) [--exposure public|tailscale|local | --exposure cloudflare --domain <domain>] [--kernel-token-file <file>] [--dry-run] [--restore <backup.tar.gz>] [--link] [--reset <email>]" >&2; exit 2 ;;
   esac
 done
 REPO="${CHECKOUT:-$SRC}"   # the user's checkout: its .env, config and data, and everything that runs as the user
@@ -102,7 +106,7 @@ elif [ "$UNATTENDED" = 0 ]; then die "--config <file> is required, or --unattend
   printf -v "CFG_$k" '%s' "$v"
 done < "$CONFIG"
 # A setting from the file, else (only the ones that aren't secrets) from the environment, else the default.
-ENV_KEYS=" AIDENHQ_USER OWNER_NAME OWNER_EMAIL TIMEZONE COMPANY_NAME MODULES BOARD_HOST BOARD_HOSTNAME ADMIN_HOSTNAME TIMEOUT_MINUTES CI_RUNNERS "
+ENV_KEYS=" AIDENHQ_USER OWNER_NAME OWNER_EMAIL TIMEZONE COMPANY_NAME MODULES BOARD_HOST TIMEOUT_MINUTES CI_RUNNERS "
 cfg() {
   local n="CFG_$1"
   if [ -n "${!n:-}" ]; then printf '%s' "${!n}"
@@ -207,6 +211,9 @@ if [ "$DRY" = 0 ] && [[ "$SRC" != "$KROOT/"* ]]; then
 elif [ "$DRY" = 0 ]; then
   # Run from a copy (the installer makes it from its own verified clone): the checkout must be at that copy's commit.
   [ "$(ugit -C "$REPO" rev-parse HEAD)" = "$(basename "$SRC")" ] || die "the checkout ($REPO) isn't at $(basename "$SRC"), the commit this copy is"
+  # One run at a time: two would race on the instance, the vault and (cloudflare) the tunnel they make.
+  exec 9>/run/lock/aidenhq-setup.lock
+  flock -n 9 || die "another ops/setup.sh is running on this host: let it finish, then run this again"
 fi
 
 # The exposure mode (settings.exposure; see the header): how the owner reaches the board. Given (--exposure,
@@ -228,19 +235,22 @@ else EXPOSURE=public AUTO_PUBLIC=1; fi
 unset AIDENHQ_EXPOSURE   # read: from here on the mode is $EXPOSURE, and .env holds it for compile (never this run's input)
 PUBLIC=0 PUBLIC_IP=""
 case "$EXPOSURE" in public) PUBLIC=1; NO_TS=1; BOARD_HOST="" ;; local|cloudflare) NO_TS=1; BOARD_HOST="" ;; *) NO_TS=0 ;; esac
-# Cloudflare: the board's and the sign-in listener's tunnel hostnames, the given ones or (a rerun) the instance's own.
-CF_BOARD="" CF_ADMIN="" CF_TUNNEL=""
+# Cloudflare: the domain (given, or a rerun's own), and the names setup routes under it, one label deep (Universal SSL covers
+# one level). scripts/edge.ts adds door.<domain> and every <app>.<domain> through one wildcard.
+CF_DOMAIN="" CF_BOARD="" CF_ADMIN="" CF_APPS="" CF_TUNNEL=""
+inst_setting() { sed -n "s/^  $1: *\"\{0,1\}\([^\" #]*\)\"\{0,1\} *\(#.*\)\{0,1\}\$/\1/p" "$INST/instance.yaml" 2>/dev/null | head -1 || true; }
+[ -z "$DOMAIN_ARG" ] || [ "$EXPOSURE" = cloudflare ] || die "--domain is for --exposure cloudflare"
 if [ "$EXPOSURE" = cloudflare ]; then
-  inst_setting() { sed -n "s/^  $1: *\"\{0,1\}\([^\" #]*\)\"\{0,1\} *\(#.*\)\{0,1\}\$/\1/p" "$INST/instance.yaml" 2>/dev/null | head -1 || true; }
-  CF_BOARD="$(cfg BOARD_HOSTNAME "$(inst_setting board_hostname)")"; CF_ADMIN="$(cfg ADMIN_HOSTNAME "$(inst_setting admin_hostname)")"
+  CF_DOMAIN="$(printf '%s' "${DOMAIN_ARG:-${AIDENHQ_DOMAIN:-$(inst_setting domain)}}" | tr '[:upper:]' '[:lower:]')"
+  [ -n "$CF_DOMAIN" ] || die "exposure cloudflare needs your domain, a zone on your Cloudflare account: --domain example.com"
+  [[ "$CF_DOMAIN" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || die "--domain '$CF_DOMAIN' is not a DNS name (for example example.com)"
+  CF_BOARD="board.$CF_DOMAIN" CF_ADMIN="signin.$CF_DOMAIN" CF_APPS="apps.$CF_DOMAIN"
   CF_TUNNEL="$(grep -v '^[[:space:]]*#' "$INST/instance.yaml" 2>/dev/null | grep 'tunnel_id:' | grep -oE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' | head -1 || true)"
-  # An apps-only instance (no portal hostnames) keeps working on a plain rerun; asking for cloudflare names both.
-  [ -n "$CF_BOARD$CF_ADMIN" ] || [ -z "$EXPLICIT" ] || die "exposure cloudflare needs both hostnames: BOARD_HOSTNAME and ADMIN_HOSTNAME (for example board.example.com and signin.example.com), in the environment or --config"
-  if { [ -z "$CF_BOARD" ] && [ -n "$CF_ADMIN" ]; } || { [ -n "$CF_BOARD" ] && [ -z "$CF_ADMIN" ]; }; then die "BOARD_HOSTNAME and ADMIN_HOSTNAME are set together"; fi
-  for h in "$CF_BOARD" "$CF_ADMIN"; do [ -z "$h" ] || [[ "$h" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || die "'$h' is not a lowercase DNS name"; done
-  [ -z "$CF_BOARD" ] || [ "$CF_BOARD" != "$CF_ADMIN" ] || die "BOARD_HOSTNAME and ADMIN_HOSTNAME must differ"
-  [ -z "$CF_BOARD" ] || [ "$DRY" = 1 ] || [ -n "$CF_TUNNEL" ] || die "exposure cloudflare needs the instance's tunnel first (settings.edge.tunnel_id in $INST/instance.yaml): docs/setup.md, Shared access, then run setup again"
+  # Doors sign in on the admin listener, so the apps' login is the password (a host's Access audience still applies).
+  [ "$(inst_setting app_login)" != header-jwt ] || die "this instance's apps sign in through a front door (app_login: header-jwt), which cloudflare exposure doesn't use: change app_login first"
+  if grep -q '^  edge:' "$INST/instance.yaml" 2>/dev/null && [ -z "$CF_TUNNEL" ]; then die "settings.edge in $INST/instance.yaml has no tunnel_id: add the instance's tunnel there, or remove settings.edge, then run setup again"; fi
 fi
+unset AIDENHQ_DOMAIN
 # The board's address on the tailnet: the link, Google's redirect and the apps all hang off it.
 if [ -z "$BOARD_HOST" ] && [ "$NO_TS" = 0 ] && on_tailnet; then
   BOARD_HOST="$(tailscale status --json | jq -r '.Self.DNSName' | sed 's/\.$//')"
@@ -270,6 +280,8 @@ is_loopback_url() {
     *) return 1 ;;
   esac
 }
+# Whether the planned mode leaves the board on loopback (a dry run has no URL from the kernel to tell).
+planned_loopback() { [ -z "$BOARD_HOST" ] && [ "$PUBLIC" = 0 ] && [ "$EXPOSURE" != cloudflare ]; }
 # The tunnel to the board, sign-in and backplane: the user's own SSH login. Its destination is the address this SSH session
 # came in on, when that is one a laptop could have reached (SSH_CONNECTION reports the server-side socket address, which
 # behind a forward or NAT is the VM's own private one, so a private or loopback one falls back to the host's name), and
@@ -290,14 +302,14 @@ ssh_tunnel() {
 # planned mode decides.
 loopback_link_note() { # [URL]
   if [ -n "${1:-}" ]; then is_loopback_url "$1" || return 0
-  else [ -z "$BOARD_HOST" ] && [ "$PUBLIC" = 0 ] || return 0; fi
+  else planned_loopback || return 0; fi
   echo "This address is loopback-only: open it on this host or through the SSH tunnel printed above. For a public address, run: sudo ops/setup.sh --unattended --exposure public (or --exposure tailscale)."
 }
 # The tunnel the caveat names, for a path that prints no tunnel block of its own (`--link` in either mode). A dry run has
 # no URL, so the planned mode decides, as loopback_link_note does.
 link_tunnel() { # [URL]
   if [ -n "${1:-}" ]; then is_loopback_url "$1" || return 0
-  else [ -z "$BOARD_HOST" ] && [ "$PUBLIC" = 0 ] || return 0; fi
+  else planned_loopback || return 0; fi
   echo "From your own computer, open a tunnel first and leave it open: use the same host and port as your own ssh login (the one below is a guess; -p <port> if yours is not 22):"
   echo "  $(ssh_tunnel)"
 }
@@ -424,16 +436,29 @@ if [ -n "$BOARD_HOST" ]; then ADMIN_URL="https://$BOARD_HOST:8446"; else ADMIN_U
 say "Board address: $BOARD_URL (sign-in: $ADMIN_URL)"
 # The machine step installs node; everything after it needs it.
 [ "$DRY" = 1 ] || command -v node >/dev/null || die "node is missing after the machine step: ops/vm/setup.sh installs it (NodeSource); see its output above"
-# Public mode that can't work here falls back to local, loudly: the board on loopback through the SSH tunnel (printed at the
-# end), the instance's settings.exposure set to local, never a half-working public address.
+# Public or cloudflare mode that can't work here falls back to local, loudly: the board on loopback through the SSH tunnel
+# (printed at the end), the instance's settings.exposure set to local, never a half-working address.
 fall_back_local() { # WHY
-  [ "$NO_FALLBACK" = 0 ] || die "public HTTPS isn't working: $1 (AIDENHQ_NO_FALLBACK=1: nothing was switched to local)"
-  echo; echo "!!! PUBLIC MODE IS NOT WORKING: $1"
+  local mode="$EXPOSURE" again="--exposure $EXPOSURE${CF_DOMAIN:+ --domain $CF_DOMAIN}"
+  [ "$NO_FALLBACK" = 0 ] || die "$mode mode isn't working: $1 (AIDENHQ_NO_FALLBACK=1: nothing was switched to local)"
+  echo; echo "!!! $(printf '%s' "$mode" | tr '[:lower:]' '[:upper:]') MODE IS NOT WORKING: $1"
   echo "!!! The board stays on this host's loopback instead, reached through the SSH tunnel printed at the end."
-  echo "!!! To try public again once that is fixed: sudo ops/setup.sh --unattended --exposure public"; echo
-  PUBLIC=0 PUBLIC_IP="" EXPOSURE=local
+  echo "!!! To try $mode again once that is fixed: sudo ops/setup.sh --unattended $again"; echo
+  PUBLIC=0 PUBLIC_IP="" EXPOSURE=local CF_DOMAIN="" CF_BOARD="" CF_ADMIN="" CF_APPS=""
   BOARD_URL="http://localhost:3121"; ADMIN_URL="http://localhost:3120"
-  set_instance_exposure local "public mode got no certificate"
+  set_instance_exposure local "$mode mode isn't working"
+}
+# After the apply, a mode that never answered goes back to local everywhere: the firewall first, then .env, the apply (which
+# drops Caddy, or cloudflare's board routes and door) and the kernel on loopback URLs.
+back_to_local() {
+  run env AIDENHQ_EXPOSURE=local AIDENHQ_NO_TAILSCALE=1 AIDENHQ_USER="$U" AIDENHQ_CHECKOUT="$REPO" bash "$SRC/ops/vm/setup.sh"
+  set_env AIDENHQ_EXPOSURE local
+  set_env BOARD_LAN_HOSTS "127.0.0.1:3121,localhost:3121"
+  set_env BOARD_LAN_URL "$BOARD_URL"
+  set_env AIDENHQ_ADMIN_URL "$ADMIN_URL"
+  set_env AIDENHQ_LINK_TTL_HOURS ""
+  as_user PAPERCLIP_EMAIL="$OWNER_EMAIL" PAPERCLIP_PASSWORD="$PW" PAPERCLIP_NAME="$OWNER_NAME" bash "$REPO/ops/apply-config.sh" --force
+  as_user systemctl --user restart aidenhq-kernel
 }
 # settings.exposure in an existing instance (a new one is written with it, step 5): replaced, or added under `settings:`,
 # committed and pushed before the apply compiles it.
@@ -447,12 +472,18 @@ set_instance_setting() { # KEY VALUE: one line under `settings:`, replaced or ad
   grep -qx "  $1: $2" "$INST/instance.yaml" || die "couldn't set $1: $2 in $INST/instance.yaml (no settings: block?)"
 }
 set_instance_exposure() { # MODE WHY
+  if [ "$DRY" = 1 ] && [ "$1" = cloudflare ]; then echo "  + instance.yaml: exposure cloudflare, domain $CF_DOMAIN, board_hostname $CF_BOARD, admin_hostname $CF_ADMIN, app_login password, edge { tunnel_id, my_apps: { host: $CF_APPS } }"; fi
   [ "$DRY" = 0 ] && [ -f "$INST/instance.yaml" ] || return 0
   SETTING_CHANGED=0
   set_instance_setting exposure "$1"
-  # The board's and the sign-in listener's tunnel hostnames go with cloudflare, and leave with any other mode (compile refuses them there).
-  if [ "$1" = cloudflare ]; then set_instance_setting board_hostname "$CF_BOARD"; set_instance_setting admin_hostname "$CF_ADMIN"
-  else set_instance_setting board_hostname ""; set_instance_setting admin_hostname ""; fi
+  # The domain and the board's and sign-in's names go with cloudflare, and leave with any other mode (compile refuses them
+  # there); the tunnel (edge) stays, so My apps and shared apps keep their own hosts.
+  if [ "$1" = cloudflare ]; then
+    set_instance_setting domain "$CF_DOMAIN"; set_instance_setting board_hostname "$CF_BOARD"; set_instance_setting admin_hostname "$CF_ADMIN"
+    set_instance_setting app_login password
+    # A new tunnel's settings (one line, only when there is no edge yet: an existing block is the owner's, never rewritten).
+    grep -q '^  edge:' "$INST/instance.yaml" || set_instance_setting edge "{ tunnel_id: $CF_TUNNEL, my_apps: { host: $CF_APPS } }"
+  else set_instance_setting domain ""; set_instance_setting board_hostname ""; set_instance_setting admin_hostname ""; fi
   [ "$SETTING_CHANGED" = 1 ] || return 0
   as_user git -C "$INST" -c user.name=setup -c user.email=setup@aidenhq.invalid commit --quiet -m "exposure: $1 ($2)" -- instance.yaml
   as_user git -C "$INST" push --quiet origin main
@@ -472,6 +503,55 @@ elif [ "$PUBLIC" = 1 ] && [ -z "$PUBLIC_IP" ]; then
 elif [ "$PUBLIC" = 1 ]; then
   BOARD_URL="https://$PUBLIC_IP"; ADMIN_URL="https://$PUBLIC_IP:8446"
   say "Public: board $BOARD_URL, sign-in $ADMIN_URL (Caddy, a Let's Encrypt certificate for the IP)"
+fi
+# Cloudflare: the tunnel and its DNS from one sign-in link. cloudflared runs from the pinned image (scripts/edge.ts) as the
+# service user, in a private folder only this run sees. Its login (cert.pem, which can make tunnels and DNS records in the
+# zone) is deleted when this step ends: only the tunnel's own credentials stay, in the vault, written before any DNS record.
+# Resumable: a tunnel in the vault or the instance is reused; DNS routes are made again harmlessly (cloudflared accepts a
+# record that already points to this tunnel and refuses one that points elsewhere, which it names).
+CF_CREDS="$SECRETS/cloudflared_credentials.json" CF_ROUTED="$SECRETS/cloudflared_routes"
+CF_NAMES=(board signin apps door '*')   # scripts/edge.ts: board_hostname, admin_hostname, my_apps, the module door, every app
+cf_provision() {
+  if [ "$DRY" = 1 ]; then
+    echo "  + cloudflared tunnel login (prints Cloudflare's sign-in link: pick $CF_DOMAIN, click Authorize)"
+    echo "  + cloudflared tunnel create aidenhq-$U-<random>; its credentials into $CF_CREDS"
+    for n in "${CF_NAMES[@]}"; do echo "  + cloudflared tunnel route dns <tunnel> $n.$CF_DOMAIN"; done
+    return 0
+  fi
+  local id uid gid img out n
+  id="${CF_TUNNEL:-$(jq -r '.TunnelID // empty' "$CF_CREDS" 2>/dev/null || true)}"
+  [ -z "$CF_TUNNEL" ] || [ -s "$CF_CREDS" ] || die "the instance names tunnel $CF_TUNNEL, but $CF_CREDS is gone: restore it from a backup (or remove settings.edge from $INST/instance.yaml for a new tunnel), then run setup again"
+  if [ -n "$id" ] && [ "$(cat "$CF_ROUTED" 2>/dev/null || true)" = "$id $CF_DOMAIN ${CF_NAMES[*]}" ]; then CF_TUNNEL="$id"; say "Cloudflare: tunnel $id serves $CF_DOMAIN (made before)"; return 0; fi
+  uid="$(id -u "$U")" gid="$(id -g "$U")" img="$(node "$SRC/scripts/edge.ts" image)"
+  CF_DIR="$(mktemp -d /run/aidenhq-cloudflared.XXXXXX)"
+  trap 'rm -rf "$CF_DIR"' EXIT
+  chown "$uid:$gid" "$CF_DIR"
+  cf() { docker run --rm -u "$uid:$gid" -e HOME=/cf -v "$CF_DIR:/cf" "$img" "$@" < /dev/null; }
+  say "Cloudflare: open the link below, pick $CF_DOMAIN, then click Authorize. Setup waits here (up to 15 minutes)." >&2
+  timeout 900 docker run --rm -u "$uid:$gid" -e HOME=/cf -v "$CF_DIR:/cf" "$img" tunnel login < /dev/null >&2 || true
+  if [ ! -s "$CF_DIR/.cloudflared/cert.pem" ]; then rm -rf "$CF_DIR"; trap - EXIT; return 1; fi
+  local cert=/cf/.cloudflared/cert.pem
+  if [ -z "$id" ]; then
+    cf tunnel --origincert "$cert" create --credentials-file /cf/tunnel.json "aidenhq-$U-$(head -c 3 /dev/urandom | od -An -tx1 | tr -d ' \n')" >&2 || die "cloudflared couldn't make the tunnel (above)"
+    id="$(jq -r '.TunnelID // empty' "$CF_DIR/tunnel.json")"
+    [[ "$id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || die "cloudflared made no tunnel credentials"
+    as_user mkdir -p -m 700 "$SECRETS"
+    write_user_file "$CF_CREDS" 600 < "$CF_DIR/tunnel.json"
+    say "Cloudflare: tunnel $id (its credentials are in the vault)"
+  fi
+  # board first: the name cloudflared reports proves the zone authorised is $CF_DOMAIN (a name outside it lands in that zone).
+  for n in "${CF_NAMES[@]}"; do
+    out="$(cf tunnel --origincert "$cert" route dns "$id" "$n.$CF_DOMAIN" 2>&1)" || die "Cloudflare refused $n.$CF_DOMAIN: $(printf '%s' "$out" | grep -iE 'err|fail|exist' | tail -2) (a record there that isn't this tunnel's: remove it on Cloudflare's DNS page, or pick another domain; then run setup again)"
+    printf '%s\n' "$out" | grep -qE "(^|[[:space:]])$(printf '%s' "$n.$CF_DOMAIN" | sed 's/[.*]/\\&/g') (which will route|is already configured)" \
+      || die "Cloudflare routed $n.$CF_DOMAIN somewhere else: you authorised another domain. Remove what cloudflared made there ($(printf '%s' "$out" | tail -1)), then run setup again and pick $CF_DOMAIN"
+  done
+  printf '%s %s %s\n' "$id" "$CF_DOMAIN" "${CF_NAMES[*]}" | write_user_file "$CF_ROUTED" 600
+  rm -rf "$CF_DIR"; trap - EXIT
+  CF_TUNNEL="$id"
+}
+if [ "$EXPOSURE" = cloudflare ]; then
+  cf_provision || fall_back_local "the Cloudflare sign-in didn't finish within 15 minutes (above: cloudflared's output and its link)"
+  [ "$EXPOSURE" != cloudflare ] || say "Cloudflare: board $BOARD_URL, sign-in $ADMIN_URL, apps at <app>.$CF_DOMAIN"
 fi
 
 # ---------------------------------------------------------------- 2. the product (its main is what may run here)
@@ -728,15 +808,6 @@ elif [ -n "$RELEASE_LINE" ] && [ "$DRY" = 0 ]; then
 fi
 # A mode asked for on a rerun (or a restore) is the instance's from now on.
 { [ -z "$EXPLICIT" ] && [ "$EXPOSURE" != cloudflare ]; } || set_instance_exposure "$EXPOSURE" "ops/setup.sh --exposure"
-# Cloudflare: each hostname's CNAME to the tunnel (what `cloudflared tunnel route dns` makes; the apps' own hosts are routed by hand,
-# docs/setup.md). It needs the owner's Cloudflare login (cert.pem from `cloudflared tunnel login`): without it the commands are printed.
-if [ -n "$CF_BOARD" ]; then
-  for h in "$CF_BOARD" "$CF_ADMIN"; do
-    if [ "$DRY" = 1 ]; then echo "  + cloudflared tunnel route dns ${CF_TUNNEL:-<tunnel>} $h"
-    elif command -v cloudflared >/dev/null && [ -s "$H/.cloudflared/cert.pem" ] && as_user cloudflared tunnel route dns "$CF_TUNNEL" "$h"; then :
-    else say "Route $h to the tunnel (it needs your Cloudflare login): cloudflared tunnel route dns $CF_TUNNEL $h"; fi
-  done
-fi
 
 # ---------------------------------------------------------------- 6. logins AidenHQ holds for this person
 if [ -z "$(read_secret openrouter_key)" ]; then
@@ -863,15 +934,18 @@ if [ "$PUBLIC" = 1 ] && [ "$DRY" = 0 ]; then
     as_user bash -c "cd '$REPO' && docker compose logs --tail 200 caddy 2>&1" | grep -iE '"level":"(error|warn)"' | tail -5 || true
     fall_back_local "Let's Encrypt couldn't reach https://$PUBLIC_IP within 3 minutes (above: Caddy's last errors). Usually tcp 443 is blocked before this host (a cloud security group or the provider's firewall), or the address isn't this host's."
     # The firewall closes first, then the apply drops Caddy: no moment with 443 open and the mode already local.
-    run env AIDENHQ_EXPOSURE=local AIDENHQ_NO_TAILSCALE=1 AIDENHQ_USER="$U" AIDENHQ_CHECKOUT="$REPO" bash "$SRC/ops/vm/setup.sh"
-    set_env AIDENHQ_EXPOSURE local
-    set_env BOARD_LAN_HOSTS "127.0.0.1:3121,localhost:3121"
-    set_env BOARD_LAN_URL "$BOARD_URL"
-    set_env AIDENHQ_ADMIN_URL "$ADMIN_URL"
-    set_env AIDENHQ_LINK_TTL_HOURS ""
-    as_user PAPERCLIP_EMAIL="$OWNER_EMAIL" PAPERCLIP_PASSWORD="$PW" PAPERCLIP_NAME="$OWNER_NAME" bash "$REPO/ops/apply-config.sh" --force
-    as_user systemctl --user restart aidenhq-kernel
+    back_to_local
   else say "Public: $BOARD_URL answers with a trusted certificate"; fi
+fi
+# Cloudflare: the board's API, sign-in, My apps and the module door each answer through the tunnel as only this instance does.
+if [ "$EXPOSURE" = cloudflare ] && [ "$DRY" = 0 ]; then
+  say "Waiting for $BOARD_URL to answer through the tunnel (up to 5 minutes)"
+  if ! node "$SRC/scripts/edge.ts" wait "$CF_BOARD" "$CF_ADMIN" "$REPO/config/gate.json" 300; then
+    as_user bash -c "cd '$REPO' && docker compose logs --tail 200 cloudflared 2>&1" | grep -iE ' (ERR|WRN) ' | tail -5 || true
+    fall_back_local "https://$CF_BOARD didn't answer through the tunnel within 5 minutes (above: what didn't, and cloudflared's last errors)"
+    back_to_local
+  else say "Cloudflare: $BOARD_URL answers through the tunnel"; fi
+elif [ "$EXPOSURE" = cloudflare ]; then echo "  + wait until https://$CF_BOARD, https://$CF_ADMIN, My apps and the module door answer through the tunnel; else back to local"
 fi
 
 # ---------------------------------------------------------------- 8. the first ten minutes
@@ -884,7 +958,7 @@ echo
 [ -n "$(cfg GOOGLE_CLIENT_ID)" ] || echo "Google: when you want it, ask Aiden to set it up, or open $BOARD_URL/#/setup/google (steps and a place to paste the client)."
 [ -z "$CONFIG" ] || echo "Delete $CONFIG: it holds secrets (the OpenRouter key)."
 if [ "$UNATTENDED" = 0 ] && [ -e /root/aidenhq-vault-recovery.txt ]; then echo "Vault recovery key: /root/aidenhq-vault-recovery.txt. Store it, then: sudo shred -u /root/aidenhq-vault-recovery.txt"; fi
-if [ -z "$BOARD_HOST" ] && [ "$PUBLIC" = 0 ]; then
+if is_loopback_url "$BOARD_URL"; then
   tunnel="$(ssh_tunnel)"
   echo "The board listens on this host's loopback only. From $OWNER_NAME's laptop, open a tunnel first and leave it open:"
   echo "  $tunnel"
@@ -898,6 +972,6 @@ fi
 [ "$UNATTENDED" = 0 ] || echo "AIDENHQ_BOARD_URL=$BOARD_URL"   # an upgrade has no setup link: the installer names the board instead
 if [ "$UNATTENDED" = 1 ]; then phase link; setup_link   # last: its AIDENHQ_SETUP_URL line ends the output
 else
-  echo "Done. Send $OWNER_NAME this link ($( [ -n "$BOARD_HOST" ] && echo 'their laptop must be on the tailnet' || { [ "$PUBLIC" = 1 ] && echo 'it opens from anywhere'; } || echo 'through the tunnel' ); one use; a new one: --reset $OWNER_EMAIL):"
+  echo "Done. Send $OWNER_NAME this link ($( [ -n "$BOARD_HOST" ] && echo 'their laptop must be on the tailnet' || { is_loopback_url "$BOARD_URL" && echo 'through the tunnel'; } || echo 'it opens from anywhere' ); one use; a new one: --reset $OWNER_EMAIL):"
   owner_link
 fi

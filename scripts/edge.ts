@@ -436,11 +436,12 @@ export async function waitForTunnel(o: { board: string; admin: string; myApps: s
 
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "image") console.log(CLOUDFLARED_IMAGE);
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "wait") {
-  // wait <board> <admin> <my apps> <gate.json> [seconds]: exits 1 naming what never answered.
-  const [board, admin, myApps, gateFile, seconds] = process.argv.slice(3);
-  let door: string | undefined;
-  try { door = Object.entries<Obj>(JSON.parse(readFileSync(gateFile!, "utf8")).hosts ?? {}).find(([host, h]) => h.door && h.origin === `https://${host}`)?.[0]; } catch {}
-  const failing = await waitForTunnel({ board: board!, admin: admin!, myApps: myApps!, ...(door ? { door } : {}) }, Number(seconds) || 300);
+  // wait <board> <admin> <gate.json> [seconds]: exits 1 naming what never answered. My apps and the module door: gate.json's.
+  const [board, admin, gateFile, seconds] = process.argv.slice(3);
+  let g: Obj = {};
+  try { g = JSON.parse(readFileSync(gateFile!, "utf8")); } catch {}
+  const door = Object.entries<Obj>(g.hosts ?? {}).find(([host, h]) => h.door && h.origin === `https://${host}`)?.[0];
+  const failing = await waitForTunnel({ board: board!, admin: admin!, myApps: String(g.my_apps?.host ?? "my apps (no config/gate.json)"), ...(door ? { door } : {}) }, Number(seconds) || 300);
   if (failing.length) {
     console.error(`not answering through the tunnel: ${failing.join("; ")}`);
     process.exit(1);
