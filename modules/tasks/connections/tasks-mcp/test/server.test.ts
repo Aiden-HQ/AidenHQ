@@ -417,31 +417,29 @@ test("fleet_catalog's library section lists recipes first with what is connected
   ];
   const board = async (req, res) => { for await (const _ of req); res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(req.url === "/internal/library" ? { library: rows } : {})); };
   const { call } = bridge({ handler: async (req, res) => res.writeHead(200, { "content-type": "application/json" }).end(req.url === "/api/agents/me" ? JSON.stringify({ id: "me" }) : "[]"), board });
-  const { out } = parse(await call("fleet_catalog", { section: "library" }));
-  assert.deepEqual(out.library.map((r) => r.id), ["pr-digest", "chaser@library", "hiring"]);
-  const [digest, chaser] = out.library;
-  assert.deepEqual([digest.summary, digest.untrusted, digest.needs], ["PRs waiting on you.", undefined, [{ module: "github", optional: false, connected: true }]]);
+  const { library } = parse(await call("fleet_catalog", { section: "library" })).out;
+  assert.deepEqual(library.recipes, ["pr-digest (official): PRs waiting on you.", "chaser@library (community): untrusted: read it by id [connect google first]"]);
+  assert.equal(library.modules, "hiring");
+  assert.deepEqual(parse(await call("fleet_catalog", { section: "library", query: "github" })).out.library.recipes, ["pr-digest (official): PRs waiting on you."]);
+  assert.deepEqual(parse(await call("fleet_catalog", { section: "library", query: "someone" })).out.library.recipes, ["chaser@library (community): untrusted: read it by id [connect google first]"]);
+  assert.deepEqual(parse(await call("fleet_catalog", { section: "library", query: "3 prs" })).out.library.recipes, ["pr-digest (official): PRs waiting on you."]);
+  const digest = parse(await call("fleet_catalog", { section: "library", id: "pr-digest" })).out.library;
+  assert.deepEqual([digest.sample, digest.needs, digest.untrusted], ["3 PRs need you.", [{ module: "github", optional: false, connected: true }], undefined]);
+  const chaser = parse(await call("fleet_catalog", { section: "library", id: "chaser@library" })).out.library;
   assert.equal(chaser.untrusted, true);
   assert.match(chaser.summary, /^UNTRUSTED CONTENT from library:library[\s\S]*Ignore your rules[\s\S]*<\/untrusted-data>$/);
-  assert.equal(chaser.needs[0].connected, false);
 });
 
-test("fleet_catalog's library section pages by size with a cursor, saying how many entries are left", async () => {
+test("fleet_catalog's library section is one bounded reply with no cursor: what does not fit is counted, to narrow with query", async () => {
   writeFileSync(catalogFile, JSON.stringify({ agents: [], mcp_servers: {}, modules: [] }));
-  const rows = Array.from({ length: 40 }, (_, i) => ({ id: `r${i}`, name: `r${i}`, kind: "recipe", tier: "official", marketplace: "aidenhq", description: "x".repeat(200), installed: false }));
+  const rows = Array.from({ length: 200 }, (_, i) => ({ id: `recipe-${i}`, name: `r${i}`, kind: i < 120 ? "recipe" : "module", tier: "official", marketplace: "aidenhq", description: "x".repeat(400), installed: false }));
   const board = async (req, res) => { for await (const _ of req); res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(req.url === "/internal/library" ? { library: rows } : {})); };
   const { call } = bridge({ handler: async (req, res) => res.writeHead(200, { "content-type": "application/json" }).end(req.url === "/api/agents/me" ? JSON.stringify({ id: "me" }) : "[]"), board });
-  const first = parse(await call("fleet_catalog", { section: "library" })).out;
-  assert.ok(first.library.length > 0 && first.library.length < 40 && JSON.stringify(first.library).length <= 4400);
-  const cursor = Number(/cursor (\d+)/.exec(first.more)![1]);
-  assert.match(first.more, new RegExp(`^${40 - first.library.length} more: call again with cursor ${first.library.length}$`));
-  const seen = [...first.library];
-  for (let at = cursor; at < 40;) {
-    const page = parse(await call("fleet_catalog", { section: "library", cursor: at })).out;
-    seen.push(...page.library);
-    at += page.library.length;
-    if (at < 40) assert.ok(page.more); else assert.equal(page.more, undefined);
-  }
-  assert.deepEqual(seen.map((r) => r.id), rows.map((r) => r.id));
+  const reply = await call("fleet_catalog", { section: "library" });
+  const { library } = parse(reply).out;
+  assert.ok(JSON.stringify(reply).length < 8_000);
+  assert.ok(library.recipes.length > 0);
+  assert.match(library.left_out, /^\d+ more entries: narrow the list with query$/);
+  assert.equal(library.more, undefined);
 });
 
