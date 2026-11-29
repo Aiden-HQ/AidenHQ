@@ -202,7 +202,8 @@ export async function sendOutcomes(finished: Finished[], store: Kv, edit: (messa
     if (!store.getKv(`card:${a.id}`) || store.getKv(`outcome:${a.id}`)) continue;
     const text = a.state === "rejected" ? `🚫 Rejected · ${a.identifier}: nothing ran.` : `⚠️ No longer applies · ${a.identifier}: the request was replaced, expired or withdrawn. Nothing ran.`;
     const msg = Number(store.getKv(`cardmsg:${a.id}`));
-    if (msg && (await edit(msg, text).catch(() => false))) n++;
+    if (msg && !(await edit(msg, text).catch(() => false))) continue; // a transient failure: retried on the next poll
+    if (msg) n++;
     store.setKv(`outcome:${a.id}`, String(Date.now()));
   }
   for (const a of finished) {
@@ -214,7 +215,8 @@ export async function sendOutcomes(finished: Finished[], store: Kv, edit: (messa
           ? `❌ Failed · ${a.identifier}: ${clip(a.outcomeText ?? "no reason given", 600)}`
           : `⚠️ Unknown · ${a.identifier}: the apply stopped without reporting back. Check the task; it is never retried.`;
     const msg = Number(store.getKv(`cardmsg:${a.id}`));
-    if (msg && (await edit(msg, text).catch(() => false))) n++;
+    if (msg && !(await edit(msg, text).catch(() => false))) continue; // a transient failure: retried on the next poll
+    if (msg) n++;
     store.setKv(`outcome:${a.id}`, String(Date.now()));
   }
   return n;

@@ -227,15 +227,24 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
         const decided = reply ? { text: decidedText(await decideByReply(extras!.approvals!.kernel, store, reply.task, reply.decision, "owner").catch(unreachable), reply.decision) } : null;
         const quick = stopping ? { text: stopping } : decided ? decided : m && !m.forward && extras ? await extras.command(m.text) : null;
         if (quick) await extras!.reply(quick);
-        else if (m) await deliver(m);
+        else if (m && !store.getKv(`msg:${u.update_id}`)) {
+          await deliver(m);
+          store.setKv(`msg:${u.update_id}`, "1"); // a retry of this update (its voice note failed) doesn't deliver the caption again
+        }
         const voice = extras && voiceFileId(u, cfg.telegramChatId);
         if (voice) {
-          const heard = extras.transcribe ? await extras.transcribe(voice).catch((err) => (log.warn({ err: String(err) }, "transcription failed"), "")) : null;
+          // The transcript and its echo are kept per update: a delivery that fails and is retried every 10 s transcribes and echoes once.
+          const kept = store.getKv(`heard:${u.update_id}`) || undefined;
+          const heard = kept ?? (extras.transcribe ? await extras.transcribe(voice).catch((err) => (log.warn({ err: String(err) }, "transcription failed"), "")) : null);
+          if (heard && kept === undefined) store.setKv(`heard:${u.update_id}`, heard);
           if (heard === null) await extras.reply({ text: VOICE_OFF });
           else if (!heard) await extras.reply({ text: "I couldn't make out that voice note. Please type it." });
           else {
             // Echoed first, so a misheard word is visible before anyone acts on it.
-            await extras.reply({ text: `🎙 Heard: "${heard}"` });
+            if (!store.getKv(`echoed:${u.update_id}`)) {
+              await extras.reply({ text: `🎙 Heard: "${heard}"` });
+              store.setKv(`echoed:${u.update_id}`, "1");
+            }
             const replyTo = voiceReplyTo(u);
             await deliver({ source: "telegram", text: heard, voice: true, ...(replyTo ? { replyTo } : {}) });
           }
@@ -247,7 +256,7 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
           const one = card.ids.length === 1;
           const r = one ? await decideCard(k, store, card.ids[0]!, card.decision, "owner").catch(unreachable) : undefined;
           const listText = one ? undefined : await decideList(k, store, card.ids, card.decision, "owner").catch((err: Error) => unreachable(err).reason);
-          const failedToReach = r && !r.ok && /couldn't reach/.test(r.reason);
+          const failedToReach = r && !r.ok && /couldn't reach/.test(r.reason); // also a kernel 502 (see kernel.ts decide)
           if (failedToReach) store.setKv(`appr:${card.cb}`, JSON.stringify({ ids: card.ids, decision: card.decision })); // the button works again
           const label = one ? (r!.ok ? (r!.state === "rejected" ? "✗ Rejected" : "✓ Approved") : "⚠ Not decided") : card.decision === "approve" ? "✓ Approve all pressed" : "✗ Reject all pressed";
           if (!failedToReach) await tg("editMessageReplyMarkup", { chat_id: card.chatId, message_id: card.messageId, reply_markup: { inline_keyboard: [[{ text: label, callback_data: "done" }]] } });
