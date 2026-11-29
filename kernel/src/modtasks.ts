@@ -71,7 +71,11 @@ export function createModuleTasks({ db, owner, agents, plugin, rubric, log = () 
   db.exec("CREATE TABLE IF NOT EXISTS task_filers (task TEXT PRIMARY KEY, filer TEXT NOT NULL)");
   if (!(db.prepare("PRAGMA table_info(task_filers)").all() as { name: string }[]).some((c) => c.name === "source")) db.exec("ALTER TABLE task_filers ADD COLUMN source TEXT");
   // A task whose jobs run outside code (ship's task for a fork's PR): its jobs get no GitHub token (jobtools.ts gitToken).
-  if (!(db.prepare("PRAGMA table_info(task_filers)").all() as { name: string }[]).some((c) => c.name === "untrusted")) db.exec("ALTER TABLE task_filers ADD COLUMN untrusted INTEGER NOT NULL DEFAULT 0");
+  if (!(db.prepare("PRAGMA table_info(task_filers)").all() as { name: string }[]).some((c) => c.name === "untrusted")) {
+    db.exec("ALTER TABLE task_filers ADD COLUMN untrusted INTEGER NOT NULL DEFAULT 0");
+    // Ship's tasks filed before the mark can't say which PRs are forks: all of them stay token-free, as every job was before.
+    db.exec("UPDATE task_filers SET untrusted = 1 WHERE filer = 'module:ship'");
+  }
   /**
    * Close a task this module filed (its marker, and no agent made it): done or cancelled, with one line why. The line carries
    * the kernel's tag (wakes.ts SELF_TAG), so it wakes nobody and is never read as the owner's words.

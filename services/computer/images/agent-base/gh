@@ -10,21 +10,25 @@ case "${1:-}" in ""|help|--version|version|completion) exec "$real" "$@";; esac
 named=; found=; prev=; n=0; rest=
 for a in "$@"; do
   n=$((n + 1))
-  case "$prev" in -R|--repo) named="$a";; esac
-  # A flag's value (a body, a title, a query) names nothing and is never a help flag; nor is anything after `--`.
-  case "$prev" in -b|--body|-t|--title|-m|--message|-F|-f|--field|--raw-field|-q|--jq|--template|-H|--header|--comment|--body-file|--json|-R|--repo) prev=; continue;; esac
-  [ -n "$rest" ] && continue
+  # A flag's value (a body, a title, a query) names nothing and is never a help flag; after `--` nothing is a flag.
+  if [ -z "$rest" ]; then
+    case "$prev" in -R|--repo) named="$a";; esac
+    case "$prev" in -b|--body|-t|--title|-m|--message|-F|-f|--field|--raw-field|-q|--jq|--template|-H|--header|--comment|--body-file|--json|-R|--repo) prev=; continue;; esac
+    case "$a" in
+      --) rest=1; continue;;
+      -h|--help) exec "$real" "$@";;
+      --repo=*) named="${a#--repo=}";;
+      -R?*) named="${a#-R}";;
+    esac
+  fi
   case "$a" in
-    --) rest=1;;
-    -h|--help) exec "$real" "$@";;
-    --repo=*) named="${a#--repo=}";;
-    -R?*) named="${a#-R}";;
     https://github.com/*/*|repos/*/*|/repos/*/*)
       [ -n "$found" ] || found=$(printf '%s' "$a" | sed -n 's|^https://github.com/\([^/]*/[^/?#]*\).*|\1|p; s|^/\{0,1\}repos/\([^/{]*/[^/?#{]*\).*|\1|p');;
     # `gh repo view|clone|fork… <org/repo>` names its repo as a word (or as git@github.com:org/repo).
     git@github.com:*/*) [ "${1:-}" = repo ] && [ -z "$found" ] && found="${a#git@github.com:}";;
     -*|*/*/*|*:*) ;;
-    ?*/?*) [ "${1:-}" = repo ] && [ "$n" -ge 3 ] && [ -z "$found" ] && found="$a";;
+    # Not after a flag, which may be that flag's value (`--description docs/setup`).
+    ?*/?*) case "$prev" in -*) ;; *) [ "${1:-}" = repo ] && [ "$n" -ge 3 ] && [ -z "$found" ] && found="$a";; esac;;
   esac
   prev="$a"
 done
