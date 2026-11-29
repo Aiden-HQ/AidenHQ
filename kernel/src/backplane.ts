@@ -82,7 +82,7 @@
 //                              {sha256} out), and the file a keep recipe left after its run (raw bytes; 404 when none)
 //   POST /v1/checkout          (a kernel job's own token) {repo, sha?}: a code host snapshot (tar.gz) for a job holding the
 //                              repo-checkout role, an agents-org repo only: GitHub's, or local/… from codehost-local (jobtools.ts checkout)
-//   POST /v1/jobtools/git-token {repo}   a session job's own token: the code host's App token for that repo, at most an hour (jobtools.ts gitToken)
+//   POST /v1/jobtools/git-token {repo}   an agent job's own token: the code host's App token for that repo, at most an hour (jobtools.ts gitToken)
 //   POST /v1/jobtools/:cmd     (a kernel job's own token) reset | engine {engine, model?} | cleanup: what the running job asks of its
 //                              task's next turn (jobtools.ts); review {kind, args}: what the AI reviewer would say of that write,
 //                              filed by nothing (writes.preview, review-loop precheck), at most PRECHECKS reviewer calls a job

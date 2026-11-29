@@ -1,0 +1,37 @@
+#!/bin/sh
+# `gh` in a job or session box (/opt/aidenhq/bin/gh, ahead of the real one on PATH): the same one-hour, repo-narrowed App token as
+# git's, asked through git-credential-aidenhq (beside this file) as GH_TOKEN for the repo the call names: -R/--repo, else a GitHub URL or an
+# `api repos/<org>/<repo>/…` path, else GH_REPO, else this directory's origin (GitHub's, or an `aidenhq clone`'s aidenhq://org/repo,
+# which gh can't read, so it gets GH_REPO too). A call with no repo (`gh --version`, help) runs without a token. Prompts are off:
+# nobody answers them in a box. The real gh is AIDENHQ_REAL_GH (default /usr/bin/gh).
+real="${AIDENHQ_REAL_GH:-/usr/bin/gh}"
+export GH_PROMPT_DISABLED=1
+case "${1:-}" in ""|-h|--help|help|--version|version|completion) exec "$real" "$@";; esac
+named=; found=; prev=
+for a in "$@"; do
+  case "$prev" in -R|--repo) named="$a";; esac
+  case "$a" in
+    --repo=*) named="${a#--repo=}";;
+    -R?*) named="${a#-R}";;
+    https://github.com/*/*|repos/*/*|/repos/*/*)
+      # A URL or path given as a flag's value (a body, a title, a query) names nothing.
+      case "$prev" in -b|--body|-t|--title|-m|--message|-F|-f|--field|--raw-field|-q|--jq|--template|-H|--header|--comment|--body-file) ;;
+        *) [ -n "$found" ] || found=$(printf '%s' "$a" | sed -n 's|^https://github.com/\([^/]*/[^/?#]*\).*|\1|p; s|^/\{0,1\}repos/\([^/{]*/[^/?#{]*\).*|\1|p');; esac;;
+  esac
+  prev="$a"
+done
+repo="${named:-${found:-${GH_REPO:-}}}"
+repo="${repo#github.com/}"; repo="${repo%.git}"
+if [ -z "$repo" ]; then
+  url=$(git remote get-url origin 2>/dev/null || true)
+  repo=$(printf '%s' "$url" | sed -n 's#^https://github.com/\([^/]*/[^/]*\)$#\1#p; s#^git@github.com:\(.*\)$#\1#p; s#^aidenhq://\([^/]*/[^/]*\)$#\1#p' | sed 's#\.git$##')
+  [ -n "$repo" ] && export GH_REPO="$repo"
+fi
+if [ -n "$repo" ] && [ -z "${GH_TOKEN:-}" ]; then
+  # The helper's answer first, then its password: a refusal (GitHub not connected, the App not on this repo) stops here with its reason.
+  cred=$(printf 'protocol=https\nhost=github.com\npath=%s\n\n' "$repo" | "$(dirname "$0")/git-credential-aidenhq" get) || exit 1
+  token=$(printf '%s\n' "$cred" | sed -n 's/^password=//p')
+  [ -n "$token" ] || { echo "gh: no GitHub token for $repo" >&2; exit 1; }
+  export GH_TOKEN="$token"
+fi
+exec "$real" "$@"

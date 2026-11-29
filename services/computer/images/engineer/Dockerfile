@@ -1,5 +1,6 @@
-# An engineer's computer: the base plus toolchains. Pushes and merges are the runner's, against an approval; GitHub reads are
-# the github connection's tools. BASE is the agent-base tag (ops/computer-images.sh).
+# An engineer's computer: the base plus toolchains. Its publishes and merges are the code host's (`aidenhq publish`, `aidenhq
+# merge`); `gh` (from agent-base) reaches GitHub directly with the job's repo-narrowed App token. BASE is the agent-base tag
+# (ops/computer-images.sh).
 # Usable by any uid: a runner job's box (the Engineer) runs as the runner's uid, not root, so every toolchain lives outside
 # /root and each tool's caches go under the job's writable HOME.
 ARG BASE=aidenhq/computer-agent-base
@@ -59,7 +60,7 @@ RUN cd /opt/gitleaks \
 # picomatch 4.0.7, brace-expansion 2.1.7, minimatch 9.0.9 and ip-address 10.7.4 (the 14 highs 10.20.0 had).
 RUN npm i -g pnpm@10.34.9 typescript@7.0.2 && npm cache clean --force
 # The `aidenhq` commands of a kernel job (bin/aidenhq: calls to the kernel with the job's own token), and the job's wrappers
-# first on its PATH (/opt/aidenhq/bin): a read-only gh, a capped sleep and aidenhq-browse (screenshots of the app it builds).
+# first on its PATH (/opt/aidenhq/bin, beside agent-base's gh): a capped sleep and aidenhq-browse (screenshots of the app it builds).
 # The CLI imports the box's one MCP client beside its folder (../lib/tools.ts), which code mode's tool files import too; on PATH
 # through the link (Node resolves it to /opt/aidenhq/bin/aidenhq, so the import finds /opt/aidenhq/lib).
 COPY lib/tools.ts /opt/aidenhq/lib/tools.ts
@@ -75,18 +76,11 @@ COPY code-review/ /opt/aidenhq/code-review/
 # architecture from the GitHub release's own digests), or resolved as of that date (npm --before, uv --exclude-newer, the Go
 # module proxy with its checksum database). gitleaks is the one above. Nothing is downloaded when a review runs, except the
 # vulnerability database govulncheck reads (data, not code).
-# uv 0.13.8 builds the Python tools' venv, then stays only as a build step's tool.
-RUN case "$(dpkg --print-architecture)" in \
-      amd64) triple=x86_64-unknown-linux-gnu sum=5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91 ;; \
-      arm64) triple=aarch64-unknown-linux-gnu sum=74f2f5c6024d397481db228db8fc25eed420db192243f88438c118e7e013e585 ;; \
-    esac \
-    && curl -fsSLo /tmp/uv.tgz "https://github.com/astral-sh/uv/releases/download/0.13.8/uv-$triple.tar.gz" \
-    && echo "$sum  /tmp/uv.tgz" | sha256sum -c - \
-    && mkdir /tmp/uv && tar -xzf /tmp/uv.tgz -C /tmp/uv --strip-components=1 \
-    && UV_CACHE_DIR=/tmp/uv-cache /tmp/uv/uv venv --python /usr/bin/python3 /opt/review-py \
-    && UV_CACHE_DIR=/tmp/uv-cache /tmp/uv/uv pip install --python=/opt/review-py/bin/python --exclude-newer=2026-11-14T23:59:59Z vulture==2.16 ruff==0.17.5 \
+# agent-base's uv builds the Python tools' venv (the explicit --exclude-newer wins over its /etc/uv/uv.toml).
+RUN UV_CACHE_DIR=/tmp/uv-cache uv venv --python /usr/bin/python3 /opt/review-py \
+    && UV_CACHE_DIR=/tmp/uv-cache uv pip install --python=/opt/review-py/bin/python --exclude-newer=2026-11-14T23:59:59Z vulture==2.16 ruff==0.17.5 \
     && ln -s /opt/review-py/bin/vulture /opt/review-py/bin/ruff /usr/local/bin/ \
-    && rm -rf /tmp/uv /tmp/uv.tgz /tmp/uv-cache && chmod -R a+rX /opt/review-py \
+    && rm -rf /tmp/uv-cache && chmod -R a+rX /opt/review-py \
     && vulture --version | grep -qx 'vulture 2.16' && ruff --version | grep -qx 'ruff 0.17.5'
 # govulncheck v1.9.0 (2026-10-11), built with the image's Go from the module proxy (go.sum and the checksum database verify it).
 RUN GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/usr/local/bin GOPATH=/tmp/gopath GOCACHE=/tmp/gocache go install golang.org/x/vuln/cmd/govulncheck@v1.9.0 \
@@ -168,3 +162,14 @@ RUN set -eu; mkdir -p /opt/review/skills /opt/review/plugins; \
     test -f /opt/review/plugins/compound-engineering/.claude-plugin/plugin.json; \
     test -f /opt/review/plugins/insecure-defaults/commands/audit.md; \
     test -f /opt/review/skills/mattpocock__skills/skills/engineering/codebase-design/SKILL.md
+# The shell tools this image offers (the label agent-base sets, replaced; see there): checked the same way.
+ARG AIDENHQ_TOOLS="`gh` (GitHub CLI, signed in per call for the repos the code host reaches, reads and writes: `gh -R org/repo pr view 12 --comments`), \
+`aidenhq` (your kernel commands: clone, publish, ship and more; alone it lists them), `aidenhq-browse` (screenshots of the app you build), \
+scanners `gitleaks`, `govulncheck`, `ruff`, `vulture`, `squawk`, `scc`, `deepsec`, and `git`, `jq`, `yq`, `rg`, `fdfind`, `psql`, `sqlite3`, \
+`curl`, `node`, `bun`, `pnpm`, `python3`, `uv`, `go`, `cargo`, `make`. Install what else you need under your home folder (on PATH): \
+`npm i -g`, `pnpm add -g`, `bun add -g`, `uv tool install` or a venv, `go install`; npm, pnpm, bun, uv and pip take only versions \
+published 7+ days ago (Go modules: the checksum database). No root: no apt or sudo."
+LABEL aidenhq.tools="${AIDENHQ_TOOLS}"
+RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in $(printf '%s' "$AIDENHQ_TOOLS" | grep -o '`[^`]*`' | tr -d '`' | awk '{print $1}'); do \
+      command -v "$c" >/dev/null || { echo "aidenhq.tools names $c, which isn't installed" >&2; exit 1; }; \
+    done

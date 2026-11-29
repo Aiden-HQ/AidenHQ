@@ -87,7 +87,7 @@ async function host(t, { metered = false } = {}) {
       writeFileSync(envFile, `AIDENHQ_RUN_TOKEN=${body.token}\nCODEX_HOME=${body.state}\n`);
       writeFileSync(join(cfg.boxDir, `${container}.box.json`), JSON.stringify({ workspace: body.workspace, outDir, engineDir: engines[body.engine]?.dir ?? join(dir, "engines") }));
       // A session's standing box answers with the lease this job holds in it (Lane B's launcher).
-      res.writeHead(200).end(JSON.stringify({ container, envFile, outDir, gen: 1, ...(body.standing ? { lease: `l-${String(n).padStart(8, "0")}` } : {}), ...(body.engine === "code" ? { stateIn: "/engine-state/agent-8_code-1" } : {}) }));
+      res.writeHead(200).end(JSON.stringify({ container, envFile, outDir, gen: 1, ...(body.standing ? { lease: `l-${String(n).padStart(8, "0")}` } : {}), ...(body.engine === "code" ? { stateIn: "/engine-state/agent-8_code-1" } : {}), ...(launcher.shellTools ? { shellTools: launcher.shellTools } : {}) }));
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -355,6 +355,22 @@ test("a round after a publish starts a fresh session from a handoff; a wake befo
   assert.equal(job(fourth).session, "s-2");
   assert.equal(job(fourth).prompt, "hello");
   await done(fourth, "s-2", "Answered.");
+});
+
+test("every prompt, resumed or full, leads with the image's shell tools; the box's row doesn't keep them", async (t) => {
+  const h = await host(t);
+  h.launcher.shellTools = "`gh`, `jq`.";
+  const job = (j) => JSON.parse(readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(j.id).dir, "job.json"), "utf8"));
+  const first = await h.admit("eng-5", { full: "FULL PROMPT" });
+  assert.equal(job(first).prompt, "(Shell tools in your computer: `gh`, `jq`.)\n\nFULL PROMPT");
+  assert.equal(JSON.parse(h.db.prepare("SELECT box FROM jobs WHERE id = ?").get(first.id).box).shellTools, undefined);
+  h.release();
+  await until("a job's end", () => h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(first.id).state === "done");
+  h.db.prepare("UPDATE jobs SET session = 's-1', offset = 900 WHERE id = ?").run(first.id);
+  const second = await h.admit("eng-5", { full: "FULL PROMPT" });
+  assert.equal(job(second).session, "s-1");
+  assert.equal(job(second).prompt, "(Shell tools in your computer: `gh`, `jq`.)\n\nhello");
+  assert.equal(h.db.prepare("SELECT full_prompt FROM jobs WHERE id = ?").get(second.id).full_prompt, "(Shell tools in your computer: `gh`, `jq`.)\n\nFULL PROMPT");
 });
 
 /** The instructions file is written when a session starts and left alone while it is resumed; a task's 20th turn starts a fresh session. */

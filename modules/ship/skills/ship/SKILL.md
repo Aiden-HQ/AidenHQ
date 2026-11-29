@@ -14,10 +14,15 @@ config.
 it when the PR lands; `task_finish` is for that moment only). Code review's summary of a fork arrives here as information:
 read it, and wait for ship's wake.
 
+**Reading the PR.** Start with `code_review_findings` (the review's open findings, each at its file and line). For comments and
+anything else on GitHub, `gh` works with the repo named: `gh -R <org/repo> pr view <n> --comments`. A private repo's Actions logs
+come from `github_job_log`. Replies ship counts go through the tools below (`code_review_resolve`, `github_pr_thread_reply`,
+`github_issue_comment`): a plain `gh pr comment` leaves the wake open.
+
 **Conflicts** (ship's repair left some). Ship has already tried the deterministic repair: merging the base, taking the base
 side of generated paths and regenerating them. Its wake says what it left.
-- Check out the PR with the wake's `aidenhq ship checkout …` line, then `git fetch origin <base>` and
-  `git merge origin/<base>` right away: a push merges only the base's current tip.
+- Check out the PR with the wake's `aidenhq ship checkout …` line, then `aidenhq clone <org/repo>` (it refreshes `origin/<base>`)
+  and `git merge origin/<base>` right away: a push merges only the base's current tip.
 - Resolve each real conflict, keeping both sides' intent. For generated paths, take the base side and run the repo's generate
   command (its AGENTS.md or CI says which), unless the wake says the repo's CI regenerates them: then take the base side only.
 - If the generator command ship used is wrong for this repo, propose the right one with `ship_configure`
@@ -29,7 +34,7 @@ side of generated paths and regenerating them. Its wake says what it left.
 - Ship marks which checks also fail on the base. If a failure is the same there, it is pre-existing. Post on the task the run
   you compared, and change nothing for it.
 - When a required check fails on a test the PR didn't touch and ship doesn't mark it failing on the base, first merge current
-  `origin/<base>` (a base fix may already be there) and, where you can read it, the test's recent base runs: a minute's look
+  `origin/<base>` (refreshed with `aidenhq clone <org/repo>`; a base fix may already be there) and, where you can read it, the test's recent base runs: a minute's look
   before reproducing the failure under load.
 - If the wake says the only red check is the PR's Conventional Commit title (the `policy` job's title step, alone or with
   `ci-required`), no commit can fix it: give the PR a title in that form with the wake's `aidenhq ship title …` line. A title
@@ -69,5 +74,8 @@ read with `github_pr_threads` (unresolved threads) and `github_issue_read` (comm
   reason on the task in one line and stop. Ship holds the PR with GitHub's reason and assigns a person, who takes it from
   there.
 - Get green by fixing the code. A check, test or lint rule stays as strict as you found it.
+- Test what the fix touches: from its diff against the wake's head (`git diff --name-only <head>`), run each suite those paths
+  belong to once, its output saved to a file (`… > suite.log 2>&1`), and read the file rather than running it again. A fix round
+  never runs the repo's whole local CI (such as `ci-local`); the self-review before the push stays.
 - When the wake lists protected paths and the fix needs one of them: stop and say so on the task. Ship holds the PR for a
   person. With no list in the wake, any path is fair game.

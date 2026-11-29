@@ -1,5 +1,6 @@
-// A session box's git credential: only a session job gets a token, only for a repo the merge rules reach, and it is the App's
-// installation token narrowed to that repo (never the owner's), asked of the code host through the kernel's own `app_token` op.
+// An agent job box's git credential: any live agent job but a check job or a scoped recipe run gets a token, only for a repo the
+// merge rules reach, and it is the App's installation token narrowed to that repo (never the owner's), asked of the code host
+// through the kernel's own `app_token` op.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -16,10 +17,12 @@ const setup = (autonomy = "full") => {
   db.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, agent TEXT, task TEXT, state TEXT, authority TEXT)");
   const ins = db.prepare("INSERT INTO jobs VALUES (?, 'ag1', ?, 'running', ?)");
   ins.run("j-session", "t1", JSON.stringify({ profile: "session", roles: ["session"] }));
-  ins.run("j-crew", "t2", JSON.stringify({ profile: "crew", roles: ["session"] }));
+  ins.run("j-crew", "t2", JSON.stringify({ profile: "crew", roles: [] }));
+  ins.run("j-check", "t3", JSON.stringify({ profile: "check", roles: [] }));
+  ins.run("j-scoped", "t4", JSON.stringify({ profile: "crew", roles: [], scope: "acme.recipe" }));
   const tools = createJobTools({ db, secret: () => "s", engines: () => [], reach: (r) => covers(r, ["@agents/*", "@product", "@listed"], repos), autonomy: () => autonomy });
   const tok = (job: string, task: string) => mintToken("s", { kind: "job", job, agentId: "ag1", issueId: task });
-  return { tools, session: tok("j-session", "t1"), crew: tok("j-crew", "t2") };
+  return { tools, session: tok("j-session", "t1"), crew: tok("j-crew", "t2"), check: tok("j-check", "t3"), scoped: tok("j-scoped", "t4") };
 };
 
 test("a session gets a narrowed token", async () => {
@@ -42,9 +45,11 @@ test("a session gets a narrowed token", async () => {
   } finally { server.close(); }
 });
 
-test("a crew job is refused", () => {
-  const { tools, crew } = setup();
-  assert.throws(() => tools.gitToken(crew, { repo: "acme-agents/widgets" }), { status: 403 });
+test("a crew job gets one; a check job and a scoped recipe run are refused", () => {
+  const { tools, crew, check, scoped } = setup();
+  assert.deepEqual(tools.gitToken(crew, { repo: "acme/widgets-product" }), { repo: "acme/widgets-product" });
+  assert.throws(() => tools.gitToken(check, { repo: "acme-agents/widgets" }), { status: 403 });
+  assert.throws(() => tools.gitToken(scoped, { repo: "acme-agents/widgets" }), { status: 403 });
 });
 
 test("an outside repo is refused", () => {
@@ -52,7 +57,8 @@ test("an outside repo is refused", () => {
   assert.throws(() => tools.gitToken(session, { repo: "someone-else/widgets" }), { status: 403 });
 });
 
-test("autonomy off gives a session no token", () => {
-  const { tools, session } = setup("off");
+test("autonomy off gives no token", () => {
+  const { tools, session, crew } = setup("off");
   assert.throws(() => tools.gitToken(session, { repo: "acme-agents/widgets" }), { status: 403 });
+  assert.throws(() => tools.gitToken(crew, { repo: "acme-agents/widgets" }), { status: 403 });
 });

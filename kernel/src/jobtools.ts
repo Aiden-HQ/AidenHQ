@@ -37,9 +37,9 @@ export function createJobTools({ db, secret, engines, orgs = () => [], reach = (
   engines: () => string[];
   /** The agents orgs (one per enabled code host): the only orgs a job's `repo-checkout` may name. */
   orgs?: () => string[];
-  /** Whether the code host's merge rules reach this repo (the agents orgs, the product, the listed repos: the Maintainer's and Ship's; never the instance repo, which only Apply writes): the repos a session may push. */
+  /** Whether the code host's merge rules reach this repo (the agents orgs, the product, the listed repos: the Maintainer's and Ship's; never the instance repo, which only Apply writes): the repos an agent job's git token may reach. */
   reach?: (repo: string) => boolean;
-  /** The owner's autonomy setting: `off` binds sessions, so no git token is given then. */
+  /** The owner's autonomy setting: `off` binds agent jobs, so no git token is given then. */
   autonomy?: () => string;
   now?: () => number;
 }) {
@@ -101,14 +101,17 @@ export function createJobTools({ db, secret, engines, orgs = () => [], reach = (
       return { repo: `${m[1]}/${m[2]!.replace(/\.git$/, "")}`, ref: sha || "HEAD" };
     },
     /**
-     * A session job's git credential (`git-credential-aidenhq`, `gh`): the repo to ask the code host's `app_token` for, once this
-     * live job holds the `session` profile (frozen at its admission) and names a repo the merge rules reach. The token itself
-     * is the code host's, narrowed to that repo, and lasts at most an hour (codehost.ts appToken); the owner's never leaves it.
+     * A live agent job's git credential (`git-credential-aidenhq`, `gh`): the repo to ask the code host's `app_token` for, once it
+     * names a repo the merge rules reach. Never a check job's (it runs a change's code, credential-free) nor a scoped recipe run's
+     * (it gets only the tools its recipe declares). Its writes skip the kernel's records: own agents are trusted (owner, 2026-11-29).
+     * The token itself is the code host's, narrowed to that repo, and lasts at most an hour (codehost.ts appToken); the owner's never leaves it.
      */
     gitToken(token: string, b: { repo?: unknown }): { repo: string } {
       const r = db.prepare("SELECT authority FROM jobs WHERE id = ?").get(jobOf(token)) as { authority: string | null } | undefined;
-      if ((r?.authority ? JSON.parse(r.authority).profile : undefined) !== "session") throw new JobToolError(403, "no-role", "a git token is a session's");
-      if (autonomy() === "off") throw new JobToolError(403, "autonomy-off", "autonomy is off: a session gets no git token until the owner turns it on");
+      const a = (r?.authority ? JSON.parse(r.authority) : {}) as { profile?: string; scope?: string };
+      if (!a.profile || a.profile === "check") throw new JobToolError(403, "no-role", "a check job gets no git token");
+      if (a.scope) throw new JobToolError(403, "no-role", "a scoped recipe run gets no git token: it has only its recipe's tools");
+      if (autonomy() === "off") throw new JobToolError(403, "autonomy-off", "autonomy is off: an agent job gets no git token until the owner turns it on");
       const m = /^([\w.-]+)\/([\w.-]+)$/.exec(String(b?.repo ?? "").trim());
       if (!m || /^\.+$/.test(m[1]!) || /^\.+$/.test(m[2]!)) throw new JobToolError(400, "bad-repo", "give the repository as org/name");
       const repo = `${m[1]}/${m[2]!.replace(/\.git$/, "")}`;

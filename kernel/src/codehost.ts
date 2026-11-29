@@ -334,7 +334,7 @@ export function createCodehost({ grants, repos, kind, secret, resolver, local = 
     return { repo: j.repo, base: j.base, private: j.private !== false, existing, ...(typeof j.conflict === "string" ? { conflict: j.conflict } : {}) };
   }
   /**
-   * A session box's git credential (jobtools.ts gitToken asks, for a repo it already checked): the App's installation token
+   * An agent job box's git credential (jobtools.ts gitToken asks, for a repo it already checked): the App's installation token
    * narrowed to `repo`, at most an hour old. Never a module's op (no grant names it), and never the owner's token.
    */
   async function appToken(repo: string): Promise<{ token: string; expires_at: string }> {
