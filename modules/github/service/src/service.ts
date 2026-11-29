@@ -112,13 +112,13 @@ const holdOf = (v: unknown): { hold: ShipHold } | undefined => {
   return { hold: { kind: typeof kind === "string" && kind ? kind : "unknown", ...(typeof reason === "string" ? { reason: reason.slice(0, 300) } : {}) } };
 };
 /** Ship's final tier check before a write (docs/design/code-review.md, Risk tiers): what is about to happen and the PR as GitHub has it right now (head, base branch, author association). */
-export type ShipCheck = { do: "approve" | "merge"; head: string; base: string; association: string; /** The policy an approval was filed under. */ policy?: string };
+export type ShipCheck = { do: "approve" | "merge"; head: string; base: string; association: string; /** The PR's live label names: ship ends the write on its repo's stop label. */ labels?: string[]; /** The policy an approval was filed under. */ policy?: string };
 /** Ship's adoptions read from its service with this module's own token (`url`: compiled only when the ship module is on). */
 export function shipAdoptions(o: { url: string; key: () => string; fetchFn?: typeof fetch }): ShipAdoptions {
   const fetchFn = o.fetchFn ?? fetch;
   return {
     async generation(repo, number, at, check) {
-      const q = new URLSearchParams({ repo: repo.toLowerCase(), pr: String(number), at, ...(check ? { do: check.do, head: check.head, base: check.base, association: check.association, ...(check.policy ? { policy: check.policy } : {}) } : {}) });
+      const q = new URLSearchParams({ repo: repo.toLowerCase(), pr: String(number), at, ...(check ? { do: check.do, head: check.head, base: check.base, association: check.association, ...(check.policy ? { policy: check.policy } : {}), ...(check.labels ? { labels: JSON.stringify(check.labels) } : {}) } : {}) });
       const r = await fetchFn(`${o.url.replace(/\/+$/, "")}/v1/generation?${q}`, { headers: { authorization: `Bearer ${o.key()}` }, signal: AbortSignal.timeout(15_000) });
       if (!r.ok) throw fail(503, `ship answered ${r.status} for ${repo}#${number}: try again`);
       const j = (await r.json()) as { generation?: unknown; hold?: unknown; task?: unknown; refused?: unknown; retry?: unknown; comments?: unknown };
@@ -1765,7 +1765,7 @@ export function createService(o: Options) {
     if (now) return now;
     if (pr.state !== "OPEN") return { ok: false, text: `${url} is ${String(pr.state).toLowerCase()}: not queued.` };
     if (pr.baseRefName !== a.base) return { ok: false, text: `ship-scope: ${url}'s base changed: it now targets \`${pr.baseRefName}\`, not \`${a.base}\`: not queued.` };
-    const ended = await adoptionEnded(s.slug, n, a.generation, String(a.head), { do: "merge", head: a.head, base: String(pr.baseRefName ?? ""), association: String(pr.authorAssociation ?? "") });
+    const ended = await adoptionEnded(s.slug, n, a.generation, String(a.head), { do: "merge", head: a.head, base: String(pr.baseRefName ?? ""), association: String(pr.authorAssociation ?? ""), labels: (pr.labels?.nodes ?? []).map((l: { name?: string }) => String(l?.name)) });
     if (ended) return { ok: false, text: ended };
     if ((pr.labels?.nodes ?? []).some((l: { name?: string }) => l?.name === HOLD_LABEL)) return { ok: false, text: `${url} carries the \`${HOLD_LABEL}\` label: not queued; queued once it is removed.` };
     if (pr.headRefOid !== a.head) return { ok: false, text: `ship-head-moved: ${url} is at \`${String(pr.headRefOid).slice(0, 12)}\`, not \`${String(a.head).slice(0, 12)}\`: not queued.` };
@@ -1787,7 +1787,7 @@ export function createService(o: Options) {
       const gate = await o.reviewGate(s.slug, n, a.head, { base: String(now.baseRefName ?? ""), association: String(now.authorAssociation ?? "") });
       // `ship-tier-pending`: a gate that closed or can't be reached is asked again next round. A plain "not queued" would hold the PR for good.
       if (gate && "wait" in gate) return `ship-tier-pending: not queued: ${gate.wait}${gate.unblock ? ` (${gate.unblock})` : ""}`;
-      return (await adoptionEnded(s.slug, n, a.generation, String(a.head), { do: "merge", head: a.head, base: String(now.baseRefName ?? ""), association: String(now.authorAssociation ?? "") })) ?? "";
+      return (await adoptionEnded(s.slug, n, a.generation, String(a.head), { do: "merge", head: a.head, base: String(now.baseRefName ?? ""), association: String(now.authorAssociation ?? ""), labels: (now.labels?.nodes ?? []).map((l: { name?: string }) => String(l?.name)) })) ?? "";
     });
     if (!out.ambiguous) return out;
     // No answer at all, or another head's request: read the PR back, and unless it is queued or merged at this head the next

@@ -475,7 +475,7 @@ export function createMerges(d: {
       if (!method) return fail(`\`${p.repo}\` allows no merge method I can use`);
       // An adoption's merge is still that adoption's right before the call: a hand-back, a stop or a pause since ends it.
       // The same call asks ship's final tier check (the tier's merge, no App approval of another policy standing), with the live head, base and author.
-      const at = q.ship || (q.byShip && d.ship) ? await d.ship?.generation(p.repo, p.number, p.head, { do: "merge", head: p.head, base: String(pull?.baseRefName ?? ""), association: String(pull?.authorAssociation ?? "") }) : undefined;
+      const at = q.ship || (q.byShip && d.ship) ? await d.ship?.generation(p.repo, p.number, p.head, { do: "merge", head: p.head, base: String(pull?.baseRefName ?? ""), association: String(pull?.authorAssociation ?? ""), labels: (pull?.labels?.nodes ?? []).map((l: { name?: string }) => String(l?.name)) }) : undefined;
       // A hold ends the merge whatever its kind: a stalled one admits only the push that resumes it, never an approve, an enqueue or a
       // merge. The reason stays "adoption ended or moved on": rounds.ts retries a merge on that (and files a new one once the hold
       // lifts), and treats anything else as the PR's own failure to hold on.
@@ -813,9 +813,9 @@ export function createMerges(d: {
       // newest of a name by.
       const fromRollup = () => contextChecks(rollup);
       const checks = listed && !rollup?.contexts?.pageInfo?.hasNextPage ? fromRollup() : await allChecks(repo, head);
-      const { required: rules, queue } = await rulesOf(repo, String(data.repository.defaultBranchRef?.name ?? ""));
+      const { required: rules, queue, noPlan } = await rulesOf(repo, String(data.repository.defaultBranchRef?.name ?? ""));
       const required = rules ?? fallbackRequired(checks);
-      if (!rules && !required.length) return { do: "wait" as const, why: "no checks have reported on its head yet, and the branch's rules can't be read", failing: [] as string[], redChecks: [] as string[], dirty: false, queue };
+      if (!rules && !required.length && !noPlan) return { do: "wait" as const, why: "no checks have reported on its head yet, and the branch's rules can't be read", failing: [] as string[], redChecks: [] as string[], dirty: false, queue };
       const mine = d.approvals?.(repo, number) ?? [];
       const ctx = { queue, verdict: g, required, checks, mine, ...(view?.stackedOn ? { stackedOn: view.stackedOn } : {}) };
       // Members' open review comments (member-comments.ts), asked for by ship where its `fix` includes review: read only once no earlier
