@@ -222,7 +222,7 @@ test("a task's project: named by the agent, else its parent's, else that of the 
   assert.deepEqual(named, [["co", "Hiring"], ["co", "Infra"]]);
 });
 
-test("the evidence close: an owner task an agent filed is closed by its maker, its chaser or a settler, citing evidence", async (t) => {
+test("the evidence close: an owner task an agent filed is closed by any agent, citing evidence; never the owner's own", async (t) => {
   const { h, act } = await setup(t);
   // Done needs cited evidence; with it, the maker closes the owner's task and labels it.
   let r = await act("ada", "PATCH", "/api/issues/WOR-9", { status: "done", comment: "Answered in Slack." });
@@ -231,10 +231,8 @@ test("the evidence close: an owner task an agent filed is closed by its maker, i
   assert.equal(r.status, 403);
   r = await act("ada", "PATCH", "/api/issues/WOR-9", { status: "done", labelIds: [OTHER], comment: "Answered in Slack: https://example.com/t/1" });
   assert.deepEqual([r.status, h.issues[FILED].status, h.issues[FILED].labelIds], [200, "done", [OTHER]]);
-  // Another agent may not; the agent that made a part of it (the chaser) may.
+  // Any agent closes one another agent filed, on its evidence (owner, 2026-11-29): no filer-only boundary.
   r = await act("ada", "PATCH", "/api/issues/WOR-10", { status: "done", comment: "Delivered: https://example.com/d" });
-  assert.equal(r.status, 403);
-  r = await act("tess", "PATCH", "/api/issues/WOR-10", { status: "done", comment: "Delivered: https://example.com/d" });
   assert.deepEqual([r.status, h.issues[LOOP].status], [200, "done"]);
   // A settler cancels a filed duplicate with a reason; the owner's own task is never closed this way.
   r = await act("settler", "PATCH", "/api/issues/WOR-5", { status: "cancelled", comment: "Duplicate of WOR-9." });

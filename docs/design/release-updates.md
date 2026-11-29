@@ -47,16 +47,21 @@ is `kernel/src/updates.ts`.
   that owns the instance repo lands it and the kernel's apply executor runs `ops/apply-config.sh` once.
 - **The outcome.** The kernel follows the record: done is installed; anything else (a rejected card, a failed apply) is failed
   with its reason, and the night never files that release again (Update now does, while it is still newer). A failed apply leaves
-  its pin landed, as any apply does: apply's own health check has put the host back on the last good generation.
+  its pin landed, as any apply does: apply's own health check has put the host back on the last good generation. The page
+  reports the release this host is **running**, read from the newest `good` apply generation (its product commit), apart from
+  the pin the instance checkout follows; when they differ — a failed apply or a rollback — it shows both.
 - **Telling the owner.** Each event (available, installed, failed, refused, an Update now that couldn't start) is a line in the
   state file; the kernel sends each once through the owner channels' line (kernel.db `update_notices`).
 - **Update now.** Settings > Updates links to the kernel's `/updates` page (admin listener, signed-in admin, CSRF); its button
-  files the release now.
+  files the release now. When the pin on main is not what this host runs, the page offers **Re-apply**: the updater files the
+  pin as a `kernel.apply` again (an empty commit on the instance's main, since the pin itself is already there) and apply
+  reinstalls that generation instead of short-circuiting as already applied. `--force` stays the owner's shell-only path.
 - **A main commit** (the owner MCP's `update { to: "main" | <sha> }`, for an owner waiting on a fix that just merged). The
   board posts it to the kernel's `/v1/owner/update` with the MCP bearer (beside `/v1/owner/decide`; who is the bearer's
   account). The kernel checks it at once in a child (`node kernel/src/updates.ts main <to>`, `verifyMain`) and answers with
   the reason when it refuses: `main` is the kernel repo's head (`git ls-remote`); the commit is on the kernel repo's main,
-  descends from the running `product:` and isn't it; its `ci-required` check run (GitHub Actions', the newest by start)
+  descends from the running `product:` and isn't it — or is the pin already on main while this host is not running it, which
+  re-applies that pin; its `ci-required` check run (GitHub Actions', the newest by start)
   completed with success on exactly that commit, as the distro's release.yml requires of a release's kernel (still running,
   failed and missing each say so; `ciRefusal` in release.ts is the one judge); and the pinned instance resolves (release.ts). Then it is asked for as Update now asks for
   a release: the check verifies it again on the instance's main, puts it on the product checkout's origin main, commits

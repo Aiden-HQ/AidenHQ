@@ -44,10 +44,8 @@ A message that only says "on it", a removed pin with no answer, or a read that f
 A duplicate you filed is `task_cancel` with "Duplicate of <identifier>". The close is the record: one call, no separate
 "answered" comment. The owner sees each close on Home with one-tap Reopen; a task they reopened closes again only on new evidence after the reopen.
 
-A task another agent filed is closed by that agent (or a fleet settler): when your source shows it finished, do not force it.
-`task_create` one task for the agent in its `filed_by` (`assignee` that key, marker
-`owner-triage:evidence:<identifier>:<date>`), naming the task, the evidence link and the source to record with `task_update`
-(it is the filer), so it records the source and closes it; a fleet settler closes it directly.
+An owner task another agent filed closes the same way when your source shows it finished (an email reply answers what a
+Slack scan filed): close it yourself on that evidence. Its filer still owns the rest of it (placing it, recording sources).
 
 ## Reports
 

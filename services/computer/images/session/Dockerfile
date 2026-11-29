@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends tmux=3.8-1 ttyd
     && rm -rf /var/lib/apt/lists/* && tmux -V | grep -q 3.8 && ttyd --version | grep -q 1.7.7
 # opencode with no network (checked on 1.19.6 under `docker run --network none`): the server starts and answers
 # GET /session/status in under a second, and a session runs a model call against an OpenAI-compatible provider named by
-# OPENCODE_CONFIG without fetching anything: @ai-sdk/openai-compatible is bundled, so no provider package is installed here.
+# OPENCODE_CONFIG without fetching anything: @ai-sdk/openai-compatible and @ai-sdk/openai are bundled, so no provider package is installed here.
 # What holds, for engine-opencode: OPENCODE_CONFIG is the config file, XDG_DATA_HOME holds the session database, and
 # OPENCODE_CONFIG_DIR is the folder of agents and skills. Not fetched at run time: the model list (OPENCODE_DISABLE_MODELS_FETCH)
 # and updates (OPENCODE_DISABLE_AUTOUPDATE).

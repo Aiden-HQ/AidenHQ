@@ -48,6 +48,10 @@ export interface Approval {
    * to change a rejected request. Null when the owner gave none. */
   ownerReason: string | null;
   replaced: boolean;
+  /** For a card waiting on the owner (the kernel's card-context.ts): its task's title, what was asked (`from`: the owner's own request a delegated task belongs to) and why it is his. Untrusted text; absent when the kernel sent none. */
+  taskTitle?: string;
+  asked?: { text: string; from?: string } | null;
+  why?: string;
   panel: boolean;
   reviewFirst: "final" | "owner" | null;
   /** Whether its outcome is posted to the task: a decided record (a rejection and a stale close notify too). A Tier 0 record
@@ -68,6 +72,7 @@ type KernelRecord = {
   outcome: { ok: boolean; text: string } | null; wait?: string | null; created_at: string; updated_at: string;
   card: { sentence: string; changes: string; reads: string; cost: string; details: string; reason?: string; target?: string }; requester: { agent: string; key: string; name: string };
   owner_reason?: string | null;
+  task_title?: string; asked?: { text: string; from?: string } | null; why?: string;
 };
 const KIND: Record<string, string> = { "apps-platform.deploy": "deploy_app", "apps-platform.run": "app_run" };
 // `claimed` has a state of its own: it is live, and `used` is only ever an end (done/failed/unknown).
@@ -101,6 +106,7 @@ export function recordApproval(r: KernelRecord): Approval {
     // A claimed record is `running` whatever its tier: Tier 0 is only the audit word for one that has ended (or is approved
     // and not yet claimed), never for one in flight, whose wait the owner is shown while it holds.
     reviewCode: (r.review_code as ReviewCode | null | undefined) ?? null, state: r.state === CLAIMED ? "running" : r.tier === 0 && ["approved", CLAIMED, ...RAN].includes(r.state) ? "auto" : (STATE[r.state] ?? "expired"), decidedBy: r.decided_by, decidedAt: r.decided_at ?? null,
+    ...(r.why ? { why: r.why, taskTitle: r.task_title ?? "", asked: r.asked ?? null } : {}),
     ownerReason: r.owner_reason ?? null, usedAt: RAN.includes(r.state) ? r.updated_at : null, outcome: r.state === "done" ? "applied" : r.state === "failed" || r.state === "unknown" ? "failed" : null, outcomeText: r.outcome?.text ?? null,
     wait: r.state === CLAIMED ? r.wait ?? null : null, createdAt: r.created_at, updatedAt: r.updated_at, replaced: r.replaced === true, panel: r.panel, reviewFirst: r.review_first ?? null, wakes: r.tier > 0 && !["review", "owner", "unknown", "cancelled"].includes(r.state) && r.state !== "expired", live: LIVE.includes(STATE[r.state] ?? "") || ["review", "owner"].includes(r.state),
   };

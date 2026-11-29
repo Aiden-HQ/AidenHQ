@@ -159,18 +159,19 @@ test("A3: the owner's words are labelled by the kernel from the calling channel,
 });
 
 test("A4: a comment written whose answer was lost is found on retry, never posted twice", async (t) => {
-  // The control plane writes the comment and then the answer is lost (the socket dies): the kernel reads it back on retry.
   const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
-  const thread: { id: string; body?: string }[] = [];
-  let posts = 0, lose = true;
+  // An identical message the owner sent earlier is already on the thread. The retry of a new one must not mistake it for this message.
+  const thread: { id: string; body?: string }[] = [{ id: "c-0", body: "[telegram] deploy" }];
+  let posts = 0, lose: boolean | "before" = true;
   const { k } = await setup(t, { issues, onControl: async (req, body) => {
     const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
     if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
     if (req.method === "GET" && req.url === "/api/issues/i-1/comments?order=desc&limit=100") return { body: thread.slice().reverse() };
     if (req.method === "POST" && req.url === "/api/issues/i-1/comments") {
+      // The first attempt's answer is lost after Paperclip wrote it; the last one's is lost before it wrote (a timeout).
+      if (lose === "before") { lose = false; return { status: 502, body: { error: "upstream timed out" } }; }
       posts++;
       thread.push({ id: `c-${posts}`, body: JSON.parse(body).body });
-      // The write landed; the answer was lost the first time (a 5xx after the comment is in).
       if (lose) { lose = false; return { status: 502, body: { error: "upstream timed out" } }; }
       return { body: { id: `c-${posts}` } };
     }
@@ -181,8 +182,17 @@ test("A4: a comment written whose answer was lost is found on retry, never poste
   assert.equal(posts, 1, "the comment landed; only the answer was lost");
   const again = await say({ text: "deploy", task: "WOR-1", key: "u-9" });
   assert.equal(again.status, 200);
-  assert.equal(posts, 1, "the retry read the comment back instead of posting a second");
+  assert.equal(posts, 1, "the retry read its own comment back (after the anchor) instead of posting a second");
   assert.deepEqual(again.json.task, { id: "i-1", identifier: "WOR-1" });
+  // The same text again is a distinct message, and this time the first attempt does not write (the call times out before Paperclip's
+  // comment): the retry must post it, not settle on an identical comment already on the thread.
+  assert.equal(posts, 1);
+  lose = "before";
+  assert.equal((await say({ text: "deploy", task: "WOR-1", key: "u-10" })).status, 502, "the first attempt's answer was lost before Paperclip wrote");
+  assert.equal(posts, 1, "and Paperclip wrote nothing");
+  const retried = await say({ text: "deploy", task: "WOR-1", key: "u-10" });
+  assert.equal(retried.status, 200);
+  assert.equal(posts, 2, "the distinct message posted on its retry, never dropped for matching an earlier identical one");
 });
 
 test("A6: a decision whose answer was lost is answered from the record on retry, never spent twice", async (t) => {
@@ -202,6 +212,154 @@ test("A6: a decision whose answer was lost is answered from the record on retry,
   assert.equal(r.status, 200);
   assert.deepEqual([r.json.state, r.json.id], ["approved", card.id]);
   assert.equal(records.get(card.id).decided_by, "owner:telegram", "the card keeps the first decision");
+});
+
+test("A6b: a token marked spent whose card still waits (a stop between the two writes) decides on its retry", async (t) => {
+  const { k, rec, tokens, decide } = await setup(t);
+  const board = await tokens(TG, rec.id);
+  const hash = createHash("sha256").update(board.approve).digest("hex");
+  // The crash state: spend() marked the token, then the kernel stopped before the card was decided; the once-key is still pending.
+  k.records.db.prepare("UPDATE channel_tokens SET spent = ? WHERE hash = ?").run(Date.now(), hash);
+  k.records.db.prepare("INSERT INTO pc_writes (key, result, at, pending) VALUES (?, NULL, ?, ?)").run(`channel:channel-telegram\ntok:${hash}`, Date.now(), JSON.stringify({ card: rec.id, by: "owner:telegram" }));
+  assert.equal(k.records.get(rec.id).state, "owner");
+  const r = await decide(TG, { token: board.approve });
+  assert.equal(r.status, 200, "the tap that was never decided is not answered with a conflict");
+  assert.deepEqual([r.json.id, r.json.state], [rec.id, "approved"]);
+  assert.equal(k.records.get(rec.id).decided_by, "owner:telegram");
+  // Its answer was lost: the replay still gets the first answer, never a second decision.
+  assert.deepEqual((await decide(TG, { token: board.approve })).json, r.json);
+});
+
+test("A6c: a replay only reads this token's own decision, never the card's other one", async (t) => {
+  const { k, rec, tokens, decide } = await setup(t);
+  const board = await tokens(TG, rec.id);
+  const hash = createHash("sha256").update(board.approve).digest("hex");
+  // The approve tap was marked spent and the kernel stopped; before its retry, the reject token decided the card.
+  k.records.db.prepare("UPDATE channel_tokens SET spent = ? WHERE hash = ?").run(Date.now(), hash);
+  assert.equal(k.records.get(rec.id).state, "owner");
+  assert.equal((await decide(TG, { token: board.reject })).status, 200);
+  assert.equal(k.records.get(rec.id).state, "rejected");
+  // The approve tap's retry is not this tap's answer: it reports the conflict the digest now gives, never "approved".
+  const r = await decide(TG, { token: board.approve });
+  assert.equal(r.status, 409);
+  assert.equal(k.records.get(rec.id).state, "rejected", "the reject decision stands");
+});
+
+test("a chat retry for a duplicate creation still records the owner as its filer", async (t) => {
+  let created = 0;
+  const { k } = await setup(t, { onControl: async (req) => {
+    if (req.method === "GET" && req.url === "/api/agents/ag-cos") return { body: { id: "ag-cos", companyId: "co" } };
+    if (req.method === "GET" && req.url === "/api/companies/co/labels") return { body: [{ id: "l-chat", name: "chat" }] };
+    if (req.method === "POST" && req.url === "/api/companies/co/issues") {
+      created++;
+      // The second request is the retry: Paperclip finds the chat the first one made and answers deduplicated.
+      return created === 1 ? { status: 502, body: {} } : { body: { id: "i-chat", identifier: "WOR-8", deduplicated: true } };
+    }
+    return undefined;
+  } });
+  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
+  assert.equal((await say({ text: "ask the inbox agent", agent: "ag-x", key: "u-20" })).status, 502);
+  const r = await say({ text: "ask the inbox agent", agent: "ag-x", key: "u-20" });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json.task, { id: "i-chat", identifier: "WOR-8" });
+  assert.equal(k.records.db.prepare("SELECT filer FROM task_filers WHERE task = ?").get("i-chat")?.filer, "owner");
+});
+
+test("A9: a thread that could not be read before the post is not treated as empty on the retry", async (t) => {
+  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
+  // An identical message is already on the thread, and the pre-post read is rate-limited (a 4xx), so the first attempt records no anchor.
+  const thread = [{ id: "c-0", body: "[telegram] deploy" }];
+  const replies: number[] = [];
+  let posts = 0;
+  const { k } = await setup(t, { issues, onControl: async (req, body) => {
+    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
+    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
+    if (req.method === "GET" && req.url === "/api/issues/i-1/comments?order=desc&limit=100") {
+      const status = replies.shift();
+      return status ? { status, body: { error: "rate limited" } } : { body: thread.slice().reverse() };
+    }
+    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") {
+      posts++;
+      thread.push({ id: `c-${posts}`, body: JSON.parse(body).body });
+      return { status: 502, body: { error: "upstream timed out" } };
+    }
+    return undefined;
+  } });
+  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
+  replies.push(429);
+  assert.equal((await say({ text: "deploy", task: "WOR-1", key: "u-30" })).status, 502, "the write's answer was lost");
+  assert.equal(posts, 1, "the thread listing being down never holds back the owner's message");
+  // The retry reads the thread fine now: it must not settle on the identical comment that was already there, and post this message.
+  const again = await say({ text: "deploy", task: "WOR-1", key: "u-30" });
+  assert.equal(again.status, 502);
+  assert.equal(posts, 2, "the distinct message is posted, not silently dropped for matching an older identical one");
+});
+
+test("A9b: a 5xx reading the thread before the first post is not fatal to the post", async (t) => {
+  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
+  let reads = 0, posts = 0;
+  const { k } = await setup(t, { issues, onControl: async (req, body) => {
+    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
+    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
+    if (req.method === "GET" && req.url === "/api/issues/i-1/comments?order=desc&limit=100") return ++reads === 1 ? { status: 502, body: {} } : { body: [] };
+    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") { posts++; return { body: { id: "c-1" } }; }
+    return undefined;
+  } });
+  const r = await k.v1("POST", "/v1/channel/owner-message", { text: "deploy", task: "WOR-1", key: "u-31" }, TG);
+  assert.equal(r.status, 200, "the listing being down did not stop the owner's words");
+  assert.equal(posts, 1);
+  assert.equal(k.records.db.prepare("SELECT pending FROM pc_writes WHERE key = ?").get("channel:channel-telegram\nmsg:u-31")?.pending, JSON.stringify({ task: "i-1", seen: null, unread: true }), "the anchor is recorded as unknown, not as an empty thread");
+});
+
+test("A7: a retry whose comment already landed leaves a finished task finished", async (t) => {
+  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "done", assigneeAgentId: "ag-x", companyId: "co" } };
+  const thread = [{ id: "c-0", body: "earlier" }, { id: "c-1", body: "[telegram] deploy" }];
+  const { k } = await setup(t, { issues, onControl: async (req, body) => {
+    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
+    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
+    if (req.method === "GET" && req.url === "/api/issues/i-1/comments?order=desc&limit=100") return { body: thread.slice().reverse() };
+    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") return { body: { id: "c-2" } };
+    return undefined;
+  } });
+  // The first attempt posted, then its answer was lost: the key is pending with the task and the comment it saw before posting.
+  k.records.db.prepare("INSERT INTO pc_writes (key, result, at, pending) VALUES (?, NULL, ?, ?)").run("channel:channel-telegram\nmsg:u-11", Date.now(), JSON.stringify({ task: "i-1", seen: "c-0" }));
+  const r = await k.v1("POST", "/v1/channel/owner-message", { text: "deploy", task: "WOR-1", key: "u-11" }, TG);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json.task, { id: "i-1", identifier: "WOR-1" });
+  assert.equal(k.control.filter((c) => c.method === "PATCH").length, 0, "a replay never reopens the task it already wrote on");
+  assert.equal(k.control.filter((c) => c.method === "POST" && c.url.endsWith("/comments")).length, 0, "and posts nothing twice");
+});
+
+test("A8: a daily-chat retry stays on the chat it first posted to, past the day boundary", async (t) => {
+  const issues = { "i-day": { id: "i-day", identifier: "WOR-9", status: "todo", assigneeAgentId: "ag-cos", companyId: "co" } };
+  const threads = { "i-day": [] as { id: string; body: string }[], "i-next": [] as { id: string; body: string }[] };
+  let lose = true, posts = 0;
+  const { k } = await setup(t, { issues, onControl: async (req, body) => {
+    const m = /^\/api\/issues\/([^/?]+)\/comments/.exec(req.url);
+    if (req.method === "GET" && m) return { body: (threads[m[1]] ?? []).slice().reverse() };
+    if (req.method === "POST" && m) {
+      posts++;
+      threads[m[1]!]!.push({ id: `c-${posts}`, body: JSON.parse(body).body });
+      return lose ? { status: 502, body: { error: "upstream timed out" } } : { body: { id: `c-${posts}` } };
+    }
+    const b = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
+    if (req.method === "GET" && b) return { body: issues[b[1]] ?? { id: b[1], identifier: b[1], status: "todo", companyId: "co" } };
+    if (req.method === "GET" && req.url === "/api/agents/ag-cos") return { body: { id: "ag-cos", companyId: "co" } };
+    if (req.method === "GET" && req.url === "/api/companies/co/labels") return { body: [{ id: "l-chat", name: "chat" }] };
+    if (req.method === "POST" && req.url === "/api/companies/co/issues") return { body: { id: "i-day", identifier: "WOR-9" } };
+    return undefined;
+  } });
+  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
+  assert.equal((await say({ text: "before midnight", key: "u-12" })).status, 502, "the comment landed; only the answer was lost");
+  assert.equal(posts, 1);
+  // Midnight passes: today's chat is another task. The retry must still check the thread it first posted to.
+  k.records.db.prepare("UPDATE channel_kv SET v = 'i-next' WHERE k LIKE 'chat_issue:%'").run();
+  lose = false;
+  const again = await say({ text: "before midnight", key: "u-12" });
+  assert.equal(again.status, 200);
+  assert.deepEqual(again.json.task, { id: "i-day", identifier: "WOR-9" }, "the retry answers on the original chat");
+  assert.equal(posts, 1, "and never posts the message again, on either chat");
+  assert.equal(threads["i-next"].length, 0);
 });
 
 test("the kernel holds a channel to its own decide setting: none mints nothing; standard keeps applies", async (t) => {
@@ -354,4 +512,22 @@ test("a card newly waiting for the owner is queued once for the owner's router, 
   // Once decided, the router's retry of it is answered as sent, and nothing reaches a transport.
   k.records.db.prepare("UPDATE records SET state = 'rejected' WHERE id = ?").run(card.id);
   assert.deepEqual((await k.v1("POST", "/v1/notify/send", { to: "channel-telegram", message: { kind: "decision", text: "x", card: { id: card.id } } }, "router-key")).json, { sent: true, reason: "the card no longer waits: not sent" });
+});
+
+test("a card waiting on the owner names its task, what was asked and why it is his; an unreadable task leaves them empty", async (t) => {
+  const { k, cards } = await setup(t, { issues: { "t-1": { id: "t-1", title: "Ship the login fix", description: "<!-- x -->Please fix login.", createdByUserId: "u1" } } });
+  const all = (await cards(TG)).json.cards;
+  const push = all.find((c) => c.identifier === "WOR-1");
+  assert.equal(push.task_title, "Ship the login fix");
+  assert.deepEqual(push.asked, { text: "Please fix login." });
+  assert.equal(push.why, "You vetoed this action on this task: it is yours. Eng filed it.");
+  // The board's list (default board key) carries the same for records waiting on the owner.
+  const listed = (await k.v1("GET", "/v1/writes?state=owner")).json.records.find((r) => r.id === push.id);
+  assert.deepEqual([listed.task_title, listed.asked.text], ["Ship the login fix", "Please fix login."]);
+  const one = (await cards(TG, `?card=${push.id}`)).json.cards[0];
+  assert.equal(one.task_title, "Ship the login fix");
+  // The other record's task is unknown to the control plane: the card still shows, with its why.
+  const other = all.find((c) => c.identifier !== "WOR-1");
+  assert.deepEqual([other.task_title, other.asked ?? null], ["", null]);
+  assert.ok(other.why.length > 0);
 });

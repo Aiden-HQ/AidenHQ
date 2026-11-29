@@ -1255,3 +1255,18 @@ test("a closure read before a reopen the kernel already recorded leaves the wake
   assert.equal(w.db.prepare("SELECT status FROM wake_tasks WHERE task = 't1'").get().status, "in_progress");
   assert.equal(w.wakes.mirror("t1").status, "in_progress");
 });
+
+test("a wait made due by the owner's move to todo starts the one job: the move's own scan files no status wake beside it", async () => {
+  const w = world();
+  w.issue("t1", { status: "backlog" });
+  w.wakes.open({ key: "wait:t1:9:1", task: "t1", agent: AGENT, cause: "wait: retry", at: Date.parse("2026-11-19T10:00:00Z") });
+  await w.wakes.poll();
+  w.tick();
+  // The owner's PATCH to todo makes the wait due (idle.ts reopened) and a dispatcher claims it before the move's event scans.
+  w.wakes.open({ key: "wait:t1:due", task: "t1", agent: AGENT, cause: "wait: the owner moved this task to todo", replaces: "wait:t1:" });
+  assert.deepEqual(w.wakes.claim("dispatch").map((x) => x.key), ["wait:t1:due"]);
+  w.issue("t1", { status: "todo", updatedAt: iso(w.tick()) });
+  await w.wakes.event({ issueId: "t1" });
+  await w.wakes.poll();
+  assert.deepEqual(w.rows("t1"), ["wait:t1:due claimed", "wait:t1:9:1 dropped"]);
+});

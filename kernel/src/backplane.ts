@@ -624,8 +624,9 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           if (!answers) throw fail(503, "unavailable", "answers are off");
           const b = await json(req);
           if (typeof b.task !== "string" || !b.task || typeof b.wait_since !== "string" || !b.wait_since) throw fail(400, "bad_request", "send {task, wait_since}");
-          if (hit!.path === "/v1/answers/release") { answers.release(b.task, b.wait_since, by); return send(res, 200, { ok: true }); }
-          const r = answers.claim(b.task, b.wait_since, by);
+          const delivery = typeof b.delivery === "string" && b.delivery ? b.delivery.slice(0, 200) : undefined;
+          if (hit!.path === "/v1/answers/release") { answers.release(b.task, b.wait_since, by, delivery); return send(res, 200, { ok: true }); }
+          const r = answers.claim(b.task, b.wait_since, by, delivery);
           return r === "ok" ? send(res, 200, { ok: true }) : send(res, 409, { error: r });
         }
         case "POST /v1/board-tasks": {
@@ -1329,7 +1330,9 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
             const rows = one ? [records.detail(one)].filter((r): r is NonNullable<typeof r> => Boolean(r)) : records.list(list!, Math.min(Number(p.get("limit")) || 100, 1000), { reviewed: p.get("tier0") !== "1", ...(task ? { task } : {}), ...(kinds.length ? { kinds } : {}), ...(after ? { after } : {}) });
             // An open record's card shows the whole diff the reviewer reads (context.diff), so the owner decides on all of it; the
             // reviewer's other input (the files' text) stays in the kernel.
-            return send(res, 200, { records: rows.map(({ diff, ...r }) => ({ ...r, card: diff ? { ...r.card, details: diff } : r.card, state: records.shownState(r), ...(writes.retryAt(r.id) ? { retry_at: writes.retryAt(r.id) } : {}) })) });
+            // A card waiting on the owner also says what its task is, what was asked and why it is his (card-context.ts).
+            const out = await Promise.all(rows.map(async ({ diff, ...r }) => ({ ...r, card: diff ? { ...r.card, details: diff } : r.card, state: records.shownState(r), ...(writes.retryAt(r.id) ? { retry_at: writes.retryAt(r.id) } : {}), ...(r.state === "owner" && channels ? await channels.context(r) : {}) })));
+            return send(res, 200, { records: out });
           }
           case "GET /v1/writes/:id": {
             if (isBoard(req)) return send(res, 200, record(id));

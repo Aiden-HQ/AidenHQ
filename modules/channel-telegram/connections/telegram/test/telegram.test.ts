@@ -54,8 +54,20 @@ describe("one-tap answers", () => {
     const { store, press } = setup();
     const kernel = { claimAnswer: async () => "ok" as const, releaseAnswer: vi.fn(async () => {}) };
     await expect(pressAnswer(press, kernel, store, async () => { throw new Error("down"); })).rejects.toThrow("down");
-    expect(kernel.releaseAnswer).toHaveBeenCalledWith("t-1", SINCE);
+    expect(kernel.releaseAnswer).toHaveBeenCalledWith("t-1", SINCE, undefined);
     expect(store.getKv(`ans:${press.data}`)).toBeTruthy(); // the button stays for the retry
+  });
+  it("sends the delivery key with the claim, so a retried update resumes its own claim", async () => {
+    const { store, press } = setup();
+    const claimAnswer = vi.fn(async () => "ok" as const);
+    const releaseAnswer = vi.fn(async () => {});
+    // The delivery is the update key the poll passes; a restart after the claim, before the post, retries with the same one.
+    expect(await pressAnswer(press, { claimAnswer, releaseAnswer }, store, async () => {}, "update-7")).toBe("sent");
+    expect(claimAnswer).toHaveBeenCalledWith("t-1", SINCE, "update-7");
+    const failing = { claimAnswer: async () => "ok" as const, releaseAnswer: vi.fn(async () => {}) };
+    const again = setup();
+    await expect(pressAnswer(again.press, failing, again.store, async () => { throw new Error("down"); }, "update-8")).rejects.toThrow("down");
+    expect(failing.releaseAnswer).toHaveBeenCalledWith("t-1", SINCE, "update-8");
   });
 });
 
@@ -98,5 +110,13 @@ describe("toTelegramHtml chat subset", () => {
   });
   it("keeps link addresses and quotes whole lines around inline code", () => {
     expect(toTelegramHtml("> Run `cmd` now [docs](https://a.b/_docs_)")).toBe("<blockquote>Run <code>cmd</code> now docs (https://a.b/_docs_)</blockquote>");
+  });
+});
+
+describe("toTelegramHtml literal escapes", () => {
+  it("shows a backslash-escaped character as itself, never as markup", () => {
+    expect(toTelegramHtml("Fix export \\(rows\\) \\_a\\_ \\*b\\* \\`c\\` \\[x\\]\\(y\\)")).toBe("Fix export (rows) _a_ *b* `c` [x](y)");
+    expect(toTelegramHtml("**Fix \\*export\\***")).toBe("<b>Fix *export*</b>");
+    expect(toTelegramHtml("dir `C:\\x\\` and [l](https://a.b/c\\_d)")).toBe("dir <code>C:\\x\\</code> and l (https://a.b/c_d)");
   });
 });

@@ -69,7 +69,9 @@ export function FlowView({ onSignIn }: { onSignIn: () => void }) {
   const setJourney = useCallback((j: string) => (setJourneyState(j), setAuthors(ALL_AUTHORS)), []);
   const [sort, setSort] = useState<JourneySort>("recent");
   const [list, setList] = useState<JourneyList | null | undefined>(undefined);
-  const [error, setError] = useState("");
+  // One error per request: a request that succeeds clears only its own.
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const error = Object.values(errors).find(Boolean) ?? "";
   const [item, setItem] = useState<string | null>(null);
   // Every item seen, by subject: a dot in a chart (which carries only the subject) opens its PR from here.
   const known = useRef(new Map<string, JourneyItem>());
@@ -86,18 +88,18 @@ export function FlowView({ onSignIn }: { onSignIn: () => void }) {
     };
   }, []);
 
-  const fail = useCallback((e: unknown) => {
+  const fail = useCallback((source: string, e: unknown) => {
     if (e instanceof SignInRequired) onSignIn();
-    else setError((e as Error).message);
+    else setErrors((cur) => ({ ...cur, [source]: (e as Error).message }));
   }, [onSignIn]);
 
   useEffect(() => {
-    api.flowJourneys().then((j) => (setJourneys(j.journeys), setJourneyState((cur) => cur || j.journeys[0]?.name || "")), (e) => (setJourneys([]), fail(e)));
+    api.flowJourneys().then((j) => (setJourneys(j.journeys), setJourneyState((cur) => cur || j.journeys[0]?.name || "")), (e) => (setJourneys([]), fail("journeys", e)));
   }, [fail]);
   useEffect(() => {
     let live = true;
     if (journeys === null) return;
-    api.flow(Number(days), "all", journey).then((d) => live && (setData(d), setError("")), (e) => live && fail(e));
+    api.flow(Number(days), "all", journey).then((d) => live && (setData(d), setErrors((cur) => ({ ...cur, summary: "" }))), (e) => live && fail("summary", e));
     return () => {
       live = false;
     };
@@ -112,8 +114,9 @@ export function FlowView({ onSignIn }: { onSignIn: () => void }) {
         if (!live) return;
         for (const x of l?.items ?? []) known.current.set(x.subject, x);
         setList(l);
+        setErrors((cur) => ({ ...cur, list: "" }));
       },
-      (e) => live && fail(e),
+      (e) => live && (setList(null), fail("list", e)),
     );
     return () => {
       live = false;

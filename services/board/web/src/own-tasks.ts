@@ -21,17 +21,19 @@ export const mineCount = (mine: Buckets) => BUCKETS.reduce((n, b) => n + mine[b]
 export const nextWeekOf = (today: string) => addDays(today, (8 - new Date(`${today}T00:00:00Z`).getUTCDay()) % 7 || 7);
 
 export type Section = "new" | "today" | "upcoming" | "later";
-/** The page's sections, in order: New is the triage bucket, Upcoming holds Tomorrow and the week's. `into`: the bucket a move to the section lands in. */
-export const SECTIONS: readonly { id: Section; name: string; buckets: readonly Bucket[]; into: Bucket }[] = [
-  { id: "new", name: "New", buckets: ["triage"], into: "triage" },
-  { id: "today", name: "Today", buckets: ["today"], into: "today" },
-  { id: "upcoming", name: "Upcoming", buckets: ["tomorrow", "later"], into: "later" },
-  { id: "later", name: "Later", buckets: ["backlog"], into: "backlog" },
+/** The page's sections, in order: New is the triage bucket, Upcoming holds every dated task, Later the undated backlog. `into`: the bucket a move to the section lands in. */
+export const SECTIONS: readonly { id: Section; name: string; into: Bucket }[] = [
+  { id: "new", name: "New", into: "triage" },
+  { id: "today", name: "Today", into: "today" },
+  { id: "upcoming", name: "Upcoming", into: "later" },
+  { id: "later", name: "Later", into: "backlog" },
 ];
 /** Rows New shows before "Show all N". */
 export const NEW_ROWS = 5;
 
-export const sectionOf = (b: Bucket): Section => SECTIONS.find((s) => s.buckets.includes(b))!.id;
+/** A section's tasks: Upcoming is Tomorrow, the week's and any dated task parked further out; Later is what has no date. One place counts them, for Tasks and Home's tile. */
+export const cardsOf = (mine: Buckets, s: Section): Card[] =>
+  s === "upcoming" ? [...mine.tomorrow, ...mine.later, ...mine.backlog.filter((c) => c.scheduled)] : s === "later" ? mine.backlog.filter((c) => !c.scheduled) : mine[s === "new" ? "triage" : "today"];
 
 /** Upcoming's tasks by date: Tomorrow's own bucket under its date, a scheduled task under its day, the rest of the week's bucket last. */
 export function upcomingGroups(mine: Buckets, board: Pick<Board, "timezone" | "rollsOn">): { label: string; cards: Card[] }[] {
@@ -42,6 +44,7 @@ export function upcomingGroups(mine: Buckets, board: Pick<Board, "timezone" | "r
   for (const c of mine.tomorrow) add(c.scheduled?.date ?? board.rollsOn, c);
   const undated: Card[] = [];
   for (const c of mine.later) (c.scheduled ? add(c.scheduled.date, c) : undated.push(c));
+  for (const c of mine.backlog) if (c.scheduled) add(c.scheduled.date, c);
   const groups = [...by.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, cards]) => ({ label: label(date), cards }));
   return undated.length ? [...groups, { label: "Coming up", cards: undated }] : groups;
 }

@@ -151,12 +151,13 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
         await post(decidedText(r, p.identifier));
         return;
       }
-      const claimed = await kernel.claimAnswer(p.task, p.since);
+      // The payload's key is its delivery: a retry of this very row resumes its claim, rather than being told `taken` and dropped.
+      const claimed = await kernel.claimAnswer(p.task, p.since, p.key);
       if (claimed === "ok") {
         try {
           await kernel.ownerMessage({ sender: "owner", text: p.text, task: p.task, ...(p.key ? { key: p.key } : {}) });
         } catch (err) {
-          await kernel.releaseAnswer(p.task, p.since);
+          await kernel.releaseAnswer(p.task, p.since, p.key);
           throw err;
         }
         return;

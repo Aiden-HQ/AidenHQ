@@ -16,6 +16,7 @@ import { KernelError } from "./aidenhq-sdk/kernel-client.js";
 import { fromAnswerCallback, fromTelegramCallback, type AnswerPress } from "./telegram.js";
 import { chatAgentOf, routeOwnerMessage, type AgentLite } from "./threads.js";
 import { markOwnerMessage } from "./send.js";
+import { makeTyping } from "./typing.js";
 
 export interface ChatConfig {
   telegramToken: string;
@@ -126,7 +127,8 @@ export function voiceFileId(update: unknown, ownerChatId: string): string | null
  * the owner, stamped as this channel's: a reply continues that agent's chat, @name starts a new chat with that agent,
  * anything else goes to Aiden's daily chat (the kernel finds or makes it). Throws on failure so the caller can retry.
  */
-export function makeChat(cfg: ChatConfig, store: Store, kernel: Pick<Kernel, "ownerMessage" | "read" | "stop">, log: Logger) {
+export function makeChat(cfg: ChatConfig, store: Store, kernel: Pick<Kernel, "ownerMessage" | "read" | "stop"> & Partial<Pick<Kernel, "taskState">>, log: Logger) {
+  const typing = kernel.taskState ? makeTyping({ token: cfg.telegramToken, chatId: () => cfg.telegramChatId, kernel: { taskState: kernel.taskState } }) : undefined;
   let company: string | undefined;
   const companyId = async (): Promise<string> => {
     if (company) return company;
@@ -141,22 +143,26 @@ export function makeChat(cfg: ChatConfig, store: Store, kernel: Pick<Kernel, "ow
   };
   const deliver = async (m: ChatMessage): Promise<void> => {
     const route = m.task ? ({ kind: "reply", issueId: m.task } as const) : m.source === "telegram" && !m.forward ? routeOwnerMessage(m.text, m.replyTo ? { chatId: cfg.telegramChatId, messageId: m.replyTo } : undefined, store, await agents()) : ({ kind: "aiden" } as const);
+    let task: string | undefined;
     const body = { sender: "owner", text: m.text, ...(m.voice ? { voice: true as const } : {}), ...(m.forward ? { forward: m.forward } : {}), ...(m.key ? { key: m.key } : {}) };
     if (route.kind === "reply") {
       // The chat's recorded agent takes it back if nobody holds it now (the kernel reassigns only an unassigned chat).
       const issue = await kernel.read(`/api/issues/${encodeURIComponent(route.issueId)}`).catch(() => null);
       const agent = issue && !issue.assigneeAgentId ? chatAgentOf(issue.description) : undefined;
-      await kernel.ownerMessage({ ...body, task: route.issueId, ...(agent ? { agent } : {}) });
+      task = (await kernel.ownerMessage({ ...body, task: route.issueId, ...(agent ? { agent } : {}) })).task?.id ?? route.issueId;
     } else if (route.kind === "new") {
       const r = await kernel.ownerMessage({ ...body, agent: route.agentId, ...(route.note ? { note: route.note } : {}) });
       log.info({ issue: r.task?.identifier }, "new chat from the owner");
-    } else await kernel.ownerMessage(body);
+      task = r.task?.id;
+    } else task = (await kernel.ownerMessage(body)).task?.id;
     markOwnerMessage(store);
+    typing?.start(task);
   };
   /** Stop: cancels the runs of the chat a message belongs to. Returns what to tell the owner. */
   const stop = async (replyTo: string | undefined): Promise<string> => {
     const issueId = replyTo ? store.threadOf("telegram", cfg.telegramChatId, replyTo) : undefined;
     if (!issueId) return "Reply /stop to the message of the chat you want to stop.";
+    typing?.stop(issueId);
     const r = await kernel.stop(issueId);
     return r.stopped ? "Stopped." : "Nothing was running in that chat.";
   };
@@ -185,9 +191,11 @@ export interface TelegramExtras {
  * the button stays: that answer may still fail). The button is used up only once sent or stale, so a claim or delivery that
  * fails (it gives the claim back and rethrows), or a restart midway, leaves it for the update's retry.
  */
-export async function pressAnswer(a: AnswerPress, kernel: Pick<Kernel, "claimAnswer" | "releaseAnswer">, store: Store, deliver: (m: ChatMessage) => Promise<void>): Promise<"sent" | "stale" | "taken"> {
-  const claimed = await kernel.claimAnswer(a.task, a.since);
-  if (claimed === "ok") await deliver({ ...a.message, task: a.task }).catch(async (err) => { await kernel.releaseAnswer(a.task, a.since).catch(() => {}); throw err; });
+export async function pressAnswer(a: AnswerPress, kernel: Pick<Kernel, "claimAnswer" | "releaseAnswer">, store: Store, deliver: (m: ChatMessage) => Promise<void>, delivery?: string): Promise<"sent" | "stale" | "taken"> {
+  // The delivery key goes with the claim so a retry of this very update (a restart after the claim, before the post) resumes it instead
+  // of being told `taken` and acknowledged without ever answering.
+  const claimed = await kernel.claimAnswer(a.task, a.since, delivery);
+  if (claimed === "ok") await deliver({ ...a.message, task: a.task }).catch(async (err) => { await kernel.releaseAnswer(a.task, a.since, delivery).catch(() => {}); throw err; });
   if (claimed !== "taken") store.setKv(`ans:${a.data}`, "");
   return claimed === "ok" ? "sent" : claimed;
 }
@@ -294,7 +302,7 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
         const answer = card || press || !extras?.approvals ? null : fromAnswerCallback(u, cfg.telegramChatId, store);
         let said = press ? `Sent: ${press.label}` : undefined;
         if (answer) {
-          const claimed = await pressAnswer({ ...answer, message: { ...answer.message, key } }, extras!.approvals!.kernel, store, deliver);
+          const claimed = await pressAnswer({ ...answer, message: { ...answer.message, key } }, extras!.approvals!.kernel, store, deliver, key);
           if (claimed !== "taken") await tg("editMessageReplyMarkup", { chat_id: answer.chatId, message_id: answer.messageId, reply_markup: { inline_keyboard: [[{ text: claimed === "sent" ? `✓ ${answer.label}` : "Already answered", callback_data: "done" }]] } });
           said = claimed === "sent" ? `Sent: ${answer.label}` : claimed === "stale" ? "Already answered, or the question changed." : "Another answer is being sent; try again in a moment.";
         }

@@ -139,7 +139,11 @@ export function askedQuestions(comments: ChatComment[], agentId: string | null |
   for (let i = comments.length - 1; i >= 0; i--) {
     const c = comments[i]!;
     // A form the owner has since commented after was answered: it is not the current question.
-    if (c.authorType === "user") return undefined;
+    // The board's and kernel's notices are posted with the owner's key: they are not the owner's answer.
+    if (c.authorType === "user") {
+      if (has(c.body, APPROVAL_MARKER) || isSystemNote(c.body)) continue;
+      return undefined;
+    }
     if (c.authorType !== "agent" || c.authorAgentId !== agentId || !isReply(c.body)) continue;
     // The newest own reply decides: a later one without choices (a new question, a note) retires an older form.
     const questions = replyQuestions(c.body);

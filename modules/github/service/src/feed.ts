@@ -384,7 +384,7 @@ export function createFeed(o: FeedOptions) {
       await o.record?.(`repo:${repo}`, async () => {
         if (stalled) throw new Error("outbox stalled: kernel not accepting");
         if (w.loss) throw new Error(w.loss);
-        if (!w.ok) throw new Error(w.err ?? "no pass completed in this window");
+        if (!w.ok) throw new Error(w.err ?? (pausedUntil > now() ? `paused for GitHub's rate limit until ${new Date(pausedUntil).toISOString()}` : "no pass completed in this window"));
         return w.sent;
       }).catch(() => undefined);
     }
@@ -419,7 +419,11 @@ export function createFeed(o: FeedOptions) {
     const t = now();
     // The outbox has its own retry, whether or not a repo is due or GitHub has paused the reads.
     if (state.outbox.length && timers.send <= t) { timers.send = t + QUICK_MS; await send(); }
-    if (pausedUntil > t) return Math.min(pausedUntil - t, QUICK_MS);
+    // A pause still records its health row (an error naming the limit), so it never reads as a silent stall.
+    if (pausedUntil > t) {
+      if (timers.health <= t) { timers.health = t + HEALTH_MS; await health(); }
+      return Math.min(pausedUntil - t, QUICK_MS);
+    }
     for (const b of o.background ?? []) {
       if ((timers.bg.get(b.name) ?? 0) <= t && !running.has(b.name)) {
         running.add(b.name);

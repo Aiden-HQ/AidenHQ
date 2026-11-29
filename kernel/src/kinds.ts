@@ -16,17 +16,19 @@ const obj = (properties: Record<string, Schema>, required: string[]): Schema => 
 
 // authority: the module changes the apply brings, one line each (scripts/compiler/authority.ts), shown on the card; release:
 // the release the owner's auto-updates ask for, set only by the planner on the updater's verified move (apply-tier.ts
-// standingRelease).
+// standingRelease); reapply: the updater reinstalling the pin already on main, which changes no file (apply-tier.ts).
 const APPLY_ARGS = obj({
-  repo: REPO, branch: REF, sha: SHA, files: { type: "array", minItems: 1, maxItems: 200, items: { type: "string", maxLength: 300 } },
+  repo: REPO, branch: REF, sha: SHA, files: { type: "array", minItems: 0, maxItems: 200, items: { type: "string", maxLength: 300 } },
   authority: { type: "array", minItems: 1, maxItems: 1000, items: { type: "string", maxLength: 4000, pattern: "^[^\\p{Cc}\\p{Cf}]+$" } },
   release: { type: "string", pattern: "^[0-9]{4}\\.[0-9]{1,2}(\\.[0-9]+){0,2}$" },
+  reapply: { type: "boolean" },
 }, ["repo", "branch", "sha", "files"]);
 
 /** An apply's card, from its validated args and the diff the planner computed (bound by its hash in the record's targets). */
-export function applyCard(a: { repo: string; branch: string; sha: string; files: string[]; authority?: string[] }, diff: string, line?: string): Card {
+export function applyCard(a: { repo: string; branch: string; sha: string; files: string[]; authority?: string[]; reapply?: boolean }, diff: string, line?: string): Card {
   const authority = a.authority?.length ? `\nModule changes:\n${a.authority.join("\n")}` : "";
   const identity = line ? `\n${line}` : "";
+  if (a.reapply) return { target: `${a.repo} ${a.branch}`, sentence: `Re-apply the pin already on main (commit ${a.sha.slice(0, 12)}).`, changes: `Lands ${a.sha.slice(0, 12)} on ${a.repo}'s main and re-applies the live fleet: this host is not running the pin, so it installs it again. The commit changes no file.${authority}${identity}`, reads: "Nothing new.", cost: "No model cost; services restart.", details: diff };
   return { target: `${a.repo} ${a.branch}`, sentence: `Apply a change to the fleet's configuration (commit ${a.sha.slice(0, 12)}).`, changes: `Lands ${a.sha.slice(0, 12)} on ${a.repo}'s main and re-applies the live fleet. Files: ${a.files.join(", ")}${authority}${identity}`, reads: "Nothing new.", cost: "No model cost; services restart.", details: diff };
 }
 

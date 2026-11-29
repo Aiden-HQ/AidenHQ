@@ -10,7 +10,7 @@ import { advance, discovered, stageOf, suggestLines, type Gh } from "./actions.t
 import type { Discovered } from "./discover.ts";
 import { fileTask, recordTask, tasksOf, type Kept, type PrView } from "./handoff.ts";
 import { queueNext, type QueueFacts, type QueueNext, type Queued } from "./queue.ts";
-import { HOLD, renderReport, say, waitFacts, type Facts } from "./report.ts";
+import { HOLD, UPDATED, renderReport, say, waitFacts, type Facts } from "./report.ts";
 import { staleApproval, type Judged, type Risk } from "./safe.ts";
 import type { ShipSettings } from "./settings.ts";
 import type { State } from "./state.ts";
@@ -389,7 +389,7 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
   if (!followed && fix && (c.acted ?? []).includes(act)) { await save(v.do === "fix_review" ? { kind: "findings" } : v.do === "fix_ci" ? { kind: "fixing_ci" } : { kind: "active" }); return "nothing"; }
   // Each new action spends a round; past `rounds` the PR holds.
   const spend = () => (over(c.rounds, caps.rounds) ? hold(`${c.rounds} rounds (rounds)`, HOLD.cap) : (c.rounds++, undefined));
-  let queueWait: string | undefined, updatedOnly = false, ownerWait = false;
+  let queueWait: string | undefined, updatedOnly = false, ownerWait = false, updatedWhy: string | undefined;
   const step = async (): Promise<"acted" | "nothing"> => {
     if (["fix_ci", "fix_review"].includes(v.do) || (v.do === "repair" && !f.dirty)) {
       const held = spend();
@@ -411,6 +411,7 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
             throw e;
           }
           a = { ...a!, did: [...(a!.did ?? []), `updated the branch with \`${pr.base}\``] };
+          updatedWhy = UPDATED.behind(pr.base);
           return "acted";
         }
         // A conflict: ship's repair check job (no model) first, as github's `repair` effect; the Engineer gets only what it leaves.
@@ -473,6 +474,7 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
             a = { ...a!, did: [...(a!.did ?? []), `updated the branch with \`${pr.base}\` (red while behind it)`] };
             // Not the fix: if the head is still red here next pass, the task is woken.
             updatedOnly = true;
+            updatedWhy = UPDATED.red(pr.base);
             return "acted";
           } catch (e) { d.log("update-branch refused", { pr: pr.url, err: String((e as Error).message).slice(0, 200) }); }
         }
@@ -659,7 +661,9 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
   c.lastRound = marker;
   // What a person is asked for, if anything; the rest is Ship's own work and says so only once a comment exists.
   const person = risk?.state !== "pending" && merge === "off";
-  await save(ownerWait ? { kind: "owner_card" } : queueWait ? { kind: "requeue" } : v.do === "merge" || v.do === "enqueue" ? { kind: person ? "person_merge" : "active" } : v.do === "approve" ? { kind: a!.approve?.why ? "approval" : "active" } : v.do === "wait" ? waitFacts(v.why) : v.do === "fix_review" ? { kind: "findings" } : v.do === "repair" && f.dirty ? { kind: "conflict" } : v.do === "fix_ci" && !updatedOnly ? { kind: "fixing_ci" } : { kind: "active" });
+  const facts: Facts = ownerWait ? { kind: "owner_card" } : queueWait ? { kind: "requeue" } : v.do === "merge" || v.do === "enqueue" ? { kind: person ? "person_merge" : "active" } : v.do === "approve" ? { kind: a!.approve?.why ? "approval" : "active" } : v.do === "wait" ? waitFacts(v.why) : v.do === "fix_review" ? { kind: "findings" } : v.do === "repair" && f.dirty ? { kind: "conflict" } : v.do === "fix_ci" && !updatedOnly ? { kind: "fixing_ci" } : { kind: "active" };
+  // A branch update says why in the status (an edit of the comment that exists, like any status).
+  await save(updatedWhy && facts.kind === "active" ? { kind: "active", text: updatedWhy } : facts);
   return did;
 }
 
@@ -696,7 +700,7 @@ const wakeKey = (identity: string) => `ship.${createHash("sha256").update(identi
  * callers keep it, so a later save can't drop the id. A task's PR gets one only for what a person must do (its task is told the rest), nor does a PR nobody must act on
  * unless its hand-off was explicit. A comment that exists is kept true.
  */
-async function report(d: RoundDeps, a: Kept, pr: PrView, f: Facts): Promise<Kept> {
+export async function report(d: RoundDeps, a: Kept, pr: PrView, f: Facts): Promise<Kept> {
   const s = say(f);
   // A task's PR is its task's to hear about (a wake); a comment only for what a person must do. Any other PR shows its status as it
   // changes, waits included, so nobody reads a quiet PR as stuck (a merge is never the first news).

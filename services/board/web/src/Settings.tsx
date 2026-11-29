@@ -344,8 +344,13 @@ function UpdatesPage({ data }: { data: SettingsData }) {
   const a = u?.available;
   const i = data.instance;
   const auto = data.settings.find((s) => s.key === "auto_update");
+  // What the pin actually runs: its kernel fork when it names one, so an applied fork is not shown as the pin unapplied.
+  const eff = u?.current ? u.current.kernel ?? u.current.product : undefined;
+  const run: { name: string | null; product: string } | null = u?.running ?? (u?.current && eff ? { name: u.current.name, product: eff } : null);
+  const differs = !!run && !!eff && run.product !== eff;
+  const runName = run?.name ?? `product ${run?.product.slice(0, 12)}`;
   return (
-    <Page title="Updates" sub={u ? `Release ${u.current?.name}, checked ${when(u.checkedAt)}.` : "This server's product is pinned by hand: a newer one is a change to instance.yaml's product: pin."}>
+    <Page title="Updates" sub={u ? differs ? `Running ${runName}; pinned ${u.current?.name}, checked ${when(u.checkedAt)}.` : `Release ${u.current?.name}, checked ${when(u.checkedAt)}.` : "This server's product is pinned by hand: a newer one is a change to instance.yaml's product: pin."}>
       {u && a && (
         <Banner action={<LinkButton variant="primary" size="sm" href={`${admin.url}/updates`}>Update now</LinkButton>}>
           AidenHQ {a.name} is available.{" "}
@@ -374,7 +379,7 @@ function UpdatesPage({ data }: { data: SettingsData }) {
         all={data.settings}
         opts={{ auto_update: { sub: "New releases install by themselves overnight; turn it off to install when you choose.", labels: { on: "On", off: "Off" } } }}
         lead={
-          <FieldRow title="Version" help={u ? (u.error ? `Update check: ${u.error}` : a ? `${u.current?.name} is running; ${a.name} is available.` : `${u.current?.name} is running, the newest release.`) : "Pinned by hand."}>
+          <FieldRow title="Version" help={u ? (u.error ? `Update check: ${u.error}` : differs ? `${runName} is running; ${u.current?.name} is pinned on main. Re-apply it from Update now.` : a ? `${u.current?.name} is running; ${a.name} is available.` : `${u.current?.name} is running, the newest release.`) : "Pinned by hand."}>
             <span className="st-versions">
               {i.product ? <code title={i.product}>{i.product.slice(0, 12)}</code> : <span className="muted">unknown</span>}
               <span className="muted">last change {when(i.lastChangeAt)}</span>

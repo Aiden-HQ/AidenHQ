@@ -20,10 +20,10 @@ const codehost = { kind: "module", module: "github", roles: ["kernel.tasks", "ke
 const NEW_AUTHORITY = { modules: { acme: { base: { name: "acme" }, head: { name: "acme", privileged: ["git-credential"] }, codeChanged: false } }, marketplaces: [] };
 
 /** One kernel: records, the planner over a fake code host and product git, the executor over a fake host that counts. */
-function kernel({ modules = { modules: {}, marketplaces: [] }, reviewer = "approve", texts = { base: yaml(OLD), head: yaml(NEW) }, verifyRelease = async () => null, autonomy = "full" } = {}) {
+function kernel({ modules = { modules: {}, marketplaces: [] }, reviewer = "approve", texts = { base: yaml(OLD), head: yaml(NEW) }, files = ["instance.yaml"], verifyRelease = async () => null, autonomy = "full" } = {}) {
   const h = { reads: 0, lands: [], launches: [], gens: [] };
   // The commit as the code host reads it, at plan and again at the land.
-  const commit = () => ({ files: ["instance.yaml"], texts: { base: { "instance.yaml": texts.base }, head: { "instance.yaml": texts.head } }, diff: `-product: ${OLD}\n+product: ${NEW}\n` });
+  const commit = () => ({ files, texts: { base: { "instance.yaml": texts.base }, head: { "instance.yaml": texts.head } }, diff: files.length ? `-product: ${OLD}\n+product: ${NEW}\n` : "" });
   const planner = createApplyPlanner({
     instanceRepo: () => "acme/aidenhq-instance",
     read: async (s) => (h.reads++, h.read = s, commit()),
@@ -116,6 +116,26 @@ test("no apply runs twice: the same bump filed again is the same record, and run
   await settle();
   assert.equal(k.records.get(r.id).state, "done");
   assert.deepEqual([k.h.lands.length, k.h.launches.length], [1, 1]);
+});
+
+test("the apply args schema lets the updater's empty re-apply through, and no one else's", async () => {
+  const k = kernel({ files: [], texts: { base: yaml(OLD), head: yaml(OLD) } });
+  const r = await k.writes.fileKernel("kernel.apply", { args: { ...BUMP, reapply: true }, task: "TASK-1", requester: UPDATER });
+  assert.deepEqual([r.args.reapply, r.args.files], [true, []]);
+  await assert.rejects(k.writes.request(codehost, { kind: "kernel.apply", args: { ...BUMP, reapply: true }, task: "TASK-1" }), /reapply is only the updater/);
+});
+
+test("a same-pin re-apply is an empty commit only the updater's flag allows", async () => {
+  const texts = { base: { "instance.yaml": yaml(OLD) }, head: { "instance.yaml": yaml(OLD) } };
+  const planner = createApplyPlanner({
+    instanceRepo: () => "acme/aidenhq-instance",
+    read: async () => ({ files: [], texts, diff: "" }),
+    product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" }, modules: () => ({}),
+  });
+  await assert.rejects(planner({ args: BUMP }), /changes nothing against the instance's main/);
+  const p = await planner({ args: { ...BUMP, reapply: true }, requester: UPDATER });
+  assert.deepEqual([p.args.reapply, p.args.files], [true, []]);
+  assert.match(p.card.sentence, /Re-apply the pin already on main/);
 });
 
 test("a change the rules refuse is refused at filing, saying why", async () => {

@@ -12,6 +12,9 @@ export const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt
 /** A board's https address as a bare origin: anything else (unset, malformed) gives "" and links stay literal. */
 const boardOrigin = (url?: string): string => { if (!url) return ""; try { return new URL(url).origin; } catch { return ""; } };
 // An in-app route: a plain label, and a path (no host, scheme or markup) after "#/".
+// A backslash escape (approvals.ts `plain`): the character after it is literal text, shown without the backslash.
+// Inline code is matched first at its own position, so a backslash before its closing backtick stays code.
+const ESCAPED = /(`[^`\n]+`)|\\(&lt;|&gt;|[\\`*_[\]()~#|!])/g;
 const ROUTE_LINK = /\[([^[\]\n<>`&*_]+)\]\(#\/([A-Za-z0-9][A-Za-z0-9\-._/]*)\)/g;
 
 const TABLE_ROW = /^[ \t]*\|.*\|[ \t]*$/;
@@ -35,7 +38,7 @@ export function toTelegramHtml(text: string, taskUrl?: string, boardUrl?: string
     .map((part, i) => {
       if (i % 2 === 1) return `<pre>${part}</pre>`;
       // Inline code is kept as written, so a markdown link written inside it stays literal.
-      let s = blocks(part)
+      let s = blocks(part.replace(ESCAPED, (m, code: string | undefined, c: string | undefined) => (code ? m : hold(c!))))
         .split(/(`[^`\n]+`)/)
         .map((seg, j) => {
           if (j % 2 === 1) return `<code>${seg.slice(1, -1)}</code>`;
@@ -51,7 +54,8 @@ export function toTelegramHtml(text: string, taskUrl?: string, boardUrl?: string
       return s;
     })
     .join("")
-    .replace(/\u0000(\d+)\u0000/g, (_, n: string) => kept[Number(n)]!);
+    .replace(/\u0000(\d+)\u0000/g, (_, n: string) => kept[Number(n)]!)
+    .replace(/\u0000(\d+)\u0000/g, (_, n: string) => kept[Number(n)]!); // a held escape inside a held link destination
 }
 
 export type InlineKeyboard = { inline_keyboard: { text: string; callback_data: string }[][] };

@@ -258,15 +258,55 @@ export function Popover({ anchor, onClose, className, children }: { anchor: HTML
       removeEventListener("scroll", place, true);
     };
   }, [anchor]);
+  // A menu opened from the keyboard takes focus (the drawer's Tab trap would otherwise keep it on the button).
+  useEffect(() => {
+    const el = ref.current;
+    if (el && !el.contains(document.activeElement)) el.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+  }, []);
   useEffect(() => {
     const outside = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && !anchor?.contains(e.target as Node) && close.current();
+    // The menu's own keys: arrows walk its items, Tab stays in it and leaves back to the button at either end, and
     // Escape closes the menu only, not the task behind it.
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && (e.stopPropagation(), close.current());
+    const controls = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [tabindex="0"]')];
+    const keys = (e: KeyboardEvent) => {
+      const el = ref.current;
+      if (!el || !el.contains(e.target as Node)) return;
+      const items = controls(el);
+      const at = items.indexOf(e.target as HTMLElement);
+      // In a text field the arrows, Home and End belong to the caret and to the field's own list handling.
+      const typing = e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        close.current();
+        anchor?.focus();
+      } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !typing) {
+        if (!items.length) return;
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        items[(at + step + items.length) % items.length]?.focus();
+      } else if ((e.key === "Home" || e.key === "End") && !typing) {
+        if (!items.length) return;
+        e.preventDefault();
+        items[e.key === "Home" ? 0 : items.length - 1]?.focus();
+      } else if (e.key === "Tab") {
+        // Focus stays among the menu's own controls and, past either end, goes back to the button: never into the
+        // drawer behind the portal, where a keyboard user would be lost.
+        const next = at + (e.shiftKey ? -1 : 1);
+        if (at < 0 || next < 0 || next >= items.length) {
+          e.preventDefault();
+          close.current();
+          anchor?.focus();
+        } else if (items[next] !== document.activeElement) {
+          e.preventDefault();
+          items[next]!.focus();
+        }
+      }
+    };
     document.addEventListener("pointerdown", outside);
-    document.addEventListener("keydown", esc, true);
+    document.addEventListener("keydown", keys, true);
     return () => {
       document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("keydown", esc, true);
+      document.removeEventListener("keydown", keys, true);
     };
   }, [anchor]);
   return createPortal(
@@ -307,11 +347,23 @@ export function MoveMenu({ current, onPick, label }: { current?: Bucket; onPick:
   );
 }
 
+/** A menu's date step: a day from tomorrow on (the board's timezone) and the button that takes it. */
+export function DateForm({ today, action, primary, onPick }: { today: string; action: string; primary?: boolean; onPick: (date: string) => void }) {
+  const [date, setDate] = useState("");
+  return (
+    <form className="menu-date" onSubmit={(e) => (e.preventDefault(), date && onPick(date))}>
+      <input type="date" autoFocus min={addDays(today, 1)} value={date} onChange={(e) => setDate(e.target.value)} aria-label="Date" />
+      <button type="submit" className={`btn${primary ? " primary" : ""}`} disabled={!date}>
+        {action}
+      </button>
+    </form>
+  );
+}
+
 /** Snooze: park the task by its date (Tomorrow, Later or Backlog) and bring it back on top of Today on a date. */
 export function SnoozeMenu({ timezone, onPick, label }: { timezone: string; onPick: (date: string) => void; label?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [picking, setPicking] = useState(false);
-  const [date, setDate] = useState("");
   const ref = useRef<HTMLButtonElement>(null);
   const today = todayIn(timezone);
   const pick = (d: string) => {
@@ -325,7 +377,7 @@ export function SnoozeMenu({ timezone, onPick, label }: { timezone: string; onPi
         className={label ? "btn" : "icon-btn"}
         title="Snooze: back on top of Today on…"
         aria-label="Snooze"
-        onClick={() => (setOpen(!open), setPicking(false), setDate(""))}
+        onClick={() => (setOpen(!open), setPicking(false))}
       >
         {label ?? <ClockIcon />}
       </button>
@@ -339,12 +391,7 @@ export function SnoozeMenu({ timezone, onPick, label }: { timezone: string; onPi
             </button>
           ))}
           {picking ? (
-            <form className="menu-date" onSubmit={(e) => (e.preventDefault(), date && pick(date))}>
-              <input type="date" autoFocus min={addDays(today, 1)} value={date} onChange={(e) => setDate(e.target.value)} aria-label="Date" />
-              <button type="submit" className="btn" disabled={!date}>
-                Snooze
-              </button>
-            </form>
+            <DateForm today={today} action="Snooze" onPick={pick} />
           ) : (
             <button role="menuitem" onClick={() => setPicking(true)}>
               <span>Pick a date…</span>
