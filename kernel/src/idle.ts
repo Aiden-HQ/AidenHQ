@@ -106,6 +106,26 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     const r = await owner("GET", `/api/issues/${encodeURIComponent(task)}`).catch((e: Error) => ({ status: 503, json: { error: e.message } }));
     return r.status === 404 ? null : r.status === 200 ? (r.json as ParkedIssue) : undefined;
   };
+  // One task's reconcile passes never overlap (the settle pass, a wait's own park, a task's event): each reads the issue inside its
+  // turn, so no pass decides from a status another pass's PATCH is about to change (a row dropped while its park is in flight).
+  const lanes = new Map<string, Promise<unknown>>();
+  const inLane = <T>(task: string, fn: () => Promise<T>): Promise<T> => {
+    const run = (lanes.get(task) ?? Promise.resolve()).then(fn, fn);
+    const tail = run.then(() => {}, () => {});
+    lanes.set(task, tail);
+    void tail.then(() => { if (lanes.get(task) === tail) lanes.delete(task); });
+    return run;
+  };
+  /** Waits for `task`'s earlier ask (wait() below) to finish; → the release of this one. */
+  const asks = new Map<string, Promise<void>>();
+  const askTurn = (task: string): Promise<() => void> => {
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => { release = ok; });
+    const prev = asks.get(task) ?? Promise.resolve();
+    const mine = prev.then(() => gate);
+    asks.set(task, mine);
+    return prev.then(() => () => { release(); if (asks.get(task) === mine) asks.delete(task); });
+  };
   const patch = async (id: string, body: Record<string, unknown>) => {
     const r = await owner("PATCH", `/api/issues/${encodeURIComponent(id)}`, body);
     if (r.status >= 300) throw new Error(`control plane PATCH issue → ${r.status}`);
@@ -203,7 +223,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       return "resolved";
     }
     if (status !== "backlog") {
-      if (armed(task) && (PARKABLE.has(status) || reviewParkable(i))) return (await park(task, agent)) ? "parked" : undefined;
+      if (armed(task) && (PARKABLE.has(status) || reviewParkable(i))) return (await park(task, agent, status === "todo" ? p?.from_status : undefined)) ? "parked" : undefined;
       if (p && !armed(task)) {
         // The resolve that releases a held task lands it in `todo`, and moving it on from there is the rest of that pass's
         // work. If that move's PATCH failed, the row is still here and the issue is still in a scanned status, so this pass
@@ -256,7 +276,8 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       // next pass (no wait) or by the restore (wait ended).
       const after = await issue(task).catch(() => undefined);
       const landed = after ? String(after.status) === "backlog" : undefined;
-      if (landed === false) forget(task);
+      // A re-park that carries the origin (a release left `todo`) keeps its row: the next pass re-parks from that origin.
+      if (landed === false && !origin) forget(task);
       log("task wait park failed", { task, err: (e as Error).message, landed: String(landed) });
       return landed === true;
     }
@@ -301,12 +322,14 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
         // Parked in backlog with its row while its wait is armed (the issue mirror says so): nothing for this pass to do, so
         // nothing is read. Every other state is read whole (the hold and its recovery action are on the issue only).
         if (wakes.mirror(task)?.status === "backlog" && armed(task) && parkOf(task)) continue;
-        const i = await issue(task);
-        // Only a 404 (gone) or a closed task drops the row: an unread issue is a failure, and dropping its row would
-        // strand a parked task in backlog with nothing to restore it.
-        if (i === null || (i && CLOSED.has(String(i.status)))) { forget(task); continue; }
-        if (!i) continue;
-        const did = await reconcileOne(i, parkOf(task));
+        const did = await inLane(task, async () => {
+          const i = await issue(task);
+          // Only a 404 (gone) or a closed task drops the row: an unread issue is a failure, and dropping its row would
+          // strand a parked task in backlog with nothing to restore it.
+          if (i === null || (i && CLOSED.has(String(i.status)))) { forget(task); return undefined; }
+          if (!i) return undefined;
+          return reconcileOne(i, parkOf(task));
+        });
         if (did) out[did].push(task);
       } catch (e) {
         log("task wait settle failed", { task, err: (e as Error).message });
@@ -368,55 +391,62 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       let until = NaN;
       let deadlineError: Error | undefined;
       try { until = deadline(); } catch (e) { deadlineError = e as Error; }
-      // Asked first: a question that can't be sent now fails the call (the agent tries again), never a silent wait. The
-      // kernel picks who settles it (escalate.ts); an `asked` question that may not go to the owner directly goes there too.
-      // A handoff (task_handoff on the agent's part of the owner's own task) is a report on their task, not a question: it waits
-      // on them as before.
-      const r = who && escalate && b.handoff !== true ? await escalate.ask(caller.task, who, question, asked, () => { if (deadlineError) throw deadlineError; }, detail || undefined) : undefined;
-      if (r?.sent === "limit") throw fail(429, "rate_limited", "You have asked the Fleet Steward or the chief of staff too many questions today: nothing was sent and this task's wait is unchanged. Decide with your handbook, brief and advisor, and note the assumption in your result.");
-      // One open ask per task: a different question while the recorded one is unanswered fails the call, actionably (escalate.ask
-      // answers only a retry of the same question). A state that can't be read now fails the call too.
-      if (r?.sent === "open" && r.to) throw fail(409, "conflict", `This task's earlier question is still open with ${r.to}: tell that recipient to answer it, or finish the work that asks, then ask again. Nothing was sent and this task's wait is unchanged.`);
-      if (r?.sent === "open") throw fail(503, "unavailable", "This task's ask state can't be read now, so nothing was sent and this task's wait is unchanged. Try again.");
-      if (r?.sent === "ambiguous") throw fail(409, "conflict", "This task's earlier question is still open, but its recipient can't be told apart from the record (it was asked before the kernel recorded the exact destination), so nothing was sent: have that question answered with a comment on the task, then ask again.");
-      // A retry of the question already open reuses that wait: nothing is sent, nothing recorded, and its own deadline stands. The
-      // deadline reported is the one the gate read from the row that proved the ask open, never a fresh one no wait carries and
-      // never a second read that could differ; when that row carries none, none is claimed (the held deadline is not this call's
-      // either, since nothing new was armed).
-      if (r?.sent === "same" || r?.sent === "asked-open") {
-        return {
-          waiting: true, ...(r.until ? { until: r.until } : {}), to: r.to as AskTo, asked: true,
-          ...(r.sent === "asked-open" ? { note: `The owner already has this question, and this task's earlier question is still open with ${r.to as AskTo}: both replies land on the task and wake you.` } : {}),
-        };
-      }
-      if (deadlineError) throw deadlineError;
-      const to = r?.to ?? (who === "owner" ? "owner" : "delegator");
-      // A marker only for a question the kernel actually asked: a handoff, or an ask that found the task gone, records none, so
-      // it can't later block a real question as "still open" with a recipient nobody wrote to.
-      const askedOf = r && (r.sent === "asked" || r.sent === "recorded") ? (r.to as AskTo) : undefined;
-      // The wait's fact and its wake in one transaction: a wait that can't be recorded fails the call (the agent tries again).
-      inTx(db, "task_wait", () => {
-        if (askedOf) escalate!.record(caller.task, askedOf, t);
-        // A wait the kernel didn't ask (a handoff, or an ask that found the task gone) leaves no ask for a later gate to read: the
-        // marker of an earlier ask would otherwise pair with this wait's own question and hold the task against a real question.
-        else if (escalate && who) db.prepare("DELETE FROM escalations WHERE key = ?").run(`ask:${caller.task}`);
-        // A replacement can arrive in the same millisecond as the wait it replaces: give its fact and wake their own id, or
-        // both are dropped as duplicates and the task keeps the old question. The suffix also makes the wake replace the old one.
-        let n = 0;
-        while (facts && !facts.record({ type: "work.waiting", subject: `wait:${caller.task}`, version: `wait@${t}${n ? `:${n}` : ""}`, at: iso(t), actor: `agent:${caller.key}`, task: caller.task, data: { reason: who ? (to === "owner" ? "owner_wait" : "delegator_wait") : "agent_wait", note: reason, until: iso(until), ...(r?.agent && to !== "owner" ? { agent: r.agent } : {}), ...(on ? { on } : {}), ...(question ? { question } : {}), ...(detail ? { detail } : {}), ...(b.handoff === true ? { handoff: true } : {}) } })) n++;
-        // The wait episode is in the wake key too: two replacements with the same `until` but a different millisecond must
-        // still be different wakes, or the later one is dropped as a duplicate and the task keeps the old one.
-        wakes.open({ key: `wait:${caller.task}:${until}:${t}${n ? `:${n}` : ""}`, task: caller.task, agent: caller.agent, cause: `wait: ${reason}`.slice(0, 200), at: until, replaces: `wait:${caller.task}:`, author: `agent:${caller.key}` });
-      });
-      // The wait is durable now; the issue is parked at once so the pinned recovery sweep (next tick: 60–90 s) never reads an
-      // armed wait as stranded work, whoever holds the task and whatever the holder's status does while it waits. A write that
-      // fails is logged and retried on the next settle pass: never a reason to fail the wait the agent already relies on.
-      const after = await issue(caller.task).catch(() => undefined);
-      freshAgents();
-      if (after && !CLOSED.has(String(after.status))) await reconcileOne(after, parkOf(caller.task)).catch((e: Error) => log("task wait park failed", { task: caller.task, err: e.message }));
-      log("task wait", { task: caller.task, agent: caller.key, until: iso(until), ...(who ? { to } : {}) });
-      const chief = to === "steward" ? { note: "Your question went to the Fleet Steward, who settles it from the owner's decisions (and has it brought to the owner only when the call is theirs). Its answer comes as a comment on this task and wakes you." } : to === "chief_of_staff" ? { note: "Your question went to the chief of staff, who settles it (and brings it to the owner only when the call is theirs). Its answer comes as a comment on this task and wakes you." } : {};
-      return { waiting: true, until: iso(until), since: iso(t), ...(who ? { to } : {}), ...(r?.sent === "asked" ? { asked: true } : {}), ...chief };
+      // One ask per task at a time, from the open-ask check through the recorded wait: two calls at once can't both find no open
+      // ask and send under the same episode (the second question lost to the first's filing while its wait replaces the first's).
+      const done = await askTurn(caller.task);
+      try {
+        // Asked first: a question that can't be sent now fails the call (the agent tries again), never a silent wait. The
+        // kernel picks who settles it (escalate.ts); an `asked` question that may not go to the owner directly goes there too.
+        // A handoff (task_handoff on the agent's part of the owner's own task) is a report on their task, not a question: it waits
+        // on them as before.
+        const r = who && escalate && b.handoff !== true ? await escalate.ask(caller.task, who, question, asked, () => { if (deadlineError) throw deadlineError; }, detail || undefined) : undefined;
+        if (r?.sent === "limit") throw fail(429, "rate_limited", "You have asked the Fleet Steward or the chief of staff too many questions today: nothing was sent and this task's wait is unchanged. Decide with your handbook, brief and advisor, and note the assumption in your result.");
+        // One open ask per task: a different question while the recorded one is unanswered fails the call, actionably (escalate.ask
+        // answers only a retry of the same question). A state that can't be read now fails the call too.
+        if (r?.sent === "open" && r.to) throw fail(409, "conflict", `This task's earlier question is still open with ${r.to}: tell that recipient to answer it, or finish the work that asks, then ask again. Nothing was sent and this task's wait is unchanged.`);
+        if (r?.sent === "open") throw fail(503, "unavailable", "This task's ask state can't be read now, so nothing was sent and this task's wait is unchanged. Try again.");
+        if (r?.sent === "ambiguous") throw fail(409, "conflict", "This task's earlier question is still open, but its recipient can't be told apart from the record (it was asked before the kernel recorded the exact destination), so nothing was sent: have that question answered with a comment on the task, then ask again.");
+        // A retry of the question already open reuses that wait: nothing is sent, nothing recorded, and its own deadline stands. The
+        // deadline reported is the one the gate read from the row that proved the ask open, never a fresh one no wait carries and
+        // never a second read that could differ; when that row carries none, none is claimed (the held deadline is not this call's
+        // either, since nothing new was armed).
+        if (r?.sent === "same" || r?.sent === "asked-open") {
+          return {
+            waiting: true, ...(r.until ? { until: r.until } : {}), to: r.to as AskTo, asked: true,
+            ...(r.sent === "asked-open" ? { note: `The owner already has this question, and this task's earlier question is still open with ${r.to as AskTo}: both replies land on the task and wake you.` } : {}),
+          };
+        }
+        if (deadlineError) throw deadlineError;
+        const to = r?.to ?? (who === "owner" ? "owner" : "delegator");
+        // A marker only for a question the kernel actually asked: a handoff, or an ask that found the task gone, records none, so
+        // it can't later block a real question as "still open" with a recipient nobody wrote to.
+        const askedOf = r && (r.sent === "asked" || r.sent === "recorded") ? (r.to as AskTo) : undefined;
+        // The wait's fact and its wake in one transaction: a wait that can't be recorded fails the call (the agent tries again).
+        inTx(db, "task_wait", () => {
+          if (askedOf) escalate!.record(caller.task, askedOf, t);
+          // A wait the kernel didn't ask (a handoff, or an ask that found the task gone) leaves no ask for a later gate to read: the
+          // marker of an earlier ask would otherwise pair with this wait's own question and hold the task against a real question.
+          else if (escalate && who) db.prepare("DELETE FROM escalations WHERE key = ?").run(`ask:${caller.task}`);
+          // A replacement can arrive in the same millisecond as the wait it replaces: give its fact and wake their own id, or
+          // both are dropped as duplicates and the task keeps the old question. The suffix also makes the wake replace the old one.
+          let n = 0;
+          while (facts && !facts.record({ type: "work.waiting", subject: `wait:${caller.task}`, version: `wait@${t}${n ? `:${n}` : ""}`, at: iso(t), actor: `agent:${caller.key}`, task: caller.task, data: { reason: who ? (to === "owner" ? "owner_wait" : "delegator_wait") : "agent_wait", note: reason, until: iso(until), ...(r?.agent && to !== "owner" ? { agent: r.agent } : {}), ...(on ? { on } : {}), ...(question ? { question } : {}), ...(detail ? { detail } : {}), ...(b.handoff === true ? { handoff: true } : {}) } })) n++;
+          // The wait episode is in the wake key too: two replacements with the same `until` but a different millisecond must
+          // still be different wakes, or the later one is dropped as a duplicate and the task keeps the old one.
+          wakes.open({ key: `wait:${caller.task}:${until}:${t}${n ? `:${n}` : ""}`, task: caller.task, agent: caller.agent, cause: `wait: ${reason}`.slice(0, 200), at: until, replaces: `wait:${caller.task}:`, author: `agent:${caller.key}` });
+        });
+        // The wait is durable now; the issue is parked at once so the pinned recovery sweep (next tick: 60–90 s) never reads an
+        // armed wait as stranded work, whoever holds the task and whatever the holder's status does while it waits. A write that
+        // fails is logged and retried on the next settle pass: never a reason to fail the wait the agent already relies on.
+        freshAgents();
+        await inLane(caller.task, async () => {
+          const after = await issue(caller.task).catch(() => undefined);
+          if (after && !CLOSED.has(String(after.status))) await reconcileOne(after, parkOf(caller.task));
+        }).catch((e: Error) => log("task wait park failed", { task: caller.task, err: e.message }));
+        log("task wait", { task: caller.task, agent: caller.key, until: iso(until), ...(who ? { to } : {}) });
+        const chief = to === "steward" ? { note: "Your question went to the Fleet Steward, who settles it from the owner's decisions (and has it brought to the owner only when the call is theirs). Its answer comes as a comment on this task and wakes you." } : to === "chief_of_staff" ? { note: "Your question went to the chief of staff, who settles it (and brings it to the owner only when the call is theirs). Its answer comes as a comment on this task and wakes you." } : {};
+        return { waiting: true, until: iso(until), since: iso(t), ...(who ? { to } : {}), ...(r?.sent === "asked" ? { asked: true } : {}), ...chief };
+      } finally { done(); }
     },
 
     /** One sweep: the tasks whose holders it woke, and those idle in review it sent to their delegator. */
@@ -472,7 +502,12 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     async settleOne(i: ParkedIssue) {
       if (!armed(i.id) && !parkOf(i.id)) return;
       freshAgents();
-      await reconcileOne(i, parkOf(i.id)).catch((e: Error) => log("task wait settle failed", { task: i.id, err: e.message }));
+      // Read again in the task's turn: the event's issue was read before its scan, and may be older than a park since.
+      await inLane(i.id, async () => {
+        if (!armed(i.id) && !parkOf(i.id)) return;
+        const fresh = await issue(i.id);
+        if (fresh && !CLOSED.has(String(fresh.status))) await reconcileOne(fresh, parkOf(i.id));
+      }).catch((e: Error) => log("task wait settle failed", { task: i.id, err: e.message }));
     },
   };
   // The task's own Paperclip event re-parks a restored wait at once (wakes.ts event → settleOne), so the sweep's 60–90 s tick
