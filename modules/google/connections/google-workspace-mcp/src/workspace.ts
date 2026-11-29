@@ -42,6 +42,8 @@ export interface NormalizedEvent {
   all_day: boolean;
   status?: string;
   attendees: { name?: string; email?: string; self?: boolean; response_status?: string }[];
+  /** Who created the event; `self` is set when it was the owner, so a meeting they organised is told from one someone else did. */
+  organizer?: { email?: string; self?: boolean };
   location?: string;
   meet_link?: string;
   attachments: { file_id?: string; title?: string; url?: string }[];
@@ -77,6 +79,7 @@ export function normalizeEvent(e: GEvent): NormalizedEvent {
     attendees: (e.attendees ?? [])
       .filter((a) => !a.resource)
       .map((a) => ({ name: a.displayName, email: a.email, self: a.self, response_status: a.responseStatus })),
+    organizer: e.organizer ? { email: e.organizer.email, self: e.organizer.self } : undefined,
     location: e.location,
     meet_link: meet,
     attachments: (e.attachments ?? []).map((a) => ({ file_id: a.fileId, title: a.title, url: a.fileUrl })),
@@ -103,7 +106,7 @@ function eventFields(e: EventInput): Record<string, unknown> {
 }
 
 const EVENT_FIELDS =
-  "items(id,recurringEventId,summary,status,start,end,attendees(email,displayName,self,responseStatus,resource),location,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attachments(fileId,title,fileUrl),htmlLink,etag),nextPageToken";
+  "items(id,recurringEventId,summary,status,start,end,attendees(email,displayName,self,responseStatus,resource),organizer(email,self),location,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attachments(fileId,title,fileUrl),htmlLink,etag),nextPageToken";
 
 /** The new time is taken (see Workspace.assertFree): a plain failure the agent reports to the owner. */
 export class EventConflict extends Error {}
