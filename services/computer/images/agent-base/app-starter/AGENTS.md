@@ -75,7 +75,8 @@ these commands in the same PR, as it does `feature-map.json`.
   `<html data-palette="<name>">`), or adapt one in a `theme.css`. Presets are starting points, not rules.
 - **The catalog is dev-only:** `bun run catalog` (`catalog.html`, `src/catalog/`) shows every block, component,
   variant, shell and preset. It is never an app route or part of a build; leave it out of the app's repo.
-- **What always holds** (the design system's `guidelines.md`): readable contrast in both themes; a visible focus ring
+- **What always holds** (the design system's `guidelines.md`, whose "Clarity" floors (plain words, AA contrast, one
+  visible primary action, low noise) bind too): readable contrast in both themes; a visible focus ring
   on everything interactive; details at a URL (a `Sheet` at `?item=`, say) that opens them on load and that Back
   closes; empty, loading and error states in every data view; times kept as UTC instants (ISO 8601 with `Z`) in
   `server.mjs` and the API and shown in the viewer's zone by the browser; colours from the theme's names (`bg-background`,

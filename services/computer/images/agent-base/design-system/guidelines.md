@@ -34,7 +34,7 @@ density, depth, motion) is the designer's, made for each app's people and job. W
 ## Floors
 
 - **Readable contrast in both themes:** text, icons, control borders and focus rings stand out clearly from what is
-  behind them, in light and in dark.
+  behind them, in light and in dark (the numbers are under Clarity).
 - **Visible focus:** everything interactive shows a clear focus ring when reached from the keyboard.
 - **Details live in the URL:** opening an item shows it in a `Sheet` (or a page for long detail) whose state is in the
   URL (`?item=…`, added with `push`). Loading that URL opens the same item, so a link can be shared and a refresh keeps
@@ -49,6 +49,23 @@ density, depth, motion) is the designer's, made for each app's people and job. W
   what goes here and the one action that fills it (after filtering: say that nothing matches and offer Clear filters).
   Loading: a skeleton shaped like the content (`role="status"`). Error: what went wrong in plain words, what was kept,
   and Try again (`role="alert"`).
+
+## Clarity
+
+The owner's rule: keep things simple for the user to understand, with high contrast, a visible call to action and low
+noise. Each is a floor a reviewer can check on a screenshot, in the board and in every app.
+
+- **Simple to understand:** each screen answers one question, in plain words a non-technical person follows. Things are
+  named by what people recognise, not by how the system is built.
+- **High contrast:** text meets WCAG AA (4.5:1, or 3:1 for large text); icons, control borders and focus rings meet 3:1;
+  all of it in light and in dark; a disabled control is exempt. A tinted callout keeps its text at AA on its tint
+  (`text-warn` on `bg-warn-soft`, checked on the capture).
+- **One visible primary action:** a screen with a next step offers one filled primary button for it (a card that is
+  the screen's own step may carry it), and the other actions are quiet (secondary, ghost or link); a screen with
+  nothing to do has none. The primary action is visible without hover and is disabled until it can run.
+- **Low noise:** each fact is said once (a banner and a note never repeat each other), in one sentence. Raw ids, hashes
+  and internal names sit in a tooltip or a details area, not in prose. Colour and emphasis go to what needs the person's
+  attention; calm states are plain text.
 
 ## The stack
 

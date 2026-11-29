@@ -25,8 +25,8 @@ Usage and migration live in `modules/apps-platform/design-system/README.md`; thi
 
 ## Rules
 
-- **Floors, not a template.** Only these bind: readable contrast in both themes, visible focus, details at a URL that
-  opens them on load, empty, loading and error states, and the stack. Layout, navigation, colour, type and motion are
+- **Floors, not a template.** Only the floors in `modules/apps-platform/design-system/guidelines.md` bind (contrast,
+  focus, URLs, states, Clarity: plain words, one visible primary action, low noise; the board meets them too) and the stack. Layout, navigation, colour, type and motion are
   guidance; the starter's blocks and shell are optional, and the designer fits each app to its people and job. The
   handbook says what good looks like, never a list of looks to avoid. An owner correction first changes or deletes an
   existing rule.
