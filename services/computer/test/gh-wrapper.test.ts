@@ -42,6 +42,7 @@ test("an aidenhq clone's origin names the repo: its token, and GH_REPO for gh", 
     assert.equal(b.run(["-R", "acme/other", "pr", "view", "1"]).out, "token=tok:acme/other repo= prompt=1 args=-R acme/other pr view 1");
     assert.match(b.run(["pr", "view", "https://github.com/acme/site/pull/3"]).out, /^token=tok:acme\/site repo= /);
     assert.match(b.run(["api", "repos/acme/site/pulls/3/comments"]).out, /^token=tok:acme\/site repo= /);
+    assert.match(b.run(["repo", "view", "acme/site"]).out, /^token=tok:acme\/site repo= /);
     // A URL that is a flag's value (a comment body) names nothing: the origin decides.
     assert.match(b.run(["pr", "comment", "7", "--body", "see https://github.com/acme/site/pull/3"]).out, /^token=tok:acme\/widgets repo=acme\/widgets /);
   } finally { b.done(); }
@@ -55,6 +56,7 @@ test("a refused token stops the call with the helper's reason; a call naming no 
     assert.match(r.err, /set up the GitHub App/);
     assert.equal(r.out, "");
     assert.equal(b.run(["--version"]).out, "token= repo= prompt=1 args=--version");
+    assert.equal(b.run(["pr", "view", "--help"]).out, "token= repo= prompt=1 args=pr view --help");
     // Outside any clone, with no repo named: gh runs as it is (and says itself that it isn't signed in).
     assert.equal(b.run(["auth", "status"], b.dir).out, "token= repo= prompt=1 args=auth status");
   } finally { b.done(); }

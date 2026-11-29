@@ -1,12 +1,13 @@
 #!/bin/sh
 # `gh` in a job or session box (/opt/aidenhq/bin/gh, ahead of the real one on PATH): the same one-hour, repo-narrowed App token as
-# git's, asked through git-credential-aidenhq (beside this file) as GH_TOKEN for the repo the call names: -R/--repo, else a GitHub URL or an
-# `api repos/<org>/<repo>/…` path, else GH_REPO, else this directory's origin (GitHub's, or an `aidenhq clone`'s aidenhq://org/repo,
+# git's, asked through git-credential-aidenhq (beside this file) as GH_TOKEN for the repo the call names: -R/--repo, else a GitHub URL, an
+# `api repos/<org>/<repo>/…` path or `repo <verb> <org/repo>`, else GH_REPO, else this directory's origin (GitHub's, or an `aidenhq clone`'s aidenhq://org/repo,
 # which gh can't read, so it gets GH_REPO too). A call with no repo (`gh --version`, help) runs without a token. Prompts are off:
 # nobody answers them in a box. The real gh is AIDENHQ_REAL_GH (default /usr/bin/gh).
 real="${AIDENHQ_REAL_GH:-/usr/bin/gh}"
 export GH_PROMPT_DISABLED=1
-case "${1:-}" in ""|-h|--help|help|--version|version|completion) exec "$real" "$@";; esac
+case "${1:-}" in ""|help|--version|version|completion) exec "$real" "$@";; esac
+for a in "$@"; do case "$a" in -h|--help) exec "$real" "$@";; esac; done
 named=; found=; prev=
 for a in "$@"; do
   case "$prev" in -R|--repo) named="$a";; esac
@@ -20,6 +21,8 @@ for a in "$@"; do
   esac
   prev="$a"
 done
+# `gh repo view|clone|fork… <org/repo>` names its repo as a word.
+[ "${1:-}" = repo ] && [ -z "$found" ] && case "${3:-}" in -*|*/*/*|*://*) ;; ?*/?*) found="$3";; esac
 repo="${named:-${found:-${GH_REPO:-}}}"
 repo="${repo#github.com/}"; repo="${repo%.git}"
 if [ -z "$repo" ]; then
