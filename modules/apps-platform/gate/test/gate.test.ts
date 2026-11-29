@@ -100,6 +100,7 @@ test("a member is proxied as itself; no Access token, cookie or forged identity 
   assert.equal(privateCache(undefined), "private");
   assert.equal(privateCache("no-store"), "private, no-store");
   assert.equal(privateCache("Public, s-maxage=600, max-age=60, immutable"), "private, max-age=60, immutable");
+  assert.equal(privateCache('private="Set-Cookie", ext="alpha, public, beta"'), 'private, ext="alpha, public, beta"');
   assert.equal(r.headers["cdn-cache-control"] ?? r.headers["cloudflare-cdn-cache-control"], undefined);
   const h = JSON.parse(r.body);
   // the Access adapter → the gate's token → the app's middleware: one person, for this app only

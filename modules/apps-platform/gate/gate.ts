@@ -284,9 +284,12 @@ const localPath = (p: unknown) => {
   }
 };
 
-/** An app's Cache-Control made private: `public` and the shared-cache `s-maxage` go, `private` is added, the rest is kept. */
+/**
+ * An app's Cache-Control made private: `public`, `private` (any qualified form) and the shared-cache `s-maxage` go, a bare
+ * `private` leads, the rest is kept as sent (split on commas outside quoted values).
+ */
 export const privateCache = (v: string | undefined) =>
-  ["private", ...String(v ?? "").split(",").map((d) => d.trim()).filter((d) => d && !/^(public|private|s-maxage\s*=.*)$/i.test(d))].join(", ");
+  ["private", ...(String(v ?? "").match(/(?:[^,"]|"[^"]*")+/g) ?? []).map((d) => d.trim()).filter((d) => d && !["public", "private", "s-maxage"].includes(d.split("=")[0]!.trim().toLowerCase()))].join(", ");
 
 /** A host's origin as browsers name it: the module door's own, else cfg.origin (scheme and port; default https on 443). */
 export const originOf = (cfg: Pick<GateConfig, "origin">, host: string, site?: Site) => site?.origin ?? `${cfg.origin?.scheme ?? "https"}://${host}${cfg.origin?.port ? `:${cfg.origin.port}` : ""}`;
