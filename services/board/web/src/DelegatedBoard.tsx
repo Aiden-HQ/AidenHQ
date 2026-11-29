@@ -125,14 +125,18 @@ export function MineCard({ c, board, active, onOpen, onAssign, assigning, onDone
   const project = c.projectId ? board.projects?.find((p) => p.id === c.projectId)?.name : undefined;
   const wait = waitingOf(c);
   const from = board.assignees.find((a) => a.key === c.filedBy);
+  // A finished task (a search's Done column) is read-only: no drag, no Done, nothing to hand over.
+  const open = assignable(c);
   return (
-    <article className={`aw-card mine p-${c.priority}${active ? " active" : ""}`} data-row={c.id} draggable onDragStart={onDragStart} onClick={onOpen}>
+    <article className={`aw-card mine p-${c.priority}${open ? "" : " done"}${active ? " active" : ""}`} data-row={c.id} draggable={open} onDragStart={onDragStart} onClick={onOpen}>
       <div className="aw-top">
         <span className="aw-id">{c.identifier}</span>
         {project && <span className={`aw-proj ${hueClass(project)}`}>{project}</span>}
-        <Button className="aw-hov" size="sm" onClick={(e) => (stop(e), onDone())}>
-          <Icon name="check" size={14} /> Done
-        </Button>
+        {open && (
+          <Button className="aw-hov" size="sm" onClick={(e) => (stop(e), onDone())}>
+            <Icon name="check" size={14} /> Done
+          </Button>
+        )}
       </div>
       <button type="button" className="aw-title" onClick={(e) => (stop(e), onOpen())}>
         {c.title}
@@ -142,9 +146,11 @@ export function MineCard({ c, board, active, onOpen, onAssign, assigning, onDone
         <span>{wait ?? sourceOf(c).name}</span>
       </div>
       <div className="aw-foot">
-        <button type="button" className="ap-assign" aria-haspopup="dialog" aria-expanded={assigning === c.id} aria-label={`Assign ${c.identifier}`} onClick={(e) => (stop(e), onAssign(c, e.currentTarget))} onPointerDown={stop}>
-          <Icon name="plus" size={12} /> Assign
-        </button>
+        {open && (
+          <button type="button" className="ap-assign" aria-haspopup="dialog" aria-expanded={assigning === c.id} aria-label={`Assign ${c.identifier}`} onClick={(e) => (stop(e), onAssign(c, e.currentTarget))} onPointerDown={stop}>
+            <Icon name="plus" size={12} /> Assign
+          </button>
+        )}
         {from && <span className="aw-from">from {shortName(from)}</span>}
         <span className="aw-sp" />
         <span className="aw-age">{ago(c.createdAt)}</span>
@@ -168,7 +174,9 @@ export function BoardColumns<Id extends string, C extends Card>({ columns, start
   /** A dragged card's id landed on this column; `at` is the column's header, where a follow-up question can open. */
   onDrop?: (card: string, to: Id, at: HTMLElement) => void;
 }) {
-  const [phone, setPhone] = useState<Id>(start);
+  const [picked, setPhone] = useState<Id>(start);
+  // The tab picked may not be a column here (the other tab's, or a Done column a search closed).
+  const phone = columns.some((c) => c.id === picked) ? picked : start;
   const [over, setOver] = useState<Id | null>(null);
   return (
     <>

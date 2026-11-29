@@ -328,6 +328,7 @@ export function TasksList(p: TasksProps) {
             expanded={expanded}
             onFlip={flip}
             limit={BOARD_ROWS}
+            moreDone={p.moreDone}
             onDrop={drop}
             card={(c) => <MineCard key={c.id} c={c} board={board} active={at === c.id} onOpen={() => open_(c)} onAssign={p.onAssign} assigning={p.assigning} onDone={() => p.onDone(c)} onDragStart={(e) => (e.dataTransfer.setData("text/plain", c.id), (e.dataTransfer.effectAllowed = "move"))} />}
           />

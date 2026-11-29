@@ -45,7 +45,8 @@ export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }:
   const list = useRef<HTMLDivElement>(null);
   const holder = board.assignees.find((a) => a.key === card.assignee);
   const reassign = !!holder && holder.kind !== "me";
-  const working = reassign && laneOf(card) === "working";
+  // A live run, whatever lane the task shows (a running task that also needs the owner is in "Waiting on you").
+  const working = reassign && (laneOf(card) === "working" || card.state?.reason === "job_running");
   const agents = board.assignees.filter((a) => a.kind !== "me");
   const me = board.assignees.find((a) => a.kind === "me");
 
@@ -143,14 +144,28 @@ export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }:
 function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   const close = useRef(onClose);
   close.current = onClose;
+  const box = useRef<HTMLDivElement>(null);
+  // Focus moves into the sheet and stays there (Tab wraps), and goes back to the trigger when it closes.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && (e.stopPropagation(), close.current());
+    const opener = document.activeElement as HTMLElement | null;
+    box.current?.focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") return e.stopPropagation(), close.current();
+      if (e.key !== "Tab" || !box.current) return;
+      const f = [...box.current.querySelectorAll<HTMLElement>("button:not([disabled]), input, textarea")];
+      const at = f.indexOf(document.activeElement as HTMLElement);
+      const next = f[(at + (e.shiftKey ? -1 : 1) + f.length) % f.length];
+      if (next && (at < 0 || at === (e.shiftKey ? 0 : f.length - 1))) (e.preventDefault(), next.focus());
+    };
     document.addEventListener("keydown", onKey, true);
-    return () => document.removeEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("keydown", onKey, true);
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
   }, []);
   return createPortal(
     <div className="ap-scrim" onClick={onClose}>
-      <div className="ap-sheet" role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()}>
+      <div className="ap-sheet" ref={box} tabIndex={-1} role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()}>
         <span className="ap-grab" aria-hidden />
         {children}
       </div>

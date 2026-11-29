@@ -75,6 +75,8 @@
   .tk-sel select { width: 100%; max-width: none; padding-left: 8px; padding-right: 22px; }
 }
 @media (min-width: 1600px) and (hover: hover) { .tk-keys { display: inline-flex; } }
+/* Between a phone and a wide desktop the filters give way so the layout switch, search and New task all fit on the row. */
+@media (min-width: 861px) and (max-width: 1250px) { .tk-sel select { width: 6.75rem; } }
 
 /* The drawer (ui/RowDrawer.tsx): a head, the title, the actions, five facts, then the source and subtasks beside the activity. */
 .drawer.tasks-drawer { width: min(720px, 100%); }
@@ -181,6 +183,7 @@
 .aw-foot .ui-mono { border-radius: 6px; flex: none; }
 .aw-card.mine { cursor: grab; }
 .aw-card.mine:active { cursor: grabbing; }
+.aw-card.mine.done { cursor: pointer; }
 .aw-card.mine .aw-top { min-height: 22px; }
 .aw-card.mine .aw-hov { margin-left: auto; display: none; }
 .aw-card.mine:hover .aw-hov, .aw-card.mine:focus-within .aw-hov { display: inline-flex; }
@@ -210,5 +213,6 @@
 }
 
 /* The tool row on Delegated: the layout switch joins it, so the search narrows and "As of" goes first when the row is tight. */
-.tt-tools .search input { width: clamp(130px, 11vw, 280px); }
+.tt-tools .search input { width: clamp(100px, 11vw, 280px); }
+@media (min-width: 861px) and (max-width: 1250px) { .tt-newlabel { display: none; } }
 @media (max-width: 1399px) and (min-width: 861px) { .tt-tools .tt-asof { display: none; } }

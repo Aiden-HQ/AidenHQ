@@ -32,7 +32,8 @@
 .ap-empty { margin: 0; padding: 12px 14px; color: var(--faint); font-size: var(--text-sm); }
 .ap .ap-opt, .ap-sheet .ap-opt { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; justify-content: normal; gap: 10px; width: calc(100% - 8px); height: 34px; margin: 0 4px; padding: 0 10px; border: 0; border-radius: var(--radius-md); background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .ap .ap-opt.sugg, .ap-sheet .ap-opt.sugg { height: 46px; }
-.ap .ap-opt:hover, .ap .ap-opt[data-hi], .ap-sheet .ap-opt[data-hi] { background: var(--hover); }
+.ap .ap-opt:hover, .ap .ap-opt[data-hi] { background: var(--hover); }
+@media (hover: hover) { .ap-sheet .ap-opt[data-hi] { background: var(--hover); } }
 .ap .ap-opt[data-hi] { box-shadow: inset 0 0 0 1px var(--border-strong); }
 .ap .ap-opt:focus-visible, .ap-sheet .ap-opt:focus-visible { outline: none; box-shadow: var(--ring); }
 .ap .ap-opt:disabled, .ap-sheet .ap-opt:disabled { cursor: default; }

@@ -406,7 +406,23 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
 
   async function context() {
     const [me, agents, labels, company] = await Promise.all([pc.me(), pc.agents(), pc.labels(), pc.company()]);
-    return { me, agents, labels, assignees: assignees(agents), prefix: company.issuePrefix ?? "" };
+    return { me, agents, labels, assignees: assignees(agents, descriptions()), prefix: company.issuePrefix ?? "" };
+  }
+
+  /** Each agent's routing description (what `task_team` serves), by Paperclip id, from the compiled grants table; re-read when the file changes. */
+  let described: { at: number; by: Record<string, string> } | undefined;
+  function descriptions(): Record<string, string> {
+    const file = process.env.AIDENHQ_GRANTS_FILE;
+    try {
+      const at = statSync(file ?? "").mtimeMs;
+      if (described?.at !== at) {
+        const g = JSON.parse(readFileSync(file!, "utf8")) as { agents?: Record<string, { description?: string }> };
+        described = { at, by: Object.fromEntries(Object.entries(g.agents ?? {}).flatMap(([id, a]) => (a.description ? [[id, a.description]] : []))) };
+      }
+      return described.by;
+    } catch {
+      return {};
+    }
   }
 
   /**
@@ -2675,17 +2691,19 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         if (update.note !== undefined && (!handOff || update.assignee === "me")) throw new HttpError(400, "a note goes with a task handed to an agent");
         const patch = paperclipUpdate(issue, update, ctx);
         // The kernel's wake scan files "handed to you" only for a todo (or in-progress) task: a parked one starts when handed over.
-        if (handOff && update.assignee !== "me" && ["backlog", "blocked", "in_review"].includes(issue.status)) patch.status ??= "todo";
+        if (handOff && update.assignee !== "me" && ["backlog", "in_review"].includes(issue.status)) patch.status ??= "todo";
         if (Object.keys(patch).length) await pc.updateIssue(issue.id, patch);
         log.info({ issue: issue.identifier, fields: Object.keys(patch) }, "task updated");
         if (handOff) {
           // Back to the owner: on top of Today.
           if (update.assignee === "me") store.move(issue.id, "today", "top");
           // The run of the agent that held it ends (after the move, so the kernel's "stopped" note is refused for it and never
-          // reaches the new holder); the new agent's own wake is filed by the kernel's scan once that run has ended.
-          if (issue.assigneeAgentId) await work.stop({ task: issue.id }, stopper());
+          // reaches the new holder); the new agent's own wake is filed by the kernel's scan once that run has ended. The move is
+          // already made when a later step fails, so the answer says so.
+          const after = async (what: string, step: () => Promise<unknown>) => step().catch((e: Error) => { throw new HttpError(502, `${issue.identifier} did change hands, but ${what} failed (${e.message})`); });
+          if (issue.assigneeAgentId) await after("stopping the previous run", () => work.stop({ task: issue.id }, stopper()));
           // The owner's words to the new agent, as a comment after the hand-off: they wake it through the usual comment wake.
-          if (update.note) await pc.addComment(issue.id, displayText(update.note), true);
+          if (update.note) await after("posting your note", () => pc.addComment(issue.id, displayText(update.note!), true));
           log.info({ issue: issue.identifier, to: update.assignee, note: Boolean(update.note) }, "task handed over");
         }
         // Done or cancelled closes the crew's open parts too, except one an agent is busy with or one waiting on its own trigger.

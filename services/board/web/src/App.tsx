@@ -445,7 +445,7 @@ export function App() {
   const [mineMode, setMineMode] = useLayoutMode("aidenhq.tasks.mine", "list");
   // The assign picker, open on one task under its trigger (one for every list, card and drawer).
   const [assigning, setAssigning] = useState<{ card: Card; anchor: HTMLElement } | null>(null);
-  const openAssign = useCallback((card: Card, anchor: HTMLElement) => setAssigning({ card, anchor }), []);
+  const openAssign = useCallback((card: Card, anchor: HTMLElement) => setAssigning((open) => (open?.anchor === anchor ? null : { card, anchor })), []);
   const query = tb.filters.text ?? "";
   const setQuery = (text: string) => tb.setFilters((f) => ({ ...f, text }));
   // The search field's answer (search.ts): the hits every filter's text term reads, and the closed hits Done shows.
@@ -621,7 +621,7 @@ export function App() {
       await api.update(card.id, { assignee: to, ...(note ? { note } : {}) });
       toast(
         to === "me" ? `${card.identifier} is back on your list` : `${card.identifier} handed to ${nameOf(to)}`,
-        from ? { label: "Undo", run: () => void api.update(card.id, { assignee: from }).then(() => (from === "me" && placed ? api.move(card.id, placed) : undefined)).then(() => refresh(true), (e) => toast(`Couldn't undo: ${(e as Error).message}`)) } : undefined,
+        from ? { label: "Undo", run: () => void api.update(card.id, { assignee: from }).then(() => (from === "me" && placed ? (card.scheduled ? api.schedule(card.id, { date: card.scheduled.date, bucket: card.scheduled.bucket, park: placed }) : api.move(card.id, placed)) : undefined)).then(() => refresh(true), (e) => toast(`Couldn't undo: ${(e as Error).message}`)) } : undefined,
       );
       void refresh(true);
     } catch (e) {
@@ -826,6 +826,7 @@ export function App() {
       // On Tasks A assigns the task the keys are on (Mine and Delegated have theirs in Tasks.tsx); elsewhere it opens Team.
       if (k === "a" && view !== "tasks") return go("#/team");
       if (k === "a") {
+        if (document.querySelector(".popover, .ap-scrim")) return;
         const card = tb.tab === "day" ? BUCKETS.flatMap((b) => lists[b]).find((c) => c.id === selected) : undefined;
         const el = card && document.querySelector<HTMLElement>(`[data-card="${CSS.escape(card.id)}"]`);
         if (card && el && assignable(card)) (e.preventDefault(), openAssign(card, el.querySelector<HTMLElement>(".ap-trigger") ?? el));
@@ -1017,8 +1018,8 @@ export function App() {
                 Done
               </button>
             )}
-            <button className="btn primary" onClick={() => setCreating(true)} title="New task (c)">
-              <PlusIcon /> New task
+            <button className="btn primary" onClick={() => setCreating(true)} title="New task (c)" aria-label="New task">
+              <PlusIcon /> <span className="tt-newlabel">New task</span>
             </button>
           </div>
           {(mineTab || work) && !tb.view ? (
