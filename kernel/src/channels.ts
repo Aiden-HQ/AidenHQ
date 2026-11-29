@@ -16,6 +16,7 @@ import { actionOf, type RecDetail, type RecRow, type Records } from "./records.t
 import type { Writes } from "./writes.ts";
 import type { SummonDecl, Teammate } from "./summon.ts";
 import type { Notice } from "./notify.ts";
+import { createCardContext, ROLLING_CHAT } from "./card-context.ts";
 
 /** config/kernel/modules.json (compile): modules with kernel roles, a privileged entry, a token of their own or a channel. */
 export type ModuleInfo = { label?: string; roles?: string[]; privileged?: string[]; token?: string; channel?: { transport?: string; silent?: boolean }; settings?: Record<string, unknown>; facts?: Record<string, { subject?: string; reasons?: string[] }>; stages?: StageDecl[]; journeys?: JourneyDecl[]; subscribes?: Record<string, { kinds: string[]; resources: string[] | "*" }>; summon?: SummonDecl };
@@ -90,6 +91,8 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
     const r = await now5xx(owner("GET", `/api/issues/${encodeURIComponent(id)}`), `reading task ${id}`);
     return r.status === 200 ? r.json : null;
   };
+  /** What a card waiting on the owner says of its task and why it is his (card-context.ts). */
+  const context = createCardContext({ owner, now });
   const channelOf = (module: string) => {
     const m = modules().modules?.[module];
     if (!isChannel(m)) throw fail(403, "forbidden", `${module} isn't a channel that speaks as the owner (privileged: [speaks-as-owner])`);
@@ -114,7 +117,7 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
   const ownerCards = async () => {
     const done = records.list(["done", "failed", "unknown"], 50, { reviewed: true, light: true });
     const lines = records.cardLines(done.map((r) => r.id));
-    return { live: records.list(["owner"], 200).reverse().map(view), finished: done.map((r) => ({ ...common(r), sentence: lines.get(r.id)?.sentence })) };
+    return { live: records.list(["owner"], 200).reverse().map((r) => ({ ...view(r), rec: r })), finished: done.map((r) => ({ ...common(r), sentence: lines.get(r.id)?.sentence })) };
   };
   /** One decision on a card, bound to the digest the owner saw. Throws 409 when the card was decided, changed or replaced meanwhile. */
   const decideCard = async (id: string, digest: string, decision: "approve" | "reject", by: string, via: string, reason = ""): Promise<{ identifier: string; sentence: string; state: string }> => {
@@ -177,7 +180,7 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
       // One creation per day at a time: a second message that arrives while the first is making the chat waits for that one.
       let making = opening.get(key);
       if (!making) {
-        making = ok(owner("POST", `/api/companies/${company}/issues`, { title: `Chat with ${o.name || "the owner"} — ${day}`, description: `Rolling chat thread for today. Each comment is a message from ${o.name || "the owner"}; reply with notify.`, status: "todo", assigneeAgentId: chief, labelIds: [chat.id], allowDuplicate: true }), "today's chat")
+        making = ok(owner("POST", `/api/companies/${company}/issues`, { title: `Chat with ${o.name || "the owner"} — ${day}`, description: `${ROLLING_CHAT} Each comment is a message from ${o.name || "the owner"}; reply with notify.`, status: "todo", assigneeAgentId: chief, labelIds: [chat.id], allowDuplicate: true }), "today's chat")
           .then((made) => (kv.set(key, String(made.id)), made))
           .finally(() => opening.delete(key));
         opening.set(key, making);
@@ -223,19 +226,22 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
       const m = channelOf(module);
       const { live, finished } = await ownerCards();
       db.prepare(`DELETE FROM channel_tokens WHERE card NOT IN (SELECT value FROM json_each(?))`).run(JSON.stringify(live.map((a) => a.id)));
-      const shown = (a: (typeof live)[number], tokens?: { approve: string; reject: string }) => ({ id: a.id, identifier: a.identifier, kind: a.action, tier: a.tier, digest: a.digest, sentence: a.sentence, changes: a.changes, reads: a.reads, cost: a.cost,
+      const ctxs = new Map<string, Awaited<ReturnType<typeof context>>>();
+      const shown = (a: ReturnType<typeof view>, tokens?: { approve: string; reject: string }) => ({ ...ctxs.get(a.id), id: a.id, identifier: a.identifier, kind: a.action, tier: a.tier, digest: a.digest, sentence: a.sentence, changes: a.changes, reads: a.reads, cost: a.cost,
         ...(a.target ? { target: a.target } : {}), details: a.details, requestedBy: a.requestedBy, replaced: Boolean(a.replaced), ...(a.reason ? { reason: a.reason } : {}), ...(a.review ? { review: a.review } : {}), ...(tokens ? { tokens } : {}) });
       if (card !== undefined) {
         // By its id, whatever its age (the list holds the newest 200).
         const r = KERNEL_ID.test(card) ? records.detail(card) : undefined;
         if (!r || r.state !== "owner") throw fail(404, "not_found", "that card no longer waits for the owner");
         const a = view(r);
+        ctxs.set(a.id, await context(r));
         db.prepare("DELETE FROM channel_tokens WHERE card = ? AND channel = ?").run(a.id, module);
         // A card the channel's decide setting withholds gets no tokens (it shows it as a link).
         return { cards: [shown(a, decides(m, { kind: a.action }) ? mint(a.id, a.digest, module, String(a.action ?? "")) : undefined)] };
       }
       // Owner cards that ended without running (rejected anywhere, replaced or expired): a channel edits the message it sent for them.
       const ended = records.list(["rejected", "stale", "cancelled"], 50, { reviewed: true, light: true }).filter((r) => r.tier === 2).map((r) => ({ id: r.id, identifier: r.identifier ?? r.task, state: r.state }));
+      for (const [id, c] of await Promise.all(live.map(async (a) => [a.id, await context(a.rec)] as const))) ctxs.set(id, c);
       return { cards: live.map((a) => shown(a)), finished: finished.map((a) => ({ id: a.id, identifier: a.identifier, state: a.state, outcome: a.outcome ?? null, outcomeText: a.outcomeText ?? null, sentence: a.sentence })), ended };
     },
 
@@ -257,6 +263,9 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
         return [{ kind: "decision" as const, text: `Approval needed · ${identifier}: ${sentence}\nDecide it: ${url(r.id)}`, dedupe_key: `card:${r.id}:${r.digest}`, card: { id: r.id, identifier, sentence, url: url(r.id) } }];
       });
     },
+
+    /** A card waiting on the owner with its task's title, what was asked and why it is his. */
+    context,
 
     /** Whether a card still waits for the owner. */
     pending: (id: string) => KERNEL_ID.test(id) && records.get(id)?.state === "owner",

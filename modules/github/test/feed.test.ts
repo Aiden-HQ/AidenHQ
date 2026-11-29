@@ -12,7 +12,7 @@ const R = "acme/app";
 const A = "a".repeat(40), B = "b".repeat(40), C = "c".repeat(40), T = "f".repeat(40);
 const pr = (n: number, head: string, title = `PR ${n}`) => ({ number: n, title, body: "body", draft: false, user: { login: "dev" }, author_association: "MEMBER", created_at: "2026-11-24T10:00:00Z", html_url: `https://github.com/${R}/pull/${n}`, labels: [], head: { sha: head, ref: `b${n}`, repo: { full_name: R } }, base: { sha: T, ref: "main" } });
 
-function rig() {
+function rig(extra: Record<string, unknown> = {}) {
   let t = Date.parse("2026-11-24T12:00:00Z");
   const world: { prs: any[]; closed: Record<number, any>; runs: Record<string, any[]>; comments: any[]; issues: any[] } = { prs: [pr(1, A)], closed: {}, runs: {}, comments: [], issues: [] };
   const calls: string[] = [];
@@ -45,7 +45,7 @@ function rig() {
   const dir = mkdtempSync(join(tmpdir(), "feed-"));
   const seen: any[] = [];
   let connected = true;
-  const feed = createFeed({ gh: gh as any, cacheDir: dir, kernel, managed: async () => { if (!connected) throw new Error("GitHub isn't connected"); return [R]; }, kindOf: async () => "owner", member: async (_w: string, a: string) => a === "OWNER" || a === "MEMBER", hooks: [(e) => void seen.push(e)], now: () => t });
+  const feed = createFeed({ gh: gh as any, cacheDir: dir, kernel, managed: async () => { if (!connected) throw new Error("GitHub isn't connected"); return [R]; }, kindOf: async () => "owner", member: async (_w: string, a: string) => a === "OWNER" || a === "MEMBER", hooks: [(e) => void seen.push(e)], now: () => t, ...extra });
   return { feed, world, calls, sent, seen, dir, connect: (c: boolean) => void (connected = c), tick: (ms: number) => void (t += ms), kernel: (up: boolean) => void (kernelUp = up), at: () => new Date(t).toISOString() };
 }
 
@@ -135,4 +135,22 @@ test("an opened issue carries member from GitHub identity: an OWNER or MEMBER is
   await r.feed.send();
   const opened = r.sent.filter((e) => e.kind === "issues.opened");
   assert.deepEqual(opened.map((e) => e.data.member), [true, true, false]);
+});
+
+test("a rate-limit pause still records a health row that names the pause", async () => {
+  let limited = true;
+  const rows: string[] = [];
+  const r = rig({
+    gh: async () => { if (limited) throw Object.assign(new Error("GitHub rate limited"), { need: { cause: "rate_limited", until: new Date(Date.parse("2026-11-24T12:30:00Z")).toISOString() } }); return { status: 200, body: [] }; },
+    record: async (scope: string, fn: () => Promise<number>) => { try { await fn(); rows.push(`${scope}: ok`); } catch (e) { rows.push(`${scope}: ${(e as Error).message}`); } },
+  });
+  await r.feed.watch();
+  await r.feed.step(); // the failing pass sets the pause
+  r.tick(6 * 60_000);
+  await r.feed.step(); // paused: the health row is still written
+  r.tick(6 * 60_000);
+  await r.feed.step();
+  assert.ok(rows.length >= 2 && rows.every((x) => /rate limited|paused for GitHub's rate limit until/.test(x)), rows.join("\n"));
+  assert.ok(rows.some((x) => /paused for GitHub's rate limit until 2026-11-24T12:30:00/.test(x)), rows.join("\n"));
+  limited = false;
 });

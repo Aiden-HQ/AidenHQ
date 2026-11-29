@@ -41,8 +41,9 @@ import { panelsOf } from "./sidebar";
 import { BottomBar, Palette, SubNav, TopNav, hrefOf, type NavView } from "./Shell";
 import { NOTE_TEXT, useTaskSearch } from "./search";
 import { BoardTabs, ConflictBanner, FilterChips, FilterSheet, SaveButton, useTaskBoard } from "./TaskTools";
+import { DelegatedSwitch, useDelegatedMode } from "./DelegatedBoard";
 import { TaskFilters, TaskKeys, TasksList } from "./Tasks";
-import { delegatedCount, delegatedOf, hintOf, mineCount, mineOf, type Buckets } from "./own-tasks";
+import { cardsOf, delegatedCount, delegatedOf, hintOf, mineCount, mineOf, type Buckets } from "./own-tasks";
 import { applyFilters, cardMatches, isEmpty } from "./filters";
 import { Banner } from "./ui";
 import { Icon } from "./ui/icons";
@@ -429,6 +430,7 @@ export function App() {
     tb.setTab("mine");
     tb.setFilters({ label: wait ? [wait] : [] });
   }, [show, !!board]);
+  const [delegatedMode, setDelegatedMode] = useDelegatedMode();
   const query = tb.filters.text ?? "";
   const setQuery = (text: string) => tb.setFilters((f) => ({ ...f, text }));
   // The search field's answer (search.ts): the hits every filter's text term reads, and the closed hits Done shows.
@@ -542,11 +544,13 @@ export function App() {
     const cur = itemsRef.current;
     const from = bucketOf(id);
     if (!cur || !from) return;
-    const card = cur[from].find((c) => c.id === id)!;
+    const found = cur[from].find((c) => c.id === id)!;
+    // A move by hand replaces the task's scheduled one (the board does it too).
+    const card = { ...found, scheduled: undefined };
     if (from !== to) {
       hold();
       setItems({ ...cur, [from]: cur[from].filter((c) => c.id !== id), [to]: position === "top" ? [card, ...cur[to]] : [...cur[to], card] });
-    }
+    } else if (found.scheduled) setItems({ ...cur, [to]: cur[to].map((c) => (c.id === id ? card : c)) });
     try {
       await api.move(id, to, position);
       if (from !== to) toast(`Moved to ${BUCKET_NAMES[to]}`);
@@ -954,6 +958,7 @@ export function App() {
             <span className="spacer" />
             {work && !tb.view && <SaveButton tb={tb} onSave={() => setSaveOpen((n) => n + 1)} />}
             {(mineTab || work) && <TaskKeys />}
+            {work && <DelegatedSwitch mode={delegatedMode} onChange={setDelegatedMode} />}
             {work && <AsOf board={board} stale={!!error} />}
             <div className={`search${found.busy ? " busy" : ""}`}>
               <input ref={searchRef} type="search" placeholder="Search tasks" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -989,6 +994,7 @@ export function App() {
         <header className="tt-tools phone">
           <div className="tt-row">
             <BoardTabs tb={tb} ready={!!session?.account} mobile saveSignal={saveOpen} counts={tabCounts} />
+            {work && <DelegatedSwitch mode={delegatedMode} onChange={setDelegatedMode} />}
             {work && <AsOf board={board} stale={!!error} />}
           </div>
           {(mineTab || work) && !tb.view ? (
@@ -1022,7 +1028,7 @@ export function App() {
 
       <ErrorBoundary resetKey={`${view}:${JSON.stringify(route)}`}>
       {view === "home" && page.kind === "welcome" && <Onboarding session={session} onSignIn={signInNeeded} />}
-      {view === "home" && page.kind !== "welcome" && <HomeView card={page.kind === "home" ? page.card : undefined} session={session} go={go} onSignIn={signInNeeded} toast={toast} mobile={mobile} timezone={board.timezone} front={route.kind === "home"} day={{ today: mine!.today, triage: mine!.triage.length, week: mine!.tomorrow.length + mine!.later.length, projects: board.projects, open: () => (tb.setTab("mine"), tb.setFilters({})) }} onDone={markDone} />}
+      {view === "home" && page.kind !== "welcome" && <HomeView card={page.kind === "home" ? page.card : undefined} session={session} go={go} onSignIn={signInNeeded} toast={toast} mobile={mobile} timezone={board.timezone} front={route.kind === "home"} day={{ today: mine!.today, triage: mine!.triage.length, week: cardsOf(mine!, "upcoming").length, projects: board.projects, open: () => (tb.setTab("mine"), tb.setFilters({})) }} onDone={markDone} />}
       {view === "team" && page.kind === "teammate" && <Suspense fallback={<PageLoading />}><TeammateView key={page.key} agentKey={page.key} chat={page.chat} text={page.text} crew={mates} faces={board.assignees} prefix={board.prefix} go={go} onSignIn={signInNeeded} toast={toast} mobile={mobile} /></Suspense>}
       {view === "team" && page.kind === "hire" && <Suspense fallback={<PageLoading />}><HireView key={page.setup ?? page.install ?? ""} setup={page.setup} install={page.install} chat={page.chat} owner={session?.account?.owner === true} onSignIn={signInNeeded} /></Suspense>}
       {view === "team" && page.kind !== "teammate" && page.kind !== "hire" && <Suspense fallback={<PageLoading />}><TeamView go={go} onSignIn={signInNeeded} /></Suspense>}
@@ -1047,6 +1053,7 @@ export function App() {
           mine={mineFound!}
           delegated={delegatedShown}
           narrowed={filtering || !!query.trim()}
+          mode={delegatedMode}
           mergeTargets={mergeTargets}
           onDone={markDone}
           onDismiss={dismissCard}

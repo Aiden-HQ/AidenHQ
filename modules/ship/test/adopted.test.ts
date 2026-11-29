@@ -421,3 +421,30 @@ test("a fork head with the same patches but a changed file mode is not the same 
   await pass.open("acme/app", main, pr(H3));
   assert.equal(state.get("acme/app", 9).hold?.kind, "stopped", "the script became executable");
 });
+
+test("a stacked landing whose report failed to post retries it while the new head is awaited", async () => {
+  const state = openState(join(mkdtempSync(join(tmpdir(), "adopted-")), "state.json"));
+  const H = "a".repeat(40), LANDED = "b".repeat(40);
+  // The retarget landed: the base is main and the head asked in is recorded (the PR is the same head until GitHub's async edit).
+  state.put({ repo: "acme/app", number: 12, generation: 1, trigger: { kind: "label", event: "e12", actor: "maria", at: "2026-11-24T09:00:00Z", head: H }, task: "T12", hold: null, stack: { number: 3, branch: "b3", landed: H } });
+  let fail = true;
+  const posted = [];
+  const pass = adoptedPass({
+    gh: async () => ({ status: 200, body: {} }), state, kernel: { call: async () => ({}) },
+    settings: () => PRESETS.cautious, paused: () => false, log() {},
+    decision: async () => ({ do: "wait", why: "CI is running" }),
+    effects: { comment: async (_r, _n, body) => { if (fail) throw new Error("502"); posted.push(body); return 8; }, askReview: async () => {}, verdict: async () => verdict() },
+  });
+  const pr = { number: 12, url: "https://github.com/acme/app/pull/12", headRefOid: H, baseRefName: "main", author: { __typename: "User", login: "dev" }, isCrossRepository: false, isDraft: false, labels: { nodes: [] }, assignees: { nodes: [] }, timelineItems: { nodes: [] } };
+  const main = { name: "main", rollup: { contexts: { nodes: [] } } };
+  // The landing's report failed on an earlier pass (left stale at this head while it is the awaited new head).
+  state.put({ ...state.get("acme/app", 12), reportStale: { head: H, facts: { kind: "active", text: "Bringing `main` into this branch: this PR now targets `main`. Checks run again on the new commit." } } });
+  await pass.open("acme/app", main, pr, new Set([12]));
+  assert.equal(posted.length, 0);
+  fail = false;
+  await pass.open("acme/app", main, pr, new Set([12]));
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /now targets `main`/);
+  assert.equal(state.get("acme/app", 12).reportStale, undefined);
+  assert.equal(state.get("acme/app", 12).report, 8);
+});

@@ -133,17 +133,19 @@ main() {
   git merge-base --is-ancestor "$product" origin/main || { echo "refusing: product $product is not on origin/main" >&2; exit 1; }
   # The kernel the instance runs: the pin, or its own fork of it (product_fork:) when that descends from the pin.
   product="$(kernelRun "$inst/instance.yaml" "$product")"
-  # Already applied: the last known good generation is this very pair, so there is nothing to do (--force applies it again,
-  # e.g. after a change only this host has: .env, a secret). Nothing is registered or touched.
+  # Already applied only when the last known good generation is this very pair AND this host is on its product: a failed
+  # apply or a rollback can leave the LKG pair naming something the host is not running, and the pin must apply then
+  # (--force still applies a pair again, e.g. after a change only this host has: .env, a secret).
+  local applied="${AIDENHQ_DATA_DIR:-$PWD/data}/applied-product"
+  local running; running="$(cat "$applied" 2>/dev/null || true)"
   local lkg; lkg="$(genLkg)"
-  if [ "$force" = 0 ] && [ -n "$lkg" ] && [ "$(genGet "$lkg" product)" = "$product" ] && [ "$(genGet "$lkg" instance)" = "$want" ]; then
+  if [ "$force" = 0 ] && [ -n "$lkg" ] && [ "$running" = "$product" ] && [ "$(genGet "$lkg" product)" = "$product" ] && [ "$(genGet "$lkg" instance)" = "$want" ]; then
     echo "already applied: generation $lkg (product ${product:0:12}, instance ${want:0:12})"
     echo "apply timing: total $(apply_secs "$apply_t0")s"
     return 0
   fi
   # `before` is the product this host last applied in full (a failed apply has moved HEAD without restarting anything, so
   # HEAD alone would hide the change from the retry); a re-exec (below) carries it over, since HEAD has already moved by then.
-  local applied="${AIDENHQ_DATA_DIR:-$PWD/data}/applied-product"
   local before; before="${AIDENHQ_APPLY_BEFORE:-$(cat "$applied" 2>/dev/null || git rev-parse HEAD)}"
   git cat-file -e "$before^{commit}" 2>/dev/null || before="$(git rev-parse HEAD)"
   # The previous product's default bundle: compile adds what the new one gained (scripts/compile.ts, once per host).

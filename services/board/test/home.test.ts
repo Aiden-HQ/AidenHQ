@@ -48,6 +48,7 @@ const pc = {
   company: async () => ({ issuePrefix: "WOR" }),
   openIssues: async () => [carded, asking, reply],
   closedSince: async () => [done],
+  issue: async (ref: string) => [carded, asking, reply].find((i) => i.id === ref || i.identifier === ref)!,
   comments: async () => [],
 } as unknown as Paperclip;
 const states = fakeStates([
@@ -72,7 +73,8 @@ const views = {
 } as unknown as ViewHost;
 
 describe("home", () => {
-  const app = createApp({ taskStates: states, paperclip: pc, store: new Store(":memory:"), records, views, log: pino({ level: "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }) });
+  const store = new Store(":memory:");
+  const app = createApp({ taskStates: states, paperclip: pc, store, records, views, log: pino({ level: "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }) });
   let port = 0;
   beforeAll(async () => {
     await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
@@ -152,6 +154,23 @@ describe("home", () => {
     await call("POST", "/api/home/snooze", { id: `${asking.id}:${first.needs[2].waitSince}`, on: false });
     expect((await call("GET", "/api/home")).needs.map((n: { id: string }) => n.id)).toEqual(["k-b2", "k-a1", asking.id, reply.id]);
   });
+  // Bug #2143: the task page's Snooze (api.schedule with `park`) parks the task in a scheduled move, which Home never reads, so a
+  // snoozed task stays in Needs you. Home's own snooze (home_snoozes, the control) hides it.
+  it("a task snoozed from its page (a parked scheduled move) leaves Needs you", async () => {
+    const ids = async () => (await call("GET", "/api/home")).needs.map((n: { id: string }) => n.id);
+    expect(await ids()).toContain(reply.id);
+    // Control: Home's own snooze hides it.
+    await call("POST", "/api/home/snooze", { id: reply.id, on: true });
+    expect(await ids()).not.toContain(reply.id);
+    await call("POST", "/api/home/snooze", { id: reply.id, on: false });
+    expect(await ids()).toContain(reply.id);
+    // The task page's Snooze: what App.tsx snoozeCard sends.
+    const date = new Date(Date.now() + 3 * 24 * H).toISOString().slice(0, 10);
+    await call("POST", `/api/issues/${reply.identifier}/schedule`, { date, bucket: "today", park: "backlog" });
+    expect(store.schedules().get(reply.id)?.date).toBe(date);
+    expect(await ids()).not.toContain(reply.id);
+  });
+
 });
 
 describe("aboutTask", () => {

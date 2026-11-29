@@ -8,7 +8,9 @@ export interface ReviewerDecl { contract: "reviewer@1"; url: string; auth: strin
 
 export interface Caller { agent: string; roles: string[]; task?: string; run?: string; job?: string; module?: string }
 export interface CardText { sentence: string; changes: string; reads: string; cost: string; tier: 0 | 1 | 2; panel: boolean;
-                            kind: string; digest: string; requester: string; task: string }
+                            kind: string; digest: string; requester: string; task: string;
+                            /** A card waiting on the owner: its task's title, what was asked (`from`: the owner's own request a delegated task belongs to) and why it is his (kernel/src/card-context.ts). */
+                            task_title?: string; asked?: { text: string; from?: string } | null; why?: string }
 
 // job dir (read-write for the engine), the task folder is the engine's working directory
 export interface JobSpec {     // <job dir>/job.json, written by the runner

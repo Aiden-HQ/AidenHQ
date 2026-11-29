@@ -16,6 +16,7 @@ import { KernelError } from "./aidenhq-sdk/kernel-client.js";
 import { fromAnswerCallback, fromTelegramCallback, type AnswerPress } from "./telegram.js";
 import { chatAgentOf, routeOwnerMessage, type AgentLite } from "./threads.js";
 import { markOwnerMessage } from "./send.js";
+import { makeTyping } from "./typing.js";
 
 export interface ChatConfig {
   telegramToken: string;
@@ -125,7 +126,8 @@ export function voiceFileId(update: unknown, ownerChatId: string): string | null
  * the owner, stamped as this channel's: a reply continues that agent's chat, @name starts a new chat with that agent,
  * anything else goes to Aiden's daily chat (the kernel finds or makes it). Throws on failure so the caller can retry.
  */
-export function makeChat(cfg: ChatConfig, store: Store, kernel: Pick<Kernel, "ownerMessage" | "read" | "stop">, log: Logger) {
+export function makeChat(cfg: ChatConfig, store: Store, kernel: Pick<Kernel, "ownerMessage" | "read" | "stop"> & Partial<Pick<Kernel, "taskState">>, log: Logger) {
+  const typing = kernel.taskState ? makeTyping({ token: cfg.telegramToken, chatId: () => cfg.telegramChatId, kernel: { taskState: kernel.taskState } }) : undefined;
   let company: string | undefined;
   const companyId = async (): Promise<string> => {
     if (company) return company;
@@ -140,22 +142,26 @@ export function makeChat(cfg: ChatConfig, store: Store, kernel: Pick<Kernel, "ow
   };
   const deliver = async (m: ChatMessage): Promise<void> => {
     const route = m.task ? ({ kind: "reply", issueId: m.task } as const) : m.source === "telegram" && !m.forward ? routeOwnerMessage(m.text, m.replyTo ? { chatId: cfg.telegramChatId, messageId: m.replyTo } : undefined, store, await agents()) : ({ kind: "aiden" } as const);
+    let task: string | undefined;
     const body = { sender: "owner", text: m.text, ...(m.voice ? { voice: true as const } : {}), ...(m.forward ? { forward: m.forward } : {}) };
     if (route.kind === "reply") {
       // The chat's recorded agent takes it back if nobody holds it now (the kernel reassigns only an unassigned chat).
       const issue = await kernel.read(`/api/issues/${encodeURIComponent(route.issueId)}`).catch(() => null);
       const agent = issue && !issue.assigneeAgentId ? chatAgentOf(issue.description) : undefined;
-      await kernel.ownerMessage({ ...body, task: route.issueId, ...(agent ? { agent } : {}) });
+      task = (await kernel.ownerMessage({ ...body, task: route.issueId, ...(agent ? { agent } : {}) })).task?.id ?? route.issueId;
     } else if (route.kind === "new") {
       const r = await kernel.ownerMessage({ ...body, agent: route.agentId, ...(route.note ? { note: route.note } : {}) });
       log.info({ issue: r.task?.identifier }, "new chat from the owner");
-    } else await kernel.ownerMessage(body);
+      task = r.task?.id;
+    } else task = (await kernel.ownerMessage(body)).task?.id;
     markOwnerMessage(store);
+    typing?.start(task);
   };
   /** Stop: cancels the runs of the chat a message belongs to. Returns what to tell the owner. */
   const stop = async (replyTo: string | undefined): Promise<string> => {
     const issueId = replyTo ? store.threadOf("telegram", cfg.telegramChatId, replyTo) : undefined;
     if (!issueId) return "Reply /stop to the message of the chat you want to stop.";
+    typing?.stop(issueId);
     const r = await kernel.stop(issueId);
     return r.stopped ? "Stopped." : "Nothing was running in that chat.";
   };

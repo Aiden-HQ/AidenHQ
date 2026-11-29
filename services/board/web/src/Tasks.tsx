@@ -3,10 +3,11 @@
 // Done, Later and Dismiss lie over a row on hover. J/K move, 1-3 plan, X dismisses, Enter opens. The drawer reads the task
 // (`GET /api/issues/<id>`) and writes through the same calls the rest of the board uses; its comment box is the one way to write.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { MergeMenu, Popover } from "./components";
+import { DateForm, MergeMenu, Popover } from "./components";
 import { api } from "./api";
+import { DelegatedColumns, type DelegatedMode } from "./DelegatedBoard";
 import { Markdown } from "./markdown";
-import { DELEGATED, NEW_ROWS, SECTIONS, SOURCES, nextWeekOf, progressOf, sourceOf, upcomingGroups, waitingOf, type Buckets, type DelegatedGroup, type Section } from "./own-tasks";
+import { DELEGATED, NEW_ROWS, SECTIONS, cardsOf, SOURCES, nextWeekOf, progressOf, sourceOf, upcomingGroups, waitingOf, type Buckets, type DelegatedGroup, type Section } from "./own-tasks";
 import type { Assignee, Board, Bucket, Card, CommentView, Filters, IssueView, Milestone, WorkCard } from "./types";
 import { Button, Kbd, Monogram, RowDrawer, DigestRow, buttonClass, safeHref } from "./ui";
 import type { DigestItem } from "./ui/DigestList";
@@ -23,6 +24,8 @@ export interface TasksProps {
   delegated: Record<DelegatedGroup, WorkCard[]>;
   /** A filter or search is on: New shows every match. */
   narrowed: boolean;
+  /** Delegated's layout. */
+  mode: DelegatedMode;
   mergeTargets: Card[];
   onDone: (c: Card) => void;
   onDismiss: (c: Card) => void;
@@ -84,7 +87,7 @@ function blocksOf(p: TasksProps, open: Set<string>): Block[] {
   }
   const tag = (id: Section, glyph: Glyph) => (card: Card): Item => ({ card, glyph, group: id, mine: true });
   const closed = p.closed ?? [];
-  const of = (id: Section) => SECTIONS.find((s) => s.id === id)!.buckets.flatMap((b) => p.mine[b]);
+  const of = (id: Section) => cardsOf(p.mine, id);
   const news = of("new");
   return [
     { id: "new", name: "New", glyph: "new", edge: EDGE.new, count: news.length, note: <><span className="tk-tag">Triage</span><span className="tk-note">filed by agents and Intake</span></>, groups: [{ items: news.map(tag("new", "new")) }], limit: NEW_ROWS, cap: cap("new", NEW_ROWS) },
@@ -107,9 +110,10 @@ function timeOf(it: Item): string {
   return new Date(c.activityAt).toDateString() === new Date().toDateString() ? clock(c.activityAt) : ago(c.activityAt);
 }
 
-/** Later's three places: Tomorrow, Next week and Someday. */
+/** Later's places: Tomorrow, Next week, Someday, or any day from the date form. */
 function LaterMenu({ timezone, tomorrow, onTomorrow, onWeek, onSomeday, size }: { timezone: string; /** The date the Tomorrow bucket rolls into Today (the next workday). */ tomorrow: string; onTomorrow: () => void; onWeek: (date: string) => void; onSomeday: () => void; size?: "sm" }) {
   const [open, setOpen] = useState(false);
+  const [picking, setPicking] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const today = todayIn(timezone);
   const week = nextWeekOf(today);
@@ -117,7 +121,7 @@ function LaterMenu({ timezone, tomorrow, onTomorrow, onWeek, onSomeday, size }: 
   const pick = (f: () => void) => () => (setOpen(false), f());
   return (
     <div className={`menu-wrap${open ? " open" : ""}`}>
-      <button ref={ref} type="button" className={buttonClass(undefined, size)} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button ref={ref} type="button" className={buttonClass(undefined, size)} aria-haspopup="menu" aria-expanded={open} onClick={() => (setOpen(!open), setPicking(false))}>
         Later <Icon name="chevron" size={12} />
       </button>
       {open && (
@@ -125,6 +129,7 @@ function LaterMenu({ timezone, tomorrow, onTomorrow, onWeek, onSomeday, size }: 
           <button role="menuitem" onClick={pick(onTomorrow)}><span>Tomorrow</span><span className="menu-hint">{hint(tomorrow)}</span></button>
           <button role="menuitem" onClick={pick(() => onWeek(week))}><span>Next week</span><span className="menu-hint">{hint(week)}</span></button>
           <button role="menuitem" onClick={pick(onSomeday)}><span>Someday</span></button>
+          {picking ? <DateForm today={today} action="Move" primary onPick={(d) => (setOpen(false), onWeek(d))} /> : <button role="menuitem" onClick={() => setPicking(true)}><span>Pick a date…</span></button>}
         </Popover>
       )}
     </div>
@@ -140,7 +145,8 @@ export function TasksList(p: TasksProps) {
   const [open, setOpen] = useState<string | null>(null);
   const blocks = useMemo(() => blocksOf(p, expanded), [p.tab, p.mine, p.delegated, p.closed, p.moreDone, p.narrowed, p.board.rollsOn, expanded]);
   // Every row on screen in order: what J and K walk and the drawer steps through.
-  const rows = useMemo(() => blocks.flatMap((b) => (collapsed.has(b.id) ? [] : b.groups.flatMap((g) => g.items)).slice(0, b.cap ?? Infinity)), [blocks, collapsed]);
+  const asBoard = p.tab === "work" && p.mode === "board";
+  const rows = useMemo(() => blocks.flatMap((b) => (collapsed.has(b.id) && !asBoard ? [] : b.groups.flatMap((g) => g.items)).slice(0, b.cap ?? Infinity)), [blocks, collapsed, asBoard]);
   const cardOf = (id: string | null) => rows.find((r) => r.card.id === id);
   const openItem = cardOf(open);
   // A row that leaves (done, moved) closes its drawer.
@@ -159,7 +165,7 @@ export function TasksList(p: TasksProps) {
       const row = document.querySelector(`[data-row="${CSS.escape(next.card.id)}"]`);
       row?.scrollIntoView({ block: "nearest" });
       // Focus follows the pick, so Enter and the action keys act on the row that is highlighted.
-      if (!open) row?.querySelector<HTMLElement>(".ui-digest-open")?.focus({ preventScroll: true });
+      if (!open) row?.querySelector<HTMLElement>(".ui-digest-open, .aw-title")?.focus({ preventScroll: true });
     });
   }, [rows, at, open]);
 
@@ -234,6 +240,42 @@ export function TasksList(p: TasksProps) {
 
   if (!total && p.tab === "work" && !p.narrowed) return <div className="tk-empty"><b>Nothing is delegated yet.</b><span>Ask Aiden to take a task and it shows up here.</span></div>;
 
+  const drawer = (
+      openItem && (
+        <TaskDrawer
+          key={openItem.card.id}
+          item={openItem}
+          board={board}
+          mergeTargets={p.mergeTargets}
+          onClose={() => setOpen(null)}
+          onDone={phone(() => p.onDone(openItem.card))}
+          onDismiss={phone(() => p.onDismiss(openItem.card))}
+          onMove={(b) => phone(() => p.onMove(openItem.card, b))()}
+          onSnooze={(d) => phone(() => p.onSnooze(openItem.card, d))()}
+          onMerge={(into) => phone(() => p.onMerge(openItem.card, into))()}
+          onChanged={p.onChanged}
+          toast={p.toast}
+        />
+      )
+  );
+  if (asBoard)
+    return (
+      <main className="tk tk-board" aria-label="Delegated">
+        <DelegatedColumns
+          columns={blocks.map((b) => ({ id: b.id as DelegatedGroup, name: b.name, cards: b.groups[0]!.items.map((it) => it.card as WorkCard) }))}
+          board={board}
+          at={at}
+          narrowed={p.narrowed}
+          expanded={expanded}
+          onFlip={flip}
+          onOpen={(c) => (setAt(c.id), setOpen(c.id))}
+          limit={DELEGATED_ROWS}
+          moreDone={p.moreDone}
+        />
+        {drawer}
+      </main>
+    );
+
   return (
     <main className="tk" aria-label={p.tab === "mine" ? "Mine" : "Delegated"}>
       <div className="tk-card">
@@ -268,22 +310,7 @@ export function TasksList(p: TasksProps) {
           </section>
         ))}
       </div>
-      {openItem && (
-        <TaskDrawer
-          key={openItem.card.id}
-          item={openItem}
-          board={board}
-          mergeTargets={p.mergeTargets}
-          onClose={() => setOpen(null)}
-          onDone={phone(() => p.onDone(openItem.card))}
-          onDismiss={phone(() => p.onDismiss(openItem.card))}
-          onMove={(b) => phone(() => p.onMove(openItem.card, b))()}
-          onSnooze={(d) => phone(() => p.onSnooze(openItem.card, d))()}
-          onMerge={(into) => phone(() => p.onMerge(openItem.card, into))()}
-          onChanged={p.onChanged}
-          toast={p.toast}
-        />
-      )}
+      {drawer}
     </main>
   );
 }
@@ -371,9 +398,7 @@ function TaskDrawer({ item, board, mergeTargets, onClose, onDone, onDismiss, onM
         {item.mine && (
           <div className="tk-acts">
             <Button variant="primary" onClick={onDone}><Icon name="check" size={14} /> Done</Button>
-            <Button onClick={() => onMove("tomorrow")}>Tomorrow</Button>
-            <Button onClick={() => onSnooze(nextWeekOf(todayIn(board.timezone)))}>Next week</Button>
-            <Button onClick={() => onMove("backlog")}>Someday</Button>
+            <LaterMenu timezone={board.timezone} tomorrow={board.rollsOn} onTomorrow={() => onMove("tomorrow")} onWeek={onSnooze} onSomeday={() => onMove("backlog")} />
             <MergeMenu card={card} targets={mergeTargets} onPick={onMerge} label="Merge…" />
             <span className="tk-grow" />
             <Button onClick={onDismiss}>Dismiss</Button>
