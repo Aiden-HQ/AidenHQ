@@ -2704,16 +2704,18 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           if (before) posted = before === "-" ? undefined : { id: before };
           else {
             // A retry after a lost answer (a timeout after Paperclip committed): look for the comment it made before posting a
-            // second. When the read itself can't answer, refuse and let the client retry rather than risk a duplicate.
+            // second. The marker is kept until the send is confirmed (never expires), so a much later retry still finds the comment;
+            // and a read that itself fails refuses, while a read that answers "no comment" means the first attempt didn't commit.
             const since = tryingKey ? store.meta(tryingKey) : undefined;
-            if (since && Date.now() - Date.parse(since) > 10 * 60_000) {
-              store.delMeta(tryingKey!);
-            } else if (since && toPost) {
-              const there = await pc.comments(issue.id).then((cs) => cs.find((c) => c.authorType === "user" && c.body.trim() === toPost.trim() && Date.parse(c.createdAt) >= Date.parse(since)), () => undefined);
-              if (there === undefined) throw new HttpError(503, "the board couldn't confirm whether that message was stored: send it again");
-              if (there) {
-                posted = { id: there.id };
-                store.setMeta(sentKey!, there.id);
+            if (since && toPost) {
+              const found = await pc.comments(issue.id).then(
+                (cs) => ({ ok: true as const, at: cs.find((c) => c.authorType === "user" && c.body.trim() === toPost.trim() && Date.parse(c.createdAt) >= Date.parse(since)) }),
+                () => ({ ok: false as const }),
+              );
+              if (!found.ok) throw new HttpError(503, "the board couldn't confirm whether that message was stored: send it again");
+              if (found.at) {
+                posted = { id: found.at.id };
+                store.setMeta(sentKey!, found.at.id);
                 store.delMeta(tryingKey!);
               }
             }

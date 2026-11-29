@@ -234,6 +234,40 @@ describe("chat routes", () => {
       }
     });
 
+    it("a retry after an uncommitted send posts it, and a much later retry still finds the comment", async () => {
+      // Paperclip failed before committing: the read answers with no match, so the retry posts.
+      const store6 = new Store(":memory:");
+      const issue: Issue = { ...chat, id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", identifier: "WOR-24", status: "todo", assigneeAgentId: "cos", assigneeUserId: null, labels: [chatLabel] };
+      store6.setMeta(`trying:${issue.id}:s-5`, new Date(Date.now() - 30 * 60_000).toISOString()); // 30 minutes ago
+      let posts = 0;
+      const tpc = { ...pc, issue: async () => issue, children: async () => [], comments: async () => [], addComment: async () => (posts++, { id: "c7" }), updateIssue: async () => {} } as unknown as Paperclip;
+      const a = createApp({ taskStates: states, paperclip: tpc, store: store6, records, log: pino({ level: "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }) });
+      await new Promise<void>((r) => a.listen(0, "127.0.0.1", r));
+      const p = (a.address() as AddressInfo).port;
+      try {
+        expect((await postTo(p, "/api/issues/WOR-24/comments", { body: "hello", brief: true, send_id: "s-5" })).status).toBe(200);
+        expect(posts).toBe(1); // no committed comment: this is the post
+      } finally {
+        a.close();
+      }
+      // And a committed comment found 30 minutes later is adopted, not posted again.
+      const store7 = new Store(":memory:");
+      store7.setMeta(`trying:${issue.id}:s-6`, new Date(Date.now() - 30 * 60_000).toISOString());
+      const said = [{ id: "c8", body: "hello", authorType: "user", authorUserId: "me-1", createdAt: new Date(Date.now() - 29 * 60_000).toISOString() }];
+      let posts2 = 0;
+      const tpc2 = { ...pc, issue: async () => issue, children: async () => [], comments: async () => said, addComment: async () => (posts2++, { id: "c9" }), updateIssue: async () => {} } as unknown as Paperclip;
+      const b = createApp({ taskStates: states, paperclip: tpc2, store: store7, records, log: pino({ level: "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }) });
+      await new Promise<void>((r) => b.listen(0, "127.0.0.1", r));
+      const port = (b.address() as AddressInfo).port;
+      try {
+        expect((await postTo(port, "/api/issues/WOR-24/comments", { body: "hello", brief: true, send_id: "s-6" })).status).toBe(200);
+        expect(posts2).toBe(0);
+        expect(store7.meta(`sent:${issue.id}:s-6`)).toBe("c8");
+      } finally {
+        b.close();
+      }
+    });
+
     it("a retry whose confirmation read fails is refused, not posted a second time", async () => {
       const store5 = new Store(":memory:");
       const issue: Issue = { ...chat, id: "99999999-9999-9999-9999-999999999999", identifier: "WOR-23", status: "todo", assigneeAgentId: "cos", assigneeUserId: null, labels: [chatLabel] };

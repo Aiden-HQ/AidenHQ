@@ -31,3 +31,21 @@ describe("a chat send recovered after a reload", () => {
     void key;
   });
 });
+
+describe("a recovered send with an attachment", () => {
+  it("retries with the same body the first post used, attachment names included", async () => {
+    // The first attempt posted the words plus their attachment names; the page went away before the answer, so recovery stores that body.
+    const posted = "see the log\n\nAttached: `build.log`";
+    localStorage.setItem("draft:id-WOR-8:unsent", JSON.stringify({ "s-9": posted }));
+    const { el, sent } = await mountApp("#/team/chief-of-staff/c/WOR-8", (path, method) => {
+      if (path === "/api/chats/WOR-8") return answer({ ...chatOf("WOR-8") });
+      if (path === "/api/issues/WOR-8/comments" && method === "POST") return answer({ identifier: "WOR-8", message: "m1" });
+      return undefined;
+    });
+    await settle();
+    (el.querySelector(".pending.failed .link-btn") as HTMLElement).click();
+    await settle();
+    const call = sent.find((s) => s.path === "/api/issues/WOR-8/comments" && s.method === "POST");
+    expect(call?.body).toMatchObject({ body: posted, send_id: "s-9" });
+  });
+});

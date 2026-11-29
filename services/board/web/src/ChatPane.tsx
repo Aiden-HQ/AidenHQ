@@ -213,17 +213,15 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
     const q = chatQuery(refId);
     const sendId = String(id);
     const dk = chat ? draftKeyOf(chat.id) : undefined;
+    // The body that gets posted, computed before anything is awaited: a recovery stored before the page went away must carry the
+    // same words (with its attachment names) so the server's exact-body check recognises the post it may already have made.
+    const body = !text.trim() ? "" : files.length ? `${text.trimEnd()}\n\nAttached: ${files.map((f) => `\`${f.name.replace(/`/g, "")}\``).join(", ")}` : text;
     const settled = () => (liveSends.delete(sendId), dk && unsentEdit(dk, (m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== sendId))));
     const attempt = async () => {
       setOutbox(refId, (p) => p.map((x) => (x.id === id ? { ...x, state: "sending", error: undefined } : x)));
       try {
-        const names: string[] = [];
-        for (const f of files) {
-          await api.attach(refId, f);
-          names.push(f.name);
-        }
-        if (text.trim()) {
-          const body = names.length ? `${text.trimEnd()}\n\nAttached: ${names.map((n) => `\`${n.replace(/`/g, "")}\``).join(", ")}` : text;
+        for (const f of files) await api.attach(refId, f);
+        if (body) {
           const view = await api.comment(refId, body, answer, true, sendId);
           settled();
           // A message that went to another agent's chat never shows in this one: its placeholder has nothing to wait for.
@@ -240,7 +238,7 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
       await Promise.all([loadCached(q.key, q.fetch, false, true), reloadList()]).catch(() => {});
     };
     liveSends.add(sendId);
-    if (dk && text.trim()) unsentEdit(dk, (m) => ({ ...m, [sendId]: text }));
+    if (dk && body) unsentEdit(dk, (m) => ({ ...m, [sendId]: body }));
     setOutbox(refId, (p) => [...p, { id, sendId, text, files: files.map((f) => f.name), state: "sending", queued, retry: () => void inTurn(refId, attempt) }]);
     (stick.current = true), setAtEnd(true);
     void inTurn(refId, attempt);
