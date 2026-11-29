@@ -57,8 +57,9 @@ one who had to act (the owner for an answer, the other person for something owed
 Read the task again with `task_get` right before the close; one that changed meanwhile is decided afresh.
 
 Cancel with `task_cancel` and the link when the ask is gone: withdrawn by the person who asked, or past a deadline after
-which it no longer matters, as the source says. A duplicate is `task_cancel` with "Duplicate of <identifier>": keep the task
-with the fuller context, record the other's source on it first (`task_comment` with its link), then cancel the other.
+which it no longer matters, as the source says. A duplicate is `task_cancel` with `issue`, `duplicate_of: <identifier>`
+and the comment "Duplicate of <identifier>": keep the task with the fuller context; the cancel carries the duplicate's source
+markers onto it, so a later answer in that source still finds the survivor, then cancels the other.
 
 A task stays open when the evidence is partial, ambiguous or unreadable: a message that only says "on it", a removed pin
 with no answer, a read that failed. A task that is only old stays open too; the daily brief raises it to the owner.

@@ -693,3 +693,28 @@ test("the owner-task recheck rotates through the backlog and never offers a merg
   const next = await ownerRecheck({ kernel, kv, now: () => NOW + 60_000 });
   assert.equal(next.tasks[0].task, "WOR-7");
 });
+
+// A merged task's description joins the survivor verbatim (services/board/src/merge.ts), so a `PR:` line it carried must stay
+// context: only the survivor's own line can finish the survivor when that PR merges.
+test("the owner-task recheck never closes on a PR line a merged task left in the description", async () => {
+  const seg = (n: number) => `PR: https://github.com/acme/app/pull/${n}`;
+  const issues = [
+    { id: "8", identifier: "WOR-8", title: "Verify the rollout", status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", updatedAt: ago(100), description: `Verify the rollout\n\n## Merged from WOR-80: review the PR\n\nAsk\n\n${seg(8)}` },
+    { id: "9", identifier: "WOR-9", title: "Review the PR", status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", updatedAt: ago(100), description: `Ask\n\n${seg(9)}\n\n## Merged from WOR-90: other\n\n${seg(90)}` },
+  ];
+  const kernel = {
+    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? issues : issues.find((i) => p === `/api/issues/${i.id}`)),
+    call: async (_method, p, body) => {
+      if (p.startsWith("/v1/tasks/state")) return { tasks: issues.map((i) => ({ task: i.id })) };
+      if (p === "/v1/codehost/read") return { repository: { pullRequest: { state: "MERGED", mergedAt: ago(30) } } };
+      throw new Error(`unexpected ${p} ${body?.number}`);
+    },
+  };
+  const recheck = await ownerRecheck({ kernel, kv: kvOf(), now: () => NOW });
+  const merged = recheck.tasks.find((t) => t.task === "WOR-8")!;
+  assert.equal(merged.close, undefined, "a merged task's PR line is context, not the survivor's ask");
+  assert.deepEqual(merged.prs.map((p) => p.pr), ["https://github.com/acme/app/pull/8"], "its PR is still read as evidence");
+  const own = recheck.tasks.find((t) => t.task === "WOR-9")!;
+  assert.match(own.close, /pull\/9 merged/, "the survivor's own line before the merged section still closes the task");
+  assert.deepEqual(own.prs.map((p) => p.pr), ["https://github.com/acme/app/pull/9", "https://github.com/acme/app/pull/90"]);
+});

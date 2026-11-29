@@ -993,6 +993,8 @@ const NOT_ASKS = new Set(["report", "daily-brief", "chat", "settings-change", "r
 const PR_LINK = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/g;
 /** The `PR:` line an agent files on a task whose ask is to review, approve or merge that one PR (skill triage-slack): the merge finishes it. */
 const PR_LINE = /^PR:\s*https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/m;
+/** Where a task's description starts the text the board appended when the owner merged another task into it (`mergedDescription`). */
+const MERGED_SECTION = /(?:^|\n)## Merged from /;
 
 /**
  * The next slice of the owner's open tasks to recheck: each the owner holds (no agent on it), untouched for 48 hours, least
@@ -1046,9 +1048,11 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
   const deadline = Date.now() + RECHECK.prReadsMs;
   for (const i of picked) {
     const full = (await d.kernel.read(`/api/issues/${encodeURIComponent(i.id)}`).catch(() => i)) as IssueRow & { description?: string | null };
-    // The `PR:` line's PR first, then the other links: three PR reads a task at most.
-    const line = PR_LINE.exec(full.description ?? "");
-    const links = [...(line ? [line] : []), ...`${full.title ?? ""}\n${full.description ?? ""}`.matchAll(PR_LINK)];
+    // The `PR:` line's PR first, then the other links: three PR reads a task at most. Only the task's own description (before
+    // the first merged section) can be decisive: a merged task's `PR:` line is context, never this task's ask.
+    const description = full.description ?? "";
+    const line = PR_LINE.exec(description.split(MERGED_SECTION)[0]);
+    const links = [...(line ? [line] : []), ...`${full.title ?? ""}\n${description}`.matchAll(PR_LINK)];
     const refs = [...new Map(links.map((m) => [`${m[1]}/${m[2]}#${m[3]}`.toLowerCase(), m])).values()].slice(0, 3);
     const state = states?.find((s) => s.task === i.id);
     const reopened = state?.reopened_at;
