@@ -44,8 +44,8 @@ A message that only says "on it", a removed pin with no answer, or a read that f
 A duplicate you filed is `task_cancel` with "Duplicate of <identifier>". The close is the record: one call, no separate
 "answered" comment. The owner sees each close on Home with one-tap Reopen; a task they reopened closes again only on new evidence after the reopen.
 
-An owner task another agent filed closes the same way when your source shows it finished (an email reply answers what a
-Slack scan filed): close it yourself on that evidence. Its filer still owns the rest of it (placing it, recording sources).
+Any owner task closes the same way when your source shows it finished: one another agent filed (an email reply answers what a
+Slack scan filed) and one the owner made himself. Close it yourself on that evidence. Its filer still owns the rest of it (placing it, recording sources).
 
 ## Reports
 
@@ -56,10 +56,10 @@ also goes out through your asking section, never only in the report.
 
 ## The re-triage pass (Fleet Steward)
 
-On the "Owner tasks: re-triage" run, over every open task the owner holds that an agent filed (`task_list`: each row's
-`filed_by` names its filer, `user` for the owner's own, so skip those; then `task_comments` on each): close the ones whose
+On the "Owner tasks: re-triage" run, over every open task the owner holds (`task_list`: each row's
+`filed_by` names its filer, `user` for the owner's own; then `task_comments` on each): close the ones whose
 comments or source already cite delivery, an answer or a merge (the link
-is the evidence); cancel the later of two tasks for the same person and ask ("Duplicate of <identifier>"); place the rest
+is the evidence); cancel the later of two tasks for the same person and ask ("Duplicate of <identifier>"); place the rest an agent filed
 still in New by the rules above, with `later`/`backlog` for owner commitments with no near date ("Later: no date, nothing
 waiting"). List owner tasks whose next step an agent can prepare (research, a data pull, a draft) in one `task_create` for
 the chief of staff (`assignee: chief-of-staff`, marker `owner-triage:prep:<date>`). Then one `notify` (`kind: digest`,

@@ -71,9 +71,7 @@ routines:
     title: "Owner tasks: re-triage"
     agent: fleet-steward
     description: |
-      Today is {{date}}. Follow your owner-triage skill's re-triage pass over every open owner task an agent filed: close what
-      its evidence shows finished, cancel duplicates, place the rest, hand agent-doable prep to the chief of staff, then send
-      the one receipt. Then close this task with the counts.
+      Today is {{date}}. Follow your owner-triage skill's re-triage pass. Then close this task with the counts.
     concurrency: skip_if_active
   fleet-ops-digest:
     title: "Fleet Ops: daily digest"
