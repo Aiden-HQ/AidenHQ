@@ -67,7 +67,13 @@ export class Vault {
 
   read(rel: string): NoteSnapshot {
     const { abs, rel: normalized } = this.resolveRead(rel);
-    const st = statSync(abs);
+    let st: ReturnType<typeof statSync>;
+    try {
+      st = statSync(abs);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") throw new UserFacingError("Not found", "not_found");
+      throw err;
+    }
     if (!st.isFile()) throw new UserFacingError("Not a file", "not_found");
     if (st.size > MAX_NOTE_BYTES) throw new UserFacingError("Note too large", "too_large");
     const content = readFileSync(abs, "utf8");

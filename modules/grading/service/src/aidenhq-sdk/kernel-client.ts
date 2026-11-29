@@ -56,10 +56,11 @@ export type FactIn = { type: string; subject: string; version: string; at: strin
  */
 export function factEmitter(client: KernelClient, log: (msg: string, f?: Record<string, unknown>) => void, { everyMs = 5_000, max = 10_000 } = {}) {
   let queue: FactIn[] = [];
-  let busy = false;
-  async function flush() {
-    if (busy || !queue.length) return;
-    busy = true;
+  let inflight: Promise<void> | undefined;
+  // A flush while one runs joins it (its loop sends all that is queued), so a shutdown flush resolves only when the queue is sent.
+  const flush = () => (inflight ??= send().finally(() => { inflight = undefined; }));
+  async function send() {
+    if (!queue.length) return;
     try {
       while (queue.length) {
         const batch = queue.slice(0, 500);
@@ -77,7 +78,7 @@ export function factEmitter(client: KernelClient, log: (msg: string, f?: Record<
       }
     } catch (e) {
       log("facts: send failed, kept for the next flush", { queued: queue.length, error: String((e as Error).message).slice(0, 200) });
-    } finally { busy = false; }
+    }
   }
   const timer = setInterval(() => void flush(), everyMs);
   timer.unref?.();
