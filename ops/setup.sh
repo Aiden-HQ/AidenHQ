@@ -741,9 +741,20 @@ else set_env APPS_TS_HOSTNAME ""; set_env APPS_URL_BASE ""; fi
 # The mode, for compile: settings.exposure must match it, so an instance edit alone can't move the board's door.
 set_env AIDENHQ_EXPOSURE "$EXPOSURE"
 grep -q '^WORK_COMPANY_ID=.' "$ENVF" 2>/dev/null || set_env WORK_COMPANY_ID pending   # known after Paperclip's setup
-# The product repo (owner/name, from this checkout's origin when that is on GitHub; a mirror or other host means the upstream
-# product, which the warehouse module requires) and the instance repo applies land on.
-grep -q '^AIDENHQ_PRODUCT_REPO=.' "$ENVF" 2>/dev/null || set_env AIDENHQ_PRODUCT_REPO "$(ugit -C "$REPO" remote get-url origin | sed -nE 's#^([a-z+]+://)?([^@/]*@)?(ssh\.)?github\.com[:/]([0-9]+/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/*$#\5#p' | sed -E 's#\.git$##' | grep . || echo Aiden-HQ/AidenHQ)"
+# The product repo (owner/name) and the instance repo applies land on. The origin names it only when it is a github.com
+# URL; a mirror or archive checkout has a file path there, so the product this script ships from is the fallback. A fork
+# cloned with credentials in its URL (https://user:token@github.com/...) still names its own owner/name. SSH over 443
+# (ssh://git@ssh.github.com:443/owner/name) names it too: the port is the scheme's, not part of owner/name.
+if ! grep -q '^AIDENHQ_PRODUCT_REPO=.' "$ENVF" 2>/dev/null; then
+  origin="$(ugit -C "$REPO" remote get-url origin 2>/dev/null || true)"
+  origin="${origin%/}"; origin="${origin%.git}"
+  [[ "$origin" =~ ^([a-z+]+://)([^/@]+@)?([^/:]+):[0-9]+(/.*)$ ]] && origin="${BASH_REMATCH[1]}${BASH_REMATCH[2]}${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
+  if [[ "$origin" =~ ^(git@|https?://|ssh://|git://)([^/@]+@)?(ssh\.)?github\.com[/:]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
+    set_env AIDENHQ_PRODUCT_REPO "${BASH_REMATCH[4]}"
+  else
+    set_env AIDENHQ_PRODUCT_REPO Aiden-HQ/AidenHQ
+  fi
+fi
 grep -q '^AIDENHQ_INSTANCE_REPO=.' "$ENVF" 2>/dev/null || set_env AIDENHQ_INSTANCE_REPO local/aidenhq-instance
 # The job timeout, when given: a top-level `key: n` in config/runner.yaml (the kernel reads it at start).
 runner_set() { # key value

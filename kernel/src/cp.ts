@@ -284,14 +284,14 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, agent
     }
 
     /**
-     * The evidence close: an open task an agent made and handed to the owner is closed (`done` or `cancelled`) by any agent
+     * The evidence close: an open task the owner holds (one an agent made, or one the owner made himself) is closed (`done` or `cancelled`) by any agent
      * once its source shows it handled (owner, 2026-11-29: usually its filer, but an email agent may close what a Slack agent
-     * filed), with a comment; `done` cites its evidence (a link or a task identifier) and still passes the finish gate. A label is the only
-     * other change (`auto-closed`, which Home's Since reads). Never a task the owner made.
+     * filed, and any agent the owner's own task), with a comment; `done` cites its evidence (a link or a task identifier) and still passes the finish gate. A label is the only
+     * other change (`auto-closed`, which Home's Since reads).
      */
     async function evidenceClose(t: Issue, status: unknown, patch: Record<string, unknown>, comment: unknown): Promise<boolean> {
       if (status !== "done" && status !== "cancelled") return false;
-      if (!t.assigneeUserId || t.assigneeAgentId || !t.createdByAgentId || t.createdByUserId || ["done", "cancelled"].includes(String(t.status)) || isLogTask(t, logs)) return false;
+      if (!t.assigneeUserId || t.assigneeAgentId || ["done", "cancelled"].includes(String(t.status)) || isLogTask(t, logs)) return false;
       const beyond = Object.keys(patch).filter((k) => k !== "labelIds");
       if (beyond.length) throw fail(403, "forbidden", `closing the owner's task on evidence changes its status, comment and labels only; not ${beyond.join(", ")}`);
       if (typeof comment !== "string" || !comment.trim()) throw fail(400, "bad_request", `closing ${t.identifier ?? t.id} for the owner needs a comment saying why`);

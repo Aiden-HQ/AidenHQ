@@ -25,6 +25,47 @@ const person = [
   "GOOGLE_CLIENT_SECRET=gsecret-456",
 ];
 
+// A checkout of its own with a chosen origin: the product repo comes from the origin only when it is github.com.
+// A mirror or archive install has a local path there, and writing it as product_repo fails warehouse's required setting.
+const originPlan = (url: string) => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "../.."), repo = mkdtempSync(join(tmpdir(), "setup-origin-"));
+  for (const name of readdirSync(root)) if (![".env", ".git", "config"].includes(name)) symlinkSync(join(root, name), join(repo, name));
+  mkdirSync(join(repo, "config"));
+  writeFileSync(join(repo, "config", "exposure"), "local\n");
+  execFileSync("git", ["init", "--quiet"], { cwd: repo });
+  execFileSync("git", ["-c", "user.name=setup", "-c", "user.email=setup@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "checkout"], { cwd: repo });
+  execFileSync("git", ["remote", "add", "origin", url], { cwd: repo });
+  return dry(conf(person), "--checkout", repo, "--exposure", "local");
+};
+
+test("a non-GitHub origin falls back to the product this setup ships from", () => {
+  // A host that merely ends in github.com is not GitHub, and neither is an origin with an extra path segment.
+  for (const url of ["/srv/mirror/aidenhq-product.git", "file:///srv/mirror/git/repo.git", "https://evilgithub.com/o/n", "https://github.com/o/n/extra"]) {
+    const out = originPlan(url);
+    assert.ok(out.split("\n").includes("  + .env: AIDENHQ_PRODUCT_REPO=Aiden-HQ/AidenHQ"), `${url}\n${out}`);
+  }
+});
+
+test("a github.com origin names the product repo, over https and git@", () => {
+  const cases: Array<[string, string]> = [
+    ["git@github.com:some-org/some-repo.git", "some-org/some-repo"],
+    ["https://github.com/some-org/some-repo.git", "some-org/some-repo"],
+    ["https://github.com/some-org/some-repo/", "some-org/some-repo"],
+    ["ssh://git@github.com/some-org/some-repo.git", "some-org/some-repo"],
+    ["https://alice@github.com/some-org/some-repo.git", "some-org/some-repo"], // a fork cloned with credentials
+    ["https://x-access-token:abc@github.com/some-org/some-repo.git", "some-org/some-repo"],
+    // A port is the scheme's, never part of owner/name: SSH over 443 is the form a network that blocks 22 gives you.
+    ["ssh://git@github.com:22/some-org/some-repo.git", "some-org/some-repo"],
+    ["ssh://git@ssh.github.com:443/some-org/some-repo.git", "some-org/some-repo"],
+    ["git@ssh.github.com:some-org/some-repo.git", "some-org/some-repo"],
+    ["https://github.com:443/some-org/some-repo.git", "some-org/some-repo"],
+  ];
+  for (const [url, want] of cases) {
+    const out = originPlan(url);
+    assert.ok(out.split("\n").includes(`  + .env: AIDENHQ_PRODUCT_REPO=${want}`), `${url}\n${out}`);
+  }
+});
+
 test("dry run prints the plan and no secrets", () => {
   const out = dry(conf(person));
   for (const want of [
@@ -242,26 +283,3 @@ test("a rerun repairs the empty VAULT_FOLDERS the old installer wrote", () => {
   assert.ok(out.includes("+ .env: VAULT_FOLDERS=Meetings"), out);
 });
 // An unquoted value ends at ' #' as the shell ends it; a quoted one keeps the text. Either way the folder is the apply's.
-// The product repo is `owner/name` from a GitHub origin in every form git accepts for it, including SSH over 443
-// (`ssh://git@ssh.github.com:443/…`), which a pattern anchored on `github.com` alone turned into the upstream repo. Any
-// other origin (a local mirror path, another host) still means the upstream product, which the warehouse module requires.
-test("product_repo comes from a GitHub origin in any URL form, else the upstream", () => {
-  const src = readFileSync(setup, "utf8");
-  const line = src.split("\n").find((l) => l.includes("set_env AIDENHQ_PRODUCT_REPO"));
-  assert.ok(line, "the product-repo line is in ops/setup.sh");
-  const start = line!.indexOf('"$(ugit -C "$REPO" remote get-url origin | ') + '"$(ugit -C "$REPO" remote get-url origin | '.length;
-  const pipe = line!.slice(start, line!.lastIndexOf(')"'));
-  const resolve = (url: string) => execFileSync("bash", ["-c", `printf '%s' ${JSON.stringify(url)} | ${pipe}`], { encoding: "utf8" }).trim();
-  const cases: [string, string][] = [
-    ["git@github.com:owner/name.git", "owner/name"],
-    ["https://github.com/owner/name.git", "owner/name"],
-    ["https://github.com/owner/name", "owner/name"],
-    ["ssh://git@github.com/owner/name.git", "owner/name"],
-    ["ssh://git@github.com:22/owner/name.git", "owner/name"],
-    ["ssh://git@ssh.github.com:443/owner/name.git", "owner/name"],
-    ["git@ssh.github.com:owner/name.git", "owner/name"],
-    ["/srv/mirror/AidenHQ.git", "Aiden-HQ/AidenHQ"],
-    ["https://gitlab.com/owner/name.git", "Aiden-HQ/AidenHQ"],
-  ];
-  for (const [url, want] of cases) assert.equal(resolve(url), want, url);
-});

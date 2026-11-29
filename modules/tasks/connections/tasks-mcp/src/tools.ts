@@ -196,7 +196,7 @@ async function assigneeOf(i: Json) {
 
 /**
  * Who filed the task: the agent's key, `user` for the owner's own, null when neither. Trusted provenance for a re-triage
- * pass that may only close agent-filed tasks.
+ * pass (any owner task closes on evidence now; the filer is reported).
  */
 async function filerOf(i: Json): Promise<{ filed_by?: string; filed_by_name?: string }> {
   if (i.createdByAgentId && !i.createdByUserId) {
@@ -326,17 +326,19 @@ async function requireDelegated(issue: Json) {
 /** The role that settles stuck work on other agents' tasks (the Fleet Steward); the kernel enforces it (cp.ts SETTLE). */
 const SETTLE = "fleet-settle";
 /**
- * A task the caller holds: assigned to it, or one it delegated; any task for a fleet settler, and any owner task an agent
- * filed (the evidence close: the kernel bounds which, cp.ts evidenceClose).
+ * A task the caller holds: assigned to it, or one it delegated; any task for a fleet settler, and any task the owner holds
+ * (the evidence close: the kernel bounds which, cp.ts evidenceClose).
  */
 async function requireHeld(issue: Json) {
   const me = (await api("GET", "/api/agents/me")).id;
   const i = await api("GET", `/api/issues/${issueRef(issue)}`);
-  if (i.id !== CURRENT() && i.assigneeAgentId !== me && i.createdByAgentId !== me && !ownerFiled(i) && !grant().roles.includes(SETTLE)) throw new Error("Refused: that task is neither assigned to you nor one you delegated.");
+  if (i.id !== CURRENT() && i.assigneeAgentId !== me && i.createdByAgentId !== me && !ownerHeld(i) && !grant().roles.includes(SETTLE)) throw new Error("Refused: that task is neither assigned to you nor one you delegated.");
   return i;
 }
 /** An owner task an agent filed: the owner holds it and an agent made it (skill owner-triage closes these on evidence). */
 const ownerFiled = (i: Json) => Boolean(i.assigneeUserId && !i.assigneeAgentId && i.createdByAgentId && !i.createdByUserId);
+/** A task the owner holds, whoever made it, an agent or the owner himself: any agent closes it on cited evidence (cp.ts evidenceClose). */
+const ownerHeld = (i: Json) => Boolean(i.assigneeUserId && !i.assigneeAgentId);
 /** The label an agent's close of an owner task carries: Home's "Since you last looked" lists those closes. */
 const AUTO_CLOSED = "auto-closed";
 /** The task's labels plus `auto-closed`, as ids. */
@@ -2022,8 +2024,8 @@ const TOOLS: Record<string, Tool> = {
     },
   },
   task_finish: {
-    description: "Mark a task done, with a summary comment: the task this run is working on, another task assigned to you (a fleet settler: an agent-filed task waiting in review), or any owner task an agent filed once its source shows it finished (skill owner-triage): the comment cites the evidence (the link to the owner's reply, the delivery, the merged PR, or the task that supersedes it), and the close shows on the owner's Home with one-tap Reopen. Not your part of the owner's open task: it stays open for their replies, so finish it with `task_handoff` when it is this run's task; a different one named with `issue` takes a `task_comment` instead (a named handoff does not record the owner wait).",
-    inputSchema: { type: "object", properties: { issue: { type: "string", description: "a task assigned to you, or an agent-filed owner task (with its evidence); default: the current task" }, comment: { type: "string" } }, required: ["comment"], additionalProperties: false },
+    description: "Mark a task done, with a summary comment: the task this run is working on, another task assigned to you (a fleet settler: an agent-filed task waiting in review), or any owner task (one an agent filed, or the owner's own) once its source shows it finished (skill owner-triage): the comment cites the evidence (the link to the owner's reply, the delivery, the merged PR, or the task that supersedes it), and the close shows on the owner's Home with one-tap Reopen. Not your part of the owner's open task: it stays open for their replies, so finish it with `task_handoff` when it is this run's task; a different one named with `issue` takes a `task_comment` instead (a named handoff does not record the owner wait).",
+    inputSchema: { type: "object", properties: { issue: { type: "string", description: "a task assigned to you, or an owner task (with its evidence); default: the current task" }, comment: { type: "string" } }, required: ["comment"], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     run: async ({ issue, comment }: Args) => {
       const target = issue ?? CURRENT();
@@ -2033,7 +2035,7 @@ const TOOLS: Record<string, Tool> = {
       await closablePart(current);
       const leading = await postLeadingParts(target, comment);
       // An owner task an agent filed closes on its evidence, labelled so the owner's Home shows the close.
-      return brief(await patchIssue(target, { status: "done", comment: leading, ...(ownerFiled(current) ? { labelIds: await withAutoClosed(current) } : {}) }));
+      return brief(await patchIssue(target, { status: "done", comment: leading, ...(ownerHeld(current) ? { labelIds: await withAutoClosed(current) } : {}) }));
     },
   },
   task_block: {
@@ -2057,7 +2059,7 @@ const TOOLS: Record<string, Tool> = {
     },
   },
   task_cancel: {
-    description: "Cancel a task that is no longer needed, with a `comment` saying why: the current run's task, or with `issue` another task assigned to you or one you delegated (a fleet settler: an agent-filed task, stale or superseded); an agent-filed owner task that duplicates another says `Duplicate of <identifier>` (skill owner-triage). Only a task you filed, one assigned to you, an agent-filed owner task, or (a fleet settler) any agent-filed stale or superseded task can be cancelled: a task the owner created and holds themselves is not yours. Your part of the owner's open task stays open for their replies: finish it with task_handoff (once the owner closed their task, finish or cancel your part).",
+    description: "Cancel a task that is no longer needed, with a `comment` saying why: the current run's task, or with `issue` another task assigned to you or one you delegated (a fleet settler: an agent-filed task, stale or superseded); an owner task that duplicates another says `Duplicate of <identifier>` (skill owner-triage). Only a task you filed, one assigned to you, any owner task (with its evidence), or (a fleet settler) any agent-filed stale or superseded task can be cancelled. Your part of the owner's open task stays open for their replies: finish it with task_handoff (once the owner closed their task, finish or cancel your part).",
     inputSchema: { type: "object", properties: { issue: { type: "string", description: "a task you filed, one assigned to you, or (a fleet settler) any agent-filed stale or superseded task; default: the current task" }, comment: { type: "string" } }, required: ["comment"], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     run: async ({ issue, comment }: Args) => {
@@ -2066,7 +2068,7 @@ const TOOLS: Record<string, Tool> = {
       const t = issue ? await requireHeld(issue) : await api("GET", `/api/issues/${issueRef(CURRENT())}`);
       await closablePart(t);
       const leading = await postLeadingParts(target, comment);
-      return brief(await patchIssue(target, { status: "cancelled", comment: leading, ...(issue && ownerFiled(t) ? { labelIds: await withAutoClosed(t) } : {}) }));
+      return brief(await patchIssue(target, { status: "cancelled", comment: leading, ...(issue && ownerHeld(t) ? { labelIds: await withAutoClosed(t) } : {}) }));
     },
   },
 };

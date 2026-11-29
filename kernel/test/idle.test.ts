@@ -1248,7 +1248,7 @@ test("a wait naming a PR or its merge commit is due when a good generation carri
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: 0123456789ab (acme/product#12) is deployed (generation 7). You waited: the merge goes live"]);
 });
 
-test("the owner moving a task to todo makes its agent's own wait due; a wait on the owner's answer keeps waiting", async (t) => {
+test("the owner moving a task to todo makes its agent's wait due, a wait on the owner's answer included", async (t) => {
   const w = world(t);
   await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "retry later", until: new Date(w.now() + 24 * 60 * MIN).toISOString() });
   w.idle.reopened("t1");
@@ -1256,5 +1256,26 @@ test("the owner moving a task to todo makes its agent's own wait due; a wait on 
   w.add("work.waiting", "wait:t2", "t2", { reason: "owner_wait", note: "q", until: new Date(w.now() + 60 * MIN).toISOString() });
   w.wakes.open({ key: `wait:t2:${w.now() + 60 * MIN}:${w.now()}`, task: "t2", agent: AGENT, cause: "wait: q", at: w.now() + 60 * MIN });
   w.idle.reopened("t2");
-  assert.deepEqual(w.wakes.claim("dispatch"), []);
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => [r.task, r.cause]), [["t2", "wait: the owner moved this task to todo. You waited: q"]]);
+  assert.equal((w.db.prepare("SELECT count(*) AS n FROM facts WHERE type = 'work.resumed' AND subject = 'wait:t2'").get() as { n: number }).n, 1, "the explicit resume ends the answer wait in task state");
+});
+
+test("the owner moving a task to todo ends its answer wait even after dispatch claimed the wait's wake", async (t) => {
+  const w = world(t);
+  // An owner answer wait whose deadline arrived: dispatch claimed its wake (state claimed, no longer open) before the owner's move.
+  w.add("work.waiting", "wait:t2", "t2", { reason: "owner_wait", note: "q", question: "q", until: new Date(w.now() + 60 * MIN).toISOString() });
+  const key = `wait:t2:${w.now() + 60 * MIN}:${w.now()}`;
+  w.db.prepare("INSERT INTO wakes (key, task, agent, cause, at, until, state, claimed_by, claimed_at) VALUES (?, 't2', ?, 'wait: q', ?, ?, 'claimed', 'dispatch', ?)").run(key, AGENT, w.now(), w.now() + 60 * MIN, w.now());
+  assert.equal(w.row("t2").reason, "owner_wait", "waiting on the owner's answer before the move");
+  w.tick(MIN);
+  w.idle.reopened("t2");
+  assert.equal((w.db.prepare("SELECT count(*) AS n FROM facts WHERE type = 'work.resumed' AND subject = 'wait:t2'").get() as { n: number }).n, 1, "the explicit resume is recorded without an open wake to find");
+  assert.notEqual(w.row("t2").reason, "owner_wait", "the task no longer reads as waiting on the owner's answer");
+});
+
+test("the owner moving a task with no recorded wait to todo records no resume", async (t) => {
+  const w = world(t);
+  const before = (w.db.prepare("SELECT count(*) AS n FROM facts WHERE type IN ('work.waiting', 'work.resumed')").get() as { n: number }).n;
+  w.idle.reopened("t2");
+  assert.equal((w.db.prepare("SELECT count(*) AS n FROM facts WHERE type IN ('work.waiting', 'work.resumed')").get() as { n: number }).n, before, "nothing recorded for a task that was not waiting");
 });

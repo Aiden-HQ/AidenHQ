@@ -158,7 +158,7 @@ test("the fleet settler routes a routine run held by another agent, and is refus
   assert.match(r.json.error.message, /WOR-2 isn't yours to change: ask its assignee \(bo\) or the Fleet Steward to pass it on/);
 });
 
-test("a fleet settler closes an agent's part of the owner's task once the owner closed that task, and never the task itself", async (t) => {
+test("a fleet settler closes an agent's part of the owner's task once the owner closed that task, and the task itself only on evidence", async (t) => {
   const { h, act } = await setup(t);
   // The owner's task, and Bo's part of it the board made as the owner, parked on the owner's reply.
   const TASK = "10000000-0000-4000-8000-0000000000a1", PART = "10000000-0000-4000-8000-0000000000a2";
@@ -171,10 +171,12 @@ test("a fleet settler closes an agent's part of the owner's task once the owner 
   h.issues[TASK].status = "done";
   r = await act("settler", "PATCH", "/api/issues/WOR-22", { status: "cancelled", comment: "The owner closed WOR-21." });
   assert.deepEqual([r.status, h.issues[PART].status], [200, "cancelled"]);
-  // The owner's task itself is still never a settler's.
+  // The owner's task itself is no settler's to move, but any agent closes it on evidence (owner, 2026-11-29): no other change.
   h.issues[TASK].status = "in_progress";
+  r = await act("settler", "PATCH", "/api/issues/WOR-21", { status: "in_review", comment: "Stale." });
+  assert.deepEqual([r.status, h.issues[TASK].status], [403, "in_progress"]);
   r = await act("settler", "PATCH", "/api/issues/WOR-21", { status: "cancelled", comment: "Stale." });
-  assert.deepEqual([r.status, /it is the owner's own task/.test(r.json.error.message), h.issues[TASK].status], [403, true, "in_progress"]);
+  assert.deepEqual([r.status, h.issues[TASK].status], [200, "cancelled"]);
 });
 
 test("the chief of staff comments on any task of its company, heard by that task's agent, and nothing more", async (t) => {
@@ -222,7 +224,7 @@ test("a task's project: named by the agent, else its parent's, else that of the 
   assert.deepEqual(named, [["co", "Hiring"], ["co", "Infra"]]);
 });
 
-test("the evidence close: an owner task an agent filed is closed by any agent, citing evidence; never the owner's own", async (t) => {
+test("the evidence close: an owner task an agent filed is closed by any agent, citing evidence; so is one the owner made", async (t) => {
   const { h, act } = await setup(t);
   // Done needs cited evidence; with it, the maker closes the owner's task and labels it.
   let r = await act("ada", "PATCH", "/api/issues/WOR-9", { status: "done", comment: "Answered in Slack." });
@@ -234,10 +236,14 @@ test("the evidence close: an owner task an agent filed is closed by any agent, c
   // Any agent closes one another agent filed, on its evidence (owner, 2026-11-29): no filer-only boundary.
   r = await act("ada", "PATCH", "/api/issues/WOR-10", { status: "done", comment: "Delivered: https://example.com/d" });
   assert.deepEqual([r.status, h.issues[LOOP].status], [200, "done"]);
-  // A settler cancels a filed duplicate with a reason; the owner's own task is never closed this way.
+  // A settler cancels a filed duplicate with a reason.
   r = await act("settler", "PATCH", "/api/issues/WOR-5", { status: "cancelled", comment: "Duplicate of WOR-9." });
   assert.deepEqual([r.status, h.issues[HANDED].status], [200, "cancelled"]);
-  assert.equal((await act("settler", "PATCH", "/api/issues/WOR-6", { status: "done", comment: "Done: https://example.com" })).status, 403);
+  // A task the owner made and holds is closed the same way (owner, 2026-11-29); one an agent holds is not this path.
+  assert.equal((await act("ada", "PATCH", "/api/issues/WOR-6", { status: "done", comment: "Done: https://example.com" })).status, 403);
+  h.issues[MINE] = { ...h.issues[MINE], assigneeAgentId: null, assigneeUserId: "u-owner" };
+  r = await act("ada", "PATCH", "/api/issues/WOR-6", { status: "done", comment: "Done: https://example.com" });
+  assert.deepEqual([r.status, h.issues[MINE].status], [200, "done"]);
 });
 
 test("a source marker is appended by the task's filer, never by another agent", async (t) => {
