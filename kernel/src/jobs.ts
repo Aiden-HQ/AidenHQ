@@ -201,7 +201,7 @@ const DDL = `CREATE TABLE IF NOT EXISTS jobs (
   box TEXT, session TEXT, offset INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, exit INTEGER, final TEXT NOT NULL DEFAULT '',
   why TEXT NOT NULL DEFAULT '{}', usage TEXT, progress TEXT NOT NULL DEFAULT '{}', ended INTEGER, full_prompt TEXT, resumed INTEGER)`;
 
-export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => true, onBegin = () => true, beforeEnd = () => {} }: {
+export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => true, onBegin = () => "taken" as const, beforeEnd = () => {} }: {
   /** A run is over, before its job.ended fact reads the ledger: a metered job's hold settles (meter.ts end). */
   beforeEnd?: (id: string) => void;
   /** A metered job's budget (meter.ts: its hold with headroom), passed on to its engine; undefined for any other job. */
@@ -210,8 +210,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
    * turn already queued is held for. False: no room for its next turn, and the job stops. */
   onTurn?: (id: string, more?: boolean) => boolean;
   /** A session is asked a new turn (send, before the comment reaches its inbox): its hold, taken now in that turn's spend period
-   * (meter.ts begin). False: no room under the spend limits, and the comment is not taken. */
-  onBegin?: (id: string) => boolean;
+   * (meter.ts begin). `over`: the cap has no room, so the job stops; `wait`: a transient refusal, so the comment is not taken and
+   * the session lives for the next one. */
+  onBegin?: (id: string) => "taken" | "over" | "wait";
   /** Flow's fact log (facts.ts): job.started and job.ended. */
   facts?: Facts;
   /** An agent's key (grants), for the facts' actor. */
@@ -512,8 +513,11 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
           read();
           if (over || final !== undefined || exitStatus(exitFile) || !alive(pid)) return false;
           // The turn's hold is taken before its text reaches the inbox: an idle session holds nothing, and a message after
-          // midnight is reserved against that day, not the one its last idle turn used.
-          if (!onBegin(id)) { (cancelled = true), kill(); return false; }
+          // midnight is reserved against that day, not the one its last idle turn used. Only the cap stops the job; a transient
+          // refusal (calls in flight, the gateway not up) leaves the session alive and refuses this comment, so it can be resent.
+          const began = onBegin(id);
+          if (began === "over") { (cancelled = true), kill(); return false; }
+          if (began === "wait") return false;
           try {
             appendLine(join(jobDir, "inbox.jsonl"), { t: "comment", from, text });
             asked += 1;

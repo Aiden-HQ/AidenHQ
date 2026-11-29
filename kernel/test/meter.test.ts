@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createMeter, METERED_HOLD_USD, HEADROOM } from "../src/meter.ts";
 
 /** A meter over the holds a fake gateway keeps, with one session job row (its engine calls its vendor itself). */
-function rig({ room = 100 } = {}) {
+function rig({ room = 100, busy = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "meter-"));
   writeFileSync(join(dir, "engines.json"), JSON.stringify({ claude: { module: "engine-claude", dir: ".", bin: "bin/engine", kind: "claude" }, "codex-openrouter": { module: "engine-codex", dir: ".", bin: "bin/engine", kind: "codex-openrouter", gateway: true } }));
   const db = new DatabaseSync(":memory:");
@@ -18,8 +18,12 @@ function rig({ room = 100 } = {}) {
   db.prepare("INSERT INTO jobs (id, agent, task, state, profile, engine, authority, log) VALUES ('s1', 'ag', 't1', 'running', 'session', 'claude', ?, '')").run(JSON.stringify({ model: "sonnet" }));
   const holds = new Map<string, { usd: number; settled?: number }>();
   let n = 0, left = room, pauses: string[] = [];
+  // `busy`: another caller's calls in flight hold every last cent, which the gateway refuses with a 503 ("try again"), not the 402
+  // it answers at the cap itself: a turn asked for now must wait, not stop its session.
+  let inFlight = busy;
   const gateway = () => ({
     hold: (_w: unknown, usd: number) => {
+      if (inFlight) throw Object.assign(new Error("calls in flight hold the rest: try again"), { status: 503, type: "busy" });
       const bounded = Math.min(usd, left);
       if (bounded < 0.01) throw Object.assign(new Error("spend cap reached"), { status: 402, type: "cap" });
       left -= bounded;
@@ -38,13 +42,13 @@ function rig({ room = 100 } = {}) {
     db.prepare("UPDATE jobs SET usage = ? WHERE id = 's1'").run(JSON.stringify({ ...u, cost: (u.cost ?? 0) + usd, n: (u.n ?? 0) + 1, input: (u.input ?? 0) + 1 }));
   };
   const row = () => JSON.parse((db.prepare("SELECT hold FROM jobs WHERE id = 's1'").get() as { hold: string | null }).hold ?? "null");
-  return { meter, cost, row, holds: () => [...holds.values()], left: () => left, room: () => (left = room) };
+  return { meter, cost, row, holds: () => [...holds.values()], left: () => left, room: () => (left = room), busy: (v: boolean) => (inFlight = v) };
 }
 
 test("an idle session holds nothing: a turn's hold is taken at its start and settled at its result", () => {
   const r = rig();
   const full = METERED_HOLD_USD * HEADROOM;
-  assert.equal(r.meter.begin("s1"), true);
+  assert.equal(r.meter.begin("s1"), "taken");
   assert.equal(r.row()?.usd, full, "the new turn holds before it runs");
   r.cost(1);
   assert.equal(r.meter.turn("s1", false), true);
@@ -54,7 +58,7 @@ test("an idle session holds nothing: a turn's hold is taken at its start and set
 
 test("a queued turn holds at once for the next turn; a message after midnight is held in its own day", () => {
   const r = rig({ room: 12 });
-  assert.equal(r.meter.begin("s1"), true);
+  assert.equal(r.meter.begin("s1"), "taken");
   r.cost(1);
   assert.equal(r.meter.turn("s1", true), true, "a turn is already queued: it holds for it");
   assert.equal(r.row()?.usd, 11, "the next turn holds the rest of the day's room, not the whole hold");
@@ -65,8 +69,17 @@ test("a queued turn holds at once for the next turn; a message after midnight is
 
 test("no room for a new turn: begin refuses it, so the job stops rather than spending past the limit", () => {
   const r = rig({ room: 0.005 });
-  assert.equal(r.meter.begin("s1"), false);
+  assert.equal(r.meter.begin("s1"), "over");
   assert.equal(r.row(), null);
+});
+
+test("a transient hold (calls in flight) is a wait, not a stop: the session lives and the turn is asked again", () => {
+  const r = rig({ busy: true });
+  assert.equal(r.meter.begin("s1"), "wait", "only the cap itself stops the session");
+  assert.equal(r.row(), null, "nothing is held by a refused turn");
+  r.busy(false);
+  assert.equal(r.meter.begin("s1"), "taken", "the next ask holds once the in-flight call settles");
+  assert.ok((r.row()?.usd ?? 0) > 0);
 });
 
 test("a gateway engine's session is not metered here", () => {

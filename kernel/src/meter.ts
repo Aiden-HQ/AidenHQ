@@ -130,18 +130,21 @@ export function createMeter({ db, cfg, gateway, log, holdUsd = METERED_HOLD_USD 
     /**
      * A session is asked for a new turn (jobs.ts send, before the comment reaches its inbox): its hold, unless one already stands
      * for the turn under way, reserved now — in this turn's day and under this turn's budget, never left standing while it sat
-     * idle. False when the spend limits have no room for it: the job stops, as it does at admission.
+     * idle. `over`: the cap itself has no room, so the job stops, as it does at admission. `wait`: a transient hold refused it
+     * (calls in flight hold the rest, the gateway isn't up): the job lives and the comment simply waits, as it does for a busy run.
      */
-    begin(id: string): boolean {
+    begin(id: string): "taken" | "over" | "wait" {
       const r = row(id);
-      if (!r || r.profile !== "session" || r.hold || !metered(String(r.engine ?? ""))) return true;
+      if (!r || r.profile !== "session" || r.hold || !metered(String(r.engine ?? ""))) return "taken";
       const model = (() => { try { return String((JSON.parse(String(r.authority ?? "{}")) as { model?: unknown }).model ?? ""); } catch { return ""; } })();
       try {
         take(id, { runKey: `job:${id}`, agentId: String(r.agent ?? ""), runId: id, issueId: String(r.task ?? ""), perpetual: true }, model, usageOf(r));
-        return true;
+        return "taken";
       } catch (e) {
-        log("a session's next turn has no room under the spend limits: its job stops", { job: id, err: (e as Error).message });
-        return false;
+        // Only the cap itself (a 429 from take's 402) means the job should stop; a 503 is "for now" and settles on a retry.
+        const over = (e as { code?: string }).code === "over-cap";
+        log(over ? "a session's next turn has no room under the spend limits: its job stops" : "a session's next turn is held up for now: the comment waits", { job: id, err: (e as Error).message });
+        return over ? "over" : "wait";
       }
     },
     /**

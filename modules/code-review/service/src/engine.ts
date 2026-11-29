@@ -2581,9 +2581,12 @@ export function createEngine(d: EngineDeps) {
       if (b.options !== undefined && !(Array.isArray(b.options) && b.options.length <= 50 && b.options.every((o) => typeof o === "string"))) throw new RequestError("options lists catalog option ids");
       const { repo, tree } = await readTree(t.repo, t.commit);
       const { available, recommended } = detect(tree.paths, catalog(), "one_off");
+      // The default is the recommended set that can run here, the same rule catalogFor applies (2558): an option the active
+      // provider can't run is never the server's default either, so a no-options call and the board's ticks agree.
+      const fits = (o: Option) => !optionMisfit(o, p);
       // Sorted: the same set in another order is the same review (what is stored and what a duplicate is looked up by).
-      const ids = [...new Set((b.options as string[] | undefined) ?? recommended)].sort();
-      const unknown = ids.filter((id) => !available.some((o) => o.id === id) || optionMisfit(available.find((o) => o.id === id)!, p));
+      const ids = [...new Set((b.options as string[] | undefined) ?? available.filter((o) => recommended.includes(o.id) && fits(o)).map((o) => o.id))].sort();
+      const unknown = ids.filter((id) => !available.some((o) => o.id === id) || !fits(available.find((o) => o.id === id)!));
       if (unknown.length) throw new RequestError(`not offered for ${repo}: ${unknown.join(", ").slice(0, 300)} (code_review_catalog lists what its tree fits)`);
       if (!ids.length) throw new RequestError(`pick at least one option for ${repo}`);
       const picked = available.filter((o) => ids.includes(o.id));

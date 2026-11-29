@@ -471,4 +471,10 @@ test("a one-off review's options are fitted to the active provider: a plan greys
 
   // On OpenRouter a bare plan id is the misfit instead (the same validator, the other way round).
   await assert.rejects(or.engine.repoReview({ target: { repo: REPO }, options: ["sec.gitleaks"], combo: { model: "sonnet" } }), /combo is \{ model: an OpenRouter id/);
+
+  // No-options is the same default the board ticks (catalogFor): on a plan the option that can't run there is never picked, so
+  // the call neither throws nor starts the Claude Code skill — it runs the options that fit, exactly the catalog's list.
+  const dflt = await cl.engine.repoReview({ target: { repo: REPO } });
+  assert.ok(dflt.options.includes("sec.gitleaks"));
+  assert.ok(!dflt.options.includes("sec.cloudflare"), "a plan's default never includes the OpenRouter-only harness");
 });
