@@ -17,6 +17,7 @@ RUN ln -s bun /usr/local/bin/bunx && bunx --version | grep -qx 1.4.5
 RUN apt-get update && apt-get install -y --no-install-recommends \
       git jq ripgrep ffmpeg python3 python3-venv procps less file binutils sqlite3 \
       yq postgresql-client fd-find tree zip xz-utils \
+      python3-yaml python3-pil xxd shellcheck imagemagick \
       libkrb5-3 libgssapi-krb5-2 libkrb5support0 libk5crypto3 \
     && for p in libkrb5-3 libgssapi-krb5-2 libkrb5support0 libk5crypto3; do \
          v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 1.22.3-1 \
@@ -36,6 +37,15 @@ RUN case "$(dpkg --print-architecture)" in \
     && apt-get install -y --no-install-recommends /tmp/gh.deb && rm -f /tmp/gh.deb && rm -rf /var/lib/apt/lists/* \
     && /usr/bin/gh --version | grep -q 2.105.0
 COPY --chmod=755 git-credential-aidenhq gh /opt/aidenhq/bin/
+# The `aidenhq` commands of a kernel job (bin/aidenhq: calls to the kernel with the job's own token; each is refused by the kernel
+# unless the job's grants allow it, and alone it lists them): job logs, 2026-11: `aidenhq` missing in 49 runs. The CLI imports the box's one MCP
+# client beside its folder (../lib/tools.ts), which code mode's tool files import too; on PATH through the link (Node resolves it
+# to /opt/aidenhq/bin/aidenhq, so the import finds /opt/aidenhq/lib). `chromium` and `google-chrome` run the browser's pinned Chrome
+# (missing in 8 and 8 runs).
+COPY lib/tools.ts /opt/aidenhq/lib/tools.ts
+COPY --chmod=755 bin/aidenhq /opt/aidenhq/bin/aidenhq
+RUN ln -s /opt/aidenhq/bin/aidenhq /usr/local/bin/aidenhq \
+    && for c in chromium google-chrome; do printf '#!/bin/sh\nexec /opt/chrome/chrome "$@"\n' > /opt/aidenhq/bin/$c && chmod 755 /opt/aidenhq/bin/$c; done
 COPY gitconfig /etc/gitconfig
 # Installs a job makes itself land under its own HOME, with no root: uv 0.13.8 (checksummed) for Python tools and venvs, and the
 # package-age defaults as config files, so npm, pnpm, bun, uv and pip take only versions published 7+ days ago (Go modules
@@ -138,9 +148,11 @@ RUN cd /opt/aidenhq/app-starter && bun install --frozen-lockfile --ignore-script
 # kernel puts at the head of each job's prompt (kernel/src/boxes.ts): what is here and how to install the rest. Each command in
 # backticks (its first word) must exist, or the build fails. engineer, built FROM this, sets its own.
 ARG AIDENHQ_TOOLS="`gh` (GitHub CLI, signed in per call for the repos the code host reaches, reads and writes: `gh -R org/repo pr view 12 --comments`), \
-`git`, `jq`, `yq`, `rg`, `fdfind`, `psql`, `sqlite3`, `curl`, `ffmpeg`, `agent-browser`, `ui-review`, `node`, `bun`, `python3`, `uv`. \
+`aidenhq` (your kernel commands; alone it lists them), `git`, `jq`, `yq`, `rg`, `fdfind`, `psql`, `sqlite3`, `curl`, `ffmpeg`, `convert`, `shellcheck`, `xxd`, \
+`agent-browser`, `chromium`, `ui-review`, `node`, `bun`, `python3` (with yaml and PIL), `uv`. \
+Install a package's dependencies before running its tests or scripts (`bun install --frozen-lockfile --ignore-scripts` in that package, `npm ci` with a package-lock). \
 Install what else you need under your home folder (on PATH): `npm i -g`, `bun add -g`, `uv tool install` or a venv; \
-installs take only versions published 7+ days ago. No root: no apt or sudo."
+installs take only versions published 7+ days ago. No root, apt, sudo or Docker: server and container state comes from the server_manager and fleet_steward tools."
 LABEL aidenhq.tools="${AIDENHQ_TOOLS}"
 RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in $(printf '%s' "$AIDENHQ_TOOLS" | grep -o '`[^`]*`' | tr -d '`' | awk '{print $1}'); do \
       command -v "$c" >/dev/null || { echo "aidenhq.tools names $c, which isn't installed" >&2; exit 1; }; \

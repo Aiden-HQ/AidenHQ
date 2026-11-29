@@ -587,7 +587,7 @@ const gatewayServer = http.createServer(async (req, res) => {
       );
     }
     if ((req.method === "POST" && /^\/v1\/(writes|jobtools\/[a-z-]+|jobtools\/module\/[a-z0-9][a-z0-9-]{0,62}\/[a-z][a-z0-9-]{0,40})$/.test(req.url ?? "")) || (req.method === "GET" && /^\/v1\/writes\/[\w-]+$/.test(req.url ?? ""))) {
-      // A kernel job's `aidenhq` commands (images/engineer/bin/aidenhq): its writes and next-turn requests, and a module's job tools
+      // A kernel job's `aidenhq` commands (images/agent-base/bin/aidenhq): its writes and next-turn requests, and a module's job tools
       // (`ui-review login`), to the kernel as itself.
       const token = bearer(req);
       if (!liveBox(token)) return deny(401, "not a live computer");

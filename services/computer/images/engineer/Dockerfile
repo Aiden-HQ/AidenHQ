@@ -59,13 +59,7 @@ RUN cd /opt/gitleaks \
 # pnpm 10.34.9 (2026-10-25): its vendored tree carries tar 7.5.22 (GHSA-23hp-3jrh-7fpw fixed in 7.5.19), glob 10.5.0,
 # picomatch 4.0.7, brace-expansion 2.1.7, minimatch 9.0.9 and ip-address 10.7.4 (the 14 highs 10.20.0 had).
 RUN npm i -g pnpm@10.34.9 typescript@7.0.2 && npm cache clean --force
-# The `aidenhq` commands of a kernel job (bin/aidenhq: calls to the kernel with the job's own token), and the job's wrappers
-# first on its PATH (/opt/aidenhq/bin, beside agent-base's gh): a capped sleep and aidenhq-browse (screenshots of the app it builds).
-# The CLI imports the box's one MCP client beside its folder (../lib/tools.ts), which code mode's tool files import too; on PATH
-# through the link (Node resolves it to /opt/aidenhq/bin/aidenhq, so the import finds /opt/aidenhq/lib).
-COPY lib/tools.ts /opt/aidenhq/lib/tools.ts
-COPY --chmod=755 bin/aidenhq /opt/aidenhq/bin/aidenhq
-RUN ln -s /opt/aidenhq/bin/aidenhq /usr/local/bin/aidenhq
+# The job's wrappers first on its PATH (/opt/aidenhq/bin, beside agent-base's gh and `aidenhq`): a capped sleep and aidenhq-browse (screenshots of the app it builds).
 COPY --chmod=755 bin/sleep bin/aidenhq-browse /opt/aidenhq/bin/
 # An Engineer's review of its own change before it publishes: the code-review check's engine and brief (synced from modules/code-review/recipe by
 # scripts/sync-shared.ts), run as `node /opt/aidenhq/code-review/self-review.ts <base-branch> <branch>` (skill publish).
@@ -166,9 +160,9 @@ RUN set -eu; mkdir -p /opt/review/skills /opt/review/plugins; \
 ARG AIDENHQ_TOOLS="`gh` (GitHub CLI, signed in per call for the repos the code host reaches, reads and writes: `gh -R org/repo pr view 12 --comments`), \
 `aidenhq` (your kernel commands: clone, publish, ship and more; alone it lists them), `aidenhq-browse` (screenshots of the app you build), \
 scanners `gitleaks`, `govulncheck`, `ruff`, `vulture`, `squawk`, `scc`, `deepsec`, and `git`, `jq`, `yq`, `rg`, `fdfind`, `psql`, `sqlite3`, \
-`curl`, `node`, `bun`, `pnpm`, `python3`, `uv`, `go`, `cargo`, `make`. Install what else you need under your home folder (on PATH): \
+`curl`, `convert`, `shellcheck`, `xxd`, `chromium`, `node`, `bun`, `pnpm`, `python3` (with yaml and PIL), `uv`, `go`, `cargo`, `make`. Install a package's dependencies before running its tests or scripts (`bun install --frozen-lockfile --ignore-scripts` in that package, `npm ci` with a package-lock). Install what else you need under your home folder (on PATH): \
 `npm i -g`, `pnpm add -g`, `bun add -g`, `uv tool install` or a venv, `go install`; npm, pnpm, bun, uv and pip take only versions \
-published 7+ days ago (Go modules: the checksum database). No root: no apt or sudo."
+published 7+ days ago (Go modules: the checksum database). No root, apt, sudo or Docker: server and container state comes from the server_manager and fleet_steward tools."
 LABEL aidenhq.tools="${AIDENHQ_TOOLS}"
 RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in $(printf '%s' "$AIDENHQ_TOOLS" | grep -o '`[^`]*`' | tr -d '`' | awk '{print $1}'); do \
       command -v "$c" >/dev/null || { echo "aidenhq.tools names $c, which isn't installed" >&2; exit 1; }; \

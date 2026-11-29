@@ -395,7 +395,7 @@ export function jobEnvFile({ token, mcp, gatewayUrl, identity = {}, lease }: { t
   const env: Record<string, string> = {
     AIDENHQ_RUN_TOKEN: token,
     AIDENHQ_AGENT_NAME: clean(identity.agent), // the commit-msg hook's trailer names the agent
-    AIDENHQ_GATEWAY_URL: gatewayUrl, // the `aidenhq` commands (images/engineer/bin/aidenhq) and repo-checkout
+    AIDENHQ_GATEWAY_URL: gatewayUrl, // the `aidenhq` commands (images/agent-base/bin/aidenhq) and repo-checkout
     OPENROUTER_BASE_URL: `${gatewayUrl}/api/v1`, OPENROUTER_API_KEY: token, // the model route for `ui-review review` (the gateway meters and caps it)
     AIDENHQ_MCP_B64: Buffer.from(mcp ?? "").toString("base64"),
     HOME: home, AIDENHQ_TASK_WORKTREE: "/workspace", // the task folder, as on the host (its .aidenhq/out/ is attached)
