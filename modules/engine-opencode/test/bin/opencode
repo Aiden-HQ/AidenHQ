@@ -12,6 +12,9 @@ const busy = new Set();
 const streams = new Set();
 const send = (ev) => { for (const r of streams) r.write(`data: ${JSON.stringify(ev)}\n\n`); };
 log({ serve: args, env: { config: process.env.OPENCODE_CONFIG, dir: process.env.OPENCODE_CONFIG_DIR, data: process.env.XDG_DATA_HOME, pw: process.env.OPENCODE_SERVER_PASSWORD, token: process.env.AIDENHQ_RUN_TOKEN } });
+// FAKE_STATUS_HANG: bind the port and never answer GET /session/status (a server that started but hung on its first request).
+// FAKE_EXIT: never bind at all (a server that failed to start).
+if (process.env.FAKE_EXIT) process.exit(Number(process.env.FAKE_EXIT));
 createServer((req, res) => {
   let b = "";
   req.on("data", (d) => (b += d));
@@ -20,6 +23,7 @@ createServer((req, res) => {
     const json = (o, code = 200) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
     const m = req.url.match(/^\/session\/([^/]+)(?:\/(\w+))?$/);
     if (req.method === "GET" && req.url === "/event") { res.writeHead(200, { "content-type": "text/event-stream" }); res.write(`data: ${JSON.stringify({ type: "server.connected", properties: {} })}\n\n`); streams.add(res); return res.on("close", () => streams.delete(res)); }
+    if (req.method === "GET" && req.url === "/session/status" && process.env.FAKE_STATUS_HANG) return;   // bound, but never answered
     if (req.method === "GET" && req.url === "/session/status") return json(Object.fromEntries([...busy].map((s) => [s, { type: "busy" }])));
     if (req.method === "POST" && req.url === "/session") { const id = "ses_new"; known.add(id); log({ create: JSON.parse(b) }); return json({ id }); }
     if (m && req.method === "GET" && !m[2]) return known.has(m[1]) ? json({ id: m[1] }) : json({ name: "NotFoundError" }, 404);

@@ -1,5 +1,6 @@
 // opencode's own server (`opencode serve`) and the few routes the engine drives (1.19.6): basic auth, one process.
 import { spawn, type ChildProcess } from "node:child_process";
+import { connect } from "node:net";
 
 export interface Server {
   url: string;
@@ -12,13 +13,23 @@ export interface Server {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export async function serve(o: { bin?: string; port: number; password: string; env: NodeJS.ProcessEnv; cwd?: string; hostname?: string }): Promise<Server> {
+export async function serve(o: { bin?: string; port: number; password: string; env: NodeJS.ProcessEnv; cwd?: string; hostname?: string; readyMs?: number }): Promise<Server> {
   const url = `http://127.0.0.1:${o.port}`;
   const auth = `Basic ${Buffer.from(`opencode:${o.password}`).toString("base64")}`;
   const child = spawn(o.bin ?? "opencode", ["serve", "--hostname", o.hostname ?? "0.0.0.0", "--port", String(o.port)], { env: { ...o.env, OPENCODE_SERVER_PASSWORD: o.password }, cwd: o.cwd, stdio: ["ignore", "inherit", "inherit"] });
   let dead = false;
-  child.on("exit", () => (dead = true));
-  child.on("error", () => (dead = true));
+  // The child's own ending is kept for the startup timeout's error: `child.exitCode` alone cannot tell an exit code of null (a signal) from still running.
+  let ending = "";
+  child.on("exit", (code, signal) => { dead = true; ending = `exited (code ${code ?? "none"}, signal ${signal ?? "none"})`; });
+  child.on("error", (e) => { dead = true; ending = `failed (${e.message.replace(/\s+/g, " ")})`; });
+  // Does anything accept a TCP connection on the port right now? A bare 1 s probe, closed at once: the timeout error says whether the server bound at all.
+  const portOpen = () => new Promise<string>((resolve) => {
+    const socket = connect({ host: "127.0.0.1", port: o.port });
+    const done = (verdict: string) => { socket.destroy(); resolve(verdict); };
+    socket.setTimeout(1000, () => done("did not accept a TCP connection within 1 s"));
+    socket.once("connect", () => done("accepts a TCP connection"));
+    socket.once("error", (e) => done(`refuses a TCP connection (${(e as NodeJS.ErrnoException).code ?? e.message})`));
+  });
   let stopped = false;
   // Every call has a deadline: a request opencode accepts while it is still starting can go unanswered for good (seen live
   // on 1.19.6: the first /session/status never returned and the engine waited forever).
@@ -29,10 +40,20 @@ export async function serve(o: { bin?: string; port: number; password: string; e
     return text ? JSON.parse(text) : undefined;
   };
   // Ready once /session/status answers; each try gets 10 s (the first one also builds opencode's instance), all of them 2 minutes.
-  const until = Date.now() + 120_000;
+  const readyMs = o.readyMs ?? 120_000;
+  const until = Date.now() + readyMs;
   for (;;) {
     if (dead) throw new Error("opencode serve exited before it answered");
-    try { await call("GET", "/session/status", undefined, 10_000); break; } catch { if (Date.now() > until) throw new Error("opencode serve never answered"); await sleep(200); }
+    try { await call("GET", "/session/status", undefined, 10_000); break; } catch (e) {
+      if (Date.now() > until) {
+        // One line, with the evidence: the kernel's job log surfaces only the first line, and a retry needs to tell a server that never started from one that bound and hung.
+        const last = String((e as Error)?.message ?? e).replace(/\s+/g, " ");
+        const tcp = await portOpen();
+        child.kill("SIGKILL");   // a server that never came up is not left behind by the failed job
+        throw new Error(`opencode serve never answered within ${Math.round(readyMs / 1000)} s: last GET /session/status: ${last}; serve child ${dead ? ending || "not running" : `still running (pid ${child.pid})`}; 127.0.0.1:${o.port} ${tcp}`);
+      }
+      await sleep(200);
+    }
   }
   const events: Server["events"] = (onEvent) => {
     let connected!: () => void;
