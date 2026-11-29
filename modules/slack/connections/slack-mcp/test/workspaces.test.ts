@@ -20,6 +20,8 @@ const TEAMS: Record<string, { team_id: string; user_id: string; team: string; ur
   "xoxp-example": { team_id: "TEXAMPLE", user_id: "UE", team: "Example", url: "https://example.slack.com/" },
 };
 const bearer = (h: unknown) => String((h as Record<string, string> | undefined)?.authorization ?? "").replace(/^Bearer /, "");
+// What the fake MCP server was asked to call, in order: a refused call must never appear here.
+const vendorCalls: { token: string; name: string }[] = [];
 // The token a code exchange answers: the next sign-in lands in this workspace.
 let nextToken = "xoxp-example";
 const slackWeb = (async (url: string | URL, init?: RequestInit) => {
@@ -43,8 +45,12 @@ beforeAll(async () => {
     const token = bearer(req.headers);
     const server = new Server({ name: "vendor", version: "1" }, { capabilities: { tools: {} } });
     const schema = { type: "object" as const, properties: { query: { type: "string" }, channel_id: { type: "string" }, cursor: { type: "string" } } };
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: ["slack_search_public", "slack_read_channel"].map((name) => ({ name, inputSchema: schema, annotations: { readOnlyHint: true } })) }));
+    // The draft tool is served only to a token carrying chat:write (Example's here), as Slack lists it only for that scope.
+    const names = ["slack_search_public", "slack_read_channel", ...(token === "xoxp-example" ? ["slack_send_message_draft"] : [])];
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: names.map((name) => ({ name, inputSchema: schema, annotations: { readOnlyHint: true } })) }));
     server.setRequestHandler(CallToolRequestSchema, async (r) => {
+      vendorCalls.push({ token, name: r.params.name });
+      if (r.params.name === "slack_send_message_draft") return { content: [{ type: "text", text: JSON.stringify({ draft_by: TEAMS[token]?.team_id, args: r.params.arguments }) }] };
       if (r.params.name === "slack_read_channel") return { content: [{ type: "text", text: JSON.stringify({ read_by: TEAMS[token]?.team_id, args: r.params.arguments }) }] };
       if (token === "xoxp-example") return { isError: true, content: [{ type: "text", text: "search is unavailable" }] };
       return { content: [{ type: "text", text: JSON.stringify({ results: "1. #general: hello", pagination_info: "For the next page of results use cursor `PAGE2`\n" }) }] };
@@ -186,4 +192,45 @@ it("keeps a filed write's workspace fixed, resumes a cut page with the workspace
   // A workspace with no next page in that cursor says so, rather than sending a proxy cursor to Slack.
   const none = await w.call("slack_search_public", { query: "hello", workspace: "TEXAMPLE", cursor: merged }, false);
   expect(none.isError).toBe(true);
+});
+
+it("answers a write the sign-in's scopes don't serve with the scope to add, and never asks the vendor for it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "slack-ws-"));
+  const w = make(dir);
+  w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme", scope: "search:read.public" });
+  const before = vendorCalls.length;
+  const draft = await w.call("slack_send_message_draft", { channel_id: "C1", message: "hi", workspace: "TACME" }, false);
+  expect(draft.isError).toBe(true);
+  expect(draft.structuredContent).toMatchObject({ error: "needs_owner", need: { cause: "scope", scope: "chat:write", account: "TACME" } });
+  const detail = (draft.structuredContent as { need: { detail: string } }).need.detail;
+  expect(detail).toContain("chat:write");
+  expect(detail).toContain("User Token Scopes");
+  expect(detail).not.toContain("doesn't offer");
+  // The tool is absent from the session's tools/list, so the vendor's tools/call is never reached.
+  expect(vendorCalls.slice(before)).toEqual([]);
+});
+
+it("forwards a write the session advertises, even though the same name is missing elsewhere", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "slack-ws-"));
+  const w = make(dir);
+  w.file.put("TEXAMPLE", { team_id: "TEXAMPLE", client_id: "222.222", access_token: "xoxp-example", name: "Example", scope: "search:read.public,chat:write" });
+  const before = vendorCalls.length;
+  const draft = await w.call("slack_send_message_draft", { channel_id: "C1", message: "hi", workspace: "TEXAMPLE" }, false);
+  expect(draft.isError).toBeUndefined();
+  expect(JSON.parse((draft.content[0] as { text: string }).text).draft_by).toBe("TEXAMPLE");
+  expect(vendorCalls.slice(before)).toEqual([{ token: "xoxp-example", name: "slack_send_message_draft" }]);
+});
+
+it("refuses a write with no mapped scope by naming the missing capability, not the vendor's 'doesn't offer'", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "slack-ws-"));
+  const w = make(dir);
+  w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme", scope: "search:read.public,chat:write" });
+  const before = vendorCalls.length;
+  const refused = await w.call("slack_make_breakfast", { workspace: "TACME" }, false);
+  expect(refused.isError).toBe(true);
+  expect(refused.structuredContent).toBeUndefined();
+  const text = (refused.content[0] as { text: string }).text;
+  expect(text).not.toContain("doesn't offer");
+  expect(text).toContain("slack_make_breakfast");
+  expect(vendorCalls.slice(before)).toEqual([]);
 });
