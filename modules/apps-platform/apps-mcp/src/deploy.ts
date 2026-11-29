@@ -56,6 +56,8 @@ export const TEARDOWN_FAILED = "teardown failed: it may still be serving";
 export const STOPPED_UNCONFIRMED = "stopped: its identity could not be confirmed";
 
 export const NOTE = "code only was redeployed; volumes and data were not restored";
+/** Why a same-commit redeploy (redeploy) withholds the app's routes until it is recorded healthy. */
+export const ANONYMOUS_PENDING = "redeploying for the apps node's sign-in: its anonymous setting is unverified";
 
 export function createEngine(d: Deps) {
   const now = d.now ?? Date.now;
@@ -308,6 +310,28 @@ export function createEngine(d: Deps) {
     });
   }
 
+  /**
+   * The apps node's login flipped (loops.ts): the commit the app already runs, deployed again so its anonymous setting
+   * (AIDENHQ_ANONYMOUS) follows the node. Same commit and data, so no owner decision, stateful apps included. Under the lock it
+   * runs only when `sha` is what runs now (store.running), and a failure never applies another commit. The app's routes stay
+   * withheld from the start until this is recorded healthy: an unverified anonymous setting is never served.
+   */
+  async function redeploy(app: App, o: { sha: string; by: string }): Promise<Result> {
+    return exclusive(app, async () => {
+      const running = d.store.running(app.name);
+      if (!o.sha || running !== o.sha) throw new Error(`${app.name} runs ${running?.slice(0, 8) ?? "nothing"}, not ${o.sha.slice(0, 8)}`);
+      if (d.store.withhold(app.name, ANONYMOUS_PENDING)) await d.expose?.(app).catch(() => {});
+      const next = await apply(app, o.sha);
+      const checks = next.built ? await verify(app, next.ok, next.declared) : undefined;
+      if (next.ok && checks && failed(checks).length) Object.assign(next, { ok: false, err: summary(checks) });
+      const r: Result = { sha: next.sha, status: next.ok ? "healthy" : next.built ? "failed" : "build_failed", images: next.images, ...(checks ? { checks } : {}) };
+      // What is up now, in words generated here: a failed `up` may have left some of the old containers running.
+      const up = next.ok ? "" : `; containers: ${(await containers(app).catch(() => [])).map((c) => `${String(c.Service).replace(/[^\w.-]/g, "").slice(0, 30)} ${String(c.State).replace(/\W/g, "").slice(0, 15)}`).join(", ") || "none"}; routes withheld`;
+      await record(app, r, o.by, `same-commit redeploy; ${next.ok ? summary(checks!) : (next.err ?? "not healthy")}${up}`);
+      return r;
+    });
+  }
+
   /** Redeploys the previous good commit (code only). */
   async function rollback(app: App, o: { by: string }): Promise<Result> {
     if (app.stateful) throw new Error(`${app.name} is stateful: rollback needs the owner's approval`);
@@ -465,6 +489,6 @@ export function createEngine(d: Deps) {
   const hashes = async (app: App): Promise<Record<string, string>> =>
     Object.fromEntries((await compose(app, ["config", "--hash", "*"])).split("\n").map((l) => l.trim().split(/\s+/)).filter((x) => x.length === 2));
 
-  return { drain, draining: () => draining, preview, hashes, remove, check, run, services, deployed, compose: composeOf, deploy, rollback, reap, restart, logs, stats, containersHealthy, exitedContainer, locked: (app: App) => locks.has(app.name) };
+  return { drain, draining: () => draining, preview, hashes, remove, check, run, services, deployed, compose: composeOf, deploy, redeploy, rollback, reap, restart, logs, stats, containersHealthy, exitedContainer, locked: (app: App) => locks.has(app.name) };
 }
 export type Engine = ReturnType<typeof createEngine>;

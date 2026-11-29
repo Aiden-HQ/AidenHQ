@@ -95,6 +95,7 @@ async function watchRollback(p: Platform, app: App, last: Deploy, s: Streak, now
 }
 
 const paged = new Set<string>(); // app@sha already paged for a failure before anything started
+const REDEPLOY = "same-commit redeploy of"; // the incident a failed redeploy for the apps node's sign-in opens
 
 /** The most attempts at one commit while every one of them fails to build (one per poll, then it counts as deployed). */
 export const BUILD_ATTEMPTS = 3;
@@ -155,14 +156,29 @@ export async function reconcileTick(p: Platform, log: Log): Promise<void> {
   // First: the apps node leaves removed apps' networks, which reap's `compose down` removes.
   await p.syncEdge().catch((err) => log.warn({ err: String(err) }, "apps node sync failed"));
   // Whether an app takes anonymous callers (AIDENHQ_ANONYMOUS) is baked in at deploy and follows the apps node's login: an
-  // exposed app running from the other state is deployed again (same commit), so a node that just signed in opens its apps
-  // and one that signed out stops taking anonymous callers, with no hand step.
+  // exposed app running from the other state is deployed again at the commit it runs (stateful ones too: same commit, same
+  // data), so a node that just signed in opens its apps and one that signed out stops taking anonymous callers, with no hand
+  // step. A failure keeps the app's routes withheld and raises one incident.
   for (const app of all) {
     const last = p.store.lastDeploy(app.name);
-    if (!exposes(app) || app.host !== "local" || last?.status !== "healthy" || p.engine.locked(app) || !p.engine.deployed(app)) continue;
+    const sha = p.store.running(app.name);
+    if (!exposes(app) || app.host !== "local" || last?.status !== "healthy" || !sha || p.engine.locked(app) || !p.engine.deployed(app)) continue;
     const anonymous = Object.values<any>(p.engine.compose(app).services ?? {}).some((svc) => svc.environment?.AIDENHQ_ANONYMOUS);
     if (anonymous === p.node()) continue;
-    await p.engine.deploy(app, { sha: last.sha, by: "reconcile" }).catch((err) => log.warn({ app: app.name, err: String(err) }, "redeploy for the apps node's state failed"));
+    const what = `${REDEPLOY} ${sha.slice(0, 8)} for the apps node's sign-in`;
+    let detail: string;
+    try {
+      const r = await p.engine.redeploy(app, { sha, by: "reconcile" });
+      if (r.status === "healthy") {
+        if (p.store.openIncident(app.name)?.detail.startsWith(REDEPLOY)) p.store.closeIncident(app.name);
+        continue;
+      }
+      detail = `${what} ${r.status}${r.checks && failed(r.checks).length ? `: ${summary(r.checks)}` : ""}; its routes stay withheld until a deploy is healthy`;
+    } catch (err) {
+      log.warn({ app: app.name, err: String(err) }, "same-commit redeploy failed");
+      detail = `${what} could not start (app_deploy shows why); its routes stay withheld until a deploy is healthy`;
+    }
+    await p.raise(app.name, "deploy_failed", detail);
   }
   try {
     await p.engine.reap(new Set(all.map((a) => a.name)));
