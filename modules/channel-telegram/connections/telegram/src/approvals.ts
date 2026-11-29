@@ -22,12 +22,13 @@ export function parseReply(text: string): { decision: "approve" | "reject"; task
 }
 
 export function cardText(a: Card, canDecide = true): string {
-  const asked = a.asked?.text || a.asked?.from || "";
+  const { text, from } = a.asked ?? {};
+  const asked = text && from ? `${plain(text, 110)} · From your request: ${plain(from, 90)}` : text ? plain(text, 200) : from ? `From your request: ${plain(from, 170)}` : "";
   return [
     `🔐 **Approve this?** **${plain(a.sentence, 300)}**`,
     `📋 ${a.identifier}${a.task_title ? ` · ${plain(a.task_title, 120)}` : ""}`,
     ...(a.why ? [`⚠️ **Why you:** ${plain(a.why, 300)}`] : a.reason ? [`⚠️ **Why you:** ${plain(a.reason, 300)}`] : []),
-    ...(asked ? [`💬 _Asked: “${plain(asked, 200)}”_`] : []),
+    ...(asked ? [`💬 _Asked: “${asked}”_`] : []),
     "",
     `Changes: ${plain(a.changes, 700)}`,
     `Reads: ${plain(a.reads, 100)} · Cost: ${plain(a.cost, 100)}`,

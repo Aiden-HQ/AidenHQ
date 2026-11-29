@@ -106,7 +106,7 @@ describe("the card message", () => {
     expect(text).toContain("🔐 **Approve this?** **Push WOR-1.**");
     expect(text).toContain("📋 WOR-1 · Ship the \\*login\\* fix");
     expect(text).toContain("⚠️ **Why you:** Merges to main are yours to approve. Engineer filed it.");
-    expect(text).toContain("💬 _Asked: “Please fix login \\[link removed\\]”_");
+    expect(text).toContain("💬 _Asked: “Please fix login \\[link removed\\] · From your request: the parent”_");
     expect(text).toContain("The diff is [on the board](#/approvals/A00000001). Or reply `apply WOR-1` / `reject WOR-1`.");
   });
   it("still shows a card whose task couldn't be read", () => {

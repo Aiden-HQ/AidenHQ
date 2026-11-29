@@ -8,7 +8,7 @@ function rig(states: { kind: string; reason: string }[] | "fail") {
   const fetcher = (async (url: string) => (String(url).endsWith("sendChatAction") && actions.push(clock), new Response("{}"))) as unknown as typeof fetch;
   const kernel = { taskState: async () => { if (states === "fail") throw new Error("down"); return { tasks: [states[Math.min(reads++, states.length - 1)]!] }; } };
   const sleep = async (ms: number) => { clock += ms; await Promise.resolve(); };
-  const typing = makeTyping({ token: "t", chatId: "42", kernel, fetcher, now: () => clock, sleep });
+  const typing = makeTyping({ token: "t", chatId: () => "42", kernel, fetcher, now: () => clock, sleep });
   const done = async () => { for (let i = 0; i < 3000; i++) await Promise.resolve(); };
   return { typing, actions, done, clock: () => clock };
 }

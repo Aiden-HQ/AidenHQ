@@ -16,7 +16,7 @@ import { actionOf, type RecDetail, type RecRow, type Records } from "./records.t
 import type { Writes } from "./writes.ts";
 import type { SummonDecl, Teammate } from "./summon.ts";
 import type { Notice } from "./notify.ts";
-import { createCardContext } from "./card-context.ts";
+import { createCardContext, ROLLING_CHAT } from "./card-context.ts";
 
 /** config/kernel/modules.json (compile): modules with kernel roles, a privileged entry, a token of their own or a channel. */
 export type ModuleInfo = { label?: string; roles?: string[]; privileged?: string[]; token?: string; channel?: { transport?: string; silent?: boolean }; settings?: Record<string, unknown>; facts?: Record<string, { subject?: string; reasons?: string[] }>; stages?: StageDecl[]; journeys?: JourneyDecl[]; subscribes?: Record<string, { kinds: string[]; resources: string[] | "*" }>; summon?: SummonDecl };
@@ -180,7 +180,7 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
       // One creation per day at a time: a second message that arrives while the first is making the chat waits for that one.
       let making = opening.get(key);
       if (!making) {
-        making = ok(owner("POST", `/api/companies/${company}/issues`, { title: `Chat with ${o.name || "the owner"} — ${day}`, description: `Rolling chat thread for today. Each comment is a message from ${o.name || "the owner"}; reply with notify.`, status: "todo", assigneeAgentId: chief, labelIds: [chat.id], allowDuplicate: true }), "today's chat")
+        making = ok(owner("POST", `/api/companies/${company}/issues`, { title: `Chat with ${o.name || "the owner"} — ${day}`, description: `${ROLLING_CHAT} Each comment is a message from ${o.name || "the owner"}; reply with notify.`, status: "todo", assigneeAgentId: chief, labelIds: [chat.id], allowDuplicate: true }), "today's chat")
           .then((made) => (kv.set(key, String(made.id)), made))
           .finally(() => opening.delete(key));
         opening.set(key, making);

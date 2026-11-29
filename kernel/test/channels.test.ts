@@ -306,7 +306,7 @@ test("a card waiting on the owner names its task, what was asked and why it is h
   const push = all.find((c) => c.identifier === "WOR-1");
   assert.equal(push.task_title, "Ship the login fix");
   assert.deepEqual(push.asked, { text: "Please fix login." });
-  assert.match(push.why, /Eng filed it\.$/);
+  assert.equal(push.why, "You vetoed this action on this task: it is yours. Eng filed it.");
   // The board's list (default board key) carries the same for records waiting on the owner.
   const listed = (await k.v1("GET", "/v1/writes?state=owner")).json.records.find((r) => r.id === push.id);
   assert.deepEqual([listed.task_title, listed.asked.text], ["Ship the login fix", "Please fix login."]);

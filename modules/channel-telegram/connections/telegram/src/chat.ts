@@ -127,7 +127,7 @@ export function voiceFileId(update: unknown, ownerChatId: string): string | null
  * anything else goes to Aiden's daily chat (the kernel finds or makes it). Throws on failure so the caller can retry.
  */
 export function makeChat(cfg: ChatConfig, store: Store, kernel: Pick<Kernel, "ownerMessage" | "read" | "stop"> & Partial<Pick<Kernel, "taskState">>, log: Logger) {
-  const typing = kernel.taskState ? makeTyping({ token: cfg.telegramToken, chatId: cfg.telegramChatId, kernel: { taskState: kernel.taskState } }) : undefined;
+  const typing = kernel.taskState ? makeTyping({ token: cfg.telegramToken, chatId: () => cfg.telegramChatId, kernel: { taskState: kernel.taskState } }) : undefined;
   let company: string | undefined;
   const companyId = async (): Promise<string> => {
     if (company) return company;

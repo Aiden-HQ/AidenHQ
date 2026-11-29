@@ -119,9 +119,15 @@ function Asked({ asked }: { asked: NonNullable<Approval["asked"]> }) {
   const [all, setAll] = useState(false);
   const [long, setLong] = useState(false);
   const ref = useRef<HTMLElement>(null);
+  // Measured again whenever the card's width changes (a resize, a phone turning), while collapsed.
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el && !all) setLong(el.scrollHeight > el.clientHeight + 1);
+    if (!el || all) return;
+    const measure = () => setLong(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
   }, [asked, all]);
   return (
     <dl className="ap2-ask">

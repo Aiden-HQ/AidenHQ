@@ -8,18 +8,22 @@ import type { Kernel } from "./kernel.js";
 const ACTION_MS = 4_000, READ_MS = 5_000, GRACE_MS = 30_000, CAP_MS = 2 * 3_600_000, MAX_READ_FAILS = 6;
 
 type Deps = {
-  token: string; chatId: string; kernel: Pick<Kernel, "taskState">;
+  token: string; /** The paired chat now (pairing can change without a restart). */ chatId: () => string; kernel: Pick<Kernel, "taskState">;
   fetcher?: typeof fetch; now?: () => number; sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
 };
 
 const naps = (ms: number, signal: AbortSignal) => new Promise<void>((done) => {
-  const t = setTimeout(done, ms);
-  signal.addEventListener("abort", () => (clearTimeout(t), done()), { once: true });
+  const end = () => (clearTimeout(t), signal.removeEventListener("abort", end), done());
+  const t = setTimeout(end, ms);
+  signal.addEventListener("abort", end, { once: true });
 });
 
 export function makeTyping({ token, chatId, kernel, fetcher = fetch, now = Date.now, sleep = naps }: Deps) {
   const loops = new Map<string, AbortController>();
-  const action = () => fetcher(`https://api.telegram.org/bot${token}/sendChatAction`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: chatId, action: "typing" }), signal: AbortSignal.timeout(10_000) }).catch(() => null);
+  const action = () => {
+    const chat_id = chatId();
+    return chat_id ? fetcher(`https://api.telegram.org/bot${token}/sendChatAction`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id, action: "typing" }), signal: AbortSignal.timeout(10_000) }).catch(() => null) : null;
+  };
   const live = async (task: string): Promise<boolean | undefined> => {
     try {
       const s = (await kernel.taskState(task)).tasks?.[0];
