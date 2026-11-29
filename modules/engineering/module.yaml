@@ -60,9 +60,10 @@ agents:
       # plan as a comment on the task and the ordering check has a real timestamp to read. Reading stays `task_get` and
       # `task_search` (modules/tasks/module.yaml), and the job's own task and its comments come to it in its prompt; a
       # `file` deliverable's file goes on the task with task_file_upload, task_approvals reads this task's approval cards
-      # (the merge card `publish` checks before waiting), task_finish closes it once its work has landed, and task_wait
-      # records what it waits on.
-      paperclip_tasks: [ task_file_upload, task_finish, task_wait, task_approvals, task_comment ]
+      # (the merge card `publish` checks before waiting), task_finish closes it once its work has landed, task_handoff
+      # parks its part of an owner's task for their reply (the ending task_finish refuses there), and task_wait records
+      # what it waits on.
+      paperclip_tasks: [ task_file_upload, task_finish, task_handoff, task_wait, task_approvals, task_comment ]
     # Primer reads (optional: only with the primer module); in its computer through the kernel's proxy with its run token.
     jobcaps: [ primer-read? ]
 labels:
