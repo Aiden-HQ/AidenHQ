@@ -105,7 +105,7 @@ export interface ButtonPress {
   label: string;
 }
 
-/** A button press from the owner chat → the owner's message (the label they saw). One-shot: the button is used up. */
+/** A button press from the owner chat → the owner's message (the label they saw). One-shot: the caller uses up `btn:<data>` once it is delivered. */
 export function fromTelegramCallback(update: unknown, ownerChatId: string, store: Store): ButtonPress | null {
   const cb = rec(rec(update).callback_query);
   const msg = rec(cb.message);
@@ -114,19 +114,16 @@ export function fromTelegramCallback(update: unknown, ownerChatId: string, store
   const key = `btn:${cb.data}`;
   const label = store.getKv(key);
   if (!label) return null;
-  store.setKv(key, "");
   return { message: { source: "telegram", text: label, ...(msg.message_id ? { replyTo: String(msg.message_id) } : {}) }, chatId, messageId: Number(msg.message_id), label };
 }
 
 export interface AnswerPress extends ButtonPress {
   task: string;
   since: string;
-  /** The stored record, to put back when the press has to be retried. */
-  stored: string;
   data: string;
 }
 
-/** A press on an answer button from the owner chat; one-shot like `fromTelegramCallback`. */
+/** A press on an answer button from the owner chat; one-shot like `fromTelegramCallback` (pressAnswer uses up `ans:<data>`). */
 export function fromAnswerCallback(update: unknown, ownerChatId: string, store: Store): AnswerPress | null {
   const cb = rec(rec(update).callback_query);
   const msg = rec(cb.message);
@@ -135,6 +132,5 @@ export function fromAnswerCallback(update: unknown, ownerChatId: string, store: 
   const stored = store.getKv(`ans:${cb.data}`);
   if (!stored) return null;
   const { label, task, since } = JSON.parse(stored) as { label: string; task: string; since: string };
-  store.setKv(`ans:${cb.data}`, "");
-  return { message: { source: "telegram", text: label, ...(msg.message_id ? { replyTo: String(msg.message_id) } : {}) }, chatId, messageId: Number(msg.message_id), label, task, since, stored, data: cb.data };
+  return { message: { source: "telegram", text: label, ...(msg.message_id ? { replyTo: String(msg.message_id) } : {}) }, chatId, messageId: Number(msg.message_id), label, task, since, data: cb.data };
 }

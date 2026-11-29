@@ -32,6 +32,8 @@ export interface OwnerMessage {
   agent?: string;
   /** A new @agent chat that went to Aiden instead: why (shown under the message). */
   note?: string;
+  /** This delivery's id: the kernel answers a repeat with the first result instead of posting again. */
+  key?: string;
 }
 
 export function kernelClient(url: string, token: string, f: Fetch = fetch) {

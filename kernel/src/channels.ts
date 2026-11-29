@@ -5,6 +5,8 @@
 // every token of the card. That is the whole kernel rule: which cards a channel shows, and which it lets the owner decide,
 // is the channel's own setting. Owner messages are posted to the control plane by the kernel, the only holder of the board
 // key, with the channel's label set here. Every card is a kernel record (records.ts), the runner's git and apply writes too.
+// A channel retries what it couldn't confirm, so both routes answer a repeat with the first result (channel_once): an owner
+// message by the `key` the channel sends (its own id for the inbound message), a decision by its token.
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { StageDecl } from "./flow-stages.ts";
@@ -23,7 +25,9 @@ export type ModuleInfo = { label?: string; roles?: string[]; privileged?: string
 export type ModulesFile = { code_review?: unknown; modules?: Record<string, ModuleInfo>; teammates?: Teammate[]; summon?: { on?: boolean; signature?: string }; owner?: { name?: string; email?: string; timezone?: string }; commit_domain?: string; repos?: { orgs?: string[]; listed?: string[]; fleet_org?: string; review_code?: string; code_review_mandatory?: string[] } };
 export type Api = (method: string, path: string, body?: unknown) => Promise<{ status: number; json: any }>;
 type Log = (msg: string, f?: Record<string, unknown>) => void;
-type OwnerWords = { text?: unknown; voice?: unknown; forward?: unknown; task?: unknown; agent?: unknown; note?: unknown };
+type OwnerWords = { text?: unknown; voice?: unknown; forward?: unknown; task?: unknown; agent?: unknown; note?: unknown; key?: unknown };
+/** How long a channel's repeat of an owner message or decision gets the first result back. */
+const ONCE_MS = 7 * 86_400_000;
 
 const KERNEL_ID = /^k-[0-9a-f]{16}$/;
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -67,7 +71,25 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
   db.exec(`CREATE TABLE IF NOT EXISTS channel_tokens (hash TEXT PRIMARY KEY, card TEXT NOT NULL, digest TEXT NOT NULL, channel TEXT NOT NULL, decision TEXT NOT NULL, created_at TEXT NOT NULL, kind TEXT NOT NULL DEFAULT '', panel INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS channel_tokens_card ON channel_tokens (card, channel);
     CREATE TABLE IF NOT EXISTS channel_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS channel_noticed (card TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (card, digest));`);
+    CREATE TABLE IF NOT EXISTS channel_noticed (card TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (card, digest));
+    CREATE TABLE IF NOT EXISTS channel_once (channel TEXT NOT NULL, key TEXT NOT NULL, result TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (channel, key));`);
+  // The first result for a channel's key; a repeat that arrives while the first still runs (the channel timed out) waits for it.
+  // Only a success is kept: a call that failed acted on nothing the channel was told about, so its retry runs again.
+  const running = new Map<string, Promise<unknown>>();
+  const once = async <T>(channel: string, key: string, fn: () => Promise<T>): Promise<T> => {
+    const id = `${channel}\n${key}`;
+    const kept = db.prepare("SELECT result FROM channel_once WHERE channel = ? AND key = ?").get(channel, key) as { result: string } | undefined;
+    if (kept) return JSON.parse(kept.result) as T;
+    const live = running.get(id);
+    if (live) return live as Promise<T>;
+    const p = fn().then((r) => {
+      db.prepare("DELETE FROM channel_once WHERE at < ?").run(now() - ONCE_MS);
+      db.prepare("INSERT OR REPLACE INTO channel_once (channel, key, result, at) VALUES (?, ?, ?, ?)").run(channel, key, JSON.stringify(r), now());
+      return r;
+    }).finally(() => running.delete(id));
+    running.set(id, p);
+    return p;
+  };
   const kv = { get: (k: string) => (db.prepare("SELECT v FROM channel_kv WHERE k = ?").get(k) as { v: string } | undefined)?.v, set: (k: string, v: string) => db.prepare("INSERT INTO channel_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(k, v) };
   const ok = async (p: Promise<{ status: number; json: any }>, what: string) => {
     const r = await p;
@@ -120,6 +142,26 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
     const r = writes.decide(id, { digest, decision, by, via, reason });
     if (typeof r === "string") throw fail(409, "conflict", r);
     return { identifier: r.identifier ?? r.task, sentence: r.card.sentence, state: r.state };
+  };
+
+  /** Spends one token: checked against its channel and the card's current digest; every token of the card burns after. */
+  const spend = async (module: string, m: ModuleInfo, token: string, b: { sender?: unknown; reply?: unknown }) => {
+    // Taken atomically: a token is spent once, even by two taps at the same moment.
+    const row = db.prepare("DELETE FROM channel_tokens WHERE hash = ? RETURNING card, digest, channel, decision, created_at, kind").get(sha(token)) as { card: string; digest: string; channel: string; decision: "approve" | "reject"; created_at: string; kind: string } | undefined;
+    if (!row) throw fail(409, "conflict", "this decision is no longer valid: it was used, or the card was decided or replaced");
+    const restore = () => db.prepare("INSERT OR IGNORE INTO channel_tokens (hash, card, digest, channel, decision, created_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?)").run(sha(token), row.card, row.digest, row.channel, row.decision, row.created_at, row.kind);
+    if (row.channel !== module) { restore(); throw fail(403, "forbidden", "this token was issued to another channel"); }
+    // The setting as it is now (the owner may have narrowed it since the token was minted): a withheld card burns its tokens.
+    if (!decides(m, { kind: row.kind })) { db.prepare("DELETE FROM channel_tokens WHERE card = ? AND channel = ?").run(row.card, module); throw fail(403, "forbidden", `${module}'s decide setting keeps this card for the owner's other channels`); }
+    const by = b.reply === true ? "owner:reply" : `owner:${channelId(module)}`;
+    const via = channelId(module);
+    const out = await decideCard(row.card, row.digest, row.decision, by, via).catch((e: Error & { status?: number }) => {
+      if (e.status === 502) restore(); else db.prepare("DELETE FROM channel_tokens WHERE card = ?").run(row.card);
+      throw e;
+    });
+    db.prepare("DELETE FROM channel_tokens WHERE card = ?").run(row.card);
+    log("channel decision", { module, card: row.card, decision: row.decision, by, sender: str(b.sender, 80) });
+    return { ok: true, id: row.card, ...out };
   };
 
   /**
@@ -254,28 +296,13 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
 
     decideCard,
 
-    /** Spends one token: checked against its channel and the card's current digest; every token of the card burns after. */
+    /** Spends one token (spend); the same token again gets the first answer. */
     async decide(module: string, b: { token?: unknown; sender?: unknown; reply?: unknown }) {
       const m = channelOf(module);
-      const ch = m.channel!;
       const token = str(b.token, 200);
       if (!token) throw fail(400, "bad_request", "send {token, sender}");
-      // Taken atomically: a token is spent once, even by two taps at the same moment.
-      const row = db.prepare("DELETE FROM channel_tokens WHERE hash = ? RETURNING card, digest, channel, decision, created_at, kind").get(sha(token)) as { card: string; digest: string; channel: string; decision: "approve" | "reject"; created_at: string; kind: string } | undefined;
-      if (!row) throw fail(409, "conflict", "this decision is no longer valid: it was used, or the card was decided or replaced");
-      const restore = () => db.prepare("INSERT OR IGNORE INTO channel_tokens (hash, card, digest, channel, decision, created_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?)").run(sha(token), row.card, row.digest, row.channel, row.decision, row.created_at, row.kind);
-      if (row.channel !== module) { restore(); throw fail(403, "forbidden", "this token was issued to another channel"); }
-      // The setting as it is now (the owner may have narrowed it since the token was minted): a withheld card burns its tokens.
-      if (!decides(m, { kind: row.kind })) { db.prepare("DELETE FROM channel_tokens WHERE card = ? AND channel = ?").run(row.card, module); throw fail(403, "forbidden", `${module}'s decide setting keeps this card for the owner's other channels`); }
-      const by = b.reply === true ? "owner:reply" : `owner:${channelId(module)}`;
-      const via = channelId(module);
-      const out = await decideCard(row.card, row.digest, row.decision, by, via).catch((e: Error & { status?: number }) => {
-        if (e.status === 502) restore(); else db.prepare("DELETE FROM channel_tokens WHERE card = ?").run(row.card);
-        throw e;
-      });
-      db.prepare("DELETE FROM channel_tokens WHERE card = ?").run(row.card);
-      log("channel decision", { module, card: row.card, decision: row.decision, by, sender: str(b.sender, 80) });
-      return { ok: true, id: row.card, ...out };
+      // A repeat of a token this channel spent (its first answer was lost) gets that answer, not "no longer valid".
+      return once(module, `tok:${sha(token)}`, () => spend(module, m, token, b));
     },
 
     /**
@@ -284,7 +311,9 @@ export function createChannels({ db, records, writes, board, owner, ownerTyped =
      */
     ownerMessage(module: string, b: OwnerWords, cos: () => string | undefined) {
       channelOf(module);
-      return ownerMessageAs(channelId(module), b, cos);
+      if (b.key === undefined) return ownerMessageAs(channelId(module), b, cos);
+      if (typeof b.key !== "string" || !b.key || b.key.length > 200) throw fail(400, "bad_request", "key: a string of 1-200 characters");
+      return once(module, `msg:${b.key}`, () => ownerMessageAs(channelId(module), b, cos));
     },
     ownerMessageAs,
 

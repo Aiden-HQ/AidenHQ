@@ -23,11 +23,11 @@ export type Message = {
 type Posted =
   | { kind: "card"; card: string; identifier: string; approve: string; reject: string }
   | { kind: "options"; options: string[]; task?: string; since?: string };
-/** A queued delivery to the kernel (the outbox's `owner` target). */
+/** A queued delivery to the kernel (the outbox's `owner` target). `key`: the owner's WhatsApp message id, so a redelivered row posts once (a decision is keyed by its token). */
 export type OwnerPayload =
-  | { t: "message"; text: string; task?: string; forward?: { from: string; date: string } }
+  | { t: "message"; text: string; task?: string; forward?: { from: string; date: string }; key?: string }
   | { t: "decide"; token: string; identifier: string }
-  | { t: "answer"; task: string; since: string; text: string };
+  | { t: "answer"; task: string; since: string; text: string; key?: string };
 
 const PREFIX = "Aiden: ";
 const YES = /^\s*(yes|y|approve|approved|ok|okay|👍)\s*[.!]?\s*$/i;
@@ -123,27 +123,27 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
       const text = (m.text ?? "").trim();
       if (!text) return;
       // A forward is someone else's text the owner passed along: the kernel fences it as information, never a decision, an answer or an instruction.
-      if (m.forwarded) return enqueue({ t: "message", text, forward: { from: "WhatsApp", date: new Date(m.ts > 1e12 ? m.ts : m.ts * 1000).toISOString() } });
+      if (m.forwarded) return enqueue({ t: "message", key: m.id, text, forward: { from: "WhatsApp", date: new Date(m.ts > 1e12 ? m.ts : m.ts * 1000).toISOString() } });
       const quoted = m.quoted_id ?? undefined;
       const meta = quoted ? (JSON.parse((posted.get(quoted) as { body: string } | undefined)?.body ?? "null") as Posted | null) : null;
       const issue = quoted ? (threadOf.get(quoted) as { issue_id: string } | undefined)?.issue_id : undefined;
       if (meta?.kind === "card") {
         const decision = YES.test(text) ? meta.approve : NO.test(text) ? meta.reject : undefined;
         if (decision) return enqueue({ t: "decide", token: decision, identifier: meta.identifier });
-        return enqueue({ t: "message", text: `Re ${meta.identifier}: ${text}`, ...(issue ? { task: issue } : {}) });
+        return enqueue({ t: "message", key: m.id, text: `Re ${meta.identifier}: ${text}`, ...(issue ? { task: issue } : {}) });
       }
       if (meta?.kind === "options") {
         const n = /^\s*([1-9])\s*[.!]?\s*$/.exec(text)?.[1];
         const pick = n ? meta.options[Number(n) - 1] : undefined;
-        if (pick && meta.task && meta.since) return enqueue({ t: "answer", task: meta.task, since: meta.since, text: pick });
-        return enqueue({ t: "message", text: pick ?? text, ...(meta.task ? { task: meta.task } : {}) });
+        if (pick && meta.task && meta.since) return enqueue({ t: "answer", key: m.id, task: meta.task, since: meta.since, text: pick });
+        return enqueue({ t: "message", key: m.id, text: pick ?? text, ...(meta.task ? { task: meta.task } : {}) });
       }
-      enqueue({ t: "message", text, ...(issue ? { task: issue } : {}) });
+      enqueue({ t: "message", key: m.id, text, ...(issue ? { task: issue } : {}) });
     },
 
     /** The owner drain's delivery of one queued payload; throws when the kernel can't be reached (it stays queued). */
     async deliver(p: OwnerPayload): Promise<void> {
-      if (p.t === "message") return kernel.ownerMessage({ sender: "owner", text: p.text, ...(p.task ? { task: p.task } : {}), ...(p.forward ? { forward: p.forward } : {}) });
+      if (p.t === "message") return kernel.ownerMessage({ sender: "owner", text: p.text, ...(p.task ? { task: p.task } : {}), ...(p.forward ? { forward: p.forward } : {}), ...(p.key ? { key: p.key } : {}) });
       if (p.t === "decide") {
         const r = await kernel.decide(p.token);
         await post(decidedText(r, p.identifier));
@@ -152,7 +152,7 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
       const claimed = await kernel.claimAnswer(p.task, p.since);
       if (claimed === "ok") {
         try {
-          await kernel.ownerMessage({ sender: "owner", text: p.text, task: p.task });
+          await kernel.ownerMessage({ sender: "owner", text: p.text, task: p.task, ...(p.key ? { key: p.key } : {}) });
         } catch (err) {
           await kernel.releaseAnswer(p.task, p.since);
           throw err;
