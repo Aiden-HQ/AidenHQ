@@ -2692,7 +2692,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
             return p && typeof p.to === "string" ? { to: p.to, outgoing: p.outgoing ?? null, note: p.note ?? null } : undefined;
           } catch { return undefined; }
         })();
-        const resume = !handOff && !closedIssue(issue) && update.assignee !== undefined && pending?.to === update.assignee && holder === update.assignee ? pending : undefined;
+        // The retry's note is the owner's newest word: use it over the one the failed attempt recorded, and keep it for a further retry.
+        const resume = !handOff && !closedIssue(issue) && update.assignee !== undefined && pending?.to === update.assignee && holder === update.assignee ? { ...pending, note: update.note ?? pending.note } : undefined;
         if (update.note !== undefined && !resume && (!handOff || update.assignee === "me")) throw new HttpError(400, "a note goes with a task handed to an agent");
         const patch = paperclipUpdate(issue, update, ctx);
         // The kernel's wake scan files "handed to you" only for a todo (or in-progress) task: a parked one starts when handed over.
@@ -2702,6 +2703,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // Written before the move: if the move or a later step fails, the retry can finish the hand-off instead of taking it for
         // a no-op (the assignee it asks for is the one the failed attempt already made).
         if (handOff) store.setMeta(pendingKey, JSON.stringify({ to: update.assignee, outgoing: issue.assigneeAgentId, note: update.note ?? null }));
+        else if (resume) store.setMeta(pendingKey, JSON.stringify(resume));
         if (Object.keys(patch).length) await pc.updateIssue(issue.id, patch);
         log.info({ issue: issue.identifier, fields: Object.keys(patch) }, "task updated");
         const handoff = handOff ? { to: String(update.assignee), outgoing: issue.assigneeAgentId, note: update.note ?? null } : resume;

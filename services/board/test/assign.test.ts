@@ -76,15 +76,16 @@ describe("PATCH /api/issues/:ref with an assignee", () => {
     expect(calls).toEqual([`patch ${JSON.stringify({ assigneeAgentId: P, assigneeUserId: null, assigneeAdapterOverrides: null, status: "todo" })}`]);
   });
 
-  it("a hand-off whose stop failed finishes on the retry", async () => {
+  it("a hand-off whose stop failed finishes on the retry with the retry's note", async () => {
     stopFails = true;
     expect((await patch({ assignee: P, note: "Start with the venue shortlist" })).status).toBe(502);
     expect(calls).toEqual([`patch ${JSON.stringify({ assigneeAgentId: P, assigneeUserId: null, assigneeAdapterOverrides: null })}`, `stop ${JSON.stringify({ task: issue.id, agent: R })} by owner`]);
     stopFails = false;
     calls.length = 0;
-    expect((await patch({ assignee: P, note: "Start with the venue shortlist" })).status).toBe(200);
-    // The move is idempotent; the retry, which no longer looks like a hand-off, still stops the outgoing run and posts the note.
-    expect(calls).toEqual([`patch ${JSON.stringify({ assigneeAgentId: P, assigneeUserId: null, assigneeAdapterOverrides: null })}`, `stop ${JSON.stringify({ task: issue.id, agent: R })} by owner`, "comment as owner: Start with the venue shortlist"]);
+    expect((await patch({ assignee: P, note: "Use the smaller room" })).status).toBe(200);
+    // The move is idempotent; the retry, which no longer looks like a hand-off, still stops the outgoing run and posts the note
+    // the owner sent with it, not the one the failed first attempt recorded.
+    expect(calls).toEqual([`patch ${JSON.stringify({ assigneeAgentId: P, assigneeUserId: null, assigneeAdapterOverrides: null })}`, `stop ${JSON.stringify({ task: issue.id, agent: R })} by owner`, "comment as owner: Use the smaller room"]);
   });
 
   it("refuses a finished task, a note to the owner and a note without a hand-off", async () => {
