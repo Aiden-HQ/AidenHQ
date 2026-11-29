@@ -29,6 +29,7 @@ export interface ChatMessage {
   voice?: boolean; // transcribed from a voice note: words may be misheard
   replyTo?: string; // Telegram: the id of the message this one replies to
   task?: string; // delivered to exactly this task (an answer bound to its wait), whatever replyTo maps to
+  key?: string; // Telegram: this delivery's id (bot, update), so the kernel posts a retried one once
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -143,7 +144,7 @@ export function makeChat(cfg: ChatConfig, store: Store, kernel: Pick<Kernel, "ow
   const deliver = async (m: ChatMessage): Promise<void> => {
     const route = m.task ? ({ kind: "reply", issueId: m.task } as const) : m.source === "telegram" && !m.forward ? routeOwnerMessage(m.text, m.replyTo ? { chatId: cfg.telegramChatId, messageId: m.replyTo } : undefined, store, await agents()) : ({ kind: "aiden" } as const);
     let task: string | undefined;
-    const body = { sender: "owner", text: m.text, ...(m.voice ? { voice: true as const } : {}), ...(m.forward ? { forward: m.forward } : {}) };
+    const body = { sender: "owner", text: m.text, ...(m.voice ? { voice: true as const } : {}), ...(m.forward ? { forward: m.forward } : {}), ...(m.key ? { key: m.key } : {}) };
     if (route.kind === "reply") {
       // The chat's recorded agent takes it back if nobody holds it now (the kernel reassigns only an unassigned chat).
       const issue = await kernel.read(`/api/issues/${encodeURIComponent(route.issueId)}`).catch(() => null);
@@ -187,16 +188,16 @@ export interface TelegramExtras {
 /**
  * A press on an answer button: claimed at the kernel first. "sent": delivered to the claimed task. "stale": the question is no
  * longer the open one (nothing delivered, the button retires). "taken": another answer holds the claim now (nothing delivered,
- * the button comes back: that answer may still fail). A claim or delivery that fails gives the claim and the button back and
- * rethrows, so the update is retried.
+ * the button stays: that answer may still fail). The button is used up only once sent or stale, so a claim or delivery that
+ * fails (it gives the claim back and rethrows), or a restart midway, leaves it for the update's retry.
  */
-export async function pressAnswer(a: AnswerPress, kernel: Pick<Kernel, "claimAnswer" | "releaseAnswer">, store: Store, deliver: (m: ChatMessage) => Promise<void>): Promise<"sent" | "stale" | "taken"> {
-  const undo = () => store.setKv(`ans:${a.data}`, a.stored);
-  const claimed = await kernel.claimAnswer(a.task, a.since).catch((err) => (undo(), Promise.reject(err)));
-  if (claimed === "taken") undo();
-  if (claimed !== "ok") return claimed;
-  await deliver({ ...a.message, task: a.task }).catch(async (err) => { await kernel.releaseAnswer(a.task, a.since).catch(() => {}); undo(); throw err; });
-  return "sent";
+export async function pressAnswer(a: AnswerPress, kernel: Pick<Kernel, "claimAnswer" | "releaseAnswer">, store: Store, deliver: (m: ChatMessage) => Promise<void>, delivery?: string): Promise<"sent" | "stale" | "taken"> {
+  // The delivery key goes with the claim so a retry of this very update (a restart after the claim, before the post) resumes it instead
+  // of being told `taken` and acknowledged without ever answering.
+  const claimed = await kernel.claimAnswer(a.task, a.since, delivery);
+  if (claimed === "ok") await deliver({ ...a.message, task: a.task }).catch(async (err) => { await kernel.releaseAnswer(a.task, a.since, delivery).catch(() => {}); throw err; });
+  if (claimed !== "taken") store.setKv(`ans:${a.data}`, "");
+  return claimed === "ok" ? "sent" : claimed;
 }
 
 /**
@@ -212,6 +213,8 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
   const unpaired = { sent: new Map<string, number>(), inflight: 0, recent: [] as number[] };
   // The "/" menu in Telegram.
   if (extras) await tg("setMyCommands", { commands: COMMANDS });
+  // Each delivery's key for the kernel: the bot (the token's public id part, so a new bot's update ids never match an old one's) and the update.
+  const bot = cfg.telegramToken.split(":")[0];
   for (;;) {
     let handling: number | undefined;
     try {
@@ -229,6 +232,7 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
         // Unpaired: a private chat is told how to pair (rate-limited and capped in flight), and nothing goes to the kernel.
         // Not awaited: a slow send to a stranger must not hold up the owner's own pairing or chat.
         if (!cfg.telegramChatId) void answerUnpaired(u, (chat_id, text) => tg("sendMessage", { chat_id, text }), log, unpaired);
+        const key = `${bot}:${u.update_id}`;
         const m = fromTelegram(u, cfg.telegramChatId);
         const stopping = m && !m.forward && m.text.trim() === "/stop" && extras?.stop ? await extras.stop(m.replyTo) : null;
         // An exact typed reply decides the one card held for that task (typed here, never a voice note or a forward).
@@ -238,7 +242,7 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
         const quick = stopping ? { text: stopping } : decided ? decided : m && !m.forward && extras ? await extras.command(m.text) : null;
         if (quick) await extras!.reply(quick);
         else if (m && !store.getKv(`msg:${u.update_id}`)) {
-          await deliver(m);
+          await deliver({ ...m, key });
           store.setKv(`msg:${u.update_id}`, "1"); // a retry of this update (its voice note failed) doesn't deliver the caption again
         }
         const voice = extras && voiceFileId(u, cfg.telegramChatId);
@@ -260,7 +264,7 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
               store.setKv(`echoed:${u.update_id}`, "1");
             }
             const replyTo = voiceReplyTo(u);
-            await deliver({ source: "telegram", text: heard, voice: true, ...(replyTo ? { replyTo } : {}) });
+            await deliver({ source: "telegram", text: heard, voice: true, key: `${key}:voice`, ...(replyTo ? { replyTo } : {}) });
             // This update is done: its transcript and echo go with it, so a private transcript isn't kept after its delivery.
             store.setKv(`heard:${u.update_id}`, "");
             store.setKv(`echoed:${u.update_id}`, "");
@@ -288,8 +292,9 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
         }
         const press = card ? null : fromTelegramCallback(u, cfg.telegramChatId, store);
         if (press) {
-          // Used up only once delivered: on failure the button comes back and the update is retried.
-          await deliver(press.message).catch((err) => { store.setKv(`btn:${(u as any).callback_query.data}`, press.label); throw err; });
+          // Used up only once delivered: a failure or a restart midway leaves it for the update's retry (the key makes that one post).
+          await deliver({ ...press.message, key });
+          store.setKv(`btn:${(u as any).callback_query.data}`, "");
           // Confirm, and swap the buttons for the choice, so it can't be pressed twice.
           await tg("editMessageReplyMarkup", { chat_id: press.chatId, message_id: press.messageId, reply_markup: { inline_keyboard: [[{ text: `✓ ${press.label}`, callback_data: "done" }]] } });
         }
@@ -297,7 +302,7 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
         const answer = card || press || !extras?.approvals ? null : fromAnswerCallback(u, cfg.telegramChatId, store);
         let said = press ? `Sent: ${press.label}` : undefined;
         if (answer) {
-          const claimed = await pressAnswer(answer, extras!.approvals!.kernel, store, deliver);
+          const claimed = await pressAnswer({ ...answer, message: { ...answer.message, key } }, extras!.approvals!.kernel, store, deliver, key);
           if (claimed !== "taken") await tg("editMessageReplyMarkup", { chat_id: answer.chatId, message_id: answer.messageId, reply_markup: { inline_keyboard: [[{ text: claimed === "sent" ? `✓ ${answer.label}` : "Already answered", callback_data: "done" }]] } });
           said = claimed === "sent" ? `Sent: ${answer.label}` : claimed === "stale" ? "Already answered, or the question changed." : "Another answer is being sent; try again in a moment.";
         }

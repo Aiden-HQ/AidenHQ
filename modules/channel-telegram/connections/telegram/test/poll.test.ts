@@ -54,7 +54,7 @@ const voice = (id: number) => ({ update_id: id, message: { message_id: 3, chat: 
 describe("a voice note's echo", () => {
   it("forwards the transcript only after its echo is confirmed, and drops the cache once it is delivered", async () => {
     const { store, delivered } = await run({ updates: [voice(1)] });
-    expect(delivered).toEqual([{ source: "telegram", text: "call Sam", voice: true }]);
+    expect(delivered).toEqual([{ source: "telegram", text: "call Sam", voice: true, key: "t:1:voice" }]);
     expect(store.getKv("heard:1")).toBe("");
     expect(store.getKv("echoed:1")).toBe("");
   });

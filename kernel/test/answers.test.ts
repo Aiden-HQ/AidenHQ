@@ -41,3 +41,32 @@ test("a claim that never produced an answer expires, so the wait can be answered
   s.at = 61_000;
   assert.equal(answers.claim("t1", SINCE, "telegram"), "ok");
 });
+
+test("a retry of the delivery that holds the claim resumes it; another delivery is still taken", () => {
+  const { s, answers } = setup();
+  assert.equal(answers.claim("t1", SINCE, "telegram", "update-7"), "ok");
+  // The service restarted after the claim, before it answered, and Telegram sends the same update again.
+  assert.equal(answers.claim("t1", SINCE, "telegram", "update-7"), "ok");
+  // Another update, or the same update while another holds the wait, is taken.
+  assert.equal(answers.claim("t1", SINCE, "telegram", "update-8"), "taken");
+  assert.equal(answers.claim("t1", SINCE, "board"), "taken");
+  // A release names the delivery: only its own claim goes back.
+  answers.release("t1", SINCE, "telegram", "update-8");
+  assert.equal(answers.claim("t1", SINCE, "telegram", "update-8"), "taken");
+  answers.release("t1", SINCE, "telegram", "update-7");
+  assert.equal(answers.claim("t1", SINCE, "telegram", "update-8"), "ok");
+  // Past the lease the retry is a fresh claim (the first one is gone).
+  s.at = 61_000;
+  assert.equal(answers.claim("t1", SINCE, "telegram", "update-9"), "ok");
+});
+
+test("without a delivery, the same caller's second claim is taken", () => {
+  const { answers } = setup();
+  assert.equal(answers.claim("t1", SINCE, "board"), "ok");
+  // A double-click, or two tabs: the same caller is not a delivery, so a second claim must not answer the wait again.
+  assert.equal(answers.claim("t1", SINCE, "board"), "taken");
+  assert.equal(answers.claim("t1", SINCE, "board"), "taken");
+  // Releasing its own claim lets it claim again (the answer failed and was given back).
+  answers.release("t1", SINCE, "board");
+  assert.equal(answers.claim("t1", SINCE, "board"), "ok");
+});

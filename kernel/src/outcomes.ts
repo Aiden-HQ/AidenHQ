@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { factWriter, iso } from "./factlog.ts";
 import type { Facts } from "./facts.ts";
-import { createOnce } from "./once.ts";
+import { createOnce, type Once } from "./once.ts";
 import { wrote } from "./cplimit.ts";
 import { signature } from "../../services/paperclip-events/sign.js";
 import { heldRoles } from "./identity.ts";
@@ -82,8 +82,10 @@ export function createPluginPost({ controlUrl, agentKey, postKey, timeoutMs = 30
 }
 export type PluginPost = ReturnType<typeof createPluginPost>;
 
-export function createOutcomes({ db, plugin, delegates, finish, snapshot, relay, facts, agentKey = (id) => id, chatTask, task, log = () => {} }: {
+export function createOutcomes({ db, plugin, once: shared, delegates, finish, snapshot, relay, facts, agentKey = (id) => id, chatTask, task, log = () => {} }: {
   db: DatabaseSync; plugin: PluginPost;
+  /** The kernel's one durable once-only write (once.ts). Its own is used when a caller has none to share. */
+  once?: Once;
   /** A task as the control plane has it now (undefined when gone): a reply is not posted or relayed on a closed one. */
   task?: (id: string) => Promise<{ status?: string } | undefined>;
   /** Flow's fact log (facts.ts): task.commented for each comment an agent's outcome posts, and an agent's key for its actor. */
@@ -100,7 +102,7 @@ export function createOutcomes({ db, plugin, delegates, finish, snapshot, relay,
   chatTask?: (agent: string) => string | undefined;
   log?: (msg: string, f?: Record<string, unknown>) => void;
 }) {
-  const once = createOnce(db);
+  const once = shared ?? createOnce(db);
   const fact = factWriter(facts, log);
 
   /** Post `req` on `job.task` as `job.agent`, once per (job, kind), or per turn of a session. */

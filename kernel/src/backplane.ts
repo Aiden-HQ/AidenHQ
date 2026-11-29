@@ -624,8 +624,9 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           if (!answers) throw fail(503, "unavailable", "answers are off");
           const b = await json(req);
           if (typeof b.task !== "string" || !b.task || typeof b.wait_since !== "string" || !b.wait_since) throw fail(400, "bad_request", "send {task, wait_since}");
-          if (hit!.path === "/v1/answers/release") { answers.release(b.task, b.wait_since, by); return send(res, 200, { ok: true }); }
-          const r = answers.claim(b.task, b.wait_since, by);
+          const delivery = typeof b.delivery === "string" && b.delivery ? b.delivery.slice(0, 200) : undefined;
+          if (hit!.path === "/v1/answers/release") { answers.release(b.task, b.wait_since, by, delivery); return send(res, 200, { ok: true }); }
+          const r = answers.claim(b.task, b.wait_since, by, delivery);
           return r === "ok" ? send(res, 200, { ok: true }) : send(res, 409, { error: r });
         }
         case "POST /v1/board-tasks": {

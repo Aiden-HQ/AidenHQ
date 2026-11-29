@@ -13,6 +13,7 @@ import { createAdmin } from "../src/admin.ts";
 import { createAuthApi } from "../src/auth-api.ts";
 import { createBackplane } from "../src/backplane.ts";
 import { createChannels } from "../src/channels.ts";
+import { createOnce } from "../src/once.ts";
 import { openRecords } from "../src/records.ts";
 import { createWrites } from "../src/writes.ts";
 import { call, silent, totp } from "./auth-helpers.ts";
@@ -54,7 +55,7 @@ async function kernel(t) {
   const accounts = await openAccounts({ dataDir: dir, hosts: [FRONT, "admin.example.com", "localhost:3120"], origins: [ISSUER], adminUrl: ISSUER, boardUrl: "https://board.example.com", edgeSecret: () => "", notify: () => {}, log: silent });
   const records = openRecords(join(dir, "kernel.db"));
   const writes = createWrites({ records, registry: () => ({ "acme.deploy": { module: "acme", floor: 2, tools: [] } }), connections: () => ({}), secret: () => "", resolver: {}, onTask: { open: async () => true, notify: async () => {} }, replay: async () => ({ ok: false, text: "" }) });
-  const channels = createChannels({ db: records.db, records, writes, board: async () => ({ status: 404, json: {} }), owner: async () => ({ status: 200, json: {} }), modules: () => ({}) });
+  const channels = createChannels({ db: records.db, records, writes, once: createOnce(records.db), board: async () => ({ status: 404, json: {} }), owner: async () => ({ status: 200, json: {} }), modules: () => ({}) });
   const card = (n) => records.file({ kind: "acme.deploy", module: "acme", args: { n }, targets: {}, executor: { module: "acme" }, policy: "p", tier: 2, card: { sentence: `Deploy ${n}.`, changes: "c", reads: "r", cost: "0", details: "" }, requester: { agent: "", key: "ada", name: "ada", roles: [], kind: "run" }, task: "t-7", identifier: "WOR-7", state: "owner" });
   const { s, url } = await serve(createAdmin({ accounts, cards: channels, ownerMessage: async () => ({ task: { identifier: "WOR-1" } }), owner: async () => ({ status: 200, json: {} }), hosts: () => [FRONT, "admin.example.com", "localhost:3120"], origins: () => [ISSUER], frameOrigins: () => [] }));
   // The backplane's routes, as the board calls them.
