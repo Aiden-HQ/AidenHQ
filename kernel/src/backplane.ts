@@ -808,8 +808,11 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           const b = await json(req);
           const by = String(req.headers["x-aidenhq-account"] ?? "");
           if (!/^[A-Za-z0-9_-]{1,100}$/.test(by)) throw fail(400, "bad_request", "X-AidenHQ-Account names the admin who stops it");
-          if ((typeof b.task === "string") === (typeof b.agent === "string")) throw fail(400, "bad_request", "send {task} or {agent}");
-          const stopped = jobs.stopRunning(typeof b.task === "string" ? { task: b.task } : { agent: b.agent }, by);
+          // {task} or {agent}, and with a task, optionally the agent whose job ends (a hand-off): only that agent's job on it.
+          const byTask = typeof b.task === "string", byAgent = typeof b.agent === "string";
+          if (!byTask && !byAgent) throw fail(400, "bad_request", "send {task} or {agent}");
+          if (byTask && b.agent !== undefined && !byAgent) throw fail(400, "bad_request", "agent names the agent whose job on the task ends");
+          const stopped = jobs.stopRunning(byTask ? { task: b.task, ...(byAgent ? { agent: b.agent } : {}) } : { agent: b.agent }, by);
           for (const j of stopped) {
             log("job stopped by the owner", { job: j.id, task: j.task, agent: j.agent, by });
             await outcomes.post(j, { kind: "notice", body: STOPPED_NOTE }).catch((e: Error) => log("stop note failed", { job: j.id, err: e.message }));

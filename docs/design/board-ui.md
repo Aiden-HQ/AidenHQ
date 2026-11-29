@@ -221,16 +221,33 @@ them, see "Kept" below).
 - **A row** is Home's `DigestRow` in columns (`cols`): the task id, the section glyph, the source icon, the title, then the source
   name or an amber waiting line ("Priya is waiting for you · 3d", from Intake's `needs-response` title), the project chip, the agent
   that filed it (Mine) or holds it (Delegated), and the time (New and Delegated: how long ago; Today: the clock in the owner's
-  `time_format`). On hover **Done**, **Later** and **Dismiss** lie over its right end; **Later** opens Tomorrow, Next week
+  `time_format`). Mine's agent column is who filed the task, in muted text ("from Intake", no avatar); Delegated's is the assignee chip,
+  which opens the assign picker (below). On hover **Done**, **Assign…**, **Later** and **Dismiss** lie over its right end; **Later** opens Tomorrow, Next week
   (the next Monday) and Someday. Dismiss cancels the task (it stays in history; the toast has Undo). A phone shows two-line titles,
-  no hover buttons (the drawer has every action) and an amber dot for a waiting task; nothing scrolls sideways at 390px.
+  no hover buttons (the drawer has every action; Mine's row keeps a "+" that opens Assign, Delegated's chip stays a button) and an amber dot for a waiting task; nothing scrolls sideways at 390px.
+- **Assign and reassign** (`AssignPicker.tsx`, one component for every trigger): the Delegated card or row's assignee chip (a chevron on hover and focus, always on a
+  phone), the drawer's Assignee field, All's card chip (**You** on the owner's own tasks), Mine's hover **Assign…** and the **A** key on the row the keys are
+  on. A popover under its trigger (above it when there is no room, always inside the window); a bottom sheet on a phone. It lists a **Suggested** agent (the one
+  whose routing description shares the most words with the title; none when nothing matches), **You** (not on a task already yours), then every agent on one line:
+  name, role, "N active" (its tasks in the working lane) and a tick on the current assignee. Arrows, Enter and Esc work from the search box. Handing a Mine task to an
+  agent, or reassigning a **Working** task, goes through a confirm step first (an optional note; the Working one warns that the run stops and the new agent gets the
+  instructions plus the previous agent's notes); every other pick applies at once. All of them end in a toast with **Undo**, which hands the task back through the same
+  call. A done or cancelled task has no control. The write is `PATCH /api/issues/<id>` with `assignee` (`me` or an agent id) and an optional `note`: the board moves the
+  task (back to you: on top of Today), a parked task (backlog, blocked with no open dependency, in review) becomes todo so the kernel's wake scan files "handed to you" for the new agent,
+  the previous agent's live run is stopped through the kernel's job stop (scoped to that agent, so a run the task's new holder starts meanwhile stands), and the note is posted after the move as the owner's comment
+  (a task still blocked by an open dependency keeps it without starting a run: the unblock starts it, and the run reads the note). `POST /api/issues/<id>/handover`
+  is a different thing (a crew part of the task passed to another agent, on the task page).
+- **Layout** (List | Board, in the tool row on Mine and Delegated; each tab keeps its own choice per browser): Delegated opens as a board, Mine as a list. Mine's board
+  columns are the list's sections (New, Today, Upcoming, Later), so counts match. A card shows the task, what it waits on or its source, an **Assign** button next to
+  "from <agent>", and Done on hover. Dragging a card to another column plans it with the same moves as the list's keys; dropping on Upcoming asks for a day with the
+  Later menu's date choices. Delegated's cards do not drag (their column is the task's state). A phone shows one column at a time, from tabs.
 - **The drawer** is Home's (`ui/RowDrawer.tsx`; `tasks-drawer` is 720px wide): the section and id with J/K, the title, the waiting line,
   the actions (Done, Tomorrow, Next week, Someday, Merge…, Dismiss on the right; Mine only), five facts (Assignee, Project, Filed
   by, When, Reminder: a recurring task's next run), then Source (the task's Source block, with "Open in Slack…"), About (Why, Suggested),
   Subtasks (the agents' sub-tasks and their state) and Linked task on the left, Activity (comments and the task's milestones) with the
   comment box on the right. The comment box is the one way to write on a task. Updated and "Open task" (`#/t/<id>`, the full page) at the
   foot. A section with no data is left out. `GET /api/issues/<id>` carries `about` (`aboutTask`, as Home's rows do).
-- **Keys** (`Tasks.tsx`): J/K move (and step the open drawer), Enter opens, 1 Today, 2 Upcoming, 3 Later, X Dismiss, E Done. Off while typing
+- **Keys** (`Tasks.tsx`; `App.tsx` on All): J/K move (and step the open drawer; on a phone's one-column board the shown column follows the pick), Enter opens, A assigns, 1 Today, 2 Upcoming, 3 Later, X Dismiss, E Done. Off while typing
   or with another layer open.
 - **Filters** are one choice each, kept in the page's filters: Project, Source (the labels that say where a task came from) and Agent
   (Mine: who filed it; Delegated: who holds it).

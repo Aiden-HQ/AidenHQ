@@ -53,13 +53,16 @@ export interface Assignee {
   seed: string;
   /** A teammate's face (activity.ts teammateOf); none for "me" and hidden agents. */
   face?: RosterFace;
+  /** Its one-line routing description (what the agent serves): the assign picker's role and its suggestion. */
+  role?: string;
 }
 
-export function assignees(agents: Agent[]): Assignee[] {
+/** `describe`: each agent's routing description by Paperclip id (the grants table's), what the assign picker shows and suggests by. */
+export function assignees(agents: Agent[], describe: Record<string, string> = {}): Assignee[] {
   const live = agents.filter((a) => a.status !== "terminated");
   const out: Assignee[] = [{ key: "me", kind: "me", name: "You", seed: "me" }];
   const assistant = live.find((a) => a.metadata?.setupKey === "aidenhq:assistant");
-  if (assistant) out.push({ key: assistant.id, kind: "assistant", name: assistant.name, ...withFace(assistant) });
+  if (assistant) out.push({ key: assistant.id, kind: "assistant", name: assistant.name, ...withFace(assistant, describe) });
   // Engineers: the runner's agents, which the setup marks `runnerEngine`.
   const isEngineer = (a: Agent) => (/^aidenhq:engineer(-|$)/.test(a.metadata?.setupKey ?? "") || a.metadata?.runnerEngine === true) && engineOf(a);
   const engineers = live.filter(isEngineer);
@@ -68,15 +71,16 @@ export function assignees(agents: Agent[]): Assignee[] {
     const engine = engineOf(a)!;
     const model = typeof a.metadata?.model === "string" ? a.metadata.model : "";
     const models = Array.isArray(a.metadata?.models) ? a.metadata.models.filter((m): m is string => typeof m === "string") : [];
-    out.push({ key: a.id, kind: "engineer", name: a.name, engine, defaultModel: model || undefined, ...(models.length ? { models } : {}), efforts: EFFORTS[engine], ...withFace(a) });
+    out.push({ key: a.id, kind: "engineer", name: a.name, engine, defaultModel: model || undefined, ...(models.length ? { models } : {}), efforts: EFFORTS[engine], ...withFace(a, describe) });
   }
-  for (const a of live) if (a !== assistant && !isEngineer(a)) out.push({ key: a.id, kind: "agent", name: a.name, ...withFace(a) });
+  for (const a of live) if (a !== assistant && !isEngineer(a)) out.push({ key: a.id, kind: "agent", name: a.name, ...withFace(a, describe) });
   return out;
 }
 
-const withFace = (a: Agent) => {
+const withFace = (a: Agent, describe: Record<string, string>) => {
   const face = teammateOf(a)?.face;
-  return { seed: keyOf(a) ?? a.id, ...(face ? { face } : {}) };
+  const role = describe[a.id] || a.title;
+  return { seed: keyOf(a) ?? a.id, ...(face ? { face } : {}), ...(role ? { role } : {}) };
 };
 
 export function assigneeKey(issue: Issue, list: Assignee[]): string | null {
@@ -327,6 +331,8 @@ export const UpdateSchema = z
     status: z.enum(["todo", "in_progress", "done", "cancelled"]),
     priority: z.enum(["critical", "high", "medium", "low"]),
     assignee: z.union([z.literal("me"), id]),
+    /** With a new agent assignee: the owner's words to it, posted after the hand-off. */
+    note: z.string().trim().min(1).max(30_000),
     model: z.string().trim().max(120).regex(/^[A-Za-z0-9._:/\[\]-]*$/),
     effort: z.string().max(10),
     labelIds: z.array(id).max(20),

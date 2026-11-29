@@ -41,7 +41,9 @@ import { panelsOf } from "./sidebar";
 import { BottomBar, Palette, SubNav, TopNav, hrefOf, type NavView } from "./Shell";
 import { NOTE_TEXT, useTaskSearch } from "./search";
 import { BoardTabs, ConflictBanner, FilterChips, FilterSheet, SaveButton, useTaskBoard } from "./TaskTools";
-import { DelegatedSwitch, useDelegatedMode } from "./DelegatedBoard";
+import { AssignPicker } from "./AssignPicker";
+import { assignable } from "./AssignTrigger";
+import { LayoutSwitch, useLayoutMode } from "./DelegatedBoard";
 import { TaskFilters, TaskKeys, TasksList } from "./Tasks";
 import { cardsOf, delegatedCount, delegatedOf, hintOf, mineCount, mineOf, type Buckets } from "./own-tasks";
 import { applyFilters, cardMatches, isEmpty } from "./filters";
@@ -438,7 +440,12 @@ export function App() {
     tb.setTab("mine");
     tb.setFilters({ label: wait ? [wait] : [] });
   }, [show, !!board]);
-  const [delegatedMode, setDelegatedMode] = useDelegatedMode();
+  // Each tab remembers its own List | Board choice: Mine opens as a list, Delegated as a board.
+  const [delegatedMode, setDelegatedMode] = useLayoutMode("aidenhq.tasks.delegated", "board");
+  const [mineMode, setMineMode] = useLayoutMode("aidenhq.tasks.mine", "list");
+  // The assign picker, open on one task under its trigger (one for every list, card and drawer).
+  const [assigning, setAssigning] = useState<{ card: Card; anchor: HTMLElement } | null>(null);
+  const openAssign = useCallback((card: Card, anchor: HTMLElement) => setAssigning((open) => (open?.anchor === anchor ? null : { card, anchor })), []);
   const query = tb.filters.text ?? "";
   const setQuery = (text: string) => tb.setFilters((f) => ({ ...f, text }));
   // The search field's answer (search.ts): the hits every filter's text term reads, and the closed hits Done shows.
@@ -603,6 +610,24 @@ export function App() {
     hold();
     setItems({ ...cur, [b]: next });
     await api.order(b, next.map((c) => c.id)).catch(() => refresh(true));
+  }
+
+  /** Hand a task to an agent, or back to you: the one issue update, then a toast whose Undo hands it back the same way. */
+  async function assignCard(card: Card, to: string, note?: string) {
+    const from = card.assignee;
+    const placed = bucketOf(card.id);
+    const nameOf = (key: string | null) => (key === "me" ? "you" : board!.assignees.find((a) => a.key === key)?.name ?? "the agent");
+    try {
+      await api.update(card.id, { assignee: to, ...(note ? { note } : {}) });
+      toast(
+        to === "me" ? `${card.identifier} is back on your list` : `${card.identifier} handed to ${nameOf(to)}`,
+        from ? { label: "Undo", run: () => void api.update(card.id, { assignee: from }).then(() => (from === "me" && placed ? (card.scheduled ? api.schedule(card.id, { date: card.scheduled.date, bucket: card.scheduled.bucket, park: placed }) : api.move(card.id, placed)) : undefined)).then(() => refresh(true), (e) => toast(`Couldn't undo: ${(e as Error).message}`)) } : undefined,
+      );
+      void refresh(true);
+    } catch (e) {
+      toast(`Couldn't assign: ${(e as Error).message}`);
+      void refresh(true);
+    }
   }
 
   async function markDone(card: Card) {
@@ -798,7 +823,15 @@ export function App() {
       if (k === "c" || k === "n") return e.preventDefault(), setCreating(true);
       if (k === "b") return go("#/brief");
       if (k === "?") return go("#/help");
-      if (k === "a") return go("#/team");
+      // On Tasks A assigns the task the keys are on (Mine and Delegated have theirs in Tasks.tsx); elsewhere it opens Team.
+      if (k === "a" && view !== "tasks") return go("#/team");
+      if (k === "a") {
+        if (document.querySelector(".popover, .ap-scrim")) return;
+        const card = tb.tab === "day" ? BUCKETS.flatMap((b) => lists[b]).find((c) => c.id === selected) : undefined;
+        const el = card && document.querySelector<HTMLElement>(`[data-card="${CSS.escape(card.id)}"]`);
+        if (card && el && assignable(card)) (e.preventDefault(), openAssign(card, el.querySelector<HTMLElement>(".ap-trigger") ?? el));
+        return;
+      }
       // All's own keys: Mine and Delegated have theirs in Tasks.tsx.
       if (view !== "tasks" || tb.tab !== "day") return;
       if (k === "d") return setShowDone((s) => !s);
@@ -969,7 +1002,7 @@ export function App() {
             <span className="spacer" />
             {work && !tb.view && <SaveButton tb={tb} onSave={() => setSaveOpen((n) => n + 1)} />}
             {(mineTab || work) && <TaskKeys />}
-            {work && <DelegatedSwitch mode={delegatedMode} onChange={setDelegatedMode} />}
+            {(mineTab || work) && <LayoutSwitch mode={mineTab ? mineMode : delegatedMode} onChange={mineTab ? setMineMode : setDelegatedMode} />}
             {work && <AsOf board={board} stale={!!error} />}
             <div className={`search${found.busy ? " busy" : ""}`}>
               <input ref={searchRef} type="search" placeholder="Search tasks" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -985,8 +1018,8 @@ export function App() {
                 Done
               </button>
             )}
-            <button className="btn primary" onClick={() => setCreating(true)} title="New task (c)">
-              <PlusIcon /> New task
+            <button className="btn primary" onClick={() => setCreating(true)} title="New task (c)" aria-label="New task">
+              <PlusIcon /> <span className="tt-newlabel">New task</span>
             </button>
           </div>
           {(mineTab || work) && !tb.view ? (
@@ -1005,7 +1038,7 @@ export function App() {
         <header className="tt-tools phone">
           <div className="tt-row">
             <BoardTabs tb={tb} ready={!!session?.account} mobile saveSignal={saveOpen} counts={tabCounts} />
-            {work && <DelegatedSwitch mode={delegatedMode} onChange={setDelegatedMode} />}
+            {(mineTab || work) && <LayoutSwitch mode={mineTab ? mineMode : delegatedMode} onChange={mineTab ? setMineMode : setDelegatedMode} />}
             {work && <AsOf board={board} stale={!!error} />}
           </div>
           {(mineTab || work) && !tb.view ? (
@@ -1064,7 +1097,9 @@ export function App() {
           mine={mineFound!}
           delegated={delegatedShown}
           narrowed={filtering || !!query.trim()}
-          mode={delegatedMode}
+          mode={mineTab ? mineMode : delegatedMode}
+          onAssign={openAssign}
+          assigning={assigning?.card.id}
           mergeTargets={mergeTargets}
           onDone={markDone}
           onDismiss={dismissCard}
@@ -1094,6 +1129,8 @@ export function App() {
               onMove={(c, to) => void moveCard(c.id, to)}
               onSnooze={(c, date) => void snoozeCard(c.id, date)}
               onMerge={(c, into) => void mergeCard(c, into)}
+              onAssign={openAssign}
+              assigning={assigning?.card.id}
               mergeTargets={mergeTargets}
               onAdd={(title) => addTask(title, b)}
               onCarried={b === "today" && !filtering ? (action) => void carriedAction(action) : undefined}
@@ -1217,6 +1254,7 @@ export function App() {
           ...(tb.views ? [{ id: "t-save", kind: "Action", label: "Save board", icon: "plus" as const, run: () => (go(tb.view ? `#/tasks?view=${tb.view.id}` : "#/tasks"), setSaveOpen((n) => n + 1)) }] : []),
         ]}
       />
+      {assigning && <AssignPicker key={assigning.card.id} card={assigning.card} anchor={assigning.anchor} board={board} mobile={mobile} onAssign={(to, note) => void assignCard(assigning.card, to, note)} onClose={() => setAssigning(null)} />}
       <div className="toasts" aria-live="polite">
         {toasts.map((t) => (
           <div key={t.id} className={`toast${t.leaving ? " leaving" : ""}`} role="status">
@@ -1250,6 +1288,8 @@ interface ColumnProps {
   onMove: (c: Card, b: Bucket) => void;
   onSnooze: (c: Card, date: string) => void;
   onMerge: (c: Card, into: Card) => void;
+  onAssign: (c: Card, anchor: HTMLElement) => void;
+  assigning?: string;
   mergeTargets: Card[];
   onAdd: (title: string) => Promise<boolean>;
   onCarried?: (action: "keep" | "tomorrow" | "later") => void;
@@ -1274,7 +1314,7 @@ export async function restoreFailedAdd(onAdd: (title: string) => Promise<boolean
   return ok;
 }
 
-function Column({ bucket, cards, total, board, selected, dragDisabled, onOpen, onDone, onMove, onSnooze, onMerge, mergeTargets, onAdd, onCarried, addRef, draft, onDraft, readDraft, restoreDraft, timezone }: ColumnProps) {
+function Column({ bucket, cards, total, board, selected, dragDisabled, onOpen, onDone, onMove, onSnooze, onMerge, onAssign, assigning, mergeTargets, onAdd, onCarried, addRef, draft, onDraft, readDraft, restoreDraft, timezone }: ColumnProps) {
   const { setNodeRef, isOver } = useDroppable({ id: bucket });
   const [adding, setAdding] = useState(bucket === "triage");
   const hint = hintOf(bucket, board);
@@ -1354,6 +1394,8 @@ function Column({ bucket, cards, total, board, selected, dragDisabled, onOpen, o
               onMove={onMove}
               onSnooze={onSnooze}
               onMerge={onMerge}
+              onAssign={onAssign}
+              assigning={assigning}
               targets={mergeTargets}
               timezone={timezone}
               current={bucket}
@@ -1394,7 +1436,7 @@ function Help({ onClose }: { onClose: () => void }) {
     ["b", "Today's brief"],
     ["d", "Show recently done"],
     ["r", "Show recurring tasks"],
-    ["a", "Your team"],
+    ["a", "Tasks: assign the selected task to an agent, or back to you. Elsewhere: your team"],
     ["⌘J", "Ask Aiden"],
     ["J / K, E, S", "On Home: move through Needs you, done, snooze"],
     ["⌘↵", "Send reply / save description"],

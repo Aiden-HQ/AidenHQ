@@ -23,6 +23,8 @@ export interface Assignee {
   seed: string;
   /** A teammate's face; none for "me" and hidden agents. */
   face?: RosterFace;
+  /** Its one-line routing description. */
+  role?: string;
 }
 
 export interface Card {

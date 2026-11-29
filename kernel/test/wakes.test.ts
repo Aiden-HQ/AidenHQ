@@ -1270,3 +1270,72 @@ test("a wait made due by the owner's move to todo starts the one job: the move's
   await w.wakes.poll();
   assert.deepEqual(w.rows("t1"), ["wait:t1:due claimed", "wait:t1:9:1 dropped"]);
 });
+
+test("reassigning a task whose agent has an armed wait files the new agent's wake and ends the old wait, with no note", async () => {
+  const w = world();
+  w.join(OTHER);
+  w.issue("t1", { status: "in_progress", assigneeAgentId: AGENT });
+  w.wakes.open({ key: "wait:t1:9:1", task: "t1", agent: AGENT, cause: "wait: owner answer", at: Date.parse("2026-11-19T10:00:00Z") });
+  await w.wakes.poll();
+  w.tick();
+  // The owner hands the task to another agent (status todo, as the board's hand-off leaves it): no comment is written.
+  Object.assign(w.issues.t1, { assigneeAgentId: OTHER, status: "todo", updatedAt: iso(w.tick()) });
+  await w.wakes.event({ issueId: "t1" });
+  await w.wakes.poll();
+  const claimed = w.wakes.claim("dispatch");
+  assert.deepEqual(claimed.map((x) => x.agent), [OTHER], "one wake, for the new holder");
+  assert.ok(w.rows("t1").includes("wait:t1:9:1 dropped"), "the old agent's wait is over");
+});
+
+test("a task handed back to the owner ends the agent's wait and its park, recorded as resumed", async () => {
+  const w = world();
+  w.db.exec("CREATE TABLE IF NOT EXISTS wait_parks (task TEXT PRIMARY KEY, agent TEXT NOT NULL, from_status TEXT NOT NULL, at INTEGER NOT NULL)");
+  w.issue("t1", { status: "in_progress", assigneeAgentId: AGENT });
+  w.wakes.open({ key: "wait:t1:9:1", task: "t1", agent: AGENT, cause: "wait: owner answer", at: Date.parse("2026-11-19T10:00:00Z") });
+  w.db.prepare("INSERT INTO wait_parks (task, agent, from_status, at) VALUES (?, ?, ?, ?)").run("t1", AGENT, "in_progress", w.tick());
+  await w.wakes.poll();
+  w.tick();
+  // The owner takes it back: the PATCH clears the agent and makes the owner the holder, so the scan has no agent to read.
+  Object.assign(w.issues.t1, { assigneeAgentId: null, assigneeUserId: "owner", updatedAt: iso(w.tick()) });
+  await w.wakes.event({ issueId: "t1" });
+  await w.wakes.poll();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "nothing is woken for the owner's task");
+  assert.ok(w.rows("t1").includes("wait:t1:9:1 dropped"), "the outgoing agent's unanswered question is over");
+  assert.equal(w.db.prepare("SELECT 1 FROM wait_parks WHERE task = ?").get("t1"), undefined, "and its park row with it");
+  assert.ok(w.facts.forTask("t1").some((f) => f.type === "work.resumed" && f.subject === "wait:t1" && f.data.reason === "reassigned"), "recorded as resumed");
+});
+
+test("an owner's note on a task blocked by an open dependency files no wake; its unblock starts the run", async () => {
+  const w = world();
+  const b = (id, status) => ({ id, identifier: `WOR-${id}`, status });
+  w.issue("b1", { status: "in_progress", assigneeAgentId: OTHER });
+  w.issue("t1", { status: "blocked", blockedBy: [b("b1", "in_progress")] });
+  await w.wakes.poll();
+  w.tick();
+  // The owner hands the task over with a note; the board posts it as an owner comment, and the task stays blocked.
+  w.comment("t1", "note1", { authorUserId: "u-1", body: "Start with the venue shortlist" });
+  await w.wakes.event({ issueId: "t1" });
+  await w.wakes.poll();
+  assert.deepEqual(w.rows("t1"), [], "no run before the dependency clears");
+  // The dependency closes: the unblock path files its own wake, whose run reads the note as the owner's words.
+  w.issues.t1.blockedBy = [b("b1", "done")];
+  for (let i = 0; i < 3; i++) { w.tick(); await w.wakes.poll(); }
+  assert.equal(w.issues.t1.status, "todo");
+  assert.match(w.rows("t1").join("\n"), /^unblocked:t1:b1:done open$/m);
+});
+
+test("a todo task with an open blocker still files the move's wake, so it is never stranded", async () => {
+  const w = world();
+  const b = (id, status) => ({ id, identifier: `WOR-${id}`, status });
+  w.issue("b1", { status: "in_progress", assigneeAgentId: OTHER });
+  w.issue("t1", { status: "in_progress", blockedBy: [b("b1", "in_progress")] });
+  await w.wakes.poll();
+  w.tick();
+  // The owner (or an agent) moves it to todo: only a task in `blocked` waits for its unblock path, which never releases a
+  // task that is not blocked, so the move must file its wake as it did before.
+  Object.assign(w.issues.t1, { status: "todo", updatedAt: iso(w.tick()) });
+  await w.wakes.event({ issueId: "t1" });
+  await w.wakes.poll();
+  assert.match(w.rows("t1").join("\n"), /^issue:t1:.* open$/m, "the move's wake is filed");
+  assert.deepEqual(w.wakes.claim("dispatch").filter((x) => x.task === "t1").map((x) => x.cause), ["status"]);
+});

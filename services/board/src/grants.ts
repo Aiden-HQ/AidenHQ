@@ -12,6 +12,8 @@ export interface Grant {
   rev?: string;
   /** The agent's profile (kernel/src/admission.ts). */
   profile?: string;
+  /** Its one-line routing description (what `task_team` serves). */
+  description?: string;
 }
 
 /** The grants table, re-read whenever the file changes. */

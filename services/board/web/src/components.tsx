@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { createPortal } from "react-dom";
 import { ConnectButton } from "./Connect";
 import { BUCKETS, BUCKET_NAMES, type Assignee, type Board, type Bucket, type Card, type CrewMember, type CrewState, type PlanItem, type SignInStatus, type Working } from "./types";
+import { AssignTrigger, assignable } from "./AssignTrigger";
 import { Face, faceProps, type FaceState } from "./ui";
 import { TaskState } from "./ui/TaskState";
 import { SOURCE_NAMES, addDays, agentShort, ago, dayDate, elapsed, matches, shortDate, shortName, snoozeOptions, todayIn, untilLabel, clockOpts, stampOpts } from "./util";
@@ -143,12 +144,15 @@ interface CardProps {
   onSnooze?: (card: Card, date: string) => void;
   /** Merge into another of your tasks, picked from `targets`. */
   onMerge?: (card: Card, into: Card) => void;
+  /** Open the assign picker under the assignee chip; `assigning` is the task it is open on. */
+  onAssign?: (card: Card, anchor: HTMLElement) => void;
+  assigning?: string;
   targets?: Card[];
   timezone?: string;
   current?: Bucket;
 }
 
-export function CardView({ card, assignees, selected, overlay, closed, onOpen, onDone, onMove, onSnooze, onMerge, targets, timezone, current }: CardProps) {
+export function CardView({ card, assignees, selected, overlay, closed, onOpen, onDone, onMove, onSnooze, onMerge, onAssign, assigning, targets, timezone, current }: CardProps) {
   const assignee = assignees.find((a) => a.key === card.assignee);
   const executor = card.executor && [card.executor.model, card.executor.effort].filter(Boolean).join(" · ");
   return (
@@ -185,7 +189,11 @@ export function CardView({ card, assignees, selected, overlay, closed, onOpen, o
           <span className="time" title={new Date(card.activityAt).toLocaleString(undefined, stampOpts())}>
             {ago(card.activityAt)}
           </span>
-          {assignee?.kind !== "me" && !card.crew && <Avatar assignee={assignee} />}
+          {onAssign && assignee && !overlay && !closed && !card.recurring && assignable(card) ? (
+            <AssignTrigger who={assignee} open={assigning === card.id} label={`${assignee.kind === "me" ? "Assign" : "Reassign"} ${card.identifier}, now ${shortName(assignee)}`} onOpen={(a) => onAssign(card, a)} />
+          ) : (
+            assignee?.kind !== "me" && !card.crew && <Avatar assignee={assignee} />
+          )}
         </div>
         {/* On a phone the actions sit at the end of the meta row; elsewhere they float over the card on hover. */}
         {!overlay && !closed && (onDone || onMove) && (
@@ -228,7 +236,7 @@ export function SortableCard(props: CardProps & { disabled?: boolean }) {
  * column's scroll box used to cut it off. Clicks inside still reach the button's own handlers (a portal
  * keeps React's event tree), so a card doesn't open when you pick something.
  */
-export function Popover({ anchor, onClose, className, children }: { anchor: HTMLElement | null; onClose: () => void; className?: string; children: ReactNode }) {
+export function Popover({ anchor, onClose, className, align = "end", children }: { anchor: HTMLElement | null; onClose: () => void; className?: string; /** Which edge of the button the menu lines up with (it stays inside the window either way). */ align?: "start" | "end"; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const close = useRef(onClose);
@@ -241,7 +249,7 @@ export function Popover({ anchor, onClose, className, children }: { anchor: HTML
       if (!a.width && !a.height) return; // the button is hidden for a moment: stay put
       const { width, height } = el.getBoundingClientRect();
       const m = 8;
-      const left = Math.max(m, Math.min(a.right - width, innerWidth - width - m));
+      const left = Math.max(m, Math.min(align === "start" ? a.left : a.right - width, innerWidth - width - m));
       const below = a.bottom + 4;
       const above = a.top - 4 - height;
       const top = below + height <= innerHeight - m ? below : above >= m ? above : Math.max(m, innerHeight - height - m);
@@ -257,7 +265,7 @@ export function Popover({ anchor, onClose, className, children }: { anchor: HTML
       removeEventListener("resize", place);
       removeEventListener("scroll", place, true);
     };
-  }, [anchor]);
+  }, [anchor, align]);
   // A menu opened from the keyboard takes focus (the drawer's Tab trap would otherwise keep it on the button).
   useEffect(() => {
     const el = ref.current;
@@ -267,7 +275,7 @@ export function Popover({ anchor, onClose, className, children }: { anchor: HTML
     const outside = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && !anchor?.contains(e.target as Node) && close.current();
     // The menu's own keys: arrows walk its items, Tab stays in it and leaves back to the button at either end, and
     // Escape closes the menu only, not the task behind it.
-    const controls = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [tabindex="0"]')];
+    const controls = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex="0"]')];
     const keys = (e: KeyboardEvent) => {
       const el = ref.current;
       if (!el || !el.contains(e.target as Node)) return;
