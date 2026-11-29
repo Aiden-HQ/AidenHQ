@@ -1,11 +1,13 @@
 // Tasks › Mine and Delegated: one list of sections (New, Today, Upcoming, Later; Working, Waiting on you, Queued, Done today),
 // each row the board's one compact row (ui/DigestList.tsx) in columns. A click or Enter opens the slide-over drawer (ui/RowDrawer.tsx);
-// Done, Later and Dismiss lie over a row on hover. J/K move, 1-3 plan, X dismisses, Enter opens. The drawer reads the task
+// Done, Assign… (hand it to an agent: AssignPicker.tsx), Later and Dismiss lie over a row on hover. J/K move, 1-3 plan, X dismisses,
+// A assigns, Enter opens. Each tab also has a Board layout: the sections as columns (DelegatedBoard.tsx). The drawer reads the task
 // (`GET /api/issues/<id>`) and writes through the same calls the rest of the board uses; its comment box is the one way to write.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DateForm, MergeMenu, Popover } from "./components";
 import { api } from "./api";
-import { DelegatedColumns, type DelegatedMode } from "./DelegatedBoard";
+import { AssignTrigger, assignable } from "./AssignTrigger";
+import { BoardCard, BoardColumns, MineCard, type AssignOpen, type LayoutMode } from "./DelegatedBoard";
 import { Markdown } from "./markdown";
 import { DELEGATED, NEW_ROWS, SECTIONS, cardsOf, SOURCES, nextWeekOf, progressOf, sourceOf, upcomingGroups, waitingOf, type Buckets, type DelegatedGroup, type Section } from "./own-tasks";
 import type { Assignee, Board, Bucket, Card, CommentView, Filters, IssueView, Milestone, WorkCard } from "./types";
@@ -24,8 +26,11 @@ export interface TasksProps {
   delegated: Record<DelegatedGroup, WorkCard[]>;
   /** A filter or search is on: New shows every match. */
   narrowed: boolean;
-  /** Delegated's layout. */
-  mode: DelegatedMode;
+  /** This tab's layout. */
+  mode: LayoutMode;
+  /** Open the assign picker on a task, under `anchor`; `assigning` is the task it is open on. */
+  onAssign: AssignOpen;
+  assigning?: string;
   mergeTargets: Card[];
   onDone: (c: Card) => void;
   onDismiss: (c: Card) => void;
@@ -34,14 +39,15 @@ export interface TasksProps {
   onMerge: (c: Card, into: Card) => void;
   /** The drawer changed something: read the board again. */
   onChanged: () => void;
-  toast: (text: string) => void;
+  toast: (text: string, action?: { label: string; run: () => void }) => void;
   /** A search is on: the completed tasks it found (Mine), and a way to read older ones. */
   closed?: Card[];
   moreDone?: () => void;
 }
 
-/** Rows a Delegated section shows before "Show all N". */
+/** Rows a Delegated section, or a column of either tab's board, shows before "Show all N". */
 const DELEGATED_ROWS = 10;
+const BOARD_ROWS = DELEGATED_ROWS;
 
 type Glyph = "new" | "today" | "upcoming" | "later" | "working" | "waiting" | "queued" | "done";
 type Item = { card: Card; glyph: Glyph; group: string; mine: boolean };
@@ -110,26 +116,34 @@ function timeOf(it: Item): string {
   return new Date(c.activityAt).toDateString() === new Date().toDateString() ? clock(c.activityAt) : ago(c.activityAt);
 }
 
-/** Later's places: Tomorrow, Next week, Someday, or any day from the date form. */
-function LaterMenu({ timezone, tomorrow, onTomorrow, onWeek, onSomeday, size }: { timezone: string; /** The date the Tomorrow bucket rolls into Today (the next workday). */ tomorrow: string; onTomorrow: () => void; onWeek: (date: string) => void; onSomeday: () => void; size?: "sm" }) {
-  const [open, setOpen] = useState(false);
+/** Later's places: Tomorrow, Next week, any day from the date form, and (when `onSomeday` is given) Someday. */
+function LaterItems({ timezone, tomorrow, onTomorrow, onWeek, onSomeday, done }: { timezone: string; /** The date the Tomorrow bucket rolls into Today (the next workday). */ tomorrow: string; onTomorrow: () => void; onWeek: (date: string) => void; onSomeday?: () => void; done: () => void }) {
   const [picking, setPicking] = useState(false);
-  const ref = useRef<HTMLButtonElement>(null);
   const today = todayIn(timezone);
   const week = nextWeekOf(today);
   const hint = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { weekday: "short" });
-  const pick = (f: () => void) => () => (setOpen(false), f());
+  const pick = (f: () => void) => () => (done(), f());
+  return (
+    <>
+      <button role="menuitem" onClick={pick(onTomorrow)}><span>Tomorrow</span><span className="menu-hint">{hint(tomorrow)}</span></button>
+      <button role="menuitem" onClick={pick(() => onWeek(week))}><span>Next week</span><span className="menu-hint">{hint(week)}</span></button>
+      {onSomeday && <button role="menuitem" onClick={pick(onSomeday)}><span>Someday</span></button>}
+      {picking ? <DateForm today={today} action="Move" primary onPick={(d) => (done(), onWeek(d))} /> : <button role="menuitem" onClick={() => setPicking(true)}><span>Pick a date…</span></button>}
+    </>
+  );
+}
+
+function LaterMenu({ size, ...later }: { timezone: string; tomorrow: string; onTomorrow: () => void; onWeek: (date: string) => void; onSomeday: () => void; size?: "sm" }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLButtonElement>(null);
   return (
     <div className={`menu-wrap${open ? " open" : ""}`}>
-      <button ref={ref} type="button" className={buttonClass(undefined, size)} aria-haspopup="menu" aria-expanded={open} onClick={() => (setOpen(!open), setPicking(false))}>
+      <button ref={ref} type="button" className={buttonClass(undefined, size)} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         Later <Icon name="chevron" size={12} />
       </button>
       {open && (
         <Popover anchor={ref.current} onClose={() => setOpen(false)}>
-          <button role="menuitem" onClick={pick(onTomorrow)}><span>Tomorrow</span><span className="menu-hint">{hint(tomorrow)}</span></button>
-          <button role="menuitem" onClick={pick(() => onWeek(week))}><span>Next week</span><span className="menu-hint">{hint(week)}</span></button>
-          <button role="menuitem" onClick={pick(onSomeday)}><span>Someday</span></button>
-          {picking ? <DateForm today={today} action="Move" primary onPick={(d) => (setOpen(false), onWeek(d))} /> : <button role="menuitem" onClick={() => setPicking(true)}><span>Pick a date…</span></button>}
+          <LaterItems {...later} done={() => setOpen(false)} />
         </Popover>
       )}
     </div>
@@ -143,10 +157,12 @@ export function TasksList(p: TasksProps) {
   const flip = (id: string) => setExpanded((s) => { const n = new Set(s); if (!n.delete(id)) n.add(id); return n; });
   const [at, setAt] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  // A card dropped on Upcoming asks for a day: the Later menu's own date choices, opened under that column's header.
+  const [dated, setDated] = useState<{ card: Card; anchor: HTMLElement } | null>(null);
   const blocks = useMemo(() => blocksOf(p, expanded), [p.tab, p.mine, p.delegated, p.closed, p.moreDone, p.narrowed, p.board.rollsOn, expanded]);
   // Every row on screen in order: what J and K walk and the drawer steps through.
-  const asBoard = p.tab === "work" && p.mode === "board";
-  const rows = useMemo(() => blocks.flatMap((b) => (collapsed.has(b.id) && !asBoard ? [] : b.groups.flatMap((g) => g.items)).slice(0, b.cap ?? Infinity)), [blocks, collapsed, asBoard]);
+  const asBoard = p.mode === "board";
+  const rows = useMemo(() => blocks.flatMap((b) => (collapsed.has(b.id) && !asBoard ? [] : b.groups.flatMap((g) => g.items)).slice(0, asBoard ? (expanded.has(b.id) || p.narrowed ? Infinity : BOARD_ROWS) : b.cap ?? Infinity)), [blocks, collapsed, asBoard, expanded, p.narrowed]);
   const cardOf = (id: string | null) => rows.find((r) => r.card.id === id);
   const openItem = cardOf(open);
   // A row that leaves (done, moved) closes its drawer.
@@ -176,13 +192,20 @@ export function TasksList(p: TasksProps) {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       const el = e.target as HTMLElement;
       if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable) return;
-      if (document.querySelector("dialog[open], .palette-backdrop, .drawer-backdrop:not(:has(.tasks-drawer))")) return;
+      if (document.querySelector("dialog[open], .palette-backdrop, .popover, .ap-scrim, .drawer-backdrop:not(:has(.tasks-drawer))")) return;
       const k = e.key;
       const cur = cardOf(current(el));
       if (k === "j" || k === "ArrowDown") return e.preventDefault(), step(1);
       if (k === "k" || k === "ArrowUp") return e.preventDefault(), step(-1);
       if (!cur) return;
       if (k === "Enter" && !open && !el.closest("button,a")) return e.preventDefault(), setOpen(cur.card.id);
+      if (k === "a" && assignable(cur.card)) {
+        const row = document.querySelector<HTMLElement>(`[data-row="${CSS.escape(cur.card.id)}"]`);
+        const chip = open ? document.querySelector<HTMLElement>(".tasks-drawer .ap-trigger") : [...(row?.querySelectorAll<HTMLElement>(".ap-trigger, .ap-assign, .ap-act, .ap-plus") ?? [])].find((x) => x.offsetParent);
+        const anchor = chip ?? row;
+        if (anchor) (e.preventDefault(), p.onAssign(cur.card, anchor));
+        return;
+      }
       if (!cur.mine) return;
       const into = { 1: "today", 2: "upcoming", 3: "later" }[k] as Section | undefined;
       if (into) return e.preventDefault(), void p.onMove(cur.card, SECTIONS.find((s) => s.id === into)!.into);
@@ -202,12 +225,14 @@ export function TasksList(p: TasksProps) {
     const wait = it.mine ? waitingOf(c) : undefined;
     const src = sourceOf(c);
     const w = c as WorkCard;
-    const agent = it.mine ? person(board.assignees, c.filedBy) : person(board.assignees, c.assignee);
+    const filer = person(board.assignees, c.filedBy);
+    const holder = person(board.assignees, c.assignee);
     const progress = it.mine ? undefined : progressOf(w);
     const ctx = it.mine ? (wait ?? src.name) : progress;
     const acts = it.mine && (
       <>
         <Button size="sm" onClick={() => p.onDone(c)}><Icon name="check" size={14} /> Done</Button>
+        <Button size="sm" className="ap-act" aria-haspopup="dialog" onClick={(e) => p.onAssign(c, e.currentTarget)}>Assign…</Button>
         <LaterMenu size="sm" timezone={board.timezone} tomorrow={board.rollsOn} onTomorrow={() => p.onMove(c, "tomorrow")} onWeek={(d) => p.onSnooze(c, d)} onSomeday={() => p.onMove(c, "backlog")} />
         <Button size="sm" onClick={() => p.onDismiss(c)}>Dismiss</Button>
       </>
@@ -230,7 +255,18 @@ export function TasksList(p: TasksProps) {
         <>
           <span className={`tk-ctx${wait || it.group === "waiting" ? " warn" : ""}`}>{ctx}</span>
           <span className="tk-chip">{board.projects?.find((x) => x.id === c.projectId) && <ProjectChip name={board.projects.find((x) => x.id === c.projectId)!.name} />}</span>
-          <span className="tk-by">{agent && <><Monogram name={agent.name} size={18} /><span className="tk-byn">{shortName(agent)}</span></>}</span>
+          <span className="tk-by">
+            {it.mine ? (
+              <>
+                {filer && <span className="tk-from">from {shortName(filer)}</span>}
+                <button type="button" className="ap-plus" aria-haspopup="dialog" aria-label={`Assign ${c.identifier}`} onClick={(e) => (e.stopPropagation(), p.onAssign(c, e.currentTarget))}><Icon name="plus" size={14} /></button>
+              </>
+            ) : holder && it.group !== "done" && assignable(c) ? (
+              <AssignTrigger who={holder} open={p.assigning === c.id} label={`Reassign ${c.identifier}, now ${shortName(holder)}`} onOpen={(a) => p.onAssign(c, a)} />
+            ) : (
+              holder && <><Monogram name={holder.name} size={18} /><span className="tk-byn">{shortName(holder)}</span></>
+            )}
+          </span>
           <span className="tk-when">{timeOf(it)}</span>
         </>
       ),
@@ -255,26 +291,56 @@ export function TasksList(p: TasksProps) {
           onMerge={(into) => phone(() => p.onMerge(openItem.card, into))()}
           onChanged={p.onChanged}
           toast={p.toast}
+          onAssign={p.onAssign}
+          assigning={p.assigning}
         />
       )
   );
-  if (asBoard)
+  if (asBoard) {
+    const lanes = blocks.map((b) => ({ id: b.id, name: b.name, cards: b.groups.flatMap((g) => g.items.map((it) => it.card)) }));
+    const open_ = (c: Card) => (setAt(c.id), setOpen(c.id));
+    // Mine's columns are the list's sections: a card dropped on one plans it there (Upcoming asks for a day).
+    const drop = (id: string, to: string, at: HTMLElement) => {
+      const item = rows.find((r) => r.card.id === id);
+      const into = SECTIONS.find((x) => x.id === to);
+      if (!item || !into || item.group === to) return;
+      if (to === "upcoming") return setDated({ card: item.card, anchor: at });
+      p.onMove(item.card, into.into);
+    };
     return (
-      <main className="tk tk-board" aria-label="Delegated">
-        <DelegatedColumns
-          columns={blocks.map((b) => ({ id: b.id as DelegatedGroup, name: b.name, cards: b.groups[0]!.items.map((it) => it.card as WorkCard) }))}
-          board={board}
-          at={at}
-          narrowed={p.narrowed}
-          expanded={expanded}
-          onFlip={flip}
-          onOpen={(c) => (setAt(c.id), setOpen(c.id))}
-          limit={DELEGATED_ROWS}
-          moreDone={p.moreDone}
-        />
+      <main className="tk tk-board" aria-label={p.tab === "mine" ? "Mine" : "Delegated"}>
+        {p.tab === "work" ? (
+          <BoardColumns
+            columns={lanes.map((l) => ({ ...l, id: l.id as DelegatedGroup, cards: l.cards as WorkCard[] }))}
+            start="working"
+            narrowed={p.narrowed}
+            expanded={expanded}
+            onFlip={flip}
+            limit={BOARD_ROWS}
+            moreDone={p.moreDone}
+            card={(c) => <BoardCard key={c.id} c={c} board={board} active={at === c.id} onOpen={() => open_(c)} onAssign={p.onAssign} assigning={p.assigning} />}
+          />
+        ) : (
+          <BoardColumns
+            columns={lanes.map((l) => ({ ...l, id: l.id as Section }))}
+            start="new"
+            narrowed={p.narrowed}
+            expanded={expanded}
+            onFlip={flip}
+            limit={BOARD_ROWS}
+            onDrop={drop}
+            card={(c) => <MineCard key={c.id} c={c} board={board} active={at === c.id} onOpen={() => open_(c)} onAssign={p.onAssign} assigning={p.assigning} onDone={() => p.onDone(c)} onDragStart={(e) => (e.dataTransfer.setData("text/plain", c.id), (e.dataTransfer.effectAllowed = "move"))} />}
+          />
+        )}
+        {dated && (
+          <Popover anchor={dated.anchor} onClose={() => setDated(null)}>
+            <LaterItems timezone={board.timezone} tomorrow={board.rollsOn} onTomorrow={() => p.onMove(dated.card, "tomorrow")} onWeek={(d) => p.onSnooze(dated.card, d)} done={() => setDated(null)} />
+          </Popover>
+        )}
         {drawer}
       </main>
     );
+  }
 
   return (
     <main className="tk" aria-label={p.tab === "mine" ? "Mine" : "Delegated"}>
@@ -328,7 +394,7 @@ const eventsOf = (issue: IssueView): Event[] => [
   ...issue.milestones.map((m: Milestone, i): Event => ({ id: `m${i}`, at: m.at, who: "", text: m.text })),
 ].sort((a, b) => a.at.localeCompare(b.at));
 
-function TaskDrawer({ item, board, mergeTargets, onClose, onDone, onDismiss, onMove, onSnooze, onMerge, onChanged, toast }: {
+function TaskDrawer({ item, board, mergeTargets, onClose, onDone, onDismiss, onMove, onSnooze, onMerge, onChanged, toast, onAssign, assigning }: {
   item: Item;
   board: Board;
   mergeTargets: Card[];
@@ -339,7 +405,9 @@ function TaskDrawer({ item, board, mergeTargets, onClose, onDone, onDismiss, onM
   onSnooze: (date: string) => void;
   onMerge: (into: Card) => void;
   onChanged: () => void;
-  toast: (text: string) => void;
+  toast: (text: string, action?: { label: string; run: () => void }) => void;
+  onAssign: AssignOpen;
+  assigning?: string;
 }) {
   const card = item.card;
   const [issue, setIssue] = useState<IssueView | null>(null);
@@ -378,7 +446,7 @@ function TaskDrawer({ item, board, mergeTargets, onClose, onDone, onDismiss, onM
   const project = board.projects?.find((x) => x.id === card.projectId)?.name;
   const next = issue?.recurring?.nextRunAt;
   const cells: [string, React.ReactNode][] = [
-    ["Assignee", <Who a={owner} />],
+    ["Assignee", owner && assignable(card) ? <AssignTrigger who={owner} open={assigning === card.id} label={`${owner.kind === "me" ? "Assign" : "Reassign"} ${card.identifier}, now ${shortName(owner)}`} onOpen={(a) => onAssign(card, a)} /> : <Who a={owner} />],
     ["Project", project && <ProjectChip name={project} />],
     ["Filed by", <Who a={filer} />],
     ["When", issue ? (issue.scheduled ? `${dayDate(issue.scheduled.date)}` : when(issue.createdAt)) : null],
@@ -503,6 +571,6 @@ export function TaskFilters({ filters, onChange, board }: { filters: Filters; on
 /** The list's keys, beside the filters. */
 export const TaskKeys = () => (
   <span className="tk-keys" aria-hidden>
-    <Kbd>J</Kbd><Kbd>K</Kbd> move <Kbd>1</Kbd> Today <Kbd>2</Kbd> Upcoming <Kbd>3</Kbd> Later <Kbd>X</Kbd> Dismiss
+    <Kbd>J</Kbd><Kbd>K</Kbd> move <Kbd>A</Kbd> assign <Kbd>1</Kbd> Today <Kbd>2</Kbd> Upcoming <Kbd>3</Kbd> Later <Kbd>X</Kbd> Dismiss
   </span>
 );

@@ -2668,9 +2668,26 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       handle: async (m, body) => {
         const { ctx, issue } = await editableIssue(dec(m[1]!));
         const update = parse(UpdateSchema, body);
+        // A hand-off: the task goes to someone else (an agent, or back to the owner).
+        const holder = issue.assigneeAgentId ?? (issue.assigneeUserId ? "me" : null);
+        const handOff = update.assignee !== undefined && update.assignee !== holder;
+        if (handOff && closedIssue(issue)) throw new HttpError(409, "a finished task can't be reassigned");
+        if (update.note !== undefined && (!handOff || update.assignee === "me")) throw new HttpError(400, "a note goes with a task handed to an agent");
         const patch = paperclipUpdate(issue, update, ctx);
+        // The kernel's wake scan files "handed to you" only for a todo (or in-progress) task: a parked one starts when handed over.
+        if (handOff && update.assignee !== "me" && ["backlog", "blocked", "in_review"].includes(issue.status)) patch.status ??= "todo";
         if (Object.keys(patch).length) await pc.updateIssue(issue.id, patch);
         log.info({ issue: issue.identifier, fields: Object.keys(patch) }, "task updated");
+        if (handOff) {
+          // Back to the owner: on top of Today.
+          if (update.assignee === "me") store.move(issue.id, "today", "top");
+          // The run of the agent that held it ends (after the move, so the kernel's "stopped" note is refused for it and never
+          // reaches the new holder); the new agent's own wake is filed by the kernel's scan once that run has ended.
+          if (issue.assigneeAgentId) await work.stop({ task: issue.id }, stopper());
+          // The owner's words to the new agent, as a comment after the hand-off: they wake it through the usual comment wake.
+          if (update.note) await pc.addComment(issue.id, displayText(update.note), true);
+          log.info({ issue: issue.identifier, to: update.assignee, note: Boolean(update.note) }, "task handed over");
+        }
         // Done or cancelled closes the crew's open parts too, except one an agent is busy with or one waiting on its own trigger.
         if ((update.status === "done" || update.status === "cancelled") && issue.assigneeUserId === ctx.me) {
           const [kids, busy] = await Promise.all([pc.children(issue.id), working(ctx)]);

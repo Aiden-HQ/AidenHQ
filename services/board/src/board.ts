@@ -53,6 +53,8 @@ export interface Assignee {
   seed: string;
   /** A teammate's face (activity.ts teammateOf); none for "me" and hidden agents. */
   face?: RosterFace;
+  /** Its one-line routing description (what the agent serves): the assign picker's role and its suggestion. */
+  role?: string;
 }
 
 export function assignees(agents: Agent[]): Assignee[] {
@@ -76,7 +78,7 @@ export function assignees(agents: Agent[]): Assignee[] {
 
 const withFace = (a: Agent) => {
   const face = teammateOf(a)?.face;
-  return { seed: keyOf(a) ?? a.id, ...(face ? { face } : {}) };
+  return { seed: keyOf(a) ?? a.id, ...(face ? { face } : {}), ...(a.title ? { role: a.title } : {}) };
 };
 
 export function assigneeKey(issue: Issue, list: Assignee[]): string | null {
@@ -327,6 +329,8 @@ export const UpdateSchema = z
     status: z.enum(["todo", "in_progress", "done", "cancelled"]),
     priority: z.enum(["critical", "high", "medium", "low"]),
     assignee: z.union([z.literal("me"), id]),
+    /** With a new agent assignee: the owner's words to it, posted after the hand-off. */
+    note: z.string().trim().min(1).max(30_000),
     model: z.string().trim().max(120).regex(/^[A-Za-z0-9._:/\[\]-]*$/),
     effort: z.string().max(10),
     labelIds: z.array(id).max(20),
