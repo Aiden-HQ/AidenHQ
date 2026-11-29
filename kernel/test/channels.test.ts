@@ -1,6 +1,7 @@
 // Channel tokens and owner words (lean-core 2f; adversarial checks A1-A3 of spec §8.9).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { kernel } from "./helpers.ts";
@@ -155,6 +156,52 @@ test("A3: the owner's words are labelled by the kernel from the calling channel,
   assert.deepEqual([a.json, b.json, c.json].map((x) => x.task), [r.json.task, r.json.task, r.json.task]);
   assert.equal(comments(), before + 1);
   assert.equal((await say({ text: "deploy", task: "WOR-1", key: "x".repeat(201) })).status, 400);
+});
+
+test("A4: a comment written whose answer was lost is found on retry, never posted twice", async (t) => {
+  // The control plane writes the comment and then the answer is lost (the socket dies): the kernel reads it back on retry.
+  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
+  const thread: { id: string; body?: string }[] = [];
+  let posts = 0, lose = true;
+  const { k } = await setup(t, { issues, onControl: async (req, body) => {
+    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
+    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
+    if (req.method === "GET" && req.url === "/api/issues/i-1/comments?order=desc&limit=100") return { body: thread.slice().reverse() };
+    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") {
+      posts++;
+      thread.push({ id: `c-${posts}`, body: JSON.parse(body).body });
+      // The write landed; the answer was lost the first time (a 5xx after the comment is in).
+      if (lose) { lose = false; return { status: 502, body: { error: "upstream timed out" } }; }
+      return { body: { id: `c-${posts}` } };
+    }
+    return undefined;
+  } });
+  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
+  assert.equal((await say({ text: "deploy", task: "WOR-1", key: "u-9" })).status, 502);
+  assert.equal(posts, 1, "the comment landed; only the answer was lost");
+  const again = await say({ text: "deploy", task: "WOR-1", key: "u-9" });
+  assert.equal(again.status, 200);
+  assert.equal(posts, 1, "the retry read the comment back instead of posting a second");
+  assert.deepEqual(again.json.task, { id: "i-1", identifier: "WOR-1" });
+});
+
+test("A6: a decision whose answer was lost is answered from the record on retry, never spent twice", async (t) => {
+  const { k } = await setup(t);
+  const records = k.records;
+  const tg = (await k.v1("GET", "/v1/channel/cards", undefined, TG)).json.cards;
+  const card = tg.find((c) => c.identifier === "WOR-1");
+  const approve = (await k.v1("GET", `/v1/channel/cards?card=${card.id}`, undefined, TG)).json.cards[0].tokens.approve;
+  const hash = createHash("sha256").update(approve).digest("hex");
+  // The lost-answer state, built as the first try leaves it: the token spent and the record decided by this channel, while the
+  // once-key stayed pending (the answer never reached the channel).
+  const decided = records.decide(card.id, card.digest, "approve", "owner:telegram", "telegram");
+  assert.equal(decided.state, "approved");
+  k.records.db.prepare("DELETE FROM channel_tokens WHERE hash = ?").run(hash);
+  k.records.db.prepare("INSERT INTO pc_writes (key, result, at, pending) VALUES (?, NULL, ?, ?)").run(`channel:channel-telegram\ntok:${hash}`, Date.now(), JSON.stringify({ card: card.id, by: "owner:telegram" }));
+  const r = await k.v1("POST", "/v1/channel/decide", { token: approve, sender: "owner" }, TG);
+  assert.equal(r.status, 200);
+  assert.deepEqual([r.json.state, r.json.id], ["approved", card.id]);
+  assert.equal(records.get(card.id).decided_by, "owner:telegram", "the card keeps the first decision");
 });
 
 test("the kernel holds a channel to its own decide setting: none mints nothing; standard keeps applies", async (t) => {

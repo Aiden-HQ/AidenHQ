@@ -12,6 +12,7 @@ import { createAdmin } from "../src/admin.ts";
 import { openRecords } from "../src/records.ts";
 import { authSecret, cloudflarePeer, tailnetPeer } from "../src/auth-rules.ts";
 import { createChannels } from "../src/channels.ts";
+import { createOnce } from "../src/once.ts";
 import { serve } from "./helpers.ts";
 
 // Made by the board's own code on origin/main before 3a (services/board createAccounts: setup link, password, TOTP enrolled).
@@ -73,7 +74,7 @@ async function adminOn(t, dir, now, boardUrl) {
   const push = file("runner.push", "runner");
   const deploy = file("acme.deploy", "acme");
   const writes = { decide: (id, b) => (decided.push({ id, ...b }), { task: "t-7", identifier: "WOR-7", card: { sentence: "Deploy." }, state: "approved" }) };
-  const channels = createChannels({ db: records.db, records, writes, board: async () => ({ status: 404, json: {} }), owner: async () => ({ status: 200, json: {} }), modules: () => ({}) });
+  const channels = createChannels({ db: records.db, records, writes, once: createOnce(records.db), board: async () => ({ status: 404, json: {} }), owner: async () => ({ status: 200, json: {} }), modules: () => ({}) });
   const { s, url } = await serve(createAdmin({ accounts, ...(boardUrl ? { boardUrl: () => boardUrl } : {}), ownerMessage: async () => ({ task: { identifier: "WOR-1" } }), owner: async () => ({ status: 200, json: {} }), hosts: () => [HOST, FRONT], origins: () => [`http://${HOST}`, `https://${FRONT}`], frameOrigins: () => ["https://board.example.com"] }));
   t.after(() => { s.close(); accounts.close(); });
   return { url, decided, notices, push, deploy };
