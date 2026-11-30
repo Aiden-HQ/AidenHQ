@@ -3,7 +3,7 @@ import { needsOwner } from "./aidenhq-sdk/needs.js";
 import { type AuthStatus, FREEBUSY, GoogleAuthError, GoogleClient, type StoredCredentials, WRITE_SCOPE } from "./google.js";
 import { blocksOf, checkTimes, DEFAULT_HOURS, DEFAULT_STRETCH, DEFAULT_STRETCH_HOURS, HISTORY_DAYS, hhmm, inferHours, locationsOf, minutes, type AttendeeFreebusy, type AttendeeStatus, findTimes, type FindTimesArgs, type FoundTimes, LOOKBACK_MS, type LocationDay, type PersonInput, type PersonView, windowOf } from "./find-times.js";
 import type { DocsOp, SheetsOp, SlidesOp } from "./docs-writes.js";
-import { type DriveFile, type DriveSearch, type EventInput, type MailInput, type NormalizedEvent, type SendUpdates, Workspace, type Attendee } from "./workspace.js";
+import { type DriveSearch, type EventInput, type MailInput, type NormalizedEvent, type SendUpdates, Workspace, type Attendee } from "./workspace.js";
 import { apiNotEnabled, enableRedo, type Redo } from "./google-errors.js";
 import { validZone } from "./zones.js";
 import { mailKey, ReachState, SendLedger } from "./reach.js";
@@ -456,9 +456,12 @@ export class MultiWorkspace {
     return { candidates: checkTimes(a.candidates, events, views.flatMap((v) => this.inputOf(v, true, name)), timeZone), attendee_freebusy: this.summary(views) };
   }
 
-  async meetingDocuments(since: string, hints: string[], max = 50, account?: string) {
-    const [name, w] = this.one(account);
-    return ((await this.in(name, (x) => x.meetingDocuments(since, hints, max))) as DriveFile[]).map((f) => ({ ...f, account: name }));
+  /**
+   * Meeting documents (transcripts, Gemini notes) modified since a time, across accounts unless one is given, each walked
+   * page by page so a document behind a full page of other Drive changes is still listed; see pagedSweep for the token.
+   */
+  meetingDocuments(since: string, hints: string[], max = 50, pageToken?: string, account?: string) {
+    return this.pagedSweep(account, pageToken, max, (w, n, token) => w.meetingDocuments(since, hints, n, token));
   }
 
   /** Each account's rows; `served` lists the accounts that answered (an empty answer still proves its sign-in). */

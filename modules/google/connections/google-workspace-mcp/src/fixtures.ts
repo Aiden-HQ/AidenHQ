@@ -45,8 +45,9 @@ export class FixtureWorkspace {
     return { files, truncated: false };
   }
 
-  async meetingDocuments(since: string, nameHints: string[], max = 50): Promise<DriveFile[]> {
-    return (await this.recentFiles(since, 500)).filter((d) => nameHints.some((h) => d.name.includes(h))).slice(0, max);
+  async meetingDocuments(since: string, nameHints: string[], max = 50, _pageToken?: string) {
+    const files = (await this.recentFiles(since, 500)).filter((d) => nameHints.some((h) => d.name.includes(h))).slice(0, max);
+    return { files, truncated: false };
   }
 
   async searchFiles(query: string | DriveSearch | { query?: string; q?: string; max_results?: number }, max = 25, _pageToken?: string) {

@@ -254,16 +254,7 @@ function buildServer(caller?: Caller): McpServer {
     { description: "Get one calendar event by ID (its `etag` is what calendar_update_event takes to refuse a change if the event moved on).", inputSchema: { id: z.string().min(1).max(1024), account }, annotations: ro },
     run("calendar_get_event", (ws, a: { id: string; account?: string }) => ws.getEvent(a.id, a.account)),
   );
-  registerDriveReads(server, run, account);
-  server.registerTool(
-    "drive_list_meeting_documents",
-    {
-      description: "List likely meeting documents (Google Meet transcripts, Gemini notes) modified since an ISO-8601 time.",
-      inputSchema: { since: z.string(), max_results: z.number().int().min(1).max(100).default(50), account },
-      annotations: ro,
-    },
-    run("drive_list_meeting_documents", (ws, a: { since: string; max_results: number; account?: string }) => ws.meetingDocuments(a.since, meetingNameHints, a.max_results, a.account)),
-  );
+  registerDriveReads(server, run, account, meetingNameHints);
   server.registerTool(
     "drive_read_file",
     {
