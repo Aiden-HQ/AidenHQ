@@ -164,13 +164,15 @@ test("A12: stream cut, restart mid-call, no usage, a usage block without its cos
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: `gen-${n}`, model: body.model, usage: { prompt_tokens: 1000, completion_tokens: 500 } }));
     },
   });
-  // A stream cut off and an answer with no usage keep their reservation, the input's estimate ($1 a million, a token per 3
-  // bytes of the body) plus the output it was granted (10,000 tokens at $2 a million), as `unsettled` until OpenRouter's record
-  // of the generation trues it up.
-  const est = Math.ceil(JSON.stringify({ model: "priced", messages: ["cut"] }).length / 3) / 1e6 + 0.02;
+  // A stream cut off is charged what is known used (its input's estimate at $1 a million, a token per 3 bytes of the body, and
+  // nothing streamed before the cut), as `unsettled` until OpenRouter's record of the generation trues it up. An answer with no
+  // usage and no stream to count keeps its reservation: the input's estimate plus the output it was granted (10,000 tokens at $2
+  // a million).
+  const input = Math.ceil(JSON.stringify({ model: "priced", messages: ["cut"] }).length / 3) / 1e6;
+  const est = input + 0.02;
   await r.call({ model: "priced", messages: ["cut"] }).catch(() => {});
   assert.equal((await r.call({ model: "priced", messages: ["none"] })).status, 200);
-  assert.deepEqual(r.rows().map((x) => [x.status, x.cost_usd]), [["unsettled", est], ["unsettled", est]]);
+  assert.deepEqual(r.rows().map((x) => [x.status, x.cost_usd]), [["unsettled", input], ["unsettled", est]]);
   // The cut stream's generation id was kept from its first event (the true-up's handle).
   assert.equal(r.gw.db.prepare("SELECT gen FROM calls ORDER BY rowid LIMIT 1").get().gen, "gen-1");
   // No cost in the usage: settled at tokens × the list's price, never at 0.

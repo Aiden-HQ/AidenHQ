@@ -70,7 +70,7 @@ No live instance and no paid keys are needed. Use Node 24 (the product's runtime
 
 - **The board's build check.** `bunx tsc -p tsconfig.build.json --noEmit` is stricter than the tests and matches the
   Docker build. Run it for every board change.
-- **Shared code.** After editing a file `scripts/sync-shared.ts` lists (the SDK files under `kernel/sdk/src/` that are not imported from npm, `services/shared/`, the design system, the app starter), run
+- **Shared code.** After editing a file `scripts/sync-shared.ts` lists (the SDK files under `kernel/sdk/src/` that are not imported from npm, `services/shared/`, the design system's theme in the app starter), run
   `node scripts/sync-shared.ts`; the `scripts` tests fail if the copies drift (`ci-local.ts` syncs for you).
 - **The reviewer eval.** `node modules/ai-reviewer/scripts/reviewer-eval.ts` runs the AI reviewer against every planted
   case in `modules/ai-reviewer/test/reviewer-cases/` and must pass. It needs a paid model key, so CI runs it (the

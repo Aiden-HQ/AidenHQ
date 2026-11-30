@@ -52,8 +52,8 @@ versus write, per-user data and history, keyed by `req.user.sub` and `req.user.r
 
 ## The middleware
 
-`modules/apps-platform/starter/aidenhq-identity.mjs` (the starter and `services/computer/images/agent-base/app-starter/`
-carry it; every app copies it unchanged). No dependencies:
+`modules/apps-platform/starter/aidenhq-identity.mjs` (the starter, which the agent-base image takes as a build context,
+carries it; every app copies it unchanged). No dependencies:
 
 - reads the public keys from `/run/secrets/AIDENHQ_IDENTITY_KEYS` (re-read when its mtime changes);
 - verifies `alg` EdDSA, a known `kid`, the signature, that the key's issuer equals `iss` (never anything in the token),

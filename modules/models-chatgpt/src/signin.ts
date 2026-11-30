@@ -7,12 +7,18 @@ import { createAdapter } from "./adapter.ts";
 import { CLIENT_ID, ISSUER, TOKENS, read, tokenSet, usable, write, type Opts, type Store, type TokenSet } from "./tokens.ts";
 
 const DEVICE_MS = 15 * 60_000; // Codex CLI's limit on a device code
-export const DEVICE_HELP = { label: "Turn on device code sign-in", href: "https://chatgpt.com/#settings/Security" };
+/**
+ * What the owner does when device-code sign-in is off. No deep link: the settings URL was a guess nobody could verify through
+ * Cloudflare, and on a Business workspace the toggle is a workspace admin's, not the member's. The path is named instead.
+ */
+export const DEVICE_HELP = { label: "Turn on device code sign-in", hint: "Turn on device code sign-in in ChatGPT's settings (Settings → Security); on a Business workspace, ask an admin to grant Workspace permissions." };
+/** A link that exists: OpenAI's Codex auth page documents device-code sign-in and where it is enabled (personal settings or workspace permissions). */
+export const CODEX_AUTH_DOC = { label: DEVICE_HELP.label, href: "https://developers.openai.com/codex/auth" };
 
 export function createSignin(s: Store, o: Opts = {}): Signin {
   const issuer = o.issuer ?? ISSUER;
   const f = o.fetch ?? fetch;
-  // `next`: when the vendor may be asked again.
+  // The device sign-in each account has running (a new begin replaces it); `next`: when the vendor may be asked again.
   const pending = new Map<string, { id: string; code: string; interval: number; next: number; until: number }>();
   // Moves on with each sign-in that reached its check, so only the newest one saves (an older check that finishes last doesn't).
   const generation = [0];
@@ -22,8 +28,11 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
     body: form ? new URLSearchParams(body) : JSON.stringify(body),
     signal: AbortSignal.timeout(30_000),
   });
-  // A new login (`t`) is checked in memory and saved only then; the saved one (no `t`, Retry) is checked through the vault itself, so a refresh it
-  // runs is saved where every caller reads it.
+  /**
+   * A login that lists the account's models and answers a test call with the suggested default; else why not. A new login (`t`)
+   * is checked in memory and saved only then; the saved one (no `t`, Retry) is checked through the vault itself, so a refresh it
+   * runs is saved where every caller reads it.
+   */
   async function check(t?: TokenSet, current: () => boolean = () => true): Promise<SigninResult> {
     const mem: Store = t ? { ...s, secret: (n) => (n === TOKENS ? JSON.stringify(t) : s.secret(n)), saveSecret: (n, v) => { if (n !== TOKENS) s.saveSecret(n, v); else t = JSON.parse(v) as TokenSet; } } : s;
     const a = createAdapter(mem, o);
@@ -47,7 +56,7 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
     },
     async begin(account) {
       const r = await post("/api/accounts/deviceauth/usercode", { client_id: CLIENT_ID }).catch((e: Error) => { throw new Error(`OpenAI couldn't be reached (${e.message}). Try again.`); });
-      if (r.status === 404) throw new Error(`device code sign-in is off for ChatGPT. ${DEVICE_HELP.label} in ChatGPT's security settings (${DEVICE_HELP.href}), then try again.`);
+      if (r.status === 404) throw new Error(`device code sign-in is off for ChatGPT. ${DEVICE_HELP.hint}`);
       if (r.status === 429) throw new Error("OpenAI is rate-limiting sign-ins. Try again in a minute.");
       const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
       const code = String(j.user_code ?? j.usercode ?? ""), id = String(j.device_auth_id ?? "");
@@ -67,7 +76,7 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
       const r = await post("/api/accounts/deviceauth/token", { device_auth_id: p.id, user_code: p.code }).catch((e: Error) => { s.log("chatgpt device poll failed", { err: String(e.message).slice(0, 200) }); return undefined; });
       if (r && r.status !== (p as { last?: number }).last) { (p as { last?: number }).last = r.status; s.log("chatgpt device poll", { status: r.status }); }
       if (!r || r.status === 403 || r.status === 404 || r.status === 429 || r.status >= 500) { await r?.body?.cancel().catch(() => {}); return "pending"; } // not approved yet, or a passing fault
-      if (!r.ok) { pending.delete(account); return { ok: false, why: `OpenAI refused the sign-in (${r.status}). Device code sign-in may be off for your account.`, link: DEVICE_HELP }; }
+      if (!r.ok) { pending.delete(account); return { ok: false, why: `OpenAI refused the sign-in (${r.status}). Device code sign-in may be off for your account. ${DEVICE_HELP.hint}`, link: CODEX_AUTH_DOC }; }
       const c = (await r.json().catch(() => ({}))) as Record<string, unknown>;
       if (pending.get(account) !== p) return { ok: false, why: "A newer sign-in replaced this one." }; // this answer is the old one's
       pending.delete(account);
