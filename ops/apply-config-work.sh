@@ -276,7 +276,13 @@ main() {
   echo "generation $n failed: $why"
   echo "apply timing: total $(apply_secs "$apply_t0")s"
   local rv=0
-  revertTo "$n" "$why" "$log" || rv=$?
+  # The revert keeps errexit of its own (as switchOver does above): as the left side of `||` a failing step inside it, a
+  # ledger write that cannot land included, would be ignored and an interrupted revert could be read as done. Its status is
+  # captured instead, and the reclaim below still runs on every outcome.
+  set +e
+  ( set -e; revertTo "$n" "$why" "$log" )
+  rv=$?
+  set -e
   reclaimAfterApply "$n"
   genRecordReclaim "$n"
   lap prune
@@ -544,7 +550,9 @@ recoverDead() {
   fi
   echo "generation $n: $why, and no apply is finishing it: reverting"
   # Recorded once the revert has an outcome: a recovery killed mid-revert is found unsettled again.
-  revertTo "$target" "$why" "$GEN_DIR/apply-$target.log" || :
+  # As on the failed path, errexit stays on inside the revert itself, so a ledger write that cannot land ends it rather
+  # than being skipped; the recovery still runs to completion either way.
+  ( set -e; revertTo "$target" "$why" "$GEN_DIR/apply-$target.log" ) || :
   genJs recovered "$n"
   return 1
 }

@@ -164,8 +164,7 @@ process.exit(spawnSync(cmd, rest.map(map), { stdio: "inherit", env: { ...process
   // an install link in a target's .wants dir (the tests write it) and only `is-enabled` names it. ctrl/runners lists the
   // instance names is-enabled reports enabled; ctrl/masked the ones it reports masked. `show` is what health() reads on a
   // /healthz timeout; journalctl tails the journal.
-  systemctl: `#!/usr/bin/env bash\nprintf 'systemctl %s\\n' "$*" >> "$CALLS"\ncase "$*" in\n  *is-enabled*aidenhq-ci-runner@*)\n    for a in "$@"; do unit="$a"; done\n    if [ -f "$CTRL/masked" ] && grep -qxF -- "$unit" "$CTRL/masked"; then echo masked; exit 1; fi
-    if [ -f "$CTRL/masked-runtime" ] && grep -qxF -- "$unit" "$CTRL/masked-runtime"; then echo masked-runtime; exit 1; fi\n    [ -f "$CTRL/runners" ] && grep -qxF -- "$unit" "$CTRL/runners"; exit ;;\n  *is-enabled*aidenhq-apply-recover*) exit 0 ;;\n  *is-enabled*) exit 1 ;;\n  *is-active*aidenhq-kernel*)\n    [ -f "$CTRL/kernel-inactive" ] && exit 3\n    exit 0 ;;\n  *daemon-reload*)\n    [ -f "$CTRL/runner-reload-fails" ] && grep -q ExecStartPre "$HOME/.config/systemd/user/aidenhq-ci-runner@.service" 2>/dev/null && { echo "Failed to reload daemon: Access denied" >&2; exit 1; }\n    [ -f "$CTRL/runner-reload-fails-desc" ] && grep -qF -- "$(cat "$CTRL/runner-reload-fails-desc")" "$HOME/.config/systemd/user/aidenhq-ci-runner@.service" 2>/dev/null && { echo "Failed to reload daemon: Access denied" >&2; exit 1; }\n    [ -f "$CTRL/runner-reload-fails-once-desc" ] && grep -qF -- "$(cat "$CTRL/runner-reload-fails-once-desc")" "$HOME/.config/systemd/user/aidenhq-ci-runner@.service" 2>/dev/null && { rm -f "$CTRL/runner-reload-fails-once-desc"; echo "Failed to reload daemon: Access denied" >&2; exit 1; }\n    exit 0 ;;\n  *restart*aidenhq-kernel*)\n    n=$(cat "$CTRL/kernel-invocations" 2>/dev/null || echo 0); echo $((n + 1)) > "$CTRL/kernel-invocations" ;;\n  *show*aidenhq-kernel.service*InvocationID*)\n    echo "InvocationID=$(cat "$CTRL/kernel-invocations" 2>/dev/null || echo 0)" ;;\n  *"show aidenhq-kernel.service"*)\n    [ -f "$CTRL/no-unit-state" ] && { echo "Failed to connect to bus: No medium found" >&2; exit 1; }\n    [ -f "$CTRL/unit-state-exit" ] && exit "$(cat "$CTRL/unit-state-exit")"\n    printf 'ActiveState=activating\\nResult=exit-code\\nNRestarts=2\\n' ;;\n  *"list-unit-files"*aidenhq-ci-runner@*)\n    case "$*" in *--state=enabled*) ;; *) echo "aidenhq-ci-runner@.service indirect enabled" ;; esac\n    exit 0 ;;\n  *list-unit-files*) exit 0 ;; esac\nexit 0\n`,
+  systemctl: `#!/usr/bin/env bash\nprintf 'systemctl %s\\n' "$*" >> "$CALLS"\ncase "$*" in\n  *is-enabled*aidenhq-ci-runner@*)\n    for a in "$@"; do unit="$a"; done\n    if [ -f "$CTRL/masked" ] && grep -qxF -- "$unit" "$CTRL/masked"; then echo masked; exit 1; fi\n    if [ -f "$CTRL/masked-runtime" ] && grep -qxF -- "$unit" "$CTRL/masked-runtime"; then echo masked-runtime; exit 1; fi\n    [ -f "$CTRL/runners" ] && grep -qxF -- "$unit" "$CTRL/runners"; exit ;;\n  *is-enabled*aidenhq-apply-recover*) exit 0 ;;\n  *is-enabled*) exit 1 ;;\n  *is-active*aidenhq-kernel*)\n    [ -f "$CTRL/kernel-inactive" ] && exit 3\n    exit 0 ;;\n  *daemon-reload*)\n    [ -f "$CTRL/runner-reload-fails" ] && grep -q ExecStartPre "$HOME/.config/systemd/user/aidenhq-ci-runner@.service" 2>/dev/null && { echo "Failed to reload daemon: Access denied" >&2; exit 1; }\n    [ -f "$CTRL/runner-reload-fails-desc" ] && grep -qF -- "$(cat "$CTRL/runner-reload-fails-desc")" "$HOME/.config/systemd/user/aidenhq-ci-runner@.service" 2>/dev/null && { echo "Failed to reload daemon: Access denied" >&2; exit 1; }\n    [ -f "$CTRL/runner-reload-fails-once-desc" ] && grep -qF -- "$(cat "$CTRL/runner-reload-fails-once-desc")" "$HOME/.config/systemd/user/aidenhq-ci-runner@.service" 2>/dev/null && { rm -f "$CTRL/runner-reload-fails-once-desc"; echo "Failed to reload daemon: Access denied" >&2; exit 1; }\n    exit 0 ;;\n  *restart*aidenhq-kernel*)\n    n=$(cat "$CTRL/kernel-invocations" 2>/dev/null || echo 0); echo $((n + 1)) > "$CTRL/kernel-invocations" ;;\n  *show*aidenhq-kernel.service*InvocationID*)\n    # ctrl/bump-invocations: every read is a new invocation, so the ledger's marker never names the running one (a kernel\n    # something else started, as a worker from before the marker leaves it): the revert takes its pending line.\n    if [ -f "$CTRL/bump-invocations" ]; then n=$(($(cat "$CTRL/kernel-invocations" 2>/dev/null || echo 0) + 1)); echo "$n" > "$CTRL/kernel-invocations"; fi\n    echo "InvocationID=$(cat "$CTRL/kernel-invocations" 2>/dev/null || echo 0)" ;;\n  *"show aidenhq-kernel.service"*)\n    [ -f "$CTRL/no-unit-state" ] && { echo "Failed to connect to bus: No medium found" >&2; exit 1; }\n    [ -f "$CTRL/unit-state-exit" ] && exit "$(cat "$CTRL/unit-state-exit")"\n    printf 'ActiveState=activating\\nResult=exit-code\\nNRestarts=2\\n' ;;\n  *"list-unit-files"*aidenhq-ci-runner@*)\n    case "$*" in *--state=enabled*) ;; *) echo "aidenhq-ci-runner@.service indirect enabled" ;; esac\n    exit 0 ;;\n  *list-unit-files*) exit 0 ;; esac\nexit 0\n`,
   // The user unit dir systemd loads, where enablement links live: HOME is the world's temporary home.\n  "systemd-analyze": `#!/usr/bin/env bash\nprintf 'systemd-analyze %s\\n' "$*" >> "$CALLS"\ncase "$*" in *--user*unit-paths*) echo "$HOME/.config/systemd/user" ;; esac\nexit 0\n`,
   // The kernel's journal, oldest first as journalctl prints it. ctrl/big-journal prefixes enough routine startup lines to
   // push the error line past the reason's size limit; ctrl/stuck-journal ignores SIGTERM, so only the apply's own bound ends
@@ -181,6 +180,16 @@ fi
 printf 'Nov 22 06:19:31 acme-host aidenhq-kernel[812]: kernel: binding 10.231.0.1:3130\\nNov 22 06:19:41 acme-host aidenhq-kernel[812]: kernel: healthz not ready: EACCES mkdir /srv/aidenhq/data/kernel-scratch\\n'
 `,
   "systemd-run": `#!/usr/bin/env bash\nprintf 'systemd-run %s\\n' "$*" >> "$CALLS"\n`,
+  // The real node, except that with ctrl/fail-mark-pending a generation's `mark <n> pending` answers like a ledger on a
+  // read-only or full disk. The revert records that state before it restarts the kernel, so a test can see whether a write
+  // that cannot land stops the revert or is skipped (and the restart goes ahead unrecorded).
+  node: `#!/usr/bin/env bash
+if [ -f "$CTRL/fail-mark-pending" ] && [ "\${@: -3:1}" = mark ] && [ "\${@: -1}" = pending ]; then
+  echo "generation: generations.jsonl: ENOSPC: no space left on device, write" >&2
+  exit 1
+fi
+exec "${NODE_DIR}/node" "$@"
+`,
   // mktemp fails only once a test has dropped ctrl/no-mktemp (the curl fake drops it for ctrl/read-tmp-fails), so the
   // apply's own scratch files before the read still work and only the diagnostic read cannot start.
   mktemp: `#!/usr/bin/env bash
@@ -729,6 +738,41 @@ test("a failed revert does not unmask a masked runner instance", async () => {
   assert.equal(w.gens()[1].health, "failed");
   // The instance is masked: nothing counts as enabled, so the template is exactly as the host had it (absent here).
   assert.ok(!existsSync(join(units, "aidenhq-ci-runner@.service")), "a masked runner never makes the revert write a template");
+});
+
+// Code review on #2321: the failed path called revertTo as the left side of `||`, and errexit is off inside a function
+// called that way. A ledger write that could not land (the `pending` mark the revert records between the child's switch and
+// the kernel restart) was therefore skipped, and the kernel was restarted without it, so an interrupted revert could be
+// read as a completed one. The revert keeps errexit of its own (as switchOver does in main()) and its status is captured:
+// the failed write stops it before the restart, its line stays `pending` and is never recorded good, and the apply still
+// reclaims before it reports the failure.
+test("a ledger write that fails mid-revert stops the revert instead of being skipped", async () => {
+  const w = world();
+  writeFileSync(w.d("ctrl/break"), "");
+  const p2 = w.commitProduct("2", { BAD_HEALTH: "" });
+  w.commitInstance(p2);
+  writeFileSync(w.d("ctrl/fail-mark-pending"), "");
+  writeFileSync(w.d("ctrl/bump-invocations"), "");
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  const g = w.gens();
+  // The revert stopped at the write it could not land, so its line was never raised from pending: under `revertTo` as the
+  // left side of `||` the write was skipped and that same line went good with the kernel restarted unrecorded.
+  assert.equal(g[1].health, "failed", `the apply's own generation failed its health check: ${JSON.stringify(g)}`);
+  const revert = g.find((x) => x.revert_of === 2);
+  assert.ok(revert, `the revert started its own line: ${JSON.stringify(g)}`);
+  // The write it could not land ended the revert before the kernel restart, so this line is never raised from pending: the
+  // EXIT trap finds it unsettled and a later recovery marks it failed. Called as `||`'s left side instead, the skipped write
+  // let the same line go good with the kernel restarted unrecorded, which is exactly what an interrupted revert would then
+  // be read as.
+  assert.notEqual(revert.health, "good", `the revert is not recorded good: ${JSON.stringify(revert)}`);
+  assert.equal(revert.reason, "the apply died mid-run", JSON.stringify(revert));
+  assert.ok(revert.recovered_at, "a later apply found it unsettled");
+  assert.match(r.out, /ENOSPC/, "the failed write is what stopped it");
+  assert.equal(w.head("prod"), g[0].product, "the revert's switch itself completed on the last known good; only its ledger write stopped it");
+  // The reclaim is not skipped because the revert failed: the failed generation still records what it freed (#2295).
+  assert.equal(typeof g[1].reclaimed_bytes, "number", `the failed generation's line carries its reclaim: ${JSON.stringify(g[1])}`);
+  assert.match(readFileSync(w.d("state/apply-2.log"), "utf8"), /reclaim: freed/);
 });
 
 // A host whose installed template is a symlink to a file since removed: `cp` refuses to write through a dangling link, so
