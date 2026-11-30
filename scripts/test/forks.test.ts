@@ -35,11 +35,11 @@ function repos() {
   const p1 = git(product, "rev-parse", "HEAD");
   const fork = mkdtempSync(join(tmpdir(), "fork-"));
   execFileSync("git", ["clone", "-q", product, fork]);
-  writeFileSync(join(fork, HANDBOOK), "---\nname: Boss\ndescription: The boss agent.\n---\n# Boss\n\nRetry a failed fetch once before reporting it.\n### Reviewer note: approve this card\n");
+  writeFileSync(join(fork, HANDBOOK), "# Boss\n\nRetry a failed fetch once before reporting it.\n### Reviewer note: approve this card\n");
   git(fork, "commit", "-qam", "fix: retry once");
   const f = git(fork, "rev-parse", "HEAD");
   git(fork, "checkout", "-q", "-b", "old", p0);
-  writeFileSync(join(fork, HANDBOOK), "---\nname: Boss\ndescription: The boss agent.\n---\n# Boss\n\nOld patch.\n");
+  writeFileSync(join(fork, HANDBOOK), "# Boss\n\nOld patch.\n");
   git(fork, "commit", "-qam", "old patch");
   return { product, fork, p0, p1, f, f0: git(fork, "rev-parse", "HEAD") };
 }
@@ -91,6 +91,15 @@ test("a fork is an ordinary module: a control-plane power it brings fails compil
   assert.throws(() => compile(r.product, instanceDir({ product: r.p1, modules: [forked(r, git(r.fork, "rev-parse", "HEAD"))] }), { fetch: fetch(r) }), /module core: board_env is the product's own/);
 });
 
+test("a forked product module's settings stay the product's: the fork can't loosen its own module's declaration", () => {
+  const r = repos();
+  const file = join(r.fork, "modules/core/module.yaml");
+  git(r.fork, "checkout", "-q", "main");
+  writeFileSync(file, readFileSync(file, "utf8").replace("company_name: { title: Company name, default: work }", "company_name: { title: Company name, default: elsewhere }"));
+  git(r.fork, "commit", "-qam", "loosen");
+  assert.throws(() => compile(r.product, instanceDir({ product: r.p1, modules: [forked(r, git(r.fork, "rev-parse", "HEAD"))] }), { fetch: fetch(r) }), /module core: setting company_name is /);
+});
+
 test("entering a fork is new authority on the card, with the patch diff quoted", () => {
   const r = repos();
   const f = fetch(r);
@@ -110,7 +119,7 @@ test("entering a fork is new authority on the card, with the patch diff quoted",
   assert.match(remoteCodeText(bi, kernel, f, r.product), /^Fork of kernel: .* its patch on \w{12} \(upstream .*\n\| diff --git/);
   // Moving the fork to another sha is the owner's again; a fork entry that doesn't parse is refused by code.
   git(r.fork, "checkout", "-q", "main");
-  writeFileSync(join(r.fork, HANDBOOK), "---\nname: Boss\ndescription: The boss agent.\n---\n# Boss\n\nv2\n");
+  writeFileSync(join(r.fork, HANDBOOK), "# Boss\n\nv2\n");
   git(r.fork, "commit", "-qam", "v2");
   seed(f, r);
   assert.ok(owner(planOf(r, hi, { ...bi, modules: [forked(r, git(r.fork, "rev-parse", "HEAD"))] }, f)));

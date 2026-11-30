@@ -57,6 +57,13 @@ export const localTag = (service: string, input: string) => `aidenhq-local/${ser
 /** A saved build input: a build folder's content hash (instance.yaml `modules: - { inputs: { <service>: … } }`). */
 export const SOURCE_HASH = /^[0-9a-f]{64}$/;
 
+/** Fails unless every image a box build's Dockerfile names is one of its stages or pinned by digest (`at` names the build). */
+export function dockerfilePins(at: string, context: string, dockerfile: string): void {
+  const problems = scanFile(`${context}/Dockerfile`, dockerfile).problems;
+  for (const src of unpinnedSources(dockerfile)) problems.push(`${context}/Dockerfile: ${src} is neither one of its stages nor pinned by digest`);
+  if (problems.length) fail(`${at}: every image its Dockerfile names must be pinned by digest: ${problems.join("; ")}`);
+}
+
 /**
  * A `build:` service's box build: its folder in the module (`.` or `./…`, holding a Dockerfile whose every image is pinned by
  * digest), its content hash, cache key and tag. `repoDir`: the folder `context` is relative to (the instance checkout, or the
@@ -69,10 +76,7 @@ export function boxBuild(module: string, svc: string, build: unknown, root: stri
   const context = relative(repoDir, b);
   let hash = "";
   try { hash = contextHash(b); } catch (e) { fail(`${at}: ${context}/${(e as Error).message}`); }
-  const dockerfile = readFileSync(join(b, "Dockerfile"), "utf8");
-  const problems = scanFile(`${context}/Dockerfile`, dockerfile).problems;
-  for (const src of unpinnedSources(dockerfile)) problems.push(`${context}/Dockerfile: ${src} is neither one of its stages nor pinned by digest`);
-  if (problems.length) fail(`${at}: every image its Dockerfile names must be pinned by digest: ${problems.join("; ")}`);
+  dockerfilePins(at, context, readFileSync(join(b, "Dockerfile"), "utf8"));
   const key = composeKey(module, svc), input = localInput(builder, hash);
   return { service: key, module, context, hash, input, tag: localTag(key, input) };
 }

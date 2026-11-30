@@ -19,10 +19,10 @@ function build(connections, agents = {}) {
   // Every agent runs on an engine: the module brings the one it runs on.
   mkdirSync(join(product, "modules", "m", "bin"));
   writeFileSync(join(product, "modules", "m", "bin", "engine"), "");
-  writeFileSync(join(product, "modules", "m", "module.yaml"), YAML.stringify({ name: "m", description: "named reads", connections, agents, services: { run: { "gh-mcp": { image: `example.com/acme/x:1@sha256:${"b".repeat(64)}` } } }, providers: { engine: { kind: "e", bin: "bin/engine", box: true } } }));
+  writeFileSync(join(product, "modules", "m", "module.yaml"), YAML.stringify({ name: "m", description: "named reads", connections, agents: Object.fromEntries(Object.entries(agents).map(([k, a]) => [k, { name: k, title: k, description: `The ${k} agent.`, ...(a as object) }])), services: { run: { "gh-mcp": { image: `example.com/acme/x:1@sha256:${"b".repeat(64)}` } } }, providers: { engine: { kind: "e", bin: "bin/engine", box: true } } }));
   for (const key of Object.keys(agents)) {
     mkdirSync(join(product, "modules", "m", "agents", key), { recursive: true });
-    writeFileSync(join(product, "modules", "m", "agents", key, "AGENTS.md"), `---\nname: ${key}\ntitle: ${key}\ndescription: The ${key} agent.\n---\n\n${key} handbook\n`);
+    writeFileSync(join(product, "modules", "m", "agents", key, "AGENTS.md"), `${key} handbook\n`);
   }
   const instance = mkdtempSync(join(tmpdir(), "named-instance-"));
   writeFileSync(join(instance, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: ["m"], settings }));

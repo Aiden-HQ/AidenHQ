@@ -1,5 +1,5 @@
 // A fake kernel for the sessions tests: the event log, the wake inbox, the code host's PR read and the control plane's task read.
-import { KernelError } from "../service/src/aidenhq-sdk/kernel-client.ts";
+import { KernelError } from "@aidenhq/sdk/kernel-client";
 
 type Ev = { seq: number; id: string; kind: string; resource: string; url?: string; data: Record<string, unknown> };
 export function fakeKernel() {
@@ -10,7 +10,7 @@ export function fakeKernel() {
       if (path.startsWith("/v1/events/log")) {
         const after = new URL(path, "http://k").searchParams.get("after");
         const end = Math.max(0, ...k.log.map((e) => e.seq));
-        return after === null ? { events: [], next: end, gap: false } : { events: k.log.filter((e) => e.seq > Number(after)), next: end, gap: k.gap };
+        return after === null ? { events: [], next: end, gap: false, more: false, tail: end } : { events: k.log.filter((e) => e.seq > Number(after)), next: end, gap: k.gap, more: false, tail: end };
       }
       if (path === "/v1/wakes") {
         k.wakes.push(body);

@@ -1,7 +1,7 @@
 // Chats: a chat is a Paperclip task labelled `chat`; a message is a comment. Pure helpers: the state a
 // person sees on each chat, and which agent a new message goes to.
-import { agentPaused } from "./aidenhq-sdk/agent-paused.js";
-import { forOthers } from "./aidenhq-sdk/for-others.js";
+import { agentPaused } from "@aidenhq/sdk/agent-paused";
+import { forOthers } from "@aidenhq/sdk/for-others";
 import { NOTICE_MARKER, isSystemNote, relayed, displayText as strip, hasMarker as has } from "./board.js";
 import type { Agent, Comment, Issue } from "./paperclip.js";
 

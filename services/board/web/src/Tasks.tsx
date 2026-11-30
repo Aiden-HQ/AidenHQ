@@ -128,8 +128,8 @@ function timeOf(it: Item): string {
   return new Date(c.activityAt).toDateString() === new Date().toDateString() ? clock(c.activityAt) : ago(c.activityAt);
 }
 
-/** Later's places: Tomorrow, Next week, any day from the date form, and (when `onSomeday` is given) Someday. */
-function LaterItems({ timezone, tomorrow, onTomorrow, onWeek, onSomeday, done }: { timezone: string; /** The date the Tomorrow bucket rolls into Today (the next workday). */ tomorrow: string; onTomorrow: () => void; onWeek: (date: string) => void; onSomeday?: () => void; done: () => void }) {
+/** Later's places: Today, Tomorrow, Next week, any day from the date form, and (when `onSomeday` is given) Someday. */
+function LaterItems({ timezone, tomorrow, onToday, onTomorrow, onWeek, onSomeday, done }: { timezone: string; /** The date the Tomorrow bucket rolls into Today (the next workday). */ tomorrow: string; onToday: () => void; onTomorrow: () => void; onWeek: (date: string) => void; onSomeday?: () => void; done: () => void }) {
   const [picking, setPicking] = useState(false);
   const today = todayIn(timezone);
   const week = nextWeekOf(today);
@@ -137,15 +137,16 @@ function LaterItems({ timezone, tomorrow, onTomorrow, onWeek, onSomeday, done }:
   const pick = (f: () => void) => () => (done(), f());
   return (
     <>
+      <button role="menuitem" onClick={pick(onToday)}><span>Today</span><span className="menu-hint">{hint(today)}</span></button>
       <button role="menuitem" onClick={pick(onTomorrow)}><span>Tomorrow</span><span className="menu-hint">{hint(tomorrow)}</span></button>
       <button role="menuitem" onClick={pick(() => onWeek(week))}><span>Next week</span><span className="menu-hint">{hint(week)}</span></button>
       {onSomeday && <button role="menuitem" onClick={pick(onSomeday)}><span>Someday</span></button>}
-      {picking ? <DateForm today={today} action="Move" primary onPick={(d) => (done(), onWeek(d))} /> : <button role="menuitem" onClick={() => setPicking(true)}><span>Pick a date…</span></button>}
+      {picking ? <DateForm today={today} min={today} action="Move" primary onPick={(d) => (done(), d === today ? onToday() : onWeek(d))} /> : <button role="menuitem" onClick={() => setPicking(true)}><span>Pick a date…</span></button>}
     </>
   );
 }
 
-function LaterMenu({ size, ...later }: { timezone: string; tomorrow: string; onTomorrow: () => void; onWeek: (date: string) => void; onSomeday: () => void; size?: "sm" }) {
+function LaterMenu({ size, ...later }: { timezone: string; tomorrow: string; onToday: () => void; onTomorrow: () => void; onWeek: (date: string) => void; onSomeday: () => void; size?: "sm" }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   return (
@@ -253,7 +254,7 @@ export function TasksList(p: TasksProps) {
       <>
         <Button size="sm" onClick={() => p.onDone(c)}><Icon name="check" size={14} /> Done</Button>
         <Button size="sm" className="ap-act" aria-haspopup="dialog" onClick={(e) => p.onAssign(c, e.currentTarget)}>Assign…</Button>
-        <LaterMenu size="sm" timezone={board.timezone} tomorrow={board.rollsOn} onTomorrow={() => p.onMove(c, "tomorrow")} onWeek={(d) => p.onSnooze(c, d)} onSomeday={() => p.onMove(c, "backlog")} />
+        <LaterMenu size="sm" timezone={board.timezone} tomorrow={board.rollsOn} onToday={() => p.onMove(c, "today")} onTomorrow={() => p.onMove(c, "tomorrow")} onWeek={(d) => p.onSnooze(c, d)} onSomeday={() => p.onMove(c, "backlog")} />
         <Button size="sm" onClick={() => p.onDismiss(c)}>Dismiss</Button>
       </>
     );
@@ -359,7 +360,7 @@ export function TasksList(p: TasksProps) {
         )}
         {dated && (
           <Popover anchor={dated.anchor} onClose={() => setDated(null)}>
-            <LaterItems timezone={board.timezone} tomorrow={board.rollsOn} onTomorrow={() => p.onMove(dated.card, "tomorrow")} onWeek={(d) => p.onSnooze(dated.card, d)} done={() => setDated(null)} />
+            <LaterItems timezone={board.timezone} tomorrow={board.rollsOn} onToday={() => p.onMove(dated.card, "today")} onTomorrow={() => p.onMove(dated.card, "tomorrow")} onWeek={(d) => p.onSnooze(dated.card, d)} done={() => setDated(null)} />
           </Popover>
         )}
         {drawer}
@@ -491,7 +492,7 @@ function TaskDrawer({ item, board, mergeTargets, onClose, onDone, onDismiss, onM
         {item.mine && (
           <div className="tk-acts">
             <Button variant="primary" onClick={onDone}><Icon name="check" size={14} /> Done</Button>
-            <LaterMenu timezone={board.timezone} tomorrow={board.rollsOn} onTomorrow={() => onMove("tomorrow")} onWeek={onSnooze} onSomeday={() => onMove("backlog")} />
+            <LaterMenu timezone={board.timezone} tomorrow={board.rollsOn} onToday={() => onMove("today")} onTomorrow={() => onMove("tomorrow")} onWeek={onSnooze} onSomeday={() => onMove("backlog")} />
             <MergeMenu card={card} targets={mergeTargets} onPick={onMerge} label="Merge…" />
             <span className="tk-grow" />
             <Button onClick={onDismiss}>Dismiss</Button>

@@ -1,11 +1,11 @@
-// The model client: the Responses format through the gateway (the shared reader, aidenhq-sdk/responses.ts), with images as
+// The model client: the Responses format through the gateway (the shared reader, @aidenhq/sdk/responses), with images as
 // input_image parts and a JSON schema. The engine reads only OPENROUTER_BASE_URL (the gateway's API base) and OPENROUTER_API_KEY
 // (job boxes get both from the gateway). Every call has a hard timeout (request and answer body together); a call that times
 // out or fails in transit is tried once more, and a model error (a plan limit included) never is. The first call with images is
 // the vision probe: the provider's `unsupported` answer to a call with images is VisionUnavailable, and no later call sends them. An answer
 // that is not the JSON asked for is retried once with the parse error quoted.
 import { readFileSync } from "node:fs";
-import { ModelError, respond } from "./aidenhq-sdk/responses.ts";
+import { ModelError, respond } from "@aidenhq/sdk/responses";
 
 /** A run names a role, not a model id: the gateway resolves it to the active provider's default. */
 export const DEFAULT_MODEL = "role:default";

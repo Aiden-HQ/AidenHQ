@@ -3,7 +3,7 @@
 // gateway accepts it for a capped agent call only). The model is a role id (`role:chat`) or an agent's own model id; a plan
 // limit (`quota`, `auth`) reaches the caller as a ModelError at once, never retried here.
 import { createHmac } from "node:crypto";
-import { respond, type Item } from "../aidenhq-sdk/responses.js";
+import { respond, type Item } from "@aidenhq/sdk/responses";
 
 export type ChatMsg = { role: "system" | "user" | "assistant"; content: string };
 export interface ToolDef { type: "function"; function: { name: string; description?: string; parameters: unknown } }

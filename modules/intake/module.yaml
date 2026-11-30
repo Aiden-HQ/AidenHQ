@@ -5,6 +5,10 @@ requires:
   - google
 agents:
   inbox-agent:
+    name: Intake
+    title: Turns your inbox, Slack, Telegram and WhatsApp into your tasks.
+    description: Turns what needs the owner in Slack (asks, promises, pinned messages, the live feed), in Telegram and WhatsApp (the live feed of their chats) and in their inbox (each thread that needs them, and every thread they label Aiden) into deduplicated tasks, pages the owner only for urgent asks, places each new task in the owner's day and closes it once its source shows it answered or delivered.
+    reports_to: chief-of-staff
     skills: [ intake.triage-email, intake.triage-slack, intake.triage-telegram, intake.triage-whatsapp, intake.look-back, primer.primer-digest, tasks.delegate-work, tasks.owner-triage ]
     # Intake: everything that comes in for the owner (live Slack, the inbox, the Primer digest), one routine and one skill each (design §4.5).
     department: intake
@@ -50,7 +54,7 @@ routines:
       Today is {{date}}. The user's Slack user ID is what slack_owner returns. Your task emoji is :pushpin:.
       Follow your triage-slack skill: triage each event into nothing, a task (task_create) or, rarely, an alert (notify, kind alert); you never post
       to Slack. Then close this task with one line saying what you did.
-    event: { connection: slack, resource: "*", filter: { kind: [message, app_mention, reaction_added, reaction_removed], bot: false } } # the kernel's event router fires it once a minute at most
+    event: { connection: slack, resource: "*", kind: [message, app_mention, reaction_added, reaction_removed], bot: false } # live: a run starts as events arrive
   # Exists only while the telegram module is enabled.
   telegram-triage:
     title: Telegram triage
@@ -60,7 +64,7 @@ routines:
       Today is {{date}}. The user's Telegram identity is what telegram_owner returns. Follow your triage-telegram skill: triage each
       event into nothing, a task (task_create) or, rarely, an alert (notify, kind alert); you never send on Telegram. Then close this
       task with one line saying what you did.
-    event: { connection: telegram_account, resource: "*", filter: { kind: message } } # the kernel's event router fires it once a minute at most
+    event: { connection: telegram_account, resource: "*", kind: message } # live: a run starts as events arrive
   # Exists only while the whatsapp module is enabled.
   whatsapp-triage:
     title: WhatsApp triage
@@ -70,7 +74,7 @@ routines:
       Today is {{date}}. The user's WhatsApp identity is what whatsapp_owner returns. Follow your triage-whatsapp skill: triage each
       event into nothing, a task (task_create) or, rarely, an alert (notify, kind alert); you never send on WhatsApp. Then close this
       task with one line saying what you did.
-    event: { connection: whatsapp_account, resource: "*", filter: { kind: message } } # the kernel's event router fires it once a minute at most
+    event: { connection: whatsapp_account, resource: "*", kind: message } # live: a run starts as events arrive
   # Run once when the owner sets up a teammate that needs Intake (trial: the board's setup runs it; no schedule, no event).
   inbox-lookback:
     title: Inbox look-back

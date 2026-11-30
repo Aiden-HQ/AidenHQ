@@ -1,8 +1,9 @@
-// The kernel, as telegram-live calls it with the module's own token (telegram_token): routines' events (role kernel.events),
+// The kernel, as telegram-live calls it with the module's own token (telegram_token): the event log (role kernel.events),
 // owner notices and connection needs (role kernel.owner-notice).
 import type { Logger } from "pino";
+import { kernelEvents } from "./aidenhq-sdk/event-send.js";
 
-/** A routine's event (kernel/src/events.ts SourceEvent), as telegram-live sends it. */
+/** An event for the kernel's log (kernel/src/events.ts SourceEvent), as telegram-live sends it. */
 export type SourceEvent = {
   connection: "telegram_account";
   resource: string;
@@ -12,6 +13,10 @@ export type SourceEvent = {
   text?: string;
   truncated?: boolean;
   bot?: boolean;
+  /** The message this event is about (the message itself by default); an edit or a delete is a new event about it. */
+  object?: string;
+  revision?: string;
+  deleted?: true;
   /** The message is the owner's own (TDLib's outgoing flag, never its text). The kernel honours it only from a connector with role kernel.attest-owner. */
   from_owner?: boolean;
   labels?: string[];
@@ -20,8 +25,8 @@ export type SourceEvent = {
 };
 
 export interface Kernel {
-  /** Throws on a 429 or 5xx (the drain retries); any other refusal is logged and dropped. */
-  event(e: SourceEvent): Promise<void>;
+  /** The event log's calls (aidenhq-sdk/event-send.ts): the batch POST the drain sends through, and the chats it states as its scope. */
+  events: ReturnType<typeof kernelEvents>;
   /** notify and need throw when the kernel can't be reached or answers 429 or 5xx (the caller retries); any other refusal is logged and dropped. */
   notify(text: string, dedupeKey: string): Promise<void>;
   need(cause: "expired" | "not_connected", detail: string): Promise<void>;
@@ -36,11 +41,7 @@ export function createKernel(o: { url: string; token: string; log: Pick<Logger, 
     if (!res.ok) o.log.warn({ status: res.status }, what);
   };
   return {
-    async event(e) {
-      const res = await post("/v1/events", e);
-      if (res.status === 429 || res.status >= 500) throw new Error(`POST /v1/events -> ${res.status}`);
-      if (!res.ok) o.log.warn({ status: res.status, id: e.id }, "the kernel refused an event; dropped");
-    },
+    events: kernelEvents(base, o.token, "telegram_account"),
     async notify(text, dedupeKey) {
       await report(await post("/v1/notify", { kind: "alert", text, dedupe_key: dedupeKey }), "owner notice not taken");
     },

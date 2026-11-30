@@ -132,7 +132,7 @@ test("outside the product, what a module hands its agents is literal: a setting 
 });
 
 test("one agent holds kernel.ops-key: a second holder fails compile", () => {
-  const holders = (d: any) => Object.assign(d, { isolation: "trusted", roles: { requests: ["kernel.ops-key"] }, agents: { scan1: { roles: ["kernel.ops-key"] }, scan2: { roles: ["kernel.ops-key"] } } });
-  const handbook = (n: string) => `---\nname: ${n}\ndescription: A scanner.\ntitle: Scanner\n---\n\n${n} handbook\n`;
+  const holders = (d: any) => Object.assign(d, { isolation: "trusted", roles: { requests: ["kernel.ops-key"] }, agents: { scan1: { name: "Scan1", description: "A scanner.", title: "Scanner", roles: ["kernel.ops-key"] }, scan2: { name: "Scan2", description: "A scanner.", title: "Scanner", roles: ["kernel.ops-key"] } } });
+  const handbook = (n: string) => `${n} handbook\n`;
   assert.throws(() => compileTwin(holders, [], mods, { "agents/scan1/AGENTS.md": handbook("Scan1"), "agents/scan2/AGENTS.md": handbook("Scan2") }), /only one agent may hold kernel.ops-key/);
 });

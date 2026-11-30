@@ -107,4 +107,35 @@ button.quiet { border-color: transparent; background: none; box-shadow: none; co
 button.sm { height: 24px; padding: 0 9px; font-size: 12px; }
 select.pick { width: auto; max-width: 100%; }
 .tag.run { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); border-color: transparent; }
+/* The model picker (modelPicker in page-kit.js), the twin of the board's ModelPicker. The panel is a popover (top layer): no card or dialog clips it; the script sets its place. */
+.mp { position: relative; min-width: 0; width: 100%; }
+.mp-trigger { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; height: auto; min-height: 38px; padding: 4px 10px; text-align: left; border-radius: 6px; border-color: var(--line); box-shadow: none; }
+.mp-trigger[aria-expanded=true] { border-color: var(--accent); outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 0; }
+.mp-tn { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.mp-tn b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.mp-tn span { font-size: var(--fs-xs); color: var(--soft); overflow: hidden; text-overflow: ellipsis; }
+.mp-none { color: var(--soft); font-weight: 400; }
+.mp-chev { flex: none; width: 7px; height: 7px; margin: -3px 2px 0 0; border-right: 1.5px solid var(--soft); border-bottom: 1.5px solid var(--soft); transform: rotate(45deg); }
+.mp-panel { position: fixed; inset: auto; margin: 0; padding: 0; flex-direction: column; overflow: hidden; background: var(--color-background-primary, Canvas); color: var(--color-text-primary, CanvasText); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-lg, 0 8px 32px rgb(0 0 0 / .22)); font-size: 13.5px; }
+.mp-panel:popover-open { display: flex; }
+.mp-search { display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line); color: var(--soft); }
+.mp-search:focus-within { box-shadow: inset 0 -2px 0 var(--accent); }
+.mp-mag { flex: none; width: 9px; height: 9px; border: 1.5px solid currentColor; border-radius: 50%; position: relative; margin-right: 3px; }
+.mp-mag::after { content: ""; position: absolute; width: 5px; height: 1.5px; background: currentColor; right: -5px; bottom: -2px; transform: rotate(45deg); }
+.mp-search input.mp-q { flex: 1; min-width: 0; width: auto; height: 38px; padding: 0; border: 0; border-radius: 0; background: none; outline: none; font-size: 14px; }
+.mp-list { list-style: none; margin: 0; padding: 4px; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.mp-head { position: sticky; top: -4px; z-index: 1; padding: 8px 8px 4px; background: var(--color-background-primary, Canvas); font-size: var(--fs-xs); font-weight: 600; color: var(--soft); }
+.mp-opt { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px 6px 4px; border-radius: 4px; cursor: pointer; }
+.mp-opt[data-active=true] { background: var(--hover); }
+.mp-check { flex: none; width: 16px; align-self: center; display: inline-flex; justify-content: center; }
+.mp-tick { width: 9px; height: 5px; margin-top: -3px; border-left: 2px solid var(--accent); border-bottom: 2px solid var(--accent); transform: rotate(-45deg); }
+.mp-opt[aria-selected=true] .mp-nm { font-weight: 650; }
+.mp-nm { font-weight: 500; white-space: nowrap; }
+.mp-nm.mp-use { white-space: normal; overflow-wrap: anywhere; }
+.mp-sug { font-style: normal; font-size: var(--fs-xs); font-weight: 600; line-height: 18px; padding: 0 6px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 12%, transparent); white-space: nowrap; }
+.mp-id { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--soft); }
+.mp-meta { flex: none; font-size: var(--fs-xs); color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mp-empty { padding: 14px 12px; color: var(--soft); }
+.mp-foot { padding: 6px 12px; border-top: 1px solid var(--line); background: var(--color-background-secondary, transparent); font-size: var(--fs-xs); color: var(--soft); }
+@media (max-width: 560px) { .mp-id { display: none; } .mp-opt { padding-block: 10px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } button:not(:disabled):active { transform: none; } }

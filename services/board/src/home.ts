@@ -5,7 +5,7 @@
 import type { Logger } from "pino";
 import type { ShownState } from "./task-state.js";
 import { waitsForAnswer, type TaskStates } from "./task-state.js";
-import type { StateRow } from "./aidenhq-sdk/task-state-types.js";
+import type { StateRow } from "@aidenhq/sdk/task-state-types";
 import type { RosterAgent, RosterFace } from "./activity.js";
 import { askedQuestions, boundQuestions, chatAgent, oneLine, type Question } from "./chats.js";
 import type { ViewHost } from "./module-views.js";

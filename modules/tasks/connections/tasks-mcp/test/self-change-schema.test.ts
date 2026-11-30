@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rpc } from "./helpers.ts";
 
-const ROUTINE_FIELDS = ["title", "description", "schedules", "concurrency", "model", "event"];
+const ROUTINE_FIELDS = ["title", "description", "schedules", "concurrency", "model", "event", "wake"];
 
 async function selfChangeChange() {
   const tools = (await rpc({ method: "tools/list" })).json.result.tools;
@@ -19,7 +19,7 @@ test("self_change's routine declares its fields, so a schema-validating client k
   const change = await selfChangeChange();
   const routine = change.properties.routine;
   assert.equal(routine.type, "object");
-  assert.deepEqual(Object.keys(routine.properties).sort(), [...ROUTINE_FIELDS].sort(), "title, description, schedules, concurrency, model and event are declared");
+  assert.deepEqual(Object.keys(routine.properties).sort(), [...ROUTINE_FIELDS].sort(), "title, description, schedules, concurrency, model, event and wake are declared");
   assert.equal(routine.additionalProperties, false);
   for (const f of ["title", "description", "model", "concurrency"]) assert.equal(routine.properties[f].type, "string", `routine.${f} is a string`);
   const schedules = routine.properties.schedules;
@@ -35,7 +35,7 @@ test("self_change's routine declares its fields, so a schema-validating client k
   assert.deepEqual(routine.required, ["title"], "the compiler refuses a routine without a title");
   const event = routine.properties.event;
   assert.equal(event.type, "object");
-  assert.deepEqual([...event.required].sort(), ["connection", "filter", "resource"]);
+  assert.deepEqual([...event.required].sort(), ["connection", "resource"]);
   assert.equal(event.additionalProperties, false);
   // The change's own top level keeps `text` and `key`, and only its declared fields.
   assert.equal(change.properties.text.type, "string");
@@ -78,6 +78,6 @@ test("a routine_def change carrying a title and schedules survives the declared 
   assert.equal(change.additionalProperties, false);
   assert.ok(change.properties.kind.enum.includes("routine_def"));
   // An event routine (no schedules) survives too.
-  const event = { kind: "routine_def", key: "watch", routine: { title: "Watch", description: "Act on each batch.", event: { connection: "slack", resource: "C1", filter: { kind: ["message"], bot: false } } } };
+  const event = { kind: "routine_def", key: "watch", routine: { title: "Watch", description: "Act on each event.", event: { connection: "slack", resource: "C1", kind: ["message"], bot: false } } };
   assert.deepEqual(prune(event, changeSchema), event, "an event routine survives");
 });

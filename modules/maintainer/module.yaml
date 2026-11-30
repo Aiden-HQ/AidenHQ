@@ -17,8 +17,8 @@ roles:
 # module's own committed cursor). The declaration is the grant: the log answers only these kinds and repos.
 subscribes:
   github:
-    kinds: [ issues.opened, issues.labeled, issues.unlabeled, issues.closed, issues.reopened, github.resync ]
-    resources: { setting: maintainer_repos, path: "[].repo" }
+    kind: [ issues.opened, issues.labeled, issues.unlabeled, issues.closed, issues.reopened, github.resync ]
+    resource: { setting: maintainer_repos, path: "[].repo" }
 # Flow (docs/design/flow.md): an issue is triaged when its fix label lands; the stage runs from the issue's creation.
 facts:
   issue.triaged: { subject: issue }
@@ -26,6 +26,20 @@ stages:
   - { name: triage, label: Triage, from: issue.triaged, to: issue.triaged, start: issue_created_at }
 agents:
   maintainer:
+    name: Mia
+    title: Validates issues labelled for a fix on the maintained repos, hands the fixes over, sees each through to its merge and what follows, and triages feature requests.
+    description: Validates issues labelled for a fix on the maintained repositories, hands the fixes to Engineers, follows each through its merge, labels feature requests and builds the ones the owner approves.
+    reports_to: chief-of-staff
+    teammate:
+      job: Repo maintainer
+      sample: 3 bugs triaged, 1 fix merged this week.
+      face:
+        hair: bun
+        accessory: none
+        body: badge
+        skin: 5
+        hair_color: 5
+        palette: 5
     skills: [ maintainer.report-product-bug, maintainer.triage, maintainer.resolved-check, tasks.delegate-work ]
     department: platform
     reasoning_effort: high
@@ -38,20 +52,14 @@ agents:
       # The Maintainer's reads are tagged `named` in the github module, so naming them is the only way to hold them:
       # `github: read` would hand every reader the product repo's issues.
       # github_product_issue: the Fleet Steward's product-bug reports on the product repo (skill report-product-bug).
-      github?: [ github_issue_read, github_search_issues, github_product_issue, github_product_issue_status,
-                 github_issue_list, github_label_events,
-                 github_issue_comment, github_issue_label, github_issue_state,
-                 github_repo_tree, github_repo_file, github_release_graduate ]
+      github?: [ github_issue_read, github_search_issues, github_product_issue, github_product_issue_status, github_issue_list, github_label_events, github_issue_comment, github_issue_label, github_issue_state, github_repo_tree, github_repo_file, github_release_graduate ]
       apps: [ app_status, app_logs, app_view, web_view ]
       # ship's settings (role ship-admin), when the ship module is on: read them, change one repo's entry.
       ship?: [ ship_config, ship_configure ]
       grafana?: read
       # fleet_generation_status: the host's apply generations, from the fleet-steward module's connection (named: only agents that name it hold it).
       fleet_steward?: [ fleet_generation_status ]
-      paperclip_tasks: [ task_current, task_get, task_comments, task_search, task_list,
-                         task_approvals, task_team, fleet_catalog,
-                         task_comment, task_handoff, task_file_upload, task_finish, task_block, task_cancel,
-                         task_delegate, task_create ]
+      paperclip_tasks: [ task_current, task_get, task_comments, task_search, task_list, task_approvals, task_team, fleet_catalog, task_comment, task_handoff, task_file_upload, task_finish, task_block, task_cancel, task_delegate, task_create ]
     roles: [ maintainer, product-issues, ship-admin? ]
 routines:
   maintainer-triage:
@@ -99,8 +107,8 @@ services:
       tmp: 16m
       port: 8102 # the Fleet page's MCP connection
       egress: true # the kernel's listener is a host address
-      join: [github] # github-mcp's issue read
-      data: ["maintainer:/data"]
+      join: [ github ] # github-mcp's issue read
+      data: [ "maintainer:/data" ]
       env:
         MAINTAINER_STATE_FILE: /data/state.json
         MAINTAINER_TOKEN_FILE: ${secrets.maintainer_token}

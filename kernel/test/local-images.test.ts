@@ -143,7 +143,7 @@ test("a tarball naming another image's tag is refused before load; a failed buil
   execFileSync("git", ["-C", f.inst, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qam", "upgrade"]);
   const failed = host(join(f.root, "work"), () => 137);
   const commit = execFileSync("git", ["-C", f.inst, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-  await assert.rejects(ensureLocalImages({ builder: BUILDER_IMAGE, builds: f.compile().localBuilds }, { ...deps(failed), commit }), /echo-svc: the build failed: .*the build stopped.*libc6/s);
+  await assert.rejects(ensureLocalImages({ builder: BUILDER_IMAGE, builds: f.compile().localBuilds }, { ...deps(failed), commit }), (e: Error & { build?: boolean }) => /echo-svc: the build failed: .*the build stopped.*libc6/s.test(e.message) && e.build === true);
   assert.deepEqual(failed.calls.map((c) => c.route), ["/build", "/job/release"]);
 });
 
@@ -171,4 +171,62 @@ test("a marketplace service builds in a box from the source its owner saved; ano
   const [next] = gen({ svc: saved }, other);
   assert.notEqual(next!.tag, b!.tag);
   assert.deepEqual(await ensureLocalImages({ builder: other, builds: [next!] }, deps), { built: [next!.tag], present: [], rebuilt: [{ module: "echo", service: "echo-svc", commit: f.commit }] });
+});
+
+test("a local module's app: only its own folder at its pin is built, in a box, under the compile's tag rule", async () => {
+  const { appBuildOf, ensureContextImage } = await import("../src/local-images.ts");
+  const f = fixture();
+  const apps = [{ name: "echo-ui", module: "echo", source: "instance", path: "modules/echo", pin: f.commit }, { name: "warehouse", module: "warehouse", path: "modules/warehouse/apps/warehouse", pin: "0".repeat(40) }];
+  const req = { app: "echo-ui", service: "web", context: "modules/echo/service", dockerfile: "Dockerfile", commit: f.commit };
+  const below = (commit: string) => commit === "e".repeat(40); // a commit below the pin (an earlier healthy deploy)
+  // A Compose name the image alphabet doesn't take keeps a distinct key: api_worker and api-worker never share a tag.
+  const [under, hyphen] = [appBuildOf({ ...req, service: "api_worker" }, apps, below).service, appBuildOf({ ...req, service: "api-worker" }, apps, below).service];
+  assert.match(under, /^app-echo-ui-api-worker-[0-9a-f]{8}$/);
+  assert.equal(hyphen, "app-echo-ui-api-worker");
+  assert.deepEqual(appBuildOf(req, apps, below), { module: "echo", service: "app-echo-ui-web", context: "modules/echo/service", commit: f.commit });
+  assert.equal(appBuildOf({ ...req, commit: "e".repeat(40) }, apps, below).commit, "e".repeat(40), "a rollback below the pin builds");
+  for (const [over, re] of [[{ app: "warehouse" }, /isn't a local module's app/], [{ commit: "f".repeat(40) }, /only at its pin .* or a commit below it/], [{ context: "modules/other" }, /a folder of its own path/], [{ context: "modules/echo/../../etc" }, /a folder of its own path/], [{ dockerfile: "Evil" }, /its context's Dockerfile/]] as const)
+    assert.throws(() => appBuildOf({ ...req, ...over }, apps, below), (e: Error & { status?: number }) => e.status === 400 && re.test(e.message), JSON.stringify(over));
+  const work = join(f.root, "work"), h = host(work, goodBox);
+  const a = appBuildOf(req, apps, below);
+  const tag = await ensureContextImage({ ...a, builder: BUILDER_IMAGE }, { instanceDir: f.inst, commit: a.commit, workDir: work, store: join(f.root, "store"), call: h.call, docker: h.run });
+  assert.match(tag, /^aidenhq-local\/app-echo-ui-web:[0-9a-f]{16}$/);
+  assert.deepEqual(h.calls.map((c) => c.route), ["/build", "/job/release"]);
+});
+
+test("a launcher not answering yet (a fresh install's, just starting) is waited for, then builds", async () => {
+  const f = fixture();
+  const work = join(f.root, "work"), h = host(work, goodBox);
+  let refused = 2;
+  const call = async (route: string, body: Record<string, unknown>) => { if (route === "/build" && refused-- > 0) throw new Error("connect ECONNREFUSED 10.231.0.1:8199"); return h.call(route, body); };
+  const slept: number[] = [];
+  const r = await ensureLocalImages({ builder: BUILDER_IMAGE, builds: f.compile().localBuilds }, { instanceDir: f.inst, commit: f.commit, workDir: work, store: join(f.root, "store"), call, docker: h.run, sleep: async (ms) => void slept.push(ms) });
+  assert.equal(r.built.length, 1);
+  assert.deepEqual(slept, [5000, 5000]);
+});
+
+test("a fresh install's first build makes the launcher's key, then puts the staged computers.json live; a running host is left", async () => {
+  const { firstInstall } = await import("../src/local-images.ts");
+  const root = mkdtempSync(join(tmpdir(), "first-install-")), config = join(root, "config"), next = join(root, "config.next"), secrets = join(root, "secrets");
+  for (const d of [config, next, secrets]) mkdirSync(d);
+  writeFileSync(join(secrets, "paperclip_auth_secret"), "x");
+  writeFileSync(join(next, "computers.json"), JSON.stringify({ work_dir: "/w" }));
+  writeFileSync(join(next, "local-builds.json"), "{}");
+  assert.equal(firstInstall(join(next, "local-builds.json"), config, secrets), true);
+  assert.match(readFileSync(join(secrets, "launcher_kernel_key"), "utf8"), /^[0-9a-f]{64}$/);
+  assert.deepEqual(JSON.parse(readFileSync(join(config, "computers.json"), "utf8")), { work_dir: "/w" });
+  writeFileSync(join(next, "computers.json"), JSON.stringify({ work_dir: "/other" }));
+  assert.equal(firstInstall(join(next, "local-builds.json"), config, secrets), false, "a live computers.json is never replaced before the switch");
+  assert.deepEqual(JSON.parse(readFileSync(join(config, "computers.json"), "utf8")), { work_dir: "/w" });
+});
+
+test("a local app context the commit doesn't have is the commit's build failure; a lost box is the host's", async () => {
+  const { ensureContextImage } = await import("../src/local-images.ts");
+  const f = fixture();
+  const work = join(f.root, "work"), h = host(work, goodBox);
+  const deps = { instanceDir: f.inst, commit: f.commit, workDir: work, store: join(f.root, "store"), call: h.call, docker: h.run };
+  await assert.rejects(ensureContextImage({ module: "echo", service: "app-x-web", context: "modules/echo/nowhere", builder: BUILDER_IMAGE }, deps), (e: Error & { build?: boolean }) => e.build === true && /isn't a folder of commit/.test(e.message));
+  await assert.rejects(ensureContextImage({ module: "echo", service: "app-x-web", context: "modules/echo/service/Dockerfile", builder: BUILDER_IMAGE }, deps), (e: Error & { build?: boolean }) => e.build === true && /isn't a folder of commit/.test(e.message), "a file is no build context");
+  const lost = async (args: string[]) => (args[0] === "wait" ? { exitCode: 1, stdout: "", stderr: "Error response from daemon: No such container" } : h.run(args));
+  await assert.rejects(ensureContextImage({ module: "echo", service: "app-x-web", context: "modules/echo/service", builder: BUILDER_IMAGE }, { ...deps, docker: lost }), (e: Error & { build?: boolean }) => !e.build && /build box was lost/.test(e.message));
 });

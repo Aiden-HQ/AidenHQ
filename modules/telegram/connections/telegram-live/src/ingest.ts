@@ -1,10 +1,12 @@
-// Ingest: every kept TDLib update commits, in one SQLite transaction, its warehouse rows, its kernel event and the chat's
-// checkpoint into a local outbox; two drains then empty the outbox into idempotent sinks (keyed warehouse upserts, the kernel's
-// event ids), so a crash never loses or double-fires a message. TDLib recovers its own update gaps; on top of that each chat
+// Ingest: every kept TDLib update commits, in one SQLite transaction, its warehouse rows, its kernel event (a new message, a
+// backfilled one, an edit, a delete) and the chat's checkpoint into a local outbox; two drains then empty the outbox into
+// idempotent sinks (keyed warehouse upserts; the kernel's log, in batches, by event id), so a crash never loses or double-fires a message. TDLib recovers its own update gaps; on top of that each chat
 // keeps a durable checkpoint (Aria's lesson: GramJS's catchUp was a stub), reconciled from history on start, on reconnect and
 // on TDLib's gap signals. Nothing here marks anything read (td.ts refuses those calls).
+import { createHash } from "node:crypto";
 import type { Logger } from "pino";
 import { chatKind, classify, formatted, isMuted, ownerAuthored, SCOPE_TD, scopeOf, storesChat, type ChatKind, type Scope, type ScopeSettings } from "./filter.js";
+import { sendEvents } from "./aidenhq-sdk/event-send.js";
 import type { Kernel, SourceEvent } from "./kernel.js";
 import { fullContent } from "./rich.js";
 import { contentRow, DDL, editedRow, messageRow, reactionRow, senderId, tombstone, userRow, writeRow, type WarehouseItem } from "./sources.js";
@@ -18,7 +20,7 @@ export type Settings = { muted: "tagged" | "all"; exclude: Set<number>; backfill
 /** What ingest keeps of a chat: TDLib's chat object, kept current from its updates. */
 export type ChatState = { id: number; kind: ChatKind; title: string; notif: Td.chatNotificationSettings; lists: Td.ChatList[]; last?: { id: number; date: number } };
 
-/** live: an update; reconcile: a missed live message read from history (fires its event); backfill: old history (no event). */
+/** live: an update; reconcile: a missed live message read from history (fires its event); backfill: old history (an event too, marked data.backfill). */
 type Mode = "live" | "reconcile" | "backfill";
 
 export interface Ingest {
@@ -29,7 +31,7 @@ export interface Ingest {
   markAgentSend(chatId: number, tempId: number, writeId: string): void;
   startDrains(o: { warehouse: SourceStore | undefined; kernel: Kernel }): void;
   /** Delivers everything queued, then returns; throws on the first failed delivery (it stays queued). */
-  drain(o: { warehouse: SourceStore | undefined; kernel: Pick<Kernel, "event"> }): Promise<void>;
+  drain(o: { warehouse: SourceStore | undefined; kernel: Pick<Kernel, "events"> }): Promise<void>;
   liveBusy(): boolean;
   /** Resolves once every update handed in so far is handled. */
   idle(): Promise<void>;
@@ -67,6 +69,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     setRoot: db.prepare(`INSERT OR IGNORE INTO msg_root (chat_id, message_id, root_id) VALUES (?, ?, ?)`),
     outbox: db.prepare(`INSERT INTO outbox (target, payload, created_at) VALUES (?, ?, ?)`),
     next: db.prepare(`SELECT seq, payload FROM outbox WHERE target = ? AND dead = 0 ORDER BY seq LIMIT 100`),
+    nextEvents: db.prepare(`SELECT seq, payload FROM outbox WHERE target = 'kernel' AND dead = 0 ORDER BY seq LIMIT 500`),
     done: db.prepare(`DELETE FROM outbox WHERE seq = ?`),
     dead: db.prepare(`UPDATE outbox SET dead = 1 WHERE seq = ?`),
     cp: db.prepare(`SELECT last_message_id AS id FROM checkpoint WHERE chat_id = ?`),
@@ -209,7 +212,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     const byAgent = agentSent || !!q.agentSent.get(m.chat_id, m.id) || (m.is_outgoing && !!text && !!q.agentWrite.get(m.chat_id, text, now() - 3_600_000));
     const owner = await meNow();
     const verdict = classify(m, {
-      chat: v, me: owner, setting: settings.muted, excluded: settings.exclude, agentSent: byAgent, history: mode === "backfill", summoned: !!q.summoned.get(m.chat_id, now()),
+      chat: v, me: owner, setting: settings.muted, excluded: settings.exclude, agentSent: byAgent, summoned: !!q.summoned.get(m.chat_id, now()),
       isOwnMessage: (chat, id) => (r && id === r.message_id ? parentOwn : isIngested(chat, id)?.outgoing === 1),
     });
     if (!verdict.store) return false;
@@ -227,7 +230,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
           connection: "telegram_account", resource: String(m.chat_id), id: `${m.chat_id}:${m.id}`, kind: "message", author: senderId(m.sender_id),
           text: shown.slice(0, 2000), ...(shown.length > 2000 ? { truncated: true } : {}), bot: sender !== undefined && bots.get(sender) === true,
           from_owner: ownerAuthored(m, owner), labels: verdict.labels,
-          data: { chat_type: c.kind, mentions_me: verdict.mentions_me, replies_to_me: verdict.replies_to_me, outgoing: m.is_outgoing, ...(thread ? { thread } : {}) },
+          data: { chat_type: c.kind, mentions_me: verdict.mentions_me, replies_to_me: verdict.replies_to_me, outgoing: m.is_outgoing, ...(thread ? { thread } : {}), ...(mode === "backfill" ? { backfill: true } : {}) },
         };
         push("kernel", e);
       }
@@ -239,10 +242,14 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     });
   }
 
-  /** A non-message change to a message we hold: rows only, never an event. */
-  const changeRow = (chatId: number, messageId: number, item: WarehouseItem, dedupe?: string) => {
+  /** A change to a message we hold: its row, and (an edit's text, a delete) an event about the same message, in one transaction. */
+  const changeRow = (chatId: number, messageId: number, item: WarehouseItem, dedupe?: string, event?: Pick<SourceEvent, "id" | "revision" | "deleted" | "text" | "truncated">) => {
     if (!isIngested(chatId, messageId)) return;
-    store.tx(() => pushRow(item, dedupe));
+    store.tx(() => {
+      pushRow(item, dedupe);
+      // An excluded chat's later edits and deletes stay out of the log, as its new messages do.
+      if (event && !settings.exclude.has(chatId)) push("kernel", { connection: "telegram_account", resource: String(chatId), kind: "message", object: `${chatId}:${messageId}`, ...event, id: `${chatId}:${messageId}:${event.id}` } satisfies SourceEvent);
+    });
   };
 
   async function process(u: TdUpdate): Promise<void> {
@@ -269,7 +276,11 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       case "updateMessageContent": {
         const x = u as unknown as Td.updateMessageContent;
         const content = await fullContent(td, { chat_id: x.chat_id, id: x.message_id }, x.new_content);
-        return changeRow(x.chat_id, x.message_id, { t: "message", row: contentRow(x.chat_id, x.message_id, content) });
+        // Its revision is the new text's digest: the same edit seen twice is one event, a later edit another.
+        const text = formatted(content)?.text ?? "";
+        const revision = createHash("sha1").update(text).digest("hex").slice(0, 12);
+        return changeRow(x.chat_id, x.message_id, { t: "message", row: contentRow(x.chat_id, x.message_id, content) }, undefined,
+          { id: `edit:${revision}`, revision, text: text.slice(0, 2000), ...(text.length > 2000 ? { truncated: true } : {}) });
       }
       case "updateMessageEdited": {
         const x = u as unknown as Td.updateMessageEdited;
@@ -278,7 +289,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       case "updateDeleteMessages": {
         const x = u as unknown as Td.updateDeleteMessages;
         if (!x.is_permanent || x.from_cache) return;
-        for (const id of x.message_ids) changeRow(x.chat_id, id, { t: "tombstone", row: tombstone(x.chat_id, id) });
+        for (const id of x.message_ids) changeRow(x.chat_id, id, { t: "tombstone", row: tombstone(x.chat_id, id) }, undefined, { id: "deleted", deleted: true });
         return;
       }
       case "updateMessageInteractionInfo": {
@@ -463,12 +474,33 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       }
     }
   }
+  /** The kernel target, in batches: a row leaves only when the kernel answered for its event (a refusal sets it aside, reported). */
+  async function drainKernel(kernel: Pick<Kernel, "events">): Promise<number> {
+    // The chats stored and not excluded now are the scope the owner approved; stated when it changes, tried again on the next pass when it failed.
+    let n = 0;
+    for (;;) {
+      // Each batch goes only under a scope the kernel holds, stated afresh first (a chat that arrived meanwhile is in it).
+      if (!(await kernel.events.scope((q.cps.all() as { id: number }[]).filter((r) => !settings.exclude.has(r.id)).map((r) => String(r.id))))) return n;
+      const rows = q.nextEvents.all() as { seq: number; payload: string }[];
+      if (!rows.length || stopped) return n;
+      const events = rows.map((r) => JSON.parse(r.payload) as SourceEvent);
+      const seqs = new Map<string, number[]>();
+      rows.forEach((r, i) => seqs.set(events[i]!.id, [...(seqs.get(events[i]!.id) ?? []), r.seq]));
+      const r = await sendEvents(kernel.events.post, events);
+      for (const id of r.sent) for (const seq of seqs.get(id) ?? []) { q.done.run(seq); n++; }
+      for (const x of r.refused) {
+        log.error({ id: x.id, why: x.why.slice(0, 200) }, "the kernel's log refused an event; set aside");
+        for (const seq of seqs.get(x.id) ?? []) { q.dead.run(seq); n++; }
+      }
+      if (r.sent.length + r.refused.length < events.length) throw Object.assign(new Error("the kernel did not take the events yet"), { retryAfterMs: r.retryAfterMs });
+    }
+  }
   const toWarehouse = (wh: SourceStore) => async (item: WarehouseItem) => {
     await wh.migrate(DDL);
     await writeRow(wh, item);
   };
 
-  function loop(target: "warehouse" | "kernel", deliver: () => ((p: any) => Promise<void>) | undefined) {
+  function loop(target: "warehouse" | "kernel", drain: () => (() => Promise<number>) | undefined) {
     let backoff = 1000;
     const sleep = (ms: number, wakeable = false) =>
       new Promise<void>((resolve) => {
@@ -484,18 +516,18 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       });
     void (async () => {
       while (!stopped) {
-        const d = deliver();
+        const d = drain();
         if (!d) {
           await sleep(60_000);
           continue;
         }
         try {
-          const n = await drainTarget(target, d);
+          const n = await d();
           backoff = 1000;
           if (!n) await sleep(1000, true);
         } catch (err) {
           log.warn({ target, err: String((err as Error).message ?? err).slice(0, 300) }, "outbox delivery failed; retrying");
-          await sleep(backoff);
+          await sleep(Math.max(backoff, (err as { retryAfterMs?: number }).retryAfterMs ?? 0));
           backoff = Math.min(backoff * 2, 60_000);
         }
       }
@@ -522,13 +554,14 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       let wh = warehouse;
       loop("warehouse", () => {
         wh ??= SourceStore.fromEnv("telegram");
-        return wh ? toWarehouse(wh) : undefined;
+        const sink = wh;
+        return sink ? () => drainTarget("warehouse", toWarehouse(sink)) : undefined;
       });
-      loop("kernel", () => (e: SourceEvent) => kernel.event(e));
+      loop("kernel", () => () => drainKernel(kernel));
     },
     async drain({ warehouse, kernel }) {
       if (warehouse) await drainTarget("warehouse", toWarehouse(warehouse));
-      await drainTarget("kernel", (e: SourceEvent) => kernel.event(e));
+      await drainKernel(kernel);
     },
     liveBusy: () => busy > 0,
     idle: () => chain,

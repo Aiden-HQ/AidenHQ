@@ -18,6 +18,23 @@ preset, themed, with palette and mode pickers (`?palette=crisp&mode=dark`). Apps
 source. The starter vendors `tokens.css`, `shadcn.css` and `presets/` in `src/styles/`, and the agent computers carry this folder at `/opt/aidenhq/design-system/` and the starter at
 `/opt/aidenhq/app-starter/` (byte-identical copies, `node scripts/sync-shared.ts`; a test fails on drift).
 
+## The model picker on module pages
+
+Fleet module pages (plain HTML in an MCP Apps frame, `services/shared/page-kit.js` + `page-kit.css`, copied into each module by
+`node scripts/sync-shared.ts`) pick a model with `modelPicker`, never a `<datalist>`, a bare text input or a `<select>` of ids. It is
+the twin of the board's `ModelPicker.tsx`: a trigger with the model's plain name over its id, and a searchable list (name, id or
+provider) with Recommended first, then providers, a "Suggested" tag, a check on the current row, a count and arrow/Enter/Esc keys.
+
+```js
+modelPicker({ label: "Reviewer 1 model", value: c.model, models: engine.models, suggested: engine.models[0],
+              custom: true, none: "The repo's default", onChange: (id) => set({ model: id }) })
+```
+
+`models` are ids (or `{ id, name?, provider?, meta? }`); `custom` lets a typed id that isn't listed be used; `none` adds a "no model" row
+that picks `""`; `name` gives the hidden input that carries the id when a page submits a form; `usable(id)` (optional) says whether the
+page's active model provider can run an id, so a suggestion it can't run sorts after the ones it can and Enter's first match is a model
+the page accepts. Edit the picker in `services/shared/`, then sync.
+
 ## A new app
 
 Start from the UI/UX Designer's mockup when the app has one. Copy the starter (without `node_modules` and `dist`) into

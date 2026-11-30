@@ -1,11 +1,11 @@
 ---
 name: triage-slack
-description: "Decides each event of a Slack live-feed batch as nothing, a task (needs-response, todo, waiting-on or a pinned message), the close of a task the owner answered, or (rarely) an urgent page to the owner. Use on the Slack live-feed triage run (Intake)."
+description: "Decides each event of the Slack live feed as nothing, a task (needs-response, todo, waiting-on or a pinned message), the close of a task the owner answered, or (rarely) an urgent page to the owner. Use on the Slack live-feed triage run (Intake)."
 ---
 
 # Slack triage
 
-`slack_owner` once gives the owner's Slack ID, `<me>`; null: finish "Slack not connected". `routine_events` with the batch id from the task (`New events: batch …`); `pending`: call again after `retry_after_s`; none: finish; `expired`: finish saying the batch's events were gone before this run. Each event has `id`, `resource` (the channel), `kind`, `author` (a Slack user ID), `text`, `url` (the permalink) and, on a reply, `thread` (its thread's root ts). A message's `id` is `<channel>:<ts>`.
+`slack_owner` once gives the owner's Slack ID, `<me>`; null: finish "Slack not connected". `routine_events` page by page (`next` until `done`): decide every event of a page, then call it again with `ack` set to that page's `next` (it returns the page after it); no events: finish. A page you don't acknowledge is read again on a later run. Each event has `id`, `resource` (the channel), `kind`, `author` (a Slack user ID), `text`, `url` (the permalink) and, on a reply, `thread` (its thread's root ts). A message's `id` is `<channel>:<ts>`.
 
 Decide each event on its own text the moment you see it, however recent. Default is nothing. An event marked `truncated` carries only its first 2000 characters: read the whole message (`slack_read_thread` with its thread, or its own ts) before you decide it.
 

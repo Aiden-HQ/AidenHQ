@@ -1,7 +1,7 @@
 // The kernel's task state, as the board reads it (kernel/src/task-state.ts computes it from the fact log; GET /v1/tasks/state
 // serves it). The board never works a state out itself: every view shows this row, a task the kernel has no facts for shows none.
-// Its shape is the kernel's own (aidenhq-sdk/task-state-types.ts, a synced copy).
-import type { IssueRow, StateRead, StateRow } from "./aidenhq-sdk/task-state-types.js";
+// Its shape is the kernel's own (@aidenhq/sdk/task-state-types).
+import type { IssueRow, StateRead, StateRow } from "@aidenhq/sdk/task-state-types";
 
 /**
  * A row with what its refs name, read from where the board already has it (see `shown`): `refLabel` for the primary reason's

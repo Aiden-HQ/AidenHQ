@@ -3,7 +3,7 @@ import { CHAT_GAP_MS, sender } from "../src/send.js";
 import { createIngest, markAgentSend } from "../src/ingest.js";
 import { createSummon } from "../src/summon.js";
 import { openStore } from "../src/store.js";
-import { chat, log, ME, msg, newMessage, scriptedTd, tmpDb } from "./helpers.js";
+import { chat, fakeKernel, log, ME, msg, newMessage, scriptedTd, tmpDb } from "./helpers.js";
 import { FakeTd } from "./fake-td.js";
 
 async function ingestEvents(chats: ReturnType<typeof chat>[], updates: unknown[], tweak?: (s: ReturnType<typeof openStore>) => void) {
@@ -14,7 +14,9 @@ async function ingestEvents(chats: ReturnType<typeof chat>[], updates: unknown[]
   const events: any[] = [];
   for (const u of updates) await ing.handle(u as any);
   await ing.idle();
-  await ing.drain({ warehouse: undefined, kernel: { event: async (e) => void events.push(e) } });
+  const k = fakeKernel();
+  await ing.drain({ warehouse: undefined, kernel: k });
+  events.push(...k.sent);
   return events;
 }
 
@@ -98,7 +100,9 @@ test("the sent message comes back through ingest as stored, never as an event", 
   await ing.handle({ _: "updateMessageSendSucceeded", old_message_id: 1000, message: msg(-10, 2000, { outgoing: true, text: "Booked." }) } as any);
   expect(((await reply).body as any).id).toBe("-10:2000");
   const events: any[] = [];
-  await ing.drain({ warehouse: undefined, kernel: { event: async (e) => void events.push(e) } });
+  const k = fakeKernel();
+  await ing.drain({ warehouse: undefined, kernel: k });
+  events.push(...k.sent);
   expect(events).toEqual([]);
 });
 
@@ -165,6 +169,8 @@ test("a message an agent posts through telegram_send never fires an event, whate
   await ing.handle({ _: "updateMessageSendSucceeded", old_message_id: 1000, message: msg(-10, 2000, { outgoing: true, text: "cc Aria" }) } as any);
   expect((await done).ok).toBe(true);
   const events: any[] = [];
-  await ing.drain({ warehouse: undefined, kernel: { event: async (e) => void events.push(e) } });
+  const k = fakeKernel();
+  await ing.drain({ warehouse: undefined, kernel: k });
+  events.push(...k.sent);
   expect(events).toEqual([]);
 });

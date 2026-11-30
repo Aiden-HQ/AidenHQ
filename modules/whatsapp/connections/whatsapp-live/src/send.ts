@@ -6,7 +6,7 @@
 // so an early echo is always recognised as agent-sent. A send whose outcome is ambiguous (a restart mid-send, no answer from
 // wa) is never retried blind: it answers "outcome unknown".
 import { randomBytes } from "node:crypto";
-import type { ExecuteRequest, Executor } from "./aidenhq-sdk/executor.js";
+import type { ExecuteRequest, Executor } from "@aidenhq/sdk/executor";
 import { fence } from "@aidenhq/sdk/fence";
 import type { Aliases, Excluded } from "./filter.js";
 import { renderWhatsapp } from "./format.js";

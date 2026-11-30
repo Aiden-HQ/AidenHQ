@@ -1,5 +1,5 @@
 // The kernel's routes this channel uses, with its own token: its card (and this channel's tokens for it) and a decision.
-import { kernelClient as baseClient } from "./aidenhq-sdk/kernel-client.js";
+import { kernelClient as baseClient } from "@aidenhq/sdk/kernel-client";
 import type { Tokens } from "./store.js";
 
 export type Card = { id: string; identifier: string; sentence: string; requestedBy?: string; target?: string; changes?: string; reads?: string; cost?: string; details?: string; tokens?: Tokens };

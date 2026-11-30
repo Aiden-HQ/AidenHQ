@@ -1,7 +1,7 @@
 // The service's own filings, through the kernel with the module's token (spec §3, §6, §13): a write record for the two kinds, a
 // quiet holder task that keeps a machine's records (so a Tier 2 card still has a task to land on), and the wake the agent gets
 // when a run needs a judgement. The token is read fresh per call, so a token written after start works.
-import { kernelClient, KernelError } from "./aidenhq-sdk/kernel-client.ts";
+import { kernelClient, KernelError } from "@aidenhq/sdk/kernel-client";
 import { fence } from "@aidenhq/sdk/fence";
 
 export interface Filed { id: string; tier: number; state: string }

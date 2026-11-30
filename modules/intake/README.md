@@ -25,7 +25,7 @@ Needs `slack` and `google` connected, and `owner_email` set. The Slack user id i
 - `inbox-agent`: reads Slack, Gmail (`gmail_inbox_new` and `gmail_inbox_ack` for the inbox feed and its cursor,
   `gmail_search`, `gmail_read_thread`; `gmail_label` only clears `Aiden` from a thread whose task is closed) and the live
   Slack events, creates tasks and notifies you. It has no web access, since it reads untrusted text.
-- Routines: `inbox-scan` (every 30 minutes, weekdays 08:00 to 19:00), `slack-triage` (a batch of live Slack events,
+- Routines: `inbox-scan` (every 30 minutes, weekdays 08:00 to 19:00), `slack-triage` (live Slack events as they arrive,
   including your 📌 reactions), `primer-digest` (each morning, with `primer`), and `inbox-lookback` (a trial: run once
   when you set up a teammate that works from Intake's tasks, such as the follow-up chaser; it files the last 7 days of
   email and Slack as the live scans would).

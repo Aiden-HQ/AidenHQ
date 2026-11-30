@@ -1,4 +1,4 @@
-import { agentPaused } from "./aidenhq-sdk/agent-paused.js";
+import { agentPaused } from "@aidenhq/sdk/agent-paused";
 // Telegram quick commands, answered straight from Paperclip and the kernel's task state (no model, no wake): /waiting, /status, /brief, /help.
 // Anything else is an ordinary message for Aiden.
 export type Api = (method: string, path: string) => Promise<any>;

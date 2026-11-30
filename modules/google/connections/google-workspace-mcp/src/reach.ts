@@ -173,7 +173,7 @@ export class SendLedger {
 
 // ------------------------------------------------------------------------------------------------ messages as events
 
-/** What the kernel's event router takes (kernel/src/events.ts SourceEvent, with the reach fields). */
+/** What the kernel's event log takes (kernel/src/events.ts SourceEvent, with the reach fields). */
 export type ReachEvent = { connection: "google_workspace"; resource: string; id: string; kind: "message"; author: string; author_name?: string; text: string; bot: false; url: string; thread: string; from_owner: boolean; data: { subject: string }; to_agent: string; entry: string; truncated?: true };
 
 /** The event id of a message as seen through one address: `<account>:<message id>:<address>`, so two agents cc'd on one mail are two events. */
@@ -268,8 +268,9 @@ const PER_SCAN = 50, OVERLAP_S = 120, LIST_MAX = 5000;
 
 /**
  * Every 60 s, per configured address: the account that may send as it, one Gmail search for new mail to or cc it (the owner's own
- * sent mail included), each message oldest first as an event the kernel accepts. The cursor moves, and the message is remembered,
- * only after the kernel took it (`post` throws when it didn't), so a refused or failed post is retried on the next scan.
+ * sent mail included), each message oldest first as an event handed to `post`. The cursor moves, and the message is remembered,
+ * only after `post` returned, which is when the event is in the module's durable outbox (main.ts), so a failed post is retried on
+ * the next scan. It states no scope: the addresses the owner configured are the selection, and nothing else is posted.
  */
 export class Poller {
   private timer?: ReturnType<typeof setInterval>;
@@ -297,13 +298,15 @@ export class Poller {
     } finally { this.running = false; }
   }
 
-  private async one(a: Address) {
+  /** Scans one address; answers its resource when an account can send as it (that is the poller's coverage). */
+  private async one(a: Address): Promise<string | undefined> {
     const mail = this.o.mail(), now = (this.o.now ?? Date.now)();
     if (!mail) return;
     const accounts = [mail.primary, ...mail.accounts().filter((x) => x !== mail.primary)];
     const own = await this.o.identities.owner(accounts, a.address);
     const ws = own && mail.workspace(own.account);
     if (!own || !ws) { this.o.log.warn({ address: a.address }, "no connected Google account can send as this agent address (not a verified send-as alias); skipped"); return; }
+    const resource = resourceOf(own.account, a.address);
     // A new address starts now: enabling it never replays old mail to the agent.
     let cursor = this.o.state.cursor(a.address);
     if (cursor === undefined) { cursor = now; this.o.state.setCursor(a.address, now); this.o.state.setStart(a.address, now); }
@@ -311,7 +314,7 @@ export class Poller {
     const start = Math.max(cursor, now - MAX_LOOKBACK_MS);
     // The whole window (Gmail lists newest first; a partial list would let the cursor pass mail never listed): past the cap, nothing is done.
     const listed = await ws.gmailIds(`${agentQuery([a.address])} after:${Math.floor(start / 1000) - OVERLAP_S}`, LIST_MAX, LIST_MAX / 500, 500);
-    if (!listed.complete) { this.o.log.warn({ address: a.address }, "too much mail to this agent address to list in one go; skipped until the window shrinks"); return; }
+    if (!listed.complete) { this.o.log.warn({ address: a.address }, "too much mail to this agent address to list in one go; skipped until the window shrinks"); return resource; }
     const ids = listed.ids.reverse();
     let done = 0;
     for (const id of ids) {
@@ -329,5 +332,6 @@ export class Poller {
       this.o.state.markSeen(key, now);
       if (at > (this.o.state.cursor(a.address) ?? 0)) this.o.state.setCursor(a.address, at);
     }
+    return resource;
   }
 }
