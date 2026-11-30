@@ -6,7 +6,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { WARM_MS, admit, compatKey, emitsServer, jobServers, Jobs, mcpBlock, stale, tokenHash, unemittedServers } from "../lib.ts";
+import { WARM_MS, admit, compatKey, controlAllowed, emitsServer, jobServers, Jobs, mcpBlock, stale, tokenHash, unemittedServers } from "../lib.ts";
+import { BUILDER_IMAGE, BUILDER_REF, buildMounts, buildRunArgs } from "../builder.ts";
 
 const GW = "http://10.231.2.1:8200";
 test("the box's Codex config lists only granted connections, through the gateway, keyed by the job token", () => {
@@ -104,4 +105,22 @@ test("a parked box fits the next job only with the same run line and the very so
   rmSync(engine, { recursive: true });
   assert.throws(() => compatKey(args("sha256:1")), "a source that is gone is no fit");
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("a build box: the spike's flags, our tag and labels, only its own folders, and only the kernel's key opens it", () => {
+  const tag = "aidenhq-local/echo-svc:0123456789abcdef";
+  const mounts = buildMounts({ resolvConf: "/r", context: "/w/builds/b-0/ctx", out: "/w/builds/b-0/out" });
+  assert.deepEqual(mounts, ["/r:/etc/resolv.conf:ro", "/w/builds/b-0/ctx:/ctx:ro", "/w/builds/b-0/out:/out"]);
+  const a = buildRunArgs({ name: "aidenhq-computer-x", network: "aidenhq-computers", limits: { memory: "6g", cpus: 2, pids: 1024 }, mounts, build: "b-0", tag, builder: BUILDER_IMAGE });
+  const at = (f: string) => a[a.indexOf(f) + 1];
+  assert.deepEqual([a.includes("--runtime=runsc"), at("--user"), at("--cap-drop"), at("--entrypoint"), at("--output")], [true, "1000:1000", "ALL", "buildctl-daemonless.sh", `type=docker,name=${tag},dest=/out/image.tar`]);
+  assert.deepEqual(a.filter((x, i) => a[i - 1] === "--cap-add"), ["SETUID", "SETGID"]);
+  assert.ok(a.includes("label:aidenhq.keep=true") && a.includes("label:aidenhq.local=1") && a.includes("--metadata-file"));
+  // No socket, no other mount, and no-new-privileges stays off (rootless BuildKit's newuidmap needs it off).
+  assert.deepEqual(a.filter((x, i) => a[i - 1] === "-v"), mounts);
+  assert.ok(!a.some((x) => /no-new-privileges|docker\.sock|--privileged/.test(x)));
+  assert.match(BUILDER_IMAGE, BUILDER_REF);
+  for (const r of ["moby/buildkit:latest", `docker.io/evil/buildkit:v1@sha256:${"0".repeat(64)}`, "docker.io/moby/buildkit:v1"]) assert.doesNotMatch(r, BUILDER_REF);
+  assert.equal(controlAllowed("k", "POST", "/build", { kernel: "k" }), true);
+  assert.equal(controlAllowed("p", "POST", "/build", { kernel: "k", progress: "p" }), false);
 });

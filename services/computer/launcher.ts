@@ -33,6 +33,9 @@
 //                             {released, state} (state "missing" once the box is gone)
 //   POST /check {check, image, workspace, out, readOnly, token?, timeoutMs}   the kernel's only: a box for one run of a check
 //                             (kernel/src/checkjobs.ts), with only its snapshot and out folder → {container}; /job/release ends it
+//   POST /build {build, builder, tag, timeoutMs}   the kernel's only: a build box (builder.ts) running one BuildKit
+//                             build of an instance-repo image from work_dir/builds/<build>/ctx into …/out → {container};
+//                             the kernel waits on it and ends it with /job/release
 //   POST /claude/start        the kernel's only (the model step's Claude sign-in): the claude box up (standing.ts ClaudeBox) →
 //                             {box, state}. A /job with `claudeLogin: true` gets its login folder (lib.ts claudeLoginMount); a
 //                             check box never does (it runs on a change's snapshot: its model calls go through the gateway).
@@ -48,6 +51,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLAUDE_BOX, claudeBoxArgs, claudeLoginMount, MAX_CHECK_MIN, WARM_MS, standingMounts,  forwardModel, forwardModelList, PROGRESS_SCRIPT, UNTAR_SCRIPT, boxOf, checkoutDest, compatKey, Jobs, tokenHash, JOB_HOME, JOB_ROUTES, CHECK_ROUTES, checkMounts, admit, controlAllowed, jobEnvFile, jobFolder, jobMounts, reapLapsed, builtImage, dockerRunArgs, stale, drainServers } from "./lib.ts";
 import type { Box } from "./lib.ts";
+import { BUILD_ID, BUILDER_REF, LOCAL_TAG, buildMounts, buildRunArgs } from "./builder.ts";
 import { ClaudeBox, STANDING_AGENT, Standing, dropStandingFiles } from "./standing.ts";
 import { createSessionProxy } from "./session-proxy.ts";
 
@@ -175,7 +179,8 @@ async function remove(name: string, why: string) {
   if (b) b.busy++;
   const j = jobs.get(name);
   if (j?.tokenHash) { delete j.tokenHash; saveJobs(); }
-  const r = await docker(["rm", "-f", name], { timeoutMs: 30_000 });
+  // -v: a box's anonymous volumes go with it (the build box's BuildKit state: its image declares one).
+  const r = await docker(["rm", "-f", "-v", name], { timeoutMs: 30_000 });
   if (r.exitCode !== 0 && (await jobState(name)) !== "missing") {
     if (b) b.busy--;
     unremoved.add(name);
@@ -435,6 +440,38 @@ const jobControl = {
       if (draining) throw fail(503, "the launcher is restarting; ask the next one");
     } catch (e) {
       await destroy(name, "check box failed to start");
+      throw e;
+    }
+    boxes.get(name)!.busy = 0;
+    return { container: name };
+  },
+  /**
+   * The kernel's build box (builder.ts, kernel/src/local-images.ts): one BuildKit build of an instance-repo image, from the
+   * build's own folders under work_dir/builds/<build> (the context read-only, an out folder), as the box's command. No token,
+   * no login, no agent: the kernel waits on the box, reads the out folder and ends it with /job/release. Its lease is its
+   * time limit.
+   */
+  async "/build"({ build, builder, tag, timeoutMs }: { build: unknown; builder: unknown; tag: unknown; timeoutMs: unknown }, { kernel = false }: { kernel?: boolean } = {}) {
+    if (!kernel) throw fail(403, "build boxes are the kernel's");
+    if (typeof build !== "string" || !BUILD_ID.test(build)) throw fail(400, "build is the kernel's build id");
+    if (typeof builder !== "string" || !BUILDER_REF.test(builder)) throw fail(400, "builder is moby/buildkit by digest");
+    if (typeof tag !== "string" || !LOCAL_TAG.test(tag)) throw fail(400, "tag is an instance image's (aidenhq-local/<service>:<hash>)");
+    const ms = Number(timeoutMs);
+    if (!Number.isInteger(ms) || ms < 1000 || ms > MAX_CHECK_MIN * 60_000) throw fail(400, "timeoutMs is the build's time limit");
+    const root = path.join(CFG.runnerWork, "builds", build);
+    const context = jobFolder(path.join(root, "ctx"), root, "ctx"), out = jobFolder(path.join(root, "out"), root, "out");
+    // The caller pulls it first (kernel/src/local-images.ts), so this call stays inside its deadline.
+    if ((await docker(["image", "inspect", builder])).exitCode !== 0) throw fail(409, `the builder ${builder} isn't on this host`);
+    await makeRoom();
+    const name = newName();
+    boxes.set(name, { agentId: "build", lastUsed: Date.now(), busy: 1 }); // reserve the slot while starting
+    jobs.add({ container: name, agentId: "build", issueId: `build:${build}`, check: build, kernel: true }, Date.now(), ms + 5 * 60_000); saveJobs();
+    try {
+      const r = await docker(buildRunArgs({ name, network: CFG.network, limits: CFG.limits, mounts: buildMounts({ resolvConf, context, out }), build, tag, builder }));
+      if (r.exitCode !== 0) throw fail(500, `docker run failed: ${r.stderr.trim()}`);
+      if (draining) throw fail(503, "the launcher is restarting; ask the next one");
+    } catch (e) {
+      await destroy(name, "build box failed to start");
       throw e;
     }
     boxes.get(name)!.busy = 0;
