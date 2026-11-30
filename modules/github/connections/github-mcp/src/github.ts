@@ -215,16 +215,39 @@ const BODY_MAX = 6_000;
 const REVIEW_BODY_MAX = 600;
 const MAX_REVIEWS = 6;
 type Cursor = { at: string; id: number };
-/** A cursor is an ISO time, optionally "#<comment id>" to resume inside one second. */
-function parseCursor(s: string): Cursor | undefined {
-  const m = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)(?:#(\d+))?$/.exec(s.trim());
-  const t = m ? Date.parse(m[1]!) : NaN;
-  return m && !Number.isNaN(t) ? { at: iso(m[1]!), id: Number(m[2] ?? 0) } : undefined;
-}
+/**
+ * One read's position: where comments and reviews resume. They are different collections, so their IDs are not comparable and
+ * each side keeps its own time and ID.
+ */
+type Positions = { comment?: Cursor; review?: Cursor };
 /** A GitHub time as one comparable string (UTC, with milliseconds). */
 const iso = (t: string): string => new Date(t).toISOString();
-const fmtCursor = (c: Cursor): string => (c.id ? `${c.at}#${c.id}` : c.at);
+const TIME = String.raw`\d{4}-\d\d-\d\dT[\d:.]+Z`;
+/**
+ * A position is "<comment time>#<comment id>~<review time>~<review id>", a side `-` when it has none. A bare time (or the older
+ * "<time>#<id>") reads as both sides at that time; a bare time filters both by time only.
+ */
+function parseCursor(s: string): Positions | undefined {
+  const m = new RegExp(`^(?:(-|${TIME})(?:#(\\d+))?)(?:~(-|${TIME})(?:~(\\d+))?)?$`).exec(s.trim());
+  if (!m) return undefined;
+  const side = (t: string, id: string | undefined): Cursor | undefined => (t === "-" || Number.isNaN(Date.parse(t)) ? undefined : { at: iso(t), id: Number(id ?? 0) });
+  const comment = m[1] ? side(m[1], m[2]) : undefined;
+  const review = m[3] ? side(m[3], m[4]) : comment; // no review side: an older cursor, both sides at one time
+  // A side with a time that cannot be read is a refusal, not a silent reset; a "-" side is simply absent.
+  const bad = (t: string | undefined) => Boolean(t && t !== "-" && Number.isNaN(Date.parse(t)));
+  if (bad(m[1]) || bad(m[3])) return undefined;
+  return comment || review ? { comment, review } : undefined;
+}
+const fmtCursor = (p: Positions): string => `${p.comment ? `${p.comment.at}#${p.comment.id}` : "-"}~${p.review ? `${p.review.at}~${p.review.id}` : "-"}`;
 const afterCursor = (x: Cursor, since: Cursor): boolean => x.at > since.at || (x.at === since.at && x.id > since.id);
+/** Where comments resume: the comment side of the position. */
+const commentSince = (p: Positions | undefined): Cursor | undefined => p?.comment;
+/** Where reviews resume: the review side of the position. */
+const reviewSince = (p: Positions | undefined): Cursor | undefined => p?.review;
+/** The time a position resumes from (either side carries it). */
+const sinceAt = (p: Positions): string | undefined => (p.comment ?? p.review)?.at;
+/** A GitHub time as a cursor time, when it is one. */
+const validTime = (t: string | undefined): string | undefined => (t && !Number.isNaN(Date.parse(t)) ? iso(t) : undefined);
 /** A text held to `max` characters; a cut says so (`<field>_clipped`), never silently. */
 function clip(text: string, max: number, field: string): Record<string, unknown> {
   const m = Math.max(500, max);
@@ -323,7 +346,7 @@ export class GitHub {
   /**
    * An issue or pull request with its conversation, only what is new: comments (and reviews) after the `since` cursor, oldest first,
    * the reply held to READ_BUDGET characters. A reply that can't hold them all says so and names the cursor to continue from;
-   * `next_since` is the cursor for the next read ("<time>#<id>", or a bare time).
+   * `next_since` is the cursor for the next read ("<comment time>#<comment id>~<review time>~<review id>", or a bare time).
    */
   async read(ref: Ref, opts: { since?: string; full_body?: boolean; body_offset?: number } = {}): Promise<unknown> {
     const base = `/repos/${ref.owner}/${ref.repo}`;
@@ -331,15 +354,16 @@ export class GitHub {
     const isPr = Boolean(issue.pull_request);
     const since = opts.since ? parseCursor(opts.since) : undefined;
     if (opts.since && !since) throw new GitHubRefused(`since must be a time or the next_since of an earlier read, not "${opts.since.slice(0, 60)}"`);
+    const commentAt = commentSince(since);
     const fresh: GhComment[] = [];
     if (issue.comments > 0) {
       for (let p = 1; p <= 10; p++) {
-        const page = await this.request<GhComment[]>("GET", `${base}/issues/${ref.number}/comments`, { query: { per_page: 100, page: p, ...(since ? { since: iso(new Date(Date.parse(since.at) - 1000).toISOString()) } : {}) } });
+        const page = await this.request<GhComment[]>("GET", `${base}/issues/${ref.number}/comments`, { query: { per_page: 100, page: p, ...(commentAt ? { since: iso(new Date(Date.parse(commentAt.at) - 1000).toISOString()) } : {}) } });
         fresh.push(...page);
         if (page.length < 100) break;
       }
     }
-    const newer = fresh.map((c) => ({ c, at: iso(c.updated_at ?? c.created_at), id: c.id })).filter((x) => !since || afterCursor(x, since)).sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : x.id - y.id));
+    const newer = fresh.map((c) => ({ c, at: iso(c.updated_at ?? c.created_at), id: c.id })).filter((x) => !commentAt || afterCursor(x, commentAt)).sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : x.id - y.id));
     let latest = undefined as Cursor | undefined;
     let reviewLatest = undefined as Cursor | undefined;
     let reviewsHeld = false; // reviews past MAX_REVIEWS wait for the next read
@@ -387,12 +411,15 @@ export class GitHub {
       const pr = await this.request<GhPull>("GET", `${base}/pulls/${ref.number}`);
       // Reviews are paged in the order GitHub returns them (oldest first), so a burst of more than MAX_REVIEWS between two
       // reads is read a reply at a time: the cursor moves only past the reviews actually shown, and the rest come next.
+      // A pending review has no `submitted_at`; it is part of the initial read (the first read returns everything to date), and has no
+      // time to place against a cursor after it. It is shown on the initial read only, and never moves the cursor.
+      const reviewAt = reviewSince(since);
       const reviews: GhReview[] = [];
       for (let page = 1; page <= 10; page++) {
         const got = await this.request<GhReview[]>("GET", `${base}/pulls/${ref.number}/reviews`, { query: { per_page: 100, page } });
         for (const r of got) {
           const at = r.submitted_at ? iso(r.submitted_at) : "";
-          if (at && (!since || afterCursor({ at, id: r.id ?? 0 }, since))) reviews.push(r);
+          if (!at ? !since : !reviewAt || afterCursor({ at, id: r.id ?? 0 }, reviewAt)) reviews.push(r);
         }
         if (got.length < 100 || reviews.length > MAX_REVIEWS) break;
       }
@@ -440,17 +467,21 @@ export class GitHub {
       taken++;
       latest = { at: x.at, id: x.id };
     }
-    // The cursor is the later of the last comment shown and the newest review shown (reviews only move it when no comment is held back).
+    // Each side advances only past what was shown, never past the other side: comments and reviews are filtered separately, so a
+    // comment newer than a held-back review can't step over it (the review's own side stays at the last review shown), and a
+    // review's ID can't compare against a comment's.
     const left = newer.length - taken;
-    if (left === 0 && reviewLatest && (!latest || afterCursor(reviewLatest, latest))) latest = reviewLatest;
-    // A review held back for the next read caps the cursor at the last one shown: advancing past a newer comment would otherwise
-    // skip it (the same `since` filters comments and reviews). A comment already shown may come again, which is safe; a review skipped is not.
-    if (reviewsHeld && reviewLatest && (!latest || afterCursor(latest, reviewLatest))) latest = reviewLatest;
+    // A side with nothing new keeps where it was: the cursor it came in with, or the item's own time on an initial read.
+    const at = since ? sinceAt(since) : validTime(issue.updated_at);
+    const comment = latest ?? since?.comment ?? (at ? { at, id: 0 } : undefined);
+    const review = reviewLatest ?? since?.review ?? (at ? { at, id: 0 } : undefined);
+    const position: Positions = { comment, review };
+    const nextSince = comment || review ? fmtCursor(position) : since ? opts.since : issue.updated_at;
     out.comments = shown;
     out.comments_shown = taken;
-    if (left > 0) out.more = `${left} more comments: call github_issue_read again with since=${fmtCursor(latest!)}`;
+    if (left > 0) out.more = `${left} more comments: call github_issue_read again with since=${nextSince}`;
     else if (taken === 0) out.note = since ? `no new comments since ${opts.since}` : "no comments yet";
-    out.next_since = latest ? fmtCursor(latest) : since ? opts.since : issue.updated_at;
+    out.next_since = nextSince;
     return out;
   }
 
