@@ -22,7 +22,7 @@ apps-mcp's `sql/sources.sql` (idempotent; it runs it from each source module's `
 - `src_meta`: `ingest_run` (one row per ingest pass: source, scope, rows, error, commit for a repo target, and status
   for a non-error marker such as a retired security target), `cursor` (each consumer agent's position per view, written
   by apps-mcp), `seq`, and people: `person`, `person_identity` (source user ids linked to a
-  person, proposed by apps-mcp on an exact email match only; approval is the owner's) and the view `people_identities`.
+  person, proposed by apps-mcp on an exact email match only; the librarian approves) and the view `people_identities`.
 - `app_<app>`: data owned by an app.
 - Expose data through curated views with a `COMMENT ON VIEW`.
 
