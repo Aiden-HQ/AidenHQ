@@ -11,6 +11,7 @@ type Log = (msg: string, f?: Record<string, unknown>) => void;
 const FINAL = new Set([400, 403, 404, 422]);
 /** The Gmail label the owner puts on a thread to make it a task. */
 const AIDEN = "Aiden";
+const TOOL_TRIES = 6;
 
 export async function drain(kernel: Kernel, store: Store, o: { now: () => number; log: Log; logged?: (id: string, seq: number) => void; agentId?: (key: string) => string | undefined; tool?: (connection: string, tool: string, args: Record<string, unknown>) => Promise<unknown> }): Promise<{ done: number; left: number }> {
   let done = 0;
@@ -55,6 +56,8 @@ export async function drain(kernel: Kernel, store: Store, o: { now: () => number
     } catch (e) {
       const status = Number((e as { status?: number }).status);
       if (FINAL.has(status)) { o.log("kernel refused a write; dropped", { key: x.key, status, err: String((e as Error).message).slice(0, 200) }); store.discard(x.key); continue; }
+      // A tool call (the Gmail label) that keeps failing is dropped after a few passes, logged: it can't block the outbox.
+      if (x.op === "unlabel" && x.tries + 1 >= TOOL_TRIES) { o.log("tool call failed repeatedly; dropped", { key: x.key, err: String((e as Error).message).slice(0, 200) }); store.discard(x.key); continue; }
       store.failed(x.key);
       o.log("kernel write not done yet; retried", { key: x.key, err: String((e as Error).message).slice(0, 200) });
     }

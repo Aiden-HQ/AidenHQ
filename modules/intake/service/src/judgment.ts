@@ -87,7 +87,7 @@ export function createJudgment(store: Store) {
           const ev = JSON.parse(row.refs) as Ev;
           const outcome = d.outcome === "agent" && d.agent ? `agent:${d.agent}` : d.outcome;
           for (const k of keysOf(ev)) q("INSERT INTO decisions (key, outcome, at, item) VALUES (?, ?, ?, ?)").run(k.key, outcome, now, d.item);
-          if (d.task) store.putMarker({ conv: row.conv, task: d.task, key: keysOf(ev)[0]?.key ?? null, name: keysOf(ev)[0]?.name ?? null, author: ev.author ?? null }, now);
+          if (d.task) store.putMarker({ conv: row.conv, task: d.task, key: keysOf(ev)[0]?.key ?? null, name: keysOf(ev)[0]?.name ?? null, author: ev.author ?? null, ...(ev.connection === "google_workspace" ? { account: ev.resource } : {}) }, now);
           store.count(`decided:${d.outcome}`, now);
           out.decided++;
         }

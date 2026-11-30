@@ -27,8 +27,8 @@ const kernel = { call: (m: string, p: string, b?: unknown) => kernelClient(kerne
 const tool = async (connection: string, name: string, args: Record<string, unknown>) => {
   const { message } = await mcpClient({ url: (c: string) => `${kernelUrl.replace(/\/$/, "")}/c/${encodeURIComponent(c)}/mcp`, headers: { authorization: `Bearer ${file(env.INTAKE_TOKEN_FILE)}` } })
     .request(connection, "tools/call", { name, arguments: args }, { signal: AbortSignal.timeout(60_000), tool: name });
-  // The tool's own refusal is final (422: the outbox drops it, logged); a transport failure throws and is retried.
-  if (message.error || message.result?.isError) throw Object.assign(new Error(`${connection}.${name}: ${String(message.error?.message ?? JSON.stringify(message.result?.content ?? "")).slice(0, 200)}`), { status: 422 });
+  // A tool's error may be passing (a rate limit) or for good: the outbox retries it a few times, then drops it (effects.ts).
+  if (message.error || message.result?.isError) throw new Error(`${connection}.${name}: ${String(message.error?.message ?? JSON.stringify(message.result?.content ?? "")).slice(0, 200)}`);
   return message.result;
 };
 const slow = { call: (m: string, p: string, b?: unknown) => kernelClient(kernelUrl, file(env.INTAKE_TOKEN_FILE), { timeoutMs: 20 * 60_000 }).call(m, p, b) };

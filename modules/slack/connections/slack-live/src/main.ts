@@ -448,6 +448,7 @@ const binding = cfg.botToken ? {
 // An addressed message is one event: its `message` and `app_mention` envelopes, and a gap replay, share the id and the seen mark.
 const agentPosted = postedByAgent(slackMcp, relayKey);
 const nameOf = namer();
+const NAME_MS = 1500;
 /** A channel's name as `#name`, read once through the owner's sign-in (conversations.info); a failed lookup names nothing. */
 const channelNames = new Map<string, string>();
 const channelName = async (channel: string): Promise<string | undefined> => {
@@ -470,8 +471,10 @@ const deliver = async (event: SourceEvent) => {
     return;
   }
   // Names, never ids, for readers (Intake's rules and page): the sender's and, in a channel, the channel's (each looked up once).
-  const author = await nameOf(botFor(event.entry ?? BOT_ENTRY), event.author);
-  const channel = /^[CG]/.test(event.resource) ? await channelName(event.resource) : undefined;
+  // Best effort and bounded: a slow lookup never holds the event back from its durable outbox.
+  const quick = <T,>(p: Promise<T>) => Promise.race([p.catch(() => undefined), new Promise<undefined>((r) => { setTimeout(r, NAME_MS); })]);
+  const author = await quick(nameOf(botFor(event.entry ?? BOT_ENTRY), event.author));
+  const channel = /^[CG]/.test(event.resource) ? await quick(channelName(event.resource)) : undefined;
   const named = { ...event, ...(author ? { author_name: author } : {}), ...(channel ? { data: { ...event.data, resource_name: channel } } : {}) };
   retry.keep(await attest(named, agentPosted));
   outbox?.kick();
