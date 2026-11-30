@@ -4,10 +4,14 @@ const waiting = new Map();
 const send = (method, params) => new Promise((ok, ko) => { const id = next++; waiting.set(id, { ok, ko }); parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*"); });
 const notify = (method, params) => parent.postMessage({ jsonrpc: "2.0", method, params }, "*");
 const theme = (ctx) => { for (const [k, v] of Object.entries(ctx?.styles?.variables ?? {})) if (v) document.documentElement.style.setProperty(k, v); if (ctx?.theme) document.documentElement.style.colorScheme = ctx.theme; };
+// The part of this frame the host shows (its host context's frameViewport, { top, height, width } in this frame's coordinates): the
+// board shows the frame inline in its own scrolling page, so the frame's innerHeight runs far below the fold. Kept from the last context.
+let frameViewport = null, mpOpen = null;
+const hostContext = (ctx) => { if (ctx?.frameViewport) frameViewport = ctx.frameViewport; theme(ctx); };
 addEventListener("message", (e) => {
   if (e.source !== parent) return;
-  // The host's theme changed (the system went light or dark): restyle in place.
-  if (e.data?.method === "ui/notifications/host-context-changed") return theme(e.data.params);
+  // The host's theme or the visible part of the frame changed (a scroll, a resize): restyle or re-place in place.
+  if (e.data?.method === "ui/notifications/host-context-changed") { hostContext(e.data.params); mpOpen?.place?.(); return; }
   const w = waiting.get(e.data?.id);
   if (!w) return;
   waiting.delete(e.data.id);
@@ -152,6 +156,8 @@ const linkBtn = (text, fn) => { const b = h("button", { type: "button", classNam
 //   suggested    the id that carries the "Suggested" tag
 //   none         words for "no model" (a first row that picks ""; the trigger says them while the value is blank)
 //   custom       a typed id that is not listed can be used as it is (a "Use ..." row)
+//   usable(id)   whether the active provider can run that id: a suggestion it can't run sorts after the ones it can, so the
+//                first match on Enter is a model the page will accept (the typed id is still the Use row)
 //   name         the name of the hidden input that carries the chosen id (for a page that submits a form)
 // onChange(id) runs on a pick.
 const MP_WORDS = { gpt: "GPT", glm: "GLM", deepseek: "DeepSeek", openai: "OpenAI", qwen: "Qwen", llm: "LLM", ai: "AI" };
@@ -163,12 +169,15 @@ const mpName = (id) => mpShort(id).split("/").pop().split(":")[0].replace(/-late
   return out;
 }, []).map((w) => MP_WORDS[w.toLowerCase()] ?? w.replace(/^./, (c) => c.toUpperCase())).join(" ");
 const mpProvider = (id) => { const v = mpShort(id).split("/"); return v.length > 1 ? MP_VENDORS[v[0]] ?? v[0].replace(/^./, (c) => c.toUpperCase()) : ""; };
-let mpN = 0, mpOpen = null;
+let mpN = 0;
 // A manual popover stays open by itself: the open picker closes on a press elsewhere, a scroll or resize of the page, and when the frame loses focus.
 addEventListener("pointerdown", (e) => { if (mpOpen && !mpOpen.has(e.target)) mpOpen.close(false); }, true);
 addEventListener("resize", () => mpOpen?.close(false));
 addEventListener("blur", () => mpOpen?.close(false));
 addEventListener("scroll", (e) => { if (mpOpen && !mpOpen.has(e.target)) mpOpen.close(false); }, true);
+// A phone keyboard shrinks the visual viewport without a window resize (opening the picker focuses its search box): re-place the open
+// panel then, so it keeps to what is actually in sight rather than the size it had before the keyboard rose.
+visualViewport?.addEventListener("resize", () => mpOpen?.place?.());
 const modelPicker = (k) => {
   const uid = `mp${++mpN}`;
   const rows = (k.models ?? []).map((m) => (typeof m === "string" ? { id: m } : m)).map((m) => ({ ...m, name: m.name ?? mpName(m.id), provider: m.provider ?? mpProvider(m.id) }));
@@ -190,10 +199,18 @@ const modelPicker = (k) => {
   const foot = h("span", {});
   const panel = h("div", { className: "mp-panel" }, h("div", { className: "mp-search" }, h("span", { className: "mp-mag", ariaHidden: "true" }), input), list, h("div", { className: "mp-foot" }, foot));
   panel.setAttribute("popover", "manual");
+  // A sticky group heading (`.mp-head`, ~28px tall) sits over the list's top edge, so a row brought to "nearest" would hide under it;
+  // scroll by hand with that inset, and likewise keep the row off the bottom edge.
+  const HEAD_INSET = 30;
+  const reveal = (li) => {
+    const box = list.getBoundingClientRect(), r = li.getBoundingClientRect();
+    if (r.top < box.top + HEAD_INSET) list.scrollTop -= box.top + HEAD_INSET - r.top;
+    else if (r.bottom > box.bottom) list.scrollTop += Math.min(r.bottom - box.bottom, r.top - box.top - HEAD_INSET);
+  };
   const mark = (scroll) => {
     [...list.querySelectorAll(".mp-opt")].forEach((li, i) => { li.dataset.active = String(i === act); });
     const li = list.querySelector(`#${uid}-o${act}`);
-    if (li) { input.setAttribute("aria-activedescendant", li.id); if (scroll) li.scrollIntoView({ block: "nearest" }); } else input.removeAttribute("aria-activedescendant");
+    if (li) { input.setAttribute("aria-activedescendant", li.id); if (scroll) reveal(li); } else input.removeAttribute("aria-activedescendant");
   };
   const build = () => {
     const q = query.trim().toLowerCase(), typed = query.trim(), hit = rows.filter((r) => !q || `${r.name} ${r.id} ${r.provider}`.toLowerCase().includes(q));
@@ -204,11 +221,18 @@ const modelPicker = (k) => {
     if (k.none && !q) items.push({ id: "", label: k.none, none: true });
     for (const g of groups) for (const r of g.rs) items.push({ ...r, group: g.title });
     if (k.custom && typed && !rows.some((r) => r.id === typed)) items.push({ id: typed, label: `Use "${typed}"`, custom: true });
-    // The first match is active (a listed id is valid for the engine); an id typed in full is the "Use" row, one arrow down, or the only row.
+    // Enter takes the first match. A listed suggestion the active provider can't run is moved behind the ones it can (and behind the
+    // "Use" row when the typed id itself fits), so the first match is a model the page accepts. A row keeps its own group, and a
+    // group whose rows were split gets its heading where it next meets one of its rows.
+    if (k.usable) {
+      const rank = (it) => (it.none ? 0 : k.usable(it.id) ? (it.custom ? 1.5 : 1) : 2);
+      items.sort((a, b) => rank(a) - rank(b));
+    }
     act = q ? 0 : Math.max(0, items.findIndex((i) => i.id === value));
     const kids = []; let last = null;
     items.forEach((it, i) => {
-      if (it.group && it.group !== last) { kids.push(h("li", { className: "mp-head", role: "presentation", textContent: it.group })); last = it.group; }
+      if (it.group && it.group !== last) { kids.push(h("li", { className: "mp-head", role: "presentation", textContent: it.group })); }
+      if (it.group) last = it.group;
       const on = !it.custom && it.id === value;
       const li = h("li", { className: "mp-opt", id: `${uid}-o${i}`, role: "option" }, h("span", { className: "mp-check" }, on ? h("span", { className: "mp-tick" }) : null),
         ...(it.label ? [h("span", { className: it.none ? "mp-nm mp-none" : it.custom ? "mp-nm mp-use" : "mp-nm", textContent: it.label })]
@@ -224,10 +248,21 @@ const modelPicker = (k) => {
     foot.textContent = `${n} model${n === 1 ? "" : "s"}`;
     mark(true);
   };
+  // The frame's visible part, not its whole document: the board shows the frame inline inside its own scrolling page, so the bottom
+  // of `innerHeight` may be far below what the owner can see. The host sends that slice (frameViewport, this frame's coordinates);
+  // without it (another host, or before the first context) this frame is all shown. A phone keyboard shrinks the visual viewport
+  // without changing innerHeight, so the slice also ends at it.
+  const viewport = () => {
+    const vv = visualViewport, top = Math.max(frameViewport?.top ?? 0, vv?.offsetTop ?? 0), vvBottom = (vv?.offsetTop ?? 0) + (vv?.height ?? innerHeight);
+    const hostBottom = frameViewport ? frameViewport.top + frameViewport.height : innerHeight;
+    return { top, bottom: Math.min(hostBottom, vvBottom), width: Math.min(innerWidth, frameViewport?.width ?? innerWidth) };
+  };
   const place = () => {
-    const b = trigger.getBoundingClientRect(), vw = innerWidth, vh = innerHeight, narrow = vw <= 560, w = narrow ? vw - 16 : Math.min(560, vw - 16);
-    const below = vh - b.bottom, down = below >= 300 || below >= b.top, room = Math.max(160, (down ? below : b.top) - 8);
-    Object.assign(panel.style, { width: `${w}px`, left: `${narrow ? 8 : Math.max(8, Math.min(b.left, vw - w - 8))}px`, maxHeight: `${Math.min(room, 420)}px`, top: down ? `${b.bottom + 4}px` : "auto", bottom: down ? "auto" : `${vh - b.top + 4}px` });
+    const v = viewport(), b = trigger.getBoundingClientRect(), vw = v.width, narrow = vw <= 560, w = narrow ? vw - 16 : Math.min(560, vw - 16);
+    // Room under the trigger down to what is visible, and above it up to the top of it; open where the panel fits (300px), else on
+    // the larger side, never past the visible edge.
+    const below = v.bottom - b.bottom - 8, above = b.top - v.top - 8, down = below >= 300 || below >= above, room = Math.max(160, down ? below : above);
+    Object.assign(panel.style, { width: `${w}px`, left: `${narrow ? 8 : Math.max(8, Math.min(b.left, vw - w - 8))}px`, maxHeight: `${Math.min(room, 420)}px`, top: down ? `${b.bottom + 4}px` : "auto", bottom: down ? "auto" : `${innerHeight - b.top + 4}px` });
   };
   const isOpen = () => panel.matches(":popover-open");
   const close = (refocus) => {
@@ -235,7 +270,7 @@ const modelPicker = (k) => {
     panel.hidePopover(); trigger.setAttribute("aria-expanded", "false"); if (mpOpen?.close === close) mpOpen = null; if (refocus) trigger.focus();
   };
   const open = () => {
-    mpOpen?.close(false); mpOpen = { close, has: (n) => panel.contains(n) || trigger.contains(n) }; query = ""; input.value = ""; build(); place();
+    mpOpen?.close(false); mpOpen = { close, place, has: (n) => panel.contains(n) || trigger.contains(n) }; query = ""; input.value = ""; build(); place();
     panel.showPopover(); trigger.setAttribute("aria-expanded", "true"); input.focus(); mark(true);
   };
   // A pick redraws the page, which may replace this trigger: the focus goes to its twin (same data-f).
@@ -246,7 +281,14 @@ const modelPicker = (k) => {
   input.addEventListener("input", () => { query = input.value; build(); });
   input.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (items.length) { act = (act + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length; mark(true); } }
-    else if (e.key === "Enter") { e.preventDefault(); if (items[act]) pick(items[act].id); }
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      const it = items[act];
+      // A listed row the active provider can't run is never committed on Enter (the page would then post a model it rejects and
+      // the review falls back to a default): keep what is picked and close, exactly as choosing the current row would.
+      if (it && !it.custom && !it.none && k.usable && !k.usable(it.id)) return close(true);
+      if (it) pick(it.id);
+    }
     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
     else if (e.key === "Tab") close(false);
   });
@@ -256,7 +298,7 @@ const modelPicker = (k) => {
 // Handshake with the host, then the page's own first load. The host context says where the page was opened (hostContext.route: the part of the address after the page's own).
 const start = async (name, load) => {
   const init = await send("ui/initialize", { appInfo: { name, version: "1" }, appCapabilities: {}, protocolVersion: "2026-01-26" });
-  theme(init.hostContext);
+  hostContext(init.hostContext);
   notify("ui/notifications/initialized", {});
   load(init.hostContext);
 };

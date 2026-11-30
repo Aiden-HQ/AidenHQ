@@ -51,10 +51,26 @@ const TOKENS: Record<string, string> = {
   "--shadow-md": "--shadow-hover",
   "--shadow-lg": "--shadow-lg",
 };
-function hostContext() {
+/**
+ * The frame's visible part in its own coordinates (`frameViewport`): where that slice starts and how tall it is, in the frame's
+ * pixels, at the board's scroll position now. The board shows the frame inline in its own scrolling page, so the frame's
+ * `innerHeight` is its whole height, most of it below the fold; a view placing a popover needs this to keep it in sight.
+ * null while the frame isn't mounted.
+ */
+function visibleFrame(frame: HTMLIFrameElement | null): { top: number; height: number; width: number } | null {
+  if (!frame) return null;
+  const r = frame.getBoundingClientRect();
+  // The board's own scrolling box (`.app-main`), which the frame sits in.
+  const box = frame.closest(".app-main")?.getBoundingClientRect() ?? { top: 0, bottom: document.documentElement.clientHeight };
+  const top = Math.max(0, box.top - r.top), bottom = Math.min(r.height, box.bottom - r.top);
+  return { top: Math.round(top), height: Math.round(Math.max(0, bottom - top)), width: Math.round(r.width) };
+}
+
+function hostContext(frame?: HTMLIFrameElement | null) {
   const root = getComputedStyle(document.documentElement);
   const variables = Object.fromEntries(Object.entries(TOKENS).map(([k, v]) => [k, root.getPropertyValue(v).trim()]));
-  return { theme: resolvedTheme(), styles: { variables }, displayMode: "inline", platform: matchMedia("(max-width: 720px)").matches ? "mobile" : "web", locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+  const visible = visibleFrame(frame ?? null);
+  return { theme: resolvedTheme(), styles: { variables }, displayMode: "inline", platform: matchMedia("(max-width: 720px)").matches ? "mobile" : "web", locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(visible ? { frameViewport: visible } : {}) };
 }
 
 export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined; /** The part of the address after the page's own (#/team/m/<id>/<sub>): handed to the view in its host context. */ sub?: string; onSignIn: () => void }) {
@@ -110,9 +126,17 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     // The frame inherits the board's color-scheme, so the view must follow a system theme change too, or the browser paints an
     // opaque backdrop behind it (MCP Apps ui/notifications/host-context-changed).
     const dark = matchMedia("(prefers-color-scheme: dark)");
-    const restyle = () => frame.current?.contentWindow?.postMessage({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: hostContext() }, "*");
+    const restyle = () => frame.current?.contentWindow?.postMessage({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: hostContext(frame.current) }, "*");
     dark.addEventListener("change", restyle);
     const unTheme = onThemeChange(restyle);
+    // The board's page scrolls the frame under a fixed viewport: the view sees no scroll of its own, so it gets the visible slice
+    // again after each scroll or resize (one post per frame, only while a frame is mounted).
+    let queued = 0;
+    const moved = () => { if (queued) return; queued = requestAnimationFrame(() => { queued = 0; restyle(); }); };
+    const box = frame.current?.closest(".app-main");
+    box?.addEventListener("scroll", moved, { passive: true });
+    window.addEventListener("scroll", moved, { passive: true });
+    window.addEventListener("resize", moved);
     async function onMessage(e: MessageEvent) {
       // Only the frame this page made, never another window or frame; its origin is "null" (opaque), so the source is the check.
       if (!frame.current || e.source !== frame.current.contentWindow || loads.current > 1) return;
@@ -123,9 +147,16 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         // `teammates`: each teammate's key and current name (an owner may rename one), for a view that speaks of its own.
         const teammates = await names();
         if (!live || e.source !== frame.current?.contentWindow || loads.current > 1) return;
-        return answer(m, { result: { protocolVersion: PROTOCOL, hostInfo: { name: "AidenHQ board", version: "1" }, hostCapabilities: { serverTools: {} }, hostContext: { ...hostContext(), teammates, route: sub ?? "", origin: window.location.origin } } });
+        return answer(m, { result: { protocolVersion: PROTOCOL, hostInfo: { name: "AidenHQ board", version: "1" }, hostCapabilities: { serverTools: {} }, hostContext: { ...hostContext(frame.current), teammates, route: sub ?? "", origin: window.location.origin } } });
       }
-      if (m.method === "ui/notifications/size-changed" && typeof m.params?.height === "number") return setHeight(Math.min(4000, Math.max(160, Math.ceil(m.params.height))));
+      if (m.method === "ui/notifications/size-changed" && typeof m.params?.height === "number") {
+        setHeight(Math.min(4000, Math.max(160, Math.ceil(m.params.height))));
+        // The frame's own height moved, so the part of it the board shows may have too (a shorter page, more of it in sight): send
+        // the slice again once the new height is laid out, or an open picker keeps placing against the old one.
+        const again = () => requestAnimationFrame(() => restyle());
+        again();
+        return;
+      }
       // A link the view asks to open: http(s) only, in a new tab the page can't reach back from.
       if (m.method === "ui/open-link") {
         const url = typeof m.params?.url === "string" && URL.canParse(m.params.url) ? new URL(m.params.url) : null;
@@ -167,7 +198,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       if (live && loads.current <= 1) answer(m, r.error ? { error: { code: r.error.code ?? -32000, message: String(r.error.message ?? "failed") } } : { result: r.result });
     }
     window.addEventListener("message", onMessage);
-    return () => (live = false, window.removeEventListener("message", onMessage), dark.removeEventListener("change", restyle), unTheme());
+    return () => (live = false, window.removeEventListener("message", onMessage), dark.removeEventListener("change", restyle), unTheme(), box?.removeEventListener("scroll", moved), window.removeEventListener("scroll", moved), window.removeEventListener("resize", moved), cancelAnimationFrame(queued));
   }, [id, sub, onSignIn, attempt]);
 
   useEffect(() => {
