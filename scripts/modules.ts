@@ -115,7 +115,8 @@ function eventRoutine(key: string, r: Obj, paperclip: Obj) {
  * links: root services a module's services share a network with (board: internal API, metrics, the lane; sign-ins go
  * through the kernel's /v1/signin; paperclip:
  * owner chat, webhooks; one network per pair), or root networks (backplane: the kernel's listener for services without
- * egress, which can't route to it from an internal network; sources: the warehouse).
+ * egress, which can't route to it from an internal network). A source writer's warehouse network is no legacy link:
+ * compile gives it to the writer its module names in warehouse.sources (compiler/warehouse.ts).
  */
 export const LEGACY_LINKS: Record<string, { until: string; to: string[] }> = {
   "chat-lane": { until: "3a", to: ["board"] },
@@ -125,23 +126,8 @@ export const LEGACY_LINKS: Record<string, { until: string; to: string[] }> = {
   "fleet-steward": { until: "4c", to: ["apps-mcp"] },
   monitoring: { until: "4c", to: ["board"] },
   tasks: { until: "3e", to: ["backplane"] },
-  meetings: { until: "4c", to: ["backplane", "sources"] },
-  // Source writers reach the warehouse network until 3g removes the lists (owner-approved, 2026-11-17).
-  google: { until: "3g", to: ["sources"] },
-  jira: { until: "3g", to: ["sources"] },
-  hubspot: { until: "3g", to: ["sources"] },
-  github: { until: "3g", to: ["sources"] },
-  // Slack's advanced part (what channel-slack was): the src_slack writer's warehouse network.
-  slack: { until: "3g", to: ["sources"] },
-  // Telegram's and WhatsApp's one service is the sign-in and the src_telegram / src_whatsapp writer (warehouse network).
-  telegram: { until: "3g", to: ["sources"] },
-  whatsapp: { until: "3g", to: ["sources"] },
-  security: { until: "4c", to: ["paperclip", "sources"] },
-  // The server-manager service writes src_servers (one sanitized status row per machine) as a source writer, until 3g.
-  "server-manager": { until: "3g", to: ["sources"] },
-  // The task search service writes src_tasks like every source writer, until 3g removes the lists (owner-directed: task
-  // search moved out of the kernel into the warehouse module, 2026-11-23).
-  warehouse: { until: "3g", to: ["sources"] },
+  meetings: { until: "4c", to: ["backplane"] },
+  security: { until: "4c", to: ["paperclip"] },
 };
 /** Root secrets (the root compose's) a module's services may mount, until the same units. Closed; may only shrink. */
 export const LEGACY_SECRETS: Record<string, string[]> = {

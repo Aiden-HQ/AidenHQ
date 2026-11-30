@@ -239,25 +239,22 @@ test("legacy lists stay closed: links, root secrets and host variables may only 
   };
   // 2f split owner-channel into channel-telegram, channel-slack and chat-lane: each may keep only a part of what it had.
   const split = { "channel-telegram": "owner-channel", "chat-lane": "owner-channel", grading: "board-grades" };
-  // The connections build merged channel-slack into slack: slack keeps what both had (the sign-in's board link, the writer's warehouse link); the owner is the paired one, so no host variable carries over.
-  was.links.slack = ["board", "sources"];
+  // The connections build merged channel-slack into slack: slack keeps what both had (the sign-in's board link); the owner is the paired one, so no host variable carries over.
+  was.links.slack = ["board"];
   // 3h moved the grade rows out of the board into the grading module: its one link is the pair network to the board, for the
   // board's reads of those rows, until the board is a module (4a). No root secret, no host variable.
   was.links["board-grades"] = ["board"];
   // The Fleet Steward service reads apps-mcp as a module holding apps.read (the detector moved out of the board).
   was.links["fleet-steward"] = ["apps-mcp"];
-  // Task search left the kernel for the warehouse module (2026-11-23): its service writes src_tasks and calls the model
-  // gateway as a source writer, the same link and key as every other writer until 3g.
-  was.links.warehouse = ["sources"];
-  // The Telegram module (2026-11-27) is a new sign-in module with a src_ writer: the board and warehouse links hubspot has, until 3g.
-  was.links.telegram = ["board", "sources"];
-  // The WhatsApp module (2026-11-28) is the same shape as Telegram: the board and warehouse links, until 3g.
-  was.links.whatsapp = ["board", "sources"];
-  // server-manager's status writer reaches the warehouse on the sources network, the same link as every source writer until 3g.
-  was.links["server-manager"] = ["sources"];
+  // The Telegram module (2026-11-27) is a new sign-in module: the board link hubspot has, until 3g.
+  was.links.telegram = ["board"];
+  // The WhatsApp module (2026-11-28) is the same shape as Telegram: the board link, until 3g.
+  was.links.whatsapp = ["board"];
   was.secrets.warehouse = ["gateway_source_key"];
   const within = (now, before) => Object.entries(now).every(([m, l]) => l.every((x) => (before[m] ?? before[split[m]] ?? []).includes(x)));
   assert.ok(within(Object.fromEntries(Object.entries(LEGACY_LINKS).map(([m, v]) => [m, v.to])), was.links));
+  // The warehouse's network is a source writer's through warehouse.sources alone, never a legacy link.
+  assert.ok(Object.values(LEGACY_LINKS).every((v) => !v.to.includes("sources")));
   assert.ok(within(LEGACY_SECRETS, was.secrets));
   assert.ok(within(LEGACY_HOST_ENV, was.host));
   assert.deepEqual(OPS_NETWORKS, { ci: "aidenhq-ci" });
