@@ -373,8 +373,7 @@ export function createEvents(o: {
         else {
           const { tail } = await store.call<{ tail: number }>("tail");
           if (tail <= cur.acked) return { none: true };
-          g = await store.call<RangeRow>("range.cut", { id: randomUUID(), reader: r.id, from: cur.acked + 1, to: tail, state: "fired" });
-          await store.call("range.set", { id: g!.id, set: { task: job.task } });
+          g = await store.call<RangeRow>("range.cut", { id: randomUUID(), reader: r.id, from: cur.acked + 1, to: tail, state: "fired", task: job.task });
         }
       }
       const range = g!;

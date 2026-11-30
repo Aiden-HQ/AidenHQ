@@ -171,7 +171,10 @@ const events = createEvents({
     return { status: String(j.status ?? ""), assignee: String(j.assigneeAgentId ?? "") };
   },
 });
-eventsStore.onAppend(() => events.appended());
+// A log already active (any restart after the cutover) takes and serves events at once; only wakes, sweeps and the cutover
+// wait for the previous kernel to exit (below).
+void events.init().catch((e: Error) => log("events: reading whether the log is active failed", { err: String(e.message).slice(0, 300) }));
+eventsStore.onAppend(() => { if (previousGone()) events.appended(); });
 // Flow's fact log (facts.ts) on the same file, so a kernel change and its fact commit together.
 const facts = openFacts(records.db);
 // Flow's stages: the kernel's plus every module's declared ones (module.yaml `stages:`), read from the watched modules file.
@@ -392,7 +395,6 @@ every(() => void advisories.tick(), 10 * 60_000);
 afterPrevious(() => {
   const sweep = () => void events.sweep().catch((e: Error) => log("events sweep failed", { err: String(e.message).slice(0, 300) }));
   const step = async () => {
-    await events.init();
     const state = await cutover({
       kernelDb: records.db, store: eventsStore, events, grants: grantsTable as never, issue: issueStatus, log,
       cancel: async (task, body) => { const r = await ownerApi("PATCH", `/api/issues/${encodeURIComponent(task)}`, { status: "cancelled", comment: body }); if (r.status >= 300) throw new Error(`control plane PATCH issue → ${r.status}`); },

@@ -145,8 +145,8 @@ const ops: Record<string, (a: any) => unknown> = {
     return reader(a.reader);
   },
   "reader.drop": (a: { reader: string }) => void db.prepare("DELETE FROM readers WHERE reader = ?").run(a.reader),
-  "range.cut": (a: { id: string; reader: string; from: number; to: number; state?: string }) => {
-    db.prepare("INSERT INTO ranges (id, reader, from_seq, to_seq, acked, served, state, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(a.id, a.reader, a.from, a.to, a.from - 1, a.from - 1, a.state ?? "open", now());
+  "range.cut": (a: { id: string; reader: string; from: number; to: number; state?: string; task?: string }) => {
+    db.prepare("INSERT INTO ranges (id, reader, from_seq, to_seq, acked, served, state, task, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(a.id, a.reader, a.from, a.to, a.from - 1, a.from - 1, a.state ?? "open", a.task ?? null, now());
     return range(a.id);
   },
   "range.get": (a: { id: string }) => range(a.id),
