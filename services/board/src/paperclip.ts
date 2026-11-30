@@ -159,9 +159,15 @@ export class Paperclip {
   private writes = 0;
 
   private readonly client;
+  private readonly kernelUrl: string;
+  private readonly key: string;
+  private readonly fetchImpl: typeof fetch;
 
   /** `kernelUrl`: the kernel's backplane; `key`: the board's key on it (gateway_board_key). */
   constructor(kernelUrl: string, readonly companyId: string, key: string, fetchImpl: typeof fetch = fetch) {
+    this.kernelUrl = kernelUrl;
+    this.key = key;
+    this.fetchImpl = fetchImpl;
     this.client = paperclipClient({ url: kernelUrl, token: key, lane: "owner", fetcher: fetchImpl, headers: (method): Record<string, string> => { const account = actingAccount.getStore(); return { ...(account && method !== "GET" ? { "x-aidenhq-account": account } : {}), ...(typedWords.getStore() ? { "x-aidenhq-typed": "owner" } : {}) }; } });
   }
 
@@ -317,14 +323,21 @@ export class Paperclip {
     return (await this.request<Issue[]>("GET", `/api/companies/${this.companyId}/issues?${q}`)).filter((i) => i.parentId === parentId);
   }
 
-  /** The newest comment on a task, for the crew's one-line summaries; cached briefly. Reads the newest few, not the whole thread. */
-  latestComment(id: string): Promise<Comment | undefined> {
-    return this.cached(`latest:${id}`, 10_000, async () => {
-      const list = await this.request<Comment[]>("GET", `/api/issues/${encodeURIComponent(id)}/comments?order=desc&limit=10`);
-      const live = list.filter((c) => !c.deletedAt).sort((x, y) => (y.createdAt ?? "").localeCompare(x.createdAt ?? ""))[0];
-      // A short page that is all deleted rows has nothing older; a full one may: read the whole bound then.
-      return live ?? (list.length === 10 ? (await this.comments(id)).at(-1) : undefined);
+  /**
+   * The sub-tasks of `ids` and of theirs down `depth` levels, and the newest `comments` comments of every task found below
+   * them, in one kernel read (kernel/src/cp.ts: one call for a page, not one per task). `children` has an entry for each task
+   * whose sub-tasks were read; `comments` is oldest first.
+   */
+  async tree(ids: string[], depth = 1, comments = 0): Promise<{ children: Map<string, Issue[]>; comments: Map<string, Comment[]>; truncated: boolean }> {
+    const res = await this.fetchImpl(new URL("/v1/cp/tasks", this.kernelUrl), {
+      method: "POST", signal: AbortSignal.timeout(60_000),
+      headers: { authorization: `Bearer ${this.key}`, "content-type": "application/json" },
+      body: JSON.stringify({ company: this.companyId, ids, depth, comments }),
     });
+    const text = await res.text();
+    if (!res.ok) throw new PaperclipError(`kernel POST /v1/cp/tasks → ${res.status}: ${text.slice(0, 200)}`, res.status);
+    const out = JSON.parse(text) as { children: Record<string, Issue[]>; comments: Record<string, Comment[]>; truncated: boolean };
+    return { children: new Map(Object.entries(out.children)), comments: new Map(Object.entries(out.comments)), truncated: out.truncated };
   }
 
   /** Tasks with a label (chats): open ones, or the newest finished ones. */
