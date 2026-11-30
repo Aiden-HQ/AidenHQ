@@ -31,7 +31,10 @@ it("an owner call (no agent) gets only today's events in the owner's zone", asyn
   const today = await calendarToday(new FixtureWorkspace(dir), "Asia/Dubai", Date.parse("2026-11-26T10:00:00Z"));
   expect(today.timezone).toBe("Asia/Dubai");
   expect(today.events.map((e) => e.id).sort()).toEqual(["allday", "early"]);
-  expect(Object.keys(today.events[0]!).sort()).toEqual(["all_day", "end", "id", "start", "title"]);
+  expect(Object.keys(today.events[0]!).sort()).toEqual(["all_day", "end", "id", "owner_start", "start", "title"]);
+  // The owner reads the day in Dubai's zone: an all-day event keeps its date, a timed one is converted.
+  expect(today.events.find((e) => e.id === "allday")!.owner_start).toBe("2026-11-26");
+  expect(today.events.find((e) => e.id === "early")!.owner_start).toBe("2026-11-26T01:00:00+04:00");
 });
 
 it("an event links to its video call, else its calendar page, http(s) only", () => {

@@ -37,6 +37,33 @@ describe("calendar reads: the organizer", () => {
   });
 });
 
+describe("calendar reads: the owner-zone time", () => {
+  // A synthetic event at 10:00 UTC+2 for an owner in UTC: the owner-zone start is 08:00 (issue #2353).
+  it("a list carries start/end in the owner's zone, converted from the event's own offset, next to the event-local clock", async () => {
+    const prev = process.env.OWNER_TIMEZONE;
+    process.env.OWNER_TIMEZONE = "UTC";
+    try {
+      const g = google([
+        { id: "other", summary: "Their meeting", start: { dateTime: "2026-11-24T10:00:00+02:00", timeZone: "Europe/Athens" }, end: { dateTime: "2026-11-24T10:30:00+02:00", timeZone: "Europe/Athens" } },
+        { id: "allday", summary: "Holiday", start: { date: "2026-11-24" }, end: { date: "2026-11-25" } },
+      ]);
+      const events = await ws(g.impl).listEvents("2026-11-24T00:00:00Z", "2026-11-25T00:00:00Z");
+
+      const other = events.find((e) => e.id === "other")!;
+      expect(other.start).toBe("2026-11-24T10:00:00+02:00");
+      expect(other.owner_start).toBe("2026-11-24T08:00:00+00:00");
+      expect(other.owner_end).toBe("2026-11-24T08:30:00+00:00");
+      // All-day events are dates, not instants: no owner-zone conversion.
+      const allday = events.find((e) => e.id === "allday")!;
+      expect(allday.owner_start).toBeUndefined();
+      expect(allday.owner_end).toBeUndefined();
+    } finally {
+      if (prev === undefined) delete process.env.OWNER_TIMEZONE;
+      else process.env.OWNER_TIMEZONE = prev;
+    }
+  });
+});
+
 describe("calendar reads: a series' recurrence", () => {
   const master = {
     id: "weekly",

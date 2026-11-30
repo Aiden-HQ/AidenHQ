@@ -165,7 +165,7 @@ function buildServer(): McpServer {
   server.registerTool(
     "calendar_list_events",
     {
-      description: "List calendar events (recurring series expanded into occurrences) between two ISO-8601 times. Output matches ops-mcp meeting_match's event schema.",
+      description: "List calendar events (recurring series expanded into occurrences) between two ISO-8601 times. Output matches ops-mcp meeting_match's event schema, plus `owner_start`/`owner_end`: start and end converted into the owner's timezone, the value to quote to the owner (absent on an all-day event, a date).",
       inputSchema: { start: z.string(), end: z.string(), max_results: z.number().int().min(1).max(250).default(100), account },
       annotations: ro,
     },
@@ -174,7 +174,7 @@ function buildServer(): McpServer {
   server.registerTool(
     "calendar_today",
     {
-      description: "Today's events on the primary calendar, in the owner's timezone (declined and cancelled ones left out): id, start, end, title, all_day.",
+      description: "Today's events on the primary calendar, in the owner's timezone (declined and cancelled ones left out): id, start, end, owner_start (the start in the owner's timezone, a date for an all-day event), title, all_day.",
       inputSchema: {},
       annotations: ro,
     },
