@@ -14,7 +14,7 @@ ships no compose file: compile generates its services from `services:`. There is
 |---|---|
 | `name`, `description` | Identity; shown in the catalog. |
 | `requires` | Modules that must also be enabled. |
-| `roles` | `declares: [{ id, description }]`: roles this module checks (each declared by one module; never a `kernel.*` name or a write kind's), which its agents hold with their own `roles:`; `requests: [kernel.<role>]`: the kernel roles its services hold (the closed list `KERNEL_ROLES`, `kernel/src/kinds.ts`). |
+| `roles` | `declares: [{ id, description }]`: roles this module checks (each declared by one module; never a `kernel.*` name, a write kind's or one a product module declares), which its agents hold with their own `roles:`; `requests: [kernel.<role>]`: kernel roles (the closed map `KERNEL_ROLES`, `kernel/src/kinds.ts`): a module-held one its services' token holds, an agent-held one (`kernel.fleet-admin`, `kernel.session`, …) its agents may list under `roles:`. Some are the product's own ([Control-plane capabilities](#control-plane-capabilities)). |
 | `settings` | Values the instance supplies: `required`, `default`, `values` (allowed choices). |
 | `agents` | Agent definitions: `adapter`, `model` (an id the active provider lists, or a role such as `role:advisor`; none: the provider's default; another provider's id is dormant there), `reasoning_effort`, `timeout_sec`, `connections` (grants), `roles`, `heartbeat`, `image`, `isolation`. |
 | `routines` | Scheduled, webhook- or event-triggered runs for an agent: `title`, `agent`, `description`, `concurrency`, `schedules`, `status`, `model` (see below) and `event`: `{ connection, resource, filter }`, a run for each batch of the connection's events (at most one a minute) that match `filter` (required, keys from the connection's `events.filter`); the agent must hold one of its `events.reads` tools. An event routine is `always_enqueue`, takes no `webhook`, and its task ends with `New events: batch {{batch}} ({{count}})`, which tells the job to call `routine_events(batch)`. `resource: "*"` (every resource) is for product modules. |
@@ -29,8 +29,8 @@ ships no compose file: compile generates its services from `services:`. There is
 | `points` | Extension points it owns (spec §3.6): `{ <point>: { schema: schemas/<file>.json } }`. Compile writes every contribution to its points to `config/points/<module>.json`, which only its own services mount. First-party points: `warehouse.sources` (a source's schema and the views `source_new` serves), `board.signins` (a vendor sign-in on the board). |
 | `contributes` | `{ "<module>.<point>": [ ... ] }`: entries for another module's point, which needs `requires: [<module>]`. Each entry is validated against that module's schema, so a bad one is a compile error naming the contributor. An `id` is unique per point. |
 | `providers.models` | Model providers: `[{ id, label, adapter, signin?, default? }]`. Compile writes them to `config/providers.json`; the kernel loads each `adapter` (a file in the module exporting `createAdapter`, `kernel/src/gateway/providers.ts`) into its model gateway, and each `signin` (exporting `createSignin`: the provider's card and way in on `/setup/model`, `kernel/src/model-step.ts`). The instance's one active provider is the kernel's `data/kernel/provider.json` (`{provider, account, picks, privacy_ack, ready, paused}`; `ready` is set once, when the model step finishes); an install without it runs on the `default: true` provider with that adapter's suggested picks. Callers name a role (`role:default`, `role:checker`, `role:advisor`, `role:chat`) instead of a model id. |
-| `board_env` | Environment (and its `${secrets.x}`) added to the root board service, until the board is a module. |
-| `privileged` | Entries of the closed list (spec §5.6); `host-metrics` allows `host_mounts` (read-only `/`, `/sys`, `/proc`). |
+| `board_env` | Environment (and its `${secrets.x}`) added to the root board service, until the board is a module. The product's own. |
+| `privileged` | Entries of the closed list `speaks-as-owner`, `git-credential`, `reviewer`, `host-metrics` (`scripts/compiler/services.ts` `PRIVILEGED`); `host-metrics` allows `host_mounts` (read-only `/`, `/sys`, `/proc`). The product's own. |
 | `optional_secrets` | Secret files created empty when missing (an empty value means "not configured"). |
 | `generated_secrets` | Secret files compile creates randomly when missing. |
 | `subscribes` | `{ <connection>: { kinds, resources } }` (`<connection>?` is optional: dropped while no enabled module's connection declares events): the events of the kernel's log a code service reads (`GET /v1/events/log` with its own committed cursor; `kernel/src/events.ts`). Each kind is one of the connection's `events.kinds`. `resources` is `{ setting, path }` (resolved from the instance's settings at compile: `path: "repos[].repo"` takes each entry's `repo`; a plain string entry stands for itself) or `"*"` (every resource; product modules only). The declaration is the grant: the log answers only these kinds and resources. |
@@ -64,6 +64,35 @@ Any string may use `${settings.<name>}`, replaced with the instance's value (or 
 An agent's `connections` map names a connection and a grant: `read`, `write` (read plus write tools, never `destructive` ones) or an explicit
 tool list, the only way to grant a destructive or a `named` tool. A trailing `?` (`github?: read`) grants it only when that module is enabled. A handbook is the agent's
 `AGENTS.md`; keep it generic and put workflow in prose, not core code.
+
+### Control-plane capabilities
+
+Every module, official, local or a marketplace's, has the same manifest. One compile rule (`scripts/compiler/capabilities.ts`
+`CONTROL_PLANE`, the one list) keeps the gates themselves to the pinned product's own modules (`modules/` at the product pin):
+
+- `privileged`, `codehost` (merge authority), `check_jobs` (kernel-signed check receipts) and `board_env` (env in the board's
+  process);
+- `providers.reviewer`, `providers.models` (adapters run in the kernel) and `providers.channel` (a channel speaks as the owner);
+- the product-only kernel roles (`KERNEL_ROLES` `product`: apply and identity authority, the jobs, checks, notify, grader,
+  lane, routing and test-session routes, and the agent-held `kernel.session`, `kernel.platform-engineer`,
+  `kernel.architect`, `kernel.fleet-admin`, `kernel.fleet-audit`, `kernel.fleet-settle`, `kernel.routing-tuner`,
+  `kernel.librarian`, `kernel.repo-checkout`, `kernel.app-tester`);
+- the bypasses: `connections.<name>.tools.unreviewed`, `connections.<name>.returns: trusted` and `writes.<kind>.floor: 0`;
+- `prompts` and `default_grants` that reach other modules' agents (one limited to `when: { fields: { module: <itself> } }` is
+  open).
+
+Compile checks it on each enabled module's manifest as compiled (settings substituted), so a setting can't turn a power on.
+Instance overrides can't add one: `overrides` sets models, engines, schedules, skills and grants only, and `writes:` only raises
+a floor. A fork of an official module is an ordinary module: it gets none of these, nor the product copy's legacy wiring. The
+rest (connections, services, secrets, settings, sign-ins, setup flows, warehouse sources, apps, engines, executors, job tools,
+board pages, event routines and the other kernel roles) is open to every module. A module may not declare a role a product
+module declares.
+
+Every endpoint a module declares (a connection's `url`, a jobcap's `read_url`, `providers.executor`, `reviewer`, `board`,
+`jobtools` and `channel.transport`, `summon.url`, a check's or `validate`'s `post`, a sign-in's `status_url`) is
+`http://<service>:<port>[/<path>]` on one of its own services (`services.run`: the service's name or its `<module>-<name>`
+key), never an IP, `localhost` or another module's service; apps-platform's `apps-mcp` (a root service) is the one legacy
+exception, `LEGACY_ENDPOINTS` in `scripts/modules.ts`.
 
 ## The instance repo
 
@@ -100,7 +129,7 @@ outcomes:
   owner likes to work (length, format, channels, what to lead with, taste), one preference per line, and under the heading
   "Owner decisions" the owner's standing decisions, one per line. Every crew handbook carries it under "How the owner
   works", and so does each agent's chat lane: agents follow its decisions as rules and read them before asking anyone. It
-  never changes a grant or approval. Only the chief of staff (role `fleet-admin`) changes it, with `self_change` (`kind:
+  never changes a grant or approval. Only the chief of staff (role `kernel.fleet-admin`) changes it, with `self_change` (`kind:
   profile`, the whole file), replacing a superseded decision in place (git keeps the history).
 
 - **Overrides** change a fixed set of fields on things that exist: agents (`model`, `reasoning_effort`, `timeout_sec`,
@@ -254,7 +283,7 @@ Every tool call to a connection is checked against `config/grants/grants.json`, 
 id: the tools it may use per connection and its roles. Roles gate a few capabilities (the board's fleet tools, changing an app with an open incident, a module's own checks): a module declares them under `roles.declares` with a description, and an agent holds a role through `roles:` in its definition (`id?` while that module is enabled). Instance agents get none. A module agent may set `delegate_to: [<agent key>, <key>?, app-owners]`: the kernel then
 refuses its `task_create` and `task_delegate` to anyone else (`key?` only when that agent is on; `app-owners`: any agent that
 owns an app); the Fleet Steward has one. Without one an agent delegates to its direct reports (`reports_to`) and the Engineers,
-and the chief of staff (role `fleet-admin`) to anyone in its company (`delegateIds`, kernel/src/outcomes.ts). After editing `kernel/src/proxy.ts`,
+and the chief of staff (role `kernel.fleet-admin`) to anyone in its company (`delegateIds`, kernel/src/outcomes.ts). After editing `kernel/src/proxy.ts`,
 run `node scripts/sync-shared.ts`.
 
 ## The web and apps' pages
@@ -279,7 +308,7 @@ run `node scripts/sync-shared.ts`.
   `127.0.0.1:<port of health.url>`; the app needs `health.url` and must run on the local Docker host. Readable like
   `app_status`: open unless the app sets `access.roles`. Interactive browsing (sign-ins, forms) is agent-browser in an
   agent's computer.
-- `repo-checkout <org/name> [sha]` in a computer (role `repo-checkout`): the launcher streams the kernel's code host snapshot of
+- `repo-checkout <org/name> [sha]` in a computer (role `kernel.repo-checkout`): the launcher streams the kernel's code host snapshot of
   that commit (`POST /v1/checkout`: the kernel checks the role and the repo) into `/workspace/repos/<name>` of the caller's
   box. The GitHub fleet org (`github_fleet_org`) only, full SHA (none: the default branch), files only; no token enters the box.
 
@@ -322,7 +351,7 @@ Set under `settings:` in `instance.yaml`. The board's Settings (gear in the top 
 | `exposure` | kernel | no | `tailscale` | How the board is reached, and so what the host firewall (`ops/vm/public-fw.sh`) opens on the public interface ([access](design/access.md#exposure-modes)): `public` = HTTPS on the host's public IPv4 through Caddy (tcp 22, 443, 8446, and 8447 only while a module door exists: the board on 443, sign-in on 8446, the module door on 8447; port 80 stays closed; `AIDENHQ_PUBLIC_IP` in `.env`, `scripts/front-door.ts`), `tailscale` = the tailnet (tcp 22, udp 41641), `cloudflare` = a Cloudflare tunnel that dials out (tcp 22) on the owner's `domain`: the board and its sign-in at `board_hostname` and `admin_hostname` behind password and authenticator with no Cloudflare Access, My apps, the module door at `door.<domain>` and app doors at `<app>.<domain>` (`scripts/edge.ts`), `local` = loopback, reached through an SSH tunnel (tcp 22). Unset is `tailscale`; `ops/setup.sh --exposure public|tailscale|cloudflare|local` writes the mode into `.env` and renders the firewall (a rerun with another mode switches it); `cloudflare` takes `--domain <domain>`: setup makes the tunnel from one Cloudflare sign-in link and writes `domain`, `board_hostname`, `admin_hostname`, `app_login: password` and `edge` (below). Compile writes it to `config/exposure` (and `config/module-door`, 8447's flag), and in `public` also `config/Caddyfile` and the `caddy` service. |
 | `domain` | compile | with `exposure: cloudflare` | unset | The zone on your Cloudflare account everything is served under, one label deep (Universal SSL covers one level). Written by `ops/setup.sh --exposure cloudflare --domain`; with it `scripts/edge.ts` adds the module door at `door.<domain>`, app doors at `<app>.<domain>` and one `*.<domain>` ingress rule to the gate (needs `app_login: password`, `edge`, `board_hostname` and `admin_hostname`). Other modes refuse it ([access](design/access.md#cloudflare-everything-on-the-owners-domain)). |
 | `board_hostname`, `admin_hostname` | compile | with `exposure: cloudflare` | unset | The board's and the kernel's admin sign-in listener's hostnames on the Cloudflare tunnel (setup writes `board.<domain>` and `signin.<domain>`): set together, two distinct lowercase DNS names, with `edge`, in `cloudflare` exposure only. `scripts/edge.ts` routes them to `127.0.0.1:3121` and `127.0.0.1:3120` ahead of the gate's rules and refuses one an app, My apps or preview host already uses. |
-| `edge` | compile | no | off | Shared access ([setup](setup.md#shared-access-apps-for-people-beyond-the-tailnet)): `{ team_domain: <team>.cloudflareaccess.com, tunnel_id: <tunnel UUID>, my_apps: { host, aud } }`. Turns on the gate and cloudflared. `previews: true` also serves shared apps' PR previews at `pr-<n>.<share.host>` with each app's own access ([access](design/access.md#pull-request-previews)): a wildcard DNS record, certificate and Access domain `*.<share.host>` per shared app. `my_apps` is the gate's page listing the apps a visitor may open (optional with `access`; required with `password`, where it is also the one sign-in host); `aud` is its Access application's tag. `team_domain` and every `aud` may be left out only with `app_login: password`. With `app_login: header-jwt` there is no `tunnel_id` or `team_domain`; instead `identity: { header, issuer, jwks_url, auth_method? }` (the front door's token: a lowercase header name, https issuer and JWKS URL, optionally the one `auth_method` claim to accept) and `front: { address, port }` (the tailnet IPv4 address in 100.64.0.0/10 and port, 1024-65535, the gate also listens on), and every host needs its `aud`. Changing it is a Tier 2 apply. `test_user: { email, apps }` names one non-owner account and the shared apps an agent holding role `app-tester` may sign in as on its own open task (read-only, or the Red Teamer's page-level `app_page_canary` submission) ([access](design/access.md#test-user-sign-in)); without it nothing mints a test session and no test listener serves a page. |
+| `edge` | compile | no | off | Shared access ([setup](setup.md#shared-access-apps-for-people-beyond-the-tailnet)): `{ team_domain: <team>.cloudflareaccess.com, tunnel_id: <tunnel UUID>, my_apps: { host, aud } }`. Turns on the gate and cloudflared. `previews: true` also serves shared apps' PR previews at `pr-<n>.<share.host>` with each app's own access ([access](design/access.md#pull-request-previews)): a wildcard DNS record, certificate and Access domain `*.<share.host>` per shared app. `my_apps` is the gate's page listing the apps a visitor may open (optional with `access`; required with `password`, where it is also the one sign-in host); `aud` is its Access application's tag. `team_domain` and every `aud` may be left out only with `app_login: password`. With `app_login: header-jwt` there is no `tunnel_id` or `team_domain`; instead `identity: { header, issuer, jwks_url, auth_method? }` (the front door's token: a lowercase header name, https issuer and JWKS URL, optionally the one `auth_method` claim to accept) and `front: { address, port }` (the tailnet IPv4 address in 100.64.0.0/10 and port, 1024-65535, the gate also listens on), and every host needs its `aud`. Changing it is a Tier 2 apply. `test_user: { email, apps }` names one non-owner account and the shared apps an agent holding role `kernel.app-tester` may sign in as on its own open task (read-only, or the Red Teamer's page-level `app_page_canary` submission) ([access](design/access.md#test-user-sign-in)); without it nothing mints a test session and no test listener serves a page. |
 | `app_login` | apps-platform | no | `access` | How visitors sign in to shared apps (with `edge`). `access`: Cloudflare Access on every gate host; the token's email is mapped to the AidenHQ accounts (a disabled account is refused; an admin account is an admin of every shared app). `password`: the gate signs people in with their AidenHQ account through the kernel's sign-in listener (127.0.0.1:3129); a host that still has an `aud` needs Access too. `header-jwt`: the gate trusts a front door's signed identity header (for example Depoly's `x-depoly-identity`, ES256, per-host `aud`) reached over the tailnet at `edge.front`, with no tunnel or cloudflared and no public inbound port ([access](design/access.md#app-login-modes)). In every mode each app's admins set its roles on the my-apps host's Access page (see [App access](#app-access)). |
 | `history_projects` | jira | no | `[]` | Jira project keys whose history to backfill once (for quiet projects the live sync's 30-day window misses). Each project is read back 365 days, resumably, as baseline rows (hidden from `source_new` unless `include_baseline`, visible to `warehouse_query`), and never again; a newly listed project is picked up on the next pass. |
 | `atlassian_mcp_url` | jira | no | Atlassian's v2 MCP URL | Atlassian's remote MCP server. |

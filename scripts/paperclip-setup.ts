@@ -324,7 +324,7 @@ async function ensureReportingLines(agents: Record<string, Obj>) {
 }
 
 async function ensureOpsKey(agent: Obj) {
-  // ops-mcp creates tasks as the agent holding the ops-key role (agent key, standard trust); a key of another agent (the role
+  // ops-mcp creates tasks as the agent holding the kernel.ops-key role (agent key, standard trust); a key of another agent (the role
   // moved) is replaced.
   const existing = readSecret(`paperclip_ops_key${companySuffix}`);
   if (existing) {
@@ -563,9 +563,9 @@ lap("tasks");
 // grants table (config/grants, host state that survives an apply), so a post.js change without a version bump reinstalls.
 await ensureEventsPlugin({ api, step, pluginDir: join(repo, "services/paperclip-events"), stateFile: join(configDir, "grants", "paperclip-events-installed.json") }).catch((e) => fail(e.message));
 lap("plugins");
-// ops-mcp acts in Paperclip as the agent with the ops-key role.
+// ops-mcp acts in Paperclip as the agent with the kernel.ops-key role.
 const opsAgents = Object.keys(cfg.agents ?? {}).filter((k) => !cfg.agents[k].member_of && cfg.agents[k].roles?.includes("kernel.ops-key"));
-if (opsAgents.length > 1) fail(`only one agent may hold the ops-key role (${opsAgents.join(", ")})`);
+if (opsAgents.length > 1) fail(`only one agent may hold the kernel.ops-key role (${opsAgents.join(", ")})`);
 const opsAgent = opsAgents.length ? agents[opsAgents[0]!] : undefined;
 const keyChanged = opsAgent ? await ensureOpsKey(opsAgent) : false;
 if (isWork) await ensureAgentKeys({ api, agents, secretsDir, baseUrl, step });

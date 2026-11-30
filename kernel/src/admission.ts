@@ -166,7 +166,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
   };
 
   /**
-   * Platform authority comes only from a known filer, never from a missing one: a job holds the platform-engineer role on a
+   * Platform authority comes only from a known filer, never from a missing one: a job holds the kernel.platform-engineer role on a
    * task the owner filed (on the board or with his own message: cp.ts, channels.ts), one the Architect or the Fleet Steward filed (the control plane's creator: the kernel's plugin creates a job's task as that job's
    * agent, and no write changes it), or a routine's run (an event routine never runs as a platform agent: compile). Anything
    * else (a Slack mention, a module's task, a task whose filer the kernel never saw) holds no platform authority.

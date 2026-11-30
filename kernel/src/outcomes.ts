@@ -206,7 +206,7 @@ type Delegator = { key?: string; roles?: string[]; profile?: string; reports_to?
 /**
  * The ids of the agents `agent` may hand a task to, the one place the rule lives: its `delegate_to` keys when it has them
  * (`key?` optional ones too; `app-owners` adds the keys of the apps' owners), else anyone in the company for the chief of staff
- * (role fleet-admin), else its direct reports (grants `reports_to`), the Engineers (profile engineer) and the chief of staff
+ * (role kernel.fleet-admin), else its direct reports (grants `reports_to`), the Engineers (profile engineer) and the chief of staff
  * (what only it changes, the owner's profile among them, is asked of it). A team's key stands
  * for its record and every member (naming a member is the structured assignment); a member is never reached any other way.
  */

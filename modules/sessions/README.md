@@ -24,8 +24,8 @@ watched, and the Session works with timed waits and comments only.
 ## What agents get
 
 - The `session` agent, with its handbook and the `watch-and-act` skill.
-- Connection `sessions`: read `watch_list`, write `watch_arm`, `watch_cancel` (role `session`).
-- Role `session` (declared here): held only by a profile-`session` agent. A session's writes run at once; the code's refusals and
+- Connection `sessions`: read `watch_list`, write `watch_arm`, `watch_cancel` (role `kernel.session`).
+- Kernel role `kernel.session` (requested here): held only by a profile-`session` agent. A session's writes run at once; the code's refusals and
   the owner's veto still bind.
 
 ## New installs

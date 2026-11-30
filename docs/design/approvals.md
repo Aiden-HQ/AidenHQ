@@ -6,18 +6,22 @@ own account, any other write tool call through the proxy) is an approval record 
 record a tier from verified state. Routine changes run at once and everything else is decided by the AI reviewer, which
 blocks only explicit malice and fails open (owner, 2026-11-22: "AI agents we use are trusted, not threat actors. AI
 reviewer's only job is to stop obvious malicious attempts in case some component got compromised, never block innocent things
-because it's unsure. Ideally no approval card comes to me"). The owner decides only his own veto, his own settings save and
-an autonomy he set below full.
+because it's unsure. Ideally no approval card comes to me"). The owner decides only his own veto, his own settings save, an
+autonomy he set below full, and new authority from foreign code (a marketplace's module or a fork), after the reviewer.
 
 ## Principles
 
 - **Code assigns the tier, never the request.** A tier is the kind's floor, code's hard refusals, the owner's veto or save,
-  autonomy off, and a session job's `session` role (Tier 0 on its frozen authority, after the refusals, the veto and autonomy
-  off); nothing else (owner, 2026-11-23; sessions 2026-11-25). The code host's `modules/github/service/src/plan.ts` (git writes) raises
+  autonomy off, foreign authority, and a session job's `kernel.session` role (Tier 0 on its frozen authority, after the
+  refusals, the veto, autonomy off and foreign authority); nothing else. The code host's `modules/github/service/src/plan.ts` (git writes) raises
   a floor-0 kind from state read from git and GitHub; the kernel's `apply-tier.ts` (fleet applies, floor 1) adds only its
-  refusals and the authority lines on the card. `computeTier` (`kernel/src/tier.ts`) is the one function that sets the final
+  refusals, the authority lines on the card and one raise: an apply whose authority diff has an `ownerOnly` line (new
+  authority from a marketplace's module or a fork, `scripts/compiler/authority.ts`) is raised with `owner: true`. `computeTier` (`kernel/src/tier.ts`) is the one function that sets the final
   tier: 0 runs at once, a floor or raise above 0 is the AI reviewer's (Tier 1), and Tier 2 (the owner's) is only his veto on
-  the task, his settings save (`ownerSave`) or autonomy off. A request with several parts takes its highest part; anything
+  the task, his settings save (`ownerSave`), autonomy off, or that raise: filed at Tier 1 capped at tier0 (`cap.by:
+  foreign-authority`), so the AI reviewer still reads it, its verdict becomes a note and the owner decides, for every
+  requester (a session's and the updater's too). His own Library Save of such a module is one card, decided at filing. A local
+  module's new authority (the instance's own git) stays the reviewer's. A request with several parts takes its highest part; anything
   unrecognised is reviewed. The plan runs when the record is
   filed and again before it executes; a changed target closes the record as stale and it is filed again. A kind that declares
   `binds` (a head-bound write, such as a review post of one pull request at one commit) is judged on those target fields alone:
@@ -66,9 +70,9 @@ write to its default branch; a push to the instance repo (it changes through app
 a merge whose head moved or whose named checks are red or missing; a
 close outside the agents org or of an instance PR.
 
-**The Platform Engineer's line** (`requester.platform`): a job holding the `platform-engineer` role, which admission
-(`kernel/src/admission.ts`) freezes onto a job only on a task no agent filed, or one filed by an agent holding `architect` or
-`fleet-audit`. It may push any branch; other jobs push only their own task's (`agent/<task>/…`). Any job may open a product PR,
+**The Platform Engineer's line** (`requester.platform`): a job holding the `kernel.platform-engineer` role, which admission
+(`kernel/src/admission.ts`) freezes onto a job only on a task no agent filed, or one filed by an agent holding `kernel.architect` or
+`kernel.fleet-audit`. It may push any branch; other jobs push only their own task's (`agent/<task>/…`). Any job may open a product PR,
 push a product branch, or ask to merge a product PR (Tier 1 each, owner 2026-11-22): every product PR waits for `ci-required`
 and the mandatory code review before it merges, and agents are trusted.
 

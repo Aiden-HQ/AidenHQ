@@ -44,6 +44,6 @@ The owner's and the agents' own modules live in the instance repo, `modules/<nam
 loads them. One is always on: its folder enables it. Its `module.yaml` takes only `name`, `description`, `agents` and
 `routines`; skills are `skills/<name>/SKILL.md`, found by folder. Every agent, module or local, lists the skills it uses in
 `skills:`; nothing is selected implicitly. A local agent's identity is in `module.yaml`, its
-`teammate:` block included, on the agent's entry (its `AGENTS.md` has no frontmatter), it has no roles, services, connections of its own, apps or privileged entries, and each
+`teammate:` block included, on the agent's entry (its `AGENTS.md` has no frontmatter), it has no roles, services, connections of its own, apps or privileged entries (and never the product's control-plane powers: `docs/configuration.md` "Control-plane capabilities"), and each
 routine names the `agent` it runs as, with schedules in plain English that together run at most every 15 minutes. Its routines start active.
 A routine may instead name an `event` (`{ connection, resource, filter }`, a non-empty filter): it runs for each batch of that connection's events, and a module's connection declares what it sends as `events:`. The agents' shared skills and routines go in one local module, `library`. ([configuration.md](../docs/configuration.md))

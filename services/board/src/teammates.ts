@@ -133,7 +133,7 @@ export function createTeammates(d: TeammatesDeps) {
     const ranked = free.filter((r) => r.first).sort((a, b) => a.first! - b.first!);
     return (ranked[0] ?? [...free].sort((a, b) => a.job.localeCompare(b.job))[0])?.ref ?? null;
   };
-  /** Who builds a new teammate: the agent holding grants role `architect`, by its compiled name and face. */
+  /** Who builds a new teammate: the agent holding grants role `kernel.architect`, by its compiled name and face. */
   const builder = () => {
     const { compiled, grants } = d.sources();
     const key = Object.values(grants?.agents ?? {}).find((g) => g.roles?.includes("kernel.architect"))?.key;

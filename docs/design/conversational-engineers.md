@@ -7,7 +7,7 @@ Engineer's agent computer with the whole task in context. Judgment lives in the 
 ## Whose words start work
 
 `modules/dispatch/service/src/thread.ts`: the owner's comments are his words and start a turn. On a task an agent made,
-its asker's comments start work, and so do a fleet overseer's on any task (a holder of role `fleet-admin` or `fleet-audit`
+its asker's comments start work, and so do a fleet overseer's on any task (a holder of role `kernel.fleet-admin` or `kernel.fleet-audit`
 in the grants table). Any other agent's comment starts nothing and is told once whom to ask. HTML comments are stripped
 (hidden text never counts as anyone's words), and untrusted text is fenced as data.
 

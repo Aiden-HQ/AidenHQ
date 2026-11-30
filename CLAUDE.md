@@ -123,6 +123,8 @@ One line per pair: when the left changes, update the right in the same PR (the r
   `set_up_teammate`, `notify_test`, `finish_onboarding`, hiring through `ask`) → `docs/design/guided-setup.md` Part 3 and the
   distro repo's `site/prompt.md` ("After the user authenticates the MCP").
 - Setup flows (`board.setup_flows`) or owner-channel transports → `site/prompt.md`'s connect step (distro repo).
+- `scripts/compiler/capabilities.ts` `CONTROL_PLANE` or `kernel/src/kinds.ts` `KERNEL_ROLES` → `docs/configuration.md`
+  "Control-plane capabilities", `docs/modules.md`.
 - The board's kit (`services/board/web/src/ui`) → `services/shared/page-kit.{css,js}` (then `node scripts/sync-shared.ts`),
   `ModuleView.tsx` `TOKENS`, and the `#/design` catalogue.
 
@@ -199,7 +201,7 @@ the board key (it writes as the owner). Agents never claim something is done unt
 - A user-authored comment (the board's owner writes) on a done, cancelled or blocked task with an agent assignee reopens it
   (the wake inbox's `reopen:` row starts the next job). Never post notices on finished tasks: dispatch skips them.
 - The asker is whoever created the task. Only the asker's, the owner's and, on an agent-made task, the chief of staff's
-  (role `fleet-admin`) comments start work; any other agent is told whom to ask (`modules/dispatch`, `thread.ts`).
+  (role `kernel.fleet-admin`) comments start work; any other agent is told whom to ask (`modules/dispatch`, `thread.ts`).
 - A routine may set its own `model:` and `reasoning_effort:` (the grants table's `routines`, applied at admission).
 - OpenRouter runs are unpriced, so any `budgetMonthlyCents` pauses the agent at $0. Keep budgets at 0; spend is limited in the kernel's
   gateway (`spend_day_usd`, `spend_month_usd`, `task_usd`).

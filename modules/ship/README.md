@@ -29,7 +29,7 @@ The Fleet page (Fleet sidebar, a module view the `ship` connection serves as `ui
   with write access: a `ship` label or a `/ship` comment (never a bot or the App), whatever the preset; only `handoff: all`, set
   by hand, takes every writer's PR unasked. A green Dependabot PR on a repo whose `dependabot` is `failing` is adopted as is (that setting is its opt-in). Each trigger is consumed
   once; a hold or hand-back is sticky until a newer trigger starts a new generation. The Engineer task (`ship:<repo>/<n>:<generation>`,
-  role `platform-engineer`) is filed when a round first needs it, with fixed text, never the PR's words. Cancelling it ends the
+  role `kernel.platform-engineer`) is filed when a round first needs it, with fixed text, never the PR's words. Cancelling it ends the
   adoption and leaves the PR open.
 - **Forks.** A fork is worked only after a member's trigger, which also asks code review for its review. The trigger covers the
   head it was given and ship's own commits; any other new commit holds it until handed off again. Ship pushes to a fork only

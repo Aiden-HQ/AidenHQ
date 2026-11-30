@@ -4,12 +4,12 @@
 // - The delegator: the task's parent, heard as a kernel notice on
 //   that task (notices.ts; a parent blocked on the asking task stays blocked and still wakes: wakes.ts scans blocked tasks). It carries the wake-notice marker, so the delegator's dispatcher reads it
 //   as a notice that wakes it, never as the owner's words, although the board key posts it.
-// - The Fleet Steward (the agent holding role fleet-settle) settles every other judgement: an agent's question for the owner,
+// - The Fleet Steward (the agent holding role kernel.fleet-settle) settles every other judgement: an agent's question for the owner,
 //   and an ask with no open delegator. It gets one small task per ask (kernel-filed, keyed by the asking task and its ask
 //   episode, so a retry finds the same one), whose text carries the question fenced as data. It answers with a comment on the
 //   asking task, which ends the wait and wakes it, from the owner's decisions (owner/profile.md); a call that is truly the
 //   owner's it hands to the chief of staff.
-// - The chief of staff (role fleet-admin): the Steward's own asks. It brings to the owner only the calls that are theirs.
+// - The chief of staff (role kernel.fleet-admin): the Steward's own asks. It brings to the owner only the calls that are theirs.
 // - The owner directly: only the chief of staff's own asks, an agent's question on a chat the owner opened with it (their own
 //   conversation for routing, however old the chat), an agent's question on a task the owner is talking to it on (they wrote
 //   there in the last day), and an agent's question on its part of the owner's own task (task_join: the
@@ -87,11 +87,11 @@ export function createEscalate({ db, issue, state, asker, notice, owner, chief, 
   owner: (n: Notice) => void;
   /** Files a task for the chief of staff (by role; the same `source` is one task). Throws when there is none. */
   chief: (b: { title: string; description: string; source: string }) => Promise<unknown>;
-  /** The chief of staff's agent id (role fleet-admin), when there is one: a question routed to it names it as the recipient. */
+  /** The chief of staff's agent id (role kernel.fleet-admin), when there is one: a question routed to it names it as the recipient. */
   chiefAgent?: () => string | undefined;
-  /** Files a task for the Steward (by role fleet-settle; the same `source` is one task). Throws when there is none. */
+  /** Files a task for the Steward (by role kernel.fleet-settle; the same `source` is one task). Throws when there is none. */
   settle: (b: { title: string; description: string; source: string }) => Promise<unknown>;
-  /** The Steward's agent id (role fleet-settle), when there is one. */
+  /** The Steward's agent id (role kernel.fleet-settle), when there is one. */
   settleAgent?: () => string | undefined;
   /** Whether the owner is talking to the task's agent there: they wrote on it within CONVERSING_MS, or it is the chat they
    *  opened with it (ownerChat: theirs however old). */

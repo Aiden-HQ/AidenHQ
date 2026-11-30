@@ -79,7 +79,7 @@ const LABEL: Record<Author["who"], string> = { owner: "the owner", delegator: "t
 /**
  * Each comment's author, read by code. The owner: their own typed words only, nothing a bridge or the kernel relayed (an
  * aidenhq marker), forwarded, fenced or transcribed. An agent: the requester first (its own notes never amend its request,
- * whatever other place it holds), then the task's delegator, then the chief of staff (role fleet-admin), else another agent.
+ * whatever other place it holds), then the task's delegator, then the chief of staff (role kernel.fleet-admin), else another agent.
  */
 function authorOf(c: Comment, { owner, requester, delegator, agent }: { owner: string; requester: string; delegator?: string; agent: TaskApi["agent"] }): Author | undefined {
   const body = String(c.body ?? "");

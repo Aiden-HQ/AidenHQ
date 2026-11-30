@@ -8,9 +8,9 @@
 //   post.js), the only writer: Paperclip refuses an agent key's writes without a run. The kernel decides who writes where and
 //   signs a `scope`; the plugin re-checks what it can see. A job writes on its own task (assigned to it), a task it created,
 //   a child of a task assigned to it, and creates tasks as itself (under such a task, a part of its own under any task, or
-//   top-level). A fleet overseer (the chief of staff, role fleet-admin, or the Fleet Steward, role fleet-audit) comments on any
+//   top-level). A fleet overseer (the chief of staff, role kernel.fleet-admin, or the Fleet Steward, role kernel.fleet-audit) comments on any
 //   task of its company; an agent comments on the tasks the
-//   grants table names for it (review log, chat) and on the shared "Fleet issues" log task (grants `fleet_issues`). A fleet settler (role fleet-settle, the Fleet Steward) settles stuck work on any
+//   grants table names for it (review log, chat) and on the shared "Fleet issues" log task (grants `fleet_issues`). A fleet settler (role kernel.fleet-settle, the Fleet Steward) settles stuck work on any
 //   task of its company an agent made, a routine run with a holder agent, or an agent's part of an owner task the owner closed
 //   (scope `settle`): a comment, a status (done only on a task in review, through the finish gate, heard as the task's own
 //   close), and handing the task to any agent; never another task a person made (the owner's own task or chat), a routine run

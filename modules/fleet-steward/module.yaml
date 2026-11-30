@@ -4,7 +4,7 @@ description: "Fleet Steward, the fleet's operator: answers agents' questions fro
 # routine. It reads every agent's evidence, so it holds no public write: product bugs go to the Maintainer, which files
 # them upstream (owner, 2026-11-18: no single agent both reads every agent's private data and writes public GitHub issues).
 # Internal task actions are a different matter: it settles stuck work itself with the delegator's and the chief of staff's
-# authority (role fleet-settle, owner 2026-11-22: "its only job is to keep the system running without issues and blockers"), and
+# authority (role kernel.fleet-settle, owner 2026-11-22: "its only job is to keep the system running without issues and blockers"), and
 # it owns every fleet operation (owner 2026-11-23): agents' questions the kernel routes to fleet-settle (escalate.ts) and its
 # typed operations (fleet_operate, kernel.fleet_op).
 replaces: [ fleet-ops, coach, librarian ] # the updater lists this module for an instance that ran any of them (kernel/src/updates.ts)
@@ -25,7 +25,7 @@ agents:
     # It reads every agent's private data and untrusted text (notes, task text, handbooks) and needs nothing from the web.
     web_search: disabled
     connections:
-      # Reads, plus one write: person_identity_decide (role librarian) confirms or rejects a proposed identity link.
+      # Reads, plus one write: person_identity_decide (role kernel.librarian) confirms or rejects a proposed identity link.
       apps: [ app_list, app_status, app_logs, app_view, warehouse_query, person_identity_decide ]
       # The notes vault, read-only, plus its one correction tool (meeting notes), when the meetings module is on.
       ops_mcp?: [ obsidian_search, obsidian_read, obsidian_read_document_map, knowledge_list, knowledge_index, knowledge_search, knowledge_read, meeting_note_correct ]
@@ -165,12 +165,12 @@ connections:
       read: [ fleet_detector, coach_due, coach_evidence, fleet_generation_status, fleet_stale_followups, flow_report, routing_evidence, routing_replay, fleet_owner_cards, owner_tasks_recheck ]
       # fleet_generation_status: the apply generations; fleet_stale_followups: the owner's stale todos for the daily brief. Tagged named,
       # so the read shorthand keeps them to the agents that name them (the Fleet Steward, the Maintainer and the chief of staff).
-      # fleet_owner_cards: the cards that went to the owner, for the Steward's daily interruption pass (role fleet-settle).
-      # owner_tasks_recheck: the recheck pass's slice, marked checked by the read (role fleet-settle).
+      # fleet_owner_cards: the cards that went to the owner, for the Steward's daily interruption pass (role kernel.fleet-settle).
+      # owner_tasks_recheck: the recheck pass's slice, marked checked by the read (role kernel.fleet-settle).
       named: [ fleet_generation_status, fleet_stale_followups, flow_report, routing_evidence, routing_replay, fleet_owner_cards, owner_tasks_recheck ]
-      # fleet_followup_snooze: the owner's snooze of a brief line, a note in the steward's own record (role fleet-admin).
-      # routing_tune, routing_judge: a routing change or its rollback, each filed as a reviewed kernel.apply (role routing-tuner).
-      # fleet_operate: the Steward's fleet operations, the kernel's kernel.fleet_op write (kernel/src/fleet-ops.ts, role fleet-settle).
+      # fleet_followup_snooze: the owner's snooze of a brief line, a note in the steward's own record (role kernel.fleet-admin).
+      # routing_tune, routing_judge: a routing change or its rollback, each filed as a reviewed kernel.apply (role kernel.routing-tuner).
+      # fleet_operate: the Steward's fleet operations, the kernel's kernel.fleet_op write (kernel/src/fleet-ops.ts, role kernel.fleet-settle).
       write: [ fleet_followup_snooze, routing_tune, routing_judge, fleet_operate ]
 # The PR a task names, read as the owner inside the github module (POST /v1/codehost/read): the recheck's one decisive check,
 # a merged PR on a task's `PR:` line. Read-only.

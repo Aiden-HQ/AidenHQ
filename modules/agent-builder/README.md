@@ -14,7 +14,7 @@ Nothing to connect. It tells you through the owner channel, so it needs a channe
 
 ## What agents get
 
-- It declares two roles: `architect` (the tasks it files may run on the product line) and `repo-checkout` (a commit of an
+- It requests two kernel roles: `kernel.architect` (the tasks it files may run on the product line) and `kernel.repo-checkout` (a commit of an
   agents-org repo placed in its computer).
 - The Architect reads: apps (`app_list`, `app_status`, `app_logs`, `app_view`, `web_view`, `warehouse_query`) and, when
   connected, a narrow read set of Glean, Jira, Slack and Primer. It reads `fleet_catalog` (teammates and modules, third-party text fenced) and writes `notify` (its questions are forms) and, with Primer

@@ -1,5 +1,5 @@
 // Test-user sessions (docs/design/access.md, Test-user sign-in): one non-owner account the kernel signs in for the open task of
-// an agent holding role app-tester, at exactly the apps the owner names in settings.edge.test_user, for at most 60 minutes, in
+// an agent holding role kernel.app-tester, at exactly the apps the owner names in settings.edge.test_user, for at most 60 minutes, in
 // one live-app mode the gate's test listener enforces on every request: `read` (GET/HEAD only) unless the caller is
 // app_page_canary's own submission (`test-write`). Nothing else is minted: a body never asks for a mode above `read`.
 //
@@ -137,7 +137,7 @@ export function createTestSessions(d: TestSessionsDeps) {
     isTestToken: (token: string | undefined) => Boolean(token && d.db.prepare("SELECT 1 FROM test_session WHERE token_hash = ?").get(sha(String(token).split(".")[0] ?? ""))),
 
     /**
-     * Mint: the open task of an agent holding role app-tester, for an app the owner named → a session of `minutes` (default
+     * Mint: the open task of an agent holding role kernel.app-tester, for an app the owner named → a session of `minutes` (default
      * 15, at most 60) in `mode` (default `read`) and a one-time, 60-second, host-and-state-bound handoff code. Everything the
      * request says is checked against the kernel's records. `agentKey` is the grants key (the audit's); `roles` are the job's
      * frozen roles; `agentId` is the control plane's agent id, which is what a task's assignee names. The caller (backplane.ts)

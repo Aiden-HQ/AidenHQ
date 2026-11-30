@@ -13,7 +13,7 @@ Needs `google`. Set `VAULT_DIR` (and `KNOWLEDGE_BASES` for reference docs) in th
 
 ## What agents get
 
-The `ops_mcp` connection. Nora holds the scan's tools and the `ops-key` role (ops-mcp acts as her in Paperclip); the
+The `ops_mcp` connection. Nora holds the scan's tools and the `kernel.ops-key` role (ops-mcp acts as her in Paperclip); the
 Researcher keeps the reads, `meeting_note_correct` and the voice-note tools.
 
 - Read: `obsidian_search`, `obsidian_read`, `obsidian_read_document_map`, `voice_note_read`, `knowledge_list`,

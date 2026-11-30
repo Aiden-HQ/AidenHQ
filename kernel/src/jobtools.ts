@@ -92,7 +92,7 @@ export function createJobTools({ db, secret, engines, orgs = () => [], reach = (
       return `The next turn runs on ${kind}${model ? ` (${model})` : ""}.`;
     },
     /**
-     * A job's `repo-checkout`: the code host snapshot to ask for, once this live job holds the `repo-checkout` role (frozen at
+     * A job's `repo-checkout`: the code host snapshot to ask for, once this live job holds the `kernel.repo-checkout` role (frozen at
      * its admission) and names a repo of an agents org at a full commit sha (none: the default branch).
      */
     checkout(token: string, b: { repo?: unknown; sha?: unknown }): { repo: string; ref: string } {

@@ -14,7 +14,8 @@ Only what a local module may hold, read as git blobs at one instance commit (`ke
   - a routine with a literal `event.resource`.
   - The module gets `isolation: trusted` when an agent's effective grants include a write or destructive tool, or it
     carries code. An importer runs a third-party module untrusted unless it says so, and saying so is new authority on
-    the importer's apply card.
+    the importer's apply card. New authority from a marketplace's module is the importer's owner's to decide after the AI
+    reviewer (his Library Save is that decision); a shared module never carries the product's control-plane powers.
 - each agent's `agents/<key>/AGENTS.md`;
 - `skills/**`. A file there that isn't Markdown is listed as code.
 

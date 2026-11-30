@@ -1,4 +1,4 @@
-// The routing learning loop (docs/design/settings-changes.md, Routing tuning): the Fleet Steward (role routing-tuner) reviews
+// The routing learning loop (docs/design/settings-changes.md, Routing tuning): the Fleet Steward (role kernel.routing-tuner) reviews
 // yesterday's team routing decisions (team_routes, wakes.ts) against trusted outcomes and files at most one change an owner's day to
 // a team's member `repos` patterns and `routing.weights`, as one experiment. Its route is POST /v1/routing/<op>, the
 // fleet-steward module's own token plus the caller assertion of the Steward job's tool call in flight (backplane.ts).
