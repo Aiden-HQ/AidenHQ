@@ -20,7 +20,7 @@ export function registerDriveReads<W extends DriveReader>(server: McpServer, run
     "drive_list_meeting_documents",
     {
       description:
-        "List likely meeting documents (Google Meet transcripts, Gemini notes) modified since an ISO-8601 time, newest first, across accounts unless one is given. Walks Drive page by page up to `max_results`: rows carry their `account`, and `next_page_token` (pass it back as `page_token`) plus `truncated` are present while more remain — walk every page before advancing a sync cursor, so a meeting document behind a full page of other changes is never skipped.",
+        "List likely meeting documents (Google Meet transcripts, Gemini notes) modified since an ISO-8601 time, across accounts unless one is given (each account's rows newest first, accounts one after another). Walks Drive page by page up to `max_results`: rows carry their `account`, and `next_page_token` (pass it back as `page_token`) plus `truncated` are present while more remain — walk every page before advancing a sync cursor, so a meeting document behind a full page of other changes is never skipped.",
       inputSchema: { since: z.string(), max_results: z.number().int().min(1).max(100).default(50), page_token: pageToken, account },
       annotations: ro,
     },
