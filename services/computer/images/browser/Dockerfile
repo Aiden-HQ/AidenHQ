@@ -11,12 +11,21 @@ FROM debian:sid-slim@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05
 # these images, and pruning them leaves every job "Queued" until an apply rebuilds them.
 LABEL aidenhq.keep=true
 # Chrome's libraries and fonts: the list `agent-browser install --with-deps` installs, without its unpinned Chrome download.
+# glibc 2.43-8 fixes the high gettext LANGUAGE path-traversal (CVE-2026-84243) that the sid base's 2.43-7 carries. The
+# base is not re-pinned: the newer debian:sid-slim digest predates 2.43-8, so libc6 and libc-bin are named at their exact
+# version and the build fails rather than ship a stale mirror's copy. libc-gconv-modules-extra comes at 2.43-8 through
+# libc6's exact-version dependency, and is asserted too.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
       libxcb-shm0 libx11-xcb1 libx11-6 libxcb1 libxext6 libxrandr2 libxcomposite1 libxcursor1 libxdamage1 libxfixes3 libxi6 \
       libgtk-3-0t64 libpangocairo-1.0-0 libpango-1.0-0 libatk1.0-0t64 libcairo-gobject2 libcairo2 libgdk-pixbuf-2.0-0 \
       libxrender1 libasound2t64 libfreetype6 libfontconfig1 libdbus-1-3 libnss3 libnss3-tools libnspr4 libatk-bridge2.0-0t64 \
       libdrm2 libxkbcommon0 libatspi2.0-0t64 libcups2t64 libxshmfence1 libgbm1 fonts-liberation fonts-noto-color-emoji \
       fonts-noto-cjk fonts-freefont-ttf \
+      libc6=2.43-8 libc-bin=2.43-8 \
+    && for p in libc6 libc-bin libc-gconv-modules-extra; do \
+         v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 2.43-8 \
+           || { echo "glibc: $p is ${v:-not installed}, need >= 2.43-8" >&2; exit 1; }; \
+       done \
     && rm -rf /var/lib/apt/lists/*
 # krb5 1.22.3-1 fixes seven high GSS-API/RPC CVEs (CVE-2026-107778, -112314, -112320, -112321, -112322, -112323, -119079).
 # The sid base carries 1.22.1-3, and naming an installed package is what upgrades it, so all four are named; the build

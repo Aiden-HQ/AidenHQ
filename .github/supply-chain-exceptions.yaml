@@ -13,6 +13,8 @@
 # (scripts/supply-chain/npm-age.ts); the others rest on review. scripts/supply-chain/best-version.ts returns a listed
 # version for its package.
 exceptions:
+  - { ecosystem: apt, package: libc6, version: 2.43-8, advisory: CVE-2026-84243, reason: "Debian sid 2.43-8 fixes the gettext LANGUAGE path-traversal (high) carried on the computer browser image; uploaded 2026-11-28, under 7 days old" }
+  - { ecosystem: apt, package: libc-bin, version: 2.43-8, advisory: CVE-2026-84243, reason: "the same glibc 2.43-8 fix; libc-bin is listed separately by the scanner for the same source package; uploaded 2026-11-28, under 7 days old" }
   - { ecosystem: apt, package: containerd.io, version: 2.4.2-4~ubuntu.24.04~noble, advisory: CVE-2026-119101, reason: "bundles runc 1.5.3 (released 2026-11-12) with the high-severity runc fix; installed on the host 2026-11-12" }
   - { ecosystem: apt, package: docker-buildx-plugin, version: 0.39.0-1~ubuntu.24.04~noble, advisory: GHSA-rghq-x9hf-hc3r, reason: "Bake entitlement bypasses (also GHSA-xg6v-cv2h-2w5h) fixed in 0.38.2, which Docker's repo does not carry; 0.39.0 (2026-11-11) is the lowest packaged fix" }
   - { ecosystem: apt, package: containerd.io, version: 2.4.2-4~ubuntu.26.04~resolute, advisory: CVE-2026-119101, reason: "the same runc 1.5.3 fix, built for Ubuntu 26.04 (the new host)" }
