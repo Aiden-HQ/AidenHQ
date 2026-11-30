@@ -16,7 +16,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { diffFiles, diffPath, sameChanges } from "./review-files.ts";
 import type { FileEntry } from "./review-files.ts";
-import { dataBlock as fence } from "@aidenhq/sdk/fence";
+import { dataBlock as fence } from "./aidenhq-sdk/fence.ts";
 import { instanceDetails } from "./aidenhq-sdk/reviewer.ts";
 import type { ReviewCard, ReviewRequest, ToolCall, Verdict } from "./aidenhq-sdk/reviewer.ts";
 export { instanceDetails };

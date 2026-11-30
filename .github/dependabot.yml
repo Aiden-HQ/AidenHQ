@@ -28,7 +28,6 @@ updates:
       - /modules/apps-platform/starter
       - /modules/hubspot/connections/hubspot-mcp
       - /kernel/sdk
-      - /modules/ai-reviewer/service
       - /modules/aria/service
       - /modules/code-review/service
       - /modules/design/service

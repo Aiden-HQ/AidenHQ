@@ -33,7 +33,7 @@ jobs:
       # reaches them. The first parent of the PR's merge commit is main's tip.
       - name: A source change bumps the version
         run: |
-          if git diff --quiet HEAD^1 HEAD -- kernel/sdk/src kernel/sdk/bin; then exit 0; fi
+          if git diff --quiet HEAD^1 HEAD -- kernel/sdk/src kernel/sdk/bin kernel/sdk/package.json kernel/sdk/tsconfig.json scripts/sdk-pack.ts; then exit 0; fi
           now=$(jq -r .version kernel/sdk/package.json)
           if [ "$now" = "$(git show HEAD^1:kernel/sdk/package.json | jq -r .version)" ]; then
             echo "::error::kernel/sdk changed: bump its version so the merge publishes it"
@@ -60,7 +60,7 @@ jobs:
       - name: Publish (dry run)
         run: npm publish "$RUNNER_TEMP"/sdk/aidenhq-sdk-*.tgz --access public --dry-run --tag pr
   publish:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.repository == 'Aiden-HQ/AidenHQ'
     runs-on: ubuntu-24.04
     permissions:
       id-token: write

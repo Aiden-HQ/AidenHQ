@@ -2,7 +2,8 @@
 // Copies shared code into the services that use it. Each service is its own Docker build context, so it holds a
 // byte-identical copy; scripts/test/shared.test.ts fails when one drifts (the official modules' under modules/ included).
 // The caller check, the fence and the vendor kit (proxy, oauth, needs) are no longer copied: every service imports them from
-// @aidenhq/sdk at an exact pin (kernel/sdk/README.md). What is still copied here is not in the published SDK's exports yet.
+// @aidenhq/sdk at an exact pin (kernel/sdk/README.md), but for the AI reviewer's service, whose eval runs from a bare snapshot.
+// The files below are still copied: not exported by the SDK, or consumed outside a package that can install it.
 //   kernel/sdk/src/executor.ts       the executor side of write kinds, in each module server with an executor
 //   kernel/sdk/src/tools-client.ts   the box's one MCP client, in the engineer image (lib/tools.ts) and the ui-review engine
 //   kernel/sdk/src/reviewer.ts       the reviewer side of reviewer@1, in the reviewer module's service
@@ -49,6 +50,9 @@ export const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  */
 export function sharedCopies(root = repo) {
   const files = {
+  // The reviewer's fence stays a copy: its eval runs as a check job from a bare read-only snapshot of the subject commit (no
+  // node_modules, no registry), so its service can't import @aidenhq/sdk from npm.
+  "kernel/sdk/src/fence.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/fence.ts"],
   // The module MCP endpoint (tools and a Fleet page view): ship's, the Maintainer's and code review's.
   "modules/ship/service/src/mcp.ts": ["modules/maintainer/service/src/mcp.ts", "modules/code-review/service/src/mcp.ts", "modules/sessions/service/src/mcp.ts", "modules/design/service/src/mcp.ts", "modules/server-manager/service/src/mcp.ts", "modules/aria/service/src/mcp.ts"],
   // The Fleet pages' shared kit (the common styles and bridge script), inlined into each module's page.html when it is served (mcp.ts pageHtml).
