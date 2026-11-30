@@ -742,16 +742,20 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
    * Pauses inference on the active provider (once: a pause already in force stands) and, for a plan limit or a lost sign-in,
    * tells the owner once.
    */
-  function pause(kind: "quota" | "auth" | "switch", until?: string, credential?: string) {
+  function pause(kind: "quota" | "auth" | "switch", until?: string, credential?: string | null) {
     const s = state();
     const active = adapters.find((x) => x.id === s.provider);
-    // A pause belongs to the login it was set under. An attempt that started on a superseded login and failed after a reconnect is
-    // ignored: it can neither pause nor clear the current login's state. No credential on a switch pause: it stands as before.
-    const gen = credential ?? (kind === "switch" ? undefined : active?.credential?.());
-    if (kind !== "switch" && gen !== undefined && active?.credential?.() !== gen) return;
+    const nowCred = active?.credential?.() ?? null;
+    // A pause belongs to the login it was set under. `credential` is the generation the failing attempt started under, sampled
+    // before it went up (`null` when that login had none: a set saved before generations existed). When the active login is now a
+    // different one (a reconnect happened while it ran), the failure is ignored: a superseded login can neither pause nor clear
+    // the current one's state. Not supplied: this is the current login's own failure, sampled now. A switch carries none and stands.
+    const supplied = credential !== undefined;
+    if (kind !== "switch" && supplied && nowCred !== credential) return;
+    const gen = supplied ? credential : kind === "switch" ? null : nowCred;
     // A pause already in force stands (a switch's or a metered provider's, or this same login's); one from another login (a
-    // superseded one) is replaced.
-    if (s.paused && (gen === undefined || s.paused.credential === undefined || s.paused.credential === gen)) return;
+    // superseded one) is replaced. An unfenced pause (none of either side names a login) stands too, as before.
+    if (s.paused && (gen === null || s.paused.credential === undefined || s.paused.credential === gen)) return;
     const t = now();
     states.write({ ...s, paused: { kind, ...(until ? { until } : {}), at: new Date(t).toISOString(), ...(gen ? { credential: gen } : {}) } });
     nextProbe = 0;
@@ -1221,7 +1225,8 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     const hungUp = new Error("the caller hung up");
     // The login generation this attempt runs under, read before it goes up: a failure that lands after a reconnect is stamped with
     // the old login, so it never pauses the new one (or, in-band, the one that answered).
-    let attemptCred: string | undefined;
+    // `null`: the login that sent this attempt has no generation (a set saved before generations existed).
+    let attemptCred: string | null = null;
     try {
       // A transient refusal (rate limit, "high demand" 502, a reset) is retried with backoff before any byte reaches the caller;
       // an answer that failed before any output (incomplete, nothing sent yet) once, when its error is transient.
@@ -1230,7 +1235,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       let rerun = false;
       for (let n = 0; ; n++) {
         let err: unknown;
-        attemptCred = a.credential?.();
+        attemptCred = a.credential?.() ?? null;
         up = undefined as unknown as Response;
         reader = undefined;
         peeked = undefined;

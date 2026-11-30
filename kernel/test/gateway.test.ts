@@ -726,6 +726,21 @@ test("gateway: a pause from a superseded login is ignored and a late unpause can
   assert.equal(stateOf().paused, undefined);
 });
 
+test("gateway: an attempt on a legacy set with no generation that fails after a reconnect does not pause the new login", async (t) => {
+  // The attempt starts while the adapter reports no generation (a token set saved before generations existed); the owner reconnects
+  // (B) while it is in flight, and it then answers a quota. It is a superseded login's failure: the new login is not paused.
+  let release = () => {}, started = false;
+  const upstream = await serve(async (req, res) => { await read(req); started = true; await new Promise((ok) => (release = ok)); json(res, 429, { error: { code: "usage_limit_reached", message: "limit" } }); });
+  const rig = await fencedRig(t, upstream, { generation: undefined });
+  const call = rig.post(rig.job(1));
+  for (let i = 0; i < 200 && !started; i++) await new Promise((ok) => setTimeout(ok, 5));
+  rig.setGeneration("gen-b"); // the reconnect lands while the old attempt is in flight
+  release();
+  assert.equal((await call).status, 429);
+  assert.equal(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused, undefined, "a stale attempt with no generation did not pause the new login");
+  assert.equal(rig.gw.paused(), undefined);
+});
+
 test("gateway: a reconnect clears a pre-reconnect pause", async (t) => {
   let quota = true;
   const upstream = await serve((req, res) => { void read(req); if (quota) return json(res, 429, { error: { code: "usage_limit_reached", message: "limit" } }); res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse("plan-m")); });
