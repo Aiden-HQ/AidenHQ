@@ -61,12 +61,14 @@ const LAG_MS = 10 * MIN;
  */
 export function feedLag(readers: Reader[], t: number, deliveredConnections: Iterable<string> = []): { key: string; reason: string }[] {
   const delivered = new Set([...deliveredConnections, ...readers.filter((r) => r.delivered).map((r) => r.connection)]);
+  // A `*` reader covers every connection: any delivery at all means its gap could have lost something.
+  const everDelivered = (r: Reader, known: Set<string>) => known.has(r.connection) || (r.connection === "*" && known.size > 0);
   return readers.flatMap((r) => [
     ...(r.waiting > 0 && age(r.oldest, t) > LAG_MS ? [{ key: r.reader, reason: `${r.reader} hasn't acknowledged ${r.connection} events for ${mins(age(r.oldest, t))} (${r.waiting} waiting${r.read_at ? `; last read ${mins(age(r.read_at, t))} ago` : ""})` }] : []),
     // Keyed by the count, so each further skipped range is its own finding (the count only grows).
     ...((r.skipped ?? 0) > 0 ? [{ key: `${r.reader}:skipped:${r.skipped}`, reason: `${r.reader} skipped ${r.skipped} ${r.connection} event range${r.skipped === 1 ? "" : "s"} after its tries: those events were never acknowledged` }] : []),
     // A retention gap on a source that never delivered anything is not a loss: it is recorded on the reader row, not raised.
-    ...(r.gap && age(r.gap.at, t) < DAY_MS && !(r.gap.why === "retention" && !delivered.has(r.connection)) ? [{ key: `${r.reader}:gap`, reason: `${r.reader} missed ${r.connection} events: ${r.gap.why} (${r.gap.at})` }] : []),
+    ...(r.gap && age(r.gap.at, t) < DAY_MS && !(r.gap.why === "retention" && !everDelivered(r, delivered)) ? [{ key: `${r.reader}:gap`, reason: `${r.reader} missed ${r.connection} events: ${r.gap.why} (${r.gap.at})` }] : []),
   ]);
 }
 

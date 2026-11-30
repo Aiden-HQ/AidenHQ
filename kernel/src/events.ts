@@ -363,7 +363,7 @@ export function createEvents(o: {
         out.push({
           reader: r.id, ...(r.module ? { module: r.module } : {}), ...(r.routine ? { routine: r.routine.key } : {}), connection: r.sel.connection,
           after: cur.acked, read_at: iso(cur.at), waiting: w.n, waiting_scanned_to: w.scanned_to, oldest: w.oldest ? iso(w.oldest) : null,
-          ...(cur.gap_at ? { gap: { at: iso(cur.gap_at), why: cur.gap_why ?? "" } } : {}), skipped: cur.skipped, delivered: ever.has(r.sel.connection),
+          ...(cur.gap_at ? { gap: { at: iso(cur.gap_at), why: cur.gap_why ?? "" } } : {}), skipped: cur.skipped, delivered: r.grants.some((g) => ever.has(g.connection)),
         });
       }
       return out;

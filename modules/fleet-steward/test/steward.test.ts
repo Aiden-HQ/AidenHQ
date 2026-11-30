@@ -482,6 +482,10 @@ test("feedLag: a retention gap on a never-delivered source files nothing; on a d
   assert.deepEqual(feedLag([reader({ delivered: true })], NOW, []).map((x) => x.key), ["routine:whatsapp-triage:gap"]);
   // A connection with no events but ingest runs (its source is in /internal/sources) has delivered too.
   assert.deepEqual(feedLag([reader({ delivered: false })], NOW, ["whatsapp_account"]).map((x) => x.key), ["routine:whatsapp-triage:gap"]);
+  // A `*` reader covers every connection: any delivery means its gap could have lost something.
+  assert.deepEqual(feedLag([reader({ reader: "module:intake:*", connection: "*", delivered: true })], NOW, []).map((x) => x.key), ["module:intake:*:gap"]);
+  assert.deepEqual(feedLag([reader({ reader: "module:intake:*", connection: "*", delivered: false })], NOW, []), []);
+  assert.deepEqual(feedLag([reader({ reader: "module:intake:*", connection: "*", delivered: false })], NOW, ["slack"]).map((x) => x.key), ["module:intake:*:gap"]);
   // Only a retention gap is waved through: a gap from a changed selector or grant is raised whatever the connection did.
   assert.deepEqual(feedLag([reader({ delivered: false, gap: { at: minAgo(30), why: "selector or grants changed" } })], NOW).map((x) => x.key), ["routine:whatsapp-triage:gap"]);
 });

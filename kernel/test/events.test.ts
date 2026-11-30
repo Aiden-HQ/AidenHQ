@@ -99,9 +99,12 @@ test("readers carry a durable delivered marker: true once the connection posted,
     (r.grants.routine_events as any)["33333333-3333-4333-8333-333333333333"] = { key: "wa-triage", agent: "a1", live: true, selector: { connection: "whatsapp_account", resource: "*", kind: ["message"] } };
     await r.events.sync();
     await r.post("slack", ev("w1"));
+    // A `*` reader is delivered from whichever of its concrete connections posted.
+    r.subs.wild = { "*": { connection: "*", resource: "*", connections: ["slack", "whatsapp_account"] } };
     const byReader = Object.fromEntries((await r.events.readers()).map((x) => [x.reader, x.delivered]));
     assert.equal(byReader["routine:wa-triage"], false);
     assert.equal(byReader["routine:slack-triage"], true);
+    assert.equal(byReader["module:wild:*"], true);
     // The marker is its own table, so pruning the event row leaves it standing.
     assert.deepEqual(await r.store.call<string[]>("deliveries"), ["slack"]);
   } finally { await r.done(); }
