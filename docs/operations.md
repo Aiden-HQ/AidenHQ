@@ -53,8 +53,7 @@ tag and nothing else. Each built image leaves one record in `data/kernel/local-i
 built again. A failed build refuses the generation (`a local module's image failed to build: …`) and the running one stays.
 A good generation keeps its `local-builds.json` in the state dir (`local-builds/<n>.json`), and the image sweep keeps the
 images of it and the last good generation before it, so a rollback needs no rebuild. The launcher learns `/build` when an
-apply restarts it, so the first apply that carries a local service onto a host whose launcher predates it is refused; the
-next one builds.
+apply's switch restarts it, so a host first applies a product that has it, then enables an instance service.
 
 `ops/compose-recreate.sh` is the compose step. The images are already built (by validation, or by the switch when nothing
 was validated, as in `--generation`), and only when what they build from moved since this host last built them (each

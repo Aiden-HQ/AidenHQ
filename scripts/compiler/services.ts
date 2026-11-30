@@ -38,7 +38,7 @@ export function contextHash(dir: string): string {
     for (const n of readdirSync(d).sort()) {
       const p = join(d, n), st = lstatSync(p), rel = relative(dir, p);
       if (st.isDirectory()) walk(p);
-      else if (st.isFile()) h.update(`${rel}\0${st.mode & 0o111 ? "755" : "644"}\0`).update(readFileSync(p)).update("\0");
+      else if (st.isFile()) { const b = readFileSync(p); h.update(`${rel}\0${st.mode & 0o111 ? "755" : "644"}\0${b.length}\0`).update(b); }
       else throw new Error(`${rel} is not a regular file`);
     }
   };
@@ -51,8 +51,19 @@ export const localInput = (builder: string, hash: string) => createHash("sha256"
 /** The tag compose runs an instance image by: `aidenhq-local/<service>:` and the input hash's first 16 hex. */
 export const localTag = (service: string, input: string) => `aidenhq-local/${service}:${input.slice(0, 16)}`;
 
-/** An image a Dockerfile names through a variable (`FROM ${BASE}`, `--from=$X`) can't be checked for a digest. */
-const VARIABLE_IMAGE = /^\s*(FROM\s+(?:--\S+\s+)*\S*\$|.*--from=\S*\$)/im;
+/**
+ * What scanFile doesn't see in an instance Dockerfile: an image named through a variable (`FROM ${BASE}`), and a
+ * `COPY --from=` or `RUN --mount=…,from=` source that is neither one of its own stages nor pinned by digest.
+ */
+function unpinnedSources(dockerfile: string): string[] {
+  const stages = [...dockerfile.matchAll(/^\s*FROM\s+.*?\s+AS\s+(\S+)\s*$/gim)].map((m) => m[1]!.toLowerCase());
+  const bad = [...dockerfile.matchAll(/^\s*FROM\s+(?:--\S+\s+)*(\S*\$\S*)/gim)].map((m) => m[1]!);
+  for (const m of dockerfile.matchAll(/(?:--from=|[\s,]from=)([^\s,]+)/gi)) {
+    const src = m[1]!;
+    if (!(/^\d+$/.test(src) || stages.includes(src.toLowerCase()) || /@sha256:[0-9a-f]{64}$/.test(src)) || src.includes("$")) bad.push(src);
+  }
+  return bad;
+}
 
 /**
  * What the caller (the compiler) still lets this module reach of the root stack before its kernel routes exist, from its
@@ -232,7 +243,7 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; lo
         try { hash = contextHash(b); } catch (e) { fail(`${at("build")}: ${context}/${(e as Error).message}`); }
         const dockerfile = readFileSync(join(b, "Dockerfile"), "utf8");
         const problems = scanFile(`${context}/Dockerfile`, dockerfile).problems;
-        if (VARIABLE_IMAGE.test(dockerfile)) problems.push(`${context}/Dockerfile: an image named through a variable can't be pinned by digest`);
+        for (const src of unpinnedSources(dockerfile)) problems.push(`${context}/Dockerfile: ${src} is neither one of its stages nor pinned by digest`);
         if (problems.length) fail(`${at("build")}: every image its Dockerfile names must be pinned by digest: ${problems.join("; ")}`);
         const input = localInput(ctx.instance.builder, hash), tag = localTag(key, input);
         Object.assign(o, { image: tag, pull_policy: "never" });

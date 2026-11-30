@@ -13,7 +13,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { contextHash, localInput, localTag, type LocalBuild, type LocalBuilds } from "../../scripts/compiler/services.ts";
 import { BUILDER_REF, LOCAL_TAG } from "../../services/computer/builder.ts";
 import { launcherClient } from "./boxes.ts";
@@ -61,10 +61,17 @@ export async function ensureLocalImages(plan: LocalBuilds, d: LocalImageDeps): P
   const built: string[] = [], present: string[] = [];
   if (!plan.builds.length) return { built, present };
   if (!BUILDER_REF.test(plan.builder)) fail(`the builder ${plan.builder} isn't moby/buildkit by digest`);
+  let pulled = false;
   for (const b of plan.builds) {
     // The tag is re-derived here: the record and the compose file must name what the context hashes to.
     if (b.input !== localInput(plan.builder, b.hash) || b.tag !== localTag(b.service, b.input) || !LOCAL_TAG.test(b.tag)) fail(`${b.service}: its tag doesn't match its inputs (recompile)`);
     if (await presentAs(b, d)) { present.push(b.tag); continue; }
+    // The builder is pulled here, by digest, so the launcher's /build only starts the box.
+    if (!pulled && (await d.docker(["image", "inspect", plan.builder])).exitCode !== 0) {
+      const p = await d.docker(["pull", "-q", plan.builder], { timeoutMs: 10 * 60_000 });
+      if (p.exitCode !== 0) fail(`couldn't pull the builder: ${p.stderr.trim().slice(-300)}`);
+    }
+    pulled = true;
     await buildOne(plan.builder, b, d);
     built.push(b.tag);
   }
@@ -90,7 +97,7 @@ async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
         box = (await d.call("/build", { build: id, builder, tag: b.tag, timeoutMs: LOCAL_BUILD_TIMEOUT_MS })) as { container: string };
       } catch (e) {
         const status = (e as { status?: number }).status;
-        if (status === 404) fail(`the computer launcher has no build route yet (it is updated by this apply's switch: apply again once it has run)`);
+        if (status === 404) fail(`the computer launcher has no build route: apply a product that has it (this one's launcher starts at its switch) before enabling an instance service`);
         if (status !== 503 || waited >= BUSY_WAIT_MS) fail(`${b.service}: no build box: ${(e as Error).message}`);
         await sleep(BUSY_RETRY_MS);
       }
@@ -223,6 +230,8 @@ export function checkArchive(tar: string, tag: string): void {
     };
     const manifest = json("manifest.json") as { RepoTags?: unknown }[];
     if (!Array.isArray(manifest) || manifest.length !== 1) fail("the image tarball's manifest.json holds more than one image");
+    // Docker's classic store reads these keys case-insensitively: only the exact ones are allowed.
+    for (const k of Object.keys(manifest[0] ?? {})) if (!["Config", "RepoTags", "Layers", "LayerSources"].includes(k)) fail(`the image tarball's manifest.json has a key ${k.slice(0, 40)}`);
     const tags = manifest[0]!.RepoTags;
     if (!Array.isArray(tags) || tags.length !== 1 || tags[0] !== tag) fail(`the image tarball names ${JSON.stringify(tags).slice(0, 200)}, not ${tag}`);
     const index = json("index.json") as { manifests?: { mediaType?: unknown; annotations?: Record<string, unknown> }[] };
@@ -257,7 +266,8 @@ if (process.argv[1] && import.meta.url === new URL(`file://${resolve(process.arg
           }
         }
       };
-      const workDir = (JSON.parse(readFileSync("config/computers.json", "utf8")) as { work_dir: string }).work_dir;
+      // The work dir the compile beside this plan named (the launcher's, from the same host config).
+      const workDir = (JSON.parse(readFileSync(join(dirname(planFile!), "computers.json"), "utf8")) as { work_dir: string }).work_dir;
       const r = await ensureLocalImages(plan, {
         instanceDir: instanceDir!, commit: commit!, workDir, call, docker: dockerRun,
         store: join(resolve(process.env.AIDENHQ_DATA_DIR ?? "data"), "kernel", "local-images"),

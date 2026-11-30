@@ -48,7 +48,7 @@ function fixture() {
   chmodSync(join(svc, "run.sh"), 0o755);
   writeFileSync(join(svc, "src/main.ts"), "console.log('echo')\n");
   const git = (...a: string[]) => execFileSync("git", ["-C", inst, ...a], { encoding: "utf8" }).trim();
-  git("init", "-q"); git("add", "."); git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "echo");
+  git("init", "-q"); git("add", "."); git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "echo");
   const compile = () => generateCompose("echo", { services: { run: { svc: { build: "./service" } } } }, { root: join(inst, "modules/echo"), local: true, instance: { dir: inst, builder: BUILDER_IMAGE } });
   return { root, inst, svc, commit: git("rev-parse", "HEAD"), compile };
 }
@@ -69,6 +69,7 @@ function host(workDir: string, box: (o: { ctx: string; out: string; tag: string 
   const run = async (args: string[]) => {
     docker.push(args);
     const ok = (stdout = "") => ({ exitCode: 0, stdout, stderr: "" });
+    if (args[0] === "image" && args[1] === "inspect" && args.at(-1) === BUILDER_IMAGE) return ok("[]");
     if (args[0] === "wait") return ok(`${exits.get(args[1]!)}\n`);
     if (args[0] === "logs") return ok("#7 [2/2] RUN apt-get install\nE: the build stopped\n");
     if (args[0] === "load") { const tag = (JSON.parse(execFileSync("tar", ["-xOf", args[2]!, "manifest.json"], { encoding: "utf8" })) as { RepoTags: string[] }[])[0]!.RepoTags[0]!; loaded.add(tag); return ok(`Loaded image: ${tag}\n`); }
@@ -130,7 +131,7 @@ test("a tarball naming another image's tag is refused before load; a failed buil
   await assert.rejects(ensureLocalImages(plan, deps(hostile)), /names \["aidenhq\/github-service:local"\]/);
   assert.ok(!hostile.docker.some((a) => a[0] === "load"));
   writeFileSync(join(f.svc, "Dockerfile"), `FROM ${PIN}\nRUN apt-get update && apt-get -y upgrade\n`);
-  execFileSync("git", ["-C", f.inst, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "upgrade"]);
+  execFileSync("git", ["-C", f.inst, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qam", "upgrade"]);
   const failed = host(join(f.root, "work"), () => 137);
   const commit = execFileSync("git", ["-C", f.inst, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   await assert.rejects(ensureLocalImages({ builder: BUILDER_IMAGE, builds: f.compile().localBuilds }, { ...deps(failed), commit }), /echo-svc: the build failed: .*the build stopped.*libc6/s);

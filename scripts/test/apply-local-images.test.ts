@@ -17,7 +17,7 @@ function runValidate({ fail }: { fail: boolean }) {
   const dir = mkdtempSync(join(tmpdir(), "apply-local-")), bin = join(dir, "bin"), calls = join(dir, "calls"), inst = join(dir, "inst");
   mkdirSync(inst);
   execFileSync("git", ["-C", inst, "init", "-q"]);
-  execFileSync("git", ["-C", inst, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "i"]);
+  execFileSync("git", ["-C", inst, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "i"]);
   exe(join(dir, "kernel/src/local-images.ts"), "");
   mkdirSync(join(dir, "config.next"));
   writeFileSync(join(dir, "config.next/local-builds.json"), plan("aidenhq-local/echo-svc:0123456789abcdef"));

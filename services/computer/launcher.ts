@@ -459,10 +459,8 @@ const jobControl = {
     if (!Number.isInteger(ms) || ms < 1000 || ms > MAX_CHECK_MIN * 60_000) throw fail(400, "timeoutMs is the build's time limit");
     const root = path.join(CFG.runnerWork, "builds", build);
     const context = jobFolder(path.join(root, "ctx"), root, "ctx"), out = jobFolder(path.join(root, "out"), root, "out");
-    if ((await docker(["image", "inspect", builder])).exitCode !== 0) {
-      const p = await docker(["pull", "-q", builder], { timeoutMs: 100_000 });
-      if (p.exitCode !== 0) throw fail(502, `couldn't pull the builder: ${p.stderr.trim().slice(-300)}`);
-    }
+    // The caller pulls it first (kernel/src/local-images.ts), so this call stays inside its deadline.
+    if ((await docker(["image", "inspect", builder])).exitCode !== 0) throw fail(409, `the builder ${builder} isn't on this host`);
     await makeRoom();
     const name = newName();
     boxes.set(name, { agentId: "build", lastUsed: Date.now(), busy: 1 }); // reserve the slot while starting

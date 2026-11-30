@@ -16,7 +16,7 @@ export const BUILDER_IMAGE = "docker.io/moby/buildkit:v0.35.1-rootless@sha256:7d
 /** A builder the launcher runs: moby/buildkit, by digest. */
 export const BUILDER_REF = /^docker\.io\/moby\/buildkit:[\w.-]+@sha256:[0-9a-f]{64}$/;
 /** The tag a build box writes: an instance image's, never another (the kernel checks the tarball against it before load). */
-export const LOCAL_TAG = /^aidenhq-local\/[a-z][a-z0-9-]{0,80}:[0-9a-f]{16}$/;
+export const LOCAL_TAG = /^aidenhq-local\/[a-z0-9][a-z0-9-]{0,127}:[0-9a-f]{16}$/;
 /** A build's id (the kernel's): its folders are `<work_dir>/builds/<id>/{ctx,out}`. */
 export const BUILD_ID = /^b-[0-9a-f]{16}$/;
 /** The labels every instance image carries: the 48 h image prune skips it (ops/prune-computer-images.sh decides). */

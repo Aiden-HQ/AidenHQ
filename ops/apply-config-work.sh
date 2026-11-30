@@ -254,7 +254,7 @@ main() {
     # The image prunes skip the computer images (aidenhq.keep=true); the ones this generation no longer names go now that it is
     # good, under the apply lock, so the sweep never races an image build or a rollback that needs them.
     # The instance's own images this generation runs, kept by the sweep with the last good generation's before it.
-    [ ! -f config/local-builds.json ] || { mkdir -p "$GEN_DIR/local-builds" && cp config/local-builds.json "$GEN_DIR/local-builds/$n.json"; } || true
+    keepLocalBuilds "$n"
     timeout -k 30s 5m bash ops/prune-computer-images.sh "$GEN_DIR/local-builds" || true
     echo "apply timing: total $(apply_secs "$apply_t0")s"
     return 0
@@ -459,7 +459,7 @@ revertTo() {
   fi
   # The revert's own line was left pending for this check: it is good only now, when both its health check passed and the
   # template systemd has is the returning generation's.
-  if [ "$rrc" -eq 0 ]; then genMark "$rev" good "$rechecked"; fi
+  if [ "$rrc" -eq 0 ]; then genMark "$rev" good "$rechecked"; keepLocalBuilds "$rev"; fi
   if [ "$rrc" -eq 0 ]; then
     echo "apply alert: generation $n failed ($why) and was reverted to generation $lkg ($what; the instance's main is unchanged); this host stays there until the instance's main moves; log $log"
   else
@@ -614,7 +614,7 @@ applyGeneration() {
     # generation being returned to: a parent killed in between leaves it unsettled, and the next recovery reverts again
     # rather than reading a revert as good with the failed generation's template still loaded (AIDENHQ_REVERT_VERIFY).
     if [ -n "${AIDENHQ_REVERT_VERIFY:-}" ]; then echo "generation $m passed its health check; the revert's template check decides it"; return 0; fi
-    genMark "$m" good; echo "generation $m is good"; return 0
+    genMark "$m" good; keepLocalBuilds "$m"; echo "generation $m is good"; return 0
   fi
   genMark "$m" failed "$HEALTH_WHY" "$log"
   echo "generation $m failed: $HEALTH_WHY"
@@ -778,6 +778,11 @@ validateChecks() {
 localImages() {
   [ -f "$1" ] && [ -f kernel/src/local-images.ts ] || return 0
   node kernel/src/local-images.ts ensure "$1" "$inst" "$(git -C "$inst" rev-parse HEAD)"
+}
+
+# A good generation's instance images (config/local-builds.json), kept per generation: the image sweep keeps the two newest.
+keepLocalBuilds() {
+  [ ! -f config/local-builds.json ] || { mkdir -p "$GEN_DIR/local-builds" && cp config/local-builds.json "$GEN_DIR/local-builds/$1.json"; } || true
 }
 
 # What this host's images were built from, for the compose files in build_files: each service's build config, the tracked
