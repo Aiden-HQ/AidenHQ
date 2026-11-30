@@ -9,6 +9,8 @@ const repoRoot = resolve(import.meta.dirname, "../..");
 
 /** Engine registry entry (compile: modules' providers.engine). */
 export interface EngineEntry {
+  /** `dir` is the module's folder in this tree: the product checkout, the instance checkout (a local module's) or the sources cache (a marketplace module's pinned tree). */
+  tree?: "product" | "instance" | "sources";
   module: string; dir: string; bin: string; kind: string; label?: string; live_input?: boolean; gateway?: boolean; box?: boolean;
   state?: "shared" | "task"; reset?: string[]; seed?: { from: string; to: string }[];
   /** `code`: the engine reaches its connections as generated tool files in its state folder (kernel/src/codemode.ts), not an MCP list. */
@@ -18,6 +20,8 @@ export interface EngineEntry {
 export interface Engine { kind: string; model?: string; effort?: string; reads?: boolean }
 export interface SandboxConfig {
   workDir: string; stateDir: string; logsDir: string; secretsDir: string;
+  /** The instance checkout (AIDENHQ_INSTANCE_DIR) and the sources cache (AIDENHQ_SOURCES_DIR): where a local or a marketplace module's engine folder is. */
+  instanceDir?: string; sourcesDir?: string;
   enginesFile: string; gatewayUrl: string; boxGatewayUrl: string; boxDir: string;
   timeout_minutes: number;
 }
@@ -33,6 +37,15 @@ export function engineEntry(cfg: Pick<SandboxConfig, "enginesFile">, kind: strin
   return e;
 }
 const fromProduct = (p: string) => resolve(repoRoot, p);
+/** An engine's module folder, in the tree it is applied from (compile's engineEntries `tree`). */
+function engineDir(cfg: { instanceDir?: string; sourcesDir?: string }, e: EngineEntry) {
+  if (e.tree !== "instance" && e.tree !== "sources") return fromProduct(e.dir);
+  const root = e.tree === "instance" ? cfg.instanceDir : cfg.sourcesDir;
+  if (!root) throw new Error(`engine ${e.kind}: its module ${e.module} is in the ${e.tree} tree, which this kernel doesn't know`);
+  return resolve(root, e.dir);
+}
+/** Whether a job on this engine runs on the owner's plan login: only the product's own engine that calls its vendor itself. */
+export const planLogin = (e: EngineEntry | undefined) => Boolean(e && e.tree === "product" && e.gateway !== true);
 
 /** A skill of the job's agent's effective list (compile's effectiveSkills, in the grants table's `skills`): `<module>.<name>` and its module folder. */
 export interface Skill { id: string; dir: string }
@@ -229,7 +242,7 @@ export function ensureStateDirs(stateDir: string, report?: (e: Error, episode: s
  * recreated on the next launch; a root that still can't be used throws naming its path, owner and mode, and `report` hears it
  * once per episode rather than on each job.
  */
-export function engineState(cfg: Pick<SandboxConfig, "enginesFile" | "stateDir">, kind: string, task?: string, skills: Skill[] = [], report?: (e: Error, episode: string) => void) {
+export function engineState(cfg: Pick<SandboxConfig, "enginesFile" | "stateDir" | "instanceDir" | "sourcesDir">, kind: string, task?: string, skills: Skill[] = [], report?: (e: Error, episode: string) => void) {
   const e = engineEntry(cfg, kind);
   if (!e.state) return undefined;
   if (skills.length && e.state !== "task") throw new Error(`engine ${kind}: skills need a per-task state folder (state: task)`);
@@ -240,7 +253,7 @@ export function engineState(cfg: Pick<SandboxConfig, "enginesFile" | "stateDir">
   if (skills.length) stagedPublish(root, join(dir, "skills"), (to) => buildSkills(to, skills));
   else removeEntry(join(dir, "skills"));
   for (const { from, to } of e.seed ?? []) {
-    const src = from.startsWith("/") ? fromProduct(from.slice(1)) : join(fromProduct(e.dir), from);
+    const src = from.startsWith("/") ? fromProduct(from.slice(1)) : join(engineDir(cfg, e), from);
     mkdirSync(dirname(join(dir, to)), { recursive: true });
     cpSync(src, join(dir, to), { recursive: true, filter: (p) => !/[\\/](node_modules|dist)$/.test(p) });
   }

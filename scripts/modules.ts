@@ -296,9 +296,11 @@ const relPath = (p: string) => typeof p === "string" && p && !p.split("/").inclu
  * engines: how to pick one (effort_key, model_prefix; `default: true`: the engine an agent without `engine:` takes), where its model calls go (gateway), its state folder (state:
  * task | shared, under the runner's state dir; reset names and seed copies made before each run; seed `from` is the module's,
  * or the product's with a leading /; `tools: code`: its connections are typed files the kernel generates in its per-task state
- * folder, not an MCP list: kernel/src/codemode.ts). Returns config/engines.json's entries, by kind.
+ * folder, not an MCP list: kernel/src/codemode.ts). `tree`: the checkout the module is applied from (the product, the instance
+ * for a local module, or the sources cache for a marketplace's at its pinned commit), whose folder `dir` the launcher mounts.
+ * Returns config/engines.json's entries, by kind.
  */
-export function engineEntries(name: string, def: Obj, root: string, productDir: string) {
+export function engineEntries(name: string, def: Obj, root: string, productDir: string, tree: { name: "product" | "instance" | "sources"; dir: string } = { name: "product", dir: productDir }) {
   const out: Obj = {};
   for (const e of [def.providers?.engine ?? []].flat()) {
     const where = `module ${name}: engine ${e?.kind}`;
@@ -311,8 +313,8 @@ export function engineEntries(name: string, def: Obj, root: string, productDir: 
     if ((e.reset || e.seed) && !e.state) fail(`${where}: reset and seed need a state folder`);
     if (e.tools != null && e.tools !== "code") fail(`${where}: tools is code (or left out: an MCP list)`);
     if (e.tools === "code" && e.state !== "task") fail(`${where}: tools: code needs a per-task state folder (state: task), where its tool files are generated`);
-    const dir = relative(productDir, root);
-    out[e.kind] = { ...e, module: name, dir, bin: join(dir, e.bin), live_input: e.live_input === true };
+    const dir = relative(tree.dir, root);
+    out[e.kind] = { ...e, module: name, tree: tree.name, dir, bin: join(dir, e.bin), live_input: e.live_input === true };
   }
   return out;
 }
@@ -1095,7 +1097,9 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     if (def.compose != null) fail(`module ${name}: compose fragments are gone; declare services: (kernel/schemas/services.json)`);
     for (const l of def.labels ?? []) { if (labelNames.has(l.name)) fail(`duplicate label: ${l.name}`); labelNames.add(l.name); paperclip.labels.push(l); }
     for (const [id, j] of Object.entries(jobcapEntries(name, def))) { if (jobcaps[id]) fail(`duplicate jobcap: ${id}`); jobcaps[id] = { ...j, module: name }; }
-    for (const [kind, e] of Object.entries(engineEntries(name, def, root, productDir))) { if (engines[kind]) fail(`two modules declare engine kind ${kind}: ${engines[kind].module} and ${name}`); engines[kind] = e; }
+    // The checkout the module is applied from: the product's, the instance's (a local module) or its pinned tree in the sources cache.
+    const tree = product ? { name: "product" as const, dir: productDir } : all.get(name)!.tier === "local" ? { name: "instance" as const, dir: instanceDir } : { name: "sources" as const, dir: fetch.cacheDir };
+    for (const [kind, e] of Object.entries(engineEntries(name, def, root, productDir, tree))) { if (engines[kind]) fail(`two modules declare engine kind ${kind}: ${engines[kind].module} and ${name}`); engines[kind] = e; }
     for (const [id, p] of Object.entries(providerEntries(name, def, root, productDir))) { if (providers[id]) fail(`two modules declare model provider ${id}: ${providers[id].module} and ${name}`); providers[id] = p; }
     for (const [k, c] of Object.entries<Obj>(def.connections ?? {})) {
       // The launcher emits and routes only names ROUTABLE_CONNECTION accepts (services/computer/lib.ts emitsServer, a

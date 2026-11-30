@@ -46,7 +46,7 @@ import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLAUDE_BOX, claudeBoxArgs, claudeLoginMount, MAX_CHECK_MIN, WARM_MS, standingMounts,  forwardModel, forwardModelList, PROGRESS_SCRIPT, UNTAR_SCRIPT, boxOf, checkoutDest, compatKey, Jobs, tokenHash, JOB_HOME, JOB_ROUTES, CHECK_ROUTES, checkMounts, admit, controlAllowed, jobEnvFile, jobFolder, jobMounts, reapLapsed, builtImage, dockerRunArgs, stale, drainServers } from "./lib.ts";
+import { CLAUDE_BOX, claudeBoxArgs, claudeLoginMount, engineFolder, MAX_CHECK_MIN, WARM_MS, standingMounts,  forwardModel, forwardModelList, PROGRESS_SCRIPT, UNTAR_SCRIPT, boxOf, checkoutDest, compatKey, Jobs, tokenHash, JOB_HOME, JOB_ROUTES, CHECK_ROUTES, checkMounts, admit, controlAllowed, jobEnvFile, jobFolder, jobMounts, reapLapsed, builtImage, dockerRunArgs, stale, drainServers } from "./lib.ts";
 import type { Box } from "./lib.ts";
 import { ClaudeBox, STANDING_AGENT, Standing, dropStandingFiles } from "./standing.ts";
 import { createSessionProxy } from "./session-proxy.ts";
@@ -63,6 +63,10 @@ if (existsSync(path.join(repo, ".env"))) {
 }
 const env = (k: string, d?: string | number) => (process.env[k] ?? dotenv[k] ?? d) as string; // undefined when unset and no default
 const configDir = path.resolve(repo, env("AIDENHQ_CONFIG_DIR", "config"));
+// The trees engine folders are mounted from besides the product checkout: the instance checkout (at the applied commit; a local
+// module's) and the sources cache (a marketplace module's pinned tree, scripts/compiler/sources.ts defaultCache).
+const instanceDir = env("AIDENHQ_INSTANCE_DIR");
+const sourcesDir = env("AIDENHQ_SOURCES_DIR", path.join(os.homedir(), ".cache/aidenhq/sources"));
 const secretsDir = env("AIDENHQ_SECRETS_DIR");
 if (!secretsDir) throw new Error("AIDENHQ_SECRETS_DIR is not set (.env)");
 const secret = (n: string) => { try { return readFileSync(path.join(secretsDir, n), "utf8").trim(); } catch { return ""; } };
@@ -309,11 +313,13 @@ const jobControl = {
     if (typeof identifier !== "string" || !IDENTIFIER.test(identifier)) throw fail(400, "identifier must be the task's, e.g. PEN-7");
     if (typeof token !== "string" || !token.startsWith("ahqj_") || /\s/.test(token) || typeof mcp !== "string") throw fail(400, "the kernel sends the job's token and its MCP config");
     if (!Array.isArray(roles) || roles.some((r) => typeof r !== "string")) throw fail(400, "the kernel sends the job's frozen roles");
-    // The job's engine (engine@1): a kind the compiled registry says runs in a box, its module mounted read-only.
+    // The job's engine (engine@1): a kind the compiled registry says runs in a box, its module's folder (in the tree it is applied
+    // from) mounted read-only. Only the product's engine that calls its vendor itself (engine-claude) gets the
+    // plan login's folder, read-write (lib.ts engineFolder, claudeLoginMount).
+    if (typeof engine !== "string") throw fail(400, "engine is the job's engine kind");
     const entry = (() => { try { return readJson(path.join(configDir, "engines.json"))[engine]; } catch { return undefined; } })();
-    if (typeof engine !== "string" || entry?.box !== true || !/^modules\/[a-z0-9-]+$/.test(entry.dir ?? "")) throw fail(400, `engine ${engine} doesn't run in a box (config/engines.json)`);
+    const engineDir = engineFolder(engine, entry, { product: repo, instance: instanceDir, sources: sourcesDir }, claudeLogin === true);
     const tag = imageTag(imageName);
-    // An engine that calls its vendor on the plan login (engine-claude) gets its folder, read-write (lib.ts claudeLoginMount).
     const login = claudeLogin === true ? [claudeLoginMount(claudeLoginDir)] : [];
     if (standingBox === true) {
       // A session: exactly its own folder under work_dir/sessions and its agent's state folder under the engine's, in the one standing box.
@@ -325,7 +331,7 @@ const jobControl = {
       const { id: image, tools } = await builtImage(tag, docker, log);
       return { ...(await standing.lease({
         agentId, job, issueId, identifier, workspace, token, roles, stateIn: `/engine-state/${stateName}`,
-        runArgs: (name) => dockerRunArgs({ name, image, agentId: STANDING_AGENT, network: CFG.network, limits: { ...CFG.limits, ...CFG.limits.session }, mounts: [...standingMounts({ resolvConf, sessionsDir: sessions, outDir: standingOutDir, stateDir: stateRoot, runnerWork: CFG.runnerWork, repo, engineDir: entry.dir }), ...login], user: JOB_USER, labels: ["aidenhq.standing=1"], home: "/aidenhq-out", workdir: "/sessions" }),
+        runArgs: (name) => dockerRunArgs({ name, image, agentId: STANDING_AGENT, network: CFG.network, limits: { ...CFG.limits, ...CFG.limits.session }, mounts: [...standingMounts({ resolvConf, sessionsDir: sessions, outDir: standingOutDir, stateDir: stateRoot, runnerWork: CFG.runnerWork, engineDir }), ...login], user: JOB_USER, labels: ["aidenhq.standing=1"], home: "/aidenhq-out", workdir: "/sessions" }),
         env: (lease) => jobEnvFile({ token, mcp, gatewayUrl: GATEWAY_URL, identity, lease }),
       })), shellTools: tools };
     }
@@ -335,7 +341,7 @@ const jobControl = {
     jobFolder(workspace, path.join(CFG.runnerWork, "tasks"), identifier);
     jobFolder(state, path.join(CFG.runnerState, engine), `${agentId}/${issueId}`.replace(/[^\w.-]/g, "_"));
     const codexHome = state;
-    const runArgs = (name: string, image: string) => dockerRunArgs({ name, image, agentId, network: CFG.network, limits: CFG.limits, mounts: [...jobMounts({ resolvConf, workspace, outDir: path.join(jobEnvDir, name), codexHome, runnerWork: CFG.runnerWork, repo, engineDir: entry.dir, roles }), ...login], user: JOB_USER, labels: [`aidenhq.job=${issueId}`], home: JOB_HOME });
+    const runArgs = (name: string, image: string) => dockerRunArgs({ name, image, agentId, network: CFG.network, limits: CFG.limits, mounts: [...jobMounts({ resolvConf, workspace, outDir: path.join(jobEnvDir, name), codexHome, runnerWork: CFG.runnerWork, repo, engineDir, roles }), ...login], user: JOB_USER, labels: [`aidenhq.job=${issueId}`], home: JOB_HOME });
     // The image by ID: a tag rebuilt since a box started is another image (and a tag not built yet is a 503).
     const { id: image, tools } = await builtImage(tag, docker, log);
     const envText = jobEnvFile({ token, mcp, gatewayUrl: GATEWAY_URL, identity });
