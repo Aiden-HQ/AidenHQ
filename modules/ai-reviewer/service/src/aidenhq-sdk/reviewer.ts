@@ -51,6 +51,8 @@ export interface ReviewRequest {
    * change cannot alter. Shown as PRODUCT_COMMITS, never as part of the diff a finding may quote.
    */
   productCommits?: string;
+  /** A merge's repo-member PR text (title and body, read from GitHub by code): their own words, shown as MEMBER_PR_TEXT, apart from the request chain. */
+  memberText?: string;
   /** The ledger's name for the model calls (the card's review, or an agent's check before filing). */
   component?: string;
 }
@@ -136,7 +138,7 @@ function walkArguments(args: unknown, parts: string[], versions: Set<string>) {
 }
 
 /** The request fields a reviewer reads; anything else in a request (a policy, a model) is dropped. */
-export const REQUEST_FIELDS = ["card", "diff", "tool_call", "files", "chain", "requesterModel", "comments", "productCommits"] as const;
+export const REQUEST_FIELDS = ["card", "diff", "tool_call", "files", "chain", "requesterModel", "comments", "productCommits", "memberText"] as const;
 
 /**
  * The handler POST `<path>/review`, and the `/healthz` beside it: it answers with the service instance that serves now, so the

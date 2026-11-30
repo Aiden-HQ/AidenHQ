@@ -6,8 +6,8 @@
 // is one typed settings change the kernel writes to instance.yaml and files as a reviewed apply on the agent's own task
 // (POST /v1/settings/agent with the call's caller assertion: kernel/src/settings-change.ts asAgent), the same write the board's
 // Reviews page makes for the owner. The new value is checked whole here (config.ts) before it is filed: nothing half-valid lands.
-import { combos, ENGINES, MOMENTS, PRESETS, readConfig, type Combo } from "./config.ts";
-import { CONDITIONS, DEFAULT_RULES, REPO_CLASSES, TIERS } from "./aidenhq-sdk/tiers.ts";
+import { combos, ENGINES, MOMENTS, PRESETS, readConfig, type Combo, type Entry } from "./config.ts";
+import { classify, CONDITIONS, DEFAULT_RULES, factsOf, REPO_CLASSES, TIERS, tooMany, TOO_MANY_FILES } from "./aidenhq-sdk/tiers.ts";
 
 type Dict = Record<string, unknown>;
 export interface Tool {
@@ -176,6 +176,8 @@ export function configTools(d: {
   findings: (repo: string, number: number) => unknown;
   /** The active model provider (openrouter, chatgpt, claude): the reviews page's pickers rank a model it can run first. */
   provider: () => string;
+  /** The repo's entry as the service runs it (a repo nobody watches: the default entry, the preset it would start from). */
+  entry: (repo: string) => Entry;
 }): Tool[] {
   return [
     {
@@ -185,6 +187,27 @@ export function configTools(d: {
       run: async (a) => {
         if (typeof a.repo !== "string" || !REPO.test(a.repo) || !Number.isInteger(a.number)) throw new Error("repo is owner/name and number an integer");
         return { findings: d.findings(a.repo, a.number as number) };
+      },
+    },
+    {
+      name: "code_review_combos",
+      description: "The reviews the gate runs on a change, for an Engineer's self-review: { repo: owner/name, base: the base branch, files: [{ path, previous?, additions, deletions }] } (the change from its merge base, renames detected). Returns { tier, ignore (the repo's globs), on_open, on_push }: the tier's mandatory combos { engine, model, effort } when a PR opens and on a push. A repo nobody watches gets the default entry's.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo: { type: "string" }, base: { type: "string" },
+          files: { type: "array", maxItems: TOO_MANY_FILES + 1, items: { type: "object", properties: { path: { type: "string" }, previous: { type: "string" }, additions: { type: "integer" }, deletions: { type: "integer" } }, required: ["path", "additions", "deletions"], additionalProperties: false } },
+        },
+        required: ["repo", "base", "files"], additionalProperties: false,
+      },
+      run: async (a) => {
+        const files = a.files as { path: string; previous?: string; additions: number; deletions: number }[];
+        if (typeof a.repo !== "string" || !REPO.test(a.repo) || typeof a.base !== "string" || !Array.isArray(files) || files.length > TOO_MANY_FILES + 1) throw new Error("repo is owner/name, base a branch and files a list");
+        const e = d.entry(a.repo.toLowerCase());
+        // The instance's own App opens an Engineer's PR: a member's.
+        const c = files.length > TOO_MANY_FILES ? tooMany(files.length) : classify(factsOf(files, { author: "member", base: a.base, repo_class: e.repo_class }), e.rules);
+        const mandatory = (l: Combo[]) => l.filter((x) => x.mandatory).map(({ engine, model, effort }) => ({ engine, model, effort }));
+        return { tier: c.tier, ignore: e.ignore, on_open: mandatory(e.tiers[c.tier].on_open), on_push: mandatory(e.tiers[c.tier].on_push) };
       },
     },
     {

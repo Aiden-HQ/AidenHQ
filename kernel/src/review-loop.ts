@@ -247,6 +247,8 @@ export async function reviewInput(r: Rec, { records, task }: { records: Records;
       // The changed files at the reviewed head, as the code host's plan read them at filing.
       ...(r.context?.files ? { files: r.context.files } : {}),
       chain,
+      // A merge's repo-member PR text (the plan read it from GitHub): their own stated reason, its own field beside the chain.
+      ...(r.context?.memberText ? { memberText: r.context.memberText } : {}),
       // The task's comments as they stand, each under code's label of its author (taskComments).
       ...(said ? { comments: said } : {}),
       // The job's model (a module's own write has none): the reviewer module never picks a reviewer of its family.

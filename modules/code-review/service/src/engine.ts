@@ -57,7 +57,8 @@ import { dayStart, ownerDay, ownerZone } from "@aidenhq/sdk/owner-day";
 /** How a finding reopened by an unsafe answer says so in the post (fixed words). */
 const REOPENED = { title: "Reopened, its answer found unsafe: ", why: "The recheck found the answer to this finding unsafe: its fix or reason hides the problem or adds one.\n\n" };
 
-export const DEBOUNCE = 60_000;
+/** A push waits this long for another before its review is queued: a burst of pushes seconds apart collapses (an Engineer pushes one commit a round). */
+export const DEBOUNCE = 5_000;
 /** A PR head whose tier couldn't be classified (its files unreadable, the head moved during the read, or the rule config changed) is read again after this. */
 export const AGAIN_MS = 60_000;
 /** The idle pass (every open PR's triggers from its row: a run settling or failing can change them) and the status mirror's

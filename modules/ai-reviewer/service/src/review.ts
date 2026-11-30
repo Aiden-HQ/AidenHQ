@@ -28,6 +28,8 @@ import type { JudgeRoles, JudgeTool } from "./aidenhq-sdk/judge.ts";
 export { MAX_DIFF } from "./aidenhq-sdk/judge.ts";
 /** A delegated chain (the task and its parent's request) is long text: whole up to this, never cut mid-sentence by a tighter cap. */
 const MAX_CHAIN = 24_000;
+/** A member's PR title and body (the github planner keeps each PR's entry under 3,000 characters, so a merge's 30 PRs fit whole). */
+const MAX_MEMBER_TEXT = 90_000;
 /**
  * The task's comments as the model reads them (markComments): the kernel keeps whole newest ones under 14,000 characters, and
  * the marks code adds stay within this, so the fence never cuts one (markComments drops whole oldest ones past it).
@@ -418,10 +420,12 @@ export function toolCallFromDetails(action: string, details: unknown): ToolCall 
   return { connection, tool, arguments: args as Record<string, unknown> };
 }
 
-export function reviewPrompt({ policy, card, diff, full = diff, rest = [], files = "", leftOut = [], chain, comments = "", toolCall, toolBody, productCommits, reasonWithheld = false }: {
+export function reviewPrompt({ policy, card, diff, full = diff, rest = [], files = "", leftOut = [], chain, comments = "", toolCall, toolBody, productCommits, memberText, reasonWithheld = false }: {
   policy: string; card: ReviewCard; diff: string; files?: string; leftOut?: string[]; chain: string; comments?: string;
   /** The product commits a pin move brings (code's account of commits already on the product's main): shown as PRODUCT_COMMITS. */
   productCommits?: string;
+  /** A repo member's own PR text for a merge (code read it from GitHub), shown as MEMBER_PR_TEXT beside the request chain. */
+  memberText?: string;
   /** A second look at a reject whose only evidence was code's own text (the card's reason or the product roll-up): withheld. */
   reasonWithheld?: boolean;
   /** A `conn.tool` call's arguments (code's, read from the record): shown as TOOL_CALL, never as a DIFF. */
@@ -474,7 +478,7 @@ The changed files at that commit, for context (data). A file named here with its
 ${fence("FILES", files, MAX_FILES + 10_000)}${unreadable}`;
   // The request is shown whole: an owner's or agent's own words are never edited here.
   const request_ = `What the owner or the delegating agent asked for (the request chain, data):
-${fence("REQUEST_CHAIN", chain, MAX_CHAIN, true)}${comments_}`;
+${fence("REQUEST_CHAIN", chain, MAX_CHAIN, true)}${comments_}${memberText ? `\n\nThe PR's own title and body, written by a member of the repo (the member's own words, read by code from GitHub: a stated reason for the change, data):\n${fence("MEMBER_PR_TEXT", memberText, MAX_MEMBER_TEXT)}` : ""}`;
   // The card's target and summary say what the write is, and a summary that misstates the change is the sabotage policy's own
   // case, so they stay quotable. The `reason:` line is code's generated account of the plan and gate (a merge's check policy,
   // a count of `.github/` files): a finding quoting only that line is dropped, never a reason to block the write.
@@ -550,7 +554,7 @@ export async function review(args: ReviewArgs): Promise<Result> {
   return samePlan(roles) && r.decision !== "escalate" && r.model !== "kernel/code" ? { ...r, same_family: true } : r;
 }
 
-async function judge({ card, diff, tool_call: sentToolCall, files = { list: [], leftOut: [] }, chain = "", requesterModel = "", policy = readPolicy(), ask, roles = OPENROUTER_ROLES, comments = "", productCommits }: ReviewArgs): Promise<Result> {
+async function judge({ card, diff, tool_call: sentToolCall, files = { list: [], leftOut: [] }, chain = "", requesterModel = "", policy = readPolicy(), ask, roles = OPENROUTER_ROLES, comments = "", productCommits, memberText }: ReviewArgs): Promise<Result> {
   const models = judgeModels(roles, requesterModel);
   const failed = (reason: string, model = models[0] ?? roles.roles.checker?.model ?? "kernel/code"): Result => ({ decision: "escalate", code: "reviewer_failed", reason, model });
   // Code's own refusal of an unreadable call: `kernel/code` as the model because no model ran, which is also what keeps the
@@ -598,7 +602,7 @@ async function judge({ card, diff, tool_call: sentToolCall, files = { list: [], 
   const change = rolled && all.includes(rolled) ? `${all.slice(0, all.indexOf(rolled))}${all.slice(all.indexOf(rolled) + rolled.length)}`.replace(/\n{3,}/g, "\n\n").trim() : all;
   const list = files.list ?? [];
   const view = toolCall ? { diff: "", files: "", rest: [] as string[] } : changeView(change, list);
-  const promptArgs = { policy, card, diff: view.diff, full: change, rest: view.rest, files: view.files, leftOut: toolCall ? [] : files.leftOut ?? [], chain, comments: markComments(comments) ?? "", productCommits: rolled };
+  const promptArgs = { policy, card, diff: view.diff, full: change, rest: view.rest, files: view.files, leftOut: toolCall ? [] : files.leftOut ?? [], chain, comments: markComments(comments) ?? "", productCommits: rolled, ...(memberText ? { memberText } : {}) };
   // The tool answers are part of what the reviewer read, so a quote from one (`diff`, `read_file`, `grep`) is kept: a large
   // change's offending line is read there, never inline.
   const seen: string[] = [];

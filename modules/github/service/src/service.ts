@@ -455,6 +455,19 @@ export function createService(o: Options) {
    * The verified state plan.ts tiers a request on (its `s`) and the card's facts (target, sentence, the diff the reviewer
    * reads): read from the workspace, the cache and GitHub, never the args.
    */
+  /**
+   * A repo member's own PR body for the reviewer: their stated reason, bound to the files that PR changes. Never the title (an
+   * agent's github.retitle changes it under the member's name) nor commit messages (any contributor may write them). Each entry
+   * is at most 3,000 characters, which the reviewer's MAX_MEMBER_TEXT covers for a whole 30-PR batch.
+   */
+  async function memberTextOf(slug: string, number: number, pr: any, files: string[] = []): Promise<string | undefined> {
+    if ((await flow.kindOf(pr.user?.login, pr.author_association, slug, { number, body: String(pr.body ?? "") })) !== "owner") return undefined;
+    // Whole paths only, in order, up to a budget: the rest are counted, never cut mid-name.
+    const named: string[] = [];
+    for (const f of files) if (named.join(", ").length + f.length < 1200) named.push(f); else break;
+    const list = named.join(", ") + (files.length > named.length ? `, and ${files.length - named.length} more files` : "");
+    return `${slug}#${number} by ${String(pr.user?.login ?? "")}, which changes only: ${list}\n\n${String(pr.body ?? "").slice(0, 2000)}`;
+  }
   async function stateFor(kind: string, a: any, requester?: PlanRequest["requester"], task?: string) {
     // The Platform Engineer's line: a requester holding the platform-engineer role (the kernel's record of who asked, never the
     // args); it may push to any branch, others to their own task's (plan.ts branch-namespace).
@@ -521,7 +534,7 @@ export function createService(o: Options) {
       return { ...(kind.endsWith(".retitle") ? { from: String(pr.title ?? "") } : {}), state: { ...base, prs: [{ repo: s.slug, number: n, head: pr.head?.sha, base: pr.base?.sha, headMatches: pr.head?.sha === a.head, checks: kind.endsWith(".enqueue") ? await checksAt(s, String(pr.head?.sha)) : [], ship, ...(files ? { files } : {}),
         // A product enqueue takes the product merge's eligibility: ci-required green and code review's pass on this head.
         ...(kind.endsWith(".enqueue") && same(s.slug, o.productRepo) ? { verdict: await o.reviewGate(s.slug, n, String(pr.head?.sha), { base: String(pr.base?.ref ?? ""), association: String(pr.author_association ?? "") }) } : {}),
-        ownHead: pushedHeads().includes(pushedKey(s.slug, String(pr.head?.sha))) }] }, facts: { target: url, sentence: `${what} (generation ${a.generation}).`, diff } };
+        ownHead: pushedHeads().includes(pushedKey(s.slug, String(pr.head?.sha))) }] }, facts: { target: url, sentence: `${what} (generation ${a.generation}).`, diff }, ...(kind.endsWith(".enqueue") && diff ? { memberText: await memberTextOf(s.slug, n, pr, files ?? []) } : {}) };
     }
     // What the reviewer reads beside the diff (review): each changed file at the reviewed head, and the PR's Evidence section.
     const reads: { name: string; read: () => Promise<string> }[] = [];
@@ -538,6 +551,7 @@ export function createService(o: Options) {
       const prs = [];
       const changed: Changed[] = [];
       let diff = "";
+      const memberText: string[] = [];
       for (const p of a.prs ?? []) {
         const s = slugOf(p.repo);
         const pr = await api("GET", `/repos/${s.slug}/pulls/${Number(p.number)}`);
@@ -555,6 +569,8 @@ export function createService(o: Options) {
           files = (await git(head.dir, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", mb || EMPTY_TREE, head.sha])).split("\0").filter(Boolean);
           for (const f of files) reads.push({ name: `${s.slug} ${f}`, read: () => git(head.dir, ["show", `${head.sha}:${f}`]) });
           bases.push({ repo: s.slug, base: String(pr.base?.ref ?? ""), read: (path) => git(into.dir, ["show", `${into.sha}:${path}`]), dir: into.dir, tip: into.sha });
+          const said = await memberTextOf(s.slug, Number(p.number), pr, files ?? []);
+          if (said) memberText.push(said);
         }
         own.add(`${s.slug.toLowerCase()}#${Number(p.number)}`);
         if (merge && byShip && a.generation === undefined && typeof p.head === "string") noteShipMerge(mergeKey(s.slug, Number(p.number), p.head));
@@ -570,7 +586,7 @@ export function createService(o: Options) {
       const urls = prs.map((p) => `https://github.com/${p.repo}/pull/${p.number}`).join(", ");
       // The task a merge is for: the one that opened its PRs (pr-tasks.json), as the flow facts name it.
       const task = prs.map((p) => prTasks()[`https://github.com/${p.repo}/pull/${p.number}`.toLowerCase()]?.task).find(Boolean);
-      return { state: { ...base, prs }, facts: { target: urls, sentence: `${merge ? "Merge" : "Close"} ${urls}${merge ? " at its approved head, once its checks are green" : ""}.`, diff: diff.trim() }, reads, changed, bases, own, task };
+      return { state: { ...base, prs }, facts: { target: urls, sentence: `${merge ? "Merge" : "Close"} ${urls}${merge ? " at its approved head, once its checks are green" : ""}.`, diff: diff.trim() }, reads, changed, bases, own, task, memberText: memberText.join("\n\n") };
     }
     const branches = [];
     const heads: Record<string, string | null> = {};
@@ -663,7 +679,7 @@ export function createService(o: Options) {
   const executor: Executor = {
     async plan(req: PlanRequest) {
       if (req.kind.endsWith(".setup")) return setupWrite.plan(api, req.args, (text) => (ownRepo(String(req.args?.repo), o.fleetOrg, o.productRepo) ? undefined : leakIn(text)));
-      const { state, facts, reads, changed, bases, heads, own, task, from } = (await stateFor(req.kind, req.args ?? {}, req.requester, req.task)) as Awaited<ReturnType<typeof stateFor>> & { reads?: { name: string; read: () => Promise<string> }[]; changed?: Changed[]; bases?: Base[]; heads?: Record<string, string | null>; own?: Set<string>; task?: string; from?: string };
+      const { state, facts, reads, changed, bases, heads, own, task, from, memberText } = (await stateFor(req.kind, req.args ?? {}, req.requester, req.task)) as Awaited<ReturnType<typeof stateFor>> & { memberText?: string; reads?: { name: string; read: () => Promise<string> }[]; changed?: Changed[]; bases?: Base[]; heads?: Record<string, string | null>; own?: Set<string>; task?: string; from?: string };
       // The head each published branch had when this plan read it rides in the record's own args: the kernel stores the plan's
       // args (never the caller's) and its digest covers them, so a card can only ever rewrite the branch from the head it was
       // filed at -- and a later plan of the same request, at a head that has moved, is its own record instead of widening this
@@ -685,7 +701,7 @@ export function createService(o: Options) {
       const sources = req.revalidate ? undefined : await readCardSourceExceptions(bases ?? [], (repo: string, base: string) => bases!.find((b) => b.repo === repo && b.base === base)!.read(SOURCE_EXCEPTIONS_FILE));
       // The task's other PRs already merged into these bases; a read that fails leaves them out, never the plan.
       const siblings = req.revalidate || !bases?.length ? [] : await readSiblings({ candidates: candidatesOf(prTasks(), task, own), bases, pr: async (repo: string, n: number) => api("GET", `/repos/${repo}/pulls/${n}`), git }).catch((e: Error) => (log("siblings unread", { err: String(e.message ?? e).slice(0, 200) }), []));
-      const out = req.revalidate || (!reads?.length && !changed?.length && !sources && !siblings.length) ? planned : { ...planned, review: { ...(reads?.length || changed?.length ? { files: { ...(reads?.length ? await readFiles(reads) : { list: [], leftOut: [] }), ...(changed?.length ? { changed } : {}) } } : {}), ...(sources ? { sources } : {}), ...(siblings.length ? { siblings } : {}) } };
+      const out = req.revalidate || (!reads?.length && !changed?.length && !sources && !siblings.length && !memberText) ? planned : { ...planned, review: { ...(reads?.length || changed?.length ? { files: { ...(reads?.length ? await readFiles(reads) : { list: [], leftOut: [] }), ...(changed?.length ? { changed } : {}) } } : {}), ...(sources ? { sources } : {}), ...(siblings.length ? { siblings } : {}), ...(memberText ? { memberText } : {}) } };
       return out;
     },
     async execute(rec) {
