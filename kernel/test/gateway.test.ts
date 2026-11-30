@@ -453,12 +453,12 @@ test("gateway: a stream that fails in-band is booked free as stream_error (OpenR
   rig.answers = [(res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: { model: "m", total_cost: 0.0042, native_tokens_prompt: 10_000, native_tokens_completion: 3 } }))];
   await rig.gw.trueUp();
   assert.deepEqual(rig.rows().map((x) => [x.status, x.cost_usd]), [["interrupted", 0.0042]]);
-  // Without a generation id it stays at what is known used, never $0 (the input was sent), still `unsettled` (a hold, not a bill, for the board).
+  // Without a generation id nothing can reconcile the cut, so the whole reservation stays (not what is known used), still `unsettled` (a hold, not a bill, for the board).
   rig.fresh();
   rig.answers = [streamed(sse([{ type: "response.output_text.delta", delta: "Hi" }]))];
   await rig.call();
   [row] = rig.rows();
-  assert.deepEqual([row.status, row.cost_usd > 0.01, row.cost_usd < known], ["unsettled", true, true]);
+  assert.deepEqual([row.status, row.cost_usd > 0.01, row.cost_usd > known], ["unsettled", true, true]);
   assert.doesNotMatch(JSON.stringify(rig.logged), /secret provider text/, "provider and model text stay out of the journal");
 });
 

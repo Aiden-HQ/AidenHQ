@@ -103,8 +103,8 @@ export function makeLane(d: LaneDeps) {
   };
 
   /** Posts on the chat task as the agent (once per key), then to Telegram when asked. Only a failed board post throws. */
-  async function send(agent: LaneAgent, key: string, text: string, telegram: boolean, answers?: string): Promise<void> {
-    await d.chat.reply(agent, key, text, answers);
+  async function send(agent: LaneAgent, key: string, text: string, telegram: boolean, answers?: string, firstFor?: string): Promise<void> {
+    await d.chat.reply(agent, key, text, answers, firstFor);
     if (telegram) await deliver(agent, text);
   }
 
@@ -206,9 +206,9 @@ export function makeLane(d: LaneDeps) {
       if (first) return;
       first = true;
       d.store.firstSent(turnId, now());
-      // The acknowledgement answers the owner's message too: the kernel's first-reply latency counts it as the reply, not the
-      // later final answer. `answered` is the owner comment this turn read (undefined on a wake, which has no owner message).
-      ackPost = send(agent, `${base}-ack`, ACK, telegram, answered).catch((e: Error) => d.log.warn({ agent: agent.key, err: e.message }, "lane ack not posted"));
+      // The acknowledgement ends the first-reply timing but is not the answer: it carries `firstFor`, never `answers`, so the board's
+      // `ask` keeps waiting for the real reply. `answered` is the owner comment this turn read (undefined on a wake).
+      ackPost = send(agent, `${base}-ack`, ACK, telegram, undefined, answered).catch((e: Error) => d.log.warn({ agent: agent.key, err: e.message }, "lane ack not posted"));
     }, agent.deadlineS * 1000);
     const abort = new AbortController();
     const limit = setTimeout(() => abort.abort(new Error("the turn took too long")), c ? CONTINUE_LIMIT_MS : TURN_LIMIT_MS);

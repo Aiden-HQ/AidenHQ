@@ -944,6 +944,23 @@ test("an apply SIGKILLed mid-compose is reverted to the last known good by the n
   assert.deepEqual([w.gens().at(-1).product, w.gens().at(-1).instance, w.gens().at(-1).health], [p2, i2, "good"]);
 });
 
+// The dead-apply recovery runs the same revert, and keeps errexit inside it too: a subshell on the left of `||` would skip a
+// ledger write that cannot land and read the interrupted revert as done.
+test("a ledger write that fails during a dead apply's recovery stops its revert instead of being skipped", async () => {
+  const w = world();
+  await killedMidCompose(w);
+  writeFileSync(w.d("ctrl/fail-mark-pending"), "");
+  writeFileSync(w.d("ctrl/bump-invocations"), "");
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  const g = w.gens();
+  assert.ok(g[2].recovered_at, `the dead generation is still marked recovered: ${JSON.stringify(g)}`);
+  const revert = g.find((x) => x.revert_of === 3);
+  assert.ok(revert, `the revert started its own line: ${JSON.stringify(g)}`);
+  assert.notEqual(revert.health, "good", `the revert is not recorded good: ${JSON.stringify(revert)}`);
+  assert.match(r.out, /ENOSPC/, "the failed write is what stopped it");
+});
+
 // A revert restarts the kernel on the code it returns to with the same closure test a normal apply uses, and takes its
 // health verdict after that: the revert's child can be a worker from before the marker (a downgrade, then a failed apply),
 // which restarts only by its old roots and so never replaced a kernel on a compiler-only move. A verdict that child took

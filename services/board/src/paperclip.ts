@@ -334,12 +334,12 @@ export class Paperclip {
    * The sub-tasks of `ids` and of theirs down `depth` levels, and the newest `comments` comments of every task found below
    * them, in one kernel read (kernel/src/cp.ts: one call for a page, not one per task). `children` has an entry for each task
    * whose sub-tasks were read; `comments` is oldest first. `signal` (a request's own) aborts the read when the browser leaves:
-   * it rides only the call that starts the read, never one that joins the kept promise (that caller's browser is still there).
+   * it rides the call that starts the kept read; a call that joins one still on its way runs its own read under its own `signal`, so one browser leaving never fails another's tree.
    */
   tree(ids: string[], depth = 1, comments = 0, signal?: AbortSignal): Promise<{ children: Map<string, Issue[]>; comments: Map<string, Comment[]>; truncated: boolean }> {
     // Kept briefly (the task drawer polls) and dropped by any write of the board's own, at its start and its end.
     this.forgetTrees(true);
-    return this.cached(`tree:${ids.join(",")}:${depth}:${comments}`, 5_000, () => this.readTree(ids, depth, comments, signal), () => this.readTree(ids, depth, comments));
+    return this.cached(`tree:${ids.join(",")}:${depth}:${comments}`, 5_000, () => this.readTree(ids, depth, comments, signal), () => this.readTree(ids, depth, comments, signal));
   }
 
   /** The kept trees go: a write was made or finished (also those past their time, which nothing else removes). */

@@ -394,12 +394,22 @@ jobs:
           fi
           changed=$(git diff --name-only "$base" "$HEAD_SHA")
           found=""
+          # A computer image's named build contexts (scripts/computers.ts COMPUTER_CONTEXTS) are part of its build: a dependency file
+          # under a context root selects that image's Dockerfile too. One "<Dockerfile> <dir>" line each, read from this commit.
+          ctx=$(node --input-type=module -e '
+            const { COMPUTER_CONTEXTS } = await import("./scripts/computers.ts");
+            for (const [image, dirs] of Object.entries(COMPUTER_CONTEXTS)) for (const dir of Object.values(dirs)) console.log(`services/computer/images/${image}/Dockerfile ${dir}`);
+          ') || exit 1
           while IFS= read -r -d '' df; do
             # A path with whitespace would split in DOCKERFILES, one starting with - could pass for an option: refuse both.
             case "$df" in *[[:space:]]*|-*) echo "::error::Dockerfile path $(printf '%q' "$df") has whitespace or starts with -"; exit 1 ;; esac
             d=$(dirname "$df"); prefix=""; [ "$d" = . ] || prefix="$d/"
+            roots=("$prefix")
+            while read -r cdf cdir; do if [ "$cdf" = "$df" ]; then roots+=("$cdir/"); fi; done <<< "$ctx"
             while IFS= read -r f; do
-              case "$f" in "$prefix"*) ;; *) continue ;; esac
+              hit=""
+              for r in "${roots[@]}"; do case "$f" in "$r"*) hit=1 ;; esac; done
+              if [ -z "$hit" ]; then continue; fi
               case "${f##*/}" in
                 [Dd]ockerfile*|[Cc]ontainerfile*|*.dockerfile|.dockerignore|package.json|bun.lock|bunfig.toml|package-lock.json|npm-shrinkwrap.json|yarn.lock|pnpm-lock.yaml|requirements*.txt|poetry.lock|Pipfile.lock|uv.lock|go.mod|go.sum|Cargo.lock|Gemfile.lock)
                   found="$found $df"; break ;;

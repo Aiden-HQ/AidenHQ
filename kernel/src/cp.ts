@@ -424,7 +424,7 @@ const BOARD_MAX_BODY = 16 * 1024 * 1024;
  * admin a write is for (none: the board's own timers and notices); it is logged with the write.
  */
 /** A batch read's limits: levels of children walked, tasks below the roots, comments kept per task, reads in flight. */
-const BATCH_DEPTH = 8, BATCH_TASKS = 400, BATCH_COMMENTS = 10, BATCH_PARALLEL = 8;
+const BATCH_DEPTH = 8, BATCH_TASKS = 400, BATCH_COMMENTS = 10, BATCH_DEEP = 100, BATCH_PARALLEL = 8;
 const BATCH_STATUS = "backlog,todo,in_progress,in_review,blocked,done,cancelled";
 /**
  * One deadline for the whole batch, not one per read: a supported tree (400 tasks, the control plane's six issue-list reads in
@@ -501,8 +501,14 @@ export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, obser
     const comments: Record<string, unknown[]> = {};
     if (keep && !gone.signal.aborted) {
       const below = [...seen].filter((t) => !roots.includes(t));
-      // The newest BATCH_COMMENTS are read, so deleted rows don't hide an older live comment; the newest `keep` live ones are kept.
-      const lists = await each(below, async (t) => (await read(`/api/issues/${encodeURIComponent(t)}/comments?order=desc&limit=${BATCH_COMMENTS}`).catch(() => [])) as { createdAt?: string; deletedAt?: unknown }[]);
+      // The newest BATCH_COMMENTS are read; when that page is full but holds fewer than `keep` live ones (deleted rows hide older live comments),
+      // the task's newest BATCH_DEEP are read instead, inside the batch's own budget. The newest `keep` live ones are kept.
+      type Row = { createdAt?: string; deletedAt?: unknown };
+      const page = async (t: string, limit: number) => (await read(`/api/issues/${encodeURIComponent(t)}/comments?order=desc&limit=${limit}`).catch(() => [])) as Row[];
+      const lists = await each(below, async (t) => {
+        const first = await page(t, BATCH_COMMENTS);
+        return first.length < BATCH_COMMENTS || first.filter((c) => !c.deletedAt).length >= (keep as number) || outOfTime() ? first : await page(t, BATCH_DEEP);
+      });
       if (gone.signal.aborted) return;
       if (lists.length < below.length) truncated = true;
       below.forEach((t, i) => { comments[t] = (lists[i] ?? []).filter((c) => !c.deletedAt).sort((x, y) => (y.createdAt ?? "").localeCompare(x.createdAt ?? "")).slice(0, keep as number).reverse(); });

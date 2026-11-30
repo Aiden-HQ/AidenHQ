@@ -1133,9 +1133,9 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     const settle = (status: string, u?: Usage, free = false, outChars?: number) => {
       live--;
       // No usage on a stream that began: what is known used (the input sent, the text streamed at 3 chars a token, rounded up),
-      // never past the reservation; a generation's record trues it up. Without a count (no stream tap) or a true-up (hidden
-      // output, such as a plan's reasoning, may have been billed) the reservation stays.
-      const known = outChars === undefined || !a.trueUp ? hold : Math.min(hold, inUsd + Math.ceil(outChars / 3) * price.out / 1e6);
+      // never past the reservation; a generation's record trues it up. Without a count (no stream tap), a true-up (hidden
+      // output, such as a plan's reasoning, may have been billed) or a generation id (nothing reconciles the cut) the reservation stays.
+      const known = outChars === undefined || !a.trueUp || !gen ? hold : Math.min(hold, inUsd + Math.ceil(outChars / 3) * price.out / 1e6);
       const billed = u ? (u.costUsd ?? (u.input * price.in + u.cached * price.cached_in + u.output * price.out) / 1e6) : free ? 0 : up && !up.ok ? inUsd : known;
       const row = [new Date(now()).toISOString(), String(u?.model || body.model).slice(0, 120), u?.input ?? 0, u?.cached ?? 0, u?.output ?? 0, billed, now() - t0, !u && !free && up?.ok ? "unsettled" : status, gen || null, id];
       try { q.settle.run(u?.key ?? id, ...row); } catch { q.settle.run(id, ...row); } // a generation id already used keeps the reservation's key
