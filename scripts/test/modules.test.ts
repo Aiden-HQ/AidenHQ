@@ -177,7 +177,7 @@ test("H4: a module can't take another's network or service name (a link network'
     writeFileSync(join(dir, "modules/marketplace.json"), JSON.stringify(m));
   };
   const img = `image: "example.com/acme/x:1@sha256:${"b".repeat(64)}"`;
-  writeFileSync(join(dir, "modules/a/module.yaml"), readFileSync(join(dir, "modules/a/module.yaml"), "utf8").replace("      data: [\"a:/data\"]", "      data: [\"a:/data\"]\n      egress: true"));
+  writeFileSync(join(dir, "modules/a/module.yaml"), readFileSync(join(dir, "modules/a/module.yaml"), "utf8").replace("      data: [ \"a:/data\" ]", "      data: [ \"a:/data\" ]\n      egress: true"));
   add("a-egress", `services:\n  run:\n    srv: { ${img} }\n`);
   assert.throws(() => compile(dir, finst(["a", "a-egress"])), /module a-egress: its network aidenhq-mod-a-egress is already a's/);
   add("glean-board", ""); // an empty module named like another's link network
@@ -383,6 +383,10 @@ test("destructive tools: `write` never grants them, a list must name them; compi
   assert.deepEqual(agents.wd.enabled_tools.wconn, ["w_get", "w_delete"]);
   assert.throws(() => compile(mods, finst(["sloppy"])), /deleteIssue looks destructive/);
 });
+test("a connection's events: reconcile is its own module service's URL; filter may list data keys", () => {
+  assert.equal(compile(mods, finst(["evok"])).paperclip.mcp_servers.econn.events.reconcile, "http://e-mcp:1/reconcile");
+  assert.throws(() => compile(mods, finst(["evbad"])), /events\.reconcile must be one of evbad's own services/);
+});
 test("enumeration (spec §9): every shipped write or destructive tool maps to a kind or to conn.tool, each tool to at most one kind", () => {
   const product = join(here, "../..");
   const kinds = {};
@@ -535,20 +539,28 @@ test("code review: every watched repo asks its verdict; the kernel skips the AI 
   assert.throws(() => codeReviewGated({ repos: [{ repo: "acme/app", by_tier: { standard: { on_open: [c()], on_push: [c(true)] } } }] }), /needs a mandatory on_open one/);
 });
 
-test("subscribes: compiled from settings into the kernel's module table, kinds checked, * only for product modules", () => {
-  const gh = { connections: { github: { events: { kinds: ["pull_request.opened", "push"] } } } };
+test("subscribes: one selector, compiled from settings into the kernel's module table; * resolves to what the module's agents may read", () => {
+  const gh = { connections: { github: { events: { kinds: ["pull_request.opened", "push"], filter: ["kind", "author"], reads: ["r"] } } } };
   const settings = { code_review: { repos: [{ repo: "Org/A" }, { repo: "org/b" }] }, maintainer_repos: ["org/c", { repo: "Org/D" }] };
-  const t = kernelModuleTable({ github: gh, cr: { subscribes: { github: { kinds: ["pull_request.opened"], resources: { setting: "code_review", path: "repos[].repo" } } } }, mt: { subscribes: { github: { kinds: ["push"], resources: { setting: "maintainer_repos", path: "[].repo" } } } }, ship: { subscribes: { github: { kinds: ["push"], resources: "*" } } } }, settings, new Set(["ship"]));
-  assert.deepEqual(t.cr.subscribes, { github: { kinds: ["pull_request.opened"], resources: ["org/a", "org/b"] } });
-  assert.deepEqual(t.mt.subscribes, { github: { kinds: ["push"], resources: ["org/c", "org/d"] } });
-  assert.deepEqual(t.ship.subscribes, { github: { kinds: ["push"], resources: "*" } });
-  assert.throws(() => kernelModuleTable({ github: gh, x: { subscribes: { github: { kinds: ["push"], resources: "*" } } } }, {}), /product modules/);
-  assert.throws(() => kernelModuleTable({ github: gh, x: { subscribes: { github: { kinds: ["status"], resources: [] } } } }, {}), /isn't one of github's events.kinds/);
-  assert.throws(() => kernelModuleTable({ github: gh, x: { subscribes: { github: { kinds: ["push"], resources: ["org/a"] } } } }, {}), /"\*" or \{ setting, path \}/);
+  const t = kernelModuleTable({ github: gh, cr: { subscribes: { github: { kind: ["pull_request.opened"], resource: { setting: "code_review", path: "repos[].repo" } } } }, mt: { subscribes: { github: { kind: "push", resource: { setting: "maintainer_repos", path: "[].repo" } } } }, ship: { subscribes: { github: { kind: ["push"], resource: "*", author: "bob" } } } }, settings);
+  assert.deepEqual(t.cr.subscribes, { github: { connection: "github", resource: ["org/a", "org/b"], kind: ["pull_request.opened"] } });
+  assert.deepEqual(t.mt.subscribes, { github: { connection: "github", resource: ["org/c", "org/d"], kind: ["push"] } });
+  assert.deepEqual(t.ship.subscribes, { github: { connection: "github", resource: "*", kind: ["push"], author: ["bob"] } });
+  assert.throws(() => kernelModuleTable({ github: gh, x: { subscribes: { github: { kind: ["status"], resource: [] } } } }, {}), /isn't one of its connection's events.kinds/);
+  assert.throws(() => kernelModuleTable({ github: gh, x: { subscribes: { github: { kinds: ["push"], resource: "*" } } } }, {}), /kinds isn't a selector key/);
+  assert.throws(() => kernelModuleTable({ github: gh, x: { subscribes: { github: { kind: ["push"], resource: { path: "x" } } } } }, {}), /resource is "\*", a name/);
+  assert.throws(() => kernelModuleTable({ github: gh, x: { subscribes: { github: { resource: "*", bot: true } } } }, {}), /bot isn't a filter key/);
   // `github?`: dropped while no enabled module's connection declares events; with GitHub in, it is kept.
-  const opt = { optional: { subscribes: { "github?": { kinds: ["push"], resources: "*" } } } };
-  assert.equal(kernelModuleTable(opt, {}, new Set(["optional"])).optional?.subscribes, undefined);
-  assert.deepEqual(kernelModuleTable({ github: gh, ...opt }, {}, new Set(["optional"])).optional.subscribes, { github: { kinds: ["push"], resources: "*" } });
+  const opt = { optional: { subscribes: { "github?": { kind: ["push"], resource: "*" } } } };
+  assert.equal(kernelModuleTable(opt, {}).optional?.subscribes, undefined);
+  assert.deepEqual(kernelModuleTable({ github: gh, ...opt }, {}).optional.subscribes, { github: { connection: "github", resource: "*", kind: ["push"] } });
+  // `*`: the event connections one of the module's own agents holds a reads tool of, never the module's own.
+  const paperclip = {
+    mcp_servers: { github: { events: { reads: ["r"] } }, slack: { events: { reads: ["s"] } }, mine: { events: { reads: ["m"] } } },
+    agents: { a: { module: "w", enabled_tools: { github: ["r"], slack: ["x"], mine: ["m"] } }, b: { module: "other", enabled_tools: { slack: ["s"] } } },
+  };
+  const star = kernelModuleTable({ w: { connections: { mine: {} }, subscribes: { "*": { resource: "*", kind: "message" } } } }, {}, paperclip).w.subscribes;
+  assert.deepEqual(star, { "*": { connection: "*", resource: "*", kind: ["message"], connections: ["github"] } });
 });
 
 test("a chat lane tool of an optional connection (`slack?.tool`) is kept while it is granted and dropped while it is off", () => {

@@ -5,13 +5,13 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { kernelClient } from "./aidenhq-sdk/kernel-client.ts";
+import { kernelClient } from "@aidenhq/sdk/kernel-client";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { alertIncidents, firing, parseAlerts, receiveAlerts } from "./alerts.ts";
 import { coachReads } from "./coach.ts";
 import { checks, detectorState, gateActivity, ownerRecheck, QUIET_MS, snoozeFollowup, staleFollowups, stewardOn, tick, type Kv } from "./detector.ts";
 import { createMcp, fleetTools } from "./mcp.ts";
-import { ownerDay, ownerZone } from "./aidenhq-sdk/owner-day.ts";
+import { ownerDay, ownerZone } from "@aidenhq/sdk/owner-day";
 import { isModule } from "./module-caller.ts";
 import { createStewardServer } from "./server.ts";
 

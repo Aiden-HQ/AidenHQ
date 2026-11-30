@@ -2,7 +2,7 @@
 // `maintainer_config` reads each maintained repo's settings, `maintainer_configure` proposes one change.
 // The change is the owner's own call: it comes back as a typed settings change for the board to show and file on his Save
 // (structuredContent._aidenhq.settings_change), the same as ship's. Nothing is filed here.
-import { ACTIONS, addListed, INACTIVE_GRACE_DAYS, TRIAGE, TRUST_ROLES, parseRepos } from "./aidenhq-sdk/maintained-repos.ts";
+import { ACTIONS, addListed, INACTIVE_GRACE_DAYS, TRIAGE, TRUST_ROLES, parseRepos } from "@aidenhq/sdk/maintained-repos";
 import type { Tool } from "./mcp.ts";
 
 type Dict = Record<string, unknown>;

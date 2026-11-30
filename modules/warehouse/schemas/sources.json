@@ -5,7 +5,7 @@
   "required": ["schema", "writer"],
   "properties": {
     "schema": { "type": "string", "pattern": "^src_(?!meta$)[a-z][a-z0-9_]{0,30}$", "description": "the source's own schema, written by this module alone (src_meta is the warehouse's)" },
-    "writer": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,40}$", "description": "the module's own service (services.run) that writes it" },
+    "writer": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,40}$", "description": "the module's own service (services.run) that writes it; a module from before warehouse sources named their writer needs a version that does (update its pin), and declares no warehouse_src_* secret of its own" },
     "extensions": { "enum": [true], "description": "the writer uses the warehouse's extensions (pgvector, in schema public)" },
     "about": { "type": "string", "minLength": 1, "maxLength": 400, "description": "its views for warehouse_query's description, e.g. src_x.items / changes (with views)" },
     "identity": { "enum": ["users"], "description": "<schema>.users (user_id, email, display_name, handle, is_bot) feeds the cross-source people links" },

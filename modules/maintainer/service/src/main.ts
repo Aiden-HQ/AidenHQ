@@ -4,10 +4,10 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { createServer } from "node:http";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
-import { factEmitter, kernelClient } from "./aidenhq-sdk/kernel-client.ts";
+import { factEmitter, kernelClient } from "@aidenhq/sdk/kernel-client";
 import { configTools } from "./config-tool.ts";
 import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
-import { parseRepos } from "./aidenhq-sdk/maintained-repos.ts";
+import { parseRepos } from "@aidenhq/sdk/maintained-repos";
 import { maintainerFeed, maintainerReads, maintainerTriageWake, maintainerWake, startMaintainer } from "./watcher.ts";
 
 const stateFile = process.env.MAINTAINER_STATE_FILE ?? "/data/state.json";

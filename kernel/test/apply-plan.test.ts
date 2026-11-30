@@ -20,14 +20,14 @@ const codehost = { kind: "module", module: "github", roles: ["kernel.tasks", "ke
 const NEW_AUTHORITY = { modules: { acme: { base: { name: "acme" }, head: { name: "acme", privileged: ["git-credential"] }, codeChanged: false } }, marketplaces: [] };
 
 /** One kernel: records, the planner over a fake code host and product git, the executor over a fake host that counts. */
-function kernel({ modules = { modules: {}, marketplaces: [] }, reviewer = "approve", texts = { base: yaml(OLD), head: yaml(NEW) }, files = ["instance.yaml"], verifyRelease = async () => null, autonomy = "full", preflight = undefined } = {}) {
+function kernel({ modules = { modules: {}, marketplaces: [] }, reviewer = "approve", texts = { base: yaml(OLD), head: yaml(NEW) }, files = ["instance.yaml"], verifyRelease = async () => null, autonomy = "full", preflight = undefined, log = async () => "bbbbbbb feat: something (#1)", productRepo = undefined, product = "acme/aidenhq" } = {}) {
   const h = { reads: 0, lands: [], launches: [], gens: [] };
   // The commit as the code host reads it, at plan and again at the land.
   const commit = () => ({ base: "e".repeat(40), files, texts: { base: { "instance.yaml": texts.base }, head: { "instance.yaml": texts.head } }, diff: files.length ? `-product: ${OLD}\n+product: ${NEW}\n` : "" });
   const planner = createApplyPlanner({
     instanceRepo: () => "acme/aidenhq-instance",
     read: async (s) => (h.reads++, h.read = s, commit()),
-    product: { onMain: async () => true, isAncestor: async (a, b) => a === OLD && b === NEW, log: async () => "bbbbbbb feat: something (#1)" },
+    productRepo, product: { onMain: async () => true, isAncestor: async (a, b) => a === OLD && b === NEW, log },
     modules: () => modules, verifyRelease, ...(preflight ? { preflight } : {}),
   });
   const records = openRecords(join(mkdtempSync(join(tmpdir(), "apply-plan-")), "kernel.db"));
@@ -41,7 +41,7 @@ function kernel({ modules = { modules: {}, marketplaces: [] }, reviewer = "appro
   // kernel.apply is the kernel's own kind, planned and executed here.
   const writes = createWrites({
     records, registry: () => ({ "kernel.apply": KERNEL_KINDS["kernel.apply"] }), connections: () => ({}), secret: () => "", resolver: {},
-    repos: () => ({ product: "acme/aidenhq", instance: "acme/aidenhq-instance" }),
+    repos: () => ({ product, instance: "acme/aidenhq-instance" }),
     reviews: { request: async () => ({ decision: reviewer, reason: "read it", model: "~acme/reviewer" }) },
     onTask: { open: async () => true, notify: async () => {} }, replay: async () => ({ ok: false, text: "" }),
     native: { "kernel.apply": applies.execute }, planners: { "kernel.apply": planner }, resume: ["kernel.apply"], autonomy: () => autonomy,
@@ -69,6 +69,39 @@ test("a release bump files kernel.apply, planned from the code host's read: the 
   const other = createWrites({ records: k.records, registry: () => ({ "github.merge": merge, "kernel.apply": KERNEL_KINDS["kernel.apply"] }), connections: () => ({}), secret: () => "", resolver: {}, onTask: { open: async () => true, notify: async () => {} }, replay: async () => ({}) });
   await assert.rejects(other.request({ kind: "module", module: "acme", roles: ["github.merge"], tools: {} }, { kind: "github.merge", args: {}, task: "TASK-1" }), /no grant on github.merge/);
   await assert.rejects(other.request({ ...codehost, roles: ["kernel.apply"] }, { kind: "kernel.apply", args: BUMP, task: "TASK-1" }), /no write kind kernel.apply/, "no planner: not filed");
+});
+
+test("a pin move of thousands of commits plans under DETAILS_MAX: the roll-up caps, says how many more, links the compare, and stays byte-identical for the reviewer", async () => {
+  // 2,000 subjects, ~50 characters each: ~100k characters, more than the 80k cap the raw log would blow (issue #2271).
+  const lines = Array.from({ length: 2_000 }, (_, i) => `bbbbbbb feat: product change number ${i} with a subject that fills a line`);
+  const k = kernel({ log: async () => lines.join("\n"), productRepo: "Aiden-HQ/AidenHQ" });
+  const r = await k.writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });
+  assert.ok(r.card.details.length <= 80_000, `${r.card.details.length} characters`);
+  const rollup = r.context?.productCommits;
+  assert.equal(typeof rollup, "string");
+  assert.equal(r.card.details.split(rollup).length, 2, "the card's copy is the same text the reviewer removes");
+  const body = rollup.slice(rollup.indexOf("adding these commits:\n") + "adding these commits:\n".length, -"\nPRODUCT_COMMITS>>>".length).split("\n");
+  assert.equal(body.slice(0, 60).length, 60);
+  assert.match(body[0], /product change number 0 /);
+  assert.equal(body[60], "...and 1940 more (2000 commits in all; compare https://github.com/Aiden-HQ/AidenHQ/compare/" + OLD + "..." + NEW + ")");
+});
+
+test("a rollback's compare link points the way its log reads (to...from), so it shows the commits it removes", async () => {
+  const lines = Array.from({ length: 100 }, (_, i) => `bbbbbbb feat: change ${i}`);
+  // A rollback: from contains to, and the log is to..from.
+  const k = kernel({ log: async () => lines.join("\n"), productRepo: "Aiden-HQ/AidenHQ", texts: { base: yaml(NEW), head: yaml(OLD) } });
+  const r = await k.writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });
+  assert.match(r.context.productCommits, new RegExp(`compare https://github\\.com/Aiden-HQ/AidenHQ/compare/${OLD}\\.\\.\\.${NEW}`));
+});
+
+test("only a full-sha pair of pins with a plain product repo gets a compare link: anything else is left out", async () => {
+  const lines = Array.from({ length: 100 }, (_, i) => `bbbbbbb feat: change ${i}`);
+  const rollup = async (o) => (await kernel({ log: async () => lines.join("\n"), ...o }).writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" })).context.productCommits;
+  // No product repo known: capped, but no link.
+  assert.doesNotMatch(await rollup({}), /compare/);
+  // A pin from the instance config that is not a full sha never reaches the card's URL.
+  const odd = { base: yaml("a".repeat(39) + "z"), head: yaml(NEW) };
+  assert.doesNotMatch(await rollup({ productRepo: "Aiden-HQ/AidenHQ", texts: odd }), /compare|zzzz/);
 });
 
 test("a job's kernel.apply is read from, and names, the job's own workspace", async () => {

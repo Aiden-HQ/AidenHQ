@@ -67,11 +67,21 @@ export interface RecurringRow {
   next?: string;
 }
 
-/** What wakes an event routine: its connection's events (resource) that match the filter. */
-export interface Wakes {
+/** An event selector as compile wrote it (kernel/sdk/src/selector.ts): the events a routine reads from the kernel's log. */
+export interface Selector {
   connection: string;
-  resource?: string;
-  filter?: Record<string, unknown>;
+  resource: string[] | "*";
+  kind?: string[];
+  author?: string[];
+  label?: string[];
+  contains?: string[];
+  bot?: boolean;
+  data?: Record<string, unknown>;
+}
+/** What an event routine reads, and whether a run starts as events arrive (live) or on its schedule. */
+export interface Wakes {
+  selector: Selector;
+  live: boolean;
 }
 interface CompiledRoutine {
   title?: string;
@@ -80,7 +90,8 @@ interface CompiledRoutine {
   model?: string;
   status?: string;
   webhook?: boolean;
-  event?: Wakes;
+  event?: Selector;
+  live?: boolean;
   /** Run once when its teammate is set up (the board's teammate setup), never scheduled. */
   trial?: boolean;
 }

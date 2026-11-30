@@ -2,11 +2,11 @@
 // files with design_evidence_put (at most 8 MB per call, a recording in a call of its own) and `ui-review get` saves a run's
 // files from design_image, in parts of PART bytes (a pass restores the previous pass's coverage queue; the kernel's proxy answers
 // at most 1 MB of text). Both call the design connection as the job, through
-// the box's one MCP client (tools-client.ts: the kernel's proxy decides each call by the job's grants).
+// the box's one MCP client (@aidenhq/sdk/tools-client: the kernel's proxy decides each call by the job's grants).
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
-import { call } from "./tools-client.ts";
+import { call } from "@aidenhq/sdk/tools-client";
 
 /** design_evidence_put's limit per call, and the names the store takes. */
 export const PUT_MAX = 8 * 1024 * 1024;

@@ -59,7 +59,7 @@ it("summary uses role:default over responses", async () => {
 
 it("src_docs: a model 400 naming a shared request field is retried, not stamped as the document's; one naming its input is stamped", async () => {
   const { summariseDocs } = await import("../src/sources.js");
-  const { ModelError } = await import("../src/aidenhq-sdk/responses.js");
+  const { ModelError } = await import("@aidenhq/sdk/responses");
   const due = [{ doc_id: "1", title: "Shared", revision: "5" }, { doc_id: "2", title: "Ours", revision: "6" }, { doc_id: "3", title: "Fine", revision: "7" }];
   const { store, writes } = fakeStore(due);
   const drive = { changedFiles: async () => ({ files: [] }), readFile: async () => ({ text: "text", truncated: false }) };

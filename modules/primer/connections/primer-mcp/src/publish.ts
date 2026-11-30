@@ -8,7 +8,7 @@
 // only the runner mints). An agent's word for it never counts. `by` (task, agent) is set here from the requester, never read
 // from the request. Revising its own document is Tier 1: the AI reviewer decides.
 import { createHash } from "node:crypto";
-import type { Executor } from "./aidenhq-sdk/executor.js";
+import type { Executor } from "@aidenhq/sdk/executor";
 import { fileLedger, type Ledger } from "./ledger.js";
 import { fileOwners, type Owner, type Owners } from "./owners.js";
 import { titleOf, type Call } from "./lookup.js";

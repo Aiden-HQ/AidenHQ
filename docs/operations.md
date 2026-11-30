@@ -167,7 +167,7 @@ It is idempotent. The Engineer runs it for you after you approve a change.
 - The Maintainer (the maintainer module's `maintainer-watcher` service, `modules/maintainer/service/src/watcher.ts`): it has no GitHub
   timer. The github module's change feed posts each issue event to the kernel, and every few seconds the watcher reads the kernel's
   log of the `issues.opened`, `issues.labeled`, `issues.closed` and `github.resync` events on the repos in the github setting
-  `maintainer_repos` (the module's `subscribes:`; `GET /v1/events/log` with its own committed cursor) and files one task for the Maintainer
+  `maintainer_repos` (the module's `subscribes:` selector; `GET /v1/events/log` with its own committed cursor, `more` says it has not caught up) and files one task for the Maintainer
   per trusted issue (`POST /v1/tasks`, source `maintainer-issue:<repo>#<number>`: the same issue is never two tasks; the text names the
   repo and number only, never the issue's title). An event naming the repo's fix label (or `agent-build`) costs one trust read of that
   issue through github-mcp (`/internal/maintainer/issue`), whose verdict, never the event's actor, decides; a label from anyone else is
@@ -241,6 +241,7 @@ reported as unknown, never as "nothing cached".
 built from a backup with `ops/setup.sh --restore`. Off-host, nightly: [operations/migrate-host.md](operations/migrate-host.md#10-backups-off-host).
 
 Moving a running instance to another host (drain, cold copy, tailnet names, rollback): [operations/migrate-host.md](operations/migrate-host.md).
+Checking a local module with code end to end (fresh install, Engineer apply, upgrade, rollback): [operations/local-module-check.md](operations/local-module-check.md).
 
 ## Task workspaces and disk
 
@@ -323,7 +324,9 @@ This calls the running apps-mcp, so its per-app lock applies.
 
 A deploy records one of four outcomes: `healthy`, `rolled_back` (it ran but failed health or a check, and the previous good
 commit is running again), `failed`, and `build_failed` (its `compose up` itself failed: a build error or a broken host, so
-nothing of it ever ran). A `build_failed` deploy with no good deploy behind it reads as `failed` in `app_status`. The
+nothing of it ever ran; for a local module's app, also its build in the build box failing on the commit's own context,
+Dockerfile or build, before anything starts and with the running revision untouched. The kernel not answering, a lost box
+or a busy one records nothing and the next poll tries again without spending an attempt). A `build_failed` deploy with no good deploy behind it reads as `failed` in `app_status`. The
 auto-deploy loop treats a commit as done once any attempt at it ends in something other than `build_failed`, and retries
 a `build_failed` commit on each poll up to three attempts: an environment fault that is fixed lets the same commit deploy
 by `auto-deploy` a little later, while an app-side failure is still never retried.

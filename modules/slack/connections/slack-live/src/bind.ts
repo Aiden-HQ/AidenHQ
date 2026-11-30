@@ -5,7 +5,7 @@
 // a kernel record, so every change is on the record) after checking the Slack user id against the paired owner, and the
 // executor checks it again. The table lives in this module's store; the kernel never reads it.
 import { randomBytes } from "node:crypto";
-import type { Executor } from "./aidenhq-sdk/executor.js";
+import type { Executor } from "@aidenhq/sdk/executor";
 import { fence } from "@aidenhq/sdk/fence";
 import { clearMemory, channelMemoryOf } from "./memory.js";
 import type { Store } from "./store.js";

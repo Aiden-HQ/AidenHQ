@@ -7,7 +7,7 @@ run as one long-lived job in the always-on computer with a real harness (opencod
 and is woken by the kernel's wake notices: a comment on its task, a timed wait, or a watched event.
 
 The module's service holds the event watches. A session arms one with `watch_arm` (the first slice: a pull request closing or
-merging on a repo the code host manages); the service reads the kernel's event log with a committed cursor and posts a wake notice
+merging on a repo the code host manages); the service reads the kernel's event log page by page (until `more` is false) with a committed cursor and posts a wake notice
 on the task when the event arrives. A watch is checked against the live state when it is armed and when the service starts, so an
 event that happened before the watch existed, or while the service was down, still fires. A notice posted twice (a resent event, a
 restart before the cursor committed) lands once: its id is derived from the watch and the event. A finished or cancelled task's

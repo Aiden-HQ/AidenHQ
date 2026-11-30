@@ -38,15 +38,21 @@ function rig(extra: Record<string, unknown> = {}) {
   };
   const sent: any[] = [];
   let kernelUp = true;
-  const kernel = {
-    call: async () => ({ resources: [] }),
-    raw: async (_m: string, _p: string, b: any) => { if (!kernelUp) return { status: 503, json: {} }; sent.push(b); return { status: 200, json: { accepted: true } }; },
+  const kernel = { call: async () => ({ resources: [] }) };
+  const scopes: string[][] = [];
+  const events = {
+    post: async ({ events: batch }: { events: any[] }) => {
+      if (!kernelUp) return { status: 503, retryAfterS: 5 };
+      sent.push(...batch);
+      return { status: 200, json: { results: batch.map((e) => ({ id: e.id, seq: sent.length })) } };
+    },
+    scope: async (r: string[] | "*") => (scopes.push(r as string[]), true),
   };
   const dir = mkdtempSync(join(tmpdir(), "feed-"));
   const seen: any[] = [];
   let connected = true;
-  const feed = createFeed({ gh: gh as any, cacheDir: dir, kernel, managed: async () => { if (!connected) throw new Error("GitHub isn't connected"); return [R]; }, kindOf: async () => "owner", member: async (_w: string, a: string) => a === "OWNER" || a === "MEMBER", hooks: [(e) => void seen.push(e)], now: () => t, ...extra });
-  return { feed, world, calls, sent, seen, dir, connect: (c: boolean) => void (connected = c), tick: (ms: number) => void (t += ms), kernel: (up: boolean) => void (kernelUp = up), at: () => new Date(t).toISOString() };
+  const feed = createFeed({ gh: gh as any, cacheDir: dir, kernel, events, managed: async () => { if (!connected) throw new Error("GitHub isn't connected"); return [R]; }, kindOf: async () => "owner", member: async (_w: string, a: string) => a === "OWNER" || a === "MEMBER", hooks: [(e) => void seen.push(e)], now: () => t, ...extra });
+  return { feed, world, calls, sent, scopes, seen, dir, connect: (c: boolean) => void (connected = c), tick: (ms: number) => void (t += ms), kernel: (up: boolean) => void (kernelUp = up), at: () => new Date(t).toISOString() };
 }
 
 test("baseline, changes as typed events, 304s when quiet, and an outbox that waits for the kernel", async () => {
@@ -54,6 +60,9 @@ test("baseline, changes as typed events, 304s when quiet, and an outbox that wai
   await r.feed.pass(R);
   await r.feed.send();
   assert.deepEqual(r.sent.map((e) => e.kind), ["github.resync"], "a baseline announces only a resync");
+  assert.equal(r.sent[0].connection, "github");
+  await r.feed.watch();
+  assert.deepEqual(r.scopes, [[R.toLowerCase()]], "the watched repos are the source's scope");
 
   // A push to PR 1, a new PR 2 whose head already has a finished check, and a comment.
   r.tick(30_000);
@@ -92,6 +101,10 @@ test("baseline, changes as typed events, 304s when quiet, and an outbox that wai
   assert.equal(r.sent.length, 0);
   assert.equal(JSON.parse(readFileSync(join(r.dir, "feed.json"), "utf8")).outbox[0].kind, "pull_request.closed");
   r.kernel(true);
+  // The kernel asked for 5 s: a send before then sends nothing, one after it goes.
+  await r.feed.send();
+  assert.equal(r.sent.length, 0);
+  r.tick(5_000);
   await r.feed.send();
   assert.deepEqual(r.sent.map((e) => [e.kind, e.data.merged, e.data.merge_sha]), [["pull_request.closed", true, T]]);
   assert.equal(r.feed.tip(R)?.tip, T);

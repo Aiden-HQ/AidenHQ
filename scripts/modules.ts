@@ -11,7 +11,8 @@ import { validate } from "../kernel/src/writes.ts";
 import { AUTH_PORT, checkPorts, edgeConfig, GATE_PORT, TEST_LISTENER_PORT } from "./edge.ts";
 import { urlSettingProblem } from "../services/shared/url-setting.ts";
 import { numberProblem } from "../services/shared/number-setting.ts";
-import { isRefusal, MIN_GAP_MINUTES, minGapOf, parseSchedule, refusalText } from "../services/shared/schedule.ts";
+import { isRefusal, MIN_GAP_MINUTES, maxGapMinutes, minGapOf, parseSchedule, refusalText } from "../services/shared/schedule.ts";
+import { SELECTOR_KEYS, type Selector } from "../kernel/sdk/src/selector.ts";
 import { teammateNameProblem } from "../services/shared/teammate-name.ts";
 import { faceKitProblem, type FaceKit } from "../services/shared/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";
@@ -50,18 +51,12 @@ const KERNEL_DEFAULTS = kernelJson("defaults.json");
 /** The check jobs' own computers (code review, CI checks), apart from agent jobs' `computers_max`: a check's box mostly waits on model calls. A constant, not a setting. */
 export const CHECK_COMPUTERS_MAX = 32;
 const SETTING = /\$\{settings\.([A-Za-z0-9_]+)\}/g;
-// Local modules (the instance repo's modules/<name>/: module.yaml, agents/<key>/AGENTS.md, skills/): the owner's and the
-// agents' own. A closed allowlist of manifest keys (no roles, services, connections, apps or privileged), the fields one of
-// their agents may set (identity included: a local AGENTS.md has no frontmatter), and the fields one of their routines may set.
-export const LOCAL_MODULE_KEYS = ["name", "description", "agents", "routines", "kind", "needs", "uses", "web_search", "group", "sample", "services"];
 /** Team's own pages under #/team/ (the board's parseRoute): no teammate takes one of these keys. */
 const TEAM_PAGES = new Set(["hire", "agents", "modules", "m"]);
-const LOCAL_AGENT_FIELDS = ["name", "description", "reports_to", "model", "reasoning_effort", "timeout_sec", "connections", "max_parallel", "image", "heartbeat", "web_search", "graded", "department", "chat", "skills", "profile", "teammate"];
 // A local agent's fast chat lane (`chat:`, the chat-lane module): its chats answered in seconds by a light model
 // loop with a few of its granted tools, instead of Paperclip runs. The default model is the active provider's chat pick.
 const CHAT_FIELDS = ["model", "reasoning", "tools", "deadline_s", "telegram"];
 export const CHAT_DEFAULTS = { model: "role:chat", reasoning: "low", deadline_s: 8, telegram: false };
-const LOCAL_ROUTINE_FIELDS = ["title", "description", "concurrency", "schedules", "agent", "model", "event"];
 // A tool whose name says it deletes (Jira's camelCase too) must be tagged `destructive`, never plain write or read: the
 // `write` shorthand never grants a destructive tool; an agent gets one only by naming it.
 export const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
@@ -76,37 +71,90 @@ const readYaml = (path: string) => YAML.parse(readFileSync(path, "utf8")) ?? {};
 const fail = (msg: string): never => { throw new Error(msg); };
 
 /**
- * An event routine (`event: { connection, resource, filter }`): fired by the kernel's event router, so never a webhook, always
- * `always_enqueue` (each sealed batch is its own run) and told to read its batch. Its filter is non-empty and keyed only by what
- * the connection declares; its agent holds one of the connection's `reads` tools; `*` as the resource is a product module's.
+ * The one YAML selector (kernel/sdk/src/selector.ts) a routine's `event:` and a module's `subscribes:` entry both write: `resource`
+ * ("*", a name, a list, or `{ setting, path }` resolved here so a reader can't widen the owner's settings at run time: `path` walks
+ * the setting, `repos[].repo` is each entry's `repo`, a plain string entry stands for itself), `kind`, `author`, `label`, `contains`
+ * (a value or a list; always a list when compiled), `bot`, `data` (flat equality) and `history`. Resources are lower case. Each key
+ * a connection `events` declares: its `kinds` bound `kind`, its `filter` the keys a reader may select on (`data.<key>` for a data key).
  */
-const EVENT_FILTER_KEYS = ["kind", "author", "label", "contains", "bot"];
-const EVENT_SUFFIX = "New events: batch {{batch}} ({{count}}). Read them with routine_events(batch), then follow the routine above.";
-function eventRoutine(key: string, r: Obj, paperclip: Obj) {
+const SELECTOR_LISTS = ["kind", "author", "label", "contains"] as const;
+function selectorOf(at: string, s: Obj, settings: Obj, ev?: Obj): Omit<Selector, "connection"> {
+  if (!s || typeof s !== "object" || Array.isArray(s)) fail(`${at} is a selector (${SELECTOR_KEYS.join(", ")})`);
+  for (const k of Object.keys(s)) if (!(SELECTOR_KEYS as readonly string[]).includes(k)) fail(`${at}: ${k} isn't a selector key (${SELECTOR_KEYS.join(", ")})`);
+  let resource: string[] | "*" = [];
+  const r = s.resource;
+  if (r === "*") resource = "*";
+  else if (typeof r === "string" && r) resource = [r];
+  else if (Array.isArray(r) && r.every((x) => typeof x === "string" && x)) resource = r;
+  else if (r && typeof r === "object" && !Array.isArray(r) && typeof r.setting === "string") {
+    let vals: unknown[] = [settings[r.setting]];
+    for (const seg of String(r.path ?? "").split(".").filter(Boolean)) {
+      const [, field, many] = /^([^[\]]*)(\[\])?$/.exec(seg) ?? fail(`${at}.resource.path: ${seg} is a field or field[]`);
+      vals = vals.map((v) => (field && v && typeof v === "object" ? (v as Obj)[field] : v));
+      if (many) vals = vals.flatMap((v) => (Array.isArray(v) ? v : v == null ? [] : [v]));
+    }
+    resource = vals.flatMap((v) => (Array.isArray(v) ? v : [v])).filter((v): v is string => typeof v === "string" && !!v);
+  } else fail(`${at}.resource is "*", a name, a list of names or { setting, path }`);
+  const out: Omit<Selector, "connection"> = { resource: resource === "*" ? "*" : [...new Set(resource.map((x) => x.toLowerCase()))] };
+  const allowed = (key: string) => ev == null || (ev.filter ?? []).includes(key) || fail(`${at}.${key} isn't a filter key of its connection (${(ev.filter ?? []).join(", ")})`);
+  for (const k of SELECTOR_LISTS) {
+    if (s[k] === undefined) continue;
+    const list = [s[k]].flat();
+    if (!list.length || list.some((x) => typeof x !== "string" || !x)) fail(`${at}.${k} is a value or a list of ${k === "contains" ? "words" : "values"}`);
+    allowed(k);
+    if (k === "kind" && ev) for (const x of list) if (!(ev.kinds ?? []).includes(x)) fail(`${at}.kind: ${x} isn't one of its connection's events.kinds`);
+    out[k] = list;
+  }
+  if (s.bot !== undefined) {
+    if (typeof s.bot !== "boolean") fail(`${at}.bot is true or false`);
+    allowed("bot");
+    out.bot = s.bot;
+  }
+  if (s.data !== undefined) {
+    const d = s.data;
+    if (!d || typeof d !== "object" || Array.isArray(d) || !Object.keys(d).length || Object.values(d).some((v) => !(v === null || ["string", "number", "boolean"].includes(typeof v)))) fail(`${at}.data is { key: a string, number, boolean or null }`);
+    for (const k of Object.keys(d)) allowed(`data.${k}`);
+    out.data = { ...d };
+  }
+  if (s.history !== undefined) {
+    if (s.history !== true) fail(`${at}.history is true`);
+    out.history = true;
+  }
+  return out;
+}
+
+/**
+ * An event routine (`event: <selector>`, kernel/src/events.ts): read by a run of the routine's own agent through routine_events, one
+ * fixed range at a time, never a webhook, `skip_if_active` (a run in flight takes the next range). It is live (a run as events arrive)
+ * unless it has schedules and does not say `wake: live`; a schedule must not leave the 3-day log (events.ts RETENTION) unread
+ * between two runs. Its agent holds one of the connection's `reads` tools (any event connection's, for `*`).
+ */
+export const EVENT_SUFFIX = "New events for this routine: read them with routine_events, ack each page you finish, then follow the routine above.";
+const RETENTION_MINUTES = 3 * 24 * 60;
+function eventRoutine(key: string, r: Obj, paperclip: Obj, settings: Obj) {
   const e = r.event;
   const at = `routine ${key}: event`;
-  if (!e || typeof e !== "object" || Array.isArray(e) || Object.keys(e).some((f) => !["connection", "resource", "filter"].includes(f))) fail(`${at} is { connection, resource, filter }`);
+  if (!e || typeof e !== "object" || Array.isArray(e)) fail(`${at} is a selector ({ connection, resource, kind, ... })`);
+  if (e.filter !== undefined) fail(`${at}.filter is gone: put its keys on event itself`);
   if (r.webhook) fail(`${at} and webhook can't both be set`);
-  if (typeof e.connection !== "string" || !e.connection) fail(`${at}.connection is a connection's name`);
-  const ev = paperclip.mcp_servers[e.connection]?.events ?? fail(`${at}: connection ${e.connection} declares no events`);
-  if (typeof e.resource !== "string" || !e.resource) fail(`${at}.resource is a string`);
-  if (e.resource === "*" && r.tier !== "official") fail(`${at}.resource: * is for product modules; name the resource`);
-  const filter = e.filter;
-  if (!filter || typeof filter !== "object" || Array.isArray(filter) || !Object.keys(filter).length) fail(`${at}.filter is required (what the routine wants from the stream)`);
-  for (const f of Object.keys(filter)) if (!ev.filter.includes(f)) fail(`${at}.filter.${f} isn't a filter key of ${e.connection} (${ev.filter.join(", ")})`);
-  // The router's matches() reads each key's value as this shape (kernel/src/events.ts Filter).
-  const words = (v: unknown) => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && x.length > 0);
-  for (const [f, v] of Object.entries<unknown>(filter)) {
-    const ok = f === "bot" ? typeof v === "boolean" : f === "contains" ? words(v) : (typeof v === "string" && v.length > 0) || words(v);
-    if (!ok) fail(`${at}.filter.${f} is ${f === "bot" ? "true or false" : f === "contains" ? "a list of words" : "a value or a list of values"}`);
-  }
-  if ((r.schedules ?? []).length) fail(`${at}: an event routine runs on its events, never on a schedule (drop its schedules, an override's included)`);
-  const held = paperclip.agents[r.agent]?.enabled_tools?.[e.connection] ?? [];
-  if (!ev.reads.some((t: string) => held.includes(t))) fail(`${at}: agent ${r.agent} holds none of ${e.connection}'s ${ev.reads.join(", ")} (it can only subscribe to what it may read)`);
+  if (r.wake !== undefined && r.wake !== "live") fail(`routine ${key}: wake is live`);
+  if (typeof e.connection !== "string" || !e.connection || e.connection.endsWith("?")) fail(`${at}.connection is a connection's name, or *`);
+  const ev = e.connection === "*" ? undefined : (paperclip.mcp_servers[e.connection]?.events ?? fail(`${at}: connection ${e.connection} declares no events`));
+  const { connection: _c, ...rest } = e;
+  const selector: Selector = { connection: e.connection, ...selectorOf(at, rest, settings, ev) };
+  const tools = paperclip.agents[r.agent]?.enabled_tools ?? {};
+  const names = ev ? [e.connection] : Object.keys(paperclip.mcp_servers).filter((c) => paperclip.mcp_servers[c].events);
+  if (!names.some((c) => paperclip.mcp_servers[c].events.reads.some((t: string) => (tools[c] ?? []).includes(t)))) fail(`${at}: agent ${r.agent} holds none of ${ev ? `${e.connection}'s ${ev.reads.join(", ")}` : "an event connection's reads tools"} (it can only subscribe to what it may read)`);
   // A routine run holds platform authority (admission): one fired by outside text (Slack, GitHub) never does.
   if ((paperclip.agents[r.agent]?.roles ?? []).includes("kernel.platform-engineer")) fail(`${at}: agent ${r.agent} holds kernel.platform-engineer; an event routine runs as an agent without it`);
-  if (!(paperclip.agents[r.agent]?.enabled_tools?.paperclip_tasks ?? []).includes("routine_events")) fail(`${at}: agent ${r.agent} doesn't hold paperclip_tasks.routine_events, the one way a run reads its batch`);
-  r.concurrency = "always_enqueue";
+  if (!(tools.paperclip_tasks ?? []).includes("routine_events")) fail(`${at}: agent ${r.agent} doesn't hold paperclip_tasks.routine_events, the one way a run reads its events`);
+  const crons = (r.schedules ?? []).map((s: Obj) => String(s.cron));
+  const gap = crons.length ? maxGapMinutes(crons) : null;
+  if (gap !== null && gap > RETENTION_MINUTES) fail(`${at}: its schedule would gap ${Math.round(gap / 1440)} days between runs, longer than the 3 days the event log keeps (run it at least every 3 days, or drop the schedule)`);
+  r.event = selector;
+  r.live = r.wake === "live" || !crons.length;
+  delete r.wake;
+  r.concurrency = "skip_if_active";
   r.description = `${String(r.description ?? "").trimEnd()}\n\n${EVENT_SUFFIX}`;
 }
 
@@ -276,6 +324,9 @@ const recipeSchedule = (def: Obj) => { const sc = (Object.values<Obj>(def.routin
 /** An agent's profile (kernel/src/admission.ts PROFILES): which tools, writes and computer its kernel jobs get. */
 const JOB_PROFILES = ["crew", "engineer", "check", "session"];
 
+/** An agent's fields compile derives (teams: expandTeams; instance rules), never taken from a module's manifest. */
+const COMPILED_AGENT_FIELDS = ["member_of", "team", "repos", "handbook_line", "instructions", "instructions_extra", "module", "tier"];
+
 /** The prefix of a webhook routine's signing secret files (`<prefix>_url`, `<prefix>_secret`): its module and routine key. */
 export const webhookSecrets = (module: string, routine: string) => `${module}_${routine}_webhook`.replace(/-/g, "_");
 
@@ -443,7 +494,7 @@ export function readMarketplace(productDir: string) {
 /**
  * Every module of modules/marketplace.json, every module instance.yaml installs from a third-party marketplace, and every
  * local module (the instance's modules/<name>/module.yaml, tier `local`), as { name, root, def, marketplace, tier, sha? }, in
- * name order. Names are unique across all of them. module.yaml is strict; a local one is a closed allowlist (LOCAL_MODULE_KEYS).
+ * name order. Names are unique across all of them. module.yaml is strict, the same schema for every tier (checkCapabilities is the one difference).
  */
 function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: string) {
   const dir = join(productDir, "modules");
@@ -941,8 +992,26 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
 
   // Settings: the kernel's and the modules' defaults, then the instance; required ones must end up set.
   const declaredSettings: [string, Obj][] = [["the kernel", KERNEL_SETTINGS], ...enabled.map((n): [string, Obj] => [n, all.get(n)!.def.settings ?? {}])];
+  const rank = (who: string) => (who === "the kernel" ? 0 : all.get(who)?.tier === "official" ? 1 : 2);
+  // A declaration as one comparable value: maps by sorted keys, lists in order.
+  const sameShape = (v: unknown): string => JSON.stringify(v ?? null, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
   const settings: Obj = {};
-  for (const [, defs] of declaredSettings) for (const [k, d] of Object.entries(defs)) if (d && "default" in d) settings[k] = d.default;
+  // A setting's default is its first declarer's: the kernel's, then the product's modules', then the others'. A module that
+  // declares a setting again (to read it) never replaces its default, a spend limit's or a gate's included.
+  const first = [...declaredSettings].sort(([a], [b]) => rank(a) - rank(b));
+  // Its rules too (values, bounds, required) are read from the first declaration the board and the kernel find: a module
+  // outside the product declares a kernel's or a product module's setting only exactly as they do (a fork's copy), never with
+  // another default, values, bounds or requirement.
+  const productSetting: Obj = {};
+  // A forked product module's own declarations stay the product's: the fork is an ordinary module, so neither it nor another
+  // module may declare those settings any other way.
+  for (const n of enabled) for (const [k, d] of Object.entries<Obj>(all.get(n)!.productDef?.settings ?? {})) (productSetting[k] ??= { who: n, defs: new Set<string>() }).defs.add(sameShape(d));
+  for (const [who, defs] of first) for (const [k, d] of Object.entries<Obj>(defs)) {
+    if (rank(who) < 2) (productSetting[k] ??= { who, defs: new Set<string>() }).defs.add(sameShape(d));
+    // A fork of an official module may keep that module's own declaration (productDef) as it is.
+    else if (productSetting[k] && !productSetting[k].defs.has(sameShape(d)) && !(Object.hasOwn(all.get(who)?.productDef?.settings ?? {}, k) && sameShape(all.get(who)!.productDef.settings[k]) === sameShape(d))) fail(`module ${who}: setting ${k} is ${productSetting[k].who === "the kernel" ? "the kernel's" : `module ${productSetting[k].who}'s`}: a module outside the product declares it only exactly as that does, or reads it without declaring it`);
+  }
+  for (const [, defs] of first) for (const [k, d] of Object.entries(defs)) if (d && "default" in d && !(k in settings)) settings[k] = d.default;
   Object.assign(settings, instance.settings ?? {});
   spendGone(instance);
   removedSettings(instance, declaredSettings);
@@ -1091,7 +1160,6 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (!product && JSON.stringify([raw0.isolation, Object.values<Obj>(raw0.agents ?? {}).map((a) => [a?.connections, a?.roles, a?.isolation, a?.jobcaps]), selectors(raw0.prompts), selectors(raw0.default_grants), Object.values<Obj>(raw0.services?.run ?? {}).map((x) => x?.join)]).includes("${settings.")) fail(`module ${name}: what it hands out is literal outside the product, never \${settings.…}: its agents' connections, roles, isolation and jobcaps, its isolation, its prompts' and default grants' when, unless and tools, and its services' join`);
     checkCapabilities(name, def, product);
     const endpoints = product ? LEGACY_ENDPOINTS[name]?.to ?? [] : [];
-    if (all.get(name)!.tier === "local") for (const k of Object.keys(def)) if (!LOCAL_MODULE_KEYS.includes(k)) fail(`local module ${name}: ${k} isn't allowed`);
     const isolation = isolationOf(def.isolation, `module ${name}`);
     // An untrusted module's services are only ones built in a build box from the source its owner saved (generateCompose):
     // they get a service's usual isolation and reach nothing the module couldn't before.
@@ -1134,13 +1202,15 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
         if (healthProbeOwners[pn]) fail(`two connections declare health probe ${pn}: ${healthProbeOwners[pn]} and ${k}`);
         healthProbeOwners[pn] = k;
       }
-      // events: what its source module sends the kernel's event router (events.ts): `reads` are the read tools an agent must hold to subscribe a routine, `filter` the keys a routine may filter on.
+      // events: what its source module sends the kernel's event log (events.ts): `reads` are the read tools an agent must hold to read it,
+      // `filter` the keys (and `data.<key>`s) a reader may select on, `reconcile` the module's own URL the kernel asks to replay a gap.
       if (c.events != null) {
         const ev = c.events;
-        if (typeof ev !== "object" || Array.isArray(ev) || !Array.isArray(ev.reads) || !ev.reads.length || ev.reads.some((t: string) => !c.tools.read.includes(t)) || !Array.isArray(ev.filter) || ev.filter.some((f: unknown) => typeof f !== "string")) fail(`connection ${k}: events is { resource, kinds, filter: [keys], reads: [its read tools] }`);
-        // Only keys the kernel's router evaluates (kernel/src/events.ts matches()).
-        const unknown = ev.filter.filter((f: string) => !EVENT_FILTER_KEYS.includes(f));
-        if (unknown.length) fail(`connection ${k}: events.filter ${unknown.join(", ")} isn't a key the event router evaluates (${EVENT_FILTER_KEYS.join(", ")})`);
+        if (typeof ev !== "object" || Array.isArray(ev) || !Array.isArray(ev.reads) || !ev.reads.length || ev.reads.some((t: string) => !c.tools.read.includes(t)) || !Array.isArray(ev.filter) || ev.filter.some((f: unknown) => typeof f !== "string")) fail(`connection ${k}: events is { resource, kinds, filter: [keys], reads: [its read tools], reconcile?: <its service's url> }`);
+        // Only keys the kernel's matcher evaluates (kernel/sdk/src/selector.ts).
+        const unknown = ev.filter.filter((f: string) => !/^(kind|author|label|contains|bot|data\..+)$/.test(f));
+        if (unknown.length) fail(`connection ${k}: events.filter ${unknown.join(", ")} isn't a key a reader may select on (kind, author, label, contains, bot, data.<key>)`);
+        if (ev.reconcile != null) ownEndpoint(name, def, ev.reconcile, `connection ${k}: events.reconcile`, endpoints);
       }
       put(paperclip.mcp_servers, k, { ...c, module: name }, "connection");
     }
@@ -1162,40 +1232,32 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     const { tier } = all.get(name)!;
     for (const [key, a] of Object.entries<Obj>(def.agents ?? {})) {
       const file = join(root, "agents", key, "AGENTS.md");
-      if (!existsSync(file)) fail(`agent ${key}: missing ${tier === "local" ? `modules/${name}/agents/${key}/AGENTS.md` : relative(productDir, file)}`);
-      const { meta } = frontmatter(readFileSync(file, "utf8"));
+      if (!existsSync(file)) fail(`agent ${key}: missing ${tier === "local" ? `modules/${name}/agents/${key}/AGENTS.md` : `agents/${key}/AGENTS.md in module ${name}`}`);
+      // Every agent's identity and reporting line is its module.yaml entry, so a handbook-only edit can't move anything.
+      if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(key)) fail(`module ${name}: agent key ${key} is lowercase letters, digits and -`);
+      if (/^---\s*\n/.test(readFileSync(file, "utf8"))) fail(`agent ${key}: its AGENTS.md has no frontmatter: identity is in module.yaml (name, title, description, reports_to and teammate under agents.${key})`);
       const extra = join(instanceDir, "agents", `${key}.md`);
-      if (tier === "local") {
-        // A local agent: its identity and reporting line come from module.yaml only, so a handbook-only edit can't move anything.
-        if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(key)) fail(`local module ${name}: agent key ${key} is lowercase letters, digits and -`);
-        if (Object.keys(meta).length || /^---\n/.test(readFileSync(file, "utf8"))) fail(`${key}: a local agent's AGENTS.md has no frontmatter: identity is in module.yaml`);
-        if (existsSync(extra)) fail(`${key} is a local agent: its rules are its own AGENTS.md`);
-        if (a?.budget != null) fail(`agent ${key}: budget ${SPEND_GONE}`);
-        for (const f of Object.keys(a ?? {})) if (!LOCAL_AGENT_FIELDS.includes(f)) fail(`agent ${key}: ${f === "roles" ? "a local agent may not have roles" : `unknown field ${f} (known: ${LOCAL_AGENT_FIELDS.join(", ")})`}`);
-        for (const f of ["name", "description"]) if (a?.[f] == null || a[f] === "") fail(`agent ${key}: ${f} is required`);
-        if (a.max_parallel != null && !(Number.isInteger(a.max_parallel) && a.max_parallel >= 1 && a.max_parallel <= 10)) fail(`agent ${key}: max_parallel must be 1 to 10`);
-        const description = String(a.description).trim();
-        // A local agent's face is a kit spec: a shared local module carries its module.yaml and handbooks, never an image.
-        if (a.teammate !== undefined && typeof teammateOf(a.teammate, `agent ${key}`).face === "string") fail(`agent ${key}: a local agent's teammate.face is a kit spec, not a file`);
-        put(paperclip.agents, key, { ...a, title: description, description, instructions: file, module: name, tier, isolation: "trusted" }, "agent");
-        continue;
-      }
-      if (a?.teammate !== undefined) fail(`agent ${key}: teammate: belongs in its AGENTS.md frontmatter`);
-      if (meta.teammate !== undefined) teammateOf(meta.teammate, `agent ${key}`);
+      // A local agent's rules are its own AGENTS.md: instance rules (agents/<key>.md) are for another module's agent.
+      if (tier === "local" && existsSync(extra)) fail(`${key} is a local agent: its rules are its own AGENTS.md`);
+      if (a?.budget != null) fail(`agent ${key}: budget ${SPEND_GONE}`);
+      // Team membership and the rest of what compile derives from the instance (expandTeams, an instance's rules) are never
+      // a manifest's to claim: a member holds its team record's roles at admission.
+      const derived = Object.keys(a ?? {}).filter((f) => COMPILED_AGENT_FIELDS.includes(f));
+      if (derived.length) fail(`agent ${key}: ${derived.join(", ")} ${derived.length === 1 ? "is" : "are"} compiled from instance.yaml, never set in module.yaml`);
+      for (const f of ["name", "description"]) if (a?.[f] == null || a[f] === "") fail(`agent ${key}: ${f} is required`);
+      if (a.max_parallel != null && !(Number.isInteger(a.max_parallel) && a.max_parallel >= 1 && a.max_parallel <= 10)) fail(`agent ${key}: max_parallel must be 1 to 10`);
+      if (a.teammate !== undefined) teammateOf(a.teammate, `agent ${key}`);
+      // A face file is the product's: an apply and a share carry text only, so another module's face is a kit spec.
+      if (!product && a.teammate !== undefined && typeof teammateOf(a.teammate, `agent ${key}`).face === "string") fail(`agent ${key}: teammate.face outside the product is a kit spec, not a file`);
+      const description = String(a.description).trim();
       put(paperclip.agents, key, {
-        name: meta.name, title: meta.title, ...(meta.description ? { description: String(meta.description).trim() } : {}), ...(meta.teammate !== undefined ? { teammate: meta.teammate } : {}), ...(meta.reportsTo ? { reports_to: meta.reportsTo } : {}), instructions: file,
-        ...a, module: name, tier, isolation: isolationOf(a.isolation ?? def.isolation, `agent ${key}`),
+        ...a, title: a.title ?? description, description, instructions: file, module: name, tier, isolation: isolationOf(a.isolation ?? def.isolation, `agent ${key}`),
         ...(existsSync(extra) ? { instructions_extra: extra } : {}),
       }, "agent");
     }
     for (const [key, { when, ...r }] of Object.entries<Obj>(def.routines ?? {})) {
-      if (tier === "local") {
-        // A local routine: schedules (and, with the event router, an event) only; webhooks and their secrets come from product modules.
-        if (!/^[a-z0-9][a-z0-9_-]{0,80}$/.test(key)) fail(`routine ${key}: a local routine's key is lowercase letters, digits, _ and -`);
-        if (when != null) fail(`routine ${key}: when isn't allowed`);
-        for (const f of Object.keys(r)) if (!LOCAL_ROUTINE_FIELDS.includes(f)) fail(`routine ${key}: ${f} isn't allowed (known: ${LOCAL_ROUTINE_FIELDS.join(", ")})`);
-        if (typeof r.agent !== "string" || !r.agent) fail(`routine ${key}: agent is required (the agent it runs as)`);
-      }
+      if (!/^[a-z0-9][a-z0-9_-]{0,80}$/.test(key)) fail(`routine ${key}: a routine's key is lowercase letters, digits, _ and -`);
+      if (typeof r.agent !== "string" || !r.agent) fail(`routine ${key}: agent is required (the agent it runs as)`);
       // Setup's identity marker is setup's alone: a routine can't claim another's compiled key (a recipe's tools key on it).
       if (/aidenhq:routine:/.test(String(r.description ?? ""))) fail(`routine ${key}: its description may not carry a routine marker`);
       if (r.tools != null) fail(`routine ${key}: a routine's tools come from its recipe's uses:, never the routine`);
@@ -1229,7 +1291,10 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       // instance's for a local module (apps-mcp git.ts; its builds run in the build box, local-build.ts).
       const local = all.get(name)!.tier === "local";
       const pin = local ? instanceRevision : revision;
-      apps.push({ ...rest, path: relative(local ? instanceDir : productDir, join(root, app.path)), ...(untrusted ? { untrusted: true } : {}), module: name, ...(local ? { source: "instance" } : {}), ...(pin ? { pin } : {}) });
+      // An app's folder is its own module's: `path` stays inside the module's folder, never through a link out of it.
+      const modRoot = resolve(root), appDir = resolve(modRoot, String(app.path ?? "."));
+      if (!(appDir === modRoot || appDir.startsWith(modRoot + sep)) || (existsSync(appDir) && !(realpathSync(appDir) === realpathSync(modRoot) || realpathSync(appDir).startsWith(realpathSync(modRoot) + sep)))) fail(`app ${app.name}: path ${String(app.path)} is outside module ${name}'s folder`);
+      apps.push({ ...rest, path: relative(local ? instanceDir : productDir, appDir), ...(untrusted ? { untrusted: true } : {}), module: name, ...(local ? { source: "instance" } : {}), ...(pin ? { pin } : {}) });
     }
     // A secret is one module's own: two modules claiming one name would let either mount the other's.
     for (const sec of ownSecrets(def)) {
@@ -1517,23 +1582,17 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     }
     if (bad) fail(`agent ${key}: name ${JSON.stringify(a.name)}: ${bad}`);
   }
-  const localRoutines = new Map<string, number>();
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) {
     // `trial: true`: run once when the owner sets up its teammate (the board's setup), never on a schedule or an event (checked
     // after the overrides, which may set schedules).
     if (r.trial !== undefined && (r.trial !== true || r.schedules?.length || r.event != null)) fail(`routine ${key}: trial is true, on a routine with no schedules and no event (it runs once when its teammate is set up)`);
-    if (r.event != null) eventRoutine(key, r, paperclip); // else Paperclip runs it in UTC
     if (r.schedules !== undefined) r.schedules = expandSchedules(key, r.schedules, r.tier !== "official" || scheduleOverrides.has(key), settings.timezone, warnings);
+    if (r.event != null) eventRoutine(key, r, paperclip, settings); // else Paperclip runs it in UTC
     // Its status when setup creates it (docs/design/quiet-start.md); after that, Paperclip owns pause and resume. A local
     // module's routines are the owner's and the agents' own, whichever agent they run as: active. A third-party (verified,
     // community, unlisted) module's start paused; the Library's install resumes exactly its routines once applied. An official module's routine that declares `status: paused` starts paused whatever quiet start says (the owner resumes it); its scheduled and event routines that declare no status start paused under quiet start (a heartbeat
     // the instance turned on, or an app's feedback routine, is generated with no tier: active).
     r.status = THIRD_PARTY.includes(r.tier) || (r.tier === "official" && (r.status === "paused" || (settings.quiet_start === "on" && (r.schedules?.length || r.event != null)))) ? "paused" : "active";
-    // A local routine (the owner's or an agent's own), checked as it ends up after the overrides: at most 20 per agent.
-    if (r.tier === "local") {
-      localRoutines.set(r.agent, (localRoutines.get(r.agent) ?? 0) + 1);
-      if (localRoutines.get(r.agent)! > 20) fail(`routine ${key}: an agent has at most 20 local routines`);
-    }
   }
   // The gateway's and grader's grants fields (grantEntry), checked after the overrides that may set them.
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {
@@ -1739,7 +1798,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const signature = String(settings.summon_signature ?? "").trim();
   if (!signature || signature.length > 300) fail("settings.summon_signature: the signature replies carry, 1 to 300 characters ({agent} is the teammate's name)");
   const teammates = Object.entries<Obj>(paperclip.agents).filter(([, a]) => a.teammate).map(([key, a]) => ({ key, name: String(a.name ?? key) })).sort((x, y) => x.key.localeCompare(y.key));
-  const kernelModules = { owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, review_code: String(settings.ai_review_code ?? "all"), code_review_mandatory: reviewGated.mandatory }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, new Set(enabled.filter((n) => all.get(n)!.tier === "official"))), teammates, summon: { on: settings.summon !== "off", signature }, services, ...(reviewer ? { reviewer } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
+  const kernelModules = { owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, review_code: String(settings.ai_review_code ?? "all"), code_review_mandatory: reviewGated.mandatory }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, paperclip), teammates, summon: { on: settings.summon !== "off", signature }, services, ...(reviewer ? { reviewer } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
   // Every agent (any module's or the instance's) is the job dispatcher's: the one enabled module with kernel.jobs. The kernel
   // starts a job only for an agent its requester dispatches (kernel/src/jobs.ts).
   const dispatchers = Object.entries<Obj>(kernelModules.modules).filter(([, m]) => (m.roles ?? []).includes("kernel.jobs")).map(([n]) => n);
@@ -1869,42 +1928,33 @@ function flowDecls(name: string, def: Obj, declared: Obj) {
 }
 
 /**
- * A module's `subscribes:` (connection -> { kinds, resources }): the events of the kernel's log it reads (kernel/src/events.ts).
- * Each kind is one its connection's `events.kinds` declares. `resources` is "*" (every resource; a product module's only) or
- * `{ setting, path }`: the repos the owner's settings name, resolved here so a module can't widen them at run time (`path`
- * walks the setting: `repos[].repo` is each entry's `repo`; a plain string entry stands for itself). Resources are lower case.
- * A connection written `name?` is optional: dropped while no enabled module's connection declares events.
+ * A module's `subscribes:` (connection -> selector without its connection, kernel/sdk/src/selector.ts): what its code service reads of the
+ * kernel's event log (kernel/src/events.ts), compiled to one `Selector` per key (`connection` set to the key). The key is a connection
+ * name, `name?` (optional: dropped while no enabled module's connection declares events) or `*`, which compiles `connections` to the
+ * enabled event connections one of the module's own agents holds a `reads` tool of, never the module's own.
  */
-export function subscriptions(name: string, def: Obj, defs: Obj, settings: Obj, official: boolean) {
+export function subscriptions(name: string, def: Obj, defs: Obj, settings: Obj, paperclip: Obj = {}) {
   const sub = def.subscribes;
   if (sub == null) return undefined;
   const at = `module ${name}: subscribes`;
-  if (typeof sub !== "object" || Array.isArray(sub)) fail(`${at} is a map of connection: { kinds, resources }`);
-  const out: Obj = {};
+  if (typeof sub !== "object" || Array.isArray(sub)) fail(`${at} is a map of connection: selector`);
+  const out: Record<string, Selector> = {};
   for (const [raw, s] of Object.entries<Obj>(sub)) {
-    // `conn?`: kept only while an enabled module's connection declares events (a module that reads GitHub's events compiles
-    // on an install without GitHub); without the `?`, a missing connection fails.
     const conn = raw.replace(/\?$/, "");
+    if (conn === "*") {
+      const { connection: _c, ...rest } = (s ?? {}) as Obj;
+      const own = Object.keys(def.connections ?? {});
+      const agents = Object.values<Obj>(paperclip.agents ?? {}).filter((a) => a.module === name);
+      const connections = Object.entries<Obj>(paperclip.mcp_servers ?? {}).filter(([c, m]) => m.events && !own.includes(c) && agents.some((a) => m.events.reads.some((t: string) => (a.enabled_tools?.[c] ?? []).includes(t)))).map(([c]) => c);
+      out["*"] = { connection: "*", ...selectorOf(`${at}.*`, rest, settings), connections };
+      continue;
+    }
+    // `conn?`: kept only while an enabled module's connection declares events (a module that reads GitHub's events compiles on an
+    // install without GitHub); without the `?`, a missing connection fails.
     const ev = Object.values<Obj>(defs).map((d) => d.connections?.[conn]?.events).find(Boolean);
     if (!ev && raw.endsWith("?")) continue;
     if (!ev) fail(`${at}.${conn}: no enabled module's connection ${conn} declares events`);
-    if (!s || typeof s !== "object" || Object.keys(s).some((k) => !["kinds", "resources"].includes(k))) fail(`${at}.${conn} is { kinds, resources }`);
-    if (!Array.isArray(s.kinds) || !s.kinds.length) fail(`${at}.${conn}.kinds is a list`);
-    for (const k of s.kinds) if (!(ev.kinds ?? []).includes(k)) fail(`${at}.${conn}.kinds: ${k} isn't one of ${conn}'s events.kinds`);
-    let resources: string[] | "*" = [];
-    if (s.resources === "*") {
-      if (!official) fail(`${at}.${conn}.resources: * is for product modules; name the resources`);
-      resources = "*";
-    } else if (s.resources && typeof s.resources === "object" && typeof s.resources.setting === "string") {
-      let vals: unknown[] = [settings[s.resources.setting]];
-      for (const seg of String(s.resources.path ?? "").split(".").filter(Boolean)) {
-        const [, field, many] = /^([^[\]]*)(\[\])?$/.exec(seg) ?? fail(`${at}.${conn}.resources.path: ${seg} is a field or field[]`);
-        vals = vals.map((v) => (field && v && typeof v === "object" ? (v as Obj)[field] : v));
-        if (many) vals = vals.flatMap((v) => (Array.isArray(v) ? v : v == null ? [] : [v]));
-      }
-      resources = vals.flatMap((v) => (Array.isArray(v) ? v : [v])).filter((v) => typeof v === "string" && v);
-    } else fail(`${at}.${conn}.resources is "*" or { setting, path }`);
-    out[conn] = { kinds: [...s.kinds], resources: resources === "*" ? "*" : [...new Set((resources as string[]).map((r) => r.toLowerCase()))] };
+    out[conn] = { connection: conn, ...selectorOf(`${at}.${conn}`, s, settings, ev) };
   }
   return Object.keys(out).length ? out : undefined;
 }
@@ -1927,7 +1977,7 @@ export function signinOf(name: string, def: Obj): { auth?: Obj; pair?: Obj } | u
   return Object.keys(out).length ? out : undefined;
 }
 
-export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<string> = new Set()) {
+export function kernelModuleTable(defs: Obj, settings: Obj = {}, paperclip: Obj = {}) {
   const out: Obj = {};
   const declared = new Set(KERNEL_FACT_TYPES);
   for (const [name, def] of Object.entries(defs)) for (const t of Object.keys(def.facts ?? {})) declared.add(t);
@@ -1994,7 +2044,7 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<s
       if (!roles.includes("kernel.attest-owner")) fail(`module ${name}: a summon contract needs roles.requests: [kernel.attest-owner]`);
     }
     const { facts, stages, journeys } = flowDecls(name, def, declared);
-    const subscribes = subscriptions(name, def, defs, settings, official.has(name));
+    const subscribes = subscriptions(name, def, defs, settings, paperclip);
     // Two modules may declare one journey (github and codehost-local both draw `pr`): only the same declaration.
     for (const j of journeys ?? []) {
       if (seen.has(j.name) && JSON.stringify(seen.get(j.name).j) !== JSON.stringify(j)) fail(`module ${name}: journey ${j.name} differs from module ${seen.get(j.name).name}'s (one journey, one declaration)`);
@@ -2214,8 +2264,8 @@ export function writeKinds(name: string, def: Obj, root: string, instanceWrites:
 }
 
 /**
- * A teammate (an agent the owner sees by name, docs/configuration.md "teammate"): its `teammate:` block's shape only. Product
- * agents write it in their AGENTS.md frontmatter, local ones in their module.yaml entry.
+ * A teammate (an agent the owner sees by name, docs/configuration.md "teammate"): its `teammate:` block's shape only, from the
+ * agent's module.yaml entry.
  */
 const TEAMMATE_KEYS = ["job", "sample", "staff", "controls", "face", "first"];
 const REF = /^[a-z0-9][a-z0-9-]{0,62}\??$/;
@@ -2284,19 +2334,18 @@ function compileTeammates(agents: Obj, enabled: string[], faces: Record<string, 
 
 /**
  * The catalog's teammates of one module, enabled or not (hiring and onboarding show modules that are off): the compiled entry
- * when its agent is on, else its AGENTS.md frontmatter (product) or module.yaml entry (local). A module that is off never
+ * when its agent is on, else its module.yaml entry. A module that is off never
  * fails the compile: a broken entry is skipped (a bad face file drops the face) with a warning.
  */
 /** A department's display name (the registry's), `general`'s for an id it doesn't have. */
 const deptName = (departments: Obj[], id: string) => String((departments.find((d) => d.id === id) ?? departments.find((d) => d.id === "general"))?.name ?? "General").trim();
 
 /**
- * A third-party agent's AGENTS.md as browse lists it (sources.ts browseMarketplaces): undefined unless it declares a teammate,
+ * A third-party agent's module.yaml entry as browse lists it (sources.ts browseMarketplaces): undefined unless it declares a teammate,
  * which is checked as any is, with the third-party caps (D3): a name of at most 24 characters on one line, a description cut
  * to 300, and only a kit face (a file is never read).
  */
-export function browseTeammate(text: string, where: string) {
-  const { meta } = frontmatter(text);
+export function browseTeammate(meta: Obj, where: string) {
   if (meta.teammate === undefined) return undefined;
   const raw = meta.teammate && typeof meta.teammate === "object" ? { ...meta.teammate } : meta.teammate;
   if (raw && typeof raw === "object" && raw.face !== undefined && (typeof raw.face === "string" || faceKitProblem(raw.face))) delete raw.face;
@@ -2317,7 +2366,7 @@ function catalogTeammates(name: string, root: string, def: Obj, agents: Obj, dep
     }
     try {
       const dir = join(root, "agents", key);
-      const meta = frontmatter(readFileSync(join(dir, "AGENTS.md"), "utf8")).meta;
+      const meta = entry ?? {};
       if (meta.teammate === undefined) continue;
       const t = teammateOf(meta.teammate, `module ${name}: agent ${key}`);
       let face: string | FaceKit | null = null;

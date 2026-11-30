@@ -237,6 +237,9 @@
   const took = (r) => (r.duration_ms != null ? (r.duration_ms >= 60000 ? `${Math.floor(r.duration_ms / 60000)}m ${Math.round((r.duration_ms % 60000) / 1000)}s` : `${Math.max(1, Math.round(r.duration_ms / 1000))}s`) : null);
   const tokens = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
   const engineLabel = (k) => ov?.engines?.[k]?.label ?? k;
+  // Whether the active model provider can run an id: a plan lists its own bare ids (a role on any), OpenRouter a vendor/name id.
+  // The pickers rank a model it can run first, so Enter's first match is one the page will accept.
+  const modelUsable = (id) => { const p = ov?.provider ?? "openrouter"; if (/^role:/.test(id)) return true; return p === "openrouter" ? id.includes("/") : !/[/~]/.test(id) && (p === "chatgpt" ? id.startsWith("gpt-") : p === "claude" ? /^(sonnet|opus|fable)$/.test(id) : true); };
   const comboLabel = (c) => `${engineLabel(c.engine)} · ${String(c.model).replace(/^~/, "").split("/").pop()} · ${c.effort}`;
   const fail = (e) => say(e.message, true);
   const gh = (url, text) => (/^https:\/\/github\.com\//.test(String(url ?? "")) ? link(url, text) : h("span", { textContent: text ?? "" }));
@@ -260,7 +263,6 @@
       ov = await tool("code_review_overview", {});
       // A poll answers late: if the owner has since started typing or editing, the data is kept and the page is drawn at the next change, not over his input.
       if (polled && editing()) return;
-      $("lists").replaceChildren(...Object.entries(ov.engines).map(([k, e]) => h("datalist", { id: `models-${k}` }, ...e.models.map((m) => h("option", { value: m })))));
       render();
       // Opened at an address (#/reviews/r/<run>, #/reviews/b/<batch>, #/reviews/<tab>): the host says which, once.
       const at = String(ctx?.route ?? "").split("/");
@@ -303,9 +305,7 @@
       const e = ov.engines[c.engine] ?? Object.values(ov.engines)[0];
       const swap = (v) => onChange(list.map((x, j) => (j === i ? { engine: v, model: ov.engines[v].models[0], effort: ov.engines[v].efforts.includes(x.effort) ? x.effort : "medium", ...(x.mandatory ? { mandatory: true } : {}) } : x)));
       const set = (patch) => onChange(list.map((x, j) => (j === i ? { ...x, ...patch } : x)));
-      const model = h("input", { type: "text", value: c.model, ariaLabel: `${label} ${i + 1} model`, autocomplete: "off", spellcheck: false, className: "model" });
-      model.setAttribute("list", `models-${c.engine}`);
-      model.addEventListener("change", () => { const v = model.value.trim(); soon(() => set({ model: v })); });
+      const model = modelPicker({ label: `${label} ${i + 1} model`, value: c.model, models: e.models, suggested: e.models[0], custom: true, usable: modelUsable, className: "model", onChange: (v) => set({ model: v }) });
       box.append(h("div", { className: "combo" },
         select(Object.entries(ov.engines).map(([k, v]) => [k, v.label]), c.engine, swap, `${label} ${i + 1} engine`), model,
         select(e.efforts.map((x) => [x, x]), c.effort, (x) => set({ effort: x }), `${label} ${i + 1} effort`),
@@ -473,8 +473,7 @@
       }
       const cant = catalog.options.filter((o) => o.unavailable);
       if (cant.length) list.append(h("div", { className: "lens" }, h("h4", { textContent: "Can't run on this repo" }), ...cant.map(opt)));
-      const model = h("input", { type: "text", value: form.model, placeholder: "Each check's own model", ariaLabel: "Review model", autocomplete: "off", spellcheck: false });
-      model.setAttribute("list", "models-codex"); model.addEventListener("change", () => { form.model = model.value.trim(); soon(render); });
+      const model = modelPicker({ label: "Review model", value: form.model, models: ov.engines.codex.models, suggested: ov.engines.codex.models[0], none: "Each check's own model", custom: true, usable: modelUsable, onChange: (v) => { form.model = v; render(); } });
       const run = btn("Run review", async () => {
         run.disabled = true;
         try {

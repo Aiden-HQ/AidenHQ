@@ -11,7 +11,7 @@ import type { Readable } from "node:stream";
 import { join } from "node:path";
 import type { Actor, GitHubAccess } from "../../connections/github-mcp/src/client.ts";
 import type { GitHubApp } from "../../connections/github-mcp/src/github-app.ts";
-import { withFooter, withTrailer } from "./aidenhq-sdk/attribution.ts";
+import { withFooter, withTrailer } from "@aidenhq/sdk/attribution";
 
 export type OpsContext = {
   access: GitHubAccess;

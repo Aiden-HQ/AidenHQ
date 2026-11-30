@@ -5,7 +5,8 @@ roles:
   # kernel.owner-notice: apps-mcp tells the owner the apps node needs its one-time Tailscale sign-in (platform.ts edgeLogin).
   # kernel.test-session: app_page_canary mints, checks and revokes the test user's session (kernel/src/test-session.ts).
   # kernel.events: apps-mcp sends `app.deployed` on the apps connection after each healthy deploy (deploy.ts, platform.ts).
-  requests: [ kernel.work-read, kernel.owner-notice, kernel.test-session, kernel.events ]
+  # kernel.app-build: a local module's app service is built in a build box by the kernel (POST /v1/builds/app, local-build.ts).
+  requests: [ kernel.work-read, kernel.owner-notice, kernel.test-session, kernel.events, kernel.app-build ]
   declares:
     - { id: app-incidents, description: "Change any app with an open incident." }
     - { id: app-requests, description: "In-app requests and people roles of every shared app (apps-mcp app_requests, app_role_set)." }
@@ -82,15 +83,36 @@ writes:
 # github_orgs, the product repo, the listed repos and code-review's setup PRs in any repo, hence read on */*, read-only). @agents, @orgs and @instance resolve from the kernel's own
 # configuration.
 codehost:
-  fetch: { repos: ["@agents/*", "@orgs", "@instance"] }
-  read: { repos: ["*/*"] }
-  comment: { repos: ["@agents/*"] }
-  commit: { repos: ["@instance"], paths: ["apps.yaml"] }
+  fetch: { repos: [ "@agents/*", "@orgs", "@instance" ] }
+  read: { repos: [ "*/*" ] }
+  comment: { repos: [ "@agents/*" ] }
+  commit: { repos: [ "@instance" ], paths: [ "apps.yaml" ] }
 generated_secrets:
   # The kernel's key to apps-mcp's /mcp and its executor (agents' calls arrive only through the kernel's proxy).
   - apps_service_key
 agents:
   app-maintainer:
+    name: Iris
+    title: Deploys and runs apps; fixes outages.
+    description: "Builds and runs the fleet's apps: new apps (a mockup from the UI/UX Designer, the code from an Engineer, then created and deployed here), deploys, restarts, rollbacks, outages, one-off commands and shared-source ingest health."
+    reports_to: chief-of-staff
+    teammate:
+      job: App builder
+      sample: Hiring pipeline board, fed by recruiter emails.
+      staff:
+        - engineer?
+        - ui-designer?
+        - ui-reviewer?
+      controls:
+        - apps-platform
+        - design?
+      face:
+        hair: curly
+        accessory: earrings
+        body: none
+        skin: 6
+        hair_color: 6
+        palette: 6
     department: platform
     skills: [ apps-platform.design-system, engineering.supply-chain, engineering.write-code, tasks.delegate-work ]
     max_parallel: 2 # independent app jobs; a backlog also made a 30-minute routine pile up duplicates
@@ -152,4 +174,4 @@ settings:
   app_login:
     title: Shared apps sign-in
     default: access
-    values: [access, password, header-jwt]
+    values: [ access, password, header-jwt ]

@@ -18,8 +18,6 @@ export interface FilterCtx {
   isOwnMessage(chatId: number, messageId: number): boolean;
   /** Sent by an agent through the executor: stored, never an event. */
   agentSent: boolean;
-  /** Read from history (backfill): stored, never an event. */
-  history: boolean;
   /** A summons touched this chat: its messages are events even when muted (the kernel forwards them to the open task). */
   summoned?: boolean;
 }
@@ -88,7 +86,7 @@ export function classify(m: Td.message, ctx: FilterCtx): Verdict {
   const replies_to_me = r?._ === "messageReplyToMessage" && r.chat_id === m.chat_id && ctx.isOwnMessage(m.chat_id, r.message_id);
   const outgoing = m.is_outgoing;
   // Service messages (joins, pins, title changes) have no text or caption: stored, never an event.
-  const event = !ctx.history && !ctx.agentSent && formatted(m.content) !== undefined &&
+  const event = !ctx.agentSent && formatted(m.content) !== undefined &&
     (chat.type === "dm" || outgoing || !chat.muted || ctx.setting === "all" || mentions_me || replies_to_me || ctx.summoned === true);
   const labels = [chat.type, ...(chat.muted ? ["muted"] : []), ...(mentions_me ? ["mentions_me"] : []), ...(replies_to_me ? ["replies_to_me"] : []), ...(outgoing ? ["outgoing"] : [])];
   return { store: true, event, labels, mentions_me, replies_to_me };

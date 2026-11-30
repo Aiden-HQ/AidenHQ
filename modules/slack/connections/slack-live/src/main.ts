@@ -1,5 +1,5 @@
 // slack-live: the instance's Slack app. The ONE Socket Mode consumer for its app token (two consumers split the events):
-// live events sent to the kernel's event router (routines' events), every event teed to src_slack with a
+// live events sent to the kernel's event log (batches from a durable outbox), every event teed to src_slack with a
 // gap sync, and the owner's own messages in their command channel sent to the kernel as owner chat. It is a transport of the
 // owner's router (owner-channel): the kernel sends it one owner message at a time as a Slack DM (POST /transport/send,
 // send.ts). slack_post is the write kind slack.post (post.ts, the executor). No control-plane key.
@@ -20,7 +20,8 @@ import { createPairing, handlePairingDm } from "./pair.js";
 import { openStore } from "./store.js";
 import { postMessage, transportSend, type SlackConfig } from "./send.js";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
-import { serveExecutor } from "./aidenhq-sdk/executor.js";
+import { serveExecutor } from "@aidenhq/sdk/executor";
+import { drainLoop, flushEvents, kernelEvents } from "./aidenhq-sdk/event-send.js";
 import { SourceStore } from "@aidenhq/sdk/source-store";
 import { primaryTeam, replayQueue, slackApi as relayApi, slackTee, startGapSync, type Workspaces } from "./sources.js";
 import { attest, postedByAgent, relayWrites, summon, SummonError } from "./summon.js";
@@ -400,11 +401,11 @@ const legacyTeam = async () => {
 };
 const tee = sources && cfg.botToken ? slackTee(sources, log, botTeam, legacyTeam) : undefined;
 const retry = replayQueue(store);
-// Missed messages of the primary workspace go on to the event router (triage) only with the bot: without it, triage is off, as the
-// setup page says. Other workspaces are only stored.
+// Missed messages of every connected workspace go on to the event log only with the bot: without it, triage is off, as the
+// setup page says.
 if (sources && relayKey)
   startGapSync(sources, (team) => relayApi(slackMcp, relayKey, team), () => workspaces(), log,
-    () => ({ ...(channelToken && bot ? { forward: (e) => forward(e) } : {}), ...(cfg.ownerId ? { ownerId: cfg.ownerId } : {}), retry, route: route() }),
+    () => ({ ...(channelToken && bot ? { forward: (e) => forward(e), unverified: (e) => retry.keepUnverified(e) } : {}), ...(cfg.ownerId ? { ownerId: cfg.ownerId } : {}), route: route() }),
     async (team) => void (await notice("/internal/workspaces/purged", team)));
 else log.warn(sources ? "RELAY_KEY not set; src_slack gets the bot's live events only (the gap sync reads through slack-mcp)" : "warehouse not configured; src_slack is off");
 
@@ -420,17 +421,15 @@ const binding = cfg.botToken ? {
 } : undefined;
 
 // Routines' events, and every message addressed to an agent (`to_agent`, whichever entry it came through: the instance bot, a bound
-// channel, an agent's own app): each kept event to the kernel's event router with this module's own token (role kernel.events). Any
-// 2xx is taken (queued, skipped or dropped); a 429 or 5xx throws so Slack redelivers; any other refusal is logged and passed.
+// channel, an agent's own app): each kept event is stored in the outbox (retry, in this module's sqlite) first, which is what lets
+// Slack's envelope be acked or a gap replay move on; the drain posts the outbox to the kernel's event log in batches with this
+// module's own token (role kernel.events), and removes an event only once the kernel answered for it (a refusal is logged).
 // An addressed message is one event: its `message` and `app_mention` envelopes, and a gap replay, share the id and the seen mark.
 const agentPosted = postedByAgent(slackMcp, relayKey);
 const nameOf = namer();
 const slackApi = (method: string, body: unknown) => fetch(`https://slack.com/api/${method}`, { method: "POST", headers: { authorization: `Bearer ${cfg.botToken}`, "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(body) });
 const seen = once(store);
 const forward = (event: SourceEvent): Promise<void> => (event.to_agent ? seen(event.id, () => deliver(event)) : deliver(event));
-// A live event the kernel didn't take is left unacked for Slack's redelivery and also kept for the next gap pass: the tee already
-// stored its warehouse row, so the pass would otherwise see it as old and never replay it.
-const keepOnFailure = (event: SourceEvent): Promise<void> => forward(event).catch((err: unknown) => { retry.keep(event); throw err; });
 const deliver = async (event: SourceEvent) => {
   // A bound channel's mentions are rate limited: over it, a reaction and no task.
   const bound = event.to_agent && event.entry === BOT_ENTRY && event.to_agent !== "*" && bindings(store).get(event.resource)?.agent === event.to_agent;
@@ -439,11 +438,17 @@ const deliver = async (event: SourceEvent) => {
     return;
   }
   const named = event.to_agent ? { ...event, ...(await nameOf(botFor(event.entry ?? ""), event.author).then((n) => (n ? { author_name: n } : {}))) } : event;
-  const e = await attest(named, agentPosted);
-  const res = await fetch(`${kernelUrl}/v1/events`, { method: "POST", headers: { authorization: `Bearer ${channelToken}`, "content-type": "application/json" }, body: JSON.stringify(e), signal: AbortSignal.timeout(15_000) });
-  if (res.status === 429 || res.status >= 500) throw new Error(`POST /v1/events -> ${res.status}`);
-  if (!res.ok) log.warn({ status: res.status }, "the kernel refused an event; passed");
+  retry.keep(await attest(named, agentPosted));
+  outbox?.kick();
 };
+const kernelLog = channelToken ? kernelEvents(kernelUrl, channelToken, "slack") : undefined;
+/**
+ * Events not attested yet (a gap replay whose attest failed, or what an older release queued) are attested into the outbox:
+ * only the attest, never `forward` again, so the seen mark and the bound channel's admission they already passed don't drop
+ * them. One whose attest fails again waits for the next pass.
+ */
+const verify = async () => { for (const e of retry.unverified()) { try { retry.keep(await attest(e, agentPosted)); retry.doneUnverified(e.id); } catch { /* next pass */ } } };
+const outbox = kernelLog && drainLoop(async () => (await verify(), flushEvents({ load: retry.pending, save: (rest) => { const left = new Set(rest.map((e) => e.id)); for (const e of retry.pending()) if (!left.has(e.id)) retry.done(e.id); } }, kernelLog.post, (r) => log.warn({ id: r.id, why: r.why.slice(0, 200) }, "the kernel's log refused an event; dropped"))), { log: (m, f) => log.warn(f ?? {}, m) });
 
 // Socket Mode starts only once the bot and app-level tokens are proven one app (a token from another running app would split its events).
 const listen = async () => {
@@ -460,7 +465,7 @@ const listen = async () => {
   }
   listenError = undefined;
   clearInterval(listenRetry);
-  socket = startSocket({ appToken, store, onIngress: (l) => { if (pairWatch) (pairWatch.events++, l.type === "message" && l.channel_type === "im" && pairWatch.dms++); }, chat, pair, route, learnDm, ...(binding ? { bind: binding } : {}), ...(tee ? { tee } : {}), ...(channelToken ? { forward: keepOnFailure } : {}), onState: (s) => void (socketState = s), log });
+  socket = startSocket({ appToken, store, onIngress: (l) => { if (pairWatch) (pairWatch.events++, l.type === "message" && l.channel_type === "im" && pairWatch.dms++); }, chat, pair, route, learnDm, ...(binding ? { bind: binding } : {}), ...(tee ? { tee } : {}), ...(channelToken ? { forward } : {}), onState: (s) => void (socketState = s), log });
 };
 let listenRetry: ReturnType<typeof setInterval> | undefined;
 if (appToken && cfg.botToken) { void listen(); listenRetry = setInterval(() => void listen(), 30_000).unref(); }

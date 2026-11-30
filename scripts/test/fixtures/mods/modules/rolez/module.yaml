@@ -1,4 +1,4 @@
 name: rolez
 description: grants a role nobody defined
 agents:
-  r: { roles: [helper] }
+  r: { name: R, title: T, description: A fixture agent., roles: [ helper ] }

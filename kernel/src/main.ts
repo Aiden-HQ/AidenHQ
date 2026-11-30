@@ -14,7 +14,7 @@
 // - The admin listener (127.0.0.1:3120, admin.ts): admins' sign-in (accounts.ts, data/kernel/auth/); its old approval addresses redirect to the board.
 // - The sign-in listener (127.0.0.1:3129, signin.ts): the gate's half of shared apps' sign-in (Better Auth's steps, handoffs,
 //   app access). The kernel is the only process that opens the accounts file (lean 3g).
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, execFileSync } from "node:child_process";
 import http from "node:http";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -79,9 +79,13 @@ import type { Executor } from "../sdk/src/executor.ts";
 import { createApply, hostApply } from "./apply.ts";
 import { applySides, checkoutMain, checkoutTree, createSettingsChanges } from "./settings-change.ts";
 import { createCompileCheck } from "./compile-check.ts";
+import { appBuildOf, dockerRun, ensureContextImage } from "./local-images.ts";
+import { BUILDER_IMAGE } from "../../services/computer/builder.ts";
 import { createSharing, vaultValues } from "./module-share.ts";
 import { createMemory, fillMemory } from "./memory.ts";
-import { createEvents, routineRun } from "./events.ts";
+import { createEvents, routineRun, SWEEP_MS } from "./events.ts";
+import { openEventsDb } from "./events-db.ts";
+import { cutover } from "./events-cutover.ts";
 import { createSummon, httpCall } from "./summon.ts";
 import { createRouting } from "./routing-tune.ts";
 import { createBoardApi, createSigninApi, type SigninDecl } from "./board-api.ts";
@@ -145,9 +149,18 @@ const cpJson = async (p: string) => { const r = await cpApi(p); if (!r.ok) throw
 const records = openRecords(path.join(dataDir, "kernel", "kernel.db"));
 // Agents' memory (memory.ts): one document per agent, filled into a job's handbook when it starts.
 const memory = createMemory({ dir: path.join(dataDir, "kernel", "memory"), timezone: () => modulesFile().owner?.timezone });
-// The event router (events.ts): source events become routine runs through Paperclip's own /run as the owner (routineRun).
+// The event log (events.ts): every source's events in data/kernel/events.db, owned by a worker (events-db.ts); code services and
+// routines read it through one selector. A dead worker means no events can be taken or served: the kernel stops loudly.
+const eventsStore = openEventsDb({ file: path.join(dataDir, "kernel", "events.db"), log, onDead: (why) => { log("events: the log's worker died; exiting", { why }); process.exit(1); } });
+/** A task's status, definitively: undefined when it is gone (404); a read that failed throws, so it counts for nothing. */
+const issueStatus = async (task: string) => {
+  const r = await cpApi(`/api/issues/${encodeURIComponent(task)}`);
+  if (r.status === 404) return undefined;
+  if (!r.ok) throw new Error(`control plane GET issue → ${r.status}`);
+  return { status: String(((await r.json()) as { status?: string }).status ?? "") };
+};
 const events = createEvents({
-  db: records.db, grants: grantsTable as never, connections: connections as never, log,
+  store: eventsStore, db: records.db, grants: grantsTable as never, connections: connections as never, log, issue: issueStatus,
   subscriptions: () => Object.fromEntries(Object.entries(modulesFile().modules ?? {}).flatMap(([m, d]) => (d.subscribes ? [[m, d.subscribes]] : []))),
   run: routineRun(async (p, body) => { const r = await cpApi(p, { method: "POST", body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => ({})) }; }),
   // The summon path (summon.ts, below): claims an owner's summons and its conversation's follow-ups before any routine sees them.
@@ -160,6 +173,10 @@ const events = createEvents({
     return { status: String(j.status ?? ""), assignee: String(j.assigneeAgentId ?? "") };
   },
 });
+// A log already active (any restart after the cutover) takes and serves events at once; only wakes, sweeps and the cutover
+// wait for the previous kernel to exit (below).
+void events.init().catch((e: Error) => log("events: reading whether the log is active failed", { err: String(e.message).slice(0, 300) }));
+eventsStore.onAppend(() => { if (previousGone()) events.appended(); });
 // Flow's fact log (facts.ts) on the same file, so a kernel change and its fact commit together.
 const facts = openFacts(records.db);
 // Flow's stages: the kernel's plus every module's declared ones (module.yaml `stages:`), read from the watched modules file.
@@ -247,7 +264,7 @@ const applyHost = hostApply({ repo, instanceDir, stateDir: env("AIDENHQ_STATE_DI
   local: () => (localHost() && repos().instance?.toLowerCase().startsWith(`${LOCAL_ORG}/`) ? { bare: localCode.bare(repos().instance!), repo: repos().instance!, ingest: (s) => ingest(tasksDir, localScratch, localCode.bare(s.repo), s.workspace, s) } : undefined) });
 const applies = createApply({ db: records.db, log, providerRefusal: (headText, baseText) => providerRemovalRefusal(headText, baseText, gw.provider().provider, providerModuleOf(gw.provider().provider)), ...applyHost });
 // Its planner (apply-tier.ts): the same code host read and the product checkout.
-const applyPlanner = hostPlanner({ repo, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), sides: applySides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir) }),
+const applyPlanner = hostPlanner({ repo, productRepo: baseRepos.product, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), sides: applySides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir) }),
   // Every product pin move compiles the instance with the target's own compiler before it is filed (compileCheck, below).
   // The instance checkout is fetched first: the commit's base is on the instance's main, which this checkout may not have yet.
   preflight: async (o) => (await checkoutMain(instanceDir)([]), compileCheck(o)) });
@@ -375,9 +392,17 @@ const afterPrevious = (fn: () => void) => {
   timers.push(t);
 };
 every(() => void advisories.tick(), 10 * 60_000);
-// The event router's drain: once the previous kernel has exited, at once and then every 15 s.
-const drainEvents = () => void events.drain().catch((e: Error) => log("events drain failed", { err: String(e.message).slice(0, 300) }));
-afterPrevious(() => { drainEvents(); every(drainEvents, 15_000); });
+// The event log once the previous kernel has exited (it may still be dispatching legacy batches): the cutover every 10 s until
+// the log is active (ingest answers 503 meanwhile), then the sweep at once and every minute.
+afterPrevious(() => {
+  const sweep = () => void events.sweep().catch((e: Error) => log("events sweep failed", { err: String(e.message).slice(0, 300) }));
+  const cancel = async (task: string, body: string) => { const r = await ownerApi("PATCH", `/api/issues/${encodeURIComponent(task)}`, { status: "cancelled", comment: body }); if (r.status >= 300) throw new Error(`control plane PATCH issue → ${r.status}`); };
+  // Every attempt, the first and each retry, goes through the same caught step.
+  const attempt = (): void => void cutover({ kernelDb: records.db, store: eventsStore, events, grants: grantsTable as never, issue: issueStatus, log, cancel })
+    .then((state) => { if (state !== "active") return void once(attempt, 10_000); sweep(); every(sweep, SWEEP_MS); })
+    .catch((e: Error) => { log("events cutover failed; tried again", { err: String(e.message).slice(0, 300) }); once(attempt, 10_000); });
+  attempt();
+});
 // The instance's products map (instance.yaml `projects:`): a repo moved into a product moves its project, at start and after an apply.
 every(() => void projects.sync().catch((e: Error) => log("project sync failed", { err: e.message })), 60_000);
 once(() => void advisories.tick(), 30_000);
@@ -848,6 +873,26 @@ const sharing = createSharing({
 });
 // The release train's compile preflight (compile-check.ts): a product commit, compiled against the instance's main with that
 // target's own staged compiler, before the train files a pin bump to it. Read-only; it answers the apply's own check.
+// A local module's app service image (apps-mcp's deploy of an app compiled `source: instance`): built in a build box from the
+// instance at that app's pin, never on the host. Only the app's own context at its own pin; one build at a time.
+// One at a time, never queued: a second request while one builds is a 503 its deploy retries on its next tick, so no request
+// waits longer than one build (a busy box's hour, then its 30 minutes) and outlives apps-mcp's own deadline.
+let appBuilding = false;
+const appBuild = async (b: Record<string, unknown>) => {
+  const apps = (YAML.parse(readFileSync(path.join(configDir, "apps.modules.yaml"), "utf8")) as { apps?: unknown } | null)?.apps;
+  const a = appBuildOf(b, (Array.isArray(apps) ? apps : []) as never, (commit, pin) => { try { execFileSync("git", ["-C", instanceDir, "merge-base", "--is-ancestor", commit, pin], { stdio: "ignore" }); return true; } catch { return false; } });
+  if (appBuilding) throw Object.assign(new Error("another app build is running; try again shortly"), { status: 503 });
+  appBuilding = true;
+  try {
+    const image = await ensureContextImage({ module: a.module, service: a.service, context: a.context, builder: BUILDER_IMAGE }, {
+      instanceDir, commit: a.commit, workDir: sandbox.workDir, store: path.join(dataDir, "kernel", "local-images"),
+      call: launcherClient(launcherUrl, () => secret("launcher_kernel_key")), docker: dockerRun, log,
+    }).catch((e: Error & { build?: boolean }) => { throw Object.assign(e, { status: e.build ? 422 : 503 }); });
+    return { image };
+  } finally {
+    appBuilding = false;
+  }
+};
 const compileCheck = createCompileCheck({
   repo, main: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir),
   inputs: { configDir, dataDir, secretsDir: env("AIDENHQ_SECRETS_DIR", "") },
@@ -857,7 +902,7 @@ const compileCheck = createCompileCheck({
   cache: path.join(process.env.HOME ?? "/root", ".bun/install/cache"), log,
 });
 const answers = createAnswers({ db: records.db, states: taskStates });
-const backplane = createBackplane({ switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, idle, memory, sharing, boardApi: moduleBoardApi, signinApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), repoSnapshot: (module: string, repo: string, ref: string) => codehost.ask(module, "snapshot", { repo, ref }), appToken: codehost.appToken, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), recoveryKeyWaiting: () => Boolean(firstRun.recoveryKey()), modelReady: model.status, modelProvider, operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, reopened: (id) => idle.reopened(id), facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
+const backplane = createBackplane({ switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, appBuild, idle, memory, sharing, boardApi: moduleBoardApi, signinApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), repoSnapshot: (module: string, repo: string, ref: string) => codehost.ask(module, "snapshot", { repo, ref }), appToken: codehost.appToken, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), recoveryKeyWaiting: () => Boolean(firstRun.recoveryKey()), modelReady: model.status, modelProvider, operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, reopened: (id) => idle.reopened(id), facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
 // The admin listener's accounts (data/kernel/auth/auth.db) and pages. Accounts not moved yet, or a malformed URL setting: the
 // listener refuses while every other part of the kernel serves.
 const urlOf = (v: string) => { try { return v ? new URL(v) : undefined; } catch { log("ignoring a malformed URL setting", { value: v.slice(0, 100) }); return undefined; } };
@@ -1085,6 +1130,7 @@ drain = () => {
   for (const t of timers) clearTimeout(t);
   drainSignal.abort();
   wakes.close(); // events still gathering are the next kernel's poll's
+  events.close(); // the next kernel sweeps and wakes the log's readers
   // The ledger's own timers stop now; it closes once the calls it holds and the true-up in flight have settled.
   let truedUp = false;
   void gw.stop().finally(() => { truedUp = true; });
@@ -1092,7 +1138,7 @@ drain = () => {
   const done = () => {
     for (const s of servers) s.closeIdleConnections();
     const t = Date.now() - t0;
-    if ((gw.inflight() > 0 || !truedUp || wakeWrites > 0 || admission.inflight() > 0 || writes.inflight() > 0 || checkJobs.inflight() > 0 || notices.inflight()) && t < DRAIN_MS) return;
+    if ((gw.inflight() > 0 || !truedUp || wakeWrites > 0 || admission.inflight() > 0 || writes.inflight() > 0 || checkJobs.inflight() > 0 || notices.inflight() || eventsStore.pending().events > 0) && t < DRAIN_MS) return;
     log("drained: exiting", { inflight: gw.inflight(), launches: admission.inflight(), writes: writes.inflight(), wake_writes: wakeWrites, checks: checkJobs.inflight(), notices: notices.inflight(), ms: t });
     if (gw.inflight() === 0 && truedUp) gw.close();
     process.exit(0);

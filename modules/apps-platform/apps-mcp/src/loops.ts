@@ -85,6 +85,16 @@ async function watchRollback(p: Platform, app: App, last: Deploy, s: Streak, now
   streaks.delete(app.name);
   const mins = (ms: number) => Math.max(1, Math.round(ms / 60_000));
   const what = `${last.sha.slice(0, 8)}: ${s.why} on ${s.count} probes over ${mins(now() - s.first)} min, from ${mins(s.first - last.at)} min after its auto-deploy`;
+  // A rollback whose rebuild failed before anything started (a local module's app in the build box) left the failing revision
+  // running: nothing was rolled back, so the deploy stays as it is and the outage is raised as such.
+  if (r.status === "build_failed" && !r.stopped) {
+    // It stays the running deploy, but never a fallback again (none of its healthy records): a later failed deploy must not
+    // roll back to it.
+    for (const g of p.store.goodDeploys(app.name)) if (g.sha === last.sha) p.store.disqualify(g.id, `${s.why} on ${s.count} probes; its rollback to ${r.sha.slice(0, 8)} could not be built`);
+    p.store.closeIncident(app.name, ["unhealthy", "exited"]); // the outage incident its first failures opened: this one says more
+    await p.raise(app.name, "unhealthy", `${what}; rollback to ${r.sha.slice(0, 8)} could not be built, so ${last.sha.slice(0, 8)} still runs`);
+    return true;
+  }
   p.store.markRolledBack(last.id, `${s.why} on ${s.count} probes; rolled back by the post-deploy watch to ${r.sha.slice(0, 8)}`);
   p.store.closeIncident(app.name, ["unhealthy", "exited"]); // the outage incident its first failures opened: this one says more
   if (r.status === "build_failed") await p.raise(app.name, "unhealthy", `${what}; rollback to ${r.sha.slice(0, 8)} could not start (${r.stopped})`);
@@ -206,12 +216,14 @@ export function startLoops(p: Platform, log: Log, beforeTick: () => Promise<void
     await reconcileTick(p, log).catch((err) => log.warn({ err: String(err) }, "reconcile loop failed"));
     // After reconcile: a warehouse it just deployed (a first start) gets its sources in the same tick.
     await p.provisionSources().catch((err) => log.warn({ err: String(err) }, "warehouse sources setup failed"));
-    await healthTick(p, log).catch((err) => log.warn({ err: String(err) }, "health loop failed"));
   };
-  let inflight: Promise<void> | undefined;
+  // Health runs on its own: a deploy waiting on a build box (a local module's app) never holds up another app's health check
+  // and its rollback.
+  let inflight: Promise<void> | undefined, checking: Promise<void> | undefined;
   const run = () => (inflight ??= tick().finally(() => (inflight = undefined)));
-  void run();
-  setInterval(run, everyMs).unref();
+  const health = () => (checking ??= healthTick(p, log).catch((err) => log.warn({ err: String(err) }, "health loop failed")).finally(() => (checking = undefined)));
+  void run().then(health);
+  setInterval(() => { void run(); void health(); }, everyMs).unref();
   return async () => {
     if (inflight) await inflight; // it may have read the registry before the edit
     await run();

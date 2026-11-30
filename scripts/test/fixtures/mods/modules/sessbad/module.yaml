@@ -3,4 +3,4 @@ description: a crew agent holding the session role
 roles:
   requests: [ kernel.session ]
 agents:
-  s: { roles: [kernel.session] }
+  s: { name: S, title: T, description: A fixture agent., roles: [ kernel.session ] }

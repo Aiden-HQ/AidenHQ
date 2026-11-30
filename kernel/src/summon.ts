@@ -129,8 +129,12 @@ export function createSummon(o: {
   file: (b: { title: string; description: string; agent: string; source: string; quiet: true }) => Promise<{ id: string; identifier: string; deduplicated: boolean }>;
   /** The control plane as the owner, and the same for the owner's own typed words (cplimit.ts: no code mark). */
   owner: Api; ownerTyped: Api;
-  /** An event the summon path held, handed back to the routines (events.ts deliver). */
-  route: (ev: SourceEvent) => void;
+  /**
+   * An event the summon path held, handed back to the routines (events.ts deliver): appended again once per event, so a retry
+   * after a crash between this and the mark, or a second summons of the same message refused later, is still one. Throws when
+   * the log didn't take it (the row or line stays as it was and the next pass hands it back again).
+   */
+  route: (ev: SourceEvent) => Promise<void>;
   /** The owner is waiting: this task's wakes are claimed first (wakes.ts). */
   first?: (task: string) => void;
   /** The source module's call: POST {url}/{op} with its key (httpCall). */
@@ -180,9 +184,17 @@ export function createSummon(o: {
   // Handed over before the row is refused: a stop or a failure part way leaves it claimed, and the next pass hands over again
   // (the routines take an event id once).
   const heldElsewhere = db.prepare("SELECT 1 FROM summons s, json_each(s.events) j WHERE s.id != ? AND s.connection = ? AND s.state IN ('claimed', 'filed') AND json_extract(j.value, '$.id') = ? LIMIT 1");
-  const refuseRow = (r: Pick<Row, "id" | "connection" | "agent" | "events">, why: string) => {
-    // As a plain event: routing refuses one that still names an entry point's agent (`to_agent`), as `forward` hands it back.
-    for (const { to_agent: _to, ...ev } of JSON.parse(r.events) as SourceEvent[]) if (!heldElsewhere.get(r.id, r.connection, ev.id)) o.route(ev);
+  const refuseRow = async (r: Pick<Row, "id" | "connection" | "agent" | "events">, why: string) => {
+    // As a plain event: one that still names an entry point's agent (`to_agent`) would be held again, as `forward` hands it back.
+    // A line folded into the row while a hand-back was in flight is handed back too: the row is re-read until nothing new
+    // arrived, and marked refused with no await between that read and the mark.
+    const sent = new Set<string>();
+    for (let events = r.events; ;) {
+      const fresh = (JSON.parse(events) as SourceEvent[]).filter((e) => !sent.has(e.id));
+      if (!fresh.length) break;
+      for (const { to_agent: _to, ...ev } of fresh) { if (!heldElsewhere.get(r.id, r.connection, ev.id)) await o.route(ev); sent.add(ev.id); }
+      events = (db.prepare("SELECT events FROM summons WHERE id = ?").get(r.id) as { events: string } | undefined)?.events ?? "[]";
+    }
     db.prepare("UPDATE summons SET state = 'refused', closed_at = ? WHERE id = ?").run(now(), r.id);
     log("summon not filed: its messages went to triage", { connection: r.connection, agent: r.agent, why });
   };
@@ -306,7 +318,7 @@ export function createSummon(o: {
     // No open task takes it (none left, or someone else writing to a blocked agent: their words never resume it): the message
     // goes to the routines (Intake) as any other, as a plain event, so it is never dropped.
     const { to_agent: _to, ...plain } = ev;
-    o.route(plain);
+    await o.route(plain);
     done("routed");
   }
 
@@ -373,13 +385,13 @@ export function createSummon(o: {
           if (!a) continue;
           const r = await o.call(a.decl, "react", { entry: m.entry ?? "", resource: m.resource, message: m.message, emoji: "eyes" }).catch((e: Error) => ({ status: 0, json: { error: e.message } }));
           if (r.status === 403) {
-            for (const x of db.prepare("SELECT * FROM summons WHERE connection = ? AND message = ? AND state = 'claimed'").all(m.connection, m.message) as Row[]) refuseRow(x, "the source excludes this conversation");
+            for (const x of db.prepare("SELECT * FROM summons WHERE connection = ? AND message = ? AND state = 'claimed'").all(m.connection, m.message) as Row[]) await refuseRow(x, "the source excludes this conversation");
           } else if (r.status >= 200 && r.status < 300) db.prepare("UPDATE summons SET reacted = 1 WHERE connection = ? AND message = ?").run(m.connection, m.message);
           else log("summon: the reaction failed; tried again next pass", { connection: m.connection, status: r.status, err: String(r.json?.error ?? "").slice(0, 200) });
         }
         // The source decides exclusion when it answers the 👀: a summons it hasn't answered waits (an unreachable source is never a
         // yes), and one it never answers goes to triage.
-        for (const r of db.prepare("SELECT * FROM summons WHERE state = 'claimed' AND reacted = 0 AND at < ?").all(now() - REACT_WAIT_MS) as Row[]) refuseRow(r, "its source never answered the reaction");
+        for (const r of db.prepare("SELECT * FROM summons WHERE state = 'claimed' AND reacted = 0 AND at < ?").all(now() - REACT_WAIT_MS) as Row[]) await refuseRow(r, "its source never answered the reaction");
         for (const r of db.prepare("SELECT * FROM summons WHERE state = 'claimed' AND reacted = 1 AND due <= ? ORDER BY id").all(now()) as Row[]) {
           await file(r).catch((e: Error) => log("summon filing failed; tried again next pass", { agent: r.agent, err: String(e.message).slice(0, 300) }));
         }

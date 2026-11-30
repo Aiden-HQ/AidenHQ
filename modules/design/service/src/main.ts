@@ -7,7 +7,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
-import { kernelClient } from "./aidenhq-sdk/kernel-client.ts";
+import { kernelClient } from "@aidenhq/sdk/kernel-client";
 import { designTools } from "./tools.ts";
 import { DAY, openStore } from "./store.ts";
 import { createPasses, readApps, readLogins, validate } from "./passes.ts";

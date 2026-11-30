@@ -13,7 +13,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { tableDdl, type Table } from "@aidenhq/sdk/source-store";
 import { buildDoc, contentHash, embedHash, embedText, headLine, keywordTerms, keywordText, type DocInput } from "./search-doc.ts";
 import { fence } from "@aidenhq/sdk/fence";
-import { respond } from "./aidenhq-sdk/responses.ts";
+import { respond } from "@aidenhq/sdk/responses";
 
 /** What the rows are read and written through: a pg.Pool (or PGlite in tests). */
 export type Sql = { query(text: string, params?: unknown[]): Promise<{ rows: any[] }> };

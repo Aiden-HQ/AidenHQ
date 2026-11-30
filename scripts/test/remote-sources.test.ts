@@ -100,9 +100,9 @@ test("third-party text can't start an unquoted line: every terminator splits, co
 test("a third-party marketplace's listing is browsable without installing it, and a broken entry is skipped", () => {
   const dir = mkdtempSync(join(tmpdir(), "mkt-"));
   cpSync(join(repo, "fixtures/twin"), join(dir, "twin"), { recursive: true });
-  writeFileSync(join(dir, "twin/module.yaml"), `${YAML.stringify({ ...YAML.parse(readFileSync(join(dir, "twin/module.yaml"), "utf8")), agents: { scout: { department: "nowhere" } } })}`);
+  writeFileSync(join(dir, "twin/module.yaml"), `${YAML.stringify({ ...YAML.parse(readFileSync(join(dir, "twin/module.yaml"), "utf8")), agents: { scout: { name: "Scout", description: "Watches the weather.", teammate: { job: "Weather watcher", sample: "Rain at 3pm, bring a coat", face: "face.svg" }, department: "nowhere" } } })}`);
   mkdirSync(join(dir, "twin/agents/scout"), { recursive: true });
-  writeFileSync(join(dir, "twin/agents/scout/AGENTS.md"), "---\nname: Scout\ndescription: Watches the weather.\nteammate:\n  job: Weather watcher\n  sample: Rain at 3pm, bring a coat\n  face: face.svg\n---\nWatch the weather.\n");
+  writeFileSync(join(dir, "twin/agents/scout/AGENTS.md"), "Watch the weather.\n");
   mkdirSync(join(dir, "broken"));
   writeFileSync(join(dir, "broken/module.yaml"), "name: not-broken\ndescription: x\n");
   writeFileSync(join(dir, "marketplace.json"), JSON.stringify({ name: "acme", plugins: [{ name: "twin", source: "./twin" }, { name: "broken", source: "./broken" }] }));

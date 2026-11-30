@@ -3,14 +3,14 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import type { IncomingMessage } from "node:http";
-import { agentPaused } from "./aidenhq-sdk/agent-paused.js";
+import { agentPaused } from "@aidenhq/sdk/agent-paused";
 import { kernelJwks, verifyCaller, type Caller } from "@aidenhq/sdk/caller";
 import { grantsTable, type Grant } from "./grants.js";
 import { OPEN, type Agent, type Comment, type Issue, type Paperclip, type Routine } from "./paperclip.js";
 import { isLive, type Records } from "./records.js";
 import { lastRunsOf, liveRunsOf, type KernelActivity } from "./runs.js";
 import type { CostReport } from "./costs.js";
-import { addDays, dayStart, ownerDay } from "./aidenhq-sdk/owner-day.js";
+import { addDays, dayStart, ownerDay } from "@aidenhq/sdk/owner-day";
 import type { Store } from "./store.js";
 
 export class Refused extends Error {}

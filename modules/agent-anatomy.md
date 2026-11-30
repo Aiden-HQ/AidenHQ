@@ -11,11 +11,13 @@ routine or memory.
   fails for an agent that lists the skill without a grant reaching each.
 - **Teammates.** See "Teammates" below.
 - **Moving work between agents** changes both agents' `skills:` lists and grants. The skill text stays where it is.
-- **Routines** run on a schedule or on events: `event: { connection, resource, filter }`. The run reads its batch with
-  `routine_events(batch)` (the kernel's `events.ts` queues and fires it). A connection adds an event kind by listing it in
-  its `events: { kinds: [...] }` (modules/slack/module.yaml) and mapping the vendor event to a router event in its service
-  (slack-live `map.ts` `toSourceEvent`, which sends the owner's `reaction_added` and `reaction_removed` for the task
-  emoji); a routine's `filter.kind` then names it.
+- **Routines** run on a schedule or on events: `event: <selector>` (`connection`, `resource`, `kind`, `author`, `label`,
+  `contains`, `bot`, `data`; the same selector a module's `subscribes:` uses). A routine with `event` and no schedule is live
+  (a run starts as events arrive); `event` with `schedules` reads on its schedule, or also live with `wake: live`. The run reads
+  its events with `routine_events`, page by page, and acknowledges each page it finished with `ack` (the kernel's `events.ts` cuts
+  the range). A connection adds an event kind by listing it in its `events: { kinds: [...] }` (modules/slack/module.yaml) and
+  mapping the vendor event to a logged event in its service (slack-live `map.ts` `toSourceEvent`, which sends the owner's
+  `reaction_added` and `reaction_removed` for the task emoji); a routine's `kind` then names it.
 - **Recipes** (`kind: recipe`, docs/configuration.md): a module that is one routine on an existing agent, whose
   description is the run's instructions. Its `uses` lists every tool the run calls; the kernel gives the run only those.
 - **Scheduled work is a declared routine, never a service clock.** A module that runs something on a schedule declares a
@@ -46,6 +48,6 @@ routine or memory.
   no memory files. An agent uses `memory_note`, `memory_forget`, `memory_read` and `memory_rewrite`.
 - **Self-change.** An agent edits its own handbook, skill list, `library` skills and `library` routines with `self_change`;
   each change is a Tier 1 card.
-- **Sharing.** The owner publishes a local module (`github.publish_module`): its `module.yaml`, agents' `AGENTS.md` and
-  skills go out, memory never.
+- **Sharing.** The owner publishes a local module (`github.publish_module`): its `module.yaml` (each agent's identity is its
+  entry there, in every module), agents' `AGENTS.md`, skills and code go out, memory never (docs/design/sharing.md).
 

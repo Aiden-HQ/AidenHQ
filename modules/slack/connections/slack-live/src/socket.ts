@@ -23,7 +23,7 @@ interface Deps {
   /** Looks up who an owner's own DM is with (it throws when it can't, so the event is redelivered, never classified without it). */
   learnDm?: (channel: string) => Promise<void>;
   tee?: (body: unknown) => void; // src_slack (sources.ts): every event that is not a pairing DM; never throws or blocks
-  /** The kernel's event router (POST /v1/events): throws only when the kernel didn't take it (transport, 429, 5xx). */
+  /** Hands the event to the outbox that posts it to the kernel's event log: throws only when it couldn't be stored. */
   forward?: (e: SourceEvent) => Promise<void>;
   /** The socket's real connection state, for /healthz: connected, or disconnected (and not yet reconnected). */
   onState?: (s: "connected" | "disconnected") => void;
@@ -130,7 +130,7 @@ export function startSocket({ appToken, store, chat, pair, bind, route, learnDm,
         return;
       }
       // Routines' events (bot posts too, flagged), and the messages addressed to one of our bots (`to_agent`, classified once here:
-      // owner command DM, bound channel, addressed bot, else plain): a kernel that didn't take it leaves the envelope unacked, so Slack redelivers.
+      // owner command DM, bound channel, addressed bot, else plain): an event that couldn't be stored leaves the envelope unacked, so Slack redelivers.
       // The owner's own DM (a user-token event, no bot among its authorizations) may be with an agent's app: who it is with is known first.
       const auths = (msg.body as { authorizations?: { is_bot?: boolean }[] } | null)?.authorizations ?? [];
       if (learnDm && msg.type === "events_api" && ev?.type === "message" && ev.channel_type === "im" && ev.channel && ev.channel !== owner?.channel && !auths.some((a) => a?.is_bot === true)) await learnDm(ev.channel);

@@ -6,6 +6,9 @@
 //   GET  /v1/agents            (module token) every agent's key, roles, profile and the fields setup records for it, never its tools
 //   POST /c/<connection>/mcp   (run or module token) the tool proxy (proxy.ts)
 //   ANY  /v1/cp/agent/<path>   (module token + caller assertion) cp.ts; a status change to done passes the finish gate
+//   POST /v1/builds/app        (a module with role kernel.app-build) {app, service, context, dockerfile, commit}: one service image of a local module's app
+//                              (apps.modules.yaml `source: instance`) built in a build box from the instance at that app's pin
+//                              (local-images.ts ensureContextImage) -> {image}; anything but such an app's own context is refused
 //   POST /v1/compile/check     (a module with role kernel.apply) {product, instance?, pin?}: does the instance at that commit (its
 //                              main by default), pinned to `pin` (product, by default), compile against `product`? The apply's own
 //                              staged compile, read-only (compile-check.ts): {ok} or {ok: false, error: the compiler's first message}
@@ -108,15 +111,19 @@
 //   POST /v1/memory/:op       (a module with role kernel.memory, serving a job's memory_<op> call in flight) note | forget | read |
 //                              rewrite on the job's own agent's memory (memory.ts); read and a removals-only rewrite of any agent's
 //                              for a librarian. GET /v1/memory/:key (the board, or role kernel.lane) {view, facts, updated}
-//   POST /v1/events            (a module with role kernel.events) one source event of a connection it serves (events.ts) ->
-//                              {accepted, seq?, duplicate?, queued}; 422 for an envelope the schema refuses, 403 when it isn't that
-//                              connection's module: both final.
-//   GET  /v1/events/log?connection=&after=&limit= (a module whose compiled `subscribes:` names the connection) {events, next, gap}:
-//                              the log after its committed cursor, only its kinds and resources; no `after`: the watermark.
-//   GET  /v1/events/readers    (role kernel.flow-read) each subscribed module's committed cursor, last read and events waiting.
-//                              GET /v1/events/sources?connection= the resources its connection's routines subscribe to.
-//                              GET /v1/events/batch/:batch (role kernel.events, serving a job's routine_events call in flight) the
-//                              batch the job's own run was fired with, or {pending, retry_after_s} while its binding is stored
+//   POST /v1/events            (a module with role kernel.events) {events: [...]}: a batch of its connection's source events
+//                              (events.ts) -> {results}: each {id, seq, held?}, {id, duplicate} or {index, refused} (the schema
+//                              refused that one); 403 when an event names a connection that isn't the module's and 422 for a body
+//                              outside the limits (both final); 429 (behind) and 503 (not active yet) with Retry-After: keep and retry.
+//   PUT  /v1/events/scope      (the connection's module) {connection, resources: [...] | "*"}: what the owner approved on it; every
+//                              reader is limited to it from its next page. GET /v1/events/sources?connection= the resources its
+//                              readers select ("*" for all).
+//   GET  /v1/events/log?connection=&after=&limit= (a module whose compiled `subscribes:` has that key: a connection or "*")
+//                              {events, next, gap, more, tail}: its selector's page after `after` (which it acknowledges); no `after`:
+//                              its acknowledged cursor. Caught up when `more` is false.
+//   GET  /v1/events/readers    (role kernel.flow-read) every reader: its cursor, last read, events waiting, gap and skipped ranges.
+//   GET  /v1/events/range?after= and POST /v1/events/range/ack {through} (role kernel.events, serving a job's routine_events call
+//                              in flight) the job's routine's range page by page, and what it finished (events.ts range, ack)
 //   GET  /v1/conversations?task= (a summon module) -> {connection, resource, thread, entry}: the conversation a task was filed for
 //   POST /v1/conversation/context (the conversation connection's module, serving a job's conversation_context call in flight) {n?}
 //                              -> {conversation, messages}: the conversation the job's own task was summoned in (summon.ts)
@@ -264,6 +271,7 @@ export const ROUTES = [
   { method: "POST", path: "/v1/validate", auth: "board" },
   { method: "POST", path: "/v1/stop", auth: "board" },
   { method: "POST", path: "/v1/compile/check", auth: "module" },
+  { method: "POST", path: "/v1/builds/app", auth: "module" },
   { method: "POST", path: "/v1/routing/:op", auth: "module+assertion" },
   { method: "POST", path: "/v1/settings/agent", auth: "module+assertion" },
   { method: "POST", path: "/v1/memory/:op", auth: "module+assertion" },
@@ -273,7 +281,9 @@ export const ROUTES = [
   { method: "GET", path: "/v1/provider", auth: "module" },
   { method: "GET", path: "/v1/events/log", auth: "module" },
   { method: "GET", path: "/v1/events/readers", auth: "module" },
-  { method: "GET", path: "/v1/events/batch/:batch", auth: "module+assertion" },
+  { method: "PUT", path: "/v1/events/scope", auth: "module" },
+  { method: "GET", path: "/v1/events/range", auth: "module+assertion" },
+  { method: "POST", path: "/v1/events/range/ack", auth: "module+assertion" },
   { method: "POST", path: "/v1/conversation/context", auth: "module+assertion" },
   { method: "GET", path: "/v1/conversations", auth: "module" },
   { method: "ANY", path: "/v1/board-api/:module/*", auth: "board" },
@@ -372,7 +382,7 @@ function flowRead(flow: Flow, p: URLSearchParams) {
   return flow.summary({ since, to, by: by as By, scope: p.get("scope")?.slice(0, 100) || undefined, journey: p.get("insights")?.slice(0, 100) || undefined });
 }
 
-export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, log = () => {} }: {
+export function createBackplane({ summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
   /** Projects (projects.ts): a code host's new PR fills in its task's project. */
@@ -456,6 +466,8 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
   settingsChange?: ((task: unknown, changes: unknown, session?: unknown) => Promise<unknown>) & { asAgent?: (requester: Requester, task: string, changes: unknown, module: string, o?: { tool?: string; why?: unknown }) => Promise<unknown>;
     /** The Library (settings-change.ts): an entry's install plan, and the owner's install bound to it. */
     libraryPlan?: (entry: unknown, settings?: unknown) => Promise<unknown>; install?: (task: unknown, b: Record<string, unknown>, credential?: unknown) => Promise<unknown> };
+  /** A local module's app service image, built in a build box (main.ts appBuild over local-images.ts ensureContextImage). */
+  appBuild?: (b: Record<string, unknown>) => Promise<{ image: string }>;
   /** The release train's compile preflight (compile-check.ts): a product commit compiled against the instance's main. */
   compileCheck?: (b: { product?: unknown; instance?: unknown; pin?: unknown }) => Promise<{ ok: boolean; error?: string }>;
   /** The routing learning loop (routing-tune.ts). */
@@ -486,6 +498,12 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
   const reviewer = (req: IncomingMessage) => { if (!keyIs(req, reviewerKey())) throw fail(401, "unauthorized", "the reviewer key is required"); };
   const record = (id: string) => records?.get(id) ?? (() => { throw fail(404, "not_found", `no record ${id}`); })();
   const send = (res: ServerResponse, status: number, body: unknown): void => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+  /** An event log refusal as its answer; push-back (429, 503) carries Retry-After, so a source keeps its items and tries again. */
+  const eventsFail = (res: ServerResponse, e: unknown): void => {
+    if (!(e instanceof EventsError)) throw e;
+    if (e.retry_after_s !== undefined) return void res.writeHead(e.status, { "content-type": "application/json", "retry-after": String(e.retry_after_s) }).end(JSON.stringify({ error: { code: e.status, type: "refused", message: e.message }, retry_after_s: e.retry_after_s }));
+    throw fail(e.status, "refused", e.message);
+  };
   const bearer = (req: IncomingMessage) => String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim();
   return async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const [path = "", q] = String(req.url ?? "").split(/\?(.*)/s);
@@ -837,6 +855,15 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           if (typeof b.module !== "string" || !/^[a-z][a-z0-9-]{0,62}$/.test(b.module) || !b.settings || typeof b.settings !== "object" || Array.isArray(b.settings)) throw fail(400, "bad_request", "send {module, settings}");
           return send(res, 200, await validate(b.module, { settings: b.settings as Record<string, unknown> }));
         }
+        case "POST /v1/builds/app": {
+          // apps-mcp deploying a local module's app (role kernel.app-build): the kernel checks the request names that app's own context.
+          const w = await moduleOf(req);
+          if (!w.roles.includes("kernel.app-build")) throw fail(403, "forbidden", `${w.module} may not build app images (role kernel.app-build)`);
+          if (!appBuild) throw fail(503, "unavailable", "local app builds are off");
+          const b = await json(req);
+          // 400: not this app's build; 422: the commit's own build failed; 503 (anything else): the host can't build now.
+          try { return send(res, 200, await appBuild(b)); } catch (e) { const status = (e as { status?: number }).status ?? 503; return send(res, status, { error: { code: status, type: status === 400 ? "bad_request" : status === 422 ? "build_failed" : "unavailable", message: String((e as Error).message).slice(0, 500) } }); }
+        }
         case "POST /v1/compile/check": {
           // A module with kernel.apply (the release train's code host) asks whether the instance as it stands compiles against
           // a product commit, before it commits and files a pin bump to it. Read-only: the instance is read at its main, the
@@ -892,10 +919,10 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
         const b = await json(req, 400_000);
         // The task tools' own self_change (paperclip_tasks), never a same-named tool on another connection.
         const signed = String(live.caller.tool ?? ""), tool = signed === "paperclip_tasks.self_change" ? "self_change" : signed.endsWith(".self_change") ? "" : signed.split(".").pop();
-        // A run an event routine fired (its job's routine is an event subscription, or its task was bound to a batch) read outside
+        // A run of an event routine (its job's routine reads the event log, or a range was bound to its task) read outside
         // text (Slack, GitHub): it changes nothing about itself; a task of its own may.
         const routine = (() => { try { return (records?.db.prepare("SELECT routine FROM jobs WHERE id = ?").get(job.job) as { routine: string | null } | undefined)?.routine; } catch { return undefined; } })();
-        const evented = Boolean(routine && Object.values((grantsFile().routine_events ?? {}) as Record<string, { key?: string }>).some((s) => s.key === routine)) || Boolean(events?.fired(job.task));
+        const evented = Boolean(routine && Object.values((grantsFile().routine_events ?? {}) as Record<string, { key?: string }>).some((s) => s.key === routine)) || Boolean(await events?.bound(job.task));
         // An untrusted agent (it reads outside text by design) changes nothing about itself (compile never grants it either).
         if (tool === "self_change" && row.isolation === "untrusted") throw fail(403, "forbidden", "an untrusted agent changes nothing about itself");
         if (tool === "self_change" && evented) throw fail(403, "forbidden", "a run fired by events changes nothing about its agent: file the change as a task of your own (task_create), with the evidence, and make it there");
@@ -980,12 +1007,12 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
         try {
           if (hit.path === "/v1/events/readers") {
             if (!w.roles.includes("kernel.flow-read")) throw fail(403, "forbidden", `${w.module} may not read the event readers (role kernel.flow-read)`);
-            return send(res, 200, { readers: events.readers() });
+            return send(res, 200, { readers: await events.readers() });
           }
           const after = p.get("after"), limit = Math.floor(Number(p.get("limit") ?? 200));
           if (after !== null && !/^\d{1,15}$/.test(after)) throw fail(400, "bad_request", "after is a log seq");
-          return send(res, 200, events.log(w.module!, String(p.get("connection") ?? ""), after === null ? undefined : Number(after), Number.isFinite(limit) ? limit : 200));
-        } catch (e) { if (e instanceof EventsError) throw fail(e.status, "refused", e.message); throw e; }
+          return send(res, 200, await events.log(w.module!, String(p.get("connection") ?? ""), after === null ? undefined : Number(after), Number.isFinite(limit) ? limit : 200));
+        } catch (e) { return eventsFail(res, e); }
       }
       if (hit?.path === "/v1/provider") {
         // Any module's: which provider its work runs on (code review maps its recipes to it).
@@ -994,19 +1021,28 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
       }
       if (hit?.path.startsWith("/v1/events")) {
         const w = await moduleOf(req);
-        if (!w.roles.includes("kernel.events")) throw fail(403, "forbidden", `${w.module} may not reach the event router (role kernel.events)`);
+        if (!w.roles.includes("kernel.events")) throw fail(403, "forbidden", `${w.module} may not reach the event log (role kernel.events)`);
         if (!events) throw fail(503, "unavailable", "events are off");
         try {
-          if (hit.path === "/v1/events") return send(res, 200, events.ingest(w.module!, await json(req, 64_000)));
+          if (hit.path === "/v1/events") return send(res, 200, await events.ingest(w.module!, await json(req, 1_100_000)));
+          if (hit.path === "/v1/events/scope") { const b = await json(req, 1_000_000); events.scope(w.module!, String(b.connection ?? ""), b.resources); return send(res, 200, { ok: true }); }
           if (hit.path === "/v1/events/sources") return send(res, 200, { resources: events.resources(w.module!, String(new URLSearchParams(q ?? "").get("connection") ?? "")) });
           // A kernel job's routine_events call in flight: the job, its task, agent and routine from its own token and row.
           const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
           const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
-          if (!live || job?.kind !== "run" || !job.task || !job.job || job.agent !== live.caller.agent) throw fail(401, "unauthorized", "only a kernel job's tool call in flight reads a batch");
-          if (String(live.caller.tool ?? "") !== "paperclip_tasks.routine_events") throw fail(403, "forbidden", "a batch is routine_events's only");
+          if (!live || job?.kind !== "run" || !job.task || !job.job || job.agent !== live.caller.agent) throw fail(401, "unauthorized", "only a kernel job's tool call in flight reads its routine's events");
+          if (String(live.caller.tool ?? "") !== "paperclip_tasks.routine_events") throw fail(403, "forbidden", "a routine's events are routine_events's only");
           const row = records?.db.prepare("SELECT routine FROM jobs WHERE id = ?").get(job.job) as { routine: string | null } | undefined;
-          return send(res, 200, await events.batch({ task: job.task, agent: job.agent!, routine: row?.routine }, m[0]!));
-        } catch (e) { if (e instanceof EventsError) throw fail(e.status, "refused", e.message); throw e; }
+          const run = { task: job.task, agent: job.agent!, routine: row?.routine };
+          if (hit.path === "/v1/events/range/ack") {
+            const b = await json(req, 10_000);
+            if (!Number.isInteger(b.through) || b.through < 0) throw fail(400, "bad_request", "through is a log seq");
+            return send(res, 200, await events.ack(run, b.through));
+          }
+          const after = new URLSearchParams(q ?? "").get("after");
+          if (after !== null && !/^\d{1,15}$/.test(after)) throw fail(400, "bad_request", "after is a log seq");
+          return send(res, 200, await events.range(run, after === null ? undefined : Number(after)));
+        } catch (e) { return eventsFail(res, e); }
       }
       if (hit?.path === "/v1/conversations") {
         // The module serving a summoned conversation's connection: which conversation a task was filed for (slack's channel memory).
@@ -1144,6 +1180,8 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
             throw e.name === "OutcomeError" ? fail(e.status!, e.code!, e.message) : e;
           });
           if ("error" in r) throw fail(r.status, r.code, r.error);
+          // A run cancelled as coalesced or stale gives its event range back, no try counted (events.ts release).
+          await events?.release(String(b.task ?? ""));
           return send(res, 200, r);
         }
         if (hit.path === "/v1/wakes/:key/note") {
@@ -1423,9 +1461,14 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
       send(res, 404, { error: "no such route" });
     } catch (err) {
       const e = err as Error & { status?: number; type?: string };
-      const status = e.status ?? 500;
+      // Paperclip refusing or dropping the connection (it restarts during an apply) is "try again", not a kernel fault.
+      const restarting = e.status === undefined && e instanceof TypeError && e.message === "fetch failed" && path.startsWith("/v1/cp/");
+      const status = restarting ? 503 : e.status ?? 500;
       if (status >= 500) log("backplane error", { url: path, status, err: String(e.message).slice(0, 300) });
-      if (!res.headersSent) send(res, status, { error: { code: status, type: e.type ?? "error", message: e.message } });
+      if (!res.headersSent) {
+        if (restarting) res.setHeader("retry-after", "3");
+        send(res, status, { error: { code: status, type: restarting ? "unavailable" : e.type ?? "error", message: restarting ? "Paperclip is restarting; try again in a few seconds" : e.message } });
+      }
       else res.destroy();
     }
   };

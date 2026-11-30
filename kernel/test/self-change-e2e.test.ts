@@ -192,7 +192,7 @@ test("V2: memory and self changes, each filed once as the agent's own Tier 1 app
   await refused("chaser", [{ kind: "routine_def", key: "sweep", routine: { title: "Mine", description: "Sweep, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine review-chaser-sweep belongs to chief-of-staff/);
   await refused("daily", [{ kind: "routine_def", key: "brief", routine: { title: "Mine", description: "Brief, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine key daily-brief is a product routine/);
   await refused("chaser", [{ kind: "profile", text: "# Owner\n" }], /only kernel.fleet-admin \(Aiden\) changes the owner profile: ask Aiden/);
-  await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "---\nname: Review Chaser\n---\n# Review Chaser\n" }], /a local handbook has no frontmatter/);
+  await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "---\nname: Review Chaser\n---\n# Review Chaser\n" }], /a handbook has no frontmatter/);
   await refused("chaser", [{ kind: "skill", name: "nudge2", text: "---\nname: other\ndescription: x\n---\n" }], /it doesn't compile: .*SKILL.md name must be its folder name/);
   await refused("chaser", [{ kind: "routine_def", key: "often", routine: { title: "Often", description: "Check, then close this task.", schedules: [{ schedule: "every 5 minutes", label: "x" }] } }], /it doesn't compile: .*at most every 15 minutes/);
   // The same change through a tool that isn't self_change is the setting path: refused.
@@ -208,11 +208,11 @@ test("V2: memory and self changes, each filed once as the agent's own Tier 1 app
   await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "# Review Chaser\n\nYou chase reviews, twice a week.\n" }], /an untrusted agent changes nothing about itself/);
   delete g.agents[RC].isolation;
   writeFileSync(k.grantsFile, JSON.stringify(g));
-  // A run an event routine fired read outside text: its self_change is refused before any branch, even with no batch bound
-  // yet (the job's routine is an event subscription); the same agent's run of a plain routine is not refused for it.
+  // A run of an event routine read outside text: its self_change is refused before any branch, even with no range bound
+  // yet (the job's routine reads the event log); the same agent's run of a plain routine is not refused for it.
   k.records.db.exec("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, routine TEXT)");
   k.records.db.prepare("INSERT OR REPLACE INTO jobs (id, routine) VALUES ('job-chaser', 'review-chaser-watch')").run();
-  g.routine_events = { "r-watch": { key: "review-chaser-watch", agent: RC, connection: "github", resource: "acme/widgets", filter: { kind: "issues.opened" } } };
+  g.routine_events = { "r-watch": { key: "review-chaser-watch", agent: RC, live: true, selector: { connection: "github", resource: ["acme/widgets"], kind: ["issues.opened"] } } };
   writeFileSync(k.grantsFile, JSON.stringify(g));
   await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "# Review Chaser\n\nYou chase reviews, twice a week.\n" }], /a run fired by events changes nothing about its agent/);
   assert.deepEqual(branches(), before);

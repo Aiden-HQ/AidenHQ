@@ -6,8 +6,8 @@
 // a close) through github's /internal/ship/* routes. Where the PR waits only on an approval, it reads the PR's own change and code
 // review's verdict and judges the App's approval (safe.ts).
 import { discovered } from "./actions.ts";
-import { withFooter } from "./aidenhq-sdk/attribution.ts";
-import { latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
+import { withFooter } from "@aidenhq/sdk/attribution";
+import { latestChecks, namedChecks } from "@aidenhq/sdk/checks";
 import type { Recovery } from "./ci-recover.ts";
 import { UPDATED } from "./report.ts";
 import { closeHeld, handBack, intake, recordTask, tasksOf, type HandoffDeps, type Kept, type PrView, type TriggerEvent } from "./handoff.ts";

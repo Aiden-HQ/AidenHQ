@@ -56,3 +56,19 @@ export function paragraph(text: string): string {
     .filter(Boolean)
     .join("\n\n");
 }
+
+/** The summary of the stub extraction published when a recording captured no usable content. */
+export const NO_CONTENT_SUMMARY = "No content captured in this recording; the source document was empty or contained no usable transcript.";
+
+/**
+ * A matched source whose document has no usable text still gets a record: this stub keeps
+ * the meeting in `src_meetings` instead of dropping it. It is never produced from source text.
+ */
+export function stubExtraction(summary = NO_CONTENT_SUMMARY): Extraction {
+  return { summary: summary || NO_CONTENT_SUMMARY, decisions: [], actions: [], open_questions: [], context: [], people: [], topics: [] };
+}
+
+/** A document whose text is empty or whitespace-only captured nothing usable. */
+export function hasUsableText(text: string | undefined): boolean {
+  return (text ?? "").trim().length > 0;
+}

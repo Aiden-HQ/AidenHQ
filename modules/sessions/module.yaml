@@ -19,6 +19,10 @@ roles:
   requests: [ kernel.wake, kernel.cp-read, kernel.session ]
 agents:
   session:
+    name: Session
+    title: Holds long-lived work that waits on events or time.
+    description: "Long-lived work that waits on events or time: watch a PR, CI or an issue and act when it changes; a real coding harness the owner can open in the browser."
+    reports_to: chief-of-staff
     department: engineering
     skills: [ tasks.delegate-work, engineering.write-code, engineering.publish, sessions.watch-and-act ]
     roles: [ kernel.session ]
@@ -64,8 +68,8 @@ agents:
 # subscription is dropped and the install compiles without it. "*": every repo the code host manages; watch_arm refuses any other.
 subscribes:
   github?:
-    kinds: [ pull_request.closed, github.resync ]
-    resources: "*"
+    kind: [ pull_request.closed, github.resync ]
+    resource: "*"
 # The live read a watch checks on arm and on restart (POST /v1/codehost/read): the repos the code host manages.
 codehost:
   read: { repos: [ "@agents/*", "@product", "@instance", "@listed" ] }
@@ -86,7 +90,7 @@ services:
       tmp: 16m
       port: 8102
       egress: true # the kernel's listener is a host address
-      data: ["sessions:/data"]
+      data: [ "sessions:/data" ]
       env:
         SESSIONS_DB: /data/sessions.db
         SESSIONS_TOKEN_FILE: ${secrets.sessions_token}

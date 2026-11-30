@@ -49,6 +49,8 @@ export interface NormalizedEvent {
   meet_link?: string;
   attachments: { file_id?: string; title?: string; url?: string }[];
   html_link?: string;
+  /** Google's recurrence lines of a series master (`RRULE:`, `EXRULE:`, `RDATE:`, `EXDATE:`) with `start`/`end` the first occurrence; absent on a single event. */
+  recurrence?: string[];
   /** Google's version tag: calendar_update_event's `etag` refuses the change when the event moved on since it was read. */
   etag?: string;
 }
@@ -85,14 +87,39 @@ export function normalizeEvent(e: GEvent): NormalizedEvent {
     meet_link: meet,
     attachments: (e.attachments ?? []).map((a) => ({ file_id: a.fileId, title: a.title, url: a.fileUrl })),
     html_link: e.htmlLink,
+    recurrence: e.recurrence,
     etag: e.etag,
   };
 }
 
+/** The longest recurrence line Google takes (an `RRULE` with many parts), and how many one event carries. */
+export const RECURRENCE_LINES = 10;
+export const RECURRENCE_LINE_CHARS = 1000;
+
+/**
+ * The recurrence lines as Google takes them: an RFC 5545 kind (`RRULE:`, `EXRULE:`, `RDATE:` or `EXDATE:`, any case), its
+ * parameters (`EXDATE;TZID=America/New_York:`, exactly as a read returns them) and a value after them, on one line. An empty
+ * list names a single event (it clears a series). Anything else is refused, so a rule is never sent half-formed.
+ */
+export function recurrenceLines(lines: string[]): string[] {
+  if (lines.length > RECURRENCE_LINES) throw new Error(`recurrence takes at most ${RECURRENCE_LINES} lines`);
+  return lines.map((l, i) => {
+    const s = l.trim();
+    if (/\r|\n/.test(s)) throw new Error(`recurrence line ${i + 1} holds a line break: pass each recurrence line on its own`);
+    const m = /^(RRULE|EXRULE|RDATE|EXDATE)((?:;[^:]*)?):\s*(\S.*)$/i.exec(s);
+    if (!m) throw new Error(`recurrence line ${i + 1} must start with RRULE:, EXRULE:, RDATE: or EXDATE: (an RFC 5545 recurrence line, e.g. RRULE:FREQ=WEEKLY;BYDAY=MO)`);
+    if (s.length > RECURRENCE_LINE_CHARS) throw new Error(`recurrence line ${i + 1} is over ${RECURRENCE_LINE_CHARS} characters`);
+    return `${m[1]!.toUpperCase()}${m[2]!.trim()}:${m[3]!.trim()}`;
+  });
+}
+
 /** Who Google emails about a calendar change: everyone (as when the owner does it by hand), outside guests only, or no one. */
 export type SendUpdates = "all" | "externalOnly" | "none";
-/** An event's own fields an agent sets. A time is a date (`2026-11-24`, all day) or an ISO-8601 date-time. */
-export interface EventInput { title?: string; start?: string; end?: string; timezone?: string; description?: string; location?: string }
+/**
+ * An event's own fields an agent sets. A time is a date (`2026-11-24`, all day) or an ISO-8601 date-time. `recurrence` makes
+ * the event a series master (its start/end the first occurrence); updating it changes the rule on the master, not one occurrence.
+ */
+export interface EventInput { title?: string; start?: string; end?: string; timezone?: string; description?: string; location?: string; recurrence?: string[] }
 
 const when = (t: string, zone?: string) => (/^\d{4}-\d{2}-\d{2}$/.test(t) ? { date: t } : { dateTime: t, ...(zone ? { timeZone: zone } : {}) });
 /** The Google fields of `e` that are set. */
@@ -103,11 +130,12 @@ function eventFields(e: EventInput): Record<string, unknown> {
     ...(e.end !== undefined ? { end: when(e.end, e.timezone) } : {}),
     ...(e.description !== undefined ? { description: e.description } : {}),
     ...(e.location !== undefined ? { location: e.location } : {}),
+    ...(e.recurrence !== undefined ? { recurrence: recurrenceLines(e.recurrence) } : {}),
   };
 }
 
 const EVENT_FIELDS =
-  "items(id,recurringEventId,summary,status,start,end,attendees(email,displayName,self,responseStatus,resource),organizer(email,self),location,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attachments(fileId,title,fileUrl),htmlLink,etag),nextPageToken";
+  "items(id,recurringEventId,recurrence,summary,status,start,end,attendees(email,displayName,self,responseStatus,resource),organizer(email,self),location,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attachments(fileId,title,fileUrl),htmlLink,etag),nextPageToken";
 
 /** The new time is taken (see Workspace.assertFree): a plain failure the agent reports to the owner. */
 export class EventConflict extends Error {}
@@ -153,6 +181,15 @@ export class Workspace {
 
   async listEvents(start: string, end: string, query?: string, max = 100): Promise<NormalizedEvent[]> {
     const out: NormalizedEvent[] = [];
+    // An expanded occurrence carries no rule (`recurrence` is the master's alone): each series is answered from its master.
+    const masters = new Map<string, Promise<GEvent>>();
+    const withRule = async (e: NormalizedEvent): Promise<NormalizedEvent> => {
+      if (!e.series_id) return e;
+      const master = masters.get(e.series_id) ?? this.rawEvent(e.series_id);
+      masters.set(e.series_id, master);
+      const rule = (await master).recurrence;
+      return rule ? { ...e, recurrence: rule } : e;
+    };
     let pageToken: string | undefined;
     do {
       const page = await this.g.get<{ items?: GEvent[]; nextPageToken?: string }>(`${CAL}/calendars/${encodeURIComponent(this.calendarId)}/events`, {
@@ -168,7 +205,7 @@ export class Workspace {
       out.push(...(page.items ?? []).map(normalizeEvent));
       pageToken = page.nextPageToken;
     } while (pageToken && out.length < max);
-    return out.slice(0, max);
+    return Promise.all(out.slice(0, max).map(withRule));
   }
 
   async getEvent(id: string): Promise<NormalizedEvent> {
@@ -294,6 +331,8 @@ export class Workspace {
     const done = await this.rawEvent(id).catch((err) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
     if (done?.status === "cancelled") throw new Error("A booking made under this request_key was cancelled, so Google keeps its id: nothing was created. Use a new request_key for a new booking");
     if (done) return normalizeEvent(done);
+    // Google expands a timed series from its zone, so it takes one where a single event could do with the offset alone.
+    if (e.recurrence?.length && e.start?.includes("T") && !e.timezone) throw new Error("a recurring event with a time needs timezone (an IANA zone, e.g. Asia/Dubai): Google expands the series from it");
     if (e.start && e.end) await this.assertFree({ start: e.start, end: e.end, timezone: e.timezone }, id, e.allow_conflict);
     const body = {
       id,
@@ -321,7 +360,7 @@ export class Workspace {
    */
   async updateEvent(id: string, e: EventInput & { add_attendees?: Attendee[]; remove_attendees?: string[]; etag?: string; allow_conflict?: boolean }, sendUpdates: SendUpdates): Promise<NormalizedEvent> {
     const body: Record<string, unknown> = eventFields(e);
-    if (!Object.keys(body).length && !e.add_attendees?.length && !e.remove_attendees?.length) throw new Error("nothing to change: pass a new title, time, description, location or attendees");
+    if (!Object.keys(body).length && !e.add_attendees?.length && !e.remove_attendees?.length) throw new Error("nothing to change: pass a new title, time, description, location, recurrence or attendees");
     const held = await this.rawEvent(id);
     if (e.etag && held.etag && e.etag !== held.etag) throw new EventChanged();
     // A partial time change is checked as the whole interval it makes with the event's other boundary.
