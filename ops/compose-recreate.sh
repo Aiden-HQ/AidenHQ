@@ -174,6 +174,17 @@ dumpTo() {
 dump() {
   [ "$dumped" = 0 ] || return 0
   dumped=1
+  # The apply started this dump beside its image builds (--dump-only): wait for it and take its verdict.
+  if [ -n "${AIDENHQ_PREDUMP:-}" ]; then
+    local waited=0
+    until [ -e "$AIDENHQ_PREDUMP.rc" ]; do
+      [ "$waited" -lt 1800 ] || { echo "refusing: the warehouse dump the apply started never finished" >&2; return 1; }
+      sleep 1; waited=$((waited + 1))
+    done
+    cat "$AIDENHQ_PREDUMP.log"
+    [ "$(cat "$AIDENHQ_PREDUMP.rc")" = 0 ] || { echo "refusing: the warehouse dump failed; nothing was recreated" >&2; return 1; }
+    return 0
+  fi
   [ -d "$secrets/apps/warehouse" ] || { echo "compose: no warehouse on this host: nothing dumped"; return 0; }
   [ "$(docker inspect -f '{{.State.Running}}' "$warehouse_container" 2>/dev/null || true)" = "true" ] || {
     echo "compose: $warehouse_container is not running: nothing dumped"
@@ -185,7 +196,7 @@ dump() {
   file="$(dumpTo "$dump_base")" || { umask "$was"; echo "refusing: no free dump name in $dump_dir" >&2; return 1; }
   # The warehouse publishes 127.0.0.1:5433 (apps/warehouse/compose.yaml), so the host's own pinned client reaches it.
   docker run --rm -i --network host -e PGPASSWORD="$(cat "$secrets/apps/warehouse/POSTGRES_PASSWORD")" "$dump_image" \
-      pg_dump -h 127.0.0.1 -p 5433 -U warehouse -d warehouse -Fc >"$file" || status=$?
+      pg_dump -h 127.0.0.1 -p 5433 -U warehouse -d warehouse -Fc -Z 1 >"$file" || status=$?
   umask "$was"
   if [ "$status" -ne 0 ]; then
     rm -f -- "$file"
@@ -371,6 +382,8 @@ summary() {
 
 # Before the first docker call of any kind: a host that can't dump its warehouse stops here.
 requireDumpPassword
+# `--dump-only`: the apply's validate starts the dump here, beside its image builds, so the compose step finds it done.
+if [ "${1:-}" = --dump-only ]; then dumped=0; unset AIDENHQ_PREDUMP; dump; exit; fi
 desired="$(docker compose config --services | sort -u)"
 # Before anything is dumped or removed.
 [ -n "$desired" ] || { echo "compose: docker compose config lists no services: nothing dumped or removed" >&2; exit 1; }
