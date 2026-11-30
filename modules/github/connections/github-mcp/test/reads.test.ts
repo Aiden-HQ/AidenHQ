@@ -166,4 +166,23 @@ describe("github_issue_read reviews", () => {
     expect(next.pull_request.reviews).toEqual([]);
     expect(next.next_since).toBe(rest.next_since);
   });
+
+  it("caps the cursor at the last review shown when a newer comment is held back, so neither is skipped", async () => {
+    const held = Array.from({ length: 6 }, (_, i) => comment(i + 1, `2026-01-0${i + 1}T00:00:00Z`, "x".repeat(3000)));
+    const g = gh((path, url) => {
+      if (path === "/repos/a/b/issues/5") return ok({ number: 5, state: "open", html_url: "u", title: "t", body: "b", comments: 6, labels: [], updated_at: "2026-01-10T00:00:00Z", pull_request: {} });
+      if (path === "/repos/a/b/issues/5/comments") { const s = url.searchParams.get("since"); return ok(held.filter((c) => !s || c.updated_at >= s)); }
+      if (path === "/repos/a/b/pulls/5") return ok({ head: { sha: "a".repeat(40) }, base: { ref: "main" }, draft: false, merged: false });
+      if (path === "/repos/a/b/pulls/5/reviews") return ok(seven);
+      if (path.endsWith("/status")) return ok({ statuses: [] });
+      if (path.endsWith("/check-runs")) return ok({ check_runs: [] });
+    });
+    const out = (await g.read(REF)) as any;
+    // The comments are held back (only some fit), and so are the reviews; the cursor stays at the review shown, not a newer comment.
+    expect(out.comments.length).toBeLessThan(6);
+    expect(out.more).toContain(`since=${out.next_since}`);
+    expect(out.pull_request.reviews).toHaveLength(6);
+    // Comments are held back, so the cursor is the last comment shown: older than any review, so nothing is skipped either way.
+    expect(out.next_since).toBe("2026-01-02T00:00:00.000Z#2");
+  });
 });

@@ -342,6 +342,7 @@ export class GitHub {
     const newer = fresh.map((c) => ({ c, at: iso(c.updated_at ?? c.created_at), id: c.id })).filter((x) => !since || afterCursor(x, since)).sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : x.id - y.id));
     let latest = undefined as Cursor | undefined;
     let reviewLatest = undefined as Cursor | undefined;
+    let reviewsHeld = false; // reviews past MAX_REVIEWS wait for the next read
     const out: Record<string, unknown> = {
       repo: `${ref.owner}/${ref.repo}`,
       number: issue.number,
@@ -397,6 +398,7 @@ export class GitHub {
       }
       // The cursor stops at the last review shown, so one left for the next read is not skipped.
       const shownReviews = reviews.slice(0, MAX_REVIEWS);
+      reviewsHeld = reviews.length > MAX_REVIEWS;
       const lastShown = shownReviews.at(-1);
       if (lastShown?.submitted_at) reviewLatest = { at: iso(lastShown.submitted_at), id: lastShown.id ?? 0 };
       // Commit statuses on the head (e.g. `aidenhq/review`) and the Actions check runs (CI) are separate lists:
@@ -422,7 +424,7 @@ export class GitHub {
         ...(statuses.error ? { statuses_error: statuses.error } : {}),
         ...(checks.error ? { check_runs_error: checks.error } : {}),
         reviews: shownReviews.map((r) => ({ author: r.user?.login, state: r.state, submitted_at: r.submitted_at, ...clip(r.body ?? "", REVIEW_BODY_MAX, "body") })),
-        ...(reviews.length > MAX_REVIEWS ? { reviews_note: `more reviews than fit in a reply: read again with since=${fmtCursor(reviewLatest!)}` } : {}),
+        ...(reviewsHeld ? { reviews_note: "more reviews than fit in a reply: read again with next_since, which passes only the reviews shown here" } : {}),
       };
     }
     // Comments fill what the reply has left of READ_BUDGET; the first one always goes in (clipped, and said so, when alone it is too big).
@@ -441,6 +443,9 @@ export class GitHub {
     // The cursor is the later of the last comment shown and the newest review shown (reviews only move it when no comment is held back).
     const left = newer.length - taken;
     if (left === 0 && reviewLatest && (!latest || afterCursor(reviewLatest, latest))) latest = reviewLatest;
+    // A review held back for the next read caps the cursor at the last one shown: advancing past a newer comment would otherwise
+    // skip it (the same `since` filters comments and reviews). A comment already shown may come again, which is safe; a review skipped is not.
+    if (reviewsHeld && reviewLatest && (!latest || afterCursor(latest, reviewLatest))) latest = reviewLatest;
     out.comments = shown;
     out.comments_shown = taken;
     if (left > 0) out.more = `${left} more comments: call github_issue_read again with since=${fmtCursor(latest!)}`;
