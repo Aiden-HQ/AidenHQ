@@ -2,6 +2,7 @@
 // cut to its `.app-main` scrolling box and the top-level visual viewport. The page-kit places a model picker inside that slice; on a
 // phone the keyboard shrinks visualViewport without changing innerHeight, so without this cut the picker sat behind it (issue #2299).
 import { afterEach, describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
 import { visibleFrame } from "../../web/src/ModuleView";
 
 // A frame of `height` tall whose top sits `frameTop` down the page, inside a `.app-main` box, under a visual viewport (or none).
@@ -33,5 +34,13 @@ describe("a module frame's visible slice", () => {
 
   it("has no slice without a frame", () => {
     expect(visibleFrame(null)).toBeNull();
+  });
+
+  it("the board reposts the slice when the visual viewport changes, not only on a window resize", () => {
+    // The keyboard raising resizes visualViewport without a window resize: the board must listen to it, or the frame keeps the
+    // pre-keyboard slice and the picker can sit behind the keyboard even though visibleFrame reads it correctly.
+    const src = readFileSync(new URL("../../web/src/ModuleView.tsx", import.meta.url), "utf8");
+    expect(src).toMatch(/vv\?\.addEventListener\("resize", moved\)/);
+    expect(src).toMatch(/vv\?\.removeEventListener\("resize", moved\)/);
   });
 });

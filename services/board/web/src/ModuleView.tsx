@@ -137,13 +137,17 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     dark.addEventListener("change", restyle);
     const unTheme = onThemeChange(restyle);
     // The board's page scrolls the frame under a fixed viewport: the view sees no scroll of its own, so it gets the visible slice
-    // again after each scroll or resize (one post per frame, only while a frame is mounted).
+    // again after each scroll or resize (one post per frame, only while a frame is mounted). A phone keyboard shrank the visual
+    // viewport without a window resize, so its own resize and scroll count as movement too (visibleFrame reads it).
     let queued = 0;
     const moved = () => { if (queued) return; queued = requestAnimationFrame(() => { queued = 0; restyle(); }); };
     const box = frame.current?.closest(".app-main");
+    const vv = window.visualViewport;
     box?.addEventListener("scroll", moved, { passive: true });
     window.addEventListener("scroll", moved, { passive: true });
     window.addEventListener("resize", moved);
+    vv?.addEventListener("resize", moved);
+    vv?.addEventListener("scroll", moved, { passive: true });
     async function onMessage(e: MessageEvent) {
       // Only the frame this page made, never another window or frame; its origin is "null" (opaque), so the source is the check.
       if (!frame.current || e.source !== frame.current.contentWindow || loads.current > 1) return;
@@ -205,7 +209,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       if (live && loads.current <= 1) answer(m, r.error ? { error: { code: r.error.code ?? -32000, message: String(r.error.message ?? "failed") } } : { result: r.result });
     }
     window.addEventListener("message", onMessage);
-    return () => (live = false, window.removeEventListener("message", onMessage), dark.removeEventListener("change", restyle), unTheme(), box?.removeEventListener("scroll", moved), window.removeEventListener("scroll", moved), window.removeEventListener("resize", moved), cancelAnimationFrame(queued));
+    return () => (live = false, window.removeEventListener("message", onMessage), dark.removeEventListener("change", restyle), unTheme(), box?.removeEventListener("scroll", moved), window.removeEventListener("scroll", moved), window.removeEventListener("resize", moved), vv?.removeEventListener("resize", moved), vv?.removeEventListener("scroll", moved), cancelAnimationFrame(queued));
   }, [id, sub, onSignIn, attempt]);
 
   useEffect(() => {
