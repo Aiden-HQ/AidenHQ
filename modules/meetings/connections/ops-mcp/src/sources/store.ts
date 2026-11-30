@@ -184,18 +184,25 @@ export class SourceStore {
     this.db.prepare("UPDATE sources SET attempts = attempts + 1 WHERE id = ?").run(id);
   }
 
-  /**
-   * Oldest first. Given `maxAttempts`, an unmatched or failed row that used its attempts is left out before the limit
-   * applies, except a row whose type is listed in `keepTypes`: a Drive document is only rediscovered by the cursor sweep,
-   * so attempt exhaustion must never take it out of the scan's sight before it is published.
-   */
-  listByStatus(statuses: SourceStatus[], limit = 50, maxAttempts?: number, keepTypes: SourceType[] = []): SourceRow[] {
+  /** Oldest first: rows of these statuses, an unmatched or failed row that used its attempts left out before the limit applies. */
+  listByStatus(statuses: SourceStatus[], limit = 50, maxAttempts?: number): SourceRow[] {
     const placeholders = statuses.map(() => "?").join(",");
-    const keep = keepTypes.length ? ` OR source_type IN (${keepTypes.map(() => "?").join(",")})` : "";
-    const open = maxAttempts === undefined ? "" : ` AND (status NOT IN ('unmatched','failed') OR attempts < ?${keep})`;
+    const open = maxAttempts === undefined ? "" : " AND (status NOT IN ('unmatched','failed') OR attempts < ?)";
     return this.db
       .prepare(`SELECT * FROM sources WHERE status IN (${placeholders})${open} ORDER BY first_seen_at ASC LIMIT ?`)
-      .all(...statuses, ...(maxAttempts === undefined ? [] : [maxAttempts, ...keepTypes]), limit) as unknown as SourceRow[];
+      .all(...statuses, ...(maxAttempts === undefined ? [] : [maxAttempts]), limit) as unknown as SourceRow[];
+  }
+
+  /**
+   * Every actionable row of `sourceType`, oldest first, whatever its attempts: a Drive document is only rediscovered by
+   * the cursor sweep, so attempt exhaustion must never take it out of the scan's sight before it is published. Queried on
+   * its own, so no row cap or fill from older rows can hide it.
+   */
+  listActionableOfType(sourceType: SourceType, statuses: SourceStatus[]): SourceRow[] {
+    const placeholders = statuses.map(() => "?").join(",");
+    return this.db
+      .prepare(`SELECT * FROM sources WHERE source_type = ? AND status IN (${placeholders}) ORDER BY first_seen_at ASC`)
+      .all(sourceType, ...statuses) as unknown as SourceRow[];
   }
 
   metadata(row: SourceRow): SourceMetadata {

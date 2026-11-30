@@ -121,15 +121,16 @@ export class MeetingService {
   }
 
   /**
-   * At most 25 actionable rows, oldest first, but a Google Drive row that has used its match attempts is always kept in
-   * (even past the 25): the Drive sweep only reads the cursor window, so a row dropped here would never be seen again and
-   * its document would stay unpublished for good.
+   * At most 25 actionable rows, oldest first, plus every Google Drive row that has used its match attempts (found by its
+   * own uncapped query, so neither the 25 nor the 100-row list can hide it): the Drive sweep only reads the cursor window,
+   * so a row dropped here would never be seen again and its document would stay unpublished for good.
    */
   private workList(maxAttempts: number): SourceRow[] {
-    const listed = this.sources.listByStatus(ACTIONABLE_STATUSES, 100, maxAttempts, ["google_drive"]);
-    const work = listed.slice(0, 25);
+    const work = this.sources.listByStatus(ACTIONABLE_STATUSES, 100, maxAttempts).slice(0, 25);
     const kept = new Set(work.map((s) => s.id));
-    const exhaustedDrive = listed.filter((s) => s.source_type === "google_drive" && s.attempts >= maxAttempts && !kept.has(s.id));
+    const exhaustedDrive = this.sources
+      .listActionableOfType("google_drive", ACTIONABLE_STATUSES)
+      .filter((s) => s.attempts >= maxAttempts && !kept.has(s.id));
     return [...work, ...exhaustedDrive];
   }
 
