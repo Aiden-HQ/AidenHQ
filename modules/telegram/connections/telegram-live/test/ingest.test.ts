@@ -83,10 +83,11 @@ describe("ingest", () => {
     const dated = (editDate: number) => td.emit({ _: "updateMessageEdited", chat_id: 7, message_id: 1, edit_date: editDate });
     td.emit(newMessage(msg(7, 1, { text: "original" })));
     await ingest.idle();
-    // TDLib sends each edit's content first and then its date; each edit is a distinct occurrence.
+    // TDLib sends each edit's content first and then its date. The dates here are within one second of each other,
+    // as TDLib's are second-resolution: the id must not rely on them to tell the edits apart.
     edit("A"); dated(1_800_000_100);
-    edit("B"); dated(1_800_000_200);
-    edit("A"); dated(1_800_000_300);
+    edit("B"); dated(1_800_000_100);
+    edit("A"); dated(1_800_000_100);
     await ingest.idle();
     const editIds = () => outbox(store, "kernel").filter((e) => e.id.includes(":edit:")).map((e) => e.id);
     const ids = editIds();
@@ -94,10 +95,9 @@ describe("ingest", () => {
     expect(new Set(ids).size).toBe(3);
     expect(ids[0].split(":")[4]).toBe(ids[2].split(":")[4]); // the same text...
     expect(ids[0]).not.toBe(ids[2]); // ...and a different edit, so a different id
-    expect(ids[2]).toMatch(/^7:1:edit:1800000200:/); // dated by the preceding edit's updateMessageEdited
 
     // A retry of the last edit, with or without its date again, is the same occurrence: the same id, so one kernel event.
-    edit("A"); dated(1_800_000_300);
+    edit("A"); dated(1_800_000_100);
     edit("A");
     await ingest.idle();
     expect(new Set(editIds())).toEqual(new Set(ids));

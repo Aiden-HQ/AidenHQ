@@ -22,11 +22,11 @@ export function openStore(path: string): Store {
 
     CREATE TABLE IF NOT EXISTS checkpoint (chat_id INTEGER PRIMARY KEY, last_message_id INTEGER NOT NULL);
 
-    -- the last edit per message: its date, its text digest and the event id it got. A content update's event id is
-    -- edit:<edit_date>:<digest>, so A -> B -> A gets three ids, while a retry of the last edit (same digest) reuses
-    -- its id. Local only, no warehouse row.
+    -- the last content edit per message: its occurrence and text digest. A content update's event id is
+    -- edit:<occurrence>:<digest>, so A -> B -> A gets three ids even within one second, while a retry of the last edit
+    -- (same digest) reuses its id. Local only, no warehouse row.
     CREATE TABLE IF NOT EXISTS message_edits (
-      chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, edit_date INTEGER NOT NULL, digest TEXT, event_id TEXT,
+      chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, occurrence INTEGER NOT NULL, digest TEXT NOT NULL,
       PRIMARY KEY (chat_id, message_id));
 
     -- reply-chain roots

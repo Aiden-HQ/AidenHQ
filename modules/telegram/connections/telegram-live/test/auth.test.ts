@@ -44,7 +44,7 @@ describe("auth", () => {
     store.db.prepare(`INSERT INTO writes (id, state, at) VALUES ('w', 'done', 1)`).run();
     store.db.prepare(`INSERT INTO send_log (at, chat_id) VALUES (1, 2)`).run();
     store.db.prepare(`INSERT INTO agent_sent (chat_id, message_id) VALUES (1, 2)`).run();
-    store.db.prepare(`INSERT INTO message_edits (chat_id, message_id, edit_date) VALUES (1, 2, 3)`).run();
+    store.db.prepare(`INSERT INTO message_edits (chat_id, message_id, occurrence, digest) VALUES (1, 2, 1, 'x')`).run();
     await a.disconnect();
     for (const t of ["outbox", "writes", "send_log", "agent_sent", "checkpoint", "ingested", "message_edits"])
       expect(store.db.prepare(`SELECT count(*) AS n FROM ${t}`).get(), t).toEqual({ n: 0 });
