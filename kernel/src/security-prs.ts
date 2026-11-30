@@ -8,7 +8,7 @@
 // repo needs no rule here: no push, PR or git token reaches it (it changes only through an apply).
 import { heldRoles, type Grant } from "./identity.ts";
 import { repoKey } from "./kinds.ts";
-import { requestedParentOf } from "../../services/shared/requested-parent.ts";
+import { requestedParentOf } from "../sdk/src/requested-parent.ts";
 
 export const SECURITY_ROLE = "kernel.security-fixes";
 /** The refusal's stable code. */

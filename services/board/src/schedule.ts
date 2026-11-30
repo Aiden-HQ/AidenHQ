@@ -1,7 +1,7 @@
 // Plain-English schedules: the one parser every schedule surface uses (compile, the board's repeats and routine fields, the task
 // tools, Aiden's chat path). English or a five-field cron in, cron lines plus the schedule in words out. Deterministic and
-// dependency-free; the time zone stays outside it (callers pass it to Paperclip). The canonical is services/shared/schedule.ts; the
-// board holds a byte-identical copy (scripts/sync-shared.ts), and compile and the kernel import the original.
+// dependency-free; the time zone stays outside it (callers pass it to Paperclip). The board imports @aidenhq/sdk/schedule;
+// compile and the kernel import this source.
 //
 // Paperclip's scheduler takes lists, ranges and steps, and a day of month AND a weekday must both match (the first Monday is days 1-7
 // on a Monday). It has no "last day" and no every-other-week: those are refused with the reason, with two examples that work.
@@ -342,6 +342,9 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
   if (dayNo) {
     const d = Number(dayNo[1]);
     if (d < 1 || d > 28) return refuse(`day ${d} would skip short months; pick a day from the 1st to the 28th`);
+    // A weekday rule already set is "the first Monday"; a date is a different rule. One cron line holds one day-of-month, so the date
+    // would overwrite the range and keep the weekday filter ("0 9 20 * 1": only a 20th that is a Monday). Ask for two schedules.
+    if (monthlyDow !== null) return refuse("one schedule has one monthly rule; give the weekday and the date their own schedules ('the first Monday of every month at 9', then 'every month on the 20th at 9')", ["the first Monday of every month at 9", "every month on the 20th at 9"]);
     dom = String(d);
   }
 

@@ -22,7 +22,7 @@ routine or memory.
   description is the run's instructions. Its `uses` lists every tool the run calls; the kernel gives the run only those.
 - **Scheduled work is a declared routine, never a service clock.** A module that runs something on a schedule declares a
   routine in module.yaml: `schedules: [{ schedule: "every weekday at 8am", timezone: "${settings.timezone}", label }]`. The schedule is plain
-  English or a five-field cron (the parser, `services/shared/schedule.ts`, refuses what cron can't say exactly, and anything
+  English or a five-field cron (the parser, `kernel/sdk/src/schedule.ts`, refuses what cron can't say exactly, and anything
   more often than every 15 minutes); a schedule that needs several cron lines becomes several triggers labelled `<label>#<n>`.
   Paperclip runs the clock, so the run happens even while the module's service is down.
   - A schedule the owner switches on starts `status: paused` (and quiet start pauses every scheduled routine on a new

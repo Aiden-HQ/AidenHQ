@@ -238,7 +238,7 @@ export function checkChange(ch: Change | InstallChange, compiled: Compiled | nul
   } else if (ch.field === "max_parallel") {
     if (!Number.isInteger(ch.value) || (ch.value as number) < 1 || (ch.value as number) > 10) throw new ChangeRefused("parallel jobs are 1 to 10");
   } else if (ch.field === "name") {
-    // A rename (overrides.agents.<key>.name): the shared rule (services/shared/teammate-name.ts), checked again by the kernel and compile.
+    // A rename (overrides.agents.<key>.name): the shared rule (kernel/sdk/src/teammate-name.ts), checked again by the kernel and compile.
     if (!a.teammate || a.team || a.member_of) throw new ChangeRefused(`${a.name ?? ch.agent} isn't a teammate: only a teammate is renamed`);
     const bad = teammateNameProblem(ch.value, ch.agent, Object.fromEntries(Object.entries(compiled.agents ?? {}).map(([k, x]) => [k, { name: String(x.name ?? "") }])));
     if (bad) throw new ChangeRefused(bad);

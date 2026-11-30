@@ -1,8 +1,8 @@
-// The plain-English schedule parser (services/shared/schedule.ts): the acceptance cases of #1613, what it refuses and why, and a schedule
+// The plain-English schedule parser (kernel/sdk/src/schedule.ts): the acceptance cases of #1613, what it refuses and why, and a schedule
 // found inside a chat message.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, maxGapMinutes, minGapOf, nextRuns, parseSchedule } from "../../services/shared/schedule.ts";
+import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, maxGapMinutes, minGapOf, nextRuns, parseSchedule } from "../../kernel/sdk/src/schedule.ts";
 
 const crons = (text: string) => {
   const p = parseSchedule(text);
@@ -51,6 +51,15 @@ test("the crons fire when the words say (a day of the month and a weekday both m
   assert.ok(!fires(first!, new Date("2026-12-01T09:00:00Z")), "the 1st is a Tuesday");
   const [wk] = crons("every weekday at 8am");
   assert.ok(fires(wk!, new Date("2026-12-01T08:00:00Z")) && !fires(wk!, new Date("2026-12-05T08:00:00Z")));
+});
+
+test("one monthly rule per schedule: a weekday and a date are two schedules", () => {
+  for (const bad of ["the first Monday of every month and the 20th of every month at 9", "the 20th of every month and the first Monday of every month at 9"]) {
+    const p = parseSchedule(bad);
+    assert.ok(isRefusal(p), `${bad} should be refused, not run as "0 9 20 * 1" (only a 20th that is a Monday)`);
+    assert.equal(p.examples.length, 2);
+    for (const e of p.examples) assert.ok(!isRefusal(parseSchedule(e)), `example "${e}" must parse`);
+  }
 });
 
 test("what it refuses names the reason and gives two working examples", () => {

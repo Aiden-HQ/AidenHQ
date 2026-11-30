@@ -16,12 +16,12 @@ enums and the name rule: [configuration.md](../docs/configuration.md) "teammate"
   - `job`: the short role beside the name ("PR reviewer"); `sample`: one line of what it reports, in its own voice.
   - `staff`: hidden agent keys it speaks for; `controls`: the modules it sets up (default its own). A trailing `?` drops an
     entry that is off.
-  - `face`: a kit spec (`{ hair, accessory, body, skin, hair_color, palette }`, `services/shared/face-kit.ts`). A
+  - `face`: a kit spec (`{ hair, accessory, body, skin, hair_color, palette }`, `kernel/sdk/src/face-kit.ts`). A
     product agent may instead name an `.svg`/`.png` in its own folder; a local or third-party agent uses a kit spec only.
     Give every teammate one: without it the board hashes features from the key.
   - `first`: its onboarding rank (1–99), for a module that should be a new owner's first teammate. Most declare none.
 - **Its name.** `name:` on its entry is the default; the owner renames it (`overrides.agents.<key>.name`). The
-  name rule is `services/shared/teammate-name.ts`, the same for compile, the board and the kernel.
+  name rule is `kernel/sdk/src/teammate-name.ts`, the same for compile, the board and the kernel.
 - **Controlling modules.** `controls` only links the module's settings to the teammate's page; it grants nothing. To let
   the teammate change them when the owner asks, the controlled module exposes config tools on its own connection
   (`<module>_config` reads, `<module>_configure` files one validated typed settings change; ship and code-review are the

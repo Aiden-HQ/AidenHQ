@@ -15,7 +15,8 @@ export interface JobView { id: string; task: string; agent: string; state: strin
 export interface Down { connection: string; module: string; cause: string; account?: string; since: string }
 
 export interface Kernel {
-  claim(limit: number): Promise<Wake[]>;
+  /** Rows to run; `waitS`: the kernel holds the call up to that many seconds until it has some. */
+  claim(limit: number, waitS?: number): Promise<Wake[]>;
   drop(key: string, why: string): Promise<void>;
   task(id: string): Promise<Issue>;
   /** A task's comments, oldest first: the newest 200, or with `after` (a comment id; "" for the first) up to 500 from there on. */
@@ -71,7 +72,7 @@ export function createKernel(url: string, token: string, fetcher: typeof fetch =
   const { call } = kernelClient(url, token, { fetcher });
   const e = encodeURIComponent;
   return {
-    claim: async (limit) => (await call("POST", "/v1/wakes/claim", { limit })).wakes ?? [],
+    claim: async (limit, waitS = 0) => (await call("POST", `/v1/wakes/claim${waitS ? `?wait=${waitS}` : ""}`, { limit })).wakes ?? [],
     drop: async (key, why) => void (await call("POST", `/v1/wakes/${e(key)}/drop`, { why })),
     task: (id) => call("GET", `/v1/cp/read/api/issues/${e(id)}`),
     comments: async (task, after) => (after === undefined
