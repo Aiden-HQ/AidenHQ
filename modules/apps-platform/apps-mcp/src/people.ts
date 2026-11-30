@@ -16,7 +16,7 @@ const SKIP = /^(no-?reply|notifications?|bot|mailer-daemon)@|@users\.noreply\.gi
 /**
  * Links to propose: per email, the users not yet linked. They join the person an already-linked user of that email has;
  * with none, a new person, but only when the email spans two or more sources. An email whose users are linked to
- * different people is left alone (the owner sorts it out).
+ * different people is left alone (the librarian's lint flags it).
  */
 export function proposals(users: SourceUser[], linked: Linked[]): Proposal[] {
   const personOf = new Map(linked.map((l) => [`${l.source}/${l.source_user_id}`, l.person_id]));
@@ -85,7 +85,7 @@ export async function decideIdentity(d: WarehouseDeps, by: string, a: { source: 
   // The gate is in code, not the agent's judgment: a confirm needs the link's email to be the person's email exactly.
   const same = (x: unknown) => String(x ?? "").trim().toLowerCase();
   if (a.decision === "confirm" && (!same(row.email) || same(row.email) !== same(row.person_email)))
-    throw new Error(`${a.source}/${a.source_user_id}: its email doesn't match the person's email, so it can't be confirmed (reject it or leave it for the owner)`);
+    throw new Error(`${a.source}/${a.source_user_id}: its email doesn't match the person's email, so it can't be confirmed (reject it, or leave it proposed with the reason)`);
   const next = a.decision === "confirm" ? "approved" : "rejected";
   await d.sql(
     `UPDATE src_meta.person_identity SET status = :'status', decided_at = now(), decided_by = :'by', decision_reason = :'reason'

@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS src_meta.person (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS src_meta.person_identity (
-  source text NOT NULL, -- slack | github | jira
+  source text NOT NULL, -- a source with a users table (slack, github, jira, hubspot, ...)
   source_user_id text NOT NULL, -- that source's users.user_id
   person_id bigint NOT NULL REFERENCES src_meta.person ON DELETE CASCADE,
   confidence real NOT NULL,
