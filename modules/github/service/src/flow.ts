@@ -281,9 +281,14 @@ export function createFlow(d: FlowDeps) {
     for (const h of heads) h.at = utc(h.at || currentAt);
     return heads.sort((a, b) => a.at.localeCompare(b.at));
   }
-  const FINISHED = Number.MAX_SAFE_INTEGER; // a repo's `done` marker once all of it is walked: a retry after a later repo fails skips it
-  async function backfillRepo(repo: string, done: Record<string, number>) {
-    if (done[repo.toLowerCase()] === FINISHED) return;
+  // A repo's `done` marker once all of it is walked: a retry after a later repo fails skips it. A number is the marker an older
+  // version wrote; nothing else in the file is one (a checkpoint is a created time and number, below).
+  const FINISHED = "done";
+  const LEGACY_FINISHED = Number.MAX_SAFE_INTEGER;
+  /** Where a paused walk stopped: the created time of the last PR it took, and that PR's number for two created in the same second. */
+  type Cursor = { at: string; n: number };
+  async function backfillRepo(repo: string, done: Record<string, string | number | Cursor>) {
+    if (done[repo.toLowerCase()] === FINISHED || done[repo.toLowerCase()] === LEGACY_FINISHED) return;
     status.repo = repo;
     await pages(repo, `/repos/${repo}/issues?state=all&sort=created&direction=asc`, async (i) => {
       if (i.pull_request) return;
@@ -294,13 +299,20 @@ export function createFlow(d: FlowDeps) {
       f.issueLabeled(repo, e.issue.number, e.id, String(e.label?.name ?? ""), String(e.actor?.login ?? "ghost"), e.created_at, "backfill");
     });
     const key = repo.toLowerCase();
-    // The checkpoint is advanced only once the walk's facts are accepted (below): a page whose POST /v1/facts is refused must not
-    // leave the PRs it held looking done, or a restart would skip them. It is written after every accepted page too, so a pass
-    // paused between pages resumes from the last one instead of re-walking the PRs the budget already paid for.
-    let walked = done[key] ?? 0;
-    const checkpoint = () => { done[key] = walked; writeJson(progressFile, { version: BACKFILL_VERSION, done, status }); };
+    // The checkpoint is where the last accepted page ended, by created time first: the list is sorted by created time and PR
+    // numbers are not, so a number checkpoint skips a PR that sorts after the one it names but carries a lower number (two
+    // created the same second, say) — even within one uninterrupted pass. The number breaks ties within a second, so a page
+    // boundary splitting two same-second PRs resumes at the right one rather than re-walking or skipping it. It is advanced only
+    // once the walk's facts are accepted (below): a page whose POST /v1/facts is refused must not leave the PRs it held looking
+    // done, or a restart would skip them. It is written after every accepted page too, so a pass paused between pages resumes at
+    // the next page instead of re-walking the PRs the budget already paid for. An older numeric checkpoint is a number, not a
+    // place, so that repo starts over; the facts are idempotent.
+    const saved = done[key];
+    let walked: Cursor | undefined = typeof saved === "object" && saved !== null ? saved : undefined;
+    const checkpoint = () => { if (walked) done[key] = walked; writeJson(progressFile, { version: BACKFILL_VERSION, done, status }); };
     await pages(repo, `/repos/${repo}/pulls?state=all&sort=created&direction=asc`, async (p) => {
-      if (p.number <= (done[key] ?? 0)) return;
+      const at = String(p.created_at ?? "");
+      if (walked && (at < walked.at || (at === walked.at && p.number <= walked.n))) return;
       const head = String(p.head?.sha ?? ""), task = taskOf(repo, p.number);
       const heads = await headsOf(repo, p.number, head, p.updated_at ?? p.created_at);
       // The head the PR opened at is the first of its heads; every later one is a push.
@@ -314,7 +326,7 @@ export function createFlow(d: FlowDeps) {
       }
       if (p.merged_at) f.merged(repo, p.number, head, String(p.merge_commit_sha ?? ""), p.merged_at, String(p.title ?? ""), String(p.body ?? ""), task, "backfill");
       else if (p.state === "closed") f.closed(repo, p.number, head, p.closed_at ?? p.updated_at, task, "backfill");
-      walked = p.number;
+      walked = { at: at || walked?.at || "", n: p.number };
     }, checkpoint);
     await backfillFlush();
     checkpoint();
