@@ -132,9 +132,13 @@ export function layCarried(carried: string | undefined, files: string, root: str
   return { was, gone };
 }
 /** The records this run changed (new, or different from what it was handed), and on a tree the carried ones of files gone (each
- * with the fileHash and the scan time it was handed, so an older run's removal never drops a newer record of the path). */
+ * with the fileHash and the scan time it was handed, so an older run's removal never drops a newer record of the path). On a tree a
+ * carried record the scan only restamped is left too: the store keeps the newer scan time, so an older run's removal of that path is
+ * refused rather than deleting the restored file's findings. A PR check leaves no removal (it can't see a file gone), so its plain
+ * restamp need not be kept and goes only with a real change. */
 export function leave({ was, gone }: ReturnType<typeof layCarried>, files: string, keep: string, tree: boolean) {
-  const records = Object.fromEntries([...recordsIn(files)].filter(([p, r]) => !was.has(p) || settled(was.get(p)!) !== settled(r)));
+  const records = Object.fromEntries([...recordsIn(files)].filter(([p, r]) =>
+    !was.has(p) || settled(was.get(p)!) !== settled(r) || (tree && was.get(p)!.lastScannedAt !== r.lastScannedAt)));
   writeFileSync(keep, gzipSync(JSON.stringify({ records, removed: tree ? gone : [] })));
 }
 

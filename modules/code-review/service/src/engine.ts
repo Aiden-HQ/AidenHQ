@@ -990,7 +990,10 @@ export function createEngine(d: EngineDeps) {
         // recheck that flags the claim unsafe reopens it. One the PR merged or closed with stays terminal: a review finishing after
         // the merge never reopens it (its new row inherits the outcome and is not shown Open), nor does the review after a close.
         const claimed = one<{ outcome: string; claim: string; outcome_at: string }>("SELECT outcome, claim, outcome_at FROM findings WHERE repo = ? AND number = ? AND id = ? AND claim IS NOT NULL AND outcome IS NOT NULL ORDER BY rowid DESC LIMIT 1", r.repo, r.number, f.id);
-        const terminal = claimed ?? one<{ outcome: string; claim: string | null; outcome_at: string }>("SELECT outcome, claim, outcome_at FROM findings WHERE repo = ? AND number = ? AND id = ? AND outcome IN ('open_at_merge', 'open_at_close') ORDER BY rowid DESC LIMIT 1", r.repo, r.number, f.id);
+        const terminal = claimed ?? one<{ outcome: string; claim: string | null; outcome_at: string }>("SELECT outcome, claim, outcome_at FROM findings WHERE repo = ? AND number = ? AND id = ? AND outcome IN ('open_at_merge', 'open_at_close') ORDER BY rowid DESC LIMIT 1", r.repo, r.number, f.id)
+          // A finding this review newly reports (no earlier row) on a PR that already merged or closed: there is no row to inherit from, and
+          // closePr() marked only the rows that existed then, so it takes the PR's own terminal outcome, as the row an earlier report would have.
+          ?? (pr && !pr.open && !stale ? { outcome: gh?.merged ? "open_at_merge" : "open_at_close", claim: null, outcome_at: iso() } : null);
         // A recheck never touches an answer recorded after it started (a correction made while it ran): that one stands and the next review reads it.
         if (!terminal && run("UPDATE findings SET outcome = NULL, outcome_at = NULL, claim = NULL WHERE repo = ? AND number = ? AND id = ? AND outcome IN ('fixed', 'dismissed')", r.repo, r.number, f.id).changes)
           dispose([f.id], r, "open", "reported again", `run:${r.id}`);
@@ -2261,7 +2264,7 @@ export function createEngine(d: EngineDeps) {
 
   /**
    * A gated repo's open PRs with open gating findings: a reply on Aiden's own thread for one (the service recorded the thread's
-   * first comment from its post, or from the marker of a thread posted before it recorded them) from the PR's author (not a fork's: an outsider) or someone with write access now, starting
+   * first comment from its post, or the `aidenhq-review-run` marker names a run it posted) from the PR's author (not a fork's: an outsider) or someone with write access now, starting
    * with fixed, disputed, by design or won't fix and giving a reason, closes the finding (fixed, else dismissed) with that claim.
    * The next mandatory recheck reads each claim and opens the finding again only if it finds the fix or the reason unsafe. Any
    * other reply is conversation. Each reply is read once.
@@ -2277,10 +2280,13 @@ export function createEngine(d: EngineDeps) {
       for (const t of threads) {
         if (!t.finding || !one("SELECT 1 FROM findings WHERE repo = ? AND number = ? AND id = ?", cfg.repo, p.number, t.finding)) continue;
         // A marker alone proves nothing: a thread someone else opened can quote a finding's marker, and a reply there must not clear
-        // the finding. Only a thread the service recorded as its own post (by its first comment's id, from the post's outcome), or one
-        // the code host verified as Aiden's (a legacy thread posted before the service recorded comments), maps a reply to the finding.
+        // the finding. Only a thread the service holds the record of maps a reply to it: the first-comment id from its post's outcome, or
+        // whose `aidenhq-review-run` marker names a run this service posted itself. The code host's identity check (`ours`: the owner or
+        // the App) is not enough on its own, because an agent job can post as the App too, so it is taken only where no run marker can
+        // be read: a thread its own post opened keeps the id but no marker in this record.
         const recorded = !!one("SELECT 1 FROM comments WHERE repo = ? AND comment = ?", cfg.repo, t.comment);
-        if (!recorded && !t.ours) continue;
+        const postedRun = t.run ? !!one("SELECT 1 FROM runs WHERE id = ? AND repo = ? AND posted = 'posted'", t.run, cfg.repo) : false;
+        if (!recorded && !postedRun && !(t.run == null && t.ours)) continue;
         for (const r of t.replies) {
           const key = `reply:${r.id}`;
           if (one("SELECT 1 FROM seen WHERE repo = ? AND comment = ?", cfg.repo, key)) continue;
