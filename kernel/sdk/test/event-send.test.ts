@@ -57,3 +57,22 @@ test("a whole-batch 403 or 422 keeps every event; only per-event refusals leave"
   assert.deepEqual({ sent: r.sent, left: r.left, reported }, { sent: 1, left: 0, reported: ["a"] });
   assert.deepEqual(k.seen, ["b"]);
 });
+
+test("an event over the batch byte limit is refused on its own; the events behind it still send", async () => {
+  const path = dir();
+  const k = fakeKernel();
+  const store = fileStore(path);
+  const big: SourceEventLike = { ...ev("big"), text: "x".repeat(1_100_000) };
+  store.save([big, ev("small")]);
+  // The kernel refuses any batch over its byte limit, as kernel/src/events.ts does: a 422 for the whole body.
+  const post: EventPost = async (body) => (Buffer.byteLength(JSON.stringify(body.events)) > 999_900 ? { status: 422 } : k.post(body));
+
+  assert.deepEqual(await sendEvents(post, [big, ev("small")]), { sent: ["small"], refused: [{ id: "big", why: "too large" }] });
+  assert.deepEqual(k.seen, ["small"]);
+
+  const reported: { id: string; why: string }[] = [];
+  const r = await flushEvents(store, post, (x) => reported.push(x));
+  assert.deepEqual({ sent: r.sent, left: r.left, reported }, { sent: 1, left: 0, reported: [{ id: "big", why: "too large" }] });
+  assert.deepEqual(fileStore(path).load(), []);
+  assert.deepEqual(k.seen, ["small"]);
+});

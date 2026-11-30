@@ -11,28 +11,38 @@ export type SendResult = { sent: string[]; refused: { id: string; why: string }[
 
 export const SEND_EVENTS = 500, SEND_BYTES = 1_000_000;
 
-/** `events` cut into the kernel's batch limits, in order. */
-function chunks(events: SourceEventLike[]): SourceEventLike[][] {
-  const out: SourceEventLike[][] = [];
+/** An event's serialized size in a batch: its JSON and the comma after it. */
+function size(e: SourceEventLike): number { return Buffer.byteLength(JSON.stringify(e)) + 1; }
+
+/**
+ * `events` cut into the kernel's batch limits, in order. An event over the limit on its own is refused, never batched: no batch
+ * can carry it, and the kernel refuses the whole batch it is in, so batching it would block every event behind it.
+ */
+function chunks(events: SourceEventLike[]): { batches: SourceEventLike[][]; refused: { id: string; why: string }[] } {
+  const batches: SourceEventLike[][] = [], refused: { id: string; why: string }[] = [];
   let cur: SourceEventLike[] = [], bytes = 0;
   for (const e of events) {
-    const n = Buffer.byteLength(JSON.stringify(e)) + 1;
-    if (cur.length && (cur.length >= SEND_EVENTS || bytes + n > SEND_BYTES - 100)) { out.push(cur); cur = []; bytes = 0; }
+    const n = size(e);
+    if (n > SEND_BYTES - 100) { refused.push({ id: e.id, why: "too large" }); continue; }
+    if (cur.length && (cur.length >= SEND_EVENTS || bytes + n > SEND_BYTES - 100)) { batches.push(cur); cur = []; bytes = 0; }
     cur.push(e);
     bytes += n;
   }
-  if (cur.length) out.push(cur);
-  return out;
+  if (cur.length) batches.push(cur);
+  return { batches, refused };
 }
 
 /**
  * Sends `events` oldest first. A 200 answers each event: a refusal (the kernel's schema refused it) is returned, every other
- * event is sent (logged, or a duplicate of one logged). Any other answer (no answer, a whole-batch 4xx, 429, 5xx) sends and
- * refuses nothing from that batch on: the caller keeps them and tries again (after `retryAfterMs` when the kernel said so).
+ * event is sent (logged, or a duplicate of one logged). An event over the batch byte limit on its own is refused up front as
+ * `too large` and never posted, so it cannot hold back the events after it. Any other answer (no answer, a whole-batch 4xx,
+ * 429, 5xx) sends and refuses nothing from that batch on: the caller keeps them and tries again (after `retryAfterMs` when the
+ * kernel said so).
  */
 export async function sendEvents(post: EventPost, events: SourceEventLike[]): Promise<SendResult> {
-  const out: SendResult = { sent: [], refused: [] };
-  for (const batch of chunks(events)) {
+  const { batches, refused } = chunks(events);
+  const out: SendResult = { sent: [], refused };
+  for (const batch of batches) {
     const r = await post({ events: batch }).catch(() => ({ status: 0, json: undefined, retryAfterS: undefined }));
     if (r.status !== 200) {
       if (r.retryAfterS !== undefined) out.retryAfterMs = Math.max(0, r.retryAfterS) * 1000;
