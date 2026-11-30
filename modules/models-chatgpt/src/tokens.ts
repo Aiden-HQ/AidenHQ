@@ -76,8 +76,9 @@ export function tokenSet(j: Record<string, unknown>, now: number, prior?: TokenS
     account_id: account, user, ...(typeof email === "string" ? { email } : prior?.email ? { email: prior.email } : {}),
     ...(typeof plan === "string" ? { plan: plan.toLowerCase() } : prior?.plan ? { plan: prior.plan } : {}),
     saved_at: new Date(now).toISOString(),
-    // A refresh (prior) is the same login; a fresh sign-in gets a new generation.
-    generation: prior?.generation ?? randomUUID(),
+    // A refresh (prior) is the same login, and keeps its generation exactly (a set saved before generations existed stays without
+    // one: a refresh is not a new login); a fresh sign-in gets a new generation.
+    ...(prior ? (prior.generation ? { generation: prior.generation } : {}) : { generation: randomUUID() }),
   };
 }
 

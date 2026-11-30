@@ -24,7 +24,7 @@ export type DevicePoll = { state: "pending"; attempt: DeviceAttempt } | { state:
 export function createModelStep(o: {
   signins: () => Signin[];
   adapters: () => Adapter[];
-  gw: { provider(): ProviderState; setProvider(s: ProviderState): void; paused(): ProviderState["paused"]; unpause(credential?: string): void };
+  gw: { provider(): ProviderState; setProvider(s: ProviderState): void; paused(): ProviderState["paused"]; unpause(credential?: string, was?: NonNullable<ProviderState["paused"]>): void };
   /** The install's daily spend limit (settings.spend_day_usd). */
   dayCap?: () => number | undefined;
   log?: (msg: string, f?: Record<string, unknown>) => void;
@@ -100,14 +100,16 @@ export function createModelStep(o: {
     }
     // Ready means a real reply: the chosen default answers a test call before the step is saved (a sign-in alone proves only
     // the tokens, not that the account can answer, e.g. a plan with its quota spent). A switch probes in provider-switch.ts.
+    // The pause this probe answers for, read before it goes up: a reconnect in another tab while it runs can leave another login's
+    // pause behind, which this answer must not clear.
+    const before = o.gw.provider().paused;
     const probe = await a.probe(picks.default.model).catch((e: Error) => ({ message: e.message }));
     if (probe !== true) return fail(`${x.label} didn't answer a test call with ${picks.default.model}: ${probe.message}`);
     o.gw.setProvider(build());
-    // A reconnect (a lost sign-in, a plan limit that has reset) goes again now, not at the next probe. Only the pause this login
-    // left is cleared; a pause a superseded login left behind is not in force, and is cleared too (an unpause with no generation).
-    const p = o.gw.paused();
-    if (p && p.kind !== "switch") o.gw.unpause(p.credential);
-    else if (!p) o.gw.unpause();
+    // A reconnect (a lost sign-in, a plan limit that has reset) goes again now, not at the next probe. Only the very pause read
+    // before the probe is cleared (`was`): a pause another login set while it ran stays, and one a superseded login left (no
+    // generation in force any more) is cleared too, as before.
+    if (before && before.kind !== "switch") o.gw.unpause(before.credential, before);
     accounts.delete(id);
     o.log?.("model step finished", { provider: id });
     return { ok: true };

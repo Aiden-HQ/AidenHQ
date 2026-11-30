@@ -12,7 +12,7 @@ import { usageTap } from "../src/gateway/lib.ts";
 import { marksCache } from "../../modules/models-openrouter/src/adapter.ts";
 import { gateway } from "./gateway-rig.ts";
 import { createGateway } from "../src/gateway/lib.ts";
-import { ProviderError } from "../sdk/src/provider.ts";
+import { ProviderError, type ProviderState } from "../sdk/src/provider.ts";
 import { errorKind } from "../sdk/src/responses.ts";
 import { mintToken } from "../src/gateway/token.ts";
 import { modelsList } from "./models-list.ts";
@@ -663,6 +663,23 @@ test("gateway: openrouter call unchanged: role:default with no provider file goe
   assert.deepEqual([view.provider, view.billing, view.state, view.embeddings, view.roles.chat.model], ["openrouter", "metered", "ready", true, "~z-ai/glm-flash-latest"]);
 });
 
+test("gateway: the provider view answers with no provider module enabled, so Settings stays usable", async (t) => {
+  // An install with the provider file naming an id no module provides (or none at all): Settings reads the view for its note on
+  // embeddings, and must get an answer, not a 503.
+  const dir = mkdtempSync(join(tmpdir(), "gw-"));
+  writeFileSync(join(dir, "grants.json"), JSON.stringify({ agents: { ag1: { key: "eng" } } }));
+  writeFileSync(join(dir, "gateway.json"), "{}");
+  const stateFile = join(dir, "provider.json");
+  writeFileSync(stateFile, JSON.stringify({ provider: "acme-plan", picks: { "acme-plan": PLAN_PICKS } }));
+  const gw = createGateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), stateFile, adapters: [], secret: (n) => (n === "gateway_job_secret" ? "job-secret" : ""), jobLive: () => true });
+  const front = await serve((req, res) => gw.handle(req, res));
+  t.after(() => { front.s.close(); gw.close(); });
+  const res = await fetch(`${front.url}/api/v1/provider`, { headers: { authorization: `Bearer ${mintToken("job-secret", { kind: "job", job: "run1", agentId: "ag1", issueId: null, ttlMs: 60_000 }, Date.now())}` } });
+  assert.equal(res.status, 200, await res.clone().text());
+  const view = await res.json();
+  assert.deepEqual([view.provider, view.embeddings, view.state, view.roles], ["acme-plan", false, "ready", {}]);
+});
+
 test("gateway: quota: one notice, no retry; the provider pauses and later calls never go up", async (t) => {
   let hits = 0;
   const upstream = await serve(async (req, res) => { hits++; await read(req); json(res, 429, { error: { code: "usage_limit_reached", message: "limit" } }); });
@@ -754,6 +771,45 @@ test("gateway: a reconnect clears a pre-reconnect pause", async (t) => {
   assert.equal(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused, undefined);
   quota = false;
   assert.equal((await rig.post(rig.job(2))).status, 200);
+});
+
+test("gateway: a pause that replaces a superseded login's keeps its earlier start, so work cut off under it still wakes", async (t) => {
+  // Login A's quota pauses; the owner reconnects (B) and B's own quota pauses before the model step finishes. B's pause replaces
+  // A's, and keeps A's earlier start: the job that failed under A is still inside the pause the unpause wakes from.
+  const upstream = await serve((req, res) => { void read(req); json(res, 429, { error: { code: "usage_limit_reached", message: "limit" } }); });
+  const rig = await fencedRig(t, upstream);
+  assert.equal((await rig.post(rig.job(1))).status, 429);
+  const first = JSON.parse(readFileSync(rig.stateFile, "utf8")).paused;
+  assert.equal(first.credential, "gen-a");
+  rig.setGeneration("gen-b");
+  const later = new Date(Date.parse(first.at) + 60_000).toISOString();
+  rig.gw.pause("quota", later, "gen-b");
+  const replaced = JSON.parse(readFileSync(rig.stateFile, "utf8")).paused;
+  assert.equal(replaced.credential, "gen-b");
+  assert.equal(replaced.at, first.at, "the replaced pause keeps the earlier start");
+  assert.equal(replaced.until, later, "its own reset time stands");
+});
+
+test("gateway: a legacy pause's probe that answers after a reconnect does not clear the new login's pause", async (t) => {
+  // A pause with no generation (from before generations existed) is being probed when the owner reconnects: the model step clears
+  // it, the new login pauses, and only then does the old probe answer `true`. It answers for the pause it saw, not this one.
+  const upstream = await serve((req, res) => { void read(req); res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse("plan-m")); });
+  const rig = await fencedRig(t, upstream);
+  // A pause written before generations existed: no credential at all.
+  const st = JSON.parse(readFileSync(rig.stateFile, "utf8"));
+  writeFileSync(rig.stateFile, JSON.stringify({ ...st, paused: { kind: "quota", at: new Date(Date.now() - 120_000).toISOString() } }, null, 2));
+  const legacy = JSON.parse(readFileSync(rig.stateFile, "utf8")).paused as NonNullable<ProviderState["paused"]>;
+  assert.equal(legacy.credential, undefined);
+  // The reconnect clears that pause, and the new login's own failure pauses under B.
+  rig.gw.unpause(legacy.credential, legacy);
+  rig.setGeneration("gen-b");
+  rig.gw.pause("auth", undefined, "gen-b");
+  assert.equal(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused.credential, "gen-b");
+  // The old probe's answer, for the pause it saw: it clears nothing.
+  rig.gw.unpause(legacy.credential, legacy);
+  assert.equal(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused.credential, "gen-b", "the legacy probe cleared nothing");
+  rig.gw.unpause("gen-b");
+  assert.equal(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused, undefined);
 });
 
 test("gateway: a usage-less plan stream with no true-up settles at the reservation as estimated, priced and not an error", async (t) => {

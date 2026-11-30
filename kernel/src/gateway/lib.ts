@@ -754,10 +754,13 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     if (kind !== "switch" && supplied && nowCred !== credential) return;
     const gen = supplied ? credential : kind === "switch" ? null : nowCred;
     // A pause already in force stands (a switch's or a metered provider's, or this same login's); one from another login (a
-    // superseded one) is replaced. An unfenced pause (none of either side names a login) stands too, as before.
+    // superseded one) is replaced. An unfenced pause (none of either side names a login) stands too, as before. A replacement
+    // keeps an earlier start: parked work that failed under the replaced pause (`wakeParked` at the unpause) still comes back.
     if (s.paused && (gen === null || s.paused.credential === undefined || s.paused.credential === gen)) return;
     const t = now();
-    states.write({ ...s, paused: { kind, ...(until ? { until } : {}), at: new Date(t).toISOString(), ...(gen ? { credential: gen } : {}) } });
+    const from = s.paused ? Date.parse(s.paused.at) : NaN;
+    const at = Number.isFinite(from) ? Math.min(from, t) : t;
+    states.write({ ...s, paused: { kind, ...(until ? { until } : {}), at: new Date(at).toISOString(), ...(gen ? { credential: gen } : {}) } });
     nextProbe = 0;
     log("provider paused", { provider: s.provider, kind, until });
     if (kind === "switch") return;
@@ -769,11 +772,16 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     void Promise.resolve(notifyOwner?.(text)).catch((e: Error) => log("pause notice failed", { err: String(e?.message ?? e).slice(0, 300) }));
   }
   /** Clears the pause, but only one of `credential` when it is named: a late unpause from a superseded login leaves the current
-   * login's pause standing. A pause with no credential (the switch's) clears as before. */
-  function unpause(credential?: string) {
+   * login's pause standing. A pause with no credential (the switch's) clears as before. `was` names the exact pause a probe or the
+   * model step saw before it waited: one replaced since (another login's pause, a legacy pause gone) is left alone. */
+  function unpause(credential?: string, was?: NonNullable<ProviderState["paused"]>) {
     const s = state();
     if (!s.paused) return;
-    if (credential !== undefined && s.paused.credential !== undefined && s.paused.credential !== credential) return;
+    // A probe (or the model step) names the pause it saw before waiting: when the state is another pause by then, this answer is
+    // about a pause that is gone and clears nothing. `was` with no credential is a legacy pause's probe, and also must not clear
+    // a newer login's pause.
+    if (was && (s.paused.at !== was.at || s.paused.kind !== was.kind || s.paused.credential !== was.credential)) return;
+    if (!was && credential !== undefined && s.paused.credential !== undefined && s.paused.credential !== credential) return;
     const { paused: _, ...rest } = s;
     states.write(rest);
     nextProbe = 0;
@@ -789,7 +797,9 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     nextProbe = now() + PAUSE_PROBE_MS;
     const a = adapters.find((x) => x.id === s.provider);
     if (!a) return;
-    if ((await a.probe(resolveRole(s, "role:default").model)) === true) unpause(p.credential);
+    // A probe no longer than a pause's own generation answers for that exact pause: one the owner replaced meanwhile (a reconnect,
+    // another login's failure) is left as it is, legacy pauses included.
+    if ((await a.probe(resolveRole(s, "role:default").model)) === true) unpause(p.credential, p);
   }
   let probing: Promise<void> | undefined;
   const prober = setInterval(() => { probing ??= probePaused().catch((e: Error) => log("pause probe failed", { err: String(e?.message ?? e).slice(0, 200) })).finally(() => (probing = undefined)); }, 30_000);
@@ -1516,10 +1526,15 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
 
   /** What /api/v1/provider answers: the active provider, what each role resolves to, whether embeddings are reachable, its state. */
   function providerView() {
-    const s = state(), a = active();
+    const s = state();
+    // Settings reads this on an install with no provider module (to say search is keyword-only): no active adapter is a view with
+    // no provider, no roles and no embeddings, never a refusal.
+    const embeddings = adapters.some((x) => x.routes.includes("embeddings") && !x.unready());
+    let a: Adapter;
+    try { a = active(); } catch { return { provider: s.provider, billing: undefined, roles: {}, embeddings, state: "ready" as const }; }
     const roles = Object.fromEntries((["default", "checker", "advisor", "chat"] as const).map((r) => [r, resolveRole(s, `role:${r}`)]));
     const p = pauseActive(a, s.paused) ? s.paused : undefined;
-    return { provider: a.id, billing: a.billing, roles, embeddings: adapters.some((x) => x.routes.includes("embeddings") && !x.unready()), state: p && p.kind !== "switch" ? p.kind : "ready" };
+    return { provider: a.id, billing: a.billing, roles, embeddings, state: p && p.kind !== "switch" ? p.kind : "ready" };
   }
 
   /**

@@ -725,7 +725,7 @@ const signins = await loadSignins(path.join(configDir, "providers.json"), repo, 
 const wakeCutOff = (sinceMs: number) => wakeParked(records.db, (b) => wakes.open({ ...b, author: "kernel" }), sinceMs);
 const providerSwitch = createProviderSwitch({
   db: records.db, adapters: () => adapters,
-  gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: () => gw.unpause(), inflight: () => gw.inflight() },
+  gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: (credential, was) => gw.unpause(credential, was), inflight: () => gw.inflight() },
   // The machinery's stop (no account): dispatch starts the session again, fresh, on the new provider once it is up.
   stop: (job) => void jobs.stopRunning({ job }, ""),
   // A session is in a turn when its engine says so (opencode sends no per-turn cost, so asked-since-answered never moves for it);
@@ -747,7 +747,7 @@ const model = createModelStep({
   switch: providerSwitch, swaps: recipeSwaps,
   signins: () => signins,
   adapters: () => adapters,
-  gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: () => gw.unpause() },
+  gw: { provider: () => gw.provider(), setProvider: (v) => gw.setProvider(v), paused: () => gw.paused(), unpause: (credential, was) => gw.unpause(credential, was) },
   dayCap: () => gw.dayLimit(), // the limit the gateway enforces, its default included
   log,
 });

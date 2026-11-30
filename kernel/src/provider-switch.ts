@@ -17,7 +17,7 @@ const FINITE = "state IN ('admitted', 'running') AND COALESCE(profile, '') != 's
 
 export function createProviderSwitch(o: {
   db: DatabaseSync;
-  gw: { provider(): ProviderState; setProvider(s: ProviderState): void; paused(): ProviderState["paused"]; unpause(credential?: string): void; inflight(): number };
+  gw: { provider(): ProviderState; setProvider(s: ProviderState): void; paused(): ProviderState["paused"]; unpause(credential?: string, was?: NonNullable<ProviderState["paused"]>): void; inflight(): number };
   adapters: () => Adapter[];
   /** Ends one running job (the owner's Stop path): a session's turn is over, the job's row stays. */
   stop: (job: string) => void;

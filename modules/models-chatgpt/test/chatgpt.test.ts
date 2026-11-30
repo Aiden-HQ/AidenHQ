@@ -134,6 +134,22 @@ describe("models-chatgpt adapter (Codex backend)", () => {
     expect(fresh?.generation).not.toBe("login-a");
   });
 
+  test("a legacy set with no generation stays without one across a refresh (a refresh is not a new login)", async () => {
+    write(vault, signedIn()); // saved before generations existed: no generation
+    const a = createAdapter(vault, o);
+    expect(a.credential?.()).toBeUndefined();
+    current = access("new"); // the held token meets a 401; the adapter refreshes the same login
+    expect((await a.invoke("responses", { model: "gpt-6-luna", input: "hi" }, { signal: AbortSignal.timeout(10_000), headers: {} })).status).toBe(200);
+    expect(read(vault)?.refresh_token).toBe("r-new");
+    expect(read(vault)?.generation).toBeUndefined();
+    expect(a.credential?.()).toBeUndefined();
+    // A later refresh of a set that has one keeps it too.
+    write(vault, signedIn({ generation: "login-a" }));
+    current = access("old-2");
+    expect((await a.invoke("responses", { model: "gpt-6-luna", input: "hi" }, { signal: AbortSignal.timeout(10_000), headers: {} })).status).toBe(200);
+    expect(read(vault)?.generation).toBe("login-a");
+  });
+
   test("refresh serialised: two calls on a rotated token refresh once", async () => {
     write(vault, signedIn());
     current = access("new"); // the upstream already rotated: the held token meets a 401
