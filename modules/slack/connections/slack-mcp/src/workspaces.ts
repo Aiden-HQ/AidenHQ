@@ -10,9 +10,9 @@ import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 
 import { join } from "node:path";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Logger } from "pino";
-import { needsOwner, signedIn } from "./vendor/needs.js";
-import { AuthError, oauth, SignInError, type Auth, type AuthStatus, type OAuthOptions, type SignInFlow, type StoredToken, type TokenStore } from "./vendor/oauth.js";
-import { createVendorProxy, type Hooks, type VendorProxy } from "./vendor/proxy.js";
+import { needsOwner, signedIn } from "@aidenhq/sdk/vendor/needs";
+import { AuthError, oauth, SignInError, type Auth, type AuthStatus, type OAuthOptions, type SignInFlow, type StoredToken, type TokenStore } from "@aidenhq/sdk/vendor/oauth";
+import { createVendorProxy, type Hooks, type VendorProxy } from "@aidenhq/sdk/vendor/proxy";
 import { SUMMON_SCOPES, TOOL_SCOPES } from "./slack.js";
 
 export interface Workspace extends StoredToken {

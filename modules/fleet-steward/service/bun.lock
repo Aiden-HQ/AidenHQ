@@ -1,0 +1,15 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "fleet-steward-service",
+      "dependencies": {
+        "@aidenhq/sdk": "0.4.0",
+      },
+    },
+  },
+  "packages": {
+    "@aidenhq/sdk": ["@aidenhq/sdk@0.4.0", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-7sTtrpEwlvm4jMyL7dxi+Qg4fCdy8Gu8HmeLEm8VlhMg5zz44KG+IDgipr6DdwL/FbylWXwUHX+WXp95a4El1w=="],
+  }
+}

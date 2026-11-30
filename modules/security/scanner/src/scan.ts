@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ZEROWIRE_DDL } from "./zerowire.js";
-import { capText, tableDdl, type Row, type SourceStore, type Table } from "./source-store.js";
+import { capText, tableDdl, type Row, type SourceStore, type Table } from "@aidenhq/sdk/source-store";
 
 export const FINDING: Table = {
   name: "finding",

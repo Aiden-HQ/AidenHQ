@@ -1,8 +1,8 @@
 // Who a proxied tool call is for: the kernel's signed caller assertion (X-AidenHQ-Caller, an EdDSA JWT, 60 s), checked
 // against the kernel's keys (GET /v1/jwks). A module trusts nothing else about the caller: not a header, not an argument.
 //
-// First-party modules hold byte-identical copies (scripts/sync-shared.ts: edit this one and run it); third-party modules import
-// @aidenhq/sdk/caller.
+// Every module imports it from npm (@aidenhq/sdk/caller) at an exact pin: a change here needs a version bump in package.json,
+// which is what publishes it.
 import { createPublicKey, verify, type JsonWebKey } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 

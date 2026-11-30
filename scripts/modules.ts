@@ -1138,14 +1138,10 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     if (signinOf(name, def)?.auth && !(def.generated_secrets ?? []).includes(`${name.replace(/-/g, "_")}_auth_token`)) fail(`module ${name}: its sign-in needs generated_secrets: [${name.replace(/-/g, "_")}_auth_token] (the kernel's key to its /auth/*)`);
     for (const [run, r] of Object.entries(checkJobs(name, def, root))) { if (checkJobTable[run]) fail(`two modules declare check job ${run}: ${checkJobTable[run].module} and ${name}`); checkJobTable[run] = r; }
     Object.assign(checks, checkEntries(name, def));
-    // Every sign-in's service answers GET /auth/check (the board's Test button): built on the SDK's vendor proxy, which does, or
-    // its source names the route. A service whose source isn't in the module can't be looked at here.
-    for (const x of def.contributes?.["board.signins"] ?? []) {
-      // Connection state is keyed by the module (kernel connection-state.ts), and the board tells the kernel which module's sign-in finished by this id.
-      if (x.id !== name) fail(`module ${name}: a board.signins id is the module's name (got ${x.id})`);
-      const src = join(root, "connections", /^http:\/\/([a-z][a-z0-9-]*):/.exec(String(x.status_url))?.[1] ?? "-", "src");
-      if (existsSync(src) && !existsSync(join(src, "vendor", "proxy.ts")) && !readdirSync(src, { recursive: true }).some((f) => /\.ts$/.test(String(f)) && readFileSync(join(src, String(f)), "utf8").includes("/auth/check"))) fail(`module ${name}: signin ${x.id}: its service must answer GET /auth/check (build it on the SDK vendor proxy, or implement the route)`);
-    }
+    // Connection state is keyed by the module (kernel connection-state.ts), and the board tells the kernel which module's sign-in
+    // finished by this id. Every sign-in's service answers GET /auth/check (the Test button, run by Connect): a service built on the
+    // SDK's vendor proxy does, and a missing route fails there, loudly, not by reading the service's source here.
+    for (const x of def.contributes?.["board.signins"] ?? []) if (x.id !== name) fail(`module ${name}: a board.signins id is the module's name (got ${x.id})`);
     const { tier } = all.get(name)!;
     for (const [key, a] of Object.entries<Obj>(def.agents ?? {})) {
       const file = join(root, "agents", key, "AGENTS.md");

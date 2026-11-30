@@ -8,7 +8,7 @@
 import { toSourceEvent, type Route, type SourceEvent } from "./map.js";
 import { carriesCode } from "./pair.js";
 import type { Logger } from "pino";
-import { capText, SourceStore, tableDdl, type Row, type Table } from "./source-store.js";
+import { capText, SourceStore, tableDdl, type Row, type Table } from "@aidenhq/sdk/source-store";
 import { permalink } from "./map.js";
 import type { Store } from "./store.js";
 

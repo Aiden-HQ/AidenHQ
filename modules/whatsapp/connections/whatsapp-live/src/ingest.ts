@@ -7,7 +7,7 @@ import type { Logger } from "pino";
 import { classify, dropped, kindOf, memberIds, stripDevice, storesChat, type Aliases, type Excluded, type Me, type Msg } from "./filter.js";
 import type { Kernel, SourceEvent } from "./kernel.js";
 import { messageRow, reactionRow, userRow, tombstone, editedRow, DDL, writeRow, type StoredMessage, type WarehouseItem } from "./sources.js";
-import { SourceStore, type Row } from "./source-store.js";
+import { SourceStore, type Row } from "@aidenhq/sdk/source-store";
 import type { Store } from "./store.js";
 import type { WaClient, WaEvent } from "./wa.js";
 

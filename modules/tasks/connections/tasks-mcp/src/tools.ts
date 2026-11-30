@@ -8,11 +8,11 @@ import { createHash } from "node:crypto";
 import { recordedRequesterOf, requestedParentOf, withRequester } from "./requested-parent.ts";
 import { readFileSync } from "node:fs";
 import { modelTools } from "./models.ts";
-import { fence } from "./aidenhq-sdk/fence.ts";
+import { fence } from "@aidenhq/sdk/fence";
 import { hasToolMarkup } from "./aidenhq-sdk/model-text.ts";
 import { forOthers } from "./aidenhq-sdk/for-others.ts";
-import { paperclipClient } from "./aidenhq-sdk/paperclip.ts";
-import type { Caller } from "./aidenhq-sdk/caller.ts";
+import { paperclipClient } from "@aidenhq/sdk/paperclip";
+import type { Caller } from "@aidenhq/sdk/caller";
 import { pageRows, unchangedSince } from "./aidenhq-sdk/repeat.ts";
 
 /** A Paperclip, board or kernel JSON value, and a tool call's arguments: their shapes are the services' own, read loosely. */

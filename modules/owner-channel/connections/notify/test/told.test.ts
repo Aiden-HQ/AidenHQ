@@ -7,7 +7,7 @@ import { flushDigest, queueDigest } from "../src/attention.js";
 import { buildServer } from "../src/mcp.js";
 import { notify, retry, type Deps } from "../src/notify.js";
 import { openStore } from "../src/store.js";
-import { verifyCaller } from "../src/aidenhq-sdk/caller.js";
+import { verifyCaller } from "@aidenhq/sdk/caller";
 
 it("delivered, queued and retried messages are in notify_recent; dropped ones are not", async () => {
   let up = true;

@@ -2,7 +2,7 @@
 // network only it and this service share); firing alerts are kept until resolved, and the detector's `alert` group opens one
 // incident per alert and recovers it on resolve. A newly firing `severity: critical` alert also files one fixed line as a Steward check task (main.ts toSteward).
 // An alert's label and annotation text is free text: it reaches the Steward only inside fence(), never the check task's text.
-import { fence } from "./aidenhq-sdk/fence.ts";
+import { fence } from "@aidenhq/sdk/fence";
 import type { Incident, Kv } from "./detector.ts";
 
 const KEY = "alerts";

@@ -1,4 +1,4 @@
-import { paperclipClient, type PaperclipClient } from "../aidenhq-sdk/paperclip.js";
+import { paperclipClient, type PaperclipClient } from "@aidenhq/sdk/paperclip";
 import type { CreateIssueInput, IssueComment, IssueRef, PaperclipApi } from "./api.js";
 
 interface Label {

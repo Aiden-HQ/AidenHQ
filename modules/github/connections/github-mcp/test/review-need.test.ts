@@ -3,7 +3,7 @@ import { z } from "zod";
 import { GitHubNeed, needResult } from "../src/client.js";
 import { GitHubRefused } from "../src/github.js";
 import { reviewErrorAnswer } from "../src/review-need.js";
-import { readNeed } from "../src/vendor/needs.js";
+import { readNeed } from "@aidenhq/sdk/vendor/needs";
 
 /** The review route's answer read back the way the executor reads a needs_owner answer (vendor/needs.ts readNeed). */
 const asExecutorResult = (err: unknown) => {

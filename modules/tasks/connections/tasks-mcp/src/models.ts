@@ -8,7 +8,7 @@
 // pick after a blind bake-off, 2026-11-13). ADVISOR_MODEL is the one place it is named. Fan-out takes at most 25 items of 8,000 characters, 8 at a time.
 // Granted while the model-tools module is on (advisor_ask: the tasks module's default grant).
 
-import { dataBlock as fence } from "./aidenhq-sdk/fence.ts";
+import { dataBlock as fence } from "@aidenhq/sdk/fence";
 import { ModelError, respond } from "./aidenhq-sdk/responses.ts";
 
 export const ADVISOR_MODEL = "role:advisor";

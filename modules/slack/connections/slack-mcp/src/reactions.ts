@@ -9,7 +9,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { CallToolRequestSchema, JSONRPCRequestSchema, SUPPORTED_PROTOCOL_VERSIONS, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { needsOwner, signedIn } from "./vendor/needs.js";
+import { needsOwner, signedIn } from "@aidenhq/sdk/vendor/needs";
 
 /** Search tools whose `filters` Slack parses as search modifiers. */
 export const SEARCH_TOOLS = new Set(["slack_search_public", "slack_search_public_and_private"]);

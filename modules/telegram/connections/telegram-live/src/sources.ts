@@ -1,6 +1,6 @@
 // src_telegram writer (shared sources, docs/design/sources.md): the tables, their views, and the rows telegram-live writes.
 // Rows are keyed by Telegram's own ids (chat_id, message_id), never by a model-read name. No LLM.
-import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "./source-store.js";
+import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "@aidenhq/sdk/source-store";
 import { formatted } from "./filter.js";
 import type * as Td from "./tdlib-types.js";
 

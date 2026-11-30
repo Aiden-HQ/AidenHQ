@@ -10,8 +10,8 @@
 // issuer names itself and a resource on the MCP server's origin; no request here follows a redirect or reaches a private
 // network address.
 //
-// First-party modules hold byte-identical copies (scripts/sync-shared.ts: edit this one and run it); third-party modules import
-// @aidenhq/sdk/vendor/oauth.
+// Every module imports it from npm (@aidenhq/sdk/vendor/oauth) at an exact pin: a change here needs a version bump in package.json,
+// which is what publishes it.
 import { createHash, randomBytes } from "node:crypto";
 import { lookup } from "node:dns";
 import { request } from "node:https";

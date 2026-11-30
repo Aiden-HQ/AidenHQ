@@ -10,8 +10,8 @@ import pino from "pino";
 import { describe, expect, it } from "bun:test";
 import { hooks } from "../src/hooks.js";
 import { checkCall, checkQuery, isRead, MAX_TIMEOUT_SECONDS, NEVER, normalize, QueryRefused, SCOPES, truncateResult } from "../src/policy.js";
-import { oauth, staticAuth } from "../src/vendor/oauth.js";
-import { createVendorProxy } from "../src/vendor/proxy.js";
+import { oauth, staticAuth } from "@aidenhq/sdk/vendor/oauth";
+import { createVendorProxy } from "@aidenhq/sdk/vendor/proxy";
 
 const tool = (name: string, readOnlyHint: boolean) => ({ name, inputSchema: { type: "object" as const }, annotations: { readOnlyHint } });
 const tmp = () => mkdtempSync(join(tmpdir(), "clickhouse-mcp-"));

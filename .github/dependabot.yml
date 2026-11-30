@@ -28,6 +28,16 @@ updates:
       - /modules/apps-platform/starter
       - /modules/hubspot/connections/hubspot-mcp
       - /kernel/sdk
+      - /modules/aria/service
+      - /modules/code-review/service
+      - /modules/design/service
+      - /modules/dispatch/service
+      - /modules/fleet-steward/service
+      - /modules/grading/service
+      - /modules/maintainer/service
+      - /modules/sessions/service
+      - /modules/ship/service
+      - /modules/tasks/connections/tasks-mcp
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }
     open-pull-requests-limit: 5

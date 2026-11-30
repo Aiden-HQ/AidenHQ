@@ -1,6 +1,6 @@
 // src_whatsapp writer (shared sources, docs/design/sources.md): the tables, their views, and the rows whatsapp-live writes.
 // Rows are keyed by WhatsApp's own ids (canonical chat JID, message id), never by a model-read name. No LLM.
-import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "./source-store.js";
+import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "@aidenhq/sdk/source-store";
 
 export const MESSAGE: Table = {
   name: "message",

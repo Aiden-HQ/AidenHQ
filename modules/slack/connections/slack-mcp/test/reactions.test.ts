@@ -11,8 +11,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test"
 import { servedTool } from "../src/admission.js";
 import { interceptReactionSearch, planReactionSearch, scanMyReactions, userIdOf } from "../src/reactions.js";
 import { upstreamArgs } from "../src/slack.js";
-import { servedSignedIn } from "../src/vendor/needs.js";
-import { createVendorProxy, type VendorProxy } from "../src/vendor/proxy.js";
+import { servedSignedIn } from "@aidenhq/sdk/vendor/needs";
+import { createVendorProxy, type VendorProxy } from "@aidenhq/sdk/vendor/proxy";
 
 const ME = "U0OWNER01";
 const stateDir = () => {
