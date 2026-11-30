@@ -1,5 +1,4 @@
-// src_whatsapp writer (shared sources, docs/design/sources.md): the tables, their views, and the rows whatsapp-live writes.
-// Rows are keyed by WhatsApp's own ids (canonical chat JID, message id), never by a model-read name. No LLM.
+// src_whatsapp writer (docs/design/sources.md): tables, views and the rows whatsapp-live writes, keyed by WhatsApp's own ids (canonical chat JID, message id), never a model-read name. No LLM.
 import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "@aidenhq/sdk/source-store";
 
 export const MESSAGE: Table = {
@@ -42,8 +41,7 @@ COMMENT ON VIEW src_whatsapp.changes IS 'Edits (entity message, field text: old_
 COMMENT ON TABLE src_whatsapp.users IS 'WhatsApp people by canonical JID: phone number, contact or push name.';
 GRANT SELECT ON src_whatsapp.messages, src_whatsapp.chats, src_whatsapp.changes, src_whatsapp.users TO agents_open;`;
 
-/** One warehouse write, as the outbox holds it. `history`: read from the link-time history sync, so it never revives a revoked
- * message nor overwrites a newer edit. `baseline`: from that sync. */
+/** One warehouse write, as the outbox holds it. `history`: from the link-time history sync, so it never revives a revoked message nor overwrites a newer edit. */
 export type WarehouseItem = { t: "message" | "tombstone" | "chat" | "reaction" | "user"; row: Row; history?: boolean; baseline?: boolean; /** A tombstone: the chat's LID aliases, whose warehouse rows (written before the pair was known) are scrubbed too. */ alt?: string[] };
 
 const TABLES = { message: MESSAGE, tombstone: TOMBSTONE, chat: CHAT, reaction: REACTION, user: USERS } as const;
@@ -72,10 +70,7 @@ export const userRow = (jid: string, name: string | null, push: string | null): 
 const noNul = (v: unknown): unknown =>
   typeof v === "string" ? v.replaceAll("\0", "") : Array.isArray(v) ? v.map(noNul) : v && typeof v === "object" && !(v instanceof Date) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, noNul(x)])) : v;
 
-/**
- * Writes one outbox item. A history read never revives a revoked message and never overwrites a newer edit; a tombstone also
- * blanks the message's earlier text revisions in the change log, so deleted content stays readable nowhere.
- */
+/** Writes one outbox item. A tombstone also blanks the message's earlier text revisions in the change log, so deleted content stays readable nowhere. */
 export async function writeRow(store: SourceStore, item: WarehouseItem): Promise<void> {
   const row = noNul(item.row) as Row;
   if (item.history && item.t === "message") {
@@ -91,7 +86,6 @@ export async function writeRow(store: SourceStore, item: WarehouseItem): Promise
   }
 }
 
-/** Disconnect (or a different account linking): the warehouse copy of the account goes too. */
 export async function purge(store: SourceStore): Promise<void> {
   await store.migrate(DDL);
   for (const t of ["message", "chat", "reaction", "users", "change"]) await store.pool.query(`DELETE FROM src_whatsapp.${t}`);

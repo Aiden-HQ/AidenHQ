@@ -1,8 +1,6 @@
 # syntax=docker/dockerfile:1.28@sha256:bb22d9815c728170f72750f4e5b0d672e06176142e1d602c7e66c050100b7e5b
 
-# Rebuild of the upstream v1.10.0 image on patched bases: python:3.12 slim on Debian trixie (3.12.16; bookworm's
-# remaining high and critical rows have no fix in Debian, and the full trixie image ships fixable libpq and
-# libopenexr builds), static ffmpeg 9.1 and refreshed Python dependencies.
+# Upstream v1.10.0 rebuilt on patched bases: python slim on Debian trixie (bookworm's remaining highs have no fix), static ffmpeg and refreshed Python dependencies.
 FROM mwader/static-ffmpeg:9.1@sha256:dd09509d8c2152bfa601c8c20e3dd166bde906d37951b9f7e8bbd922267f5ac9 AS ffmpeg
 
 FROM swaggerapi/swagger-ui:v5.36.0@sha256:a6c9dae9b7bf7aa691ad8cf76574d0a9c3c8ce6e0d3946d6bb55acc36f24c4e5 AS swagger-ui
@@ -12,10 +10,8 @@ FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453
 LABEL org.opencontainers.image.source="https://github.com/ahmetoner/whisper-asr-webservice"
 
 ENV DEBIAN_FRONTEND=noninteractive
-# Debian trixie glibc 2.41-12+deb13u5 (uploaded 2026-10-10) fixes two highs the base image still carries at +deb13u4:
-# CVE-2026-19499 (strfmon right-justified padding) and CVE-2026-5435 (ns_sprintrrf TSIG records). Naming an installed
-# package is what upgrades it, and trixie publishes +deb13u5; libc-bin depends on libc6, so both are named and both are
-# asserted, so a stale mirror fails the build instead of shipping the old glibc.
+# glibc 2.41-12+deb13u5 fixes CVE-2026-19499 and CVE-2026-5435, which the base still carries. Naming a package is what upgrades it;
+# libc-bin depends on libc6, so both are named and asserted, so a stale mirror fails the build.
 RUN apt-get update \
  && apt-get -y upgrade \
  && apt-get install -y --no-install-recommends imagemagick libpq5 libpq-dev libc6 libc-bin \
@@ -30,12 +26,11 @@ RUN python3 -m venv "$POETRY_VENV" \
  && "$POETRY_VENV/bin/pip" install pip==26.3 setuptools==84.0.0 \
  && "$POETRY_VENV/bin/pip" install poetry==2.1.3
 ENV PATH="${PATH}:${POETRY_VENV}/bin"
-# pyannote-audio 4 sends usage metrics to an external endpoint by default; this service keeps audio and its metadata on the host.
+# pyannote-audio 4 sends usage metrics externally by default; audio and its metadata stay on the host.
 ENV PYANNOTE_METRICS_ENABLED=false
 
-# Deliberately no torchcodec: its wheels link the shared FFmpeg 4-7 libraries (libavcodec.so.61 and friends) and this image
-# ships the static FFmpeg 9 CLI only, so it cannot load on any architecture; it also has no Linux aarch64 wheel. whisperx
-# hands pyannote-audio 4 an in-memory waveform, which is the path this service takes, so decoding still works without it.
+# No torchcodec: its wheels link the shared FFmpeg 4-7 libraries, this image ships only the static FFmpeg 9 CLI, and it has no aarch64 wheel.
+# whisperx hands pyannote an in-memory waveform, so decoding works without it.
 WORKDIR /app
 ADD --checksum=sha256:fe37ff1a8b2dd6fe308b0c8cd17a9b61a04bc6375a0377046d0f4849c07b8128 https://github.com/ahmetoner/whisper-asr-webservice/archive/da8044cdd11a20068abedf56de9d8f5ba9da26f5.tar.gz /tmp/src.tar.gz
 RUN tar -xzf /tmp/src.tar.gz --strip-components=1 -C /app && rm /tmp/src.tar.gz
@@ -45,14 +40,9 @@ COPY --from=ffmpeg /ffprobe /usr/local/bin/ffprobe
 COPY --from=swagger-ui /usr/share/nginx/html/swagger-ui.css swagger-ui-assets/swagger-ui.css
 COPY --from=swagger-ui /usr/share/nginx/html/swagger-ui-bundle.js swagger-ui-assets/swagger-ui-bundle.js
 
-# The whisperx/pyannote set goes in with --no-deps, so prove no transitive dependency is missing: every line pip check
-# reports must be one of the two tolerated kinds. (1) whisperx and pyannote declare torchcodec, which this image omits on
-# purpose - its wheels load the shared FFmpeg 4-7 libraries the image does not ship, and whisperx passes pyannote an
-# in-memory waveform instead. (2) whisperx 3.8.6's own metadata bounds (torch~=2.8.0, torchaudio~=2.8.0,
-# torchvision~=0.23.0, huggingface-hub<1.0.0) name the vulnerable torch line this change removes; no whisperx release
-# declares 2.10. Poetry's own dev-only extras are excluded too: poetry installs them outside the app environment.
-# Anything else - a genuinely missing package from a future bump - fails the build here rather than the first request, and a
-# pip check that cannot run at all (exit 2+) fails it too instead of passing silently on empty output.
+# The whisperx/pyannote set goes in with --no-deps, so `pip check` proves no transitive dependency is missing. Tolerated lines:
+# torchcodec (omitted on purpose), whisperx 3.8.6's bounds on the vulnerable torch 2.8 line (no release declares 2.10) and poetry's own
+# dev extras. Anything else, or a pip check that cannot run (exit 2+), fails the build.
 RUN poetry config virtualenvs.in-project true \
  && poetry install --extras cpu \
  && "$POETRY_VENV/bin/pip" install pillow==13.0.0 certifi==2026.10.23 nltk==3.10.4 \
@@ -64,25 +54,13 @@ RUN poetry config virtualenvs.in-project true \
  && ! grep -vE '^(poetry [0-9.]+ requires |No broken requirements found\.$|(pyannote-audio|whisperx) [0-9.]+ requires torchcodec, which is not installed\.$)' /tmp/pip-check.txt | grep -vE '^whisperx [0-9.]+ has requirement (huggingface-hub<1\.0\.0|torch~=2\.8\.0|torchaudio~=2\.8\.0|torchvision~=0\.23\.0), but you have ' | grep -q . \
  && "$POETRY_VENV/bin/python" -c "import app.factory.asr_model_factory, app.asr_models.mbain_whisperx_engine, app.asr_models.faster_whisper_engine"
 
-# whisperx 3.8 renamed DiarizationPipeline(use_auth_token=…) to token= and inserted num_speakers ahead of the speaker
-# limits, switched its default model from pyannote/speaker-diarization-3.1 to the separately gated
-# pyannote/speaker-diarization-community-1, and the vendored adapter has two problems on this stack:
-#  - the pinned adapter would raise TypeError with an HF_TOKEN set and misapply min/max speakers - fixed by the signature
-#    change below, with both calls bound against the installed package so a future whisperx bump fails the build;
-#  - it built the diarization pipeline inside load_model(), which webservice.py calls at import, so an HF_TOKEN without
-#    the new model's gate failed the whole service at startup - plain transcription included - and the first download ran
-#    on the ASGI event loop. Now the load is a daemon thread off the request path, a failure only disables diarization,
-#    and a request that asks for speakers builds it on demand. A deployment using diarization must still accept the
-#    community-1 gate on its Hugging Face account. Diarization has its own lock: the ASR model lock is held by
-#    transcribe() and language_detection() on async routes, so building the pipeline under it (as the first cut did)
-#    made a plain request wait on the Hugging Face download, on the event loop.
-# transcribe() keeps the model lock across alignment, so the idle monitor cannot evict the model between the ASR pass and
-# the align step (both read self.model). Diarization stays outside that lock: diarize_model() takes diarize_lock first,
-# so holding model_lock around it would invert the lock order against the prewarm and deadlock.
-# diarize_model() holds no reference to self.model across the download, and stores the pipeline into whatever dict is
-# current when it finishes: keeping the dict it started with would pin the ASR models through an idle eviction.
-# load_model() also has to recreate its dict: release_model() sets self.model to None on idle eviction, and
-# whisperx is the one engine whose load_model assigns into it, so a reload after eviction raised TypeError.
+# Patches the vendored whisperx adapter to whisperx 3.8's API (token=, num_speakers order; the signature is bound at build, so a bump fails it).
+# Diarization is built lazily on a daemon thread, off the request path and the ASGI event loop, so a missing HF_TOKEN model gate only disables
+# diarization (a deployment using it must accept the pyannote/speaker-diarization-community-1 gate on its Hugging Face account).
+# Locks: transcribe() holds model_lock across alignment so the idle monitor cannot evict the model between ASR and align. Diarization stays
+# outside it: diarize_model() takes diarize_lock first, and holding model_lock around it would invert the order against the prewarm and deadlock.
+# diarize_model() keeps no reference to self.model across the download and stores into whatever dict is current afterwards, or it would pin
+# the ASR models through an idle eviction. load_model() recreates its dict because release_model() sets self.model to None.
 RUN sed -z -i \
       -e 's/from threading import Thread/from threading import Lock, Thread/' \
       -e 's|    def __init__(self):\n        super().__init__()\n|    def __init__(self):\n        super().__init__()\n        self.diarize_lock = Lock()\n|' \

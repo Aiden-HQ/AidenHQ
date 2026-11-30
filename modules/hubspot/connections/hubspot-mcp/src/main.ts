@@ -1,8 +1,6 @@
-// hubspot-mcp: HubSpot's remote MCP server (mcp.hubspot.com), passed through whole as the owner (src/vendor/proxy.ts; the
-// kernel decides which tools each agent reaches, from module.yaml's tags and its grants). HubSpot offers no client
-// registration, so the client is an MCP connector the owner made in HubSpot (its id and secret are the module's provided
-// secrets); HubSpot assigns the scopes at install, so the sign-in asks for none. manage_crm_objects is the kernel's write
-// kind hubspot.crm_write: the kernel calls the executor (src/writes.ts, /aidenhq/v1/executor) only for an approved record.
+// hubspot-mcp: HubSpot's remote MCP server (mcp.hubspot.com) passed through whole as the owner (src/vendor/proxy.ts); the kernel decides each agent's tools from module.yaml's tags and grants.
+// HubSpot offers no client registration: the client is an MCP connector the owner made in HubSpot (its id and secret are the module's provided secrets) and HubSpot assigns scopes at install.
+// manage_crm_objects is the write kind hubspot.crm_write, executed by src/writes.ts only for an approved record.
 import { existsSync, readFileSync } from "node:fs";
 import pino from "pino";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
@@ -19,13 +17,12 @@ const stateDir = process.env.HUBSPOT_STATE_DIR ?? "/state";
 const mcpUrl = process.env.HUBSPOT_MCP_URL || "https://mcp.hubspot.com";
 const serviceKey = readToken(process.env.MCP_TOKEN_FILE);
 const jwks = kernelJwks();
-// The connector's id and secret, read when a sign-in starts or a token refreshes (the owner may add them after start).
+// Read at sign-in/refresh, not at start: the owner may add them later.
 const client = () => {
   const id = readToken(process.env.HUBSPOT_CLIENT_ID_FILE), secret = readToken(process.env.HUBSPOT_CLIENT_SECRET_FILE);
   return id && secret ? { id, secret } : undefined;
 };
 
-// hubspot.crm_write's executor (executor@1): the kernel calls it with the service key; execute only for an approved record.
 const executor = serviceKey
   ? serveExecutor(
       crmWriter(async (name, args) => {
@@ -50,8 +47,7 @@ const http = createVendorProxy({
   routes: async (req, res) => Boolean(executor && (await executor(req, res))),
 });
 
-// src_hubspot (shared sources): the selected object types into the warehouse through the same sign-in. Off until the
-// warehouse password (WAREHOUSE_PASSWORD_FILE) is there. A wrong hubspot_objects fails loudly at start.
+// src_hubspot: off until the warehouse password (WAREHOUSE_PASSWORD_FILE) exists; a wrong hubspot_objects fails loudly at start.
 const sources = SourceStore.fromEnv("hubspot");
 if (sources) {
   const kinds = selected((process.env.HUBSPOT_OBJECTS ?? "contacts,companies,deals,activities").split(","));

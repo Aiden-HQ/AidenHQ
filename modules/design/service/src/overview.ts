@@ -1,7 +1,4 @@
-// The UI testing page's own tools (the module view ui://design/page, docs/design/board-ui.md "Modules"): design_overview reads
-// each app's settings, today's spend against its cap, its running pass and its last run; design_configure proposes the whole
-// settings.ui_testing as one typed change, which the board files on the owner's Save (structuredContent._aidenhq.settings_change).
-// Nothing is filed here. Logins are never read back: only whether one is set (the board's Sign-ins panel writes them).
+// The UI testing page's tools (module view ui://design/page, docs/design/board-ui.md "Modules"): design_overview reads each app's settings, today's spend against its cap, its running pass and last run; design_configure proposes the whole settings.ui_testing as one typed change the board files on the owner's Save. Nothing is filed here; logins are never read back, only whether one is set.
 import type { Tool } from "./mcp.ts";
 import type { Store } from "./store.ts";
 import { readApps, type App, type Login } from "./passes.ts";
@@ -13,18 +10,15 @@ export interface OverviewDeps {
   store: Store;
   apps: () => App[];
   logins: () => Record<string, Login>;
-  /** What the app's passes billed in the owner's day so far: the scheduler's own sum of the gateway ledger. */
   spentToday: (app: string) => Promise<number>;
 }
 
-/** An app's last ended run, as the page's list shows it. */
 function lastRun(store: Store, app: string) {
   const row = store.runs({ app, limit: 20 }).runs.find((r) => r.status !== "running");
   if (!row) return undefined;
   const report = (store.run(row.id).report ?? {}) as Dict;
   const list = (k: string) => (Array.isArray(report[k]) ? (report[k] as Dict[]) : []);
   const cov = (report.coverage ?? {}) as Dict;
-  // A pass's design issue (report.issues.design, set by the UI Reviewer once GitHub took it): shown as a link.
   const issue = (report.issues as Dict | undefined)?.design;
   return {
     run: row.id, ended: row.ended ?? row.started, status: row.status,

@@ -7,19 +7,17 @@ agents:
     name: Review Chaser
     description: Chases pull requests waiting on a review in the owner's repositories and drafts nudges to the reviewers.
     reports_to: chief-of-staff
-    # The owner reads its results, so it is a teammate (docs/configuration.md "teammate"); an agent only other agents use has none.
     teammate:
       job: Chases PR reviews
       sample: "3 PRs wait on review; nudges drafted for 2 reviewers."
       face: { hair: short, accessory: headset, body: none, skin: 6, hair_color: 0, palette: 5 }
     skills: [ tasks.delegate-work ]
-    department: outreach # where the board lists it (kernel/defaults.json departments)
+    department: outreach
     connections:
       github?: read
       # write: its reads plus slack_send_message_draft, so nudges are drafts the owner sends.
       slack?: write
       paperclip_tasks: [ task_current, task_get, task_comments, task_list, task_comment, task_handoff, task_finish, task_block, task_cancel ]
-      # Every agent: public pages and the apps' live pages (reads).
       apps: [ web_view, app_view ]
 routines:
   pr-review-chaser-sweep:

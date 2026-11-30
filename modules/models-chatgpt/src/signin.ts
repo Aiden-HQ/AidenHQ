@@ -7,13 +7,12 @@ import { createAdapter } from "./adapter.ts";
 import { CLIENT_ID, ISSUER, TOKENS, read, tokenSet, usable, write, type Opts, type Store, type TokenSet } from "./tokens.ts";
 
 const DEVICE_MS = 15 * 60_000; // Codex CLI's limit on a device code
-/** Where the owner turns device-code sign-in on (ChatGPT's security settings). */
 export const DEVICE_HELP = { label: "Turn on device code sign-in", href: "https://chatgpt.com/#settings/Security" };
 
 export function createSignin(s: Store, o: Opts = {}): Signin {
   const issuer = o.issuer ?? ISSUER;
   const f = o.fetch ?? fetch;
-  // The device sign-in each account has running (a new begin replaces it); `next`: when the vendor may be asked again.
+  // `next`: when the vendor may be asked again.
   const pending = new Map<string, { id: string; code: string; interval: number; next: number; until: number }>();
   // Moves on with each sign-in that reached its check, so only the newest one saves (an older check that finishes last doesn't).
   const generation = [0];
@@ -23,11 +22,8 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
     body: form ? new URLSearchParams(body) : JSON.stringify(body),
     signal: AbortSignal.timeout(30_000),
   });
-  /**
-   * A login that lists the account's models and answers a test call with the suggested default; else why not. A new login (`t`)
-   * is checked in memory and saved only then; the saved one (no `t`, Retry) is checked through the vault itself, so a refresh it
-   * runs is saved where every caller reads it.
-   */
+  // A new login (`t`) is checked in memory and saved only then; the saved one (no `t`, Retry) is checked through the vault itself, so a refresh it
+  // runs is saved where every caller reads it.
   async function check(t?: TokenSet, current: () => boolean = () => true): Promise<SigninResult> {
     const mem: Store = t ? { ...s, secret: (n) => (n === TOKENS ? JSON.stringify(t) : s.secret(n)), saveSecret: (n, v) => { if (n !== TOKENS) s.saveSecret(n, v); else t = JSON.parse(v) as TokenSet; } } : s;
     const a = createAdapter(mem, o);

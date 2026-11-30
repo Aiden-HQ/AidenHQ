@@ -1,5 +1,3 @@
-// The sessions service: the event watches (watches.ts), the log reader that fires them (reader.ts) and the MCP connection
-// `sessions` on :8102 (tools.ts).
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { kernelClient } from "@aidenhq/sdk/kernel-client";
@@ -20,8 +18,7 @@ const jwks = kernelJwks(`${kernelUrl}/v1/jwks`);
 
 const mcp = serveMcp(createMcp("sessions", watchTools({ watches, kernel })), () => file(env.SESSIONS_SERVICE_KEY_FILE), (req) => verifyCaller(req, jwks, "sessions"));
 
-// Every armed watch is checked against the live state at start (an event may have passed while the service was down), then the
-// log is read every few seconds. A pass that fails (the kernel restarting, GitHub not connected) is tried again at the next.
+// Every armed watch is checked live at start (an event may have passed while the service was down), then the log is read every few seconds.
 const reader = createReader({ kernel, watches, log });
 let quiet = false;
 const every = Math.max(Number(env.SESSIONS_POLL_SECONDS) || 15, 1) * 1000;

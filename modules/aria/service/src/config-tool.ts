@@ -1,7 +1,4 @@
-// Aria's tools on the module's MCP connection `aria`: the owner's page reads (`aria_config`) and proposes (`aria_configure`), and
-// Aria's own `aria_suggest` (save a proposal for the page).
-// A change is validated whole. The owner's call (the Aria page) only proposes: it comes back as a typed settings change the board
-// shows in its Save bar. An agent's call files the change itself (POST /v1/settings/agent).
+// Aria's tools on the module's MCP connection `aria`: the owner's page reads (`aria_config`) and proposes (`aria_configure`), and Aria's `aria_suggest`. A change is validated whole. The owner's call only proposes (a typed change the board shows in its Save bar); an agent's call files it itself (POST /v1/settings/agent).
 import { suggest, teamDomainOf, type Meeting } from "./prefill.ts";
 import { DEFAULTS, KEYS, problem, problems, type Key } from "./settings.ts";
 import type { Store } from "./state.ts";
@@ -15,19 +12,16 @@ export interface Deps {
   state: Store;
   env: { timezone: string; time_format: string; owner_email: string };
   now: () => Date;
-  /** POST /v1/settings/agent as the calling job (its assertion goes along). */
   file: (changes: Dict[], assertion: string) => Promise<unknown>;
 }
 
-/** The setting after `change`: an object setting merges field by field, anything else is replaced, null puts the default back. */
 export function applyChange(current: unknown, change: unknown, key: Key): unknown {
   if (change === null) return structuredClone(DEFAULTS[key]);
   return isMap(current) && isMap(change) ? { ...current, ...change } : change;
 }
 
 export function configTools(d: Deps): Tool[] {
-  // What this process has filed for an agent and the instance has not yet applied (the service runs on the settings it started with,
-  // until the apply recreates it): a second change builds on the first, never on the startup snapshot.
+  // What this process filed for an agent and the instance hasn't applied yet (the service keeps its startup settings until the apply recreates it): a second change builds on the first.
   const filed: Partial<Record<Key, unknown>> = {};
   const current = () => ({ ...d.settings(), ...filed });
   return [
@@ -61,7 +55,6 @@ export function configTools(d: Deps): Tool[] {
           summary.push(`${key} changed`);
         }
         if (!out.length) return { changes: ["no changes"], _aidenhq: { settings_change: [] } };
-        // The owner's own call (the Aria page) only proposes: the board shows it and files it on his Save.
         if (caller.kind === "owner") return { changes: summary, _aidenhq: { settings_change: out } };
         const answer = await d.file(out, caller.assertion ?? "");
         for (const o of out) filed[o.key as Key] = o.value;
@@ -76,7 +69,6 @@ export function configTools(d: Deps): Tool[] {
         if (!Array.isArray(a.meetings) || a.meetings.length > 2000) throw new Error("send up to 2000 meetings");
         const s = suggest(a.meetings as Meeting[], { timeZone: d.env.timezone, calendars: Array.isArray(a.calendars) ? a.calendars.map(String) : [] });
         if (!s.based_on.meetings) throw new Error("none of those are timed meetings: send each one's start and end instants");
-        // What is saved must be what the page can show and the settings accept.
         const bad = problem("aria_working_hours", s.working_hours) ?? problem("aria_blocking_calendars", s.blocking_calendars);
         if (bad) throw new Error(`that calendar gave a proposal the settings can't hold: ${bad}`);
         d.state.set({ ...d.state.get(), suggestion: { ...s, at: d.now().toISOString() } });

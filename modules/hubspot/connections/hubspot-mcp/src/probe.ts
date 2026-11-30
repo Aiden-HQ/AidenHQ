@@ -1,9 +1,6 @@
-// Prints HubSpot's MCP tools with their annotations and input schemas, or makes one read call (the real shapes, for
-// src/adapter.ts and the tags in module.yaml):
-//   docker compose exec hubspot-mcp node dist/src/probe.js
-//   docker compose exec hubspot-mcp node dist/src/probe.js search_crm_objects '{"objectType":"deals","limit":2}'
-// Reads the stored access token as is (no refresh, so it never races the running proxy: if it has expired, use any HubSpot
-// tool through the proxy once, or Reconnect on the board, then retry). Only tools HubSpot marks read-only may be called.
+// Prints HubSpot's MCP tools with annotations and input schemas, or makes one read call:
+//   docker compose exec hubspot-mcp node dist/src/probe.js [search_crm_objects '{"objectType":"deals","limit":2}']
+// Reads the stored access token without refreshing (never races the proxy: if expired, use any tool through the proxy once, then retry). Only read-only tools may be called.
 import { readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";

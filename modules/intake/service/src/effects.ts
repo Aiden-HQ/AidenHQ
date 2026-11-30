@@ -9,14 +9,12 @@ import type { Store } from "./store.ts";
 export type Kernel = { call: (method: string, path: string, body?: unknown) => Promise<any> };
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 const FINAL = new Set([400, 403, 404, 422]);
-/** The Gmail label the owner puts on a thread to make it a task. */
 const AIDEN = "Aiden";
 const TOOL_TRIES = 6;
 
 export async function drain(kernel: Kernel, store: Store, o: { now: () => number; log: Log; logged?: (id: string, seq: number) => void; agentId?: (key: string) => string | undefined; tool?: (connection: string, tool: string, args: Record<string, unknown>) => Promise<unknown> }): Promise<{ done: number; left: number }> {
   let done = 0;
   const ops = store.outbox();
-  // The wake events go as one batch through the shared sender (the kernel answers each with its seq).
   const events = ops.filter((x) => x.op === "event");
   if (events.length) {
     const byId = new Map(events.map((x) => [(JSON.parse(x.body) as SourceEventLike).id, x.key]));
@@ -32,7 +30,6 @@ export async function drain(kernel: Kernel, store: Store, o: { now: () => number
     const b = JSON.parse(x.body);
     try {
       if (x.op === "file") {
-        // A route names the agent by key; the kernel files by its id (the directory's).
         const agent = b.task.agent ? o.agentId?.(b.task.agent) : undefined;
         if (b.task.agent && !agent) { o.log("routed task waits: its agent isn't in the directory yet", { agent: b.task.agent }); continue; }
         const t = await kernel.call("POST", "/v1/tasks", agent ? { ...b.task, agent } : b.task);
@@ -47,7 +44,6 @@ export async function drain(kernel: Kernel, store: Store, o: { now: () => number
         }
         if (x.op === "close") await kernel.call("POST", `/v1/tasks/${encodeURIComponent(b.task)}/close`, { status: b.status, body: b.body });
         if (x.op === "notify") await kernel.call("POST", "/v1/notify", b);
-        // A closed email task's thread loses the `Aiden` label, so the label marks open work only (module.yaml calls: gmail_label).
         if (x.op === "unlabel") {
           if (!o.tool) throw new Error("no tool client");
           await o.tool("google_workspace", "gmail_label", { thread_id: b.thread, remove: [AIDEN], ...(b.account ? { account: b.account } : {}) });

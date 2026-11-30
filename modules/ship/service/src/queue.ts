@@ -1,15 +1,9 @@
-// Shipping through GitHub's merge queue (item 28): a ready PR on a queue branch is enqueued (github.enqueue, bound to the head and
-// base) instead of merged. Once queued, ship only watches: decide says "wait" while the PR is in the queue and "done" once it lands.
-// A removal is a normal round event, read from facts (never from GitHub's free-text reason): the PR was queued at this head, its
-// enqueue record is done, and it is out of the queue and still open again. Conflicts and a branch behind are decide's `repair`
-// (a new head, then a fresh enqueue). A red required check on the merge_group run is `fix_ci` only when it isn't red on the base
-// too; failing there as well, the PR is enqueued once more and then waits visibly. Any other removal is a visible wait.
+// Shipping through GitHub's merge queue: a ready PR on a queue branch is enqueued (github.enqueue, bound to head and base) instead of merged; once queued ship only watches (decide: "wait" while queued, "done" once it lands).
+// A removal is read from facts (never GitHub's free-text reason): queued at this head, enqueue record done, and out of the queue yet open. Conflicts and a branch behind are decide's `repair`. A red required check on the merge_group run is `fix_ci` only when the base isn't red too; then the PR is enqueued once more and waits visibly. Any other removal is a visible wait.
 import type { PrView } from "./handoff.ts";
 
-/** The enqueue ship filed for a head: its kernel record, the base it was bound to, and whether the one re-enqueue is spent. */
 export type Queued = { head: string; base: string; attempt: number; record: string; retried?: boolean };
 
-/** Round facts the queue reads: required checks red on this PR's merge_group run, and red on the base's latest run. */
 export interface QueueFacts { groupFailing?: string[]; onBase?: string[] }
 
 export type QueueNext =
@@ -29,19 +23,12 @@ export async function queueNext(kernel: { call(method: string, path: string): Pr
   // A veto is final for this head; a head that moved meanwhile is the next round's.
   if (r.state === "rejected") return { act: "hold", why: `the enqueue at \`${pr.head.slice(0, 12)}\` was rejected (${String(r.reason ?? "no reason given").slice(0, 200)})` };
   if (/^ship-head-moved/.test(text)) return { act: "nothing" };
-  // `ship-enqueue-pending`: GitHub accepted the async merge request (or one is already pending) and its result is not terminal
-  // yet — neither a refusal nor a hold. It is asked again at the same head, and the repeat reads the request that head already
-  // has by its kept id (and names the same one on a 409 while it is pending), so a terminal `failed` or `enqueued` is never
-  // lost and no second request is made. A queue removal is never read from here: `groupFailing` names the PR's latest
-  // merge_group run, which may belong to an earlier head, so it is no evidence about this one.
+  // `ship-enqueue-pending`: GitHub accepted the async merge request and its result isn't terminal yet. It is asked again at the same head and reads the request already made (by its kept id), so a terminal `failed` or `enqueued` is never lost and no second request is made. `groupFailing` names the latest merge_group run, which may belong to an earlier head: never read a removal from it.
   const pending = /^ship-enqueue-pending/.test(text);
-  // Not queued (a refusal, an unanswered call that read back as not queued): a new attempt at the same head.
-  // Ended by a pause or a stop (the adoption moved on): queued again now that it is worked again. Any other end (a refusal, a veto,
-  // a call that read back as not queued) holds, never queued again at this head; the outcome is on the record.
-  // A `ship-tier-pending` answer is not a refusal either: the head is asked again, and that ask is a wait's, not a repair's.
+  // Not queued (a refusal, an unanswered call read back as not queued): a new attempt at the same head. Ended by a pause or stop: queued again once worked again. Any other end holds: never queued again at this head.
+  // `ship-tier-pending` isn't a refusal: asked again as a wait, not a repair.
   const later = pending || /^ship-generation|ship-tier-pending/.test(text);
   if (r.state !== "done") return later ? { act: "enqueue", attempt: q.attempt + 1, retried: q.retried, pending: true } : { act: "hold", why: `the enqueue at \`${pr.head.slice(0, 12)}\` ended ${String(r.state)}${text ? ` (${text.slice(0, 300)})` : ""}; its outcome is on record ${q.record}`, ...(/^GitHub refused to queue/.test(text) ? { refused: text.replace(/^GitHub refused to queue \S+: /, "").slice(0, 300) } : {}) };
-  // Queued, and open and out of the queue again: removed.
   const onBase = new Set(f.onBase ?? []);
   const own = (f.groupFailing ?? []).filter((n) => !onBase.has(n));
   // Once re-queued for a base that was red too, its merge_group failures (the last run's, even after the base is fixed) are a wait.

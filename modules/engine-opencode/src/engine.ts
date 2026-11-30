@@ -1,7 +1,6 @@
-// engine@1 for opencode: a long-lived session over `opencode serve`. job.json → opencode.json (src/config.ts), one server, one
-// opencode session (resumed by spec.session), the prompt and every comment sent as turns one at a time, its events → events.jsonl.
-// It never emits `final` (each finished turn's last words are a `reply` event instead) and never exits by itself: the session lives until the kernel stops the job (SIGTERM: the turn is
-// aborted and the exit is 143, which the kernel reads as machinery, so a box replacement resumes the same session).
+// engine@1 for opencode: one server and one opencode session (resumed by spec.session); the prompt and every comment go in as turns one at a time.
+// It never emits `final` (each finished turn's last words are a `reply` event instead) and never exits by itself: the session lives until the kernel
+// stops the job (SIGTERM: the turn is aborted and the exit is 143, which the kernel reads as machinery, so a box replacement resumes the same session).
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -33,7 +32,7 @@ async function run() {
   const password = need("OPENCODE_SERVER_PASSWORD");
   const state = spec.state ?? (() => { throw new Error("job.json has no state folder"); })();
   const pluginRoot = env.AIDENHQ_OPENCODE_PLUGINS ?? "/opt/opencode";
-  // plugins.json (copied into the image at pluginRoot) names the installed plugins; opencode loads each from its folder, so nothing is fetched.
+  // opencode loads each plugin from its folder, so nothing is fetched.
   const plugins = (JSON.parse(readFileSync(join(pluginRoot, "plugins.json"), "utf8")).plugins as string[]).map((s) => join(pluginRoot, "node_modules", s.slice(0, s.lastIndexOf("@"))));
   writeFileSync(join(leaseDir, "pgid"), String(process.pid));
   mkdirSync(state, { recursive: true });
@@ -54,7 +53,7 @@ async function run() {
   const fail = (e: unknown) => { if (stopping) return; console.error(`engine failed: ${(e as Error)?.message ?? e}`); keepUnread(); process.exit(1); };
   // Comments a previous job kept come first, and are loaded before anything can fail() and rewrite pending.json.
   try { for (const text of JSON.parse(readFileSync(pendingFile, "utf8")) as string[]) queue.push({ text, comment: true }); } catch {}
-  // The models' windows come from the gateway before anything starts: a failed or stopped lookup keeps the inbox's comments too.
+  // Windows come before anything starts: a failed or stopped lookup keeps the inbox's comments too.
   const onTerm = () => { keepUnread(); process.exit(143); };
   process.once("SIGTERM", onTerm);
   const limits = await modelLimits(spec, need(spec.model.token_env)).catch((e) => { fail(e); throw e; });

@@ -1,37 +1,16 @@
-# The one source of the Slack app manifest. slack-live sends it to Slack (apps.manifest.create / update) from a pasted App
-# Configuration Token on the board's Slack setup page (connections/slack-live/src/apps.ts):
+# The one source of the Slack app manifest. slack-live sends it to Slack (apps.manifest.create / update) from a pasted App Configuration Token (connections/slack-live/src/apps.ts):
 #   basic     = everything here except `advanced`: the sign-in app (user scopes for search and history);
 #   advanced  = basic with `advanced` merged on top (lists add): the same app plus the bot, Socket Mode and events.
-# After editing, run `node scripts/slack-manifest.ts --write`: it writes connections/slack-live/src/manifests.json (a test fails
-# while they differ). The bot is installed on the app's own Install page in Slack, never by an OAuth redirect: Slack refuses bot
-# scopes on a PKCE app's localhost redirect (a desktop redirect) and takes server redirects only over https, which not every
-# exposure mode has.
+# After editing, run `node scripts/slack-manifest.ts --write` (it writes connections/slack-live/src/manifests.json; a test fails while they differ).
+# The bot is installed on the app's own Install page, never by an OAuth redirect: Slack refuses bot scopes on a PKCE app's localhost redirect and takes server redirects only over https, which not every exposure mode has.
 #
-# The scopes are the live app's audit (2026-11-19): what the code calls, nothing else.
-#   - basic, user token: Slack's MCP server reads for the person (search, history, names) plus the optional MCP reads
-#     (emoji, files, canvases, lists, profiles, user groups, reactions), slack-live's src_slack gap sync through slack-mcp
-#     (users.list, users.conversations, conversations.history, .replies, .info), and chat:write, which Slack requires before it
-#     lists the draft tool (slack_send_message_draft) to a user token. Declaring it is not granting it: Connect pre-selects the
-#     reads only, and the owner ticks chat:write there to save drafts as them (the module page says how). The other writes
-#     (reactions:write, ...) stay undeclared and are added by hand only when wanted.
-#   - advanced, bot: DMs and posts (chat:write, chat:write.public), a reply under an agent's name (chat:write.customize: the
-#     instance bot answers people as the agent they named) and the sender's name on it (users:read, which also lets a dedicated
-#     agent app's two tokens be checked as one app), emoji acknowledgements (reactions:write), mentions and the
-#     /aiden command, DMs to the bot (im:history, im:read) and opening the owner's DM with it (im:write: conversations.open
-#     in slack-live main.ts), a bound channel's history for its agent (channels:history, groups:history, read by
-#     slack_channel_context), and the channel membership events channel binding uses (channels:read, groups:read: Slack
-#     requires them for member_joined_channel and channel_left; mpim:read too, which Slack marks required by the event
-#     subscriptions).
-#   - advanced, user token: summoning's reply and 👀 as the owner (chat:write, also in basic above; reactions:write; slack-live
-#     src/summon.ts). An app connected before needs Connect again to hold them.
-#   - advanced, events: the bot's mentions, DMs and channel membership; the person's own messages, live, for src_slack and triage, and their reactions (reaction_added, reaction_removed: the task emoji, for triage).
-# Sign-in is PKCE with the board's own https callback when the board has a named https address (slack-live adds
-# BOARD_LAN_URL + /slack/callback to redirect_urls, apps.ts withBoardCallback), else the loopback redirect
-# (http://localhost:3121/slack/callback: Slack accepts a localhost redirect when PKCE is on). The code exchanges with the client id and the code_verifier alone, so
-# the app has no client secret to paste or protect; refresh needs none either.
-# MCP access is on from the manifest (settings.is_mcp_enabled): no step in the app's Agents page.
-# Token rotation stays off: the bot token (xoxb-) the listener holds must not rotate. Slack may still issue the person's user
-# token as an expiring one; the oauth helper refreshes it (also without a secret).
+# Scopes are what the code calls, nothing else:
+#   - basic, user token: Slack's MCP reads for the person (search, history, names, optional emoji, files, canvases, lists, profiles, user groups, reactions), slack-live's src_slack gap sync through slack-mcp, and chat:write, which Slack requires before it lists the draft tool to a user token. Declaring it is not granting it: Connect pre-selects the reads only; the owner ticks chat:write there to save drafts as them. Other writes stay undeclared.
+#   - advanced, bot: DMs and posts (chat:write, chat:write.public), a reply under an agent's name (chat:write.customize) and the sender's name on it (users:read, which also lets an agent app's two tokens be checked as one app), reactions:write, mentions and the /aiden command, DMs to the bot (im:history, im:read), opening the owner's DM (im:write), a bound channel's history (channels:history, groups:history), and channel membership events for binding (channels:read, groups:read, mpim:read: Slack requires them for member_joined_channel and channel_left).
+#   - advanced, user token: summoning's reply and 👀 as the owner (chat:write, reactions:write; slack-live src/summon.ts). An app connected before needs Connect again to hold them.
+#   - advanced, events: the bot's mentions, DMs and channel membership; the person's own messages and reactions (reaction_added, reaction_removed: the task emoji), live, for src_slack and triage.
+# Sign-in is PKCE with the board's own https callback when it has a named https address (slack-live adds BOARD_LAN_URL + /slack/callback to redirect_urls), else the loopback redirect (http://localhost:3121/slack/callback: Slack accepts it when PKCE is on). The code exchanges with the client id and code_verifier alone: the app has no client secret.
+# MCP access is on from the manifest (settings.is_mcp_enabled). Token rotation stays off: the bot token (xoxb-) the listener holds must not rotate; Slack may still issue the person's user token as an expiring one, which the oauth helper refreshes.
 display_information:
   name: AidenHQ
   description: Your AI chief of staff. Reads the Slack you can see; posts only as a labelled bot, or as you when you allow it.
@@ -90,8 +69,7 @@ advanced:
       messages_tab_read_only_enabled: false
   oauth_config:
     scopes:
-      # Summoning acts as the owner: the reply (chat:write, declared in basic above) and the 👀 acknowledgement
-      # (reactions:write), through slack-mcp's relay.
+      # Summoning acts as the owner: the reply and 👀 acknowledgement, through slack-mcp's relay.
       user:
         - reactions:write
       bot:

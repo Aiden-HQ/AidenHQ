@@ -68,7 +68,6 @@ interface PublishResult {
   transcript?: { file?: string; audio_deleted?: boolean };
 }
 
-/** Event IDs of meetings the user said were not on the calendar. */
 const UNSCHEDULED_PREFIX = "unscheduled:";
 
 const UNREAD_REPLY =
@@ -94,7 +93,6 @@ export class MeetingService {
     private readonly log: Logger,
   ) {}
 
-  // ---------------------------------------------------------------- discovery
 
   async scan(): Promise<Record<string, unknown>> {
     const report = this.scanner.scan();
@@ -199,7 +197,6 @@ export class MeetingService {
     };
   }
 
-  /** A Drive row registered before account support: its match would run on the primary calendar, not its own. */
   private needsDriveAccount(s: SourceRow, md: SourceMetadata): boolean {
     return s.source_type === "google_drive" && !md.drive?.account;
   }
@@ -236,7 +233,6 @@ export class MeetingService {
     return { basis: md.time_basis, start_local: fmt(md.start_hint), end_local: fmt(md.end_hint), date: md.date_hint, timezone: this.cfg.timezone };
   }
 
-  /** The time range the agent should query the calendar for. */
   candidateWindow(md: SourceMetadata): { start: string; end: string } {
     const m = this.cfg.meeting_matching;
     let ref: number;
@@ -256,7 +252,6 @@ export class MeetingService {
     return { start: toIso(start), end: toIso(end) };
   }
 
-  // ---------------------------------------------------------------- reading
 
   readSource(sourceId: string, offset = 0, maxChars = 60_000): Record<string, unknown> {
     const s = this.requireSource(sourceId);
@@ -275,7 +270,6 @@ export class MeetingService {
     };
   }
 
-  /** Register a Drive document revision (Phase 2). Content is fingerprinted, not stored. */
   registerDriveDocument(input: { file_id: string; title: string; modified_time: string; version?: string; mime_type?: string; web_link?: string; account?: string; content: string }): Record<string, unknown> {
     const hints = parseMeetDocTitle(input.title, this.cfg.timezone);
     const noUsableText = !hasUsableText(input.content) || undefined;
@@ -327,7 +321,6 @@ export class MeetingService {
     return { created, ...this.describe(source) };
   }
 
-  // ---------------------------------------------------------------- matching
 
   async match(input: {
     source_id: string;
@@ -416,10 +409,7 @@ export class MeetingService {
     };
   }
 
-  /**
-   * The source's own text, or (Drive documents) the text the agent supplied as evidence. `undefined`
-   * means the text is unknown (a transcript read failed, or no text was supplied): never "empty".
-   */
+  /** The source's own text, or (Drive documents) the text the agent supplied as evidence. `undefined` means unknown (a transcript read failed, or no text supplied): never "empty". */
   private sourceText(s: SourceRow, suppliedText?: string): string | undefined {
     if (s.source_type === "local_transcript") {
       try {
@@ -510,11 +500,7 @@ export class MeetingService {
     return { source_id: s.id, status: "matched", event_id: chosen.event_id, title: chosen.title, next_step: "read the source and call meeting_publish" };
   }
 
-  /**
-   * The user said the meeting was not on the calendar: publish it as an unscheduled meeting,
-   * timed by the recording. The user's note is handed to the Librarian as trusted context
-   * (who it was with, what they need from it).
-   */
+  /** The user said the meeting was not on the calendar: publish it as an unscheduled meeting timed by the recording; the user's note goes to the Librarian as trusted context. */
   async resolveUnscheduled(sourceId: string, note: string): Promise<Record<string, unknown>> {
     let s = this.requireSource(sourceId);
     const latest = this.sources.latestRevision(s.source_type, s.external_id);
@@ -560,10 +546,7 @@ export class MeetingService {
 
   private syncing?: Promise<number>;
 
-  /**
-   * Apply the user's replies on meeting match review tasks ("pick 2", "ignore", or natural
-   * phrasing). Runs on every scan and periodically in the background; concurrent calls share one run.
-   */
+  /** Applies the user's replies on meeting match review tasks. Runs on every scan and in the background; concurrent calls share one run. */
   syncReviews(): Promise<number> {
     this.syncing ??= this.doSyncReviews().finally(() => (this.syncing = undefined));
     return this.syncing;
@@ -581,7 +564,6 @@ export class MeetingService {
       }
       const ctx = this.tasks.context<{ source_id?: string }>(row);
       if (row.kind !== "meeting_review" || !ctx.source_id) continue;
-      // Newest command wins.
       let understood = false;
       for (const c of [...comments].reverse()) {
         try {
@@ -605,12 +587,8 @@ export class MeetingService {
     return applied;
   }
 
-  // ---------------------------------------------------------------- transcript files
 
-  /**
-   * Rename a matched, recorder-named local transcript after its meeting. Failures are
-   * logged and retried after publishing; they never block the meeting note.
-   */
+  /** Renames a matched, recorder-named local transcript after its meeting. Failures are logged and retried after publishing; they never block the meeting note. */
   private renameSource(s: SourceRow, meeting: MeetingRow): void {
     const o = this.cfg.transcripts.organize;
     const md = this.sources.metadata(s);
@@ -633,7 +611,6 @@ export class MeetingService {
     }
   }
 
-  /** After the meeting note is written: delete the recording's audio and mark the source organized. */
   private finishOrganizing(sourceId: string, keepAudio = false): { file?: string; audio_deleted?: boolean } | undefined {
     const s = this.requireSource(sourceId);
     if (s.source_type !== "local_transcript" || !s.path) return undefined;
@@ -651,10 +628,7 @@ export class MeetingService {
     return { file: s.path.split("/").pop(), audio_deleted: audio !== undefined };
   }
 
-  /**
-   * Transcripts published before their files could be organized (or whose rename failed):
-   * rename, delete the audio, and refresh the meeting note so it lists the new file name.
-   */
+  /** Transcripts published before their files could be organized (or whose rename failed): rename, delete the audio, refresh the note's file name. */
   private organizeProcessed(): number {
     const rows = this.db
       .prepare(
@@ -686,10 +660,7 @@ export class MeetingService {
     return done;
   }
 
-  /**
-   * Add the configured tags to canonical meeting notes written before tagging existed. Runs
-   * once per tag set. Notes that already have a tags key are left as the user keeps them.
-   */
+  /** Adds the configured tags to canonical notes written before tagging existed, once per tag set; notes that already have a tags key are left. */
   private tagMeetingNotes(): void {
     const tags = this.cfg.vault.meeting_tags;
     const marker = "maintenance:meeting_tags";
@@ -722,7 +693,6 @@ export class MeetingService {
     }
   }
 
-  // ---------------------------------------------------------------- publishing
 
   async publish(sourceId: string, extractionInput?: unknown, projectNote?: string, title?: string): Promise<PublishResult> {
     const s = this.requireSource(sourceId);
@@ -736,7 +706,6 @@ export class MeetingService {
     let meeting = this.meetingByEvent(decision.chosen_event_id);
     if (!meeting) throw new Error("internal: matched decision without meeting row");
 
-    // A meeting that was not on the calendar takes the Librarian's title, until its note exists.
     const named = title ? inline(title).slice(0, 120).trim() : "";
     if (named && meeting.calendar_provider === "none" && !meeting.canonical_note_path) {
       this.db.prepare("UPDATE meetings SET title = ?, updated_at = ? WHERE id = ?").run(named, nowIso(), meeting.id);
@@ -783,10 +752,8 @@ export class MeetingService {
       status: "processed",
     };
 
-    // Recorder-named transcripts get the meeting's name before the note lists them as its source.
     this.renameSource(s, meeting);
 
-    // 1. Canonical meeting note (always first).
     const vaultUp = this.vault.available();
     if (vaultUp) {
       try {
@@ -805,7 +772,6 @@ export class MeetingService {
     meeting = this.meeting(meeting.id);
     const notePath = meeting.canonical_note_path ?? canonicalNotePath(this.cfg.vault.meetings_root, this.meetingInfo(meeting));
 
-    // 2. Routed personal notes.
     if (result.status !== "obsidian_write_pending") {
       const routing = this.router.route({
         title: meeting.title,
@@ -859,7 +825,6 @@ export class MeetingService {
     return { name, cursor: row?.cursor ?? null, updated_at: row?.updated_at ?? null };
   }
 
-  /** Cursors only move forward (ISO timestamps compare lexically). */
   setCursor(name: string, cursor: string): { name: string; cursor: string; moved: boolean } {
     const current = this.getCursor(name).cursor;
     if (current && cursor <= current) return { name, cursor: current, moved: false };
@@ -869,11 +834,7 @@ export class MeetingService {
     return { name, cursor, moved: true };
   }
 
-  /**
-   * Correct a short piece of text (e.g. a misspelled name) in AidenHQ-written content for
-   * one meeting: the canonical note and that meeting's Meeting Log entries. Never touches
-   * anything else in the user's notes.
-   */
+  /** Corrects a short text (e.g. a misspelled name) in AidenHQ-written content for one meeting: the canonical note and its Meeting Log entries; nothing else in the user's notes. */
   correctMeeting(input: { calendar_event_id: string; find: string; replace: string }): Record<string, unknown> {
     const { find, replace } = input;
     const bad = (t: string) => /[\r\n<>`:]|<!--|-->/.test(t);
@@ -914,7 +875,6 @@ export class MeetingService {
     for (const t of targets) {
       let n = 0;
       const snap = this.vault.editNote(t.obsidian_path, (content) => {
-        // The entry: its "### " heading line (just above the marker) up to the next heading.
         const at = content.indexOf(marker);
         if (at < 0) return content;
         const start = content.lastIndexOf("\n###", at) + 1;
@@ -959,14 +919,8 @@ export class MeetingService {
     return { source_id: s.id, status: "failed", note: "Source stays retryable." };
   }
 
-  // ---------------------------------------------------------------- internals
 
-  /**
-   * Whether the source's content is known: "text", "empty" (a read succeeded with no usable text),
-   * or "unknown" (a local transcript changed or could not be read). A Drive document's text is only
-   * known at registration or match, so its recorded flag decides unless fresh text is supplied; a
-   * local transcript is re-read so a stale flag never publishes content that was never read.
-   */
+  /** Whether the source's content is known: "text", "empty" (a read succeeded with no usable text) or "unknown" (a local transcript changed or could not be read). A Drive document's text is only known at registration or match, so its recorded flag decides unless fresh text is supplied; a local transcript is re-read so a stale flag never publishes unread content. */
   private sourceContentState(s: SourceRow, suppliedText?: string): "text" | "empty" | "unknown" {
     if (s.source_type === "local_transcript") {
       const text = this.sourceText(s);
@@ -1038,7 +992,6 @@ export class MeetingService {
          WHERE ms.meeting_id = ? AND s.status NOT IN ('superseded', 'ignored') ORDER BY s.first_seen_at`,
       )
       .all(meetingId) as unknown as SourceRow[];
-    // One reference per logical source (latest revision).
     const latest = new Map<string, SourceRow>();
     for (const r of rows) latest.set(`${r.source_type}:${r.external_id}`, r);
     return [...latest.values()].map((r) => {
@@ -1084,7 +1037,6 @@ export class MeetingService {
     return outcome;
   }
 
-  /** The Librarian's project-note guess, if it names an existing note outside the meetings folder. */
   private validGuess(raw?: string): string | undefined {
     const t = raw?.trim().replace(/^\[\[|\]\]$/g, "");
     if (!t || /^none$/i.test(t)) return undefined;
@@ -1207,7 +1159,6 @@ export class MeetingService {
   }
 }
 
-/** Insert `tags` into a note's frontmatter, after its type line. Notes with a tags key are unchanged. */
 export function addFrontmatterTags(content: string, tags: string[]): string {
   if (!content.startsWith("---\n")) return content;
   const end = content.indexOf("\n---", 3);

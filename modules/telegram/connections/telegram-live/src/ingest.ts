@@ -1,8 +1,5 @@
-// Ingest: every kept TDLib update commits, in one SQLite transaction, its warehouse rows, its kernel event (a new message, a
-// backfilled one, an edit, a delete) and the chat's checkpoint into a local outbox; two drains then empty the outbox into
-// idempotent sinks (keyed warehouse upserts; the kernel's log, in batches, by event id), so a crash never loses or double-fires a message. TDLib recovers its own update gaps; on top of that each chat
-// keeps a durable checkpoint (Aria's lesson: GramJS's catchUp was a stub), reconciled from history on start, on reconnect and
-// on TDLib's gap signals. Nothing here marks anything read (td.ts refuses those calls).
+// Ingest: every kept TDLib update commits, in one SQLite transaction, its warehouse rows, its kernel event (new, backfilled, edit, delete) and the chat's checkpoint into a local outbox; two drains empty it into idempotent sinks (keyed warehouse upserts; the kernel's log in batches by event id), so a crash never loses or double-fires a message.
+// TDLib recovers its own update gaps; each chat also keeps a durable checkpoint, reconciled from history on start, on reconnect and on TDLib's gap signals. Nothing here marks anything read (td.ts refuses those calls).
 import { createHash } from "node:crypto";
 import type { Logger } from "pino";
 import { chatKind, classify, formatted, isMuted, ownerAuthored, SCOPE_TD, scopeOf, storesChat, type ChatKind, type Scope, type ScopeSettings } from "./filter.js";
@@ -17,40 +14,30 @@ import type * as Td from "./tdlib-types.js";
 
 export type Settings = { muted: "tagged" | "all"; exclude: Set<number>; backfillDays: number };
 
-/** What ingest keeps of a chat: TDLib's chat object, kept current from its updates. */
 export type ChatState = { id: number; kind: ChatKind; title: string; notif: Td.chatNotificationSettings; lists: Td.ChatList[]; last?: { id: number; date: number } };
 
 /** live: an update; reconcile: a missed live message read from history (fires its event); backfill: old history (an event too, marked data.backfill). */
 type Mode = "live" | "reconcile" | "backfill";
 
 export interface Ingest {
-  /** Sequential: one update at a time. */
   handle(u: TdUpdate): Promise<void>;
-  /** Reconciles these chats (default: every chat with a checkpoint) from history, back to each one's checkpoint. */
   reconcile(chatIds?: number[]): Promise<void>;
   markAgentSend(chatId: number, tempId: number, writeId: string): void;
   startDrains(o: { warehouse: SourceStore | undefined; kernel: Kernel }): void;
-  /** Delivers everything queued, then returns; throws on the first failed delivery (it stays queued). */
   drain(o: { warehouse: SourceStore | undefined; kernel: Pick<Kernel, "events"> }): Promise<void>;
   liveBusy(): boolean;
-  /** Resolves once every update handed in so far is handled. */
   idle(): Promise<void>;
   chat(id: number): Promise<ChatState>;
-  /** Whether a chat's messages are stored (the filter's chat rules). */
   stores(c: ChatState): Promise<boolean>;
-  /** Backfill's door: old messages, rows only. Returns how many were new. */
   ingestHistory(msgs: Td.message[]): Promise<number>;
-  /** The chat's checkpoint, seeding it at its last message when it has none. */
   seed(c: ChatState): number;
   stop(): void;
 }
 
-/** Recorded before the executor's sendMessage returns its temporary id: a plain store write, usable before any Ingest exists. */
 export function markAgentSend(store: Store, chatId: number, tempId: number, writeId: string): void {
   store.db.prepare(`INSERT OR REPLACE INTO agent_pending (chat_id, temp_message_id, write_id) VALUES (?, ?, ?)`).run(chatId, tempId, writeId);
 }
 
-/** A Postgres data (22xxx) or integrity-constraint (23xxx) error: the same row fails the same way every time. */
 const permanent = (e: unknown) => /^2[23]/.test(String((e as { code?: unknown })?.code ?? ""));
 const transient = (e: unknown) => !(e instanceof TdError) || e.code === 429 || e.code >= 500 || e.retryAfterS !== undefined;
 const RETRY_MS = 30_000;
@@ -92,7 +79,6 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
   const scopes: Partial<ScopeSettings> = {};
   const bots = new Map<number, boolean>();
   const folders = new Map<number, string>();
-  /** The last row written per chat / reaction / user, so TDLib's frequent repeats queue nothing. */
   const written = new Map<string, string>();
   /** Chats awaiting reconcile: live messages don't move their checkpoint, so it stays a durable low-water mark. Every chat
    * with a checkpoint waits for the start reconcile. */
@@ -160,10 +146,8 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     return { id: c.id, type: c.kind, muted };
   }
   const stores = async (c: ChatState) => storesChat(await view(c), settings.muted, settings.exclude);
-  /** In one of the owner's chat lists. TDLib also loads chats the owner is not in (a forward's origin, a link preview, a group
-   * they were added to and removed from): those get no checkpoint and no chat row. */
+  /** In one of the owner's chat lists. TDLib also loads chats the owner is not in (a forward's origin, a link preview): those get no checkpoint and no chat row. */
   const member = (c: ChatState) => c.lists.length > 0;
-  /** A chat the owner can no longer read stops being reconciled; a message it still delivers seeds it again. */
   function forget(id: number) {
     q.dropCp.run(id);
     strikes.delete(id);
@@ -190,7 +174,6 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     return checkpoint(c.id) ?? 0;
   }
 
-  /** One message through the filter and, when kept, into the outbox, exactly once. Lookups first; the transaction is sync. */
   async function ingestOne(message: Td.message, mode: Mode, agentSent = false): Promise<boolean> {
     if (message.sending_state || message.scheduling_state) return false; // a temporary id waits for its success update
     // A rich message's blocks can be a preview (is_full false) until fetched in full; everything below reads this content.
@@ -242,7 +225,6 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     });
   }
 
-  /** A change to a message we hold: its row, and (an edit's text, a delete) an event about the same message, in one transaction. */
   const changeRow = (chatId: number, messageId: number, item: WarehouseItem, dedupe?: string, event?: Pick<SourceEvent, "id" | "revision" | "deleted" | "text" | "truncated">) => {
     if (!isIngested(chatId, messageId)) return;
     store.tx(() => {
@@ -474,7 +456,6 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       }
     }
   }
-  /** The kernel target, in batches: a row leaves only when the kernel answered for its event (a refusal sets it aside, reported). */
   async function drainKernel(kernel: Pick<Kernel, "events">): Promise<number> {
     // The chats stored and not excluded now are the scope the owner approved; stated when it changes, tried again on the next pass when it failed.
     let n = 0;

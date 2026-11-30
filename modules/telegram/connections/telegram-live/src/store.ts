@@ -3,7 +3,6 @@ import Database from "better-sqlite3";
 
 export interface Store {
   db: Database.Database;
-  /** One better-sqlite3 transaction. */
   tx<T>(fn: () => T): T;
   getKv(k: string): string | undefined;
   setKv(k: string, v: string): void;
@@ -63,7 +62,6 @@ export function openStore(path: string): Store {
     CREATE TABLE IF NOT EXISTS send_log (at INTEGER NOT NULL, chat_id INTEGER NOT NULL);
   `);
 
-  // The outbox's dead flag arrived after the table did.
   if (!(db.pragma("table_info(outbox)") as { name: string }[]).some((c) => c.name === "dead")) db.exec(`ALTER TABLE outbox ADD COLUMN dead INTEGER NOT NULL DEFAULT 0`);
 
   const kvGet = db.prepare(`SELECT v FROM kv WHERE k = ?`);

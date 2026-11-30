@@ -1,8 +1,6 @@
-// The owner's Slack sign-in, which slack-mcp keeps (src/relay.ts there): whose it is, and the gap sync's reads made as the owner.
-// The token never comes here; this service presents its own key (slack_relay_key).
+// The owner's Slack sign-in, kept by slack-mcp (src/relay.ts): whose it is, and the gap sync's reads as the owner. The token never comes here; this service presents its own key (slack_relay_key).
 import type { Workspaces } from "./sources.js";
 
-/** Whose sign-in it is; null while Slack isn't connected (slack-mcp answers 409). Throws when slack-mcp can't be asked. */
 export function ownerReader(base: string, key: string, fetchFn: typeof fetch = fetch) {
   return async (): Promise<{ user_id: string | null } | null> => {
     const res = await fetchFn(`${base}/internal/owner`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) });
@@ -14,7 +12,6 @@ export function ownerReader(base: string, key: string, fetchFn: typeof fetch = f
 }
 export type OwnerReader = ReturnType<typeof ownerReader>;
 
-/** The Slack workspaces slack-mcp holds sign-ins for (GET /internal/workspaces): which is primary, which the bot's, which were removed. */
 export function workspacesReader(base: string, key: string, fetchFn: typeof fetch = fetch) {
   return async (): Promise<Workspaces> => {
     const res = await fetchFn(`${base}/internal/workspaces`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) });
@@ -24,7 +21,6 @@ export function workspacesReader(base: string, key: string, fetchFn: typeof fetc
   };
 }
 
-/** A relay POST with no body about workspace `team` (`/internal/primary`, `/internal/workspaces/purged`); throws unless slack-mcp took it. */
 export function relayNotice(base: string, key: string, fetchFn: typeof fetch = fetch) {
   return async (path: string, team: string): Promise<Record<string, unknown>> => {
     const res = await fetchFn(`${base}${path}?${new URLSearchParams({ team })}`, { method: "POST", headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) });

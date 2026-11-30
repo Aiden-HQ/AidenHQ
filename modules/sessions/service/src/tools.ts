@@ -1,13 +1,11 @@
-// The sessions connection's tools: watch_arm, watch_list, watch_cancel, for the role `session`. The job and task are the
-// kernel's caller assertion's (mcp.ts passes the verified caller), never an argument: a session arms, lists and cancels its own
-// task's watches only.
+// The job and task come from the kernel's caller assertion (mcp.ts), never an argument: a session arms, lists and cancels its own task's watches only.
 import { randomBytes } from "node:crypto";
 import { KernelError } from "@aidenhq/sdk/kernel-client";
 import type { Tool } from "./mcp.ts";
 import { reconcile, type Kernel } from "./reconcile.ts";
 import type { Watch, Watches } from "./watches.ts";
 
-/** The connection and kinds a watch can wait for: what the module subscribes to (module.yaml `subscribes`). */
+// What the module subscribes to (module.yaml `subscribes`).
 const SUPPORTED: Record<string, string[]> = { github: ["pull_request.closed"] };
 const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 const view = (w: Watch) => ({ id: w.id, connection: w.connection, kind: w.kind, resource: w.resource, match: w.match, note: w.note, state: w.state, ...(w.fired_by ? { fired_by: w.fired_by } : {}) });

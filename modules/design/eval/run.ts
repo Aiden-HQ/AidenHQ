@@ -1,11 +1,7 @@
-// The regression set of the UI review: five suites, run on request (never in CI) whenever a prompt, a default model or the
-// engine changes. One JSON line per suite; exit 1 when a suite is below its bar.
+// Regression set of the UI review: five suites, run on request (never in CI) when a prompt, a default model or the engine changes. One JSON line per suite; exit 1 when a suite is below its bar.
 //   node run.ts degraded|fixes|references|calibrate|corrections [--model m] [--rated file] [--cases dir]
 //     [--work dir] [--capture-only] [--port n] [--targets file] [--refs file] [--fallback file]
-// Captures go to --work (reused when the shots are already there), so they can be taken where Chrome is and the model calls
-// made elsewhere with the key; --capture-only stops after the shots. The engine is /opt/aidenhq/ui-review and the starter
-// /opt/aidenhq/app-starter (AIDENHQ_UI_REVIEW and AIDENHQ_APP_STARTER name a checkout's copies). Owner ratings and correction
-// cases are scoring data: they are read here and never put in a prompt.
+// Captures go to --work (reused when present), so shots can be taken where Chrome is and model calls made where the key is; --capture-only stops after the shots. Engine: /opt/aidenhq/ui-review, starter: /opt/aidenhq/app-starter (AIDENHQ_UI_REVIEW and AIDENHQ_APP_STARTER override). Owner ratings and correction cases are scoring data, never put in a prompt.
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,9 +24,7 @@ const { fixCheck } = await eng("pairwise.ts");
 const { DEFAULT_MODEL } = await eng("model.ts");
 const model: string = o.model ?? DEFAULT_MODEL;
 
-/** Starter pages every suite uses; the first four are the `degraded` set. */
 const PAGES = ["/", "/teams", "/?item=search-v2", "/?status=late"];
-/** Their page kinds (the review picks its reference pages by kind). */
 const KINDS: Record<string, string> = { "/": "list", "/teams": "list", "/?item=search-v2": "detail", "/?status=late": "list" };
 let starter: string | undefined;
 const starterUrl = async () => (starter ??= await serveStarter(work, Number(o.port ?? 3600)));
@@ -43,7 +37,6 @@ async function pool<T>(items: T[], n: number, f: (x: T) => Promise<void>) {
 const json = (f: string) => JSON.parse(readFileSync(f, "utf8"));
 const out = (r: Record<string, unknown>) => { console.log(JSON.stringify({ ...r, model, usd: Math.round(spend.usd * 1e4) / 1e4 })); return r.pass === true; };
 
-/** `ui-review <args>` of the engine's CLI. */
 function cli(...args: string[]) {
   try { return execFileSync("node", [join(ENGINE, "main.ts"), ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); }
   catch (e) {
@@ -53,7 +46,6 @@ function cli(...args: string[]) {
   }
 }
 
-// ---- degraded: the reviewer picks the original over a subtly degraded copy and names the change ----------------------------
 async function degraded() {
   const file = (p: number, k: string) => join(work, "degraded", `p${p}-${k}.png`);
   const all = PAGES.flatMap((_, p) => ["orig", ...degradations.map((d) => d.kind)].map((k) => file(p, k)));
@@ -89,7 +81,6 @@ async function degraded() {
   return out({ suite: "degraded", pass: picked >= 15 && named >= 12, picked_original: `${picked}/${jobs.length}`, named_change: `${named}/${jobs.length}`, bars: "15/16 and 12/16", misses });
 }
 
-// ---- fixes: the pairwise check accepts good fixes and rejects bad ones ------------------------------------------------------
 // Each case's patch.css makes the page worse. A good case is the patched page as BEFORE and the starter as AFTER (the fix
 // removes the defect); a bad case is the starter as BEFORE and the patched page as AFTER (the "fix" adds it).
 async function fixes() {
@@ -122,7 +113,6 @@ async function fixes() {
   return out({ suite: "fixes", pass: good >= 16 / 18 && bad <= 1 / 18, good_accepted: `${tally.good[0]}/${tally.good[1]}`, bad_accepted: `${tally.bad[0]}/${tally.bad[1]}`, bars: "good >= 16/18, bad <= 1/18 (as ratios)", per_case: per });
 }
 
-// ---- calibrate: the reviewer's order of rated products against the owner's ---------------------------------------------------
 type Rated = { items: { id: string; kind: "site" | "app"; urls: string[]; score: number }[] };
 const avgRanks = (x: number[]) => x.map((v) => { const lt = x.filter((y) => y < v).length, eq = x.filter((y) => y === v).length; return lt + (eq + 1) / 2; });
 const pearson = (a: number[], b: number[]) => {
@@ -164,7 +154,6 @@ async function calibrate() {
   return out({ suite: "calibrate", pass: rho >= 0.6 && appsBelow, spearman_rho: Math.round(rho * 100) / 100, apps_below_every_site: appsBelow, bars: "rho >= 0.6 and the owner's apps below every site", order: rated.items.map((it, k) => [it.id, position[k]]).sort((a, b) => (a[1] as number) - (b[1] as number)).map(([id]) => id) });
 }
 
-// ---- references and corrections run the engine's own commands over a captured app ---------------------------------------------
 type Report = { improvements: { where: { page: string; region: string }; weak: string; change: string; why: string; best: string }[]; cost_usd: number; notes?: string[] };
 /** A review whose page reviews failed (the model or the gateway) scores nothing: the suite stops with the reason. `from`: how many
  * notes the report held before this review (an earlier attempt's notes stay in it and are not this review's). */
@@ -176,9 +165,7 @@ function reviewed(file: string, from: number): Report {
 }
 const concrete = /\d+(\.\d+)?\s*(px|rem|em|%|ms)|#[0-9a-f]{3,8}\b|\b\d{2,4}\b/i;
 
-/** A page: its path, or `{ path, kind }` (a targets file may name the kind; the starter's pages have theirs in KINDS). */
 type Target = string | { path: string; kind?: string };
-/** Done when the folder holds a capture report with every capture it asked for (none failed, none deferred). */
 const captured = (dir: string) => {
   if (!existsSync(join(dir, "report.json"))) return false;
   const c = (json(join(dir, "report.json")) as { coverage?: { done?: number; total?: number } }).coverage;
@@ -193,10 +180,9 @@ function capture(url: string, pages: Target[], dir: string, width = 1512, theme 
   if (!captured(dir)) throw new Error(`ui-review capture of ${url} did not capture every page (${dir}/report.md says which)`);
 }
 
-/** refs/fallback.json's page per kind (the catalog is dev-only: the engine serves the starter's dev server, as its refs fallback does) as a references list, written beside the work. */
 let catalog: { url: string; stop(): void } | undefined;
 async function fallbackList(file: string): Promise<string> {
-  await starterUrl(); // the work copy of the starter, its dependencies installed
+  await starterUrl();
   const base = (catalog ??= await (await eng("refs.ts")).serveStarter(join(work, "starter"))).url;
   const map = json(file) as Record<string, string>;
   const out = join(work, "references", "fallback-refs.json");
@@ -211,14 +197,12 @@ async function references() {
   const list = targets ?? [{ name: "starter", url: "", pages: PAGES }];
   const variants: Record<string, { n: number; specific: number; tokens: number; perTarget: Record<string, number> }> = {};
   for (const t of list) {
-    // The browser part (the app's captures and each variant's reference pages) is skipped when its files are in --work already,
-    // so it can run where Chrome is and the reviews where the key is.
+    // The browser part is skipped when its files are in --work, so it can run where Chrome is and the reviews where the key is.
     const base = join(work, "references", t.name);
     if (!captured(base)) capture(t.url || await starterUrl(), t.pages, base);
     for (const [v, refs] of Object.entries(refsIn)) {
       const dir = join(work, "references", `${t.name}-${v}`);
       if (!captured(dir)) cpSync(base, dir, { recursive: true });
-      // The fallback variant: the app starter's own page per kind (refs/fallback.json maps a kind to it) as the only references.
       // Reused only for the same input list: a changed --refs or --fallback takes its pages again.
       const input = readFileSync(refs, "utf8"), was = join(dir, "refs", "input.json");
       if (!existsSync(join(dir, "refs", "refs.json")) || !existsSync(was) || readFileSync(was, "utf8") !== input) {

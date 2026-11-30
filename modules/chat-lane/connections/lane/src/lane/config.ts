@@ -1,8 +1,5 @@
-// The fast chat lane's configuration: one secret file setup writes (scripts/paperclip-setup.ts, `lane_config`), re-read
-// whenever it changes, so an apply that adds or changes a lane agent needs no restart. Empty or missing: no lane agents.
-// Per agent: its Paperclip id and name, its chat task (its tool calls cross the kernel as that agent, so its grants apply),
-// the model settings from its `chat:` block, its handbook, the tools it may use here (by connection name), and its
-// own Telegram bot token if it has one.
+// The fast chat lane's configuration: one secret file setup writes (scripts/paperclip-setup.ts, `lane_config`), re-read whenever it changes, so an apply that changes a lane agent needs no restart. Empty or missing: no lane agents.
+// Per agent: Paperclip id and name, chat task (its tool calls cross the kernel as that agent, so its grants apply), `chat:` model settings, handbook, lane tools (by connection name) and its own Telegram bot token if any.
 import { readFileSync, statSync } from "node:fs";
 
 export interface LaneTool { connection: string; name: string }
@@ -10,7 +7,6 @@ export interface LaneAgent {
   key: string;
   id: string;
   name: string;
-  /** Its chat task (setup's ensureChatTasks): the conversation, on every channel. */
   chatTask: string;
   model: string;
   reasoning: "off" | "low";

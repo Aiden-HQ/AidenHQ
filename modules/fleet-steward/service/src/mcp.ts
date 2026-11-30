@@ -8,9 +8,7 @@ export interface Tool {
   name: string;
   description: string;
   inputSchema: object;
-  /** Roles of which the caller must hold one; none: any caller the kernel's grants let through. */
   roles?: string[];
-  /** A write: listed without the read-only hint. */
   write?: boolean;
   run: (args: Record<string, unknown>, caller: Caller & { assertion?: string }) => Promise<unknown>;
 }
@@ -55,12 +53,10 @@ export const fleetTools = (d: {
   generations: () => Promise<unknown>;
   followups: () => Promise<unknown>;
   recheck: () => Promise<unknown>;
-  /** GET /v1/flow with this query (the kernel's Flow views). */
   flow: (q: Record<string, string>) => Promise<any>;
   snooze: (task: string, days: number) => unknown;
   /** The kernel's routing learning loop (POST /v1/routing/<op>), as the calling job: its assertion goes along, never its words about itself. */
   routing: (op: string, args: Record<string, unknown>, assertion: string) => Promise<unknown>;
-  /** GET /v1/work?owner_cards=1: the cards that went to the owner, newest first, a page at a time. */
   ownerCards: (after: string | undefined, limit: number) => Promise<unknown>;
 }): Tool[] => [
   {
