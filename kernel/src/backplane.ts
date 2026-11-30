@@ -951,7 +951,7 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
         const agents = grantsFile().agents ?? {}, row = agents[job.agent!];
         if (!row?.key) throw fail(403, "forbidden", "the job's agent has no grants row");
         const keys = Object.values(agents).map((g) => String(g.key ?? "")).filter(Boolean);
-        try { return send(res, 200, memoryOp(memory, op, await json(req, 100_000), { key: row.key, job: job.job, task: job.task, librarian: (row.roles ?? []).includes("librarian") }, keys)); } catch (e) { if (e instanceof MemoryError) throw fail(e.status, "refused", e.message); throw e; }
+        try { return send(res, 200, memoryOp(memory, op, await json(req, 100_000), { key: row.key, job: job.job, task: job.task, librarian: (row.roles ?? []).includes("kernel.librarian") }, keys)); } catch (e) { if (e instanceof MemoryError) throw fail(e.status, "refused", e.message); throw e; }
       }
       if (hit?.path === "/v1/memory/:key") {
         if (!isBoard(req)) { const w = await moduleOf(req); if (!w.roles.includes("kernel.lane")) throw fail(403, "forbidden", `${w.module} may not read agents' memory (role kernel.lane)`); }
@@ -1027,7 +1027,7 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
         const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
         const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
         if (!live || job?.kind !== "run" || !job.task || !job.job || job.agent !== live.caller.agent) throw fail(401, "unauthorized", "only a kernel job's tool call in flight tunes routing");
-        if (!job.roles.includes("routing-tuner")) throw fail(403, "forbidden", "routing changes are for an agent with the routing-tuner role");
+        if (!job.roles.includes("kernel.routing-tuner")) throw fail(403, "forbidden", "routing changes are for an agent with the kernel.routing-tuner role");
         const op = m[0]!;
         if (!["evidence", "replay", "tune", "judge"].includes(op)) throw fail(404, "not_found", `no routing op ${op}`);
         const requester = { agent: job.agent ?? "", key: job.key ?? "", name: job.name ?? "", roles: job.roles, kind: job.kind, task: job.task, ...(job.run ? { run: job.run } : {}), ...(job.model ? { model: job.model } : {}) };
@@ -1421,4 +1421,4 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
 }
 
 /** The chief of staff: the agent holding the fleet-admin role in the grants table (found by role, never by key). */
-export const chiefOfStaff = (agents: Record<string, Grant> | undefined) => Object.entries(agents ?? {}).find(([, g]) => (g.roles ?? []).includes("fleet-admin"))?.[0];
+export const chiefOfStaff = (agents: Record<string, Grant> | undefined) => Object.entries(agents ?? {}).find(([, g]) => (g.roles ?? []).includes("kernel.fleet-admin"))?.[0];

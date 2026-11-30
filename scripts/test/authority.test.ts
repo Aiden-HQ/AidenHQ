@@ -27,7 +27,7 @@ test("a new write kind, privileged entry, secret, role, write tool, services.gra
     "secrets.state": with_({ secrets: { state: true } }),
     "declared role": with_({ roles: { declares: [{ id: "acme-crm.editor" }] } }),
     "requested role": with_({ roles: { requests: ["acme-crm.editor"] } }),
-    "agent role": with_({ agents: { closer: { ...base.agents.closer, roles: ["fleet-read"] } } }),
+    "agent role": with_({ agents: { closer: { ...base.agents.closer, roles: ["kernel.fleet-read"] } } }),
     "write tool": with_({ connections: { crm: { ...conn, tools: { read: conn.tools.read, write: [...conn.tools.write, "crm_send"] } } } }),
     "destructive tool": with_({ connections: { crm: { ...conn, tools: { ...conn.tools, destructive: ["crm_delete"] } } } }),
     "services.grants": with_({ services: { ...base.services, grants: { apps: ["app_list"] } } }),

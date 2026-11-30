@@ -12,7 +12,7 @@ it("notify attention: digest; decisions and the chief of staff pass", async () =
   const attention = { timezone: "UTC" };
   const cfg: Deps = { store, transports: ["slack"], attention, send: async (_to, m) => (dms.push(m.text), { sent: true }), postReply: async (_i: string, b: string) => (chat.push(b), true), resolveTask: async () => ({ issueId: "i1", agentId: "w", agentName: "Worker" }), wait: async () => ({ to: "owner" }) };
   const crew = { id: "w", name: "Worker", key: "worker", assertion: "j", roles: [] as string[] };
-  const cos = { id: "c", name: "Aiden", key: "chief-of-staff", assertion: "j", roles: ["fleet-admin"] };
+  const cos = { id: "c", name: "Aiden", key: "chief-of-staff", assertion: "j", roles: ["kernel.fleet-admin"] };
   const send = (who: typeof crew, text: string, extra = {}) => notify(cfg, { kind: "done", text, task: "WOR-1", ...extra }, who, Date.UTC(2026, 10, 17, 10));
 
   expect(await send(crew, "nightly sync ran", { kind: "fyi" })).toMatchObject({ sent: true });

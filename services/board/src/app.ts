@@ -1266,11 +1266,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    */
   async function agentSchedule(ref: string, body: unknown, req: IncomingMessage) {
     const { agent, grant } = await requireAgentToolCaller(req, "task_schedule");
-    if ((grant.roles ?? []).includes("board-writer")) return schedule(ref, body);
+    if ((grant.roles ?? []).includes("kernel.board-writer")) return schedule(ref, body);
     if (!REF.test(ref)) throw new HttpError(400, "bad task reference");
     const [ctx, issue] = await Promise.all([context(), pc.issue(ref)]);
     const filed = issue.assigneeUserId === ctx.me && !issue.assigneeAgentId && Boolean(issue.createdByAgentId) && !issue.createdByUserId;
-    if (!filed || !(issue.createdByAgentId === agent.id || (grant.roles ?? []).includes("fleet-settle"))) throw new HttpError(403, "first-pass triage places only an owner task you filed (a fleet settler: any an agent filed)");
+    if (!filed || !(issue.createdByAgentId === agent.id || (grant.roles ?? []).includes("kernel.fleet-settle"))) throw new HttpError(403, "first-pass triage places only an owner task you filed (a fleet settler: any an agent filed)");
     const input = parse(ScheduleSchema, body);
     if ("clear" in input || !input.reason) throw new HttpError(400, "placing an owner task takes a one-line reason");
     // The check and the write together, after every read: an owner's move made meanwhile stands.
@@ -1303,7 +1303,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * original-message check accepts), read by the parser here, never from what the agent says it was.
    */
   async function ownerSchedule(req: IncomingMessage, body: unknown) {
-    const cos = await requireAgentTool(req, "task_create", "board-writer");
+    const cos = await requireAgentTool(req, "task_create", "kernel.board-writer");
     const { comment_id } = parse(OwnerWordsSchema, body);
     const { me } = await context();
     try {
@@ -1360,7 +1360,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       // for `full` (an agent's prompt carries every read); `truncated` and `continues` say what was cut and how to page it.
       const reply = boundedFleetStatus({ ...status, summary }, (body as { full?: boolean } | null)?.full === true ? undefined : STATUS_BRIEF);
       return reply.truncated ? { ...reply, truncated: [...reply.truncated, "call fleet_status with the `continues` cursor of a cut list to read its rows, or full: true for up to 24k at once"] } : reply;
-    }, ["fleet-admin", "fleet-read"]) },
+    }, ["kernel.fleet-admin", "kernel.fleet-read"]) },
     { method: "POST", path: /^\/internal\/fleet\/costs$/, handle: async (_m, body, _u, req) => fleetCall(req, (pc) => fleetCosts(pc, report, opts.timezone, parse(CostsSchema, body ?? {}).days)) },
     { method: "POST", path: /^\/internal\/fleet\/control$/, handle: async (_m, body, _u, req) => fleetCall(req, async (pc, cos) => fleetControl(pc, cos, parse(ControlSchema, body), store)) },
     {
@@ -1539,8 +1539,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // Aiden's recurring chat requests: the schedule is checked before the task exists, then set on it (task_create's `recurring.owner_words`).
     { method: "POST", path: /^\/internal\/recurring\/chat$/, handle: async (_m, body, _u, req) => { const { parsed } = await ownerSchedule(req, body); return { schedule: { words: parsed.words } }; } },
     { method: "POST", path: /^\/internal\/issues\/([^/]+)\/recurring-chat$/, handle: async (m, body, _u, req) => recurringFromChat(dec(m[1]!), req, body) },
-    { method: "POST", path: /^\/internal\/issues\/([^/]+)\/recurring$/, handle: async (m, body, _u, req) => (await requireAgentTool(req, "task_recurring", "board-writer"), recurringChange(dec(m[1]!), body)) },
-    { method: "POST", path: /^\/internal\/issues\/([^/]+)\/merge$/, handle: async (m, body, _u, req) => (await requireAgentTool(req, "task_merge", "board-writer"), merge(dec(m[1]!), body)) },
+    { method: "POST", path: /^\/internal\/issues\/([^/]+)\/recurring$/, handle: async (m, body, _u, req) => (await requireAgentTool(req, "task_recurring", "kernel.board-writer"), recurringChange(dec(m[1]!), body)) },
+    { method: "POST", path: /^\/internal\/issues\/([^/]+)\/merge$/, handle: async (m, body, _u, req) => (await requireAgentTool(req, "task_merge", "kernel.board-writer"), merge(dec(m[1]!), body)) },
     {
       // An agent attaches a file to the task it is working on (a `file` deliverable): only that task, never another's.
       // The body is the browser route's ({name, type, data} base64); the reply is the new file as the board lists it.
@@ -1566,7 +1566,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/internal\/issues\/([^/]+)\/pass$/,
       // The Researcher through the tasks bridge.
       handle: async (m, body, _u, req) => {
-        await requireAgentTool(req, "task_pass_on", "board-writer");
+        await requireAgentTool(req, "task_pass_on", "kernel.board-writer");
         const { comment, to, by } = parse(PassSchema, body);
         const { ctx, issue } = await ownIssue(dec(m[1]!));
         const task = await userTaskOf(issue, ctx);
@@ -1578,7 +1578,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const agent = named ?? (byName.length === 1 ? byName[0] : undefined);
         if (!agent) throw new HttpError(400, `${byName.length > 1 ? "more than one agent answers to" : "no agent is called"} ${to}: ${ctx.assignees.flatMap((a) => (a.kind === "me" ? [] : [a.name])).join(", ")}`);
         // An agent may pass only to the Researcher, an Engineer, or an agent already on this task; never the Chief of Staff.
-        const chief = holdsRole(agent.key, "fleet-admin");
+        const chief = holdsRole(agent.key, "kernel.fleet-admin");
         const onTask = (await pc.children(task.id)).some((k) => k.assigneeAgentId === agent.key);
         if (chief || (agent.kind === "agent" && !onTask)) throw new HttpError(403, `${agent.name} can't be passed to from here`);
         if (agent.key === issue.assigneeAgentId) throw new HttpError(400, `this is ${agent.name}'s own chat`);
@@ -3010,7 +3010,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     return value;
   }
 
-  async function fleetCall<T>(req: IncomingMessage, run: (pc: Paperclip, caller: Agent) => Promise<T>, allowed = ["fleet-admin"]): Promise<T> {
+  async function fleetCall<T>(req: IncomingMessage, run: (pc: Paperclip, caller: Agent) => Promise<T>, allowed = ["kernel.fleet-admin"]): Promise<T> {
     try {
       return await run(pc, await requireFleetRole(pc, req, allowed));
     } catch (err) {

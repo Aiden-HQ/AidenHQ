@@ -20,7 +20,7 @@ export const TEST_SESSION_MAX_MINUTES = 60;
 /** How long a handoff code lives: single use, bound to its host and state. */
 export const TEST_HANDOFF_TTL_MS = 60_000;
 /** The role an agent must hold to sign in as the test user (its grants row, frozen in its job): never a setting. */
-export const TEST_SESSION_ROLE = "app-tester";
+export const TEST_SESSION_ROLE = "kernel.app-tester";
 /**
  * What a session may do at the test listener. `read`: GET and HEAD only, no WebSocket, no notify. `test-write`: the test
  * account changes its own data, except DELETE and the destructive paths below. There is no `any`: an AidenHQ app's session

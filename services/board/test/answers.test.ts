@@ -18,7 +18,7 @@ const ME = "me-1";
 const COS = "00000000-0000-0000-0000-0000000000d1";
 const ARCH = "00000000-0000-0000-0000-0000000000a7";
 const grantsFile = join(mkdtempSync(join(tmpdir(), "grants-")), "grants.json");
-writeFileSync(grantsFile, JSON.stringify({ agents: { [COS]: { key: "chief-of-staff", roles: ["fleet-admin"] }, [ARCH]: { key: "architect", roles: ["architect"] } } }));
+writeFileSync(grantsFile, JSON.stringify({ agents: { [COS]: { key: "chief-of-staff", roles: ["kernel.fleet-admin"] }, [ARCH]: { key: "architect", roles: ["kernel.architect"] } } }));
 process.env.AIDENHQ_GRANTS_FILE = grantsFile;
 
 const chatLabel = { id: "33333333-3333-3333-3333-333333333333", name: "chat", color: "#0ea5e9" };

@@ -40,9 +40,9 @@ export const WAKE_NOTICE = "<!-- aidenhq-wake -->";
 const CHIEF_ASKS = 10;
 const DAY = 86_400_000;
 /** The chief of staff's role (grants `roles`): the one agent that puts a question in front of the owner. */
-export const CHIEF = "fleet-admin";
+export const CHIEF = "kernel.fleet-admin";
 /** The Fleet Steward's role (cp.ts SETTLE): the one agent that settles a judgement nobody else owns. */
-export const SETTLER = "fleet-settle";
+export const SETTLER = "kernel.fleet-settle";
 /** The owner talks to an agent on a task when they wrote there this recently. */
 export const CONVERSING_MS = 24 * 3600_000;
 /** Where an ask went: the owner directly, the Steward, the chief of staff (the Steward's own asks), or the task's open delegator. */

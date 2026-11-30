@@ -36,7 +36,7 @@ function sessions(get: () => { email: string; apps: string[] } | undefined, assi
 }
 
 test("the kernel defines kernel.test-session, and the route is in its table", () => {
-  assert.ok(KERNEL_ROLES.includes("kernel.test-session"));
+  assert.ok(Object.hasOwn(KERNEL_ROLES, "kernel.test-session"));
   assert.ok(ROUTES.some((r) => r.path === "/v1/test-session" && r.auth === "module+assertion"));
   assert.ok(ROUTES.some((r) => r.path === "/v1/test-session/:op" && r.auth === "module+assertion"));
 });
@@ -44,9 +44,9 @@ test("the kernel defines kernel.test-session, and the route is in its table", ()
 const base = () => ({
   agents: { red: { id: RED, name: "Red", task: TASK }, other: { id: OTHER, name: "Other", task: TASK }, ui: { id: UI, name: "UI", task: UI_TASK } },
   grants: {
-    [RED]: { key: "red-teamer", roles: ["app-tester"], tools: { apps: ["app_page_canary"] } },
+    [RED]: { key: "red-teamer", roles: ["kernel.app-tester"], tools: { apps: ["app_page_canary"] } },
     [OTHER]: { key: "app-maintainer", roles: [], tools: { apps: ["app_page_canary"] } },
-    [UI]: { key: "ui-reviewer", roles: ["ui-login", "app-tester"], tools: { design: ["design_apps"] } },
+    [UI]: { key: "ui-reviewer", roles: ["ui-login", "kernel.app-tester"], tools: { design: ["design_apps"] } },
   },
   // design generates its own design_token (as module.yaml does): it calls the kernel with it, and its service key is no role.
   secrets: { apps_service_key: "apps-key", design_service_key: "design-key", design_token: "design-tok" },

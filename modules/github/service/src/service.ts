@@ -428,7 +428,7 @@ export function createService(o: Options) {
     return p?.generation === undefined && (p?.prs ?? []).some((x) => Boolean(shipMerges()[mergeKey(String(x.repo), Number(x.number), String(x.head))]));
   };
   const prTasks = (): Record<string, { task?: string; branch?: string }> => { try { return JSON.parse(readFileSync(join(o.cacheDir, "pr-tasks.json"), "utf8")); } catch { return {}; } };
-  const isPlatform = (requester?: { roles?: string[] }) => (requester?.roles ?? []).includes("platform-engineer");
+  const isPlatform = (requester?: { roles?: string[] }) => (requester?.roles ?? []).includes("kernel.platform-engineer");
 
   const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
   const diffOf = (dir: string, from: string, to: string) => git(dir, ["-c", "core.attributesFile=/dev/null", "diff", "--no-ext-diff", "--no-textconv", "--text", "--no-renames", from, to]);

@@ -82,6 +82,15 @@ test("a fork not descending from the release sha is refused; one on top of it ru
   assert.deepEqual([core.tier, core.revision], ["unlisted", r.f]);
 });
 
+test("a fork is an ordinary module: a control-plane power it brings fails compile", () => {
+  const r = repos();
+  const file = join(r.fork, "modules/core/module.yaml");
+  git(r.fork, "checkout", "-q", "main");
+  writeFileSync(file, `${readFileSync(file, "utf8")}board_env: { CORE_MODE: fast }\n`);
+  git(r.fork, "commit", "-qam", "board env");
+  assert.throws(() => compile(r.product, instanceDir({ product: r.p1, modules: [forked(r, git(r.fork, "rev-parse", "HEAD"))] }), { fetch: fetch(r) }), /module core: board_env is the product's own/);
+});
+
 test("entering a fork is new authority on the card, with the patch diff quoted", () => {
   const r = repos();
   const f = fetch(r);

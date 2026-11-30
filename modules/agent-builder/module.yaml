@@ -2,9 +2,7 @@ name: agent-builder
 description: "The Agent Architect (designs, builds and improves agents; onboards each on its first work) and the agent templates it starts from."
 requires: [ owner-channel, primer ] # the Architect tells the owner through its notify tool; its design reviews are Primer documents
 roles:
-  declares:
-    - { id: architect, description: "The tasks it files may run on the product line (the kernel's admission reads it from the grants table)." }
-    - { id: repo-checkout, description: "A commit of an agents-org repo placed in its computer (services/computer/launcher.ts POST /repo)." }
+  requests: [ kernel.architect, kernel.repo-checkout ]
 agents:
   architect:
     department: agents
@@ -36,4 +34,4 @@ agents:
     heartbeat: true
     # architect: the tasks it files may run on the product line (kernel admission's platform filers).
     # repo-checkout: the instance repo's agents/ and handbooks, read-only, once the Architect has a computer (`image:`).
-    roles: [ architect, repo-checkout ]
+    roles: [ kernel.architect, kernel.repo-checkout ]

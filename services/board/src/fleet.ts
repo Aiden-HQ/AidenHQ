@@ -46,7 +46,7 @@ export const CostsSchema = z.object({ days: z.number().optional() }).strict();
  * the status read only): the kernel's caller assertion says who it is, and the
  * grants table setup writes says its roles (never metadata, which agents edit).
  */
-export async function requireFleetRole(pc: Paperclip, req: IncomingMessage, allowed: string[] = ["fleet-admin"]): Promise<Agent> {
+export async function requireFleetRole(pc: Paperclip, req: IncomingMessage, allowed: string[] = ["kernel.fleet-admin"]): Promise<Agent> {
   return requireAgent(pc, req, (g) => (g.roles ?? []).some((r) => allowed.includes(r)), `only an agent with the ${allowed.join(" or ")} role can use this fleet tool (fleet-admin is the Chief of Staff's)`);
 }
 
@@ -395,7 +395,7 @@ async function control(pc: Paperclip, caller: Agent, a: z.infer<typeof ControlSc
   if (a.action.endsWith("_agent")) {
     const agents = (await pc.request<Agent[]>("GET", `${co}/agents`)).filter((x) => x.status !== "terminated");
     const t = pick(agents, a.target, "agent", (x) => [x.name, keyOf(x)]);
-    if (a.action === "pause_agent" && (t.id === caller.id || holdsRole(t.id, "fleet-admin"))) throw new Refused("refused: the Chief of Staff can't pause itself");
+    if (a.action === "pause_agent" && (t.id === caller.id || holdsRole(t.id, "kernel.fleet-admin"))) throw new Refused("refused: the Chief of Staff can't pause itself");
     const verb = a.action.split("_")[0]!;
     await pc.request("POST", `/api/agents/${t.id}/${verb}`, {});
     done = `${verb}d agent ${t.name}`;

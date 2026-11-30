@@ -54,7 +54,7 @@ export async function rehomeStranded({ api, companyId, cfg, step }: { api: Api; 
   if (!stranded.length) return;
   const byKey = (key: string) => live.find((x: Row) => x.metadata?.setupKey === `aidenhq:${key}`);
   const leads = Object.entries(cfg.agents ?? {}).filter(([, a]) => !a.member_of);
-  const chief = leads.find(([, a]) => a.roles?.includes("fleet-admin"));
+  const chief = leads.find(([, a]) => a.roles?.includes("kernel.fleet-admin"));
   const successors = new Map<string, Row | undefined>();
   /** The successor of a holder missing from the agent list, or undefined when it isn't gone (its record isn't terminated or 404). */
   const successor = async (id: string) => {

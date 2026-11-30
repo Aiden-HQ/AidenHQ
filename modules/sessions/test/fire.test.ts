@@ -5,7 +5,7 @@ import { createReader } from "../service/src/reader.ts";
 import { watchTools } from "../service/src/tools.ts";
 import { openWatches } from "../service/src/watches.ts";
 
-const caller = { agent: "a1", roles: ["session"], task: "T1" };
+const caller = { agent: "a1", roles: ["kernel.session"], task: "T1" };
 const arm = { connection: "github", kind: "pull_request.closed", resource: "acme/widgets", match: { number: 1, merged: true }, note: "PR 1 merged: merge #2" };
 const setup = () => {
   const kernel = fakeKernel(), watches = openWatches(":memory:");

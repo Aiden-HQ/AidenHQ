@@ -511,7 +511,7 @@ test("approve and enqueue are ship's alone and Tier 0 at the head; approve posts
   assert.equal(pushed.ok, true, pushed.text);
   pr.head = sh(origin, "rev-parse", "refs/heads/contrib");
   const a = { repo: REPO, number: 7, head: pr.head, generation: 2, base: "main" };
-  assert.match((await call("/aidenhq/v1/executor/plan", { kind: "github.approve", args: a, requester: { kind: "job", roles: ["platform-engineer"] }, task: "t1" })).json.error, /only the ship module/);
+  assert.match((await call("/aidenhq/v1/executor/plan", { kind: "github.approve", args: a, requester: { kind: "job", roles: ["kernel.platform-engineer"] }, task: "t1" })).json.error, /only the ship module/);
   const plan = await call("/aidenhq/v1/executor/plan", { kind: "github.approve", args: a, requester: SHIP, task: "t1" });
   assert.equal(plan.status, 200, JSON.stringify(plan.json));
   assert.equal(plan.json.raise, undefined);
@@ -900,7 +900,7 @@ test("ship's repair: github runs ship's check job, and the merge of the base wit
   const plan = await call("/aidenhq/v1/executor/plan", { kind: "github.repair", args, requester: SHIP, task: "t1" });
   assert.equal(plan.status, 200, JSON.stringify(plan.json));
   assert.equal(plan.json.raise, undefined);
-  assert.match((await call("/aidenhq/v1/executor/plan", { kind: "github.repair", args, requester: { kind: "job", roles: ["platform-engineer"] }, task: "t1" })).json.error, /only the ship module/);
+  assert.match((await call("/aidenhq/v1/executor/plan", { kind: "github.repair", args, requester: { kind: "job", roles: ["kernel.platform-engineer"] }, task: "t1" })).json.error, /only the ship module/);
 
   const ok = await run("k-00000000000000c1", "github.repair", args);
   assert.equal(ok.ok, true, ok.text);
@@ -1353,7 +1353,7 @@ test("retitle is ship's alone, Tier 0 at the head, and refuses a moved head, a s
   const title = "fix(widget): keep the drawer open";
   const a = { repo: REPO, number: 7, head: c1, generation: 2, title };
   // The Engineer's own `aidenhq ship title` files it on the adoption's task (its task differs from the adoption's is refused).
-  assert.match((await call("/aidenhq/v1/executor/plan", { kind: "github.retitle", args: a, requester: { kind: "job", roles: ["platform-engineer"] }, task: "t9" })).json.error, /adoption's task/);
+  assert.match((await call("/aidenhq/v1/executor/plan", { kind: "github.retitle", args: a, requester: { kind: "job", roles: ["kernel.platform-engineer"] }, task: "t9" })).json.error, /adoption's task/);
   // A stale generation, a moved head and a PR no longer adopted are each refused before any PATCH.
   adoption.generation = 1;
   assert.match((await call("/aidenhq/v1/executor/plan", { kind: "github.retitle", args: a, requester: SHIP, task: "t1" })).json.error, /generation 2 is stale/);
@@ -1404,7 +1404,7 @@ test("a retitle held while GitHub is away resumes on reconnect as the Engineer t
   const { c1, pr, calls, call, handle } = await setup(t, { connected: () => on });
   const title = "fix(widget): hold the drawer";
   const a = { repo: REPO, number: 7, head: c1, generation: 2, title };
-  const requester = { kind: "job", roles: ["platform-engineer"] };
+  const requester = { kind: "job", roles: ["kernel.platform-engineer"] };
   const plan = await call("/aidenhq/v1/executor/plan", { kind: "github.retitle", args: a, requester, task: "t1" });
   assert.equal(plan.status, 200, JSON.stringify(plan.json));
   assert.equal(plan.json.args.from, pr.title ?? "wip", "the plan bound the title it read");

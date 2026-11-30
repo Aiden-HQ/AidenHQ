@@ -165,7 +165,7 @@ export function localHost({ root, sources = {}, tasksDir, scratchDir, instanceRe
   }
 
   const parse = (url: string) => /^codehost:(local\/[\w.-]+)\/change\/(\d+)$/.exec(url);
-  const base = (requester?: { roles?: string[] }) => ({ agentsOrgs: [LOCAL_ORG], allowedOrgs: [LOCAL_ORG], instanceRepo, productRepo, requester: { platform: (requester?.roles ?? []).includes("platform-engineer") } });
+  const base = (requester?: { roles?: string[] }) => ({ agentsOrgs: [LOCAL_ORG], allowedOrgs: [LOCAL_ORG], instanceRepo, productRepo, requester: { platform: (requester?.roles ?? []).includes("kernel.platform-engineer") } });
 
   /** The verified state plan.ts tiers a request on, and the card's diff: read from the bare repos and the workspace, never the args. */
   async function stateFor(action: string, a: any, requester?: { roles?: string[] }): Promise<{ state: any; target: string; sentence: string; diff: string; reads?: { name: string; read: () => Promise<string> }[]; changed?: { path: string; add?: number; del?: number }[]; bases?: { repo: string; base: string; read: (path: string) => Promise<string> }[] }> {

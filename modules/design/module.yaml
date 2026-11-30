@@ -1,11 +1,11 @@
 name: design
 description: "The UI/UX Designer (mockups the Engineer builds from, the design system, design advice, an audit when an app moves to the starter) and the UI Reviewer (a designer's review of a PR or an app, on request: ranked design improvements with rendered fixes, and verified bugs)."
 roles:
-  # kernel.tasks: one task per UI review pass for the holder of ui-login (passes.ts). app-tester (apps-platform's) and
+  # kernel.tasks: one task per UI review pass for the holder of ui-login (passes.ts). kernel.app-tester and
   # kernel.test-session: an AidenHQ app's pass gets a read-only test-user session through the job tool app-session
   # (kernel/src/test-session.ts; docs/design/access.md). kernel.work-read: the scheduler reads what an app's passes billed today
   # (GET /v1/work?spend_tasks=, its day cap) and whether a closed pass's job has ended (GET /v1/work?task=; schedule.ts).
-  requests: [ repo-checkout, kernel.tasks, app-tester, kernel.test-session, kernel.work-read ]
+  requests: [ kernel.repo-checkout, kernel.tasks, kernel.app-tester, kernel.test-session, kernel.work-read ]
   declares:
     - { id: ui-login, description: "Runs the design module's UI review passes: its pass's job tools release the app's supplied login or a read-only test-user session to the box's ui-review process, never to the model." }
 requires:
@@ -67,7 +67,7 @@ agents:
       paperclip_tasks: [ task_current, task_get, task_comments, task_files, task_file_read, task_search, task_list, task_approvals, task_team, task_delegate, task_comment, task_handoff, task_block, task_cancel, task_file_upload, task_finish, fleet_catalog ]
     heartbeat: true
     # repo-checkout: a commit of an agents-org repo in its computer.
-    roles: [ repo-checkout ]
+    roles: [ kernel.repo-checkout ]
   ui-reviewer:
     department: engineering
     skills: [ design.ui-review, apps-platform.design-system, engineering.write-code, tasks.delegate-work ]
@@ -92,7 +92,7 @@ agents:
     # Woken only by a request, never by a schedule or a PR event.
     # repo-checkout: a PR's head and base in its computer. ui-login: its passes' job tools (the supplied login). app-tester: a
     # read-only test-user session of an AidenHQ app for its own pass (never test-write or any; the kernel refuses them).
-    roles: [ repo-checkout, ui-login, app-tester ]
+    roles: [ kernel.repo-checkout, ui-login, kernel.app-tester ]
 # The design service (service/): the UI Reviewer's runs and their evidence (reports and the captures they cite), kept 30 days
 # except each app's latest finished run. Each call's signed assertion names the calling agent; a run takes writes only from the
 # agent that started it.

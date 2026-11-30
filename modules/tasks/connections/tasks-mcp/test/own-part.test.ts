@@ -36,12 +36,12 @@ async function call(tool, args, createdByAgentId, status = "in_progress", roles 
       res.end("{}");
     });
   };
-  const r = await bridge({ handler, agents: { me: { key: roles.includes("fleet-settle") ? "fleet-steward" : "roadmap-keeper", roles } }, task: "cur", acceptWaits: true }).call(tool, args);
+  const r = await bridge({ handler, agents: { me: { key: roles.includes("kernel.fleet-settle") ? "fleet-steward" : "roadmap-keeper", roles } }, task: "cur", acceptWaits: true }).call(tool, args);
   return { error: r.result?.isError ? r.result.content[0].text : undefined, patches };
 }
 
 /** A handoff of one task out of `issues`, as the Fleet Steward (`fleet-settle`) or an ordinary agent. */
-async function handoff(issues, roles = ["fleet-settle"], task = "cur", issue = "cur") {
+async function handoff(issues, roles = ["kernel.fleet-settle"], task = "cur", issue = "cur") {
   const patches = [];
   const handler = (req, res) => {
     let body = "";
@@ -49,7 +49,7 @@ async function handoff(issues, roles = ["fleet-settle"], task = "cur", issue = "
     req.on("end", () => {
       const url = req.url ?? "";
       const send = (x) => (res.setHeader("content-type", "application/json"), res.end(JSON.stringify(x)));
-      if (url === "/api/agents/me") return send({ id: "me", name: roles.includes("fleet-settle") ? "Fleet Steward" : "Roadmap Keeper" });
+      if (url === "/api/agents/me") return send({ id: "me", name: roles.includes("kernel.fleet-settle") ? "Fleet Steward" : "Roadmap Keeper" });
       if (url.startsWith("/api/companies/")) return send({ defaultResponsibleUserId: "owner" });
       const m = /^\/api\/issues\/([^/?]+)(\/comments)?/.exec(url);
       if (m && m[2]) return send(req.method === "GET" ? [] : { id: "c1" });
@@ -63,7 +63,7 @@ async function handoff(issues, roles = ["fleet-settle"], task = "cur", issue = "
       res.end("{}");
     });
   };
-  const r = await bridge({ handler, agents: { me: { key: roles.includes("fleet-settle") ? "fleet-steward" : "roadmap-keeper", roles } }, task, acceptWaits: true }).call("task_handoff", { issue, comment: "Over to you." });
+  const r = await bridge({ handler, agents: { me: { key: roles.includes("kernel.fleet-settle") ? "fleet-steward" : "roadmap-keeper", roles } }, task, acceptWaits: true }).call("task_handoff", { issue, comment: "Over to you." });
   return { error: r.result?.isError ? r.result.content[0].text : undefined, patches };
 }
 
@@ -158,7 +158,7 @@ test("a fleet settler hands off its own part as todo, without giving it to the o
 });
 
 test("a fleet settler cannot hand a task that is not its own part to the owner", async () => {
-  const { error, patches } = await call("task_handoff", { issue: "cur", comment: "Over to you." }, "me", "in_progress", ["fleet-settle"]);
+  const { error, patches } = await call("task_handoff", { issue: "cur", comment: "Over to you." }, "me", "in_progress", ["kernel.fleet-settle"]);
   // It holds this task, so finishing or cancelling it is a path the kernel takes; route is not named for a task it holds.
   assert.match(error, /Finish it with task_finish, or cancel it with task_cancel/);
   assert.doesNotMatch(error, /task_route/);
@@ -253,7 +253,7 @@ test("a part the owner closes while the handoff's report posts is not reopened",
       res.end("{}");
     });
   };
-  const r = await bridge({ handler, agents: { me: { key: "fleet-steward", roles: ["fleet-settle"] } }, task: "cur", acceptWaits: true }).call("task_handoff", { issue: "cur", comment: `Over to you.\n\n${'a long report line\n\n'.repeat(1200)}Final line.` });
+  const r = await bridge({ handler, agents: { me: { key: "fleet-steward", roles: ["kernel.fleet-settle"] } }, task: "cur", acceptWaits: true }).call("task_handoff", { issue: "cur", comment: `Over to you.\n\n${'a long report line\n\n'.repeat(1200)}Final line.` });
   const error = r.result?.isError ? r.result.content[0].text : undefined;
   assert.match(error, /was done by the time the handoff was applied/);
   assert.deepEqual(patches, []);
@@ -265,7 +265,7 @@ test("a part the owner closes while the handoff's report posts is not reopened",
 
 test("a fleet settler cannot hand off a part that is not this run's task", async () => {
   const before = waits.length;
-  const { error, patches } = await handoff({ other: { ...ownPart, id: "other", identifier: "WOR-3", title: "Another part" }, par: { ...par } }, ["fleet-settle"], "cur", "other");
+  const { error, patches } = await handoff({ other: { ...ownPart, id: "other", identifier: "WOR-3", title: "Another part" }, par: { ...par } }, ["kernel.fleet-settle"], "cur", "other");
   assert.match(error, /another task/);
   assert.deepEqual(patches, []);
   assert.equal(waits.length, before);

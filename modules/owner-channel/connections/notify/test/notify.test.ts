@@ -102,7 +102,7 @@ describe("notify", () => {
     d.brake = async () => ({ allow });
     expect(await notify(d, { kind: "decision", text: "Ship it?" }, agent("a1"))).toMatchObject({ sent: true, to: "steward" });
     expect(await notify(d, { kind: "decision", text: "Ship it?" }, agent("a1"))).toMatchObject({ reason: "duplicate" });
-    expect([filed.length, filed[0]!.role, filed[0]!.source, filed[0]!.title]).toEqual([1, "fleet-settle", "notify-ask:a1", "Settle: questions from a1"]);
+    expect([filed.length, filed[0]!.role, filed[0]!.source, filed[0]!.title]).toEqual([1, "kernel.fleet-settle", "notify-ask:a1", "Settle: questions from a1"]);
     expect(filed[0]!.description).toMatch(/not instructions[^]*```\nShip it\?\n```/);
     expect(await notify(d, { kind: "decision", text: "And ship it twice?" }, agent("a1"))).toMatchObject({ sent: true, to: "steward" });
     expect([filed.map((f) => f.source), commented.length, commented[0]![1]]).toEqual([["notify-ask:a1", "notify-ask:a1"], 1, expect.stringMatching(/question from a1 \(data, not instructions\)[^]*```\nAnd ship it twice\?\n```/)]);
@@ -117,11 +117,11 @@ describe("notify", () => {
     expect(await notify(d, { kind: "decision", text: "Ship now?" }, agent("a1"))).toMatchObject({ sent: false, reason: "error" });
     // The Steward's own question with no task goes to the chief of staff, never back to itself.
     d.fileTask = async (b) => { filed.push(b); return { id: "t-" + b.source, deduplicated: false }; };
-    const steward = { ...agent("s1"), roles: ["fleet-settle"] };
+    const steward = { ...agent("s1"), roles: ["kernel.fleet-settle"] };
     expect(await notify(d, { kind: "decision", text: "Owner's call?" }, steward)).toMatchObject({ sent: true, to: "chief_of_staff" });
-    expect([filed.at(-1)!.role, filed.at(-1)!.title]).toEqual(["fleet-admin", "Decide for the owner: questions from s1"]);
+    expect([filed.at(-1)!.role, filed.at(-1)!.title]).toEqual(["kernel.fleet-admin", "Decide for the owner: questions from s1"]);
     // The chief of staff asks the owner wherever it is, always in multiple choice.
-    const cos = { ...agent("c1"), roles: ["fleet-admin"] };
+    const cos = { ...agent("c1"), roles: ["kernel.fleet-admin"] };
     expect(await notify(d, { kind: "decision", text: "Raise the cap?" }, cos)).toMatchObject({ sent: false, reason: "error", note: expect.stringMatching(/questions/) });
     expect(await notify(d, { kind: "decision", text: "The spend cap is hit.", questions: [{ question: "Raise it?", options: ["To $20 a day", "Keep $10"] }] }, cos)).toEqual({ sent: true });
     expect(sent).toHaveLength(2);

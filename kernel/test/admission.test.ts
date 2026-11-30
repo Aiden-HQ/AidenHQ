@@ -19,8 +19,8 @@ function setup({ capacity = 12, spend = () => [], launch = async () => {}, grant
     "agent-1": { key: "acme-crew", tools: { slack: ["search"], tasks: ["create"] }, models: ["acme/m1", "acme/m2"], model: "acme/m1", effort: "high", skills: [{ id: "engineering.write-code", dir: "/x" }], routines: { digest: { model: "acme/m2", effort: "low" } } },
     "agent-2": { key: "acme-engineer", profile: "engineer", tools: { github: ["read"] }, jobcaps: ["gh-read"], max_parallel: 2 },
     "agent-3": { key: "acme-other", tools: {} },
-    "agent-4": { key: "engineer", profile: "engineer", roles: ["platform-engineer"], tools: {}, max_parallel: 10 },
-    "agent-5": { key: "architect", tools: {}, roles: ["architect"] },
+    "agent-4": { key: "engineer", profile: "engineer", roles: ["kernel.platform-engineer"], tools: {}, max_parallel: 10 },
+    "agent-5": { key: "architect", tools: {}, roles: ["kernel.architect"] },
   };
   // The wake inbox (wakes.ts): a row the dispatcher claimed; admission binds a job to it, or gives it back for another try.
   const inbox = createWakes({ db, owner: async () => ({}), dispatches: { may: () => true, agents: () => [] } });
@@ -112,10 +112,10 @@ test("the platform-engineer role holds only on a task with a known filer: the ow
   const roles = async (key, task, origin) => { origins[task] = origin; return (await adm.admit("acme-dispatch", req(wake(key, task, "agent-4")))).authority.roles; };
   const filed = (task, filer) => db.prepare("INSERT INTO task_filers (task, filer) VALUES (?, ?)").run(task, filer);
   filed("task-7", "owner");
-  assert.deepEqual(await roles("w7", "task-7", {}), ["platform-engineer"], "the owner filed it on the board");
-  assert.deepEqual(await roles("w8", "task-8", { createdByAgentId: "agent-5" }), ["platform-engineer"], "the Architect filed it");
+  assert.deepEqual(await roles("w7", "task-7", {}), ["kernel.platform-engineer"], "the owner filed it on the board");
+  assert.deepEqual(await roles("w8", "task-8", { createdByAgentId: "agent-5" }), ["kernel.platform-engineer"], "the Architect filed it");
   assert.deepEqual(await roles("w9", "task-9", { createdByAgentId: "agent-1" }), [], "a crew agent filed it");
-  assert.deepEqual(await roles("w11", "task-12", { originKind: "routine_execution" }), ["platform-engineer"], "a routine's run");
+  assert.deepEqual(await roles("w11", "task-12", { originKind: "routine_execution" }), ["kernel.platform-engineer"], "a routine's run");
   assert.deepEqual(await roles("w10", "task-11", {}), [], "no filer the kernel saw: none");
   filed("task-13", "module:code-review");
   assert.deepEqual(await roles("w12", "task-13", {}), [], "a module's task to an agent");

@@ -103,6 +103,20 @@ const KERNEL_ROLE_GRANTS: Record<string, string> = {
   "kernel.tasks": "files and closes tasks",
   "kernel.wake": "schedules wakes",
   "kernel.work-read": "reads the kernel's jobs and records",
+  // Agent-held: the module's agents that list the role hold it.
+  "kernel.session": "its session agent's writes run at once (Tier 0), the code's refusals and the owner's veto kept",
+  "kernel.platform-engineer": "its agent makes fleet and product changes: settings changes, access proposals and Dependabot PRs are filed to it, and the tasks it files run on the product line",
+  "kernel.architect": "the tasks its agent files may run on the product line",
+  "kernel.fleet-admin": "its agent uses the board's fleet tools and relays the owner's words (the chief of staff: never paused, never passed to by an agent)",
+  "kernel.fleet-audit": "its agent reads any agent's evidence and keeps a review log",
+  "kernel.fleet-settle": "its agent settles stuck work on any agent-made task, answers the questions the kernel routes to it and files fleet operations",
+  "kernel.fleet-read": "its agent reads the board's fleet status and the detector's incidents",
+  "kernel.routing-tuner": "its agent reads team routing and proposes one routing change a day as a reviewed apply",
+  "kernel.librarian": "its agent reads every handbook and every agent's memory, and decides proposed identity links",
+  "kernel.repo-checkout": "its agent places a commit of an agents-org repo in its computer",
+  "kernel.app-tester": "its agent signs in as the test user on its own open task (read-only, or app_page_canary's one submission)",
+  "kernel.board-writer": "its agent moves board tasks and makes tasks recurring",
+  "kernel.ops-key": "ops-mcp acts in Paperclip as its agent",
 };
 const ISOLATION_RANK: Record<string, number> = { untrusted: 0, "code-exec": 1, trusted: 2 };
 

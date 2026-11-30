@@ -87,7 +87,7 @@ test("V2: memory and self changes, each filed once as the agent's own Tier 1 app
   const tools = { paperclip_tasks: ["self_change", "memory_note", "task_get"] };
   k = await kernel(t, {
     agents: { aiden: { id: COS, task: TASKS.aiden }, chaser: { id: RC, task: TASKS.chaser }, daily: { id: DAILY, task: TASKS.daily } },
-    grants: { [COS]: { key: "chief-of-staff", roles: ["fleet-admin"], tools }, [RC]: { key: "review-chaser", roles: [], tools }, [DAILY]: { key: "daily", roles: [], tools } },
+    grants: { [COS]: { key: "chief-of-staff", roles: ["kernel.fleet-admin"], tools }, [RC]: { key: "review-chaser", roles: [], tools }, [DAILY]: { key: "daily", roles: [], tools } },
     modules: { modules: { tasks: { roles: ["kernel.settings", "kernel.memory"] } } },
     connections: { paperclip_tasks: { url: `${tasks.url}/mcp`, auth_secret: "tasks_service_key", module: "tasks", returns: "trusted", tools: { read: ["self_change", "memory_note", "task_get"], write: [], destructive: [] } } },
     secrets: { tasks_service_key: "tasks-key" },
@@ -191,7 +191,7 @@ test("V2: memory and self changes, each filed once as the agent's own Tier 1 app
   await refused("chaser", [{ kind: "skills", agent: "chief-of-staff", remove: ["tasks.delegate-work"] }], /review-chaser changes only itself/);
   await refused("chaser", [{ kind: "routine_def", key: "sweep", routine: { title: "Mine", description: "Sweep, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine review-chaser-sweep belongs to chief-of-staff/);
   await refused("daily", [{ kind: "routine_def", key: "brief", routine: { title: "Mine", description: "Brief, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine key daily-brief is a product routine/);
-  await refused("chaser", [{ kind: "profile", text: "# Owner\n" }], /only fleet-admin \(Aiden\) changes the owner profile: ask Aiden/);
+  await refused("chaser", [{ kind: "profile", text: "# Owner\n" }], /only kernel.fleet-admin \(Aiden\) changes the owner profile: ask Aiden/);
   await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "---\nname: Review Chaser\n---\n# Review Chaser\n" }], /a local handbook has no frontmatter/);
   await refused("chaser", [{ kind: "skill", name: "nudge2", text: "---\nname: other\ndescription: x\n---\n" }], /it doesn't compile: .*SKILL.md name must be its folder name/);
   await refused("chaser", [{ kind: "routine_def", key: "often", routine: { title: "Often", description: "Check, then close this task.", schedules: [{ schedule: "every 5 minutes", label: "x" }] } }], /it doesn't compile: .*at most every 15 minutes/);
@@ -201,7 +201,7 @@ test("V2: memory and self changes, each filed once as the agent's own Tier 1 app
   const g = JSON.parse(readFileSync(k.grantsFile, "utf8"));
   g.agents[COS].roles = [];
   writeFileSync(k.grantsFile, JSON.stringify(g));
-  await refused("aiden", [{ kind: "profile", text: "# Owner\n" }], /only fleet-admin \(Aiden\) changes the owner profile/);
+  await refused("aiden", [{ kind: "profile", text: "# Owner\n" }], /only kernel.fleet-admin \(Aiden\) changes the owner profile/);
   // An untrusted agent's row: refused, whatever its grants say.
   g.agents[RC].isolation = "untrusted";
   writeFileSync(k.grantsFile, JSON.stringify(g));

@@ -227,7 +227,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
   }
 
   /** A kernel job holding the `session` role on its frozen authority (admission.ts gives it only to a session profile). */
-  const sessionOf = (who: Identity) => who.kind === "run" && Boolean(who.job) && who.roles.includes("session");
+  const sessionOf = (who: Identity) => who.kind === "run" && Boolean(who.job) && who.roles.includes("kernel.session");
   const requesterOf = (who: Identity, task: string): Requester => ({ agent: who.agent ?? "", key: who.key ?? "", name: who.name ?? "", roles: who.roles, kind: who.kind, ...(task ? { task } : {}), ...(who.run ? { run: who.run } : {}), ...(who.module ? { module: who.module } : {}), ...(who.model ? { model: who.model } : {}) });
   const conn = (connection: string) => (Object.hasOwn(connections(), connection) ? connections()[connection] : undefined);
 

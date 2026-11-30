@@ -320,7 +320,7 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
     case "profile": {
       agentsOwn();
       only(c, ["kind", "text", "decision", "replaces"]);
-      if (!self!.roles.includes("fleet-admin")) refuse("only fleet-admin (Aiden) changes the owner profile: ask Aiden");
+      if (!self!.roles.includes("kernel.fleet-admin")) refuse("only kernel.fleet-admin (Aiden) changes the owner profile: ask Aiden");
       // The whole profile, or one standing decision written into the profile as it is at the base (so a decision recorded
       // meanwhile is never overwritten by a stale copy).
       if ((c.text === undefined) === (c.decision === undefined)) refuse("profile: the whole `text`, or one `decision` (with `replaces`, the line it supersedes)");

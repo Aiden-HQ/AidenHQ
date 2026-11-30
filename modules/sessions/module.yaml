@@ -16,14 +16,12 @@ isolation: code-exec
 roles:
   # kernel.wake: a wake notice on the watching task (service/src/reader.ts). kernel.cp-read: a task's status, so a closed task's
   # watches are cancelled.
-  requests: [ kernel.wake, kernel.cp-read ]
-  declares:
-    - { id: session, description: "A long-lived session: its writes run at once (Tier 0), the code's refusals and the owner's veto kept. Held only by a profile-session agent." }
+  requests: [ kernel.wake, kernel.cp-read, kernel.session ]
 agents:
   session:
     department: engineering
     skills: [ tasks.delegate-work, engineering.write-code, engineering.publish, sessions.watch-and-act ]
-    roles: [ session ]
+    roles: [ kernel.session ]
     engine: opencode
     reasoning_effort: high
     model: openrouter/~deepseek/deepseek-flash-latest

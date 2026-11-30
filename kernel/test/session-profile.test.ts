@@ -25,8 +25,8 @@ writeFileSync(join(BIN, "docker"), `#!/bin/sh\nexec "${process.execPath}" "${joi
 process.env.PATH = `${BIN}:${process.env.PATH}`;
 
 const GRANTS = () => ({
-  "ag-crew": { key: "acme-crew", roles: ["session"], tools: {}, max_parallel: 4 },
-  "ag-session": { key: "session", profile: "session", roles: ["session"], tools: { slack: ["post"] }, max_parallel: 1 },
+  "ag-crew": { key: "acme-crew", roles: ["kernel.session"], tools: {}, max_parallel: 4 },
+  "ag-session": { key: "session", profile: "session", roles: ["kernel.session"], tools: { slack: ["post"] }, max_parallel: 1 },
 });
 const KINDS = {
   "github.merge": { module: "github", floor: 0, tools: [] }, "github.close": { module: "github", floor: 0, tools: [] }, "github.push": { module: "github", floor: 0, tools: [] },
@@ -92,7 +92,7 @@ test("session authority: the code host's merge and close, the session role only 
   const arm = (task, agent) => k.db.prepare("INSERT INTO wakes (key, task, agent, cause, at, state, until) VALUES (?, ?, ?, 'wait: x', ?, 'open', ?)").run(`wait:${task}:${agent}`, task, agent, Date.now() + 3600_000, Date.now() + 3600_000);
   arm("t-session-1", "ag-session"), arm("t-session-1", "ag-old"), arm("t-crew-1", "ag-crew");
   const s = (await k.admit("t-session-1")).authority;
-  assert.deepEqual([s.profile, s.image, s.writes, s.roles], ["session", "session", ["github.close", "github.merge", "slack.post"], ["session"]], "the code host's merge and close, and every kind its tools reach; never push, pr, create_repo or an apply");
+  assert.deepEqual([s.profile, s.image, s.writes, s.roles], ["session", "session", ["github.close", "github.merge", "slack.post"], ["kernel.session"]], "the code host's merge and close, and every kind its tools reach; never push, pr, create_repo or an apply");
   const c = (await k.admit("t-crew-1")).authority;
   assert.deepEqual([c.writes, c.roles], [[], []], "a crew agent listing the role holds nothing of it");
   const waits = Object.fromEntries(k.db.prepare("SELECT key, state FROM wakes WHERE key LIKE 'wait:%'").all().map((w) => [w.key, w.state]));
@@ -110,11 +110,11 @@ test("a session's merge runs at once on a head the plan raises; an Engineer's go
   const writes = createWrites(opts);
   const job = (roles, task) => ({ kind: "run", agent: "ag", key: "k", name: "k", roles, tools: {}, writes: ["github.merge"], task, job: `j-${task}`, workspace: task.toUpperCase(), credential: "" });
   const merge = { kind: "github.merge", args: { prs: [{ repo: "acme/widgets", number: 2, head: "abc1234" }] } };
-  const s = await writes.request(job(["session"], "t-1"), merge);
+  const s = await writes.request(job(["kernel.session"], "t-1"), merge);
   assert.deepEqual([s.tier, s.state, s.rule], [0, "claimed", "session"]);
   assert.equal(executed.length, 1);
   // Unrestricted: a send its tools reach runs at once too; autonomy off still makes it the owner's.
-  const send = { ...job(["session"], "t-1"), tools: { slack: ["post"] } };
+  const send = { ...job(["kernel.session"], "t-1"), tools: { slack: ["post"] } };
   assert.deepEqual(await writes.request(send, { kind: "slack.post", args: { text: "hi" } }).then((r) => [r.tier, r.state]), [0, "claimed"]);
   assert.deepEqual(await createWrites({ ...opts, autonomy: () => "off" }).request(send, { kind: "slack.post", args: { text: "hi again" } }).then((r) => [r.tier, r.state]), [2, "owner"]);
   const e = await writes.request(job([], "t-2"), merge);
@@ -127,7 +127,7 @@ test("a session's merge runs at once on a head the plan raises; an Engineer's go
   assert.notEqual(typeof records.decide(card.id, card.digest, "reject", "account:o1", "board"), "string");
   const other = await off.request(job([], "t-2"), { kind: "github.merge", args: { prs: [{ repo: "acme/widgets", number: 3, head: "def5678" }] } });
   assert.notEqual(typeof records.decide(other.id, other.digest, "approve", "account:o1", "board"), "string");
-  const again = await writes.request(job(["session"], "t-2"), { kind: "github.merge", args: { prs: [...merge.args.prs, { repo: "acme/widgets", number: 4, head: "0a0b0c0" }] } });
+  const again = await writes.request(job(["kernel.session"], "t-2"), { kind: "github.merge", args: { prs: [...merge.args.prs, { repo: "acme/widgets", number: 4, head: "0a0b0c0" }] } });
   assert.deepEqual([again.tier, again.state], [2, "owner"]);
 });
 

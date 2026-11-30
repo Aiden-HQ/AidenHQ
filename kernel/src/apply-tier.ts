@@ -355,7 +355,7 @@ export function createApplyPlanner(h: {
     const stray = strayFiles(c.files);
     if (stray.length) throw new Refused(`it changes files outside the instance config (${stray.join(", ")}). Only instance.yaml, apps.yaml, owner/profile.md, agents/<key>.md, agents/<key>/AGENTS.md (a handbook fork) and a local module's modules/<name>/{module.yaml,agents/<key>/AGENTS.md,skills/<name>/SKILL.md} can be applied; product code and module handbooks change through an Engineer PR`);
     // The owner's profile is the owner's own save or Aiden's (fleet-admin): never another agent's apply, however filed.
-    if (c.files.includes("owner/profile.md") && requester && !(requester.roles ?? []).includes("fleet-admin")) throw new Refused("owner/profile.md changes only through Aiden (fleet-admin) or the owner's own save: ask Aiden");
+    if (c.files.includes("owner/profile.md") && requester && !(requester.roles ?? []).includes("kernel.fleet-admin")) throw new Refused("owner/profile.md changes only through Aiden (kernel.fleet-admin) or the owner's own save: ask Aiden");
     if (c.diff.length > DIFF_MAX) throw new Refused(`the diff is too large to review (${c.files.length} files, ${c.diff.length} characters): split the change into smaller ones`);
     const [baseI, headI] = [c.texts.base["instance.yaml"], c.texts.head["instance.yaml"]];
     const bump = await productBump(productPin(baseI), productPin(headI), h.product);

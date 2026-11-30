@@ -64,7 +64,7 @@ it("delivered, queued and retried messages are in notify_recent; dropped ones ar
 
 it("a question keeps its options whole; long context is clipped, not the questions", async () => {
   const d: Deps = { store: openStore(":memory:"), transports: ["slack"], send: async () => ({ sent: true }) };
-  await notify(d, { kind: "decision", text: "x".repeat(3000), questions: [{ question: "Ship it?", options: ["Yes", "No"] }] }, { id: "c", key: "cos", assertion: "j", roles: ["fleet-admin"] });
+  await notify(d, { kind: "decision", text: "x".repeat(3000), questions: [{ question: "Ship it?", options: ["Yes", "No"] }] }, { id: "c", key: "cos", assertion: "j", roles: ["kernel.fleet-admin"] });
   const [row] = d.store.recentTold(3, 5);
   expect(Array.from(row!.text).length).toBeLessThanOrEqual(1500);
   expect(row!.text).toContain("Ship it?");

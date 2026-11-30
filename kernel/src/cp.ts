@@ -69,7 +69,7 @@ type Issue = { id: string; identifier?: string; companyId?: string; projectId?: 
 /** A source marker an agent adds to an owner task it matched: `<!-- source:<marker> -->` (tasks-mcp's marker grammar). */
 const SOURCE_ADDED = /^(?:<!-- source:[A-Za-z0-9:._\/-]{3,200} -->\s*)+$/;
 /** The role that settles stuck work on another agent's task (the Fleet Steward): see `settle` above. */
-export const SETTLE = "fleet-settle";
+export const SETTLE = "kernel.fleet-settle";
 
 /** Every open task has a holder: an agent, or the owner's user. Whether a create (`cur` undefined) or a change to who holds a task would leave it open with neither. */
 export function leavesNoHolder(cur: { status?: string | null; assigneeAgentId?: string | null; assigneeUserId?: string | null } | undefined, b: Record<string, unknown>): boolean {
@@ -159,7 +159,7 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, agent
       if ([own.review_log, own.chat_task].includes(t.id)) return "listed";
       const fleet = fleetIssues();
       if (fleet && t.identifier === fleet) return "listed";
-      return roles.includes("fleet-admin") || roles.includes("fleet-audit") ? "admin" : undefined;
+      return roles.includes("kernel.fleet-admin") || roles.includes("kernel.fleet-audit") ? "admin" : undefined;
     };
     /** A routine run: a task a routine wakes on its own timetable, with no agent as its creator (wakes.ts, admission.ts). */
     const isRoutineRun = (t: Issue) => t.originKind === "routine_execution";

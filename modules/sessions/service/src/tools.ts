@@ -16,7 +16,7 @@ export function watchTools({ watches, kernel }: { watches: Watches; kernel: Kern
   const own = (caller: { task?: string }) => caller.task ?? (() => { throw new Error("a watch belongs to a session's task: call this from the session"); })();
   return [
     {
-      name: "watch_arm", roles: ["session"],
+      name: "watch_arm", roles: ["kernel.session"],
       description: "Wake this session when a pull request closes: the first slice of event watches. It answers `armed`, or `fired` when the PR has already closed; either way the wake notice that follows is the one trigger to act on. The note is the text you are woken with. A repo the code host does not manage is refused.",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["connection", "kind", "resource", "match", "note"],
@@ -52,13 +52,13 @@ export function watchTools({ watches, kernel }: { watches: Watches; kernel: Kern
       },
     },
     {
-      name: "watch_list", roles: ["session"],
+      name: "watch_list", roles: ["kernel.session"],
       description: "This session's watches: each one's id, what it waits for, its note and its state (armed, fired, cancelled).",
       inputSchema: { type: "object", additionalProperties: false, properties: {} },
       run: async (_a, caller) => ({ watches: watches.list(own(caller)).map(view) }),
     },
     {
-      name: "watch_cancel", roles: ["session"],
+      name: "watch_cancel", roles: ["kernel.session"],
       description: "Cancels one of this session's armed watches by id.",
       inputSchema: { type: "object", additionalProperties: false, required: ["id"], properties: { id: { type: "string" } } },
       async run(a, caller) {

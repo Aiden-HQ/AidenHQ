@@ -21,7 +21,7 @@ const agents: Agent[] = [
 const [COS, RESEARCHER, SCOUT] = agents.map((a) => a.id) as [string, string, string];
 const dir = mkdtempSync(join(tmpdir(), "chat-schedule-"));
 const grantsFile = join(dir, "grants.json");
-const granted = { tools: { paperclip_tasks: ["task_create"] }, roles: ["board-writer"] };
+const granted = { tools: { paperclip_tasks: ["task_create"] }, roles: ["kernel.board-writer"] };
 writeFileSync(grantsFile, JSON.stringify({ agents: { [COS]: { key: "chief-of-staff", ...granted }, [SCOUT]: { key: "scout", tools: { paperclip_tasks: ["task_create"] }, roles: [] } } }));
 process.env.AIDENHQ_GRANTS_FILE = grantsFile;
 

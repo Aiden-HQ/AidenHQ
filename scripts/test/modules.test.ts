@@ -115,7 +115,7 @@ test("a granted tool the connection doesn't have fails compile", () =>
   assert.throws(() => compile(mods, finst(["badtool"])), /n: glean has no tool delete_everything/));
 test("roles: unknown ones, and ones a module may not grant, fail compile", () => {
   assert.throws(() => compile(mods, finst(["rolez"])), /r: unknown role helper/);
-  assert.throws(() => compile(mods, finst(["roley"])), /r: module roley may not grant fleet-admin/);
+  assert.throws(() => compile(mods, finst(["roley"])), /r: module roley may not grant kernel.fleet-admin/);
   assert.deepEqual(compile(mods, finst(["roleopt"])).paperclip.agents.o.roles, [], "an optional role whose module is off is dropped");
 });
 test("an agent from an untrusted module gets no roles and no write grants", () =>

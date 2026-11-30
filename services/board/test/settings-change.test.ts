@@ -27,7 +27,7 @@ writeFileSync(
 writeFileSync(join(dir, "modules.json"), JSON.stringify([{ name: "github", enabled: true, settings: { maintainer_repos: { default: [], entry: "repo", pattern: "^[\\w.-]+/[\\w.-]+$" } } }, { name: "glean", enabled: true, settings: { glean_mcp_url: { default: "", type: "url", host: "*.glean.com" } } }, { name: "core", enabled: true, settings: { grading: { default: "on", values: ["on", "off"] }, ignore_repos: { default: [], pattern: "^[\\w.-]+/[\\w.-]+$" }, http_port: { min: 1, max: 65_535, whole: true } } }, { name: "pr-digest", kind: "recipe", needs: ["jira", "slack?"], enabled: false, browse: true, marketplace: "library", tier: "community" }, { name: "triage", kind: "recipe", needs: ["jira"], enabled: false }, { name: "kernel", enabled: true, settings: { spend_day_usd: { default: 50, min: 0, max: 100_000, exclusiveMin: true }, computers_max: { default: 8, min: 1, max: 64, whole: true } } }]));
 process.env.BOARD_PAPERCLIP_CONFIG = join(dir, "paperclip.yaml");
 process.env.BOARD_MODULES_FILE = join(dir, "modules.json");
-writeFileSync(join(dir, "grants.json"), JSON.stringify({ agents: { pe: { key: "fleet-engineer", roles: ["platform-engineer"], tools: {} } } }));
+writeFileSync(join(dir, "grants.json"), JSON.stringify({ agents: { pe: { key: "fleet-engineer", roles: ["kernel.platform-engineer"], tools: {} } } }));
 process.env.AIDENHQ_GRANTS_FILE = join(dir, "grants.json");
 
 const created: Record<string, any>[] = [];

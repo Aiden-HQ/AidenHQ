@@ -92,7 +92,7 @@ function world(t, { polls = true } = {}) {
   // The dispatcher joins (its agent's tasks are swept); a task whose agent no dispatcher runs never sees one.
   if (polls) wakes.claim("dispatch");
   const asked = { owner: [], notices: [], chief: [], steward: [] };
-  // Who the task's agent is (roles: ["fleet-admin"] is the chief of staff, ["fleet-settle"] the Steward) and whether the owner is talking to it on the task.
+  // Who the task's agent is (roles: ["kernel.fleet-admin"] is the chief of staff, ["kernel.fleet-settle"] the Steward) and whether the owner is talking to it on the task.
   const who = { roles: [], conversing: false };
   // The newest delegator wait's question and draft (main.ts passes the fact log): a re-ask of a settled one keeps its filing.
   const lastAsk = (task) => {
@@ -265,7 +265,7 @@ test("the Steward settles an agent's question: its task goes to role fleet-settl
   w.tick(MIN);
   assert.notEqual(w.row("t1").reason, "delegator_wait", "the Steward's answer ends the wait (the comment wakes its agent, wakes.ts)");
   // The Steward's own question never comes back to it: the chief of staff decides whether it is the owner's.
-  w.who.roles = ["fleet-settle"];
+  w.who.roles = ["kernel.fleet-settle"];
   assert.equal((await w.idle.wait({ agent: AGENT, key: "fleet-steward", task: "t1" }, { reason: "x", for: "owner", question: "Raise the spend cap?" })).to, "chief_of_staff");
   assert.deepEqual([w.asked.steward.length, w.asked.chief.length, w.asked.owner.length], [1, 1, 0]);
   assert.equal(w.asked.chief[0].title, "Decide for the owner: T1 (Kai)");
@@ -307,7 +307,7 @@ test("the owner hears a question directly only on a task they are talking to its
   w.add("task.commented", "task:t1", "t1", { kind: "owner" }, "account:o1");
   w.tick(MIN);
   w.who.conversing = false;
-  w.who.roles = ["fleet-admin"];
+  w.who.roles = ["kernel.fleet-admin"];
   assert.equal((await w.idle.wait({ agent: AGENT, key: "aiden", task: "t1" }, { reason: "x", for: "owner", question: "Raise the spend cap?" })).to, "owner");
   assert.deepEqual([w.asked.owner.length, w.asked.steward.length], [3, 0]);
 });
@@ -329,7 +329,7 @@ test("a delegator question goes to the open delegator, else the Fleet Steward (t
   w.tick(MIN);
   w.add("task.commented", "task:t1", "t1", { kind: "agent" }, "agent:aiden");
   w.tick(MIN);
-  w.who.roles = ["fleet-admin"];
+  w.who.roles = ["kernel.fleet-admin"];
   assert.equal((await w.idle.wait({ agent: AGENT, key: "aiden", task: "t1" }, ask)).to, "owner", "never back to itself");
   assert.equal(w.asked.owner.length, 1);
 });

@@ -19,7 +19,7 @@ const setup = (autonomy = "full", isolation = () => undefined) => {
   db.exec("CREATE TABLE job_untrusted (task TEXT PRIMARY KEY, at INTEGER NOT NULL)");
   db.exec("INSERT INTO task_filers VALUES ('t5', 'module:ship', 'ship:acme/widgets-product/9:1', 1)");
   const ins = db.prepare("INSERT INTO jobs VALUES (?, 'ag1', ?, 'running', ?)");
-  ins.run("j-session", "t1", JSON.stringify({ profile: "session", roles: ["session"] }));
+  ins.run("j-session", "t1", JSON.stringify({ profile: "session", roles: ["kernel.session"] }));
   ins.run("j-crew", "t2", JSON.stringify({ profile: "crew", roles: [] }));
   ins.run("j-check", "t3", JSON.stringify({ profile: "check", roles: [] }));
   ins.run("j-scoped", "t4", JSON.stringify({ profile: "crew", roles: [], scope: "acme.recipe" }));

@@ -53,10 +53,10 @@ test("the role template compiles as a local agent: its designed grants, its rout
 
 test("local modules: every manifest key outside the allowlist fails", () => {
   for (const k of ["prompts", "default_grants", "connections", "roles", "writes", "settings", "contributes", "jobcaps", "check_jobs", "services", "apps", "privileged", "isolation", "skills"]) {
-    assert.throws(() => compile(product, withAgents({ x: { manifest: { [k]: {} } } })), new RegExp(`local module x: ${k} isn't allowed`), k);
+    assert.throws(() => compile(product, withAgents({ x: { manifest: { [k]: {} } } })), new RegExp(`local module x: ${k} isn't allowed|module x: ${k}\\S* .*is the product's own`), k);
   }
   // Nor on one of its agents: roles, isolation, jobcaps, delegate_to and the like are new authority.
-  assert.throws(() => compile(product, withAgents({ x: { yaml: { roles: ["fleet-admin"] } } })), /x: a local agent may not have roles/);
+  assert.throws(() => compile(product, withAgents({ x: { yaml: { roles: ["kernel.fleet-admin"] } } })), /x: a local agent may not have roles/);
   for (const f of ["isolation", "jobcaps", "delegate_to", "engines", "trial_writes"]) assert.throws(() => compile(product, withAgents({ x: { yaml: { [f]: [] } } })), new RegExp(`agent x: unknown field ${f}`), f);
 });
 
@@ -154,7 +154,7 @@ test("event routines compile and the lints hold", () => {
 test("the Architect: high effort, only its own role, no fleet tools, reads every source; it changes the fleet only by delegating", () => {
   const a = compile(product, withAgents({}, ["slack", "github"])).paperclip.agents.architect;
   assert.deepEqual([a.model, a.reasoning_effort], [undefined, "high"]); // the provider's default model
-  assert.deepEqual(a.roles, ["architect", "repo-checkout"]);
+  assert.deepEqual(a.roles, ["kernel.architect", "kernel.repo-checkout"]);
   assert.deepEqual(a.enabled_tools.owner_channel, ["notify"]);
   assert.deepEqual(a.enabled_tools.apps, ["app_list", "app_status", "app_logs", "app_view", "web_view", "warehouse_query"]); // research reads only: no deploys, and the request and role reads would refuse it anyway
   assert.ok(a.enabled_tools.slack.includes("slack_read_thread") && !a.enabled_tools.slack.some((t) => /send|draft/.test(t)));
@@ -213,7 +213,7 @@ test("the Fleet Steward's grants: reads, its predecessors' writes and settling s
   assert.equal(a.web_search, "disabled");
   assert.ok(!a.enabled_tools.apps.includes("web_view"));
   // product-issues: the digest's live-fix check reads the product-bug issues' status (github_product_issue_status); filing is the Maintainer's.
-  assert.deepEqual(a.roles, ["fleet-read", "fleet-settle", "fleet-audit", "librarian", "routing-tuner", "product-issues"]);
+  assert.deepEqual(a.roles, ["kernel.fleet-read", "kernel.fleet-settle", "kernel.fleet-audit", "kernel.librarian", "kernel.routing-tuner", "product-issues"]);
   assert.deepEqual(a.delegate_to, ["engineer", "app-maintainer", "app-owners", "architect", "maintainer", "chief-of-staff"]);
   assert.ok(r.paperclip.agents.maintainer.enabled_tools.github.includes("github_product_issue"), "the Maintainer files product bugs");
 });

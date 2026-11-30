@@ -218,6 +218,6 @@ export const delegateIds = async (agents: Record<string, Delegator> | undefined,
     if (keys.has("app-owners")) for (const o of await appOwners()) keys.add(o);
     return all.filter(([, g]) => keys.has(g.key!) || (g.member_of !== undefined && keys.has(g.member_of))).map(([id]) => id);
   }
-  if (heldRoles(agents, agent).includes("fleet-admin")) return all.map(([id]) => id);
-  return all.filter(([id, g]) => g.profile === "engineer" || (me?.key !== undefined && g.reports_to === me.key) || heldRoles(agents, id).includes("fleet-admin")).map(([id]) => id);
+  if (heldRoles(agents, agent).includes("kernel.fleet-admin")) return all.map(([id]) => id);
+  return all.filter(([id, g]) => g.profile === "engineer" || (me?.key !== undefined && g.reports_to === me.key) || heldRoles(agents, id).includes("kernel.fleet-admin")).map(([id]) => id);
 };

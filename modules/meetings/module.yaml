@@ -1,8 +1,7 @@
 name: meetings
 description: "Nora (meeting notes): turns transcripts and Google Meet documents into notes in the Obsidian vault (ops-mcp) and the owner's action items into tasks."
 roles:
-  declares:
-    - { id: ops-key, description: "The agent ops-mcp acts as in Paperclip (the meetings agent, Nora, which runs the meeting scan)." }
+  requests: [ kernel.ops-key ]
 requires:
   - google
   - warehouse
@@ -31,7 +30,7 @@ agents:
       owner_channel: [ notify ]
       paperclip_tasks: [ task_current, task_get, task_comments, task_search, task_list, task_create, task_comment, task_finish, task_cancel, task_schedule ]
     # ops-key: ops-mcp acts as it in Paperclip.
-    roles: [ ops-key ]
+    roles: [ kernel.ops-key ]
 routines:
   meeting-scan:
     title: Meeting scan

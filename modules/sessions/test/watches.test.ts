@@ -10,7 +10,7 @@ const setup = () => {
   const tool = (name: string) => watchTools({ watches, kernel }).find((t) => t.name === name)!;
   return { kernel, watches, tool };
 };
-const t1 = { agent: "a1", roles: ["session"], task: "T1" }, t2 = { agent: "a1", roles: ["session"], task: "T2" };
+const t1 = { agent: "a1", roles: ["kernel.session"], task: "T1" }, t2 = { agent: "a1", roles: ["kernel.session"], task: "T2" };
 const arm = { connection: "github", kind: "pull_request.closed", resource: "Acme/Widgets", match: { number: 1, merged: true }, note: "PR 1 merged: merge #2" };
 
 test("arm, list, cancel are the caller task's", async () => {

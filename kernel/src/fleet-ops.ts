@@ -19,9 +19,9 @@ import { agentPaused } from "../sdk/src/agent-paused.ts";
 
 export const FLEET_OP = "kernel.fleet_op";
 /** The role that files it (cp.ts SETTLE). */
-const SETTLER = "fleet-settle";
+const SETTLER = "kernel.fleet-settle";
 /** Roles an agent pause never reaches: the chief of staff and the Steward itself. */
-const UNPAUSABLE = ["fleet-admin", SETTLER];
+const UNPAUSABLE = ["kernel.fleet-admin", SETTLER];
 const OPS = ["pause_routine", "resume_routine", "pause_agent", "resume_agent", "stop_run", "restart_service", "rollback"] as const;
 type Op = (typeof OPS)[number];
 const ARGS: Schema = {

@@ -136,7 +136,7 @@ export function createTeammates(d: TeammatesDeps) {
   /** Who builds a new teammate: the agent holding grants role `architect`, by its compiled name and face. */
   const builder = () => {
     const { compiled, grants } = d.sources();
-    const key = Object.values(grants?.agents ?? {}).find((g) => g.roles?.includes("architect"))?.key;
+    const key = Object.values(grants?.agents ?? {}).find((g) => g.roles?.includes("kernel.architect"))?.key;
     const a = key ? compiled?.agents?.[key] : undefined;
     if (!key || !a) return null;
     const t = (a as { teammate?: { face?: string | FaceKit | null } }).teammate;
