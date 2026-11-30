@@ -1,8 +1,8 @@
 // The change feed (modules/github/README.md, "The change feed"): the one timer-driven reader of GitHub.
 // Each watched repo (the managed repos, and every routine's and module's subscribed resources) is read with conditional requests
 // (a 304 is free), diffed against its saved snapshot, and what changed becomes typed events: saved to an outbox in the same atomic
-// write as the new snapshots (cache/feed.json), then sent to the kernel's event router (POST /v1/events) oldest first. A send the
-// kernel didn't answer stays in the outbox for the next pass; one it refused for good (4xx) is dropped and recorded.
+// write as the new snapshots (cache/feed.json), then sent to the kernel's event log (POST /v1/events, in batches) oldest first. What the
+// kernel didn't answer for stays in the outbox for the next pass; an event it refused (per event) is dropped and recorded as a loss.
 //
 // The same events reach this process's own consumers in-process (`hooks`: Flow's facts and the release
 // train), after they are saved.
@@ -18,6 +18,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
+import { sendEvents, type EventPost } from "./aidenhq-sdk/event-send.ts";
 import type { Kind } from "./flow.ts";
 
 type Json = any;
@@ -60,8 +61,10 @@ const bot = (login: string) => /\[bot\]$/i.test(login);
 
 export type FeedOptions = {
   gh: FeedGh; cacheDir: string;
-  /** The kernel with this module's token: GET /v1/events/sources, POST /v1/events. */
-  kernel: { call(method: string, path: string, body?: unknown): Promise<any>; raw(method: string, path: string, body?: unknown): Promise<{ status: number; json: any }> };
+  /** The kernel with this module's token: GET /v1/events/sources. */
+  kernel: { call(method: string, path: string, body?: unknown): Promise<any> };
+  /** The kernel's event calls (the shared sender, aidenhq-sdk/event-send.ts): POST /v1/events and the watched repos as the scope. */
+  events: { post: EventPost; scope(resources: string[] | "*"): Promise<void> };
   /** The repos the code host manages (always watched); empty while GitHub isn't connected. */
   managed: () => Promise<string[]>;
   /** Who an author is (flow.ts kindOf). */
@@ -347,20 +350,21 @@ export function createFeed(o: FeedOptions) {
   }
   const emitAlways = (out: { ev: FeedEvent; ctx: FeedContext }[], ev: FeedEvent) => void out.push({ ev, ctx: {} });
 
-  /** The outbox to the kernel, oldest first: accepted (or a repeated id) leaves it; no answer, 408, 5xx or 429 stops until the next send. */
+  /** The outbox to the kernel, oldest first, in batches: only what the kernel answered for leaves it (sent, or refused and reported); no answer, 429 or 5xx keeps the rest for the next send. */
   async function send() {
-    let moved = 0;
-    while (state.outbox.length) {
-      const { at: _at, ...ev } = state.outbox[0]!;
-      const r = await o.kernel.raw("POST", "/v1/events", { connection: "github", ...ev }).catch(() => ({ status: 0, json: {} }));
-      // No answer, a 408, a 5xx, a 429, or a 401/404 the kernel gives while it restarts mid-apply: tried again later.
-      if (r.status === 0 || r.status === 408 || r.status === 429 || r.status === 401 || r.status === 404 || r.status >= 500) break;
-      if (r.status >= 300) { loss(ev.resource, `the kernel refused ${ev.kind} ${ev.id} (${r.status})`); log("feed: the kernel refused an event, dropped", { id: ev.id, kind: ev.kind, status: r.status, why: String(r.json?.error?.message ?? "").slice(0, 200) }); }
-      else win(ev.resource).sent++;
-      state.outbox.shift();
-      moved++;
+    if (!state.outbox.length) return;
+    const held = state.outbox.map(({ at: _at, ...ev }) => ({ connection: "github", ...ev }));
+    const r = await sendEvents(o.events.post, held);
+    const byId = new Map(state.outbox.map((e) => [e.id, e]));
+    for (const x of r.refused) {
+      const ev = byId.get(x.id)!;
+      loss(ev.resource, `the kernel refused ${ev.kind} ${ev.id}: ${x.why}`);
+      log("feed: the kernel refused an event, dropped", { id: ev.id, kind: ev.kind, why: x.why.slice(0, 200) });
     }
-    if (moved) save();
+    for (const id of r.sent) { const ev = byId.get(id); if (ev) win(ev.resource).sent++; }
+    if (r.retryAfterMs !== undefined) timers.send = now() + Math.max(QUICK_MS, r.retryAfterMs);
+    const gone = new Set([...r.sent, ...r.refused.map((x) => x.id)]);
+    if (gone.size) { state.outbox = state.outbox.filter((e) => !gone.has(e.id)); save(); }
   }
 
   /** The watched set: the managed repos and every subscribed resource ("*": the managed ones), lower case. */
@@ -373,6 +377,8 @@ export function createFeed(o: FeedOptions) {
     } catch (e) { log("feed: the watched set couldn't be read; kept", { err: String((e as Error).message).slice(0, 200) }); return; }
     watched = [...new Set([...managed, ...wanted.filter((r) => r !== "*" && /^[\w.-]+\/[\w.-]+$/.test(r)).map((r) => r.toLowerCase())])];
     for (const r of Object.keys(state.repos)) if (!watched.includes(r)) delete state.repos[r];
+    // What the feed covers is the scope the owner approved for this source; stated again whenever it changes (a failure: next pass).
+    await o.events.scope(watched);
   }
 
   /** Each repo's window as one ingest_run: a loss fails it, else ok when any pass completed, else GitHub's last error. */

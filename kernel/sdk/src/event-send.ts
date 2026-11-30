@@ -53,3 +53,79 @@ export function fileStore<T = SourceEventLike>(path: string): { load(): T[]; sav
     save: (p) => { const tmp = `${path}.tmp`; writeFileSync(tmp, JSON.stringify(p)); renameSync(tmp, path); },
   };
 }
+
+/**
+ * One pass over a durable store: sends what it holds through `sendEvents` and removes exactly what the kernel answered for (sent,
+ * or refused: a refused event is handed to `onRefused` to be reported, never retried). Everything else stays for the next pass.
+ * `left` is what remains; `retryAfterMs` is the kernel's wait when it pushed back. The reload before the save keeps an event
+ * stored while the send was in flight.
+ */
+export async function flushEvents<T extends SourceEventLike>(
+  store: { load(): T[]; save(p: T[]): void }, post: EventPost, onRefused?: (r: { id: string; why: string }) => void,
+): Promise<{ sent: number; left: number; retryAfterMs?: number }> {
+  const held = store.load();
+  if (!held.length) return { sent: 0, left: 0 };
+  const r = await sendEvents(post, held);
+  const gone = new Set([...r.sent, ...r.refused.map((x) => x.id)]);
+  let left = held.length;
+  if (gone.size) {
+    const rest = store.load().filter((e) => !gone.has(e.id));
+    store.save(rest);
+    left = rest.length;
+  }
+  for (const x of r.refused) onRefused?.(x);
+  return { sent: r.sent.length, left, ...(r.retryAfterMs !== undefined ? { retryAfterMs: r.retryAfterMs } : {}) };
+}
+
+/**
+ * Runs `flush` until `stop`: straight on while it is making progress, a growing wait (1 s to 1 min, or the kernel's Retry-After
+ * when longer) while a pass sent nothing and left events behind, `idleMs` (or the next `kick`) when the store is empty.
+ */
+export function drainLoop(flush: () => Promise<{ sent: number; left: number; retryAfterMs?: number }>, o: { idleMs?: number; log?: (msg: string, f?: Record<string, unknown>) => void } = {}) {
+  let stopped = false, wake: (() => void) | undefined, timer: ReturnType<typeof setTimeout> | undefined, backoff = 1000;
+  const wait = (ms: number) => new Promise<void>((resolve) => {
+    wake = () => { clearTimeout(timer); wake = undefined; resolve(); };
+    timer = setTimeout(wake, ms);
+    timer.unref?.();
+  });
+  void (async () => {
+    while (!stopped) {
+      try {
+        const r = await flush();
+        if (r.left > 0 && r.sent === 0) { await wait(Math.max(backoff, r.retryAfterMs ?? 0)); backoff = Math.min(backoff * 2, 60_000); continue; }
+        backoff = 1000;
+        if (r.left === 0) await wait(o.idleMs ?? 2000);
+      } catch (e) {
+        o.log?.("event drain failed; retrying", { err: String((e as Error)?.message ?? e).slice(0, 200) });
+        await wait(backoff);
+        backoff = Math.min(backoff * 2, 60_000);
+      }
+    }
+  })();
+  return { kick: () => wake?.(), stop: () => { stopped = true; wake?.(); } };
+}
+
+/**
+ * The kernel's two event calls with a module's own token: `post` (POST /v1/events, for `sendEvents`) and `scope` (PUT
+ * /v1/events/scope: the resources the owner approved for `connection`, or "*"). `scope` sends only a change since the last
+ * one the kernel accepted; any non-200 leaves it unsent, so the caller's next pass states it again.
+ */
+export function kernelEvents(url: string, token: string, connection: string, fetcher: typeof fetch = fetch) {
+  const base = url.replace(/\/$/, "");
+  const call = (method: string, path: string, body: unknown) =>
+    fetcher(`${base}${path}`, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
+  let stated = "";
+  return {
+    post: (async (body) => {
+      const r = await call("POST", "/v1/events", body);
+      const wait = r.headers.get("retry-after");
+      return { status: r.status, json: await r.json().catch(() => undefined), ...(wait !== null && Number.isFinite(Number(wait)) ? { retryAfterS: Number(wait) } : {}) };
+    }) as EventPost,
+    async scope(resources: string[] | "*"): Promise<void> {
+      const key = JSON.stringify(resources === "*" ? resources : [...resources].sort());
+      if (key === stated) return;
+      const r = await call("PUT", "/v1/events/scope", { connection, resources }).catch(() => undefined);
+      if (r?.status === 200) stated = key;
+    },
+  };
+}
