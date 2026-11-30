@@ -14,7 +14,7 @@
 // `rebuilt`, which the CLI leaves for the board's module page (rebuilt.json beside the generations mirror).
 // Builds run one at a time. Every failure throws one `local image: …` line.
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { contextHash, dockerfilePins, localInput, localTag, type LocalBuild, type LocalBuilds } from "../../scripts/compiler/services.ts";
@@ -103,8 +103,13 @@ export function appBuildOf(b: Record<string, unknown>, apps: { name?: string; mo
   const context = posix.normalize(String(b.context ?? ""));
   if (context.startsWith("..") || posix.isAbsolute(context) || !(context === app.path || context.startsWith(`${app.path}/`))) bad(`${app.name}: a build context is a folder of its own path ${app.path}`);
   if ((b.dockerfile ?? "Dockerfile") !== "Dockerfile") bad(`${app.name}: an instance app's build uses its context's Dockerfile`);
-  const service = `app-${app.name}-${String(b.service ?? "")}`.toLowerCase();
-  if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(service)) bad(`${app.name}: service ${String(b.service).slice(0, 64)} isn't a plain name`);
+  // A Compose service name ([a-zA-Z0-9._-]) as an image key: lower-cased, other characters as `-`, and a short hash of the
+  // name whenever that changed it, so `api_worker` and `api-worker` never share a tag.
+  const name = String(b.service ?? "");
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name)) bad(`${app.name}: service ${name.slice(0, 64)} isn't a Compose service name`);
+  const plain = name.toLowerCase().replace(/[^a-z0-9-]/g, "-");
+  const service = `app-${app.name}-${plain}${plain === name ? "" : `-${createHash("sha256").update(name).digest("hex").slice(0, 8)}`}`;
+  if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(service)) bad(`${app.name}: service ${name} makes too long an image name`);
   return { module: String(app.module), service, context, commit: b.commit as string };
 }
 

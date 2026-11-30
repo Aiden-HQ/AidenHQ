@@ -270,6 +270,9 @@ const recipeSchedule = (def: Obj) => { const sc = (Object.values<Obj>(def.routin
 /** An agent's profile (kernel/src/admission.ts PROFILES): which tools, writes and computer its kernel jobs get. */
 const JOB_PROFILES = ["crew", "engineer", "check", "session"];
 
+/** An agent's fields compile derives (teams: expandTeams; instance rules), never taken from a module's manifest. */
+const COMPILED_AGENT_FIELDS = ["member_of", "team", "repos", "handbook_line", "instructions", "instructions_extra", "module", "tier"];
+
 /** The prefix of a webhook routine's signing secret files (`<prefix>_url`, `<prefix>_secret`): its module and routine key. */
 export const webhookSecrets = (module: string, routine: string) => `${module}_${routine}_webhook`.replace(/-/g, "_");
 
@@ -935,8 +938,12 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
 
   // Settings: the kernel's and the modules' defaults, then the instance; required ones must end up set.
   const declaredSettings: [string, Obj][] = [["the kernel", KERNEL_SETTINGS], ...enabled.map((n): [string, Obj] => [n, all.get(n)!.def.settings ?? {}])];
+  const rank = (who: string) => (who === "the kernel" ? 0 : all.get(who)?.tier === "official" ? 1 : 2);
   const settings: Obj = {};
-  for (const [, defs] of declaredSettings) for (const [k, d] of Object.entries(defs)) if (d && "default" in d) settings[k] = d.default;
+  // A setting's default is its first declarer's: the kernel's, then the product's modules', then the others'. A module that
+  // declares a setting again (to read it) never replaces its default, a spend limit's or a gate's included.
+  const first = [...declaredSettings].sort(([a], [b]) => rank(a) - rank(b));
+  for (const [, defs] of first) for (const [k, d] of Object.entries(defs)) if (d && "default" in d && !(k in settings)) settings[k] = d.default;
   Object.assign(settings, instance.settings ?? {});
   spendGone(instance);
   removedSettings(instance, declaredSettings);
@@ -1163,6 +1170,10 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       // A local agent's rules are its own AGENTS.md: instance rules (agents/<key>.md) are for another module's agent.
       if (tier === "local" && existsSync(extra)) fail(`${key} is a local agent: its rules are its own AGENTS.md`);
       if (a?.budget != null) fail(`agent ${key}: budget ${SPEND_GONE}`);
+      // Team membership and the rest of what compile derives from the instance (expandTeams, an instance's rules) are never
+      // a manifest's to claim: a member holds its team record's roles at admission.
+      const derived = Object.keys(a ?? {}).filter((f) => COMPILED_AGENT_FIELDS.includes(f));
+      if (derived.length) fail(`agent ${key}: ${derived.join(", ")} ${derived.length === 1 ? "is" : "are"} compiled from instance.yaml, never set in module.yaml`);
       for (const f of ["name", "description"]) if (a?.[f] == null || a[f] === "") fail(`agent ${key}: ${f} is required`);
       if (a.max_parallel != null && !(Number.isInteger(a.max_parallel) && a.max_parallel >= 1 && a.max_parallel <= 10)) fail(`agent ${key}: max_parallel must be 1 to 10`);
       if (a.teammate !== undefined) teammateOf(a.teammate, `agent ${key}`);

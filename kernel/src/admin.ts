@@ -36,7 +36,7 @@ type Deps = {
     sessionOf: (req: IncomingMessage) => Promise<AdminSession | null>; step: (req: IncomingMessage, sub: string, body: Record<string, unknown>) => Promise<Step>; secret: string;
     mintUiCode: (who: AdminSession, module: string, origin: string, state: string) => string;
     mintDoorCode?: (who: AdminSession, origin: string, state: string) => string;
-    setupOpen: (token: string) => boolean; claimSetup: (token: string, input: { email: string; name: string; password: string }) => Promise<{ id: string }>;
+    hasAdmin: () => boolean; claimSettled: () => Promise<void>; setupOpen: (token: string) => boolean; claimSetup: (token: string, input: { email: string; name: string; password: string }) => Promise<{ id: string }>;
     oauth: (req: IncomingMessage, res: ServerResponse, sub: string, search?: string) => Promise<void>; mcpClientName: (clientId: string) => string;
   };
   /** First-run setup's vault side: the owner email settings fix, the recovery key shown once, and secret writes. */
@@ -290,7 +290,9 @@ export function createAdmin(d: Deps) {
     if (!via) return modelDoc(`${blurb}${msg}${x.signedIn() ? `<p class="muted">Already signed in to ${esc(x.label)}; signing in again replaces it. <a href="${esc(welcome())}">Continue</a></p>` : ""}<div class="pick"><div class="card"><h2>Connect your account</h2>${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="begin">${swIn}<button class="b">Connect ${esc(x.label)}</button>`, s)}</div></div>${back}`, s);
     const way = PASTE[via.paste ?? ""];
     // A pasted code's sign-in opens in a new tab so this page keeps its code field; a key's flow returns here, so it stays.
-    const blank = via.paste === "code" ? ` target="_blank" rel="noopener"` : "";
+    // Any sign-in that ends in a paste (a code, or the address the browser lands on) opens in a new tab, so this page and its
+    // paste field stay; a key's flow redirects back here itself.
+    const blank = via.paste === "code" || via.paste === "address" ? ` target="_blank" rel="noopener"` : "";
     const connect = via.url ? `<div class="card"><h2>Connect your account</h2><p class="muted">${via.paste === "key" ? `Sign in to ${esc(x.label)} (or make an account) and approve; you come straight back here.` : `Open the sign-in page, sign in, then come back here.`}</p><a class="b" href="${esc(via.url)}"${blank}>Connect ${esc(x.label)}</a></div>` : "";
     const cap = m.billing(id) === "metered" && m.dayCap() ? `<p class="muted">The key's own limit applies; AidenHQ also stops at $${m.dayCap()}/day (change it in Settings).</p>` : "";
     const paste = way ? `<div class="card"><h2>${esc(way.h)}</h2><p class="muted">${esc(way.help)}</p>${form("/setup/model", `<input type="hidden" name="provider" value="${esc(id)}"><input type="hidden" name="action" value="finish">${swIn}<label>${esc(way.label)}<input name="paste" type="${way.type}" autocomplete="off" maxlength="2000" required></label>${priv}<button class="b">Save</button>`, s)}${cap}</div>` : "";
@@ -366,7 +368,16 @@ export function createAdmin(d: Deps) {
           const fr = d.firstRun;
           const f = req.method === "POST" ? await body(req) : url.searchParams;
           const token = f.get("token") ?? "";
-          if (!fr || !/^[\w-]{43}$/.test(token) || !d.accounts.setupOpen(token)) throw new Refusal(410, "This setup link was used or has expired. While no admin exists, sudo ops/setup.sh --unattended on the server prints a new one.");
+          if (!fr || !/^[\w-]{43}$/.test(token) || !d.accounts.setupOpen(token)) {
+            // A second submit of the form (a double-click), a refresh or the back button: once the account another request is
+            // making exists, the owner carries on where setup is (/auth/enrol: sign-in, the authenticator or past it).
+            await d.accounts.claimSettled();
+            if (d.accounts.hasAdmin()) {
+              log("setup link used again after the account exists", { method: req.method });
+              return redirect(res, "/auth/enrol");
+            }
+            throw new Refusal(410, "This setup link has expired. For a new one, run this on the server as the service user, in the AidenHQ checkout (~/aidenhq by default): sudo OWNER_EMAIL=<your email> ops/setup.sh --unattended --link");
+          }
           if (req.method === "GET") return send(res, 200, setupPage(token, fr));
           const email = (f.get("email") ?? "").trim(), name = (f.get("name") ?? "").trim(), password = f.get("password") ?? "";
           const bad =

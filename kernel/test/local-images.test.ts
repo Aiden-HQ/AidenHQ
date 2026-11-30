@@ -179,6 +179,10 @@ test("a local module's app: only its own folder at its pin is built, in a box, u
   const apps = [{ name: "echo-ui", module: "echo", source: "instance", path: "modules/echo", pin: f.commit }, { name: "warehouse", module: "warehouse", path: "modules/warehouse/apps/warehouse", pin: "0".repeat(40) }];
   const req = { app: "echo-ui", service: "web", context: "modules/echo/service", dockerfile: "Dockerfile", commit: f.commit };
   const below = (commit: string) => commit === "e".repeat(40); // a commit below the pin (an earlier healthy deploy)
+  // A Compose name the image alphabet doesn't take keeps a distinct key: api_worker and api-worker never share a tag.
+  const [under, hyphen] = [appBuildOf({ ...req, service: "api_worker" }, apps, below).service, appBuildOf({ ...req, service: "api-worker" }, apps, below).service];
+  assert.match(under, /^app-echo-ui-api-worker-[0-9a-f]{8}$/);
+  assert.equal(hyphen, "app-echo-ui-api-worker");
   assert.deepEqual(appBuildOf(req, apps, below), { module: "echo", service: "app-echo-ui-web", context: "modules/echo/service", commit: f.commit });
   assert.equal(appBuildOf({ ...req, commit: "e".repeat(40) }, apps, below).commit, "e".repeat(40), "a rollback below the pin builds");
   for (const [over, re] of [[{ app: "warehouse" }, /isn't a local module's app/], [{ commit: "f".repeat(40) }, /only at its pin .* or a commit below it/], [{ context: "modules/other" }, /a folder of its own path/], [{ context: "modules/echo/../../etc" }, /a folder of its own path/], [{ dockerfile: "Evil" }, /its context's Dockerfile/]] as const)

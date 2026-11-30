@@ -65,6 +65,11 @@ export const SAME_COMMIT = "same-commit redeploy";
 /** Why a same-commit redeploy (redeploy) withholds the app's routes until it is recorded healthy. */
 export const ANONYMOUS_PENDING = "redeploying for the apps node's sign-in: its anonymous setting is unverified";
 
+/** A local module's app service the build box couldn't build: the deploy records it as the commit's build_failed. */
+class BuildFailed extends Error {
+  constructor(readonly sha: string, message: string) { super(message); }
+}
+
 export function createEngine(d: Deps) {
   const now = d.now ?? Date.now;
   /** The health wait's failure text, with the probe's recorded class when there is one: the class names what failed. */
@@ -144,7 +149,9 @@ export function createEngine(d: Deps) {
         if (app.host !== "local") throw new Error(`${app.name}: an instance app with a build runs on this host only (host: local)`);
         // The context as the instance tree names it: the kernel builds only this app's own folder, at its pin.
         if (!d.buildLocalImage) throw new Error(`${app.name}: ${n} builds from the instance repo, and this service has no build box to build it in`);
-        svc.image = await d.buildLocalImage({ app: app.name, service: n, context: relative(co.dir, String(svc.build.context)), dockerfile: String(svc.build.dockerfile ?? "Dockerfile"), commit: co.sha });
+        // A build that fails is the commit's failed build (build_failed, counted toward the auto-deploy retry limit), not a
+        // prepare error: nothing has started, and what runs keeps running.
+        svc.image = await d.buildLocalImage({ app: app.name, service: n, context: relative(co.dir, String(svc.build.context)), dockerfile: String(svc.build.dockerfile ?? "Dockerfile"), commit: co.sha }).catch((e: Error) => { throw new BuildFailed(co.sha, `${n}: ${String(e.message)}`); });
         svc.pull_policy = "never";
         delete svc.build;
       }
@@ -266,8 +273,13 @@ export function createEngine(d: Deps) {
    * prepare + up + health. A failed `up` (a build or host error) resolves `ok: false` with `built: false`; prepare errors
    * propagate (nothing changed).
    */
-  async function apply(app: App, sha?: string): Promise<{ sha: string; images: string[]; declared: Declared; ok: boolean; err?: string; built: boolean }> {
-    const p = await prepare(app, sha);
+  async function apply(app: App, sha?: string): Promise<{ sha: string; images: string[]; declared: Declared; ok: boolean; err?: string; built: boolean; untouched?: true }> {
+    const p = await prepare(app, sha).catch((e) => {
+      if (e instanceof BuildFailed) return { sha: e.sha, images: [], declared: {}, failed: e.message.slice(0, 300) };
+      throw e;
+    });
+    // Nothing started: what runs is untouched (no rollback, no stop).
+    if ("failed" in p) return { sha: p.sha, images: p.images, declared: p.declared, ok: false, err: p.failed, built: false, untouched: true };
     try {
       await up(app);
     } catch (e) {
@@ -283,6 +295,12 @@ export function createEngine(d: Deps) {
     return exclusive(app, async () => {
       const prev = usableGood(d.store.goodDeploys(app.name));
       const next = await apply(app, o.sha);
+      // A build the box failed before anything started: recorded as the commit's build_failed, the running app left as it is.
+      if (next.untouched) {
+        const r: Result = { sha: next.sha, status: "build_failed", images: next.images };
+        await record(app, r, o.by, `${next.err ?? "the build failed"}; nothing was started, the running revision is unchanged`);
+        return r;
+      }
       // Healthy is not enough: the light checks (a page that renders styled, an agent API that answers) must pass too. A
       // deploy that ran but wasn't healthy carries the health finding too, so its caller sees the class, not only the status.
       const checks = next.built ? await verify(app, next.ok, next.declared) : undefined;
@@ -364,6 +382,11 @@ export function createEngine(d: Deps) {
       const prev = rollbackTarget(good);
       if (!prev) throw new Error(`no previous good deploy of ${app.name} to roll back to`);
       const back = await apply(app, prev.sha);
+      if (back.untouched) {
+        const r: Result = { sha: back.sha, status: "build_failed", images: back.images };
+        await record(app, r, o.by, `rollback could not build: ${back.err ?? ""}; nothing was started, the running revision is unchanged`);
+        return r;
+      }
       // A failed `up` may have replaced only some containers: stop it all, as the deploy path does.
       if (!back.built) {
         const left = await halt(app);

@@ -223,3 +223,61 @@ describe("note frontmatter", () => {
     expect(frontmatter).toContain('end_at: "2026-11-28T23:15:00.000Z"');
   });
 });
+
+describe("Drive documents survive attempt exhaustion", () => {
+  /** A Drive document with no calendar event, so three scans leave it `unmatched` and out of attempts. */
+  function exhausted(env: ReturnType<typeof makeEnv>) {
+    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_lost", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", content: "notes" }) as { source_id: string };
+    return reg.source_id;
+  }
+
+  it("keeps an unmatched Drive document in the scan's work after its attempts run out, until it is published", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+    const sourceId = exhausted(env);
+    for (let scan = 1; scan <= 3; scan++) {
+      const listed = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+      expect(listed.work.map((w) => w.source_id)).toContain(sourceId);
+      const m = (await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] }, source_text: "notes" })) as { status: string };
+      expect(m.status).toBe("unmatched");
+      env.now.ms += 60_000;
+    }
+    // Attempts are used up, but the row is still actionable: the Drive sweep only reads the cursor window, so a row it
+    // dropped here would never be seen again.
+    const fourth = (await env.app.meetings.scan()) as { work: { source_id: string; status: string }[] };
+    expect(fourth.work).toContainEqual(expect.objectContaining({ source_id: sourceId, status: "unmatched" }));
+  });
+
+  it("keeps an exhausted Drive row past the 25-row work cut that older actionable rows fill", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+    const sourceId = exhausted(env);
+    for (let scan = 0; scan < 3; scan++) await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] }, source_text: "notes" });
+    // 25 older actionable local transcripts would otherwise take every slot in `work`.
+    for (let i = 0; i < 25; i++) writeAt(join(env.transcripts, `2026-10-04_10${String(i).padStart(2, "0")}.md`), `[Them] call ${i}\n`, "2026-10-04T10:00:00+02:00");
+    const listed = (await env.app.meetings.scan()) as { work: { source_id: string; source_type: string }[] };
+    expect(listed.work).toContainEqual(expect.objectContaining({ source_id: sourceId, source_type: "google_drive" }));
+  });
+
+  it("lists an exhausted Drive row even when more than 100 older actionable rows fill the list's cap", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+    const sourceId = exhausted(env);
+    for (let scan = 0; scan < 3; scan++) await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] }, source_text: "notes" });
+    // 101 older actionable rows would fill `listByStatus`'s LIMIT 100 before the Drive row is reached.
+    const insert = env.app.db.prepare(
+      `INSERT INTO sources (id, source_type, external_id, content_hash, size, revision, first_seen_at, status, attempts, metadata_json)
+       VALUES (?, 'manual', ?, 'hash', 1, 1, ?, 'pending', 0, '{}')`,
+    );
+    for (let i = 0; i < 101; i++) insert.run(`src_old_${i}`, `old_${i}`, `2026-10-01T00:00:${String(i % 60).padStart(2, "0")}.000Z`);
+    const listed = (await env.app.meetings.scan()) as { work: { source_id: string; source_type: string }[] };
+    expect(listed.work).toContainEqual(expect.objectContaining({ source_id: sourceId, source_type: "google_drive" }));
+  });
+
+  it("carries the document's Google account so a secondary-account meeting is matched on its own calendar", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_side", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", account: "me@side.io", content: "notes" }) as { source_id: string };
+    const [item] = ((await env.app.meetings.scan()) as { work: { source_id: string; drive_account?: string }[] }).work;
+    expect(item).toEqual(expect.objectContaining({ source_id: reg.source_id, drive_account: "me@side.io" }));
+  });
+});

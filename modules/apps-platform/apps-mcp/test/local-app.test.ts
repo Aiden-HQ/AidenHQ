@@ -47,9 +47,25 @@ it("without the build box the deploy is refused before anything starts", async (
 it("the kernel client sends the build and takes only a build-box tag back", async () => {
   const { kernelBuilder } = await import("../src/local-build.js");
   const sent: any[] = [];
-  const ok = kernelBuilder("http://k", "key", (async (url: string, init: any) => (sent.push([url, JSON.parse(init.body)]), new Response(JSON.stringify({ image: "aidenhq-local/app-echo-ui-web:0123456789abcdef" })))) as any);
+  const ok = kernelBuilder("http://k", "key", async (url, _key, body) => (sent.push([url, JSON.parse(body)]), { status: 200, text: JSON.stringify({ image: "aidenhq-local/app-echo-ui-web:0123456789abcdef" }) }));
   expect(await ok({ app: "echo-ui", service: "web", context: "modules/echo/ui", dockerfile: "Dockerfile", commit: SHA })).toBe("aidenhq-local/app-echo-ui-web:0123456789abcdef");
   expect(sent[0][0]).toBe("http://k/v1/builds/app");
-  const bad = kernelBuilder("http://k", "key", (async () => new Response(JSON.stringify({ image: "evil/app:latest" }))) as any);
+  const bad = kernelBuilder("http://k", "key", async () => ({ status: 200, text: JSON.stringify({ image: "evil/app:latest" }) }));
   await expect(bad({ app: "echo-ui", service: "web", context: "modules/echo/ui", dockerfile: "Dockerfile", commit: SHA })).rejects.toThrow(/no build-box image/);
+});
+
+it("a build the box fails is the commit's build_failed (counted by the auto-deploy limit); nothing starts", async () => {
+  const { e, calls } = engine(async () => { throw new Error("the build failed: RUN make"); });
+  expect(await e.deploy(app, { by: "t" })).toMatchObject({ sha: SHA, status: "build_failed" });
+  expect(calls.some((c) => c.includes("up"))).toBe(false);
+});
+
+it("a build the box fails after a healthy deploy leaves that deploy running: no rollback, no stop", async () => {
+  let broken = false;
+  const { e, calls } = engine(async () => { if (broken) throw new Error("the build failed: RUN make"); return "aidenhq-local/app-echo-ui-web:0123456789abcdef"; });
+  expect((await e.deploy(app, { by: "t" })).status).toBe("healthy");
+  broken = true;
+  calls.length = 0;
+  expect(await e.deploy(app, { by: "t" })).toMatchObject({ status: "build_failed" });
+  expect(calls.some((c) => c.includes("up") || c.includes("down"))).toBe(false);
 });

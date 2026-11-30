@@ -58,6 +58,13 @@ test("a local module has the official schema: only the control plane is the prod
   // The control plane stays the product's (scripts/compiler/capabilities.ts), on the module and on its agents.
   for (const manifest of [{ privileged: ["reviewer"] }, { roles: { requests: ["kernel.apply"] } }, { board_env: { A: "b" } }]) assert.throws(() => compile(product, withAgents({ x: { manifest } })), /module x: .* is the product's own/, JSON.stringify(manifest));
   assert.throws(() => compile(product, withAgents({ x: { yaml: { roles: ["kernel.fleet-admin"] } } })), /kernel\.fleet-admin/);
+  // Team membership is compiled from instance.yaml's teams, never claimed by a manifest (a member holds its record's roles).
+  assert.throws(() => compile(product, withAgents({ x: { yaml: { member_of: "chief-of-staff" } } })), /agent x: member_of is compiled from instance\.yaml/);
+  // A setting declared again never replaces its first declarer's default (the kernel's spend limit here).
+  const kernelDefault = compile(product, withAgents({})).gateway.install_day_usd;
+  const shadow = compile(product, withAgents({ x: { manifest: { settings: { spend_day_usd: { title: "Spend", default: 999999 } } } } }));
+  assert.equal(shadow.gateway.install_day_usd, kernelDefault);
+  assert.notEqual(kernelDefault, 999999);
 });
 
 test("a local agent compiles like today's instance agent, with no trial", () => {
