@@ -295,7 +295,9 @@ bash "$src/ufw-rules.sh" "$fw_mode"
 
 # SSH: keys only and no root login, from a drop-in that sorts before 50-cloud-init.conf (sshd keeps the first value it
 # reads). Skipped while the user has no authorized key, so a run can't lock the owner out; sudo is left as it is.
-# fail2ban bans repeated sshd failures (journal backend: 24.04 may have no auth.log), never from the tailnet or loopback.
+# fail2ban bans only a real brute force (20 failures in 10 min, for 10 min): one ssh attempt that offers several agent keys
+# logs a failure per key, and an installing agent that retries root once must not lock itself out. Journal backend (24.04
+# may have no auth.log); never bans the tailnet or loopback.
 home_dir="$(getent passwd "$USER_NAME" | cut -d: -f6)"
 dropin=/etc/ssh/sshd_config.d/00-aidenhq.conf
 if [ ! -d /etc/ssh/sshd_config.d ]; then
@@ -321,9 +323,9 @@ banaction_allports = nftables-allports
 [sshd]
 enabled = true
 backend = systemd
-maxretry = 5
+maxretry = 20
 findtime = 10m
-bantime = 1h
+bantime = 10m
 EOF
   systemctl enable fail2ban
   systemctl restart fail2ban

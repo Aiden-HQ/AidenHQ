@@ -132,7 +132,7 @@ Everything else is Tailscale-only. `ops/vm/setup.sh` (step 3.2) sets up the publ
 - **SSH: keys only.** A drop-in, `/etc/ssh/sshd_config.d/00-aidenhq.conf`, sets `PasswordAuthentication no`,
   `KbdInteractiveAuthentication no` and `PermitRootLogin no`. Setup skips it with a warning while `<you>` has no
   authorized key, so it can't lock you out.
-- **fail2ban on sshd.** It bans repeated failures for an hour, and never bans the tailnet or loopback.
+- **fail2ban on sshd.** It bans an address for 10 minutes after 20 failures in 10 minutes, and never bans the tailnet or loopback.
 
 Paperclip (3100) and the board (3121, 3122, 3129) publish on `127.0.0.1` by default; the kernel binds 3120 there. **Never publish on `0.0.0.0`
 here:** a LAN-style `compose.override.yaml` or `BOARD_LAN_BIND=0.0.0.0` from the old host must change (step 6). The
