@@ -285,7 +285,9 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
   // widened subscription is the reviewer's; dropping one hands out nothing.
   if (head.subscribes != null && !eq(b.subscribes, head.subscribes)) review("changes what it reads of the event log (subscribes: connection, resource, kind and the other selector keys)");
   // The tools its own code calls on other connections (calls:, an agent-like grant for the module's token).
-  if (head.calls != null && !eq(b.calls, head.calls)) review("changes the tools its code calls on other connections (calls:)");
+  // A tool it gains is standing authority for its code, as an agent's new grant is: the owner's; dropping one hands out nothing.
+  const calls = (x: Dict) => Object.entries(map(x.calls)).flatMap(([c, t]) => list(t).map((tool) => `${c.replace(/\?$/, "")}.${tool}`));
+  for (const t of calls(head).filter((t) => !calls(b).includes(t))) owner(`grants its code the tool ${id(t)} (calls:)`);
   // Its summon contract (summon:, kernel/src/summon.ts): where the kernel reads a summoned conversation and posts teammates'
   // replies as the owner. The authority is the kernel.attest-owner role; a new or changed contract is the reviewer's.
   if (head.summon != null && !eq(b.summon, head.summon)) review("changes its summon contract (summon: where summoned teammates read and reply as the owner)");

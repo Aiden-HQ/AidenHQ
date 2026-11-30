@@ -79,8 +79,9 @@ export function openStore(path: string) {
 
     marker: (conv: string): Marker | undefined => q("SELECT * FROM markers WHERE conv = ?").get(conv) as Marker | undefined,
     markersOf: (task: string): Marker[] => q("SELECT * FROM markers WHERE task = ?").all(task) as Marker[],
+    /** The conversation's task. The same task again (a note decided on it) keeps who asked and when it was filed. */
     putMarker: (m: { conv: string; task: string; key?: string | null; author?: string | null; account?: string | null; name?: string | null }, at: number) =>
-      void q("INSERT INTO markers (conv, task, at, key, author, open, account, name) VALUES (?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT (conv) DO UPDATE SET task = excluded.task, at = excluded.at, key = COALESCE(excluded.key, markers.key), author = COALESCE(excluded.author, markers.author), account = COALESCE(excluded.account, markers.account), name = COALESCE(excluded.name, markers.name), open = 1")
+      void q("INSERT INTO markers (conv, task, at, key, author, open, account, name) VALUES (?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT (conv) DO UPDATE SET task = excluded.task, at = CASE WHEN markers.task = excluded.task THEN markers.at ELSE excluded.at END, key = CASE WHEN markers.task = excluded.task THEN COALESCE(markers.key, excluded.key) ELSE excluded.key END, author = CASE WHEN markers.task = excluded.task THEN COALESCE(markers.author, excluded.author) ELSE excluded.author END, account = COALESCE(excluded.account, markers.account), name = CASE WHEN markers.task = excluded.task THEN COALESCE(markers.name, excluded.name) ELSE excluded.name END, open = 1")
         .run(m.conv, m.task, at, m.key ?? null, m.author ?? null, m.account ?? null, m.name ?? null),
     closeTask: (task: string) => void q("UPDATE markers SET open = 0 WHERE task = ?").run(task),
 

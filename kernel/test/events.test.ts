@@ -266,3 +266,20 @@ test("legacy tables stop activation loudly", async () => {
     assert.equal(await status(() => events.ingest("slack", { events: [ev("e1")] })), 503, "sources keep their items");
   } finally { events.close(); await store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("a replay is its code readers' only, and a reader declared after an apply starts before the next batch", async () => {
+  const r = await rig();
+  try {
+    await r.post("slack", ev("old", { replay: "run-1" }));
+    await r.events.wake();
+    assert.equal(r.runs.length, 0, "a live routine is never fired by a look-back's replay");
+    const first = await r.events.log("watcher", "slack");
+    assert.deepEqual((await r.events.log("watcher", "slack", 0)).events.map((e) => e.id), ["old"], "the code reader that asked reads it");
+    assert.equal(first.events.length, 0);
+    // A subscription the apply just added: its reader exists before the next batch, so that batch is its to read.
+    r.subs.late = { slack: { connection: "slack", resource: "*" } };
+    await r.post("slack", ev("seed"));
+    const late = await r.events.log("late", "slack");
+    assert.deepEqual((await r.events.log("late", "slack", late.next)).events.map((e) => e.id), ["seed"]);
+  } finally { await r.done(); }
+});

@@ -13,6 +13,7 @@
 //
 // Gmail may no longer hold the saved History id (404, a long outage): the feed reads the mailbox's current History id first, re-lists
 // the mail since it last saved, posts what the listing finds, records the gap, and only then adopts the new id.
+import { createHash } from "node:crypto";
 import { GoogleAuthError } from "./google.js";
 import { agentQuery, automated, category, ccOnly } from "./inbox.js";
 import { parseItip } from "./itip.js";
@@ -42,6 +43,9 @@ type Deps = {
   post: (events: FeedEvent[]) => Promise<void>;
   /** States the resources the feed covers (every connected account, and each agent address it reads as `<account>:<address>`). */
   scope?: (resources: string[]) => Promise<boolean>;
+  /** Where the retired inbox feed (gmail_inbox_new) had read this mailbox to, when it had: the first poll lists from there, so
+   *  mail between its last read and the first History poll still reaches Intake. */
+  legacyInbox?: (account: string) => number | undefined;
   /** Records a gap: mail the feed may have missed (a failed src_meta.ingest_run named gmail_feed). */
   gap: (account: string, why: string) => Promise<void>;
   link: (thread: string, account: string) => string;
@@ -169,6 +173,10 @@ export class MailFeed {
       if (i.at === "message") {
         const m = messages.get(i.ref.id);
         if (m) events.push(...(await this.eventsFor(account, ws, m, { agents: true, mine, unknown })));
+        // Delivered already labelled `Aiden` (a Gmail filter): the label is a change too, so Intake files it as it does a label added later.
+        const known = await this.labelsOf(account, ws);
+        const aiden = new Set((m?.labelIds ?? []).filter((l) => known.get(l)?.user && known.get(l)!.name.toLowerCase() === "aiden"));
+        if (m && aiden.size) { const e = await this.labelChange(account, ws, "new", { id: m.id, threadId: m.threadId, labelIds: m.labelIds }, aiden, new Set()); if (e) events.push(e); }
       } else {
         const e = await this.labelChange(account, ws, i.record, i.ref, i.added, i.removed);
         if (e) events.push(e);
@@ -188,8 +196,13 @@ export class MailFeed {
         events.push({ connection: "google_workspace", resource: account, id: `${account}:${t}:label:seed`, object: `${account}:${t}`, kind: "label_change", labels: [aiden[1].name], bot: false, url: this.o.link(t, account), thread: t, data: { added: [aiden[1].name], removed: [] } });
     }
     const since = mine.map((a) => this.o.state.legacyCursor(a.address)).filter((x): x is number => x !== undefined);
-    if (since.length) events.push(...(await this.listed(account, ws, Math.min(...since) - OVERLAP_MS, { agents: true, mine, unknown }, ` ${agentQuery(mine.map((a) => a.address))}`)).events);
-    await this.commit(account, events, profile.historyId, now);
+    const inbox = this.o.legacyInbox?.(account);
+    // The whole mailbox since the earlier of the retired inbox feed's last read and the agent addresses' (the inbox feed skipped
+    // agent mail); with no inbox cursor, only the agent addresses' catch-up. A listing cut at its limit is a gap, recorded.
+    const from = inbox !== undefined ? Math.min(inbox, ...since) - OVERLAP_MS : since.length ? Math.min(...since) - OVERLAP_MS : undefined;
+    const r = from === undefined ? undefined : await this.listed(account, ws, from, { agents: true, mine, unknown }, inbox !== undefined ? "" : ` ${agentQuery(mine.map((a) => a.address))}`);
+    if (r) events.push(...r.events);
+    await this.commit(account, events, profile.historyId, now, r && !r.complete ? () => this.o.gap(account, `The first Gmail poll of ${account} listed the mail since ${isoAt(from!)} only in part: older mail in that window was not read`) : undefined);
   }
 
   /** Gmail no longer holds the saved History id: current id first, then the listing, then the gap, then the new id. */
@@ -330,7 +343,9 @@ export class MailFeed {
     const t = parseItip(ics.slice(0, ICS_MAX));
     if (!t || t.uid.length > 200) return undefined;
     return { method: t.method, uid: t.uid, ...(t.recurrence_id ? { recurrence_id: t.recurrence_id } : {}), attendee: t.attendee.slice(0, 200), ...(t.response ? { response: t.response } : {}),
-      ...(t.start ? { proposed_start: t.start } : {}), ...(t.end ? { proposed_end: t.end } : {}), sender_is_attendee: sender === t.attendee };
+      ...(t.start ? { proposed_start: t.start } : {}), ...(t.end ? { proposed_end: t.end } : {}), sender_is_attendee: sender === t.attendee,
+      // A short, marker-safe key for this proposal on this occurrence (uids carry `@` and can be long): one task per proposal.
+      key: createHash("sha256").update(`${t.uid}\0${t.recurrence_id ?? ""}\0${t.start ?? ""}`).digest("hex").slice(0, 24) };
   }
 }
 

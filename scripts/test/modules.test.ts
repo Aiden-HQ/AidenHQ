@@ -252,6 +252,9 @@ test("an optional point contribution (\"<owner>.<point>?\") is dropped while its
   assert.deepEqual(compile(dir, finst(["ruler", "helper"])).points.ruler.rules, [{ kind: "calendar_reply", action: "leave", module: "helper" }]);
   writeFileSync(join(dir, "modules/helper/module.yaml"), "name: helper\ndescription: helper\ncontributes:\n  \"ruler.rules?\":\n    - { kind: calendar_reply, action: reply }\n");
   assert.throws(() => compile(dir, finst(["ruler", "helper"])), /module helper: contributes.ruler.rules\[0\]/);
+  // The points compile wires into authority (the warehouse's writers, the board's pages) take requires:, never the optional key.
+  writeFileSync(join(dir, "modules/helper/module.yaml"), "name: helper\ndescription: helper\ncontributes:\n  \"warehouse.sources?\":\n    - { schema: src_helper, writer: sync }\n");
+  assert.throws(() => compile(dir, finst(["helper"])), /contributes to warehouse.sources as optional/);
 });
 test("legacy lists stay closed: links, root secrets and host variables may only shrink", () => {
   const was = {

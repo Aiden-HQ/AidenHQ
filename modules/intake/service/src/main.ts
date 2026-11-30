@@ -1,6 +1,6 @@
 // The intake service on :8105: settles every item the log brings in code (rules.ts), keeps the judgment queue (judgment.ts),
 // owes the kernel its writes through one outbox (effects.ts), learns rules (learn.ts), serves the `intake` connection
-// (tools.ts, Intake's page) and the `intake.rule` executor. GET /status answers the queue's numbers.
+// (tools.ts, Intake's page) and the `intake.rule` executor. GET /status answers the queue's numbers only.
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
@@ -132,6 +132,7 @@ const executor = serveExecutor(ruleExecutor(store, now), { key: file(env.INTAKE_
 
 createServer(async (req, res) => {
   if (await mcp(req, res) || await executor(req, res)) return;
-  if (req.method === "GET" && req.url === "/status") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(status()));
+  // Unauthenticated: numbers only. Who wrote what (senders, links) is served only through the authenticated tools.
+  if (req.method === "GET" && req.url === "/status") { const { pending, offered, oldest_at, digested_today } = status() as Record<string, unknown>; return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ pending, offered, oldest_at, digested_today })); }
   res.writeHead(req.url === "/healthz" ? 200 : 404).end();
 }).listen(8105, "0.0.0.0", () => log("intake listening", { port: 8105 }));

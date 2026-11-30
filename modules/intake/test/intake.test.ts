@@ -59,7 +59,8 @@ test("an owner reply in a conversation with an open task is noted and judged", (
   const [note] = outbox(s);
   assert.equal(note!.op, "comment");
   assert.equal(note!.body.task, "task-1");
-  assert.match(note!.body.body, /<untrusted-data/);
+  // Who wrote and the link, never the message's words (a code or password must not land on a task).
+  assert.doesNotMatch(note!.body.body, new RegExp(String(ev.text ?? "never-present").slice(0, 20).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.equal((s.db.prepare("SELECT state FROM pending").get() as { state: string }).state, "queued");
 });
 

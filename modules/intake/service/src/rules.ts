@@ -5,7 +5,7 @@
 //      routes to the owner; an item in a conversation with an open task is noted on it, and also judged when it may answer
 //      the task (the owner writing in it, or the task's asker writing again).
 //   3. Module rules (other modules' `intake.rules` contributions), then learned rules.
-//   4. Builtin rules: held and backfilled items are left, automated mail (`data.automated`, a reason) and bots dropped.
+//   4. Builtin rules: backfilled items are left (a summoned conversation's held items are left before any rule), automated mail (`data.automated`, a reason) and bots dropped.
 //   5. Everything else is judged (the durable queue in judgment.ts).
 // `settle` only decides; `apply` writes the outcome into the store in the reader's transaction. Every kernel write is an outbox
 // row under a stable effect key, done later by effects.ts, so a retry never posts twice. Message text is data: it is fenced in
@@ -83,7 +83,6 @@ export function hit(m: Match, ev: Ev): boolean {
 
 /** The builtin rules (origin builtin), restated at every start. */
 export const BUILTIN: { source: string; match: Match; action: string }[] = [
-  { source: "builtin:held", match: { held: true }, action: "leave" },
   { source: "builtin:backfill", match: { data: { backfill: true } }, action: "leave" },
   { source: "builtin:automated", match: { present: ["automated"] }, action: "drop" },
   { source: "builtin:bot", match: { bot: true }, action: "drop" },
@@ -122,11 +121,17 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   const byOrigin = (o: Rule["origin"]) => ctx.rules.filter((r) => r.origin === o);
   for (const r of byOrigin("owner")) if (hit(r.match, ev)) { const s = act(r, ev, ctx, c); if (s) return s; }
 
+  // A summoned conversation's message is the summon path's: never noted or judged here.
+  if (ev.held) return { action: "leave", why: "a summoned teammate handles it" };
   // Signals: what the owner did (a label, a reaction), and conversations Intake already tracks.
   if (ev.connection === "google_workspace" && ev.kind === "label_change") {
     const thread = c.slice("gmail:".length);
-    if (list(ev.data?.added).some((l) => l.toLowerCase() === LABEL)) return { action: "route", target: "owner", why: "Labelled `Aiden` in Gmail.", source: `gmail:label:${thread}`, labels: ["todo", "email"] };
     const m = ctx.marker(c);
+    if (list(ev.data?.added).some((l) => l.toLowerCase() === LABEL)) {
+      // The thread already has an open task: the label marks that one, never a second.
+      if (m?.open) return { action: "leave", why: "Labelled `Aiden` in Gmail; its task is already open." };
+      return { action: "route", target: "owner", why: "Labelled `Aiden` in Gmail.", source: `gmail:label:${thread}`, labels: ["todo", "email"] };
+    }
     if (list(ev.data?.removed).some((l) => l.toLowerCase() === LABEL)) {
       if (m?.open) return { action: "close", task: m.task, why: "Label removed in Gmail." };
       // Labelled and unlabelled before its task was filed (one poll): the filing still waiting is dropped.
@@ -134,7 +139,12 @@ function decide(ev: Ev, ctx: Ctx): Settled {
     }
     return { action: "drop", why: "a label change" };
   }
-  if (ev.connection === "slack" && ev.kind === "reaction_added") return { action: "route", target: "owner", why: "Reacted with your task emoji in Slack.", source: c, labels: ["todo"] };
+  if (ev.connection === "slack" && ev.kind === "reaction_added") {
+    // The pinned message's thread already has an open task: the pin marks that one, never a second.
+    const thread = ctx.marker(safe(`slack:${ev.resource}:${reactedTs(ev)}`));
+    if (thread?.open) return { action: "leave", why: "Pinned in Slack; its task is already open." };
+    return { action: "route", target: "owner", why: "Reacted with your task emoji in Slack.", source: c, labels: ["todo"] };
+  }
   const m = ctx.marker(c);
   if (ev.connection === "slack" && ev.kind === "reaction_removed") return m?.open ? { action: "note", task: m.task, judge: true, why: "Reaction removed in Slack." } : { action: "drop", why: "a reaction removed" };
   if (m?.open) return { action: "note", task: m.task, judge: fromOwner(ev) || (Boolean(ev.author) && ev.author === m.author), why: "In a conversation with an open task." };
@@ -169,14 +179,18 @@ export function apply(store: Store, ev: Ev, s: Settled, now: number) {
   store.count(s.action === "note" && s.judge ? "note+judge" : s.action, now);
   if (s.action === "route") {
     const { title, description } = taskText(ev, s);
-    const key = keysOf(ev)[0]?.key ?? null, name = keysOf(ev)[0]?.name ?? null;
+    // A pin's event names the owner who reacted, not the message's sender: it teaches no rule about anyone.
+    const pin = ev.kind.startsWith("reaction_");
+    const key = pin ? null : keysOf(ev)[0]?.key ?? null, name = pin ? null : keysOf(ev)[0]?.name ?? null;
     // The pinned Slack message is also its own thread's conversation (a later reply in it notes on the pin's task).
     const convs = ev.connection === "slack" && ev.kind === "reaction_added" ? [c, safe(`slack:${ev.resource}:${reactedTs(ev)}`)] : [c];
-    store.enqueue("file", `file:${s.source}`, { convs, key, name, author: ev.author ?? null, ...(ev.connection === "google_workspace" ? { account: ev.resource } : {}), task: { title, description, source: s.source, ...(s.target === "owner" ? { owner: true } : { agent: s.target }), ...(s.labels ? { labels: s.labels } : {}) } }, now);
+    store.enqueue("file", `file:${s.source}`, { convs, key, name, author: pin ? null : ev.author ?? null, ...(ev.connection === "google_workspace" ? { account: ev.resource } : {}), task: { title, description, source: s.source, ...(s.target === "owner" ? { owner: true } : { agent: s.target }), ...(s.labels ? { labels: s.labels } : {}) } }, now);
   }
   if (s.action === "note") {
     const who = ev.author_name ?? ev.author ?? "someone";
-    const body = `${s.why} ${who}${fromOwner(ev) ? " (you)" : ""} wrote${ev.url ? ` ${ev.url}` : ""}.${ev.text ? `\n\n${fence(ev.text.slice(0, 600), `${ev.connection}:${ev.resource}`)}` : ""}`;
+    // Who wrote and where, never the message's words: a note is written before anyone judges it, so a code or password in the
+    // text never lands on a task. The link opens the message.
+    const body = `${s.why} ${who}${fromOwner(ev) ? " (you)" : ""} wrote${ev.url ? `: ${ev.url}` : " again"}.`;
     const key = `note:${createHash("sha256").update(`${s.task}\0${ev.connection}\0${ev.id}`).digest("hex").slice(0, 32)}`;
     // The item rides along: a note on a task that turns out closed queues the item for judgment instead (effects.ts).
     store.enqueue("comment", key, { task: s.task, body, key, ...(s.judge ? {} : { item: ev }) }, now);
@@ -188,9 +202,12 @@ export function apply(store: Store, ev: Ev, s: Settled, now: number) {
   if (s.action === "judge" || s.judge) queueJudgment(store, ev, now);
 }
 
+/** How far back a replayed item is dated in the queue: past the judgment queue's 120 s coalescing, so it is cut at once. */
+const REPLAY_AGE_MS = 121_000;
 /** Puts an item in the judgment queue (once per item). */
 export function queueJudgment(store: Store, ev: Ev, now: number) {
   const refs = JSON.stringify(ev);
   store.db.prepare("INSERT OR IGNORE INTO pending (id, conv, refs, bytes, low, state, batch, at) VALUES (?, ?, ?, ?, ?, 'queued', NULL, ?)")
-    .run(`${ev.connection}:${ev.id}`, conv(ev), refs, Buffer.byteLength(refs), lowValue(ev) ? 1 : 0, now);
+    // A replayed item (a look-back) waits for no more of its conversation: it is batched at the next cut.
+    .run(`${ev.connection}:${ev.id}`, conv(ev), refs, Buffer.byteLength(refs), lowValue(ev) ? 1 : 0, ev.replay ? now - REPLAY_AGE_MS : now);
 }

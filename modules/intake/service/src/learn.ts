@@ -108,7 +108,9 @@ export function ruleExecutor(store: Store, now: () => number): Executor {
     async execute(rec: ExecuteRequest): Promise<{ ok: boolean; text: string }> {
       const a = check(rec.args);
       const t = now();
-      if (!(rec.review?.decision === "approve" && rec.review.code !== "fail_open")) {
+      // A finished AI approval, or the owner's own approval (a card at autonomy below full): never a fail-open one.
+      const review = (rec as ExecuteRequest & { review?: { decision: string; code: string | null } }).review;
+      if (!((review?.decision === "approve" && review.code !== "fail_open") || review?.decision === "owner")) {
         store.db.prepare("UPDATE proposals SET state = 'dropped', after = ? WHERE key = ?").run(t, a.key);
         return { ok: false, text: "No finished review: the rule is not activated, and is proposed again after the next decisions." };
       }

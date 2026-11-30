@@ -340,13 +340,22 @@ export class MultiWorkspace {
     return this.firstThat(account, (w) => w.getEvent(id));
   }
 
-  /** One occurrence by iCalUID and original start (Workspace.findOccurrence): on `account`, else on the first account that holds the event. */
+  /**
+   * One occurrence by iCalUID and original start (Workspace.findOccurrence): on `account`, else on every account, preferring the
+   * copy the owner organises (a meeting run from a second account and attended from the first is found on the organiser's side).
+   */
   async findOccurrence(icalUid: string, originalStart: string | undefined, account?: string): Promise<(OccurrenceFound & { account: string }) | { none: true }> {
+    let first: (OccurrenceFound & { account: string }) | undefined, failed: unknown;
     for (const [name] of this.order(account)) {
-      const r = (await this.in(name, (w) => w.findOccurrence(icalUid, originalStart))) as OccurrenceFound | { none: true };
-      if (!("none" in r)) return { ...r, account: name };
+      // An account that can't be read now never loses a match another account gave; with no match at all, its error stands.
+      let r: OccurrenceFound | { none: true };
+      try { r = (await this.in(name, (w) => w.findOccurrence(icalUid, originalStart))) as OccurrenceFound | { none: true }; } catch (e) { failed ??= e; continue; }
+      if ("none" in r) continue;
+      if (r.organizer_self) return { ...r, account: name };
+      first ??= { ...r, account: name };
     }
-    return { none: true };
+    if (!first && failed) throw failed;
+    return first ?? { none: true };
   }
 
   /**

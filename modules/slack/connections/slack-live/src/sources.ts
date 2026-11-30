@@ -638,7 +638,10 @@ export async function reconcileSince(relay: (team: string) => Api, ws: Workspace
         if (Date.now() - started >= budgetMs) { complete = false; break; }
         try {
           const threads = new Set<string>();
+          // The budget holds inside a conversation too: a page past it stops the replay, which then says it is incomplete.
+          const over = () => { if (Date.now() - started < budgetMs) return false; complete = false; return true; };
           for await (const m of pages(api, "conversations.history", { channel: id, oldest }, "messages")) {
+            if (over()) break;
             await send(id, type, m);
             if (m.reply_count && Number(m.latest_reply) > Number(oldest)) threads.add(m.ts);
           }
@@ -646,7 +649,8 @@ export async function reconcileSince(relay: (team: string) => Api, ws: Workspace
           for (const ts of (await o.active?.(w.team_id, id, since)) ?? []) threads.add(ts);
           for (const ts of threads) {
             try {
-              for await (const m of pages(api, "conversations.replies", { channel: id, ts, oldest }, "messages")) if (m.ts !== ts) await send(id, type, m);
+              if (over()) break;
+              for await (const m of pages(api, "conversations.replies", { channel: id, ts, oldest }, "messages")) { if (over()) break; if (m.ts !== ts) await send(id, type, m); }
             } catch (err) {
               if (!GONE_THREAD.test(String((err as Error)?.message ?? err))) throw err;
             }

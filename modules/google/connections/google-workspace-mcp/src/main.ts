@@ -114,14 +114,20 @@ if (!fixturesDir && moduleToken()) {
   const outbox = fileStore<FeedEvent>(join(dirname(credsPath), "event-outbox.json"));
   const drain = drainLoop(() => flushEvents(outbox, kernelLog.post, (r) => log.warn({ id: r.id, why: r.why.slice(0, 200) }, "the kernel's log refused a Gmail event; dropped")), { log: (m, f) => log.warn(f ?? {}, m) });
   const post = async (events: FeedEvent[]) => {
-    const held = outbox.load(), ids = new Set(held.map((x) => x.id));
-    const add = events.filter((e) => !ids.has(e.id));
+    // A live event and a look-back's replay of it are two rows (the kernel keeps both: the replay under its run).
+    const key = (e: FeedEvent) => `${e.id}\0${e.replay ?? ""}`;
+    const held = outbox.load(), ids = new Set(held.map(key));
+    const add = events.filter((e) => !ids.has(key(e)));
     if (add.length) outbox.save([...held, ...add]);
     drain.kick();
   };
   // A gap is a failed ingest_run: the Fleet Steward reads those.
   const gap = async (account: string, why: string) => { log.warn({ account, why }, "mail feed gap"); await sources?.run("gmail_feed", account, async () => { throw new Error(why); }).catch(() => undefined); };
-  feed = new MailFeed({ mail: () => multi, addresses: agentAddresses, state: reachState, identities, post, scope: (resources) => kernelLog.scope(resources), gap, link: gmailLink, log });
+  // The retired inbox feed's cursors ({ agent: { account: ms } }), read once: a mailbox's first poll lists from the latest.
+  const retired = join(dirname(credsPath), "inbox-cursors.json");
+  const inboxCursors = existsSync(retired) ? (JSON.parse(readFileSync(retired, "utf8")) as Record<string, Record<string, number>>) : {};
+  const legacyInbox = (account: string) => { const ms = Object.values(inboxCursors).map((c) => c[account]).filter((x): x is number => typeof x === "number"); return ms.length ? Math.max(...ms) : undefined; };
+  feed = new MailFeed({ mail: () => multi, addresses: agentAddresses, state: reachState, identities, post, scope: (resources) => kernelLog.scope(resources), legacyInbox, gap, link: gmailLink, log });
   feed.start();
   log.info({ addresses: agentAddresses.map((a) => a.address) }, "mail feed on");
 } else log.warn("the mail feed is off (no module token, or fixture mode)");

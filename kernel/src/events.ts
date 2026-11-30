@@ -196,7 +196,7 @@ export function createEvents(o: {
     if (st?.status !== "active" || st.assignee !== agent) throw new EventsError(403, "this routine is paused or no longer assigned to this agent");
   }
   // Live routines: the first append after a quiet spell arms one wake at a fixed deadline, so a burst lands in one run.
-  let armed: ReturnType<typeof setTimeout> | undefined, waking = false, sweeping = false, closed = false;
+  let armed: ReturnType<typeof setTimeout> | undefined, waking = false, sweeping = false, closed = false, synced = "";
   const spent = new Map<string, { bytes: number; rows: number }>();
 
   async function dispatch(r: Reader, g: RangeRow): Promise<void> {
@@ -272,6 +272,10 @@ export function createEvents(o: {
      */
     async ingest(module: string, body: unknown): Promise<IngestAnswer> {
       if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
+      // A reader declared since the last batch (an apply added a subscription or routine) gets its row, at the tail, before this
+      // batch is appended: so a source's first events after the apply (a mailbox's label seeds) are never behind its start.
+      const decl = JSON.stringify([modSubs(), routines()]);
+      if (decl !== synced) { await api.sync(); synced = decl; }
       const list = (body as { events?: unknown } | null)?.events;
       if (!Array.isArray(list)) throw new EventsError(422, "the body is { events: [...] }");
       if (list.length > BATCH_EVENTS || Buffer.byteLength(JSON.stringify(list)) > BATCH_BYTES) throw new EventsError(422, `a batch holds at most ${BATCH_EVENTS} events and ${BATCH_BYTES} bytes`);
