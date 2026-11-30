@@ -1,14 +1,15 @@
 // Agent email addresses (agent-reach spec): an address that lands in the owner's Gmail and that the owner can send as (a Workspace
-// alias or group, or a plus-address) becomes an agent's own. This file holds the parts the poller and the summon calls share:
-// the durable state, the address book and identity check, the send ledger (provenance for every agent send), and the poller that
-// turns mail to or cc an address into kernel events (`to_agent`, `entry`). summon.ts is the kernel's context/prepare/reply/react.
+// alias or group, or a plus-address) becomes an agent's own. This file holds the parts the mail feed and the summon calls share: the
+// durable state, the address book and identity check, the send ledger (provenance for every agent send), and `toEvent`, which turns
+// mail to or cc an address into the kernel event for its agent (`to_agent`, `entry`). mailfeed.ts reads each mailbox and decides
+// which events a message becomes; summon.ts is the kernel's context/prepare/reply/react.
 //
-// One consumer per message: agentQuery() (inbox.ts) classifies "an agent's mail" for the poller and for the inbox feed alike, so
-// Intake never sees it. With no address configured nothing here runs and the feed and gmail_send behave as before.
+// One consumer per message: a message to an agent's address is that agent's reach event only, so Intake never sees it. With no
+// address configured nothing here runs and gmail_send behaves as before.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { GoogleApiError, GoogleAuthError } from "./google.js";
-import { agentQuery, automated, category, MAX_LOOKBACK_MS, SEND_HEADER } from "./inbox.js";
+import { automated, category, SEND_HEADER } from "./inbox.js";
 import { header, messageText, type GmailMessage, type Workspace } from "./workspace.js";
 
 export type Address = { agent: string; address: string };
@@ -30,28 +31,39 @@ export function parseAddresses(json: string | undefined): Address[] {
 // ------------------------------------------------------------------------------------------------ durable state
 
 type Send = { at: number; account: string; token: string; state: "pending" | "sent"; message_id?: string; thread_id?: string };
-type Data = { cursors: Record<string, number>; starts: Record<string, number>; seen: Record<string, number>; sends: Record<string, Send> };
+type Data = { cursors: Record<string, number>; history: Record<string, { id: string; at: number }>; starts: Record<string, number>; seen: Record<string, number>; sends: Record<string, Send> };
 const SEEN_KEEP_MS = 14 * 86_400_000, SENDS_KEEP_MS = 30 * 86_400_000;
 
-/** The poller's cursors, the message ids it has handed to the kernel and the send ledger: one small JSON file in the service's
- *  state dir, written whole and renamed into place. Without a file it lives in memory (tests). */
+/** The mail feed's checkpoint per account (its Gmail History id and when it was saved), when each agent address was first covered, the
+ *  ids of events the feed has handed to the kernel, and the send ledger: one small JSON file in the service's state dir, written
+ *  whole and renamed into place. Without a file it lives in memory (tests). `batch` writes once for everything set inside it. */
 export class ReachState {
-  private d: Data = { cursors: {}, starts: {}, seen: {}, sends: {} };
+  private d: Data = { cursors: {}, history: {}, starts: {}, seen: {}, sends: {} };
+  private depth = 0;
+  private dirty = false;
   constructor(private readonly file?: string, now = Date.now()) {
     if (file && existsSync(file)) {
-      try { this.d = { cursors: {}, starts: {}, seen: {}, sends: {}, ...(JSON.parse(readFileSync(file, "utf8")) as Partial<Data>) }; } catch { /* unreadable: start clean, the cursors restart at now */ }
+      try { this.d = { cursors: {}, history: {}, starts: {}, seen: {}, sends: {}, ...(JSON.parse(readFileSync(file, "utf8")) as Partial<Data>) }; } catch { /* unreadable: start clean, every mailbox starts at its current History id */ }
     }
     for (const [k, at] of Object.entries(this.d.seen)) if (at < now - SEEN_KEEP_MS) delete this.d.seen[k];
     for (const [k, s] of Object.entries(this.d.sends)) if (s.at < now - SENDS_KEEP_MS) delete this.d.sends[k];
   }
   private save() {
+    if (this.depth) { this.dirty = true; return; }
     if (!this.file) return;
     writeFileSync(`${this.file}.tmp`, JSON.stringify(this.d));
     renameSync(`${this.file}.tmp`, this.file);
   }
-  cursor(address: string): number | undefined { return this.d.cursors[address]; }
-  setCursor(address: string, ms: number) { this.d.cursors[address] = ms; this.save(); }
-  /** When an address was first scanned: mail from before it is never handed to the agent. */
+  batch<T>(fn: () => T): T {
+    this.depth++;
+    try { return fn(); } finally { if (--this.depth === 0 && this.dirty) { this.dirty = false; this.save(); } }
+  }
+  /** Where the agent-address poller before the mail feed had got to for an address (ms): read once, to catch up from there. */
+  legacyCursor(address: string): number | undefined { return this.d.cursors[address]; }
+  /** An account's saved Gmail History id and when it was saved. */
+  history(account: string): { id: string; at: number } | undefined { return this.d.history[account]; }
+  setHistory(account: string, id: string, at: number) { this.d.history[account] = { id, at }; this.save(); }
+  /** When an address was first covered: mail from before it is never handed to the agent. */
   start(address: string): number | undefined { return this.d.starts[address]; }
   setStart(address: string, ms: number) { this.d.starts[address] = ms; this.save(); }
   seen(id: string): boolean { return id in this.d.seen; }
@@ -65,7 +77,6 @@ export class ReachState {
 
 // ------------------------------------------------------------------------------------------------ identities
 
-export type Claim = { address: string; from: number };
 export type Sender = { email: string; name?: string; primary: boolean; verified: boolean };
 /** Each account's send-as list (`users.settings.sendAs`), kept 5 minutes. */
 export class Identities {
@@ -88,16 +99,6 @@ export class Identities {
     const base = list.find((s) => s.primary), m = /^([^+@]+)\+[^@]+@(.+)$/.exec(a);
     if (base && m && `${m[1]}@${m[2]}` === base.email) return { ok: true, ...(base.name ? { name: base.name } : {}) };
     return { ok: false };
-  }
-  /** The addresses of `addresses` that `account` is the mailbox of (see owner), each with when the poller switched it on: the only mail the
-   *  inbox feed leaves alone is that address's mail since then (older mail, and an address not yet scanned, stays in the feed). */
-  async assigned(accounts: string[], addresses: readonly string[], account: string, started: (address: string) => number | undefined): Promise<Claim[]> {
-    const mine: Claim[] = [];
-    for (const address of addresses) {
-      const from = started(address);
-      if (from !== undefined && (await this.owner(accounts, address))?.account === account) mine.push({ address, from });
-    }
-    return mine;
   }
   /** The first account (the primary first) that may send as `address`. */
   async owner(accounts: string[], address: string): Promise<{ account: string; name?: string } | undefined> {
@@ -261,79 +262,5 @@ export function toEvent(m: GmailMessage, account: string, a: Address, link: (thr
   };
 }
 
-// ------------------------------------------------------------------------------------------------ poller
-
+/** The connected mailboxes: the primary account, every account, and one account's workspace. */
 export interface Mailboxes { primary: string; accounts(): string[]; workspace(account: string): Workspace | undefined }
-const PER_SCAN = 50, OVERLAP_S = 120, LIST_MAX = 5000;
-
-/**
- * Every 60 s, per configured address: the account that may send as it, one Gmail search for new mail to or cc it (the owner's own
- * sent mail included), each message oldest first as an event handed to `post`. The cursor moves, and the message is remembered,
- * only after `post` returned, which is when the event is in the module's durable outbox (main.ts), so a failed post is retried on
- * the next scan. After each scan `scope` is told the resources (`<account>:<address>`) the poller covers.
- */
-export class Poller {
-  private timer?: ReturnType<typeof setInterval>;
-  private running = false;
-  constructor(private readonly o: {
-    mail: () => Mailboxes | undefined; addresses: Address[]; state: ReachState; identities: Identities;
-    post: (e: ReachEvent) => Promise<void>; scope?: (resources: string[]) => Promise<void>; link: (thread: string, account: string) => string;
-    log: { warn: (o: object, msg: string) => void; info: (o: object, msg: string) => void }; now?: () => number;
-  }) {}
-
-  start(everyMs = 60_000) {
-    this.timer = setInterval(() => void this.scan(), everyMs);
-    this.timer.unref();
-    void this.scan();
-  }
-  stop() { if (this.timer) clearInterval(this.timer); }
-
-  async scan(): Promise<void> {
-    if (this.running) return;
-    this.running = true;
-    try {
-      const covered = new Set<string>();
-      for (const a of this.o.addresses) {
-        try { const r = await this.one(a); if (r) covered.add(r); } catch (err) { this.o.log.warn({ address: a.address, err: String((err as Error).message).slice(0, 200) }, "agent address scan failed; retried next scan"); }
-      }
-      if (covered.size) await this.o.scope?.([...covered]);
-    } finally { this.running = false; }
-  }
-
-  /** Scans one address; answers its resource when an account can send as it (that is the poller's coverage). */
-  private async one(a: Address): Promise<string | undefined> {
-    const mail = this.o.mail(), now = (this.o.now ?? Date.now)();
-    if (!mail) return;
-    const accounts = [mail.primary, ...mail.accounts().filter((x) => x !== mail.primary)];
-    const own = await this.o.identities.owner(accounts, a.address);
-    const ws = own && mail.workspace(own.account);
-    if (!own || !ws) { this.o.log.warn({ address: a.address }, "no connected Google account can send as this agent address (not a verified send-as alias); skipped"); return; }
-    const resource = resourceOf(own.account, a.address);
-    // A new address starts now: enabling it never replays old mail to the agent.
-    let cursor = this.o.state.cursor(a.address);
-    if (cursor === undefined) { cursor = now; this.o.state.setCursor(a.address, now); this.o.state.setStart(a.address, now); }
-    const from = this.o.state.start(a.address) ?? 0;
-    const start = Math.max(cursor, now - MAX_LOOKBACK_MS);
-    // The whole window (Gmail lists newest first; a partial list would let the cursor pass mail never listed): past the cap, nothing is done.
-    const listed = await ws.gmailIds(`${agentQuery([a.address])} after:${Math.floor(start / 1000) - OVERLAP_S}`, LIST_MAX, LIST_MAX / 500, 500);
-    if (!listed.complete) { this.o.log.warn({ address: a.address }, "too much mail to this agent address to list in one go; skipped until the window shrinks"); return resource; }
-    const ids = listed.ids.reverse();
-    let done = 0;
-    for (const id of ids) {
-      const key = eventId(own.account, id, a.address);
-      if (this.o.state.seen(key)) continue;
-      if (done >= PER_SCAN) break;
-      const m = await ws.gmailMessage(id, "full");
-      if (!m) { this.o.state.markSeen(key, now); continue; }
-      const e = toEvent(m, own.account, a, this.o.link, (t) => this.o.state.ours(t));
-      const at = Number(m.internalDate ?? now);
-      if (e === "draft") continue; // a draft's id is the sent message's later: not remembered
-      if (at < from) { this.o.state.markSeen(key, now); continue; } // from before the address was switched on
-      done++;
-      if (typeof e === "object") await this.o.post(e);
-      this.o.state.markSeen(key, now);
-      if (at > (this.o.state.cursor(a.address) ?? 0)) this.o.state.setCursor(a.address, at);
-    }
-    return resource;
-  }
-}
