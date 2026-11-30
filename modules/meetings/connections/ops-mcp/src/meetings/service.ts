@@ -195,18 +195,28 @@ export class MeetingService {
       drive_file_id: md.drive?.file_id,
       drive_account: md.drive?.account,
       user_name: this.cfg.self.names.at(-1),
-      next_step: this.nextStep(s, decision),
+      next_step: this.nextStep(s, decision, md),
     };
   }
 
-  private nextStep(s: SourceRow, d: DecisionRow | undefined): string {
+  /** A Drive row registered before account support: its match would run on the primary calendar, not its own. */
+  private needsDriveAccount(s: SourceRow, md: SourceMetadata): boolean {
+    return s.source_type === "google_drive" && !md.drive?.account;
+  }
+
+  private nextStep(s: SourceRow, d: DecisionRow | undefined, md: SourceMetadata): string {
+    // The Drive sweep only re-reads the cursor window, so a legacy row never gets its account from a
+    // re-registration on its own: name the read that supplies it before the row is matched again.
+    const accountStep = this.needsDriveAccount(s, md)
+      ? "read the document with drive_read_file (drive_file_id) to learn its account, call source_register_drive_document with that account, then "
+      : "";
     switch (s.status) {
       case "pending":
       case "unmatched":
-        return "fetch calendar events in calendar_window, then call meeting_match";
+        return `${accountStep}fetch calendar events in calendar_window, then call meeting_match`;
       case "matched":
       case "failed":
-        if (d?.status !== "matched") return "call meeting_match";
+        if (d?.status !== "matched") return `${accountStep}call meeting_match`;
         return s.source_type === "local_transcript"
           ? "read the source with source_read, then call meeting_publish with the extraction"
           : "read the document with drive_read_file (drive_file_id), then call meeting_publish with the extraction";
@@ -299,7 +309,9 @@ export class MeetingService {
         ...(input.mime_type !== undefined ? { mime_type: input.mime_type } : {}),
         ...(input.web_link !== undefined ? { web_link: input.web_link } : {}),
         ...(input.version !== undefined ? { version: input.version } : {}),
-        ...(input.account !== undefined ? { account: input.account } : {}),
+        // A file visible in two connected accounts is registered once per sweep; keep the account that
+        // found it first and only fill a missing one, so a later match never uses another's calendar.
+        ...(input.account !== undefined && md.drive?.account === undefined ? { account: input.account } : {}),
       };
       const driveChanged =
         drive.file_id !== md.drive?.file_id ||

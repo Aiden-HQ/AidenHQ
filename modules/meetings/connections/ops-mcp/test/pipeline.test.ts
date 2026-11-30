@@ -307,6 +307,39 @@ describe("Drive documents survive attempt exhaustion", () => {
     expect(after).toBe(before);
   });
 
+  it("keeps the account that first found a shared Drive document", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    const file = { file_id: "drive_shared", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", content: "notes" };
+    // The same file is visible in two connected accounts: each sweep registers it with its own account.
+    const first = env.app.meetings.registerDriveDocument({ ...file, account: "me@side.io" }) as { source_id: string; drive_account?: string };
+    expect(first.drive_account).toBe("me@side.io");
+    const second = env.app.meetings.registerDriveDocument({ ...file, account: "me@other.io" }) as { source_id: string; drive_account?: string };
+    expect(second.source_id).toBe(first.source_id);
+    // A retry after the second sweep must still use the calendar that found the document, not the other account's.
+    expect(second.drive_account).toBe("me@side.io");
+    const [item] = ((await env.app.meetings.scan()) as { work: { source_id: string; drive_account?: string }[] }).work;
+    expect(item).toEqual(expect.objectContaining({ source_id: first.source_id, drive_account: "me@side.io" }));
+  });
+
+  it("asks for a legacy Drive row's account before matching it again", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_legacy", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", content: "notes" }) as { source_id: string };
+    // The row stays unmatched and the Drive sweep never returns it again (it is older than the cursor window),
+    // so the scan has to name the read that supplies its account.
+    const unmatched = (await env.app.meetings.scan()) as { work: { source_id: string; drive_account?: string; next_step: string }[] };
+    const legacy = unmatched.work.find((w) => w.source_id === reg.source_id)!;
+    expect(legacy.drive_account).toBeUndefined();
+    expect(legacy.next_step).toContain("source_register_drive_document");
+
+    // Re-registering it with the account the read returned puts it back on its own calendar.
+    env.app.meetings.registerDriveDocument({ file_id: "drive_legacy", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", account: "me@side.io", content: "notes" });
+    const after = (await env.app.meetings.scan()) as { work: { source_id: string; drive_account?: string; next_step: string }[] };
+    const fixed = after.work.find((w) => w.source_id === reg.source_id)!;
+    expect(fixed.drive_account).toBe("me@side.io");
+    expect(fixed.next_step).not.toContain("source_register_drive_document");
+  });
+
   it("keeps transcripts_scan within the reply budget with more than 25 exhausted Drive rows", async () => {
     const env = makeEnv({ routing: "routes: []\n" });
     env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
