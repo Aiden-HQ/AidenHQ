@@ -4,6 +4,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { dropPreviewDatabase, provisionDatabase, WAREHOUSE } from "./database.js";
+import { SOURCES_SQL, sourcesProvisioner } from "./warehouse-sources.js";
 import { createEngine, type Engine, type ProbeOutcome } from "./deploy.js";
 import { apiTarget, SEND_SCRIPT, targetContainer, TIMEOUT_MS, type ApiRequest, type Resolve, type Send } from "./api.js";
 import { AGENT_TIMEOUT_MS, CHECK_SCRIPT, CHECK_TIMEOUT_MS, agentProbeScope, identityProbeArgs, identityDoors, mergeScans, noHttpSurface, processUids, identityPorts, identityProbes, unprobedServices, judgeAgent, judgePage, plan, probeResult, type Declared, type Kind, type PageFacts, type PortAnswers, type ProbeResult } from "./checks.js";
@@ -99,6 +100,14 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
   // Over the Docker socket as the warehouse superuser (local socket auth inside the container): no network path or password.
   const superSql = (q: string) => exec(["exec", "-i", WAREHOUSE.container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "warehouse", "-d", WAREHOUSE.db], { input: q }).then(() => undefined);
   const dropPreviewDb = (name: string) => superSql(dropPreviewDatabase(name));
+  // The sources' roles and schemas (warehouse-sources.ts), one step of every loop tick.
+  const provisionSources = sourcesProvisioner({
+    points: process.env.WAREHOUSE_POINTS_FILE ?? "/config/points/warehouse.json",
+    sql: `${cfg.git.productDir}/${SOURCES_SQL}`,
+    container: () => exec(["inspect", "-f", "{{.Id}} {{.State.Running}}", WAREHOUSE.container], { timeout: 15_000 }).then((o) => /^(\S+) true$/.exec(o.trim())?.[1], () => undefined),
+    run: superSql,
+    log,
+  });
 
   /**
    * One health probe: healthy or not, and how long it took. A failed probe always records why, as a class from the closed set
@@ -572,6 +581,6 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     }
     return renderWith(network, script, input, timeout, before);
   };
-  return { previewUrl, previewOff, gateTestUser, dropPreviewDb, healthFailure, appAnswered, noAutoRollback, sign, checkNow, qualityOf, qualityFor, syncEdge, node, nodeState: () => ({ up: nodeUp, ...(nodeLogin ? { login_url: nodeLogin } : {}) }), warehouse, render, canaryRun, lookup, auditView, auditApi, resolveApi, sendApi, runPlan, store, engine, probe, apps, find, status, cached, refresh, errors, listing, raise, notifyPending, cfg, commit };
+  return { provisionSources, previewUrl, previewOff, gateTestUser, dropPreviewDb, healthFailure, appAnswered, noAutoRollback, sign, checkNow, qualityOf, qualityFor, syncEdge, node, nodeState: () => ({ up: nodeUp, ...(nodeLogin ? { login_url: nodeLogin } : {}) }), warehouse, render, canaryRun, lookup, auditView, auditApi, resolveApi, sendApi, runPlan, store, engine, probe, apps, find, status, cached, refresh, errors, listing, raise, notifyPending, cfg, commit };
 }
 export type Platform = ReturnType<typeof createPlatform>;
