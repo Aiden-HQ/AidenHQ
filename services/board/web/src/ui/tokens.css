@@ -29,6 +29,9 @@
   --accent: light-dark(#3b5bdb, #8099ff);
   --accent-soft: light-dark(#e8edfd, #18214a);
   --accent-text: light-dark(#ffffff, #050817);
+  /* The primary button's brand gradient: the same in light and dark, white text on both ends is AA. */
+  --brand-from: #7c3aed; --brand-to: #3b3be8;
+  --brand-grad: linear-gradient(135deg, var(--brand-from), var(--brand-to));
 
   /* Status. One vocabulary (ui/StatusDot.tsx): working/ok = green, needs you = amber, failed = red, idle = grey. */
   --working: light-dark(#2f9e44, #34d36b);
