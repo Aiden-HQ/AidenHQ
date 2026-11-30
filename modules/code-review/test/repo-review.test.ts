@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readConfig } from "../service/src/config.ts";
 import { createEngine } from "../service/src/engine.ts";
+import { evictTrees, TREE_TTL_MS } from "../service/src/tree-cache.ts";
 import { display, render, verdict, REPORT_MAX } from "../service/src/report.ts";
 import { loadCatalog, toolSpec } from "../service/src/catalog.ts";
 import { primerPublisher } from "../service/src/primer-client.ts";
@@ -39,6 +40,7 @@ function world({ db = new DatabaseSync(":memory:"), primer = true, areas = undef
   const held = new Map(), inputs = [], kept = new Map(), plans = [];
   // A plan run keeps its plan and answers with the summary (recipe/plan.ts).
   const planned = (check, r) => { kept.set(check, Buffer.from(JSON.stringify(r.review))); results.set(check, { ...r, review: { ...r.review, areas: r.review.areas.length } }); };
+  const codehostRef = { tree: async (_r, ref) => ({ sha: ref === "HEAD" ? heads.HEAD : ref, paths: ["package.json", "src/a.ts"] }), setupBranch: async (_r, name) => (branch.asked.push(name), branch.setup), setup: async (b) => (setups.push(b), { pr_url: "https://github.com/acme/app/pull/1", branch: "aidenhq/setup-abcdef123456", tip: sha("7") }) };
   const engine = createEngine({
     feed: async () => ({ events: [], next: 0, gap: false }),
     db, config: () => readConfig(JSON.stringify({ repos: [] })), now: () => t,
@@ -47,7 +49,7 @@ function world({ db = new DatabaseSync(":memory:"), primer = true, areas = undef
       input: async (data) => (inputs.push(data), `${inputs.length}`.padStart(64, "0")), kept: async (c) => kept.get(c) },
     deepsec: { read: (repo) => held.get(repo), write: (repo, data) => held.set(repo, data) },
     poster: {},
-    codehost: { tree: async (_r, ref) => ({ sha: ref === "HEAD" ? heads.HEAD : ref, paths: ["package.json", "src/a.ts"] }), setupBranch: async (_r, name) => (branch.asked.push(name), branch.setup), setup: async (b) => (setups.push(b), { pr_url: "https://github.com/acme/app/pull/1", branch: "aidenhq/setup-abcdef123456", tip: sha("7") }) },
+    codehost: codehostRef,
     catalog: () => CATALOG,
     ...(provider ? { provider: () => provider } : {}),
     // Primer's publish record: approved on the next look, or refused (Primer not connected).
@@ -59,7 +61,7 @@ function world({ db = new DatabaseSync(":memory:"), primer = true, areas = undef
     review: { version: 1, repo: REPO, pr: 0, base: started[i].head, head: started[i].head, coverage: { reviewed: [], excluded: [], incomplete: null, ...(started[i].tools ? { options: Object.keys(started[i].tools) } : { counts: { eligible: 0, reviewed: 0 } }) }, findings: [], withheld: { important: 0, nit: 0, pre_existing: 0 }, cost_usd: 0, stale_guidance: [], ...o } });
   // A tick that started a plan run also takes its answer and starts the runs it files (the plan is never what a test waits on).
   const tick = async () => { const n = plans.length; await engine.tick(); if (plans.length > n) await engine.tick(); };
-  return { db, engine, heads, started, results, published, setups, branch, finish, finding, held, inputs, kept, plans, tick, later: (ms) => (t += ms) };
+  return { db, engine, heads, started, results, published, setups, branch, finish, finding, held, inputs, kept, plans, tick, later: (ms) => (t += ms), codehost: (codehostRef) };
 }
 
 test("a finished default-branch read is never reused for a new ask of the head; an asked-for commit is", async () => {
@@ -411,4 +413,35 @@ test("a one-off review's options are fitted to the active provider: a plan greys
   const dflt = await cl.engine.repoReview({ target: { repo: REPO } });
   assert.ok(dflt.options.includes("sec.gitleaks"));
   assert.ok(!dflt.options.includes("sec.cloudflare"), "a plan's default never includes the OpenRouter-only harness");
+});
+
+test("expired settled tree snapshots are evicted while an in-flight read is kept", async () => {
+  // The cache sweep: a settled entry past the TTL goes; one still under way (its promise not resolved, `at` Infinity) always stays.
+  const reads = new Map([["acme/app@old", { at: 0 }], ["acme/app@fresh", { at: TREE_TTL_MS }], ["acme/app@loading", { at: Infinity }]]);
+  evictTrees(reads, TREE_TTL_MS + 1);
+  assert.deepEqual([...reads.keys()].sort(), ["acme/app@fresh", "acme/app@loading"]);
+  evictTrees(reads, 10 * TREE_TTL_MS);
+  assert.deepEqual([...reads.keys()], ["acme/app@loading"], "an in-flight read is never dropped, however old the sweep");
+  // End to end: a commit's listing is served from the cache while fresh and re-read once it has aged past the TTL, and a read still
+  // under way when a sweep runs is joined (kept, never dropped) until it settles.
+  const w = world();
+  let n = 0;
+  w.codehost.tree = async (_r, ref) => ({ sha: ref === "HEAD" ? (n++, sha(String(n))) : ref, paths: ["package.json"] });
+  const a = await w.engine.catalogFor({ repo: REPO });
+  const b = await w.engine.catalogFor({ repo: REPO, commit: a.sha });
+  assert.equal(b.sha, a.sha);
+  w.later(TREE_TTL_MS + 1);
+  assert.equal((await w.engine.catalogFor({ repo: REPO, commit: a.sha })).sha, a.sha, "an expired commit is re-read, not served from a stale key");
+  // An in-flight read: a tree read that hasn't settled survives a sweep run by another commit's read, and a later ask joins it
+  // rather than starting a second read (or finding it dropped).
+  const pending = new Map();
+  w.codehost.tree = (_r, ref) => { pending.set(ref, (pending.get(ref) ?? 0) + 1); return new Promise((r) => (pending.set(`${ref}:go`, () => r({ sha: ref, paths: [] })))); };
+  const slow = w.engine.catalogFor({ repo: REPO, commit: sha("9") });
+  w.later(10 * TREE_TTL_MS);
+  const other = w.engine.catalogFor({ repo: REPO, commit: sha("a") }); // a read now runs the sweep while 9 is in flight
+  assert.deepEqual([pending.get(sha("9")), pending.get(sha("a"))], [1, 1]);
+  const again = w.engine.catalogFor({ repo: REPO, commit: sha("9") });
+  assert.equal(pending.get(sha("9")), 1, "the in-flight read was kept across the sweep: the second ask joins it, never starts another");
+  pending.get(`${sha("9")}:go`)(); pending.get(`${sha("a")}:go`)();
+  assert.deepEqual([(await slow).sha, (await again).sha, (await other).sha], [sha("9"), sha("9"), sha("a")]);
 });
