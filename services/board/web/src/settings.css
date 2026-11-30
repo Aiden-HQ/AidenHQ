@@ -249,8 +249,9 @@ button.st-row-hit:hover { background: var(--hover); }
 
 .st-order { display: grid; gap: 8px; }
 .st-order ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.st-order li { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); font-size: var(--text-base); }
+.st-order li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); font-size: var(--text-base); }
 .st-order-n { color: var(--faint); font-variant-numeric: tabular-nums; }
+.st-order-test { flex-basis: 100%; padding-left: 26px; font-size: var(--text-base); color: var(--muted); }
 .st-order-name { flex: 1; min-width: 0; font-weight: 600; }
 .st-order-btn { width: 26px; height: 26px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: var(--text-md); cursor: pointer; }
 .st-order-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }

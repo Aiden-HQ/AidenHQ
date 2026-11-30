@@ -479,8 +479,8 @@ async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<St
         try {
           const { text: pinned, ...c } = await verify(d, text, tag.name, tag.sha, !!candidate);
           if (!(s.events ?? []).some((e) => e.id === `available:${c.name}`)) event(s, `available:${c.name}`, s.auto
-            ? `AidenHQ ${c.name} is available. It is filed for install tonight between ${hourWords(NIGHT.from, s.timeFormat)} and ${hourWords(NIGHT.to, s.timeFormat)} (${s.timezone}), for the AI reviewer; to file it now or see what changed, open Settings > Instance.`
-            : `AidenHQ ${c.name} is available. Auto-updates are off: file it from Settings > Instance (Update now), where what changed is listed; it installs on your approval.`);
+            ? `AidenHQ ${c.name} is available. It installs tonight between ${hourWords(NIGHT.from, s.timeFormat)} and ${hourWords(NIGHT.to, s.timeFormat)} (${s.timezone}). To install it now or see what changed, open Settings > Instance.`
+            : `AidenHQ ${c.name} is available. Auto-updates are off: to install it, open Settings > Instance and press Update now, where what changed is listed.`);
           s.available = c;
           next = pinned;
           break;
