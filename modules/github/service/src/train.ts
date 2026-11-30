@@ -20,7 +20,7 @@
 // the work and the train follows it.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pinOwner } from "./aidenhq-sdk/pin-owner.ts";
+import { pinOwner } from "@aidenhq/sdk/pin-owner";
 import { bumpInstance, trainDescription, trainStep } from "./release.ts";
 
 export type Commit = { repo: string; sha: string; subject: string };

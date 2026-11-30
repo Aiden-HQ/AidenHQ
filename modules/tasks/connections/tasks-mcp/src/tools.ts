@@ -9,11 +9,11 @@ import { recordedRequesterOf, requestedParentOf, withRequester } from "./request
 import { readFileSync } from "node:fs";
 import { modelTools } from "./models.ts";
 import { fence } from "@aidenhq/sdk/fence";
-import { hasToolMarkup } from "./aidenhq-sdk/model-text.ts";
-import { forOthers } from "./aidenhq-sdk/for-others.ts";
+import { hasToolMarkup } from "@aidenhq/sdk/model-text";
+import { forOthers } from "@aidenhq/sdk/for-others";
 import { paperclipClient } from "@aidenhq/sdk/paperclip";
 import type { Caller } from "@aidenhq/sdk/caller";
-import { pageRows, unchangedSince } from "./aidenhq-sdk/repeat.ts";
+import { pageRows, unchangedSince } from "@aidenhq/sdk/repeat";
 
 /** A Paperclip, board or kernel JSON value, and a tool call's arguments: their shapes are the services' own, read loosely. */
 type Json = any;
@@ -40,7 +40,7 @@ const cx = () => {
   return c;
 };
 const CURRENT = () => cx().caller.task ?? "";
-/** The run's repeat read: the short "unchanged" answer when this run read the same result before (aidenhq-sdk/repeat.ts), else the result. */
+/** The run's repeat read: the short "unchanged" answer when this run read the same result before (@aidenhq/sdk/repeat), else the result. */
 const once = (key: string, result: Json, full?: unknown) => unchangedSince(cx().caller.run, key, result, full === true) ?? result;
 const FULL = { full: { type: "boolean", description: "read it again in full when this run read it before and it has not changed" } };
 const COMPANY = () => cx().company ?? "";

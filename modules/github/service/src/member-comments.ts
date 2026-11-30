@@ -9,7 +9,7 @@
 // never one of the repo's automation accounts (ship's `ignore_authors`): their comments neither ask, answer nor reopen anything.
 // The AidenHQ footer is only how our own text is recognised (an answer), and only a member's counts, never what makes a comment trusted.
 
-import { hasFooter } from "./aidenhq-sdk/attribution.ts";
+import { hasFooter } from "@aidenhq/sdk/attribution";
 
 const WHO = "author { __typename login } authorAssociation";
 export const MEMBER_COMMENTS_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $beforeThreads: String, $beforeComments: String) {

@@ -1,6 +1,6 @@
 // What a watch learns from the live state instead of the event: on arm, at service start and when the log reports a gap
 // (events older than its 3-day retention, or from before a repo's first feed pass). A watch whose PR already closed fires at once.
-import { KernelError, type KernelClient } from "./aidenhq-sdk/kernel-client.ts";
+import { KernelError, type KernelClient } from "@aidenhq/sdk/kernel-client";
 import type { Watch, Watches } from "./watches.ts";
 
 export type Kernel = Pick<KernelClient, "call" | "read">;

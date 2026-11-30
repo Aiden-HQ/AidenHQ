@@ -174,6 +174,8 @@ export function configTools(d: {
   resolve: (b: Dict) => unknown;
   /** A PR's open gating findings with ids. */
   findings: (repo: string, number: number) => unknown;
+  /** The active model provider (openrouter, chatgpt, claude): the reviews page's pickers rank a model it can run first. */
+  provider: () => string;
 }): Tool[] {
   return [
     {
@@ -253,9 +255,9 @@ export function configTools(d: {
     },
     {
       name: "code_review_overview",
-      description: "The Reviews page's first read: the recent PR runs, the repo reviews, the watched repos (as run, with today's spend and their open PRs' tiers), what waits on the owner (needs: a held merge with its open finding, a fork PR nobody asked to review), the engines a combo may name, the presets and default tier rules, the setting and any problem with it.",
+      description: "The Reviews page's first read: the recent PR runs, the repo reviews, the watched repos (as run, with today's spend and their open PRs' tiers), what waits on the owner (needs: a held merge with its open finding, a fork PR nobody asked to review), the engines a combo may name, the active model provider, the presets and default tier rules, the setting and any problem with it.",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
-      run: async () => ({ runs: d.runs({ target: "pr", limit: 300 }), batches: d.batches({ limit: 100 }), repos: d.repos(), needs: d.needs(), engines: ENGINES, presets: PRESETS, default_rules: DEFAULT_RULES, setting: d.raw(), problems: readConfig(JSON.stringify(d.raw())).errors }),
+      run: async () => ({ runs: d.runs({ target: "pr", limit: 300 }), batches: d.batches({ limit: 100 }), repos: d.repos(), needs: d.needs(), engines: ENGINES, provider: d.provider(), presets: PRESETS, default_rules: DEFAULT_RULES, setting: d.raw(), problems: readConfig(JSON.stringify(d.raw())).errors }),
     },
     {
       name: "code_review_run_detail",

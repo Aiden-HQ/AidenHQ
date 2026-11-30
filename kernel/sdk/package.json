@@ -21,6 +21,8 @@
     "./progress": "./dist/src/progress.js",
     "./paperclip": "./dist/src/paperclip.js",
     "./source-store": "./dist/src/source-store.js",
+    "./event-send": "./dist/src/event-send.js",
+    "./selector": "./dist/src/selector.js",
     "./vendor/proxy": "./dist/src/vendor/proxy.js",
     "./vendor/oauth": "./dist/src/vendor/oauth.js",
     "./agent-paused": "./dist/src/agent-paused.js",

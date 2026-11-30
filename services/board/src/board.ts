@@ -2,7 +2,7 @@
 // Pure functions (unit-tested); I/O is in app.ts.
 import { z } from "zod";
 import { closedIssue, crewOf, foldedChildren, type CrewInput, type CrewMember } from "./crew.js";
-import { forOthers } from "./aidenhq-sdk/for-others.js";
+import { forOthers } from "@aidenhq/sdk/for-others";
 import { keyOf, teammateOf, type RosterFace } from "./activity.js";
 import { type Agent, type Comment, type Issue, type Label } from "./paperclip.js";
 import { BUCKETS, type Bucket, type Placement } from "./store.js";

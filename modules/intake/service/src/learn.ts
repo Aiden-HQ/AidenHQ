@@ -8,7 +8,7 @@
 //   drop on the item's sender, a reassign to an agent a route to it. The page's "Never show me this" is an owner drop. Each
 //   is keyed by its source (idempotent), can be undone on the page, and removes any learned rule on the same key.
 import { fence } from "@aidenhq/sdk/fence";
-import type { Executor, ExecuteRequest, PlanRequest, PlanResult } from "./aidenhq-sdk/executor.ts";
+import type { Executor, ExecuteRequest, PlanRequest, PlanResult } from "@aidenhq/sdk/executor";
 import type { Kernel } from "./effects.ts";
 import { keysOf } from "./rules.ts";
 import type { Match, Store } from "./store.ts";

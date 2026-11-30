@@ -3,7 +3,7 @@
 // the kernel dedupes (one id per watch). A gap (rows pruned past the cursor) or a repo's resync marks the armed watches for a
 // live check; a check that can't be read is retried on later passes and never holds the cursor. A task that has ended has its
 // watches cancelled each pass.
-import { KernelError } from "./aidenhq-sdk/kernel-client.ts";
+import { KernelError } from "@aidenhq/sdk/kernel-client";
 import { closes, fire, noticeText, reconcile, send, type Kernel } from "./reconcile.ts";
 import type { Watch, Watches } from "./watches.ts";
 

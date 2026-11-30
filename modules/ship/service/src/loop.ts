@@ -12,7 +12,7 @@
 // with its own module token (main.ts). Started by main.ts.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { judgedOnHead, latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
+import { judgedOnHead, latestChecks, namedChecks } from "@aidenhq/sdk/checks";
 import type { Recovery } from "./ci-recover.ts";
 
 type Json = any;

@@ -4,9 +4,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
-import { kernelClient } from "./aidenhq-sdk/kernel-client.ts";
-import { mcp as mcpClient } from "./aidenhq-sdk/tools-client.ts";
-import { serveExecutor } from "./aidenhq-sdk/executor.ts";
+import { kernelClient } from "@aidenhq/sdk/kernel-client";
+import { mcp as mcpClient } from "@aidenhq/sdk/tools-client";
+import { serveExecutor } from "@aidenhq/sdk/executor";
 import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
 import { drain } from "./effects.ts";
 import { createJudgment } from "./judgment.ts";

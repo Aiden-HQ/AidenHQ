@@ -12,7 +12,7 @@ import type { Store } from "./store.js";
 import { COMMANDS, type QuickReply } from "./commands.js";
 import { approvalPress, decideByReply, decideCard, decideList, decidedText, parseReply } from "./approvals.js";
 import type { Kernel } from "./kernel.js";
-import { KernelError } from "./aidenhq-sdk/kernel-client.js";
+import { KernelError } from "@aidenhq/sdk/kernel-client";
 import { fromAnswerCallback, fromTelegramCallback, type AnswerPress } from "./telegram.js";
 import { chatAgentOf, routeOwnerMessage, type AgentLite } from "./threads.js";
 import { markOwnerMessage } from "./send.js";
