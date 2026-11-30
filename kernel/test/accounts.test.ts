@@ -165,12 +165,12 @@ test("kernel pages follow the saved theme, and the CSP allows exactly their scri
   await signIn(b, spent);
   const shown = await b("GET", "/owner/message");
   assert.equal(shown.status, 200);
-  assert.match(shown.html, /class="rail"/);
+  assert.match(shown.html, /class="top"/);
   const framed = browser(url, HOST, false, { "sec-fetch-dest": "iframe" });
   await signIn(framed, spent);
   const inFrame = await framed("GET", "/owner/message");
   assert.equal(inFrame.status, 200);
-  assert.doesNotMatch(inFrame.html, /class="rail"/);
+  assert.doesNotMatch(inFrame.html, /class="top"/);
   assert.match(csp(inFrame), /frame-ancestors https:\/\/board\.example\.com/);
 });
 

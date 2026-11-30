@@ -1,5 +1,5 @@
-// The admin listener's page shell (admin.ts): a dark rail beside the content (the setup steps while the owner sets up, the
-// tagline otherwise), one card per page, the design system's tokens (modules/apps-platform/design-system tokens.css values) in
+// The admin listener's page shell (admin.ts): the brand on top and one centred column (a small step line while the owner
+// sets up), one card per page, the design system's tokens (modules/apps-platform/design-system tokens.css values) in
 // light and dark. No app nav or theme control: the page follows the board's stored theme (THEME_JS) or the device.
 import { createHash } from "node:crypto";
 
@@ -21,20 +21,15 @@ const CSS = `:root{color-scheme:light dark;--font:ui-sans-serif,system-ui,-apple
 --danger:light-dark(#ce2c31,#ff9592);--danger-soft:light-dark(#feebec,#3b1219);--shadow:0 1px 2px rgb(16 18 24/.05),0 4px 12px rgb(16 18 24/.06);--grad:linear-gradient(135deg,var(--accent-2),var(--accent));--ring:0 0 0 3px light-dark(rgb(59 59 232/.35),rgb(107 107 255/.5))}
 [data-theme=light]{color-scheme:light}[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box}html{-webkit-text-size-adjust:100%}body{margin:0;font:16px/1.5 var(--font);background:var(--bg);color:var(--text)}a{color:var(--ink);text-underline-offset:3px}
-.shell{display:grid;grid-template-columns:minmax(300px,380px) 1fr;min-height:100vh}
-.rail{background:#0b1020;color:#c3c8da;padding:32px 36px;display:flex;flex-direction:column;background-image:radial-gradient(520px 360px at 0% 0%,rgb(124 58 237/.34),transparent 70%),radial-gradient(480px 360px at 100% 100%,rgb(59 59 232/.28),transparent 70%)}
-.brand{display:flex;align-items:center;gap:10px;font-weight:650;font-size:18px;color:#fff;letter-spacing:-.01em}.brand a{color:inherit;text-decoration:none}
+.page{min-height:100vh;display:flex;flex-direction:column;padding:28px 40px 48px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;max-width:980px;margin:0 auto}
+.brand{display:flex;align-items:center;gap:10px;font-weight:650;font-size:18px;letter-spacing:-.01em;color:var(--text)}.brand a{color:inherit;text-decoration:none}.home{font-size:14px}
 .mark{width:32px;height:32px;border-radius:8px;background:linear-gradient(135deg,#7c3aed,#3b3be8);display:grid;place-items:center}
-.railmid{flex:1;display:flex;flex-direction:column;justify-content:center;padding:32px 0}.kick{margin:0 0 20px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#a4abc4;font-weight:600}
-.tag{font-size:28px;line-height:1.2;margin:0 0 12px;color:#fff;letter-spacing:-.02em;font-weight:650}.railsub{margin:0;max-width:30ch}.railfoot{margin:0;font-size:13px;color:#a4abc4;max-width:34ch}.railfoot a{color:#fff}
-.steps{list-style:none;margin:0;padding:0}.steps li{display:flex;gap:14px;position:relative;padding-bottom:20px}.steps li:last-child{padding-bottom:0}
-.steps li:not(:last-child)::before{content:"";position:absolute;left:13px;top:30px;bottom:2px;width:2px;background:#2b3250}.steps li.done:not(:last-child)::before{background:#5b5fd6}
-.dot{flex:none;width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font-size:13px;font-weight:600;border:1.5px solid #4a5173;color:#a4abc4}.done .dot{background:rgb(255 255 255/.14);border-color:transparent;color:#fff}.cur .dot{background:linear-gradient(135deg,#7c3aed,#3b3be8);border-color:transparent;color:#fff}
-.lbl{display:flex;flex-direction:column;line-height:1.3;padding-top:3px}.lbl b{font-weight:600;font-size:15px}.lbl small{font-size:13px;color:#a4abc4;margin-top:2px}.cur .lbl b{color:#fff}.cur .lbl small{color:#c3c8da}
+.content{flex:1;display:flex;flex-direction:column;padding:32px 0}
+.step{display:flex;flex-direction:column;gap:8px;margin:0 0 -4px}.step p{margin:0;font-size:13px;color:var(--muted)}.step b{color:var(--text);font-weight:600}
+.bar{display:flex;gap:4px;width:120px}.bar i{flex:1;height:4px;border-radius:2px;background:var(--line)}.bar i.d{background:var(--accent-line)}.bar i.c{background:var(--accent)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-.main{display:flex;flex-direction:column;min-width:0}.mtop{display:none}
-.content{flex:1;display:flex;align-items:flex-start;justify-content:center;padding:clamp(32px,10vh,96px) 40px 48px}
-.col{width:100%;max-width:460px;display:flex;flex-direction:column;gap:24px}.col.mid{max-width:780px}.col.wide{max-width:980px}
+.col{width:100%;max-width:460px;margin:auto;display:flex;flex-direction:column;gap:24px}.col.mid{max-width:780px}.col.wide{max-width:980px}
 h1{font-size:28px;line-height:1.2;letter-spacing:-.02em;margin:0;font-weight:650}h2{font-size:18px;margin:0}.lede{margin:8px 0 0;color:var(--muted);max-width:60ch}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:28px;overflow-wrap:anywhere}.card>p{margin:0}
 form.card,.form{display:flex;flex-direction:column;gap:18px}form{margin:0}
@@ -64,11 +59,7 @@ code{font-family:var(--mono);font-size:.92em;background:var(--surface-2);padding
 .expired .lede{margin:10px 0 24px}.expired .cmd{margin-top:8px}.expired .foot{border-top:1px solid var(--line);padding-top:16px;margin-top:20px}
 details{font-size:14px;color:var(--muted)}summary{cursor:pointer;color:var(--ink);width:max-content;max-width:100%}details[open] summary{margin-bottom:8px}ul.plain{margin:0;padding-left:20px}
 .content.bare{padding:16px}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.choice{display:flex;gap:10px;align-items:center;font-size:15px}
-@media(max-width:900px){.shell{grid-template-columns:1fr}.rail{display:none}
-.mtop{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 12px;padding:14px 16px;background:#0b1020;color:#c3c8da;background-image:radial-gradient(300px 120px at 0% 0%,rgb(124 58 237/.4),transparent 70%)}
-.mtop .brand{font-size:16px}.mtop .mark{width:28px;height:28px}.mstep{margin:0;font-size:13px}.mhome{color:#fff;font-size:14px}.mstep span{color:#fff;font-weight:600;margin-left:6px}
-.bar{flex-basis:100%;display:flex;gap:4px}.bar i{flex:1;height:4px;border-radius:2px;background:#2b3250}.bar i.d{background:#7c7fe8}.bar i.c{background:#fff}
-.content{padding:24px 16px 32px}.card{padding:20px}.two{grid-template-columns:1fr}.col{gap:20px}h1{font-size:24px}.qr{width:180px;height:180px}.devcode{font-size:26px}}`;
+@media(max-width:900px){.page{padding:16px 16px 32px}.content{padding:24px 0}.card{padding:20px}.two{grid-template-columns:1fr}.col{gap:20px}h1{font-size:24px}.qr{width:180px;height:180px}.devcode{font-size:26px}}`;
 
 const ICON = {
   mark: `<span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19L12 4l8 15M7.6 14h8.8"/></svg></span>`,
@@ -80,36 +71,28 @@ const ICON = {
 export const icon = ICON;
 
 /** First-run setup: create the account, then the authenticator; Home (the board) follows. */
-const STEPS = [["Account", "Create your login"], ["Authenticator", "Secure it with a code"]] as const;
+const STEPS = [["Account"], ["Authenticator"]] as const;
 
 export type ShellOpts = {
-  /** The setup step this page is (1 or 2): the rail lists the steps. Absent: the tagline. */
+  /** The setup step this page is (1 or 2): a small step line above the content. */
   step?: 1 | 2;
   /** Column width: narrow forms (default), mid (two cards), wide (the provider cards). */
   width?: "mid" | "wide";
-  /** The board's home, linked from the rail for a signed-in admin. */
+  /** The board's home, linked at the top for a signed-in admin. */
   home?: string;
   head?: string;
-  /** No rail or top bar: a page the board frames (/owner/message). */
+  /** No top bar: a page the board frames (/owner/message). */
   bare?: boolean;
 };
 
-/** A whole page: the rail (or the phone's top bar) and the content column. */
+/** A whole page: the brand on top, one centred column; during setup a small "Step N of 2" line above the content. */
 export function shell(title: string, inner: string, o: ShellOpts = {}): string {
   const brand = `<div class="brand">${ICON.mark}${o.home ? `<a href="${esc(o.home)}">AidenHQ</a>` : "<span>AidenHQ</span>"}</div>`;
-  const steps = o.step
-    ? `<ol class="steps" aria-label="Setup progress">${STEPS.map(([t, sub], i) => {
-      const st = i + 1 < o.step! ? "done" : i + 1 === o.step ? "cur" : "todo";
-      return `<li class="${st}"${st === "cur" ? ' aria-current="step"' : ""}><span class="dot">${st === "done" ? ICON.check : i + 1}</span><span class="lbl"><b>${t}</b><small>${sub}</small></span>${st === "done" ? '<span class="sr">completed</span>' : ""}</li>`;
-    }).join("")}</ol>`
+  const step = o.step
+    ? `<div class="step"><p>Step ${o.step} of ${STEPS.length} · <b>${STEPS[o.step - 1]![0]}</b></p><div class="bar" aria-hidden="true">${STEPS.map((_, i) => `<i class="${i + 1 < o.step! ? "d" : i + 1 === o.step ? "c" : ""}"></i>`).join("")}</div></div>`
     : "";
-  const rail = o.step
-    ? `${brand}<div class="railmid"><p class="kick">First-time setup</p>${steps}</div><p class="railfoot">Self-hosted. Everything you set up stays on your server.</p>`
-    : `${brand}<div class="railmid"><h2 class="tag">Your AI office, on your own server.</h2><p class="railsub">One manager you talk to, a team of agents behind it, all running on a server you own.</p></div><p class="railfoot">${o.home ? `<a href="${esc(o.home)}">Back to Home</a>` : "Self-hosted. Your data stays on your server."}</p>`;
-  const top = o.step
-    ? `<div class="mtop">${brand}<p class="mstep">Step ${o.step} of ${STEPS.length} <span>${STEPS[o.step - 1]![0]}</span></p><div class="bar" aria-hidden="true">${STEPS.map((_, i) => `<i class="${i + 1 < o.step! ? "d" : i + 1 === o.step ? "c" : ""}"></i>`).join("")}</div></div>`
-    : `<div class="mtop">${brand}${o.home ? `<a class="mhome" href="${esc(o.home)}">Home</a>` : ""}</div>`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><script>${THEME_JS}</script>${o.head ?? ""}<title>${esc(title)} · AidenHQ</title><style>${CSS}</style><script>${PEND_JS}</script></head><body>${o.bare ? `<main class="content bare"><div class="col">${inner}</div></main>` : `<div class="shell"><aside class="rail">${rail}</aside><div class="main">${top}<main class="content"><div class="col${o.width ? ` ${o.width}` : ""}">${inner}</div></main></div></div>`}</body></html>`;
+  const top = `<div class="top">${brand}${o.home ? `<a class="home" href="${esc(o.home)}">Back to Home</a>` : ""}</div>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><script>${THEME_JS}</script>${o.head ?? ""}<title>${esc(title)} · AidenHQ</title><style>${CSS}</style><script>${PEND_JS}</script></head><body>${o.bare ? `<main class="content bare"><div class="col">${inner}</div></main>` : `<div class="page">${top}<main class="content"><div class="col${o.width ? ` ${o.width}` : ""}">${step}${inner}</div></main></div>`}</body></html>`;
 }
 
 /** A page's heading and its one-line lede. */
