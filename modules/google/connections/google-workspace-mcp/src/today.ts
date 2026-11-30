@@ -2,7 +2,7 @@
 // (OWNER_TIMEZONE, the instance `timezone` setting), never the server's.
 import { renderInZone, type NormalizedEvent } from "./workspace.js";
 
-export type TodayEvent = { id: string; start: string; end: string; title: string; all_day: boolean; /** The meeting's video-call URL, else the event's calendar page; http(s) only, absent when the event has neither. */ url?: string };
+export type TodayEvent = { id: string; start: string; end: string; /** `start` in the owner's own zone (`today`'s `timezone`); absent on an all-day event, which is a date. */ owner_start: string; title: string; all_day: boolean; /** The meeting's video-call URL, else the event's calendar page; http(s) only, absent when the event has neither. */ url?: string };
 
 const httpUrl = (u?: string) => {
   try {
@@ -39,6 +39,6 @@ export async function calendarToday(ws: { listEvents(start: string, end: string,
     events: events
       .filter((e) => e.status !== "cancelled" && !e.attendees.some((a) => a.self && a.response_status === "declined"))
       .filter((e) => (e.all_day ? e.start.slice(0, 10) <= today && today < e.end.slice(0, 10) : Date.parse(e.end) > from && Date.parse(e.start) < to))
-      .map((e) => ({ id: e.id, start: e.start, end: e.end, title: e.title, all_day: e.all_day, ...(eventUrl(e) ? { url: eventUrl(e) } : {}) })),
+      .map((e) => ({ id: e.id, start: e.start, end: e.end, owner_start: e.all_day ? e.start.slice(0, 10) : renderInZone(e.start, zone), title: e.title, all_day: e.all_day, ...(eventUrl(e) ? { url: eventUrl(e) } : {}) })),
   };
 }
