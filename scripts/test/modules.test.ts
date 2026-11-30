@@ -192,6 +192,48 @@ test("H4: a module can't take another's network or service name (a link network'
   add("boardy", `services:\n  run:\n    board: { ${img} }\n`);
   assert.throws(() => compile(dir, finst(["boardy"])), /module boardy: the service name board is already a root service's/);
 });
+test("warehouse.sources: each writer gets its own login and the warehouse network; one module per schema", () => {
+  const dir = mkdtempSync(join(tmpdir(), "prod-"));
+  cpSync(join(here, "fixtures/mods"), dir, { recursive: true });
+  cpSync(join(here, "../../compose.yaml"), join(dir, "compose.yaml")); // the root `sources` network
+  const add = (name, yaml) => {
+    mkdirSync(join(dir, "modules", name), { recursive: true });
+    writeFileSync(join(dir, "modules", name, "module.yaml"), `name: ${name}\ndescription: ${name}\n${yaml}`);
+    const m = JSON.parse(readFileSync(join(dir, "modules/marketplace.json"), "utf8"));
+    m.plugins.push({ name, source: `./${name}` });
+    writeFileSync(join(dir, "modules/marketplace.json"), JSON.stringify(m));
+  };
+  add("warehouse", "points:\n  sources: { schema: schemas/sources.json }\n");
+  cpSync(join(here, "../../modules/warehouse/schemas"), join(dir, "modules/warehouse/schemas"), { recursive: true });
+  const img = `image: "example.com/acme/x:1@sha256:${"b".repeat(64)}"`;
+  const views = "about: src_alpha.items, views: [{ name: items, time: ingested_at }]";
+  add("alpha", `requires: [warehouse]\ncontributes:\n  warehouse.sources:\n    - { schema: src_alpha, writer: sync, ${views} }\nservices:\n  run:\n    sync: { ${img}, links: [] }\n    web: { ${img} }\n`);
+  add("beta", `requires: [warehouse]\ncontributes:\n  warehouse.sources:\n    - { schema: src_beta, writer: ingest, extensions: true }\nservices:\n  run:\n    ingest: { ${img} }\n`);
+  const r = compile(dir, finst(["warehouse", "alpha", "beta"]));
+  const sync = r.compose.services["alpha-sync"];
+  assert.equal(sync.environment.WAREHOUSE_PASSWORD_FILE, "/run/secrets/warehouse_src_alpha_password");
+  assert.deepEqual(sync.secrets, ["warehouse_src_alpha_password"]);
+  assert.ok("sources" in sync.networks);
+  assert.equal(sync.labels["aidenhq.links"], "sources"); // verify-security's isolation check allows the network
+  assert.equal(r.compose.services["alpha-web"].secrets, undefined);
+  assert.ok(!("sources" in r.compose.services["alpha-web"].networks));
+  assert.equal(r.compose.services["beta-ingest"].environment.WAREHOUSE_PASSWORD_FILE, "/run/secrets/warehouse_src_beta_password");
+  assert.ok(r.generatedSecrets.includes("warehouse_src_alpha_password") && r.generatedSecrets.includes("warehouse_src_beta_password"));
+  assert.deepEqual(r.points.warehouse.sources.map((s) => [s.schema, s.writer, s.module]), [["src_alpha", "sync", "alpha"], ["src_beta", "ingest", "beta"]]);
+  // apps-mcp reads the list at start: a changed list changes its environment, so the apply recreates it.
+  const rev = r.compose.services["apps-mcp"].environment.WAREHOUSE_POINTS_REV;
+  assert.notEqual(compile(dir, finst(["warehouse", "alpha"])).compose.services["apps-mcp"].environment.WAREHOUSE_POINTS_REV, rev);
+  // The login is that one service's: another service of the module can't mount it, and no module declares one itself.
+  writeFileSync(join(dir, "modules/alpha/module.yaml"), readFileSync(join(dir, "modules/alpha/module.yaml"), "utf8").replace(`web: { ${img} }`, `web: { ${img}, env: { P: "\${secrets.warehouse_src_alpha_password}" } }`));
+  assert.throws(() => compile(dir, finst(["warehouse", "alpha"])), /secret warehouse_src_alpha_password isn't one of alpha's own/);
+  add("gamma", `requires: [warehouse]\ngenerated_secrets: [warehouse_src_gamma_password]\n`);
+  assert.throws(() => compile(dir, finst(["warehouse", "gamma"])), /module gamma declares warehouse_src_gamma_password: a source's login is compile's/);
+  // One module per schema; the writer is one of the module's own services.
+  add("copy", `requires: [warehouse]\ncontributes:\n  warehouse.sources:\n    - { schema: src_beta, writer: ingest }\nservices:\n  run:\n    ingest: { ${img} }\n`);
+  assert.throws(() => compile(dir, finst(["warehouse", "beta", "copy"])), /warehouse.sources: src_beta is contributed by both beta and copy: one module per schema/);
+  add("stray", `requires: [warehouse]\ncontributes:\n  warehouse.sources:\n    - { schema: src_stray, writer: alpha-sync }\n`);
+  assert.throws(() => compile(dir, finst(["warehouse", "stray"])), /module stray: warehouse.sources src_stray: writer alpha-sync is not one of its services/);
+});
 test("legacy lists stay closed: links, root secrets and host variables may only shrink", () => {
   const was = {
     links: { "owner-channel": ["board", "paperclip", "sources"], monitoring: ["board"], tasks: ["backplane"], meetings: ["backplane", "sources"], google: ["board", "sources"], jira: ["board", "sources"], hubspot: ["board", "sources"], glean: ["board"], grafana: ["board"], clickhouse: ["board"], github: ["board", "sources"], primer: ["board"], slack: ["board"], security: ["paperclip", "sources"] },
@@ -200,25 +242,22 @@ test("legacy lists stay closed: links, root secrets and host variables may only 
   };
   // 2f split owner-channel into channel-telegram, channel-slack and chat-lane: each may keep only a part of what it had.
   const split = { "channel-telegram": "owner-channel", "chat-lane": "owner-channel", grading: "board-grades" };
-  // The connections build merged channel-slack into slack: slack keeps what both had (the sign-in's board link, the writer's warehouse link); the owner is the paired one, so no host variable carries over.
-  was.links.slack = ["board", "sources"];
+  // The connections build merged channel-slack into slack: slack keeps what both had (the sign-in's board link); the owner is the paired one, so no host variable carries over.
+  was.links.slack = ["board"];
   // 3h moved the grade rows out of the board into the grading module: its one link is the pair network to the board, for the
   // board's reads of those rows, until the board is a module (4a). No root secret, no host variable.
   was.links["board-grades"] = ["board"];
   // The Fleet Steward service reads apps-mcp as a module holding apps.read (the detector moved out of the board).
   was.links["fleet-steward"] = ["apps-mcp"];
-  // Task search left the kernel for the warehouse module (2026-11-23): its service writes src_tasks and calls the model
-  // gateway as a source writer, the same link and key as every other writer until 3g.
-  was.links.warehouse = ["sources"];
-  // The Telegram module (2026-11-27) is a new sign-in module with a src_ writer: the board and warehouse links hubspot has, until 3g.
-  was.links.telegram = ["board", "sources"];
-  // The WhatsApp module (2026-11-28) is the same shape as Telegram: the board and warehouse links, until 3g.
-  was.links.whatsapp = ["board", "sources"];
-  // server-manager's status writer reaches the warehouse on the sources network, the same link as every source writer until 3g.
-  was.links["server-manager"] = ["sources"];
+  // The Telegram module (2026-11-27) is a new sign-in module: the board link hubspot has, until 3g.
+  was.links.telegram = ["board"];
+  // The WhatsApp module (2026-11-28) is the same shape as Telegram: the board link, until 3g.
+  was.links.whatsapp = ["board"];
   was.secrets.warehouse = ["gateway_source_key"];
   const within = (now, before) => Object.entries(now).every(([m, l]) => l.every((x) => (before[m] ?? before[split[m]] ?? []).includes(x)));
   assert.ok(within(Object.fromEntries(Object.entries(LEGACY_LINKS).map(([m, v]) => [m, v.to])), was.links));
+  // The warehouse's network is a source writer's through warehouse.sources alone, never a legacy link.
+  assert.ok(Object.values(LEGACY_LINKS).every((v) => !v.to.includes("sources")));
   assert.ok(within(LEGACY_SECRETS, was.secrets));
   assert.ok(within(LEGACY_HOST_ENV, was.host));
   assert.deepEqual(OPS_NETWORKS, { ci: "aidenhq-ci" });

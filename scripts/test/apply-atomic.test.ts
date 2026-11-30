@@ -136,7 +136,6 @@ echo "compose: recreated what moved"
 `,
   "ops/paperclip-pg-tune.sh": "#!/usr/bin/env bash\n", // exit 0: nothing changed, no Paperclip restart
   "ops/computer-images.sh": "#!/usr/bin/env bash\n",
-  "ops/warehouse-sources.sh": "#!/usr/bin/env bash\n",
   "ops/ci-runner-units.sh": "#!/usr/bin/env bash\n",
 };
 const BINS = {

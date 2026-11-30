@@ -124,7 +124,7 @@ The apply installs and enables the timer while the module is on, and its `AIDENH
 systemctl --user start aidenhq-security-sbom   # first batch; also creates data/modules/security/sbom as you (not root)
 ```
 
-After the apply, `ops/warehouse-sources.sh` creates `src_security` (apply runs it). A stale batch shows as an
+After the apply, apps-mcp creates `src_security` once the warehouse runs. A stale batch shows as an
 `ingest_run` error on scope `sbom-batch`.
 
 App Auditor (optional): set `app_auditor_url` (the security module's setting) to your App Auditor MCP server and put

@@ -1,7 +1,7 @@
 # Warehouse (Postgres 17)
 
 Shared Postgres for curated fleet data. Compose: `compose.yaml`. Roles: `init/01-roles.sql` (first init only) and
-`sources.sql` (idempotent; `ops/warehouse-sources.sh`, run by every apply).
+apps-mcp's `sql/sources.sql` (idempotent; it runs it from each source module's `warehouse.sources` entry).
 
 ## Access
 - `readonly` (LOGIN): member of `agents_open`, SELECT on curated views; read-only transactions, 15s statement timeout.
@@ -9,7 +9,7 @@ Shared Postgres for curated fleet data. Compose: `compose.yaml`. Roles: `init/01
   Slack DMs and private channels included (owner, 2026-11-11); `channel_type` stays a column so a gate can return.
   A future restricted tier gets its own LOGIN role, never `SET ROLE` (agents send their own SQL; a member of a
   restricted role could switch to it).
-- `writers`: parent of per-source writer roles (`src_slack`, `src_github`, `src_jira`, `src_meetings`, `src_docs`), each
+- `writers`: parent of per-source writer roles (one per `warehouse.sources` entry: `src_slack`, `src_github`, ...), each
   owning its schema.
 - Restricted schemas (e.g. `people_data`) grant only to their own role.
 

@@ -41,6 +41,7 @@ contributes:
         A change under `.github/workflows/` needs GitHub's `workflow` permission too; a sign-in made before AidenHQ asked for it keeps its old grant, so press **Reconnect** when the card's **Workflow files** row says it needs permission.
   warehouse.sources:
     - schema: src_github
+      writer: github
       about: "src_github.issues / projects / project_items / changes / users"
       identity: users
       views:
@@ -244,7 +245,6 @@ services:
       tmp: 64m
       port: 8100
       egress: true # GitHub, and the kernel's listener (a host address)
-      links: [sources] # the warehouse (shared sources)
       state: /state
       data: ["cache:/cache"]
       workspaces: /tasks
@@ -278,9 +278,8 @@ services:
         # The listed repos (compile derives them: the Maintainer's and Ship's lists, while each module is on; comma-separated): the
         # code host merges and closes there as in the fleet org (plan.ts, merges.ts) and the change feed watches them.
         GITHUB_LISTED_REPOS: "${settings.listed_repos}"
-        # Shared sources (src_github): the orgs it syncs (github_orgs plus the fleet org) and its warehouse login.
+        # Shared sources (src_github): the orgs it syncs (github_orgs plus the fleet org).
         GITHUB_SYNC_ORGS: "${settings.github_sync_orgs}"
-        WAREHOUSE_PASSWORD_FILE: ${secrets.warehouse_src_github_password}
         CACHE_DIR: /cache
         ALLOWED_ORGS: "${settings.github_sync_orgs}" # the orgs create_repo may create in: github_orgs plus the fleet org (compile derives it)
         TASKS_DIR: /tasks
@@ -333,10 +332,9 @@ writes:
   publish_module: { args: schemas/publish_module.json, floor: 2, filer: owner, stale: fail, card: *card }
 # github_service_key: the kernel's bearer for github-mcp (both connections). github_auth_token: the kernel's, for its sign-in.
 # codehost_github_token: the code host's own token (the kernel knows the module by it; the name it had as codehost-github).
-# src_github's warehouse login (ops/warehouse-sources.sh gives the role this password); compile creates them when missing.
+# Compile creates them when missing.
 generated_secrets:
   - github_service_key
   - github_auth_token
   - github_origin_key
-  - warehouse_src_github_password
   - codehost_github_token

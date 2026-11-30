@@ -1,61 +1,55 @@
--- Shared sources (docs/design/sources.md): the roles, schemas and src_meta every
--- source writer needs. Idempotent; run as the superuser by ops/warehouse-sources.sh (apply-config.sh runs it), which sets
--- the psql variables pw_src_<source> (empty = that source's module isn't enabled).
+-- Shared sources (docs/design/sources.md): the roles, schemas and src_meta every source writer needs. Idempotent; apps-mcp
+-- runs it as the superuser (src/warehouse-sources.ts) on the warehouse's first start, after a recreate and whenever the
+-- sources list or this file (its image) changes, after a preamble that sets `aidenhq.sources`: the compiled
+-- warehouse.sources list (config/points/warehouse.json), each { schema, login?, readable, extensions }.
 --
--- Each writer src_<source> (member of `writers`) owns schema src_<source>; it creates its own tables and views at start
--- (src/sources.ts in its connection) and grants SELECT on its views to agents_open, which `readonly` (apps-mcp's
--- warehouse tools) reads through. Every source is readable by every agent with warehouse read, Slack DMs and private
+-- Each writer logs in as role <schema> (member of `writers`) and owns schema <schema>; it creates its own tables and views at
+-- start (src/sources.ts in its connection) and grants SELECT on its views to agents_open, which `readonly` (apps-mcp's
+-- warehouse tools) reads through. A source with views is readable by every agent with warehouse read, Slack DMs and private
 -- channels included (owner, 2026-11-11: Glean and the live tools already expose them); channel_type stays a column so a
--- gate can be added later.
+-- gate can be added later. One without views (src_tasks, the board's task search) gets no agents_open grant.
+-- `login` is the SCRAM verifier compile derived from the writer's secret (never the password). A source without one (its
+-- secret has no value yet) is left as it is; a source that leaves the list is never dropped.
 
 SET client_min_messages = warning;
--- Passwords never appear in a statement's text: the DO block reads them from session settings, and a failed
--- CREATE/ALTER ROLE is re-raised without its statement (the error context would quote the password).
--- (This SELECT prints them: ops/warehouse-sources.sh discards psql's output.)
-SELECT set_config('aidenhq.pw_src_slack', :'pw_src_slack', false),
-       set_config('aidenhq.pw_src_github', :'pw_src_github', false),
-       set_config('aidenhq.pw_src_jira', :'pw_src_jira', false),
-       set_config('aidenhq.pw_src_meetings', :'pw_src_meetings', false),
-       set_config('aidenhq.pw_src_docs', :'pw_src_docs', false),
-       set_config('aidenhq.pw_src_security', :'pw_src_security', false),
-       set_config('aidenhq.pw_src_hubspot', :'pw_src_hubspot', false),
-       set_config('aidenhq.pw_src_tasks', :'pw_src_tasks', false),
-       set_config('aidenhq.pw_src_telegram', :'pw_src_telegram', false),
-       set_config('aidenhq.pw_src_whatsapp', :'pw_src_whatsapp', false),
-       set_config('aidenhq.pw_src_servers', :'pw_src_servers', false);
-
 DO $$
 DECLARE
+  s jsonb;
   r text;
-  pw text;
+  v text;
 BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'agents_open') THEN CREATE ROLE agents_open NOLOGIN; END IF;
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'writers') THEN CREATE ROLE writers NOLOGIN; END IF;
 
-  FOREACH r IN ARRAY ARRAY['src_slack', 'src_github', 'src_jira', 'src_meetings', 'src_docs', 'src_security', 'src_hubspot', 'src_telegram', 'src_whatsapp', 'src_servers'] LOOP
-    pw := current_setting('aidenhq.pw_' || r);
-    CONTINUE WHEN pw = '';
-    BEGIN
-      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = r) THEN
-        EXECUTE format('CREATE ROLE %I LOGIN PASSWORD %L IN ROLE writers', r, pw);
-      ELSE
-        EXECUTE format('ALTER ROLE %I PASSWORD %L', r, pw);
-      END IF;
-    EXCEPTION WHEN OTHERS THEN
-      RAISE EXCEPTION 'setting the login of % failed (SQLSTATE %)', r, SQLSTATE;
-    END;
+  FOR s IN SELECT jsonb_array_elements(current_setting('aidenhq.sources')::jsonb) LOOP
+    r := s->>'schema';
+    v := s->>'login';
+    IF r !~ '^src_[a-z][a-z0-9_]{0,30}$' OR r = 'src_meta' THEN RAISE EXCEPTION 'not a source schema: %', r; END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = r) THEN
+      CONTINUE WHEN v IS NULL;
+      EXECUTE format('CREATE ROLE %I LOGIN PASSWORD %L IN ROLE writers', r, v);
+    ELSIF v IS NOT NULL AND v IS DISTINCT FROM (SELECT rolpassword FROM pg_authid WHERE rolname = r) THEN
+      -- The same password's verifier: the writer's sessions and its next login are unaffected.
+      EXECUTE format('ALTER ROLE %I PASSWORD %L', r, v);
+    END IF;
     EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I AUTHORIZATION %I', r, r);
     EXECUTE format('REVOKE ALL ON SCHEMA %I FROM PUBLIC', r);
-    EXECUTE format('GRANT USAGE ON SCHEMA %I TO agents_open', r);
-    EXECUTE format('ALTER ROLE %I SET search_path = %I, src_meta', r, r);
+    IF (s->>'readable')::boolean THEN EXECUTE format('GRANT USAGE ON SCHEMA %I TO agents_open', r);
+    ELSE EXECUTE format('REVOKE USAGE ON SCHEMA %I FROM agents_open', r);
+    END IF;
+    IF (s->>'extensions')::boolean THEN
+      -- The extensions' types and operators live in public, which init revokes from PUBLIC: only such a writer may use them.
+      EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', r);
+      EXECUTE format('ALTER ROLE %I SET search_path = %I, src_meta, public', r, r);
+    ELSE
+      EXECUTE format('REVOKE USAGE ON SCHEMA public FROM %I', r);
+      EXECUTE format('ALTER ROLE %I SET search_path = %I, src_meta', r, r);
+    END IF;
   END LOOP;
 END $$;
-SELECT set_config('aidenhq.pw_src_slack', '', false), set_config('aidenhq.pw_src_github', '', false), set_config('aidenhq.pw_src_jira', '', false),
-       set_config('aidenhq.pw_src_meetings', '', false), set_config('aidenhq.pw_src_docs', '', false), set_config('aidenhq.pw_src_security', '', false), set_config('aidenhq.pw_src_hubspot', '', false),
-       set_config('aidenhq.pw_src_telegram', '', false), set_config('aidenhq.pw_src_whatsapp', '', false), set_config('aidenhq.pw_src_servers', '', false);
+SELECT set_config('aidenhq.sources', '', false);
 
--- Task search (the warehouse module's search service, docs/design/task-search.md): src_tasks writes one row per Paperclip task, with an embedding, and
--- answers the board's searches. Not a source agents read: no agents_open grant (never raw rows for agents).
+-- pgvector, for task search (the warehouse module's search service, docs/design/task-search.md; src_tasks above).
 -- The extension ships with the warehouse image: an older image still running (the app redeploys on its own schedule) skips it,
 -- and task search answers "unavailable" until the new image runs and this runs again; nothing else here waits on it.
 DO $$ BEGIN
@@ -63,28 +57,6 @@ DO $$ BEGIN
   ELSE RAISE NOTICE 'pgvector is not in this warehouse image yet: task search waits for the new image';
   END IF;
 END $$;
-DO $$
-DECLARE
-  pw text := current_setting('aidenhq.pw_src_tasks');
-BEGIN
-  IF pw <> '' THEN
-    BEGIN
-      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'src_tasks') THEN
-        EXECUTE format('CREATE ROLE src_tasks LOGIN PASSWORD %L IN ROLE writers', pw);
-      ELSE
-        EXECUTE format('ALTER ROLE src_tasks PASSWORD %L', pw);
-      END IF;
-    EXCEPTION WHEN OTHERS THEN
-      RAISE EXCEPTION 'setting the login of src_tasks failed (SQLSTATE %)', SQLSTATE;
-    END;
-    CREATE SCHEMA IF NOT EXISTS src_tasks AUTHORIZATION src_tasks;
-    REVOKE ALL ON SCHEMA src_tasks FROM PUBLIC;
-    -- The extension's types and operators live in public, which init revokes from PUBLIC: this role alone may use them.
-    GRANT USAGE ON SCHEMA public TO src_tasks;
-    ALTER ROLE src_tasks SET search_path = src_tasks, src_meta, public;
-  END IF;
-END $$;
-SELECT set_config('aidenhq.pw_src_tasks', '', false);
 
 CREATE SCHEMA IF NOT EXISTS src_meta;
 REVOKE ALL ON SCHEMA src_meta FROM PUBLIC;
