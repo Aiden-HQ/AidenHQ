@@ -216,3 +216,21 @@ test("own writes are events at once under the pass's ids, so the pass's later re
   await r.feed.send();
   assert.deepEqual(r.sent, []);
 });
+
+test("two own moves between passes are two events, and a branch moved back is announced too", async () => {
+  const r = rig();
+  await r.feed.pass(R);
+  await r.feed.send();
+  r.sent.length = 0;
+  r.feed.moved(R, "b1", B);
+  r.feed.moved(R, "b1", A);
+  await r.feed.send();
+  assert.deepEqual(r.sent.map((e) => [e.data.before, e.data.head]), [[A, B], [B, A]]);
+  // The pass finds PR 1 where it was: nothing to add, and the next own move starts from there.
+  r.tick(30_000);
+  r.sent.length = 0;
+  await r.feed.pass(R);
+  r.feed.moved(R, "b1", C);
+  await r.feed.send();
+  assert.deepEqual(r.sent.map((e) => [e.data.before, e.data.head]), [[A, C]]);
+});

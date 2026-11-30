@@ -42,8 +42,8 @@ events instead of polling.
 
 - **Reads.** Per watched repo (the repos the code host manages plus every subscriber's resources), conditional REST reads
   (ETags; a `304` is free): open PRs, issues, issue events, conversation and review comments, the default branch, and per head
-  its check runs, statuses and reviews. A repo is read 15 s after a change (and every 15 s while a head's CI runs, for up to 30
-  minutes), then at doubling intervals up to 60 s; settled heads every 5 minutes. A secondary rate limit pauses the whole scheduler. The `src_github` sync and Flow's churn and
+  its check runs, statuses and reviews. A repo is read 15 s after a change (and every 15 s while a head's checks or statuses run, for up
+  to 30 minutes), then at doubling intervals up to 60 s; settled heads every 5 minutes. A secondary rate limit pauses the whole scheduler. The `src_github` sync and Flow's churn and
   backfill run on the same scheduler, never ahead of a repo's pass.
 - **Events.** Each diff becomes a typed event named like GitHub's webhooks: `pull_request.{opened,synchronize,
   ready_for_review,converted_to_draft,edited,closed,reopened,labeled,unlabeled}`, `issues.{opened,labeled,unlabeled,closed,
@@ -53,8 +53,9 @@ events instead of polling.
 - **Own writes at once.** What this process writes is an event the moment GitHub answers it, not when a read finds it: a PR
   opened or closed, a review, a comment and a status on an open PR's head (each REST write's answer, `wrote`), a branch it moved
   (a git push, or a commit or ref update GitHub made for it: each open PR on it moved, `moved`) and a PR its merge queue merged
-  (`merged`). Each is built as a pass builds it, under the id the pass gives it (a head move's and a merge's are kept for that
-  pass), so the pass's later read is a duplicate the kernel drops; the in-process hooks get the pass's copy.
+  (`merged`). Each is built as a pass builds it, under the id the pass gives it (a merge's close is keyed by its merge commit; a
+  head move's id is kept per PR until a pass reaches that head), so the pass's later read is a duplicate the kernel drops; the
+  in-process hooks get the pass's copy.
 - **Durable.** A pass saves snapshots, cursors and the new events (an outbox) in one atomic write (`/cache/feed.json`), then sends
   them to the kernel (`POST /v1/events`, in batches of up to 500) oldest first through the shared sender; an event leaves the
   outbox only once the kernel answered for it, so no answer, `429` or `5xx` retries next pass, and an event the kernel refuses

@@ -19,8 +19,9 @@
 // This process's own writes are announced at once, not when a pass reads them back: `wrote` (each REST write with GitHub's answer:
 // a PR opened or closed, a review, a comment, a status), `moved` (a branch it pushed, or GitHub moved for it) and `merged` (a PR
 // its merge queue merged). Each event is built as the pass builds it and goes under the id the pass would give it, so the pass's
-// later read of the same change is a duplicate the kernel drops. A head move and a merge have no id GitHub's answer gives: the id
-// they went under is kept (`own`) for the pass that reads them to reuse. Own events go to the kernel only; the hooks get the pass's.
+// later read of the same change is a duplicate the kernel drops. A merged PR's close is keyed by its merge commit, which both
+// know. A head move's id is a counter: the ids own moves went under, and the last head they announced, are kept per PR (`own`)
+// for the passes that read them, until a pass's snapshot reaches that head. Own events go to the kernel only; the hooks get the pass's.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -54,7 +55,7 @@ type RepoState = {
   /** The last pass that completed; when the repo's metadata was last read. */
   okAt?: number; metaAt?: number;
 };
-type State = { gen: string; k: Record<string, number>; outbox: (FeedEvent & { at: number })[]; repos: Record<string, RepoState>; own: Record<string, { id: string; at: number }> };
+type State = { gen: string; k: Record<string, number>; outbox: (FeedEvent & { at: number })[]; repos: Record<string, RepoState>; own: Record<string, { head: string; ids: Record<string, string>; at: number }> };
 type Window = { passes: number; ok: number; sent: number; loss?: string; err?: string };
 
 export const QUICK_MS = 15_000, QUIET_MAX_MS = 60_000, SETTLED_MS = 5 * 60_000, YOUNG_MS = 10 * 60_000, PAGES_MAX = 10;
@@ -119,8 +120,8 @@ export function createFeed(o: FeedOptions) {
 
   /** The next id of an inferred transition of `key` (`<repo>#<n>:head`…): unique per state file and occurrence. */
   const nextId = (key: string) => `${key}:${state.gen}.${(state.k[key] = (state.k[key] ?? 0) + 1)}`;
-  /** The id an own write announced a transition under (`<repo>#<n>:head:<sha>`, `<repo>#<n>:closed`), taken once by the pass that reads it. */
-  const ownId = (key: string) => { const x = state.own[key]; delete state.own[key]; return x?.id; };
+  /** A closed PR's id: a merge by its merge commit (what an own merge and a pass both know), any other close by GitHub's time. */
+  const closedId = (repo: string, n: number, g: Json) => (g.merged_at && g.merge_commit_sha ? `${repo}#${n}:merged:${String(g.merge_commit_sha)}` : `${repo}#${n}:closed:${String(g.closed_at)}`);
 
   /** One conditional GET: a 304 answers undefined. Never sleeps on a limit: a rate-limited refusal throws (the scheduler pauses). */
   async function get(path: string, etag?: string): Promise<{ body: any; etag: string } | undefined> {
@@ -225,7 +226,7 @@ export function createFeed(o: FeedOptions) {
     const was = rs.prs, now_: Record<string, Pr> = {};
     const emitClosed = (p: Pr, g: Json) => {
       const at = String(g.closed_at ?? iso);
-      emit(closed(repo, p, { ...g, closed_at: at }, ownId(`${repo}#${p.n}:closed`) ?? `${repo}#${p.n}:closed:${at}`), { pr: g });
+      emit(closed(repo, p, { ...g, closed_at: at }, closedId(repo, p.n, { ...g, closed_at: at })), { pr: g });
       rs.closed = [...rs.closed, p.n].slice(-200);
     };
     for (const p of open) {
@@ -240,7 +241,7 @@ export function createFeed(o: FeedOptions) {
         rs.closed = rs.closed.filter((n) => n !== p.n);
         continue;
       }
-      if (before.head !== p.head) emit(synchronized(repo, p, before.head, ownId(`${repo}#${p.n}:head:${p.head}`) ?? nextId(`${repo}#${p.n}:head`)));
+      if (before.head !== p.head) emit(synchronized(repo, p, before.head, state.own[`${repo}#${p.n}`]?.ids[p.head] ?? nextId(`${repo}#${p.n}:head`)));
       if (before.draft !== p.draft) emit({ ...base, id: nextId(`${repo}#${p.n}:draft`), kind: p.draft ? "pull_request.converted_to_draft" : "pull_request.ready_for_review", data: record(p) });
       if (before.title !== p.title || before.base_ref !== p.base_ref) emit({ ...base, id: nextId(`${repo}#${p.n}:${before.title !== p.title ? "title" : "base"}`), kind: "pull_request.edited", data: record(p) });
     }
@@ -360,17 +361,22 @@ export function createFeed(o: FeedOptions) {
     }
     for (const k of Object.keys(rs.pages)) if (!used.has(k)) delete rs.pages[k];
     for (const [k, at] of Object.entries(rs.sent)) if (t - at > KEEP_SENT_MS) delete rs.sent[k];
-    for (const [k, x] of Object.entries(state.own)) if (t - x.at > KEEP_SENT_MS) delete state.own[k];
 
     if (first) emitAlways(out, { resource: repo, id: `${repo}:resync:${iso}`, kind: "github.resync" });
     // A head whose CI runs is read every QUICK_MS: its lists answer 304 until a run changes, and its end is seen within seconds.
-    const running = Object.values(rs.heads).some((h) => t - h.first < RUNNING_MS && Object.values(h.runs).some((r) => r.status !== "completed"));
+    const running = Object.values(rs.heads).some((h) => t - h.first < RUNNING_MS && (Object.values(h.runs).some((r) => r.status !== "completed") || latestStatuses(h).some((s) => s.state === "pending")));
     rs.every = out.length || running ? QUICK_MS : Math.min((rs.every || QUICK_MS) * 2, QUIET_MAX_MS);
     rs.due = now() + rs.every;
     // The in-process consumers first, on the new snapshot (each is idempotent: Flow's fact ids, the sweep, a re-read), so a crash
     // before the save repeats this diff and its hooks, never loses them.
     rs.okAt = now();
     state.repos[repo] = rs;
+    // An own move's record ends once the snapshot reaches the head it last announced (each id it kept is then used or moot), or its PR closed.
+    for (const [k, x] of Object.entries(state.own)) {
+      const [r, n] = k.split("#");
+      if (r === repo && (!rs.prs[n!] || rs.prs[n!]!.head === x.head)) delete state.own[k];
+      else if (t - x.at > KEEP_SENT_MS) delete state.own[k];
+    }
     // Writes made while this pass ran touched the old state: applied again to the new one.
     for (const heads of touched.get(repo) ?? []) applyTouch(rs, heads);
     touched.delete(repo);
@@ -388,7 +394,8 @@ export function createFeed(o: FeedOptions) {
   function announce(evs: FeedEvent[]) {
     if (!evs.length) return;
     state.outbox.push(...evs.map((e) => ({ ...e, at: now() })));
-    save();
+    // The write already landed on GitHub: a state file that can't be written is the feed's problem, never the write's.
+    try { save(); } catch (e) { log("feed: own events not saved; sending them anyway", { err: String((e as Error).message).slice(0, 200) }); }
     void send().catch((e) => log("feed: send failed", { err: String((e as Error).message).slice(0, 200) }));
   }
   /** A write this process made to `repo`: read again within 15 s (`heads`: its heads too, as after a status or a re-run). */
@@ -537,7 +544,7 @@ export function createFeed(o: FeedOptions) {
         announce([opened(repo, p)]);
       } else if (method === "PATCH" && (x = /^\/pulls\/(\d+)$/.exec(rest)) && body.state === "closed" && body.closed_at) {
         const p = rs.prs[Number(x[1])];
-        if (p) announce([closed(repo, p, body, `${repo}#${p.n}:closed:${String(body.closed_at)}`)]);
+        if (p) announce([closed(repo, p, body, closedId(repo, p.n, body))]);
       } else if (method === "POST" && (x = /^\/pulls\/(\d+)\/reviews(\/\d+\/events)?$/.exec(rest)) && body.state !== "PENDING") {
         announce([reviewed(repo, reviewOf(Number(x[1]))(body))]);
       } else if (method === "POST" && /^\/issues\/\d+\/comments$/.test(rest)) {
@@ -554,20 +561,22 @@ export function createFeed(o: FeedOptions) {
       const key = repo.toLowerCase(), rs = state.repos[key];
       if (!rs) return;
       touch(key);
-      announce(Object.values(rs.prs).filter((p) => !p.fork && p.head_ref === branch && p.head !== sha).map((p) => {
+      // From the head this process last announced, where a pass hasn't read it yet: two moves between passes are two events.
+      announce(Object.values(rs.prs).filter((p) => !p.fork && p.head_ref === branch).flatMap((p) => {
+        const own = (state.own[`${key}#${p.n}`] ??= { head: p.head, ids: {}, at: now() }), before = own.head;
+        if (before === sha) return [];
         const id = nextId(`${key}#${p.n}:head`);
-        state.own[`${key}#${p.n}:head:${sha}`] = { id, at: now() };
-        return synchronized(key, { ...p, head: sha }, p.head, id);
+        Object.assign(own, { head: sha, at: now() }).ids[sha] = id;
+        return [synchronized(key, { ...p, head: sha }, before, id)];
       }));
     },
     /** A PR this process's merge queue saw merged (`at`: GitHub's merge time where it has it): announced as closed. */
     merged(repo: string, n: number, head: string, sha: string, at: string) {
       const key = repo.toLowerCase(), p = state.repos[key]?.prs[n];
       touch(key);
-      if (!p) return;
-      const id = `${key}#${n}:closed:${at}`;
-      state.own[`${key}#${n}:closed`] = { id, at: now() };
-      announce([closed(key, p, { head: { sha: head }, merged_at: at, merge_commit_sha: sha, closed_at: at }, id)]);
+      if (!p || !sha) return;
+      const g = { head: { sha: head }, merged_at: at, merge_commit_sha: sha, closed_at: at };
+      announce([closed(key, p, g, closedId(key, n, g))]);
     },
     /** The default branch's head and whether every check on it passed (undefined until the repo is read). */
     tip(repo: string): { tip?: string; green: boolean } | undefined {
