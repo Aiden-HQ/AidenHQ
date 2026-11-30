@@ -167,7 +167,7 @@ export type Actor = {
   /** The whole GraphQL answer ({data, errors}); a mutation must be one of MUTATIONS. */
   graphql(query: string, variables: Record<string, unknown>, o?: { background?: boolean }): Promise<any>;
   /** A registered mutation (MUTATIONS) by name, answered as REST answers (status and the whole GraphQL body). */
-  mutate(name: Mutation, variables: Record<string, unknown>): Promise<{ status: number; body: any; headers: Headers }>;
+  mutate(name: Mutation, variables: Record<string, unknown>, o?: { deadline?: number }): Promise<{ status: number; body: any; headers: Headers }>;
   /** A token for one git child's env here (never returned by any route). */
   gitToken(): Promise<string>;
 };
@@ -519,7 +519,7 @@ export function createAccess(o: {
     // The owner's actor reads as the owner too (one identity per attempt), never as the App through readerFor.
     rest: (method, path, body, opts = {}) => restAs(undefined, method, path, body, { ...opts, owner: true }),
     graphql: (query, variables, opts = {}) => graphqlAs(undefined, query, variables, opts),
-    mutate: (name, variables) => restAs(undefined, "POST", "/graphql", { query: MUTATIONS[name], variables }, {}),
+    mutate: (name, variables, o) => restAs(undefined, "POST", "/graphql", { query: MUTATIONS[name], variables }, { deadline: o?.deadline }),
     gitToken: () => token(),
   };
   const appActor = async (app: AppSource, inst: Installation, target: string): Promise<Actor> => {
@@ -531,7 +531,7 @@ export function createAccess(o: {
       identity: async () => ({ login: bot.login, name: bot.login, email: `${bot.botId}+${bot.login}@users.noreply.github.com` }),
       rest: (method, path, body, opts = {}) => restAs(id, method, path, body, opts),
       graphql: (query, variables, opts = {}) => graphqlAs(id, query, variables, opts),
-      mutate: (name, variables) => restAs(id, "POST", "/graphql", { query: MUTATIONS[name], variables }, {}),
+      mutate: (name, variables, o) => restAs(id, "POST", "/graphql", { query: MUTATIONS[name], variables }, { deadline: o?.deadline }),
       gitToken: () => appCall(() => app.token(inst.id)),
     };
   };

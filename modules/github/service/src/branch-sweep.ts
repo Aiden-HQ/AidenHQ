@@ -46,9 +46,11 @@ type Rest = (method: string, path: string, body?: unknown, o?: { background?: bo
 export const SWEEP_MS = 270_000;
 export async function sweep(repo: string, o: {
   graphql: (query: string, vars: Record<string, unknown>) => Promise<Json>;
-  actor: { rest: Rest; mutate: (name: "UPDATE_REFS", vars: Record<string, unknown>) => Promise<{ status: number; body: any }> };
+  actor: { rest: Rest; mutate: (name: "UPDATE_REFS", vars: Record<string, unknown>, o?: { deadline?: number }) => Promise<{ status: number; body: any }> };
   log?: (msg: string, f?: Record<string, unknown>) => void;
   now?: () => number;
+  /** The asker hung up: nothing more is deleted. */
+  stopped?: () => boolean;
 }): Promise<{ deleted: string[]; kept: { branch: string; why: string }[] }> {
   const [owner, name] = repo.split("/");
   const now = o.now ?? Date.now, end = now() + SWEEP_MS;
@@ -70,13 +72,14 @@ export async function sweep(repo: string, o: {
   const deleted: string[] = [], kept: { branch: string; why: string }[] = [];
   for (const { branch, tip, pr } of sweepable(view)) {
     const outcome = await withBranch(repo, branch, async (): Promise<string | undefined> => {
+      if (o.stopped?.()) return "stopped: ship hung up";
       if (now() > end) return "timed out: the next day's sweep takes it";
       // A PR opened or reopened on the branch since the read: any hit, or a read that fails, keeps it.
       for (const q of [`head=${encodeURIComponent(`${owner}:${branch}`)}`, `base=${encodeURIComponent(branch)}`]) {
         const u = await o.actor.rest("GET", `/repos/${repo}/pulls?state=open&${q}`, undefined, { background: true, deadline: end }).catch(() => undefined);
         if (!u || u.status >= 300 || !Array.isArray(u.body) || u.body.length > 0) return "in use"; // only a real empty list says unused
       }
-      const m = await o.actor.mutate("UPDATE_REFS", { input: { repositoryId: id, refUpdates: [{ name: `refs/heads/${branch}`, beforeOid: tip, afterOid: "0".repeat(40) }] } });
+      const m = await o.actor.mutate("UPDATE_REFS", { input: { repositoryId: id, refUpdates: [{ name: `refs/heads/${branch}`, beforeOid: tip, afterOid: "0".repeat(40) }] } }, { deadline: end }); // a write queued past the deadline fails rather than landing late
       const err = m.status >= 300 ? `GitHub ${m.status}` : m.body?.errors?.[0]?.message;
       return err ? (/expected|oid|stale|not match/i.test(String(err)) ? "moved" : `refused: ${String(err).slice(0, 150)}`) : undefined;
     }).catch((e) => `error: ${String((e as Error).message).slice(0, 150)}`);

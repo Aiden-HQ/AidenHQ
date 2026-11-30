@@ -19,13 +19,15 @@ test("only a closed PR's own head, unused, off the default branch, on an opted-i
 
 const page = (r) => ({ data: { repository: { id: "R1", deleteBranchOnMerge: true, defaultBranchRef: { name: "main" }, refs: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] }, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] }, ...r } } });
 const node = (name, tip, n = 1) => ({ name, target: { oid: tip }, associatedPullRequests: { nodes: [{ number: n, headRefOid: tip, isCrossRepository: false }] } });
-const rig = (g, { inUse = [], mutate } = {}) => {
+const rig = (g, { inUse = [], mutate, stopped } = {}) => {
   const mutations = [], reads = [];
-  return { mutations, reads, run: () => sweep("acme/app", {
+  const deadlines = [];
+  return { mutations, reads, deadlines, run: () => sweep("acme/app", {
+    stopped,
     graphql: async () => (typeof g === "function" ? g() : g),
     actor: {
       rest: async (m, path) => (reads.push(path), { status: 200, body: inUse.some((x) => path.includes(x)) ? [{ number: 9 }] : [] }),
-      mutate: async (_n, vars) => (mutations.push(vars.input), mutate?.(vars.input) ?? { status: 200, body: { data: {} } }),
+      mutate: async (_n, vars, o) => (mutations.push(vars.input), deadlines.push(o?.deadline), mutate?.(vars.input) ?? { status: 200, body: { data: {} } }),
     } }) };
 };
 
@@ -43,4 +45,17 @@ test("the sweep deletes by compare-and-swap, keeps a branch that moved or was ju
   const off = rig(page({ deleteBranchOnMerge: false, refs: { pageInfo: {}, nodes: [node("feat/a", "a1")] } }));
   assert.deepEqual(await off.run(), { deleted: [], kept: [] });
   assert.equal(off.mutations.length, 0, "a repo that hasn't opted in: no write");
+});
+
+test("the delete carries the sweep's deadline, and nothing more is deleted once the asker hung up", async () => {
+  const g = page({ refs: { pageInfo: { hasNextPage: false }, nodes: [node("feat/a", "a1"), node("feat/b", "b1", 2)] } });
+  const r = rig(g);
+  await r.run();
+  assert.ok(r.deadlines.length === 2 && r.deadlines.every((d) => typeof d === "number"), "every delete is bound by the deadline");
+  let gone = false;
+  const s = rig(g, { stopped: () => gone });
+  s.mutations.push = ((push) => (...a) => { gone = true; return push(...a); })(s.mutations.push.bind(s.mutations));
+  const out = await s.run();
+  assert.deepEqual(out.deleted, ["feat/a"]);
+  assert.deepEqual(out.kept, [{ branch: "feat/b", why: "stopped: ship hung up" }]);
 });

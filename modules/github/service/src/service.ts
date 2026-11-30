@@ -1803,8 +1803,14 @@ export function createService(o: Options) {
    */
   async function createRepo(s: ReturnType<typeof slugOf>): Promise<"exists" | "created"> {
     // create_repo asks no App permission (OPS): the owner's, by the rule.
-    const r = await (await access.actorFor({ org: s.org }, "create_repo")).rest("POST", `/orgs/${s.org}/repos`, { name: s.name, private: true, auto_init: true, delete_branch_on_merge: true });
-    if (r.status === 201) return "created";
+    const actor = await access.actorFor({ org: s.org }, "create_repo");
+    const r = await actor.rest("POST", `/orgs/${s.org}/repos`, { name: s.name, private: true, auto_init: true });
+    if (r.status === 201) {
+      // The opt-in is a follow-up, never part of the create: a member who may create repos but not set this still gets the repo.
+      const opt = await actor.rest("PATCH", `/repos/${s.slug}`, { delete_branch_on_merge: true }).catch(() => undefined);
+      if (!opt || opt.status >= 300) log("new repo not opted in to deleting head branches", { repo: s.slug, status: opt?.status });
+      return "created";
+    }
     if (r.status === 422 && /already exists/i.test(JSON.stringify(r.body?.errors ?? r.body?.message ?? ""))) return "exists";
     throw fail(502, `couldn't create ${s.slug}: GitHub said ${r.status} ${r.body?.message ?? ""}`.trim());
   }
