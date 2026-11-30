@@ -37,6 +37,58 @@ describe("calendar reads: the organizer", () => {
   });
 });
 
+describe("calendar reads: a series' recurrence", () => {
+  const master = {
+    id: "weekly",
+    etag: '"e1"',
+    summary: "Standup",
+    start: { dateTime: "2026-11-24T10:00:00Z" },
+    end: { dateTime: "2026-11-24T10:15:00Z" },
+    recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=TU", "EXDATE;TZID=UTC:2026-12-22T100000Z"],
+  };
+  // An expanded occurrence holds no rule: only the master has it.
+  const occurrence = { id: "weekly_20261201", recurringEventId: "weekly", summary: "Standup", start: { dateTime: "2026-12-01T10:00:00Z" }, end: { dateTime: "2026-12-01T10:15:00Z" } };
+  /** The events list answers with expanded occurrences; a GET of a series master answers with the master. */
+  function calendar(items: unknown[], masterFor: Record<string, unknown>) {
+    const calls: URL[] = [];
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      calls.push(url);
+      const id = /^\/calendar\/v3\/calendars\/primary\/events\/(.+)$/.exec(url.pathname)?.[1];
+      return Response.json(id ? masterFor[id] ?? { error: "not found" } : { items });
+    }) as typeof fetch;
+    return { impl, calls };
+  }
+
+  it("calendar_get_event returns a series master's rule and exclusions", async () => {
+    const calls: URL[] = [];
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      calls.push(url);
+      return Response.json(master);
+    }) as typeof fetch;
+
+    const event = await ws(impl).getEvent("weekly");
+
+    expect(calls[0]!.pathname).toBe(`${EV}/weekly`);
+    expect(event.recurrence).toEqual(master.recurrence);
+  });
+
+  it("listing expanded occurrences asks for the rule and answers each series from its master", async () => {
+    const g = calendar([occurrence], { weekly: master });
+
+    const listed = await ws(g.impl).listEvents("2026-11-24T00:00:00Z", "2027-01-01T00:00:00Z");
+
+    // Expanded, so the master's rule is fetched separately: the list request cannot return it.
+    expect(g.calls[0]!.searchParams.get("singleEvents")).toBe("true");
+    const masterRead = g.calls.find((u) => u.pathname === `${EV}/weekly`)!;
+    expect(masterRead.searchParams.get("fields")).toBeNull();
+    expect(listed[0]).toMatchObject({ id: "weekly_20261201", series_id: "weekly", recurrence: master.recurrence });
+  });
+});
+
 describe("sheets_read", () => {
   it("lists the tabs, then reads a tab-qualified range as formatted values, cut by whole rows when over the cap", async () => {
     const calls: URL[] = [];
