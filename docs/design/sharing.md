@@ -6,7 +6,7 @@ installs the module through the usual grants diff and AI review. Spec: `docs/sup
 
 ## What leaves
 
-Only what a local module may hold, read as git blobs at one instance commit (`kernel/src/module-share.ts` `exportModule`):
+What a module carries, read as git blobs at one instance commit (`kernel/src/module-share.ts` `exportModule`):
 
 - `module.yaml`, as written, with these exceptions (the preview lists each under "not shared", with its reason):
   - an agent's `reports_to` and `image`;
@@ -18,9 +18,14 @@ Only what a local module may hold, read as git blobs at one instance commit (`ke
     it at filing, and an agent's apply of it goes to the AI reviewer and then to him. A shared module never carries the
     product's control-plane powers.
 - each agent's `agents/<key>/AGENTS.md`;
-- `skills/**`. A file there that isn't Markdown is listed as code.
+- `skills/**`;
+- each service's build folder (`services.run.<svc>.build`, `./web` or `.`): its code, Dockerfile and lockfile. `build:`
+  stays as written: an importer builds it itself (below). A file there that a share can't carry exactly is a finding,
+  not a quiet change. A share carries text without file modes, so a binary file or an executable one blocks it; set a
+  mode in the Dockerfile (`RUN chmod +x`).
 
-Any other file in the folder (a stray `memory.md`, a binary) is listed as not shared. The limits are 100 files and 512 KB.
+Every file that isn't Markdown is listed as code. Any other file in the folder (a stray `memory.md`, a binary outside a
+build) is listed as not shared. The limits are 100 files and 512 KB.
 
 **Never shared:** memory (it lives on the kernel's data volume), the owner profile (`owner/profile.md`), vault secrets and
 setting values. None of them is a module file.
@@ -45,7 +50,7 @@ The preview shows every file whole for that reason, and the owner reads it befor
    - It asks the code host for the destination (`POST /aidenhq/v1/publish/tip` on the github service): the branch's tip,
      whether the repo is private, and whether a `<module>/` folder or marketplace entry there belongs to another source.
    - The answer shows the files (whole only when nothing blocks), what isn't shared and why, the findings, the effective
-     grants, any code, a private-repo warning, and `{source, base, digest}`.
+     grants, any code and the services an importer builds from it, a private-repo warning, and `{source, base, digest}`.
    - `digest` is sha256 of the canonical `{source, files}` (`modules/github/service/src/share.ts` `digestOf`).
 2. **Save.** "Publish exactly this" files a settings change of kind `share`, bound to that preview's `module, repo, ref,
    source, base, digest`.
@@ -77,6 +82,33 @@ The importer adds the marketplace (`marketplaces:` with the repo and a commit) a
 third-party module (tier `unlisted`, or `verified`/`community` when the library index lists exactly that commit), and its
 routines are created paused. An install from the board's Library resumes exactly that module's routines once the apply lands.
 
+### A module with services: run only a Saved digest
+
+No third-party code is built or run on the importer's host. A marketplace module's `build:` service is built in the gVisor
+build box ([sandboxing.md](sandboxing.md) "Build box") from the module's pinned commit, and it runs only as the image digest
+the importer's owner saved:
+
+1. **Preview.** The Library's plan (`settings-change.ts` `libraryPlan`) builds each service in a box, or finds it already
+   built (`kernel/src/local-images.ts` `previewImages`). Each line names the exact image the service will run:
+   ``service web: runs image sha256:…, built in a build box from its commit …``. A first build can outlast the board's
+   request. The plan then answers "open it again in a few minutes" while the build goes on.
+2. **Save.** The install writes the digests into the module's pin, `modules: - { id, sha, source, images: { web: sha256:… } }`.
+   The plan digest the owner's Save binds covers those lines. A build that came out different before the Save (another
+   digest) moves the plan, and the Save is refused (409): he reads the new plan and saves again.
+3. **Run.** Compile refuses a marketplace `build:` service with no saved digest. It names the tag compose runs and the
+   saved digest in `config/local-builds.json`. Before the switch, the apply requires that tag to be present here as exactly
+   the saved digest. It never builds one, since a new build is another image. The apply planner refuses a commit that
+   would run any other image (`savedImageProblems`). A saved digest that is new or changed in instance.yaml is an `owner`
+   line (`authority.ts` `imageChanges`): whoever files it, the owner decides after the AI reviewer.
+4. **Again.** A new version of the module, or an image this host lost (a new host, a pruned image), needs a fresh Save.
+   The module's page links to the Library's dialog ("Save its images"). It builds at the commit the marketplace lists now,
+   shows what changes and the new digests, and saves them. The built image is kept (labelled `aidenhq.keep`, and named by
+   the last two generations' `local-builds.json`), so a retry or a rollback needs no rebuild.
+
+An untrusted third-party module (the default for one from a marketplace) may carry such services too. They get a module
+service's usual isolation (its own network, no host mounts), and nothing runs until the owner saves its digest. It still
+may not declare connections. Apps from a remote source stay unsupported.
+
 ## New installs
 
 - **Without GitHub** (the module off), the Share section says "Sharing needs GitHub connected." While GitHub is signed
@@ -85,3 +117,6 @@ routines are created paused. An install from the board's Library resumes exactly
   routines), so nothing is shareable at first.
 - **Another owner's modules** share the same way. Only tier `local` modules are shared. Official and imported modules come
   from their own marketplaces.
+- **Importing a module with services** needs the computer launcher's build route (on by default with agent computers).
+  A fresh install builds nothing until the owner opens the module in the Library. A host without the box can't install one:
+  the plan says so.

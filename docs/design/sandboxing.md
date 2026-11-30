@@ -15,7 +15,7 @@ public Internet is open by owner policy, so no tier alone stops exfiltration thr
 | Check job (profile `check`) | a repo's checks, the reviewer eval, a module's contract kit, the CI code review | `engineer`, credential-free |
 | Apps | agent-built services, deployed through apps-mcp | Docker containers under apps-mcp's policy, not boxes |
 | Module services | a module's containers (`services:`) | compose, `isolation:` below |
-| Build box | one image build of an instance-repo module service (`/build`) | `moby/buildkit` rootless, by digest |
+| Build box | one image build of an instance-repo or marketplace module service (`/build`) | `moby/buildkit` rootless, by digest |
 
 The image a job gets is frozen at admission (`kernel/src/admission.ts`: `image:` wins, else crew `agent-base`, engineer
 and check `engineer`). `scripts/computers.ts` builds the images (`browser` is the base of both) tagged by content hash;
@@ -89,10 +89,17 @@ metadata. The kernel waits on the box, destroys it (`/job/release`), reads the a
 exactly that tag; anything else refuses it), loads it and checks the loaded digest against BuildKit's report. A `RUN`
 that upgrades libc6 kills the box (gVisor): such a build fails with a hint to start from a base image that already has it.
 
+A marketplace module's services build in the same box, staged from its pinned commit in the sources cache. Only the
+Library's plan builds them (`previewImages`), and its install saves each image's digest in instance.yaml (`modules: - {
+images }`). The apply never builds one, because each build is a new digest. Before the switch it requires the image to be
+present as exactly the saved digest, and the apply planner refuses a commit that would run any other
+(`savedImageProblems`). A lost image or a new version is saved again from the Library ([sharing.md](sharing.md)).
+
 ## Module isolation
 
 A module or agent declares `isolation: trusted` (default), `code-exec` or `untrusted` (`scripts/modules.ts`). An
-untrusted module may not declare connections or services, and its agents may have no roles and no write tools on any
+untrusted module may not declare connections, and its only services are ones built from its own source in a build box,
+run as the image digest its owner saved; its agents may have no roles and no write tools on any
 connection (compile fails otherwise); an agent can't opt out of its module's `untrusted`. `scripts/compiler/authority.ts`
 ranks `untrusted` < `code-exec` < `trusted` when judging authority changes. `engineering` is `code-exec`.
 

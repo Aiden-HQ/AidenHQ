@@ -17,13 +17,19 @@ keep=""
 for tag in $tags aidenhq/computer-browser:current; do
   keep+="$(docker image inspect --format '{{.Id}}' "$tag")"$'\n'
 done
-# The instance repo's own images (kernel/src/local-images.ts; labelled aidenhq.keep too): the ones this generation and the last
-# good one before it name ($1: the apply's per-generation copies of config/local-builds.json), so a rollback needs no rebuild.
-# Only those still here: one gone already is rebuilt by the apply that needs it.
+# The box-built images (kernel/src/local-images.ts; labelled aidenhq.keep too): the ones this generation and the last good one
+# before it name ($1: the apply's per-generation copies of config/local-builds.json), so a rollback needs no rebuild. Only those
+# still here: an instance image gone already is rebuilt by the apply that needs it; a marketplace one is saved again from the
+# Library. And every image built in the last two days (its artifact record): one the Library previewed, whose owner hasn't
+# saved it yet, is the image his Save names.
 records="${1:-}" local_tags=""
 [ ! -f config/local-builds.json ] || local_tags="$(jq -r '.builds[].tag' config/local-builds.json)"
 if [ -n "$records" ] && [ -d "$records" ]; then
   for f in $(find "$records" -maxdepth 1 -name '*.json' -exec basename {} \; | sort -n | tail -n 2); do local_tags+=$'\n'"$(jq -r '.builds[].tag' "$records/$f")"; done
+fi
+artifacts="${AIDENHQ_DATA_DIR:-data}/kernel/local-images"
+if [ -d "$artifacts" ]; then
+  for f in $(find "$artifacts" -maxdepth 1 -name '*.json' -mtime -2); do local_tags+=$'\n'"$(jq -r '.tag' "$f")"; done
 fi
 for tag in $local_tags; do
   id="$(docker image inspect --format '{{.Id}}' "$tag" 2>/dev/null)" && keep+="$id"$'\n'
