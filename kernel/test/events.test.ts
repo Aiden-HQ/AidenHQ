@@ -118,7 +118,13 @@ test("a reader whose grant or scope shrinks stops seeing those items on its next
   const r = await rig();
   try {
     r.grants.routine_events![R1]!.live = false;
+    // Nothing delivered: not yet certain inside the 3-day retention, certainly never after it.
+    const seenAt = async () => (await r.events.readers()).find((x) => x.reader === "routine:slack-triage")!.seen_at;
+    assert.ok(await seenAt());
+    r.tick(4 * 24 * 3600_000);
+    assert.equal(await seenAt(), undefined);
     await r.post("slack", ev("a", { resource: "C1" }), ev("b", { resource: "C2" }));
+    assert.ok((await r.events.readers()).find((x) => x.reader === "routine:slack-triage")!.seen_at);
     // The source narrows its scope to C1: the watcher's next page leaves C2 out.
     r.events.scope("slack", "slack", ["C1"]);
     assert.deepEqual((await r.events.log("watcher", "slack", 0)).events.map((e) => e.id), ["a"]);

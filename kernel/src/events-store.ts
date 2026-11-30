@@ -46,18 +46,28 @@ const setMeta = (k: string, v: unknown) => db.prepare("INSERT INTO meta (k, v) V
 /** The newest seq ever given (AUTOINCREMENT's own counter: pruning never lowers it). */
 const tail = () => Number((db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'events'").get() as { seq: number } | undefined)?.seq ?? 0);
 const pruned = () => Number(meta("pruned_through") ?? 0);
+// Per-connection delivery evidence, kept since `seen_since`. A connection with no row is known never to have delivered only once
+// that is older than the retention (3 days): before it, an event may have been pruned from the log without a record here.
+if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'seen'").get()) {
+  db.exec("CREATE TABLE seen (connection TEXT PRIMARY KEY, at INTEGER NOT NULL); INSERT INTO seen SELECT connection, max(at) FROM events GROUP BY connection");
+  setMeta("seen_since", now());
+}
+const RETENTION_MS = 3 * 24 * 60 * 60_000;
 const tx = <T>(f: () => T): T => {
   db.exec("BEGIN IMMEDIATE");
   try { const out = f(); db.exec("COMMIT"); return out; } catch (e) { db.exec("ROLLBACK"); throw e; }
 };
 
 const insert = db.prepare("INSERT INTO events (connection, resource, id, object, kind, author, bot, held, release, body, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+const touch = db.prepare("INSERT INTO seen (connection, at) VALUES (?, ?) ON CONFLICT (connection) DO UPDATE SET at = max(at, excluded.at)");
 const known = db.prepare("SELECT 1 FROM events WHERE connection = ? AND id = ? AND release = ?");
 // A duplicate is looked up first: a conflicting insert would still spend a seq.
 function append(rows: AppendRow[]): AppendResult[] {
   return tx(() => rows.map((r) => {
     if (known.get(r.connection, r.id, r.release)) return { duplicate: true as const };
-    return { seq: Number(insert.run(r.connection, r.resource, r.id, r.object, r.kind, r.author, r.bot ? 1 : 0, r.held ? 1 : 0, r.release, r.body, r.at).lastInsertRowid) };
+    const seq = Number(insert.run(r.connection, r.resource, r.id, r.object, r.kind, r.author, r.bot ? 1 : 0, r.held ? 1 : 0, r.release, r.body, r.at).lastInsertRowid);
+    touch.run(r.connection, r.at);
+    return { seq };
   }));
 }
 
@@ -131,6 +141,15 @@ const READER_FIELDS = ["sel", "acked", "at", "gap_at", "gap_why"], RANGE_FIELDS 
 const ops: Record<string, (a: any) => unknown> = {
   append: (a: { rows: AppendRow[] }) => append(a.rows),
   tail: () => ({ tail: tail(), pruned: pruned() }),
+  /**
+   * When any of the connections last delivered an event, even one retention has since pruned. Else seen_since while "never" isn't yet
+   * certain, and undefined (never delivered, certain) once tracking is older than the retention.
+   */
+  seen: (a: { connections: string[] }) => {
+    const at = a.connections.length ? (db.prepare(`SELECT max(at) AS at FROM seen WHERE connection IN (${a.connections.map(() => "?").join(",")})`).get(...a.connections) as { at: number | null }).at : null;
+    const since = Number(meta("seen_since"));
+    return at ?? (now() - since < RETENTION_MS ? since : undefined);
+  },
   page,
   waiting,
   prune: () => prune(),
