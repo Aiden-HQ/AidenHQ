@@ -385,12 +385,20 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
   async function runPlan(app: App, script: string, service?: string): Promise<{ sha: string; service: string; command: string }> {
     const running = store.running(app.name);
     if (!running) throw new Error(`${app.name} isn't running a healthy deploy (not deployed)`);
-    const newest = store.deploysOf(app.name, running)[0];
-    if (!newest) throw new Error(`${app.name} isn't running a healthy deploy (no deploy of ${running.slice(0, 8)} is recorded)`);
-    if (newest.status !== "healthy" || newest.disqualified) throw new Error(`${app.name} isn't running a healthy deploy (its newest deploy of ${running.slice(0, 8)} is ${newest.disqualified ? "disqualified" : newest.status})`);
+    assertRunTarget(app, running);
     const command = scriptCommand(await show(cfg.git, app, running, posix.join(app.path, "package.json")), script);
     const svc = pickService(engine.services(app), service);
     return { sha: running, service: svc, command };
+  }
+  /**
+   * `sha` is a commit an app_run may run against: its newest deploy record is healthy and not disqualified, not the older healthy
+   * row `store.deployed` answers behind a failed one. Checked at plan time and again under the execution lock, since the probes
+   * can fail while the card waits and leave that revision running.
+   */
+  function assertRunTarget(app: App, sha: string) {
+    const newest = store.deploysOf(app.name, sha)[0];
+    if (!newest) throw new Error(`${app.name} isn't running a healthy deploy (no deploy of ${sha.slice(0, 8)} is recorded)`);
+    if (newest.status !== "healthy" || newest.disqualified) throw new Error(`${app.name} isn't running a healthy deploy (its newest deploy of ${sha.slice(0, 8)} is ${newest.disqualified ? "disqualified" : newest.status})`);
   }
   /** app_api's transport: a one-shot container on the app's network (like the probe); the request, bearer included, goes on stdin, never argv. */
   /** status 0: the request got no answer (body: why). Throws only when the container couldn't run. */
@@ -602,6 +610,6 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     }
     return renderWith(network, script, input, timeout, before);
   };
-  return { provisionSources, previewUrl, previewOff, gateTestUser, dropPreviewDb, healthFailure, appAnswered, noAutoRollback, sign, checkNow, qualityOf, qualityFor, syncEdge, node, nodeState: () => ({ up: nodeUp, ...(nodeLogin ? { login_url: nodeLogin } : {}) }), warehouse, render, canaryRun, lookup, auditView, auditApi, resolveApi, sendApi, runPlan, store, engine, probe, apps, find, status, cached, refresh, errors, listing, raise, notifyPending, cfg, commit };
+  return { provisionSources, previewUrl, previewOff, gateTestUser, dropPreviewDb, healthFailure, appAnswered, noAutoRollback, sign, checkNow, qualityOf, qualityFor, syncEdge, node, nodeState: () => ({ up: nodeUp, ...(nodeLogin ? { login_url: nodeLogin } : {}) }), warehouse, render, canaryRun, lookup, auditView, auditApi, resolveApi, sendApi, runPlan, assertRunTarget, store, engine, probe, apps, find, status, cached, refresh, errors, listing, raise, notifyPending, cfg, commit };
 }
 export type Platform = ReturnType<typeof createPlatform>;

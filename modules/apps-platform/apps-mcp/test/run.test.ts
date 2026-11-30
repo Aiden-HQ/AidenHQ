@@ -95,6 +95,18 @@ describe("app_run plans against the healthy running commit, never one that faile
     await expect(p.runPlan(p.find("quiet"), "seed")).rejects.toThrow(/isn't running a healthy deploy \(its newest deploy of dddddddd is disqualified\)/);
   });
 
+  it("refuses at execution time the revision a probe failure disqualified while the card waited", async () => {
+    const { p, sha: good } = setup("notes");
+    const id = deploy(p, "notes", good, "auto-deploy");
+    p.store.setRunning("notes", good);
+    // The card was planned while the revision was healthy; the post-deploy watch then disqualified it while it stayed running.
+    expect(await p.runPlan(p.find("notes"), "seed")).toMatchObject({ sha: good });
+    p.store.disqualify(id, "failed its probes after the plan");
+    // engine.run rechecks under its lock before any docker call, so the script never runs against the failed revision.
+    await expect(p.engine.run(p.find("notes"), { script: "seed", service: "app", sha: good, timeoutMs: 1000, check: () => p.assertRunTarget(p.find("notes"), good) }))
+      .rejects.toThrow(/isn't running a healthy deploy \(its newest deploy of .* is disqualified\)/);
+  });
+
   it("refuses when nothing is running at all", async () => {
     const { p } = setup("quiet");
     await expect(p.runPlan(p.find("quiet"), "seed")).rejects.toThrow(/not deployed/);
@@ -128,6 +140,10 @@ describe("engine.run", () => {
     expect(ex.args.slice(-10)).toEqual(["-e", "npm_config_update_notifier=false", "app", "timeout", "-k", "10", "600", "npm", "run", "seed:backfill"]);
     expect(ex.args.slice(0, 3)).toEqual(["compose", "-p", "app-demo"]);
     expect(ex.o?.timeout).toBe(630_000);
+    // The caller's recheck runs under the lock right before the script; a refusal there means no docker exec at all.
+    const before = calls.filter((c) => c.args.includes("exec")).length;
+    await expect(engine.run(app, { script: "seed:backfill", service: "app", sha: "v1", timeoutMs: 1000, check: () => { throw new Error("revision disqualified"); } })).rejects.toThrow(/revision disqualified/);
+    expect(calls.filter((c) => c.args.includes("exec")).length).toBe(before);
     fail = true;
     expect(await engine.run(app, { script: "seed:backfill", service: "app", sha: "v1", timeoutMs: 1000 })).toMatchObject({ ok: false, output: expect.stringContaining("partial") });
     await expect(engine.run(app, { script: "seed:backfill", service: "app", sha: "v0", timeoutMs: 1000 })).rejects.toThrow(/not the approved v0/);

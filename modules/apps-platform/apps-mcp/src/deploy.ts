@@ -500,10 +500,13 @@ export function createEngine(d: Deps) {
   };
 
   /** `npm run <script>` once in the running service (an approved app_run), never alongside a deploy. Output is untrusted. */
-  async function run(app: App, o: { script: string; service: string; sha: string; timeoutMs: number }): Promise<{ ok: boolean; timed_out: boolean; output: string }> {
+  async function run(app: App, o: { script: string; service: string; sha: string; timeoutMs: number; check?: () => void }): Promise<{ ok: boolean; timed_out: boolean; output: string }> {
     return exclusive(app, async () => {
       const running = d.store.running(app.name);
       if (running !== o.sha) throw new Error(`${app.name} now runs ${running?.slice(0, 8) ?? "nothing"}, not the approved ${o.sha.slice(0, 8)}: ask for the run again`);
+      // The approval can outlive the plan: a probe failure leaves the revision running while it is disqualified, so the same
+      // sha is not proof enough. The caller checks it under this lock, right before the script runs.
+      o.check?.();
       const service = pickService(services(app), o.service);
       try {
         return { ok: true, timed_out: false, output: (await compose(app, runArgv(service, o.script, o.timeoutMs), { timeout: o.timeoutMs + 30_000, both: true })).slice(-8000) };

@@ -167,7 +167,7 @@ describe("calendar writes: recurring series", () => {
     // Google returns a series' times in the calendar's default zone; a PATCH with no start/end would leave them there, losing the zone.
     const master = { id: "series1", etag: '"s1"', summary: "Standup", start: { dateTime: "2026-12-01T06:00:00Z" }, end: { dateTime: "2026-12-01T06:15:00Z" }, recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=TU"] };
     const rule = ["RRULE:FREQ=WEEKLY;BYDAY=WE"];
-    const g = google({ [`GET ${EV}/series1`]: master, [`PATCH ${EV}/series1`]: { ...master, recurrence: rule } });
+    const g = google({ [`GET ${EV}/series1`]: master, [`GET ${EV}`]: { items: [] }, [`PATCH ${EV}/series1`]: { ...master, recurrence: rule } });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
     await ws.updateEvent("series1", { recurrence: rule, etag: '"s1"', timezone: "Asia/Dubai" }, "all");
@@ -207,6 +207,27 @@ describe("calendar writes: recurring series", () => {
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
     await expect(ws.createEvent({ title: "x", start: "2026-12-01T09:00:00Z", end: "2026-12-01T09:30:00Z", timezone: "Asia/Dubai", recurrence: ["FREQ=MONTHLY"], request_key: "k" }, "all")).rejects.toThrow(/RRULE:/);
     expect(g.calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("a series zone change checks the occurrences its later daylight-saving shift moves, and refuses a clash", async () => {
+    // A weekly 18:30 New York series from 2027-02-01. The zone change keeps the first instant (23:30Z = 16:30 Phoenix), so the
+    // series recurs at 16:30 Phoenix; its occurrences in New York's summer keep 16:30 Phoenix = 23:30Z, an hour after the
+    // 22:30Z a New York series would have had.
+    const master = {
+      id: "series1", etag: '"s1"', summary: "Review",
+      start: { dateTime: "2027-02-01T18:30:00-05:00", timeZone: "America/New_York" },
+      end: { dateTime: "2027-02-01T19:00:00-05:00", timeZone: "America/New_York" },
+      recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO"],
+    };
+    // After the US spring-forward a New York occurrence is 18:30 EDT (22:30Z); as 16:30 Phoenix it lands at 23:30Z, on another event.
+    const occurrence = { id: "series1_20270315T223000Z", recurringEventId: "series1", summary: "Review", start: { dateTime: "2027-03-15T22:30:00Z" }, end: { dateTime: "2027-03-15T23:00:00Z" } };
+    const clash = { id: "other", summary: "Clash", start: { dateTime: "2027-03-15T23:30:00Z" }, end: { dateTime: "2027-03-16T00:00:00Z" } };
+    const g = google({ [`GET ${EV}/series1`]: master, [`GET ${EV}`]: { items: [occurrence, clash] }, [`PATCH ${EV}/series1`]: master });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    await expect(ws.updateEvent("series1", { timezone: "America/Phoenix" }, "none")).rejects.toThrow(/would put its 2027-03-15 occurrence on "Clash"/);
+    // The zone on the PATCH is carried on the held times; the clash refusal left nothing written.
+    expect(g.calls.some((c) => c.method === "PATCH")).toBe(false);
   });
 
   it("an update passes back a read rule verbatim, parameters (EXDATE;TZID=…:) included", async () => {

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { type GoogleClient, GoogleApiError, GoogleAuthError } from "./google.js";
 import { blocksOf, conflictWith } from "./find-times.js";
 import { type DocsOp, docsWrite, type SheetsOp, SHEETS, sheetIdFrom, sheetsWrite, type SlidesOp, slidesWrite } from "./docs-writes.js";
-import { dateIn, renderInZone, wallInstant, zoneOrUtc } from "./zones.js";
+import { dateIn, renderInZone, wallInstant, wallOn, zoneOrUtc } from "./zones.js";
 
 export { renderInZone };
 import { SEND_HEADER } from "./inbox.js";
@@ -341,6 +341,40 @@ export class Workspace {
     }
   }
 
+  /**
+   * A series' rule is expanded in the series' own zone, so changing that zone re-places every later occurrence at the master's
+   * wall clock in the new one. The first instant does not move, but an occurrence on the other side of a daylight-saving boundary
+   * can land an hour away. The next 12 weeks are checked at their new zone's instants, so a zone change that would double-book
+   * is refused before anything changes.
+   */
+  private async assertSeriesZoneFree(held: GEvent, zone: string, allowConflict?: boolean) {
+    if (!held.recurrence?.length || !held.start?.dateTime || !held.end?.dateTime || allowConflict) return;
+    const oldZone = held.start.timeZone ?? held.end.timeZone;
+    if (oldZone === zone) return;
+    const [tm, te] = [Date.parse(held.start.dateTime), Date.parse(held.end.dateTime)];
+    const duration = te - tm;
+    // The held start keeps its instant, so the wall clock the series recurs at in the new zone is that instant read there (18:30
+    // New York in winter is 16:30 Phoenix). An occurrence keeps its calendar day from the series' current zone.
+    const clock = (iso: string, z: string | undefined): { date: string; minutes: number } | undefined => {
+      const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/.exec(z ? renderInZone(iso, z) : iso);
+      return m ? { date: m[1]!, minutes: Number(m[2]) * 60 + Number(m[3]) } : undefined;
+    };
+    const first = clock(held.start.dateTime, zone);
+    if (!first) return;
+    const from = Math.max(Date.now(), tm);
+    const { events, timeZone } = await this.rawEvents(new Date(from).toISOString(), new Date(from + 84 * 86_400_000 + duration).toISOString());
+    const blocks = blocksOf(events, timeZone, held.id);
+    for (const o of events) {
+      if (o.recurringEventId !== held.id || !o.start?.dateTime) continue;
+      const day = clock(o.start.dateTime, oldZone)?.date;
+      if (!day) continue;
+      // A wall time a spring-forward skips has no instant: take the hour after it, as Google does.
+      const s = wallOn(day, first.minutes, zone) ?? wallOn(day, first.minutes + 60, zone) ?? Date.parse(o.start.dateTime);
+      const taken = conflictWith(blocks, s, s + duration);
+      if (taken) throw new EventConflict(`Changing the series' time zone would put its ${renderInZone(new Date(s).toISOString(), zone).slice(0, 10)} occurrence on ${taken.title ? `"${taken.title}"` : "another event"}. Nothing was changed: tell the owner, keep the series' zone, or allow_conflict`);
+    }
+  }
+
   private eventUrl(id?: string) {
     return `${CAL}/calendars/${encodeURIComponent(this.calendarId)}/events${id ? `/${encodeURIComponent(id)}` : ""}`;
   }
@@ -415,6 +449,8 @@ export class Workspace {
         if (h?.dateTime) body[side] = when(h.dateTime, e.timezone);
       }
     }
+    // A series keeps its wall clock in the new zone, so its later occurrences move: check them where they will land.
+    if (e.timezone && !e.start && !e.end && held.recurrence?.length) await this.assertSeriesZoneFree(held, e.timezone, e.allow_conflict);
     // A partial time change is checked as the whole interval it makes with the event's other boundary.
     const [start, end] = [e.start ?? held.start?.dateTime, e.end ?? held.end?.dateTime];
     if ((e.start || e.end) && start && end) {
