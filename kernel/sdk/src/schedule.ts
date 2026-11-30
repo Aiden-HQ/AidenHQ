@@ -1,6 +1,6 @@
 // Plain-English schedules: the one parser every schedule surface uses (compile, the board's repeats and routine fields, the task
 // tools, Aiden's chat path). English or a five-field cron in, cron lines plus the schedule in words out. Deterministic and
-// dependency-free; the time zone stays outside it (callers pass it to Paperclip). The canonical is services/shared/schedule.ts; the
+// dependency-free; the time zone stays outside it (callers pass it to Paperclip). The canonical is kernel/sdk/src/schedule.ts; the
 // board holds a byte-identical copy (scripts/sync-shared.ts), and compile and the kernel import the original.
 //
 // Paperclip's scheduler takes lists, ranges and steps, and a day of month AND a weekday must both match (the first Monday is days 1-7

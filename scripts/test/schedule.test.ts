@@ -1,8 +1,8 @@
-// The plain-English schedule parser (services/shared/schedule.ts): the acceptance cases of #1613, what it refuses and why, and a schedule
+// The plain-English schedule parser (kernel/sdk/src/schedule.ts): the acceptance cases of #1613, what it refuses and why, and a schedule
 // found inside a chat message.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, minGapOf, nextRuns, parseSchedule } from "../../services/shared/schedule.ts";
+import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, minGapOf, nextRuns, parseSchedule } from "../../kernel/sdk/src/schedule.ts";
 
 const crons = (text: string) => {
   const p = parseSchedule(text);

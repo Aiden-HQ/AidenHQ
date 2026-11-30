@@ -7,7 +7,7 @@ dependency) and `vendor/proxy`, `vendor/oauth`, `vendor/needs` (vendor connectio
 Also exported (0.5.0, with `executor` above): `kernel-client` (the module-to-kernel client), `tools-client` (the box's MCP client), `tiers` (risk tiers), `checks`
 (how check results are read), `repeat` (a repeat read's "unchanged" answer and size-bounded pages), `owner-day`, `attribution`,
 `maintained-repos`, `instance-paths`, `instance-details`, `pass-rule`, `box-bundle`, `pin-owner`, `churn`, `closed-event`, `for-others`,
-`model-text`, `quality`, `task-state-types` and `agent-paused`.
+`model-text`, `quality`, `task-state-types` and `agent-paused`. From 0.5.5: `module-mcp` (a module service's MCP endpoint and Fleet page; its page kit ships in `assets/`), `schedule`, `url-setting`, `number-setting`, `teammate-name`, `face-kit`, `reason-codes`, `card-words` (the board's and compile's shared rules) and `requested-parent`.
 
 Every module imports it, the official ones in this repo included: a service depends on an exact version
 (`"@aidenhq/sdk": "X.Y.Z"`), its `bun.lock` pins the integrity, and its `bunfig.toml` names `minimumReleaseAgeExcludes =

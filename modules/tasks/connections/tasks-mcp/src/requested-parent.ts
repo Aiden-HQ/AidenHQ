@@ -13,7 +13,7 @@
 // The marker is in the `aidenhq:` namespace, which the plugin's text sanitiser and the task tools both quote out of any
 // text an agent writes, so only the plugin's own write can produce one.
 //
-// Canonical copy: services/shared/requested-parent.ts. Byte-identical copies (scripts/sync-shared.ts) live in the task
+// Canonical copy: kernel/sdk/src/requested-parent.ts. Byte-identical copies (scripts/sync-shared.ts) live in the task
 // tools, dispatch and the grading service.
 const MARK = /<!--\s*aidenhq:requested-parent:([A-Za-z0-9_-]{1,100})\s*-->/;
 const MARK_G = new RegExp(MARK.source, "g");

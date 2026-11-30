@@ -9,12 +9,12 @@ import YAML from "yaml";
 import { validateImages } from "./computers.ts";
 import { validate } from "../kernel/src/writes.ts";
 import { AUTH_PORT, checkPorts, edgeConfig, GATE_PORT, TEST_LISTENER_PORT } from "./edge.ts";
-import { urlSettingProblem } from "../services/shared/url-setting.ts";
-import { numberProblem } from "../services/shared/number-setting.ts";
-import { isRefusal, MIN_GAP_MINUTES, maxGapMinutes, minGapOf, parseSchedule, refusalText } from "../services/shared/schedule.ts";
+import { urlSettingProblem } from "../kernel/sdk/src/url-setting.ts";
+import { numberProblem } from "../kernel/sdk/src/number-setting.ts";
+import { isRefusal, MIN_GAP_MINUTES, maxGapMinutes, minGapOf, parseSchedule, refusalText } from "../kernel/sdk/src/schedule.ts";
 import { SELECTOR_KEYS, type Selector } from "../kernel/sdk/src/selector.ts";
-import { teammateNameProblem } from "../services/shared/teammate-name.ts";
-import { faceKitProblem, type FaceKit } from "../services/shared/face-kit.ts";
+import { teammateNameProblem } from "../kernel/sdk/src/teammate-name.ts";
+import { faceKitProblem, type FaceKit } from "../kernel/sdk/src/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";
 import { OWNER_TOOLS } from "../services/board/src/mcp-tools.ts";
 import { generateCompose, ownEndpoint, ownSecrets, subnetFor, type LocalBuild } from "./compiler/services.ts";
@@ -1055,7 +1055,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
           if (d && "default" in d) settings[k] = d.default; else delete settings[k];
         }
       }
-      // `type: url` (and `host:`): the board's check, again here, where it is the gate (services/shared/url-setting.ts).
+      // `type: url` (and `host:`): the board's check, again here, where it is the gate (kernel/sdk/src/url-setting.ts).
       if (d?.type === "url" && applies) {
         const problem = urlSettingProblem(settings[k], d.host);
         if (problem) fail(`settings.${k}: ${problem}`);
@@ -2460,7 +2460,7 @@ export function expandTeams(instance: Obj, paperclip: Obj, warnings: string[]) {
 // Not Paperclip's per-agent `runtimeConfig.heartbeat` timer (kept off) nor its "heartbeat runs" (every run): a routine.
 const HEARTBEAT_TOOLS = ["task_list", "task_comments", "task_approvals", "task_comment", "task_finish"];
 /**
- * A routine's schedules as Paperclip's triggers: each `{ schedule: "<English or cron>", timezone?, label? }` is parsed (services/shared/schedule.ts)
+ * A routine's schedules as Paperclip's triggers: each `{ schedule: "<English or cron>", timezone?, label? }` is parsed (kernel/sdk/src/schedule.ts)
  * into one trigger per cron line, labelled `<label>#<n>` when a schedule needs several, and the union of all of them runs at most every
  * 15 minutes (read as times of day, whatever the days and zones: conservative). `cron:` was the key before `schedule:`: an instance's
  * override, local module or imported (pinned) module may still say it, with a warning; the bundled modules say `schedule:`.

@@ -152,7 +152,7 @@ import type { Lane } from "./lane.ts";
 import { INPUT_MAX, type Checks as CheckJobs } from "./checkjobs.ts";
 import type { Answers } from "./answers.ts";
 import { CP_READ_PATHS, isChannel, neutral, type Api, type Channels, type ModulesFile } from "./channels.ts";
-import { requestedParentOf } from "../../services/shared/requested-parent.ts";
+import { requestedParentOf } from "../sdk/src/requested-parent.ts";
 import type { Grant, Identity, Whoami } from "./identity.ts";
 import { TestSessionError, type TestSessions } from "./test-session.ts";
 import type { Jobs } from "./jobs.ts";

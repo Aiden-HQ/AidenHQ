@@ -13,11 +13,11 @@
 //   kernel/sdk/src/judge.ts          the judges' models and model call, in the reviewer's service
 //   kernel/sdk/src/{responses,provider}.ts  the Responses reader and the provider's words, in the reviewer's service and the code-review recipe
 //   services/shared/review-files.ts  the changed files as the reviewer reads them, in the reviewer module's service
-//   services/shared/reason-codes.ts  reason codes on approvals and refusals, in the board
-//   services/shared/card-words.ts    a card's tier-rule, reviewer-code and cap words, in the board (the kernel imports the original)
-//   services/shared/schedule.ts      the plain-English schedule parser, in the board (compile and the kernel import the original)
-//   services/shared/url-setting.ts   the URL setting check, in the board (the compiler imports the original)
-//   services/shared/number-setting.ts  a number setting's declared range, in the board (the compiler and kernel import the original)
+//   kernel/sdk/src/reason-codes.ts  reason codes on approvals and refusals, in the board
+//   kernel/sdk/src/card-words.ts    a card's tier-rule, reviewer-code and cap words, in the board (the kernel imports the original)
+//   kernel/sdk/src/schedule.ts      the plain-English schedule parser, in the board (compile and the kernel import the original)
+//   kernel/sdk/src/url-setting.ts   the URL setting check, in the board (the compiler imports the original)
+//   kernel/sdk/src/number-setting.ts  a number setting's declared range, in the board (the compiler and kernel import the original)
 //   modules/apps-platform/design-system/      the design system, in the app starter and the agent computers
 //   modules/apps-platform/starter/      the app starter, in the agent computers (a whole folder: SHARED_DIRS)
 //   modules/design/eval/                the UI review's regression set, in the agent computers (/opt/aidenhq/design-eval)
@@ -45,7 +45,7 @@ export function sharedCopies(root = repo) {
   // The module MCP endpoint (tools and a Fleet page view): ship's, the Maintainer's and code review's.
   "modules/ship/service/src/mcp.ts": ["modules/maintainer/service/src/mcp.ts", "modules/code-review/service/src/mcp.ts", "modules/sessions/service/src/mcp.ts", "modules/design/service/src/mcp.ts", "modules/server-manager/service/src/mcp.ts", "modules/aria/service/src/mcp.ts", "modules/intake/service/src/mcp.ts"],
   // The Fleet pages' shared kit (the common styles and bridge script), inlined into each module's page.html when it is served (mcp.ts pageHtml).
-  ...Object.fromEntries(["page-kit.css", "page-kit.js"].map((f) => [`services/shared/${f}`, [`modules/ship/service/src/${f}`, `modules/maintainer/service/src/${f}`, `modules/code-review/service/src/${f}`, `modules/design/service/src/${f}`, `modules/server-manager/service/src/${f}`, `modules/aria/service/src/${f}`, `modules/intake/service/src/${f}`]])),
+  ...Object.fromEntries(["page-kit.css", "page-kit.js"].map((f) => [`kernel/sdk/assets/${f}`, [`modules/ship/service/src/${f}`, `modules/maintainer/service/src/${f}`, `modules/code-review/service/src/${f}`, `modules/design/service/src/${f}`, `modules/server-manager/service/src/${f}`, `modules/aria/service/src/${f}`, `modules/intake/service/src/${f}`]])),
   // The box's one MCP client (code mode): the agent-base image's /opt/aidenhq/lib/tools.ts, which the in-box `aidenhq` CLI and a
   // session's generated tool files import (the ui-review engine imports @aidenhq/sdk/tools-client).
   "kernel/sdk/src/tools-client.ts": ["services/computer/images/agent-base/lib/tools.ts"],
@@ -77,19 +77,19 @@ export function sharedCopies(root = repo) {
   // The review core (the CI reviewer's codex runner, its brief and parse, and its read-only repo tools): CI's code-review job
   // and the code review module's recipe run the same code (canonical in the CI template, MIT, copied as is into app repos).
   ...Object.fromEntries(["code-review.ts", "review-tools.ts"].map((f) => [`modules/ci/template/.github/${f}`, [`modules/code-review/recipe/${f}`]])),
-  "services/shared/reason-codes.ts": ["services/board/src/reason-codes.ts"],
-  "services/shared/card-words.ts": ["services/board/src/card-words.ts"],
+  "kernel/sdk/src/reason-codes.ts": ["services/board/src/reason-codes.ts"],
+  "kernel/sdk/src/card-words.ts": ["services/board/src/card-words.ts"],
   // The plain-English schedule parser: compile and the kernel's change check import the original; the board holds a copy (its server and web).
-  "services/shared/schedule.ts": ["services/board/src/schedule.ts"],
-  "services/shared/url-setting.ts": ["services/board/src/url-setting.ts"],
+  "kernel/sdk/src/schedule.ts": ["services/board/src/schedule.ts"],
+  "kernel/sdk/src/url-setting.ts": ["services/board/src/url-setting.ts"],
   // A number setting's declared range (min, max, whole, exclusiveMin): compile, the board and the kernel's change check.
-  "services/shared/number-setting.ts": ["services/board/src/number-setting.ts"],
+  "kernel/sdk/src/number-setting.ts": ["services/board/src/number-setting.ts"],
   // A teammate's name and kit face: one rule for compile, the board and the kernel (docs/configuration.md "teammate").
-  "services/shared/teammate-name.ts": ["services/board/src/teammate-name.ts"],
-  "services/shared/face-kit.ts": ["services/board/src/face-kit.ts"],
+  "kernel/sdk/src/teammate-name.ts": ["services/board/src/teammate-name.ts"],
+  "kernel/sdk/src/face-kit.ts": ["services/board/src/face-kit.ts"],
   // The task a delegation was asked to be filed under when the control plane placed it elsewhere (Paperclip's agent
   // task-tree cap): the kernel's delegator, notices and dispatch read it, and the task tools group siblings by it.
-  "services/shared/requested-parent.ts": ["modules/tasks/connections/tasks-mcp/src/requested-parent.ts", "modules/dispatch/service/src/requested-parent.ts", "modules/grading/service/src/requested-parent.ts"],
+  "kernel/sdk/src/requested-parent.ts": ["modules/tasks/connections/tasks-mcp/src/requested-parent.ts", "modules/dispatch/service/src/requested-parent.ts", "modules/grading/service/src/requested-parent.ts"],
   // The supply-chain checks, version picker and image scan, for app repos (the app CI template is copied into each as it is).
   "scripts/supply-chain/best-version.ts": ["modules/ci/template/.github/supply-chain/best-version.ts", "modules/engineering/skills/supply-chain/best-version.ts", "modules/github/service/src/best-version.ts"],
   "scripts/supply-chain/pins.ts": ["modules/ci/template/.github/supply-chain/pins.ts"],
