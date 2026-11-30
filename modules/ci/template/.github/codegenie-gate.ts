@@ -119,8 +119,10 @@ function judge(exitCode: number, stdout: string, sha: string, { failure, cause, 
 }
 
 /** Posts or updates the one findings comment. A reused verdict has nothing new to say (`reuse`: the patch is the same as at that green
- * review), so the comment is left exactly as it was: the findings it published at that review, never replaced by the status-only line. */
-export async function upsertComment(body: string, { quiet, reuse }: { quiet?: boolean; reuse?: boolean }) {
+ * review of `from`), so its comment is kept as long as it is still that review's: one that names a later head published another
+ * review's findings (a finding on a commit since reverted), and the status-only line replaces it. A first clean review stays quiet
+ * (`quiet`, like any other): it posts only when a comment from an earlier review is already there. */
+export async function upsertComment(body: string, { quiet, reuse, from }: { quiet?: boolean; reuse?: boolean; from?: string }) {
   const { GITHUB_TOKEN: token, GITHUB_REPOSITORY: repo, PR_NUMBER: pr } = process.env;
   const api = process.env.GITHUB_API_URL || "https://api.github.com";
   const gh = async (method: string, path: string, payload?: unknown) => {
@@ -132,14 +134,19 @@ export async function upsertComment(body: string, { quiet, reuse }: { quiet?: bo
     if (!r.ok) throw new Error(`GitHub ${method} ${path}: ${r.status} ${await r.text()}`);
     return r.json();
   };
-  if (reuse) return;
   let mine: Comment | undefined;
   for (let page = 1; !mine; page++) {
     const comments: Comment[] = await gh("GET", `/repos/${repo}/issues/${pr}/comments?per_page=100&page=${page}`);
     mine = comments.find((c) => c.user?.login === BOT && c.body?.includes(MARKER));
     if (comments.length < 100) break;
   }
+  // The head a findings comment's heading names (`_on \`abcdef1\`_`): the review it published. A reuse's own comment is the one
+  // from its green review at `from`; another head's is not, and the reused verdict says so in its place.
+  const at = (c: Comment) => /\bon `([0-9a-f]{7})`/.exec(c.body ?? "")?.[1];
+  const from7 = reuse && from ? String(from).slice(0, 7) : undefined;
+  if (reuse && (!mine || at(mine) === from7)) return;
   if (mine) await gh("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body });
+  else if (quiet) return;
   else await gh("POST", `/repos/${repo}/issues/${pr}/comments`, { body });
 }
 
@@ -157,6 +164,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   // A partial or no-verdict pass is no baseline for the next push's delta (the workflow's Record step).
   if (v.partial && process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, "CODE_REVIEW_PARTIAL=1\n");
   // The comment is a courtesy: failing to post it never changes the verdict.
-  try { await upsertComment(v.body, v); } catch (err) { console.error(`couldn't update the PR comment: ${(err as Error).message}`); }
+  try { await upsertComment(v.body, { ...v, from: process.env.REVIEW_FROM }); } catch (err) { console.error(`couldn't update the PR comment: ${(err as Error).message}`); }
   process.exit(v.block ? 1 : 0);
 }

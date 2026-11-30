@@ -38,7 +38,7 @@ test("a reuse verdict leaves the findings comment it published in place; a fresh
   const run = async (stdout: string, env: Record<string, string> = {}) => {
     seen.length = 0;
     const v = verdict(0, stdout, "abcdef1234567890", { mode: env.REVIEW_MODE, from: env.REVIEW_FROM });
-    await upsertComment(v.body, v);
+    await upsertComment(v.body, { ...v, from: env.REVIEW_FROM });
     return seen;
   };
   try {
@@ -56,6 +56,8 @@ test("a reuse verdict leaves the findings comment it published in place; a fresh
     }) as typeof fetch;
     assert.deepEqual((await run(review([finding("medium", "Slow loop")]))).filter((r) => r.method !== "GET").map((r) => [r.method, r.path]), [["POST", "/repos/o/r/issues/1/comments"]]);
     assert.deepEqual((await run("", { REVIEW_MODE: "reuse", REVIEW_FROM: "abcdef1234567890" })).filter((r) => r.method !== "GET"), []);
+    // A first clean review (no comment yet) stays quiet: a no-findings post would notify on every PR.
+    assert.deepEqual((await run(review([]))).filter((r) => r.method !== "GET"), [], "a first clean review posts nothing");
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       seen.push({ method: String(init?.method ?? "GET"), path: new URL(String(input)).pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       const m = String(init?.method ?? "GET");
@@ -64,6 +66,17 @@ test("a reuse verdict leaves the findings comment it published in place; a fresh
     const clean = await run(review([]));
     assert.deepEqual(clean.filter((r) => r.method !== "GET").map((r) => [r.method, r.path]), [["PATCH", "/repos/o/r/issues/comments/7"]]);
     assert.match(String(clean.find((r) => r.method === "PATCH")!.body.body), /no findings/);
+    // A reuse of the green review at `abcdef1` over a comment that names another head (`fedcba9`: a finding on a commit since
+    // reverted): that comment is not the reused review's, so the status-only line replaces it, never leaving the stale finding.
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      seen.push({ method: String(init?.method ?? "GET"), path: new URL(String(input)).pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      const m = String(init?.method ?? "GET");
+      const later = `<!-- ci:code-review -->\n**Code review: 1 blocking finding on \`fedcba9\`.**`;
+      return new Response(JSON.stringify(m === "GET" ? [{ id: 7, user: { login: "github-actions[bot]" }, body: later }] : {}), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const stale = await run("", { REVIEW_MODE: "reuse", REVIEW_FROM: "abcdef1234567890" });
+    assert.deepEqual(stale.filter((r) => r.method !== "GET").map((r) => [r.method, r.path]), [["PATCH", "/repos/o/r/issues/comments/7"]], "a reverted commit's finding is replaced by the reused verdict");
+    assert.match(String(stale.find((r) => r.method === "PATCH")!.body.body), /reused/);
   } finally { globalThis.fetch = real; }
 });
 
