@@ -266,10 +266,14 @@ export function createService(o: Options) {
     }
     return dir;
   }
-  /** A branch (name) or commit (sha) of the repo on GitHub, fetched into the cache at refs/remote/<name>: { dir, ref, sha }. */
+  /**
+   * A branch (name) or commit (sha) of the repo on GitHub, fetched into the cache: { dir, ref, sha }. The ref is keyed by a
+   * digest, not the name: `release` and `release/v2` are both valid branches and git cannot hold `refs/remote/release` beside
+   * `refs/remote/release/v2` (the stale parent would keep the child from being written).
+   */
   async function fetchRemote(s: ReturnType<typeof slugOf>, name: string, kind: "github" | "ws" = "github") {
     const dir = await cache(s, kind);
-    const ref = `refs/remote/${name}`;
+    const ref = `refs/remote/${createHash("sha256").update(name).digest("hex")}`;
     // git says only "Repository not found" for every refusal: the API's answer names the cause (an org's OAuth App
     // restriction or SSO, a stale sign-in) as a typed need, and tells the owner.
     await git(dir, ["fetch", "--quiet", "--no-tags", remote(s.slug), `+${/^[0-9a-f]{40}$/.test(name) ? name : `refs/heads/${name}`}:${ref}`], await token())
@@ -596,8 +600,8 @@ export function createService(o: Options) {
       // the same change, into the base the executor updates. A branch with no PR of this task's targets the default, as before --
       // so the base the plan binds is the one the push produces, in every case.
       const target = prBase && prBase !== def ? prBase : def;
-      // The ref `fetchRemote` wrote (`refs/remote/<name>`), or "" when the base could not be fetched: the branch is then diffed against
-      // the empty tree, exactly as a repo with no base is.
+      // The ref `fetchRemote` wrote (refs/remote/<digest of the name>), or "" when the base could not be fetched: the branch is then
+      // diffed against the empty tree, exactly as a repo with no base is.
       const baseRef = await fetchRemote(s, target, "ws").then((r) => r.ref, () => "");
       const tip = baseRef ? await git(dir, ["rev-parse", "--verify", `${baseRef}^{commit}`]).catch(() => "") : "";
       const empty = !tip;

@@ -1,6 +1,6 @@
 import type { Lane } from "@aidenhq/sdk/task-state-types";
 import type { ShownState } from "../../src/task-state";
-import type { FaceKit } from "../../src/face-kit";
+import type { FaceKit } from "@aidenhq/sdk/face-kit";
 import type { IconName } from "./ui/icons";
 export type Bucket = "triage" | "today" | "tomorrow" | "later" | "backlog";
 export const BUCKETS: Bucket[] = ["triage", "today", "tomorrow", "later", "backlog"];

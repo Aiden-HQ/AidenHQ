@@ -1,7 +1,4 @@
-// Sign-in: the board's QR device sign-in (services/board/src/device-signin.ts, mode qr) over TDLib's authorization states,
-// plus session health. The 2FA password passes straight through to TDLib and is never stored or logged. A session Telegram
-// revoked tells the owner once (a connection need plus one deduplicated notice) and restarts the service idle; our own
-// close (SIGTERM) and Disconnect are never a revoke.
+// Sign-in: the board's QR device sign-in (services/board/src/device-signin.ts, mode qr) over TDLib's authorization states, plus session health. The 2FA password passes straight to TDLib and is never stored or logged. A session Telegram revoked tells the owner once and restarts the service idle; our own close (SIGTERM) and Disconnect are never a revoke.
 import { rmSync } from "node:fs";
 import type { Logger } from "pino";
 import type { Kernel } from "./kernel.js";
@@ -9,9 +6,7 @@ import type { Store } from "./store.js";
 import { TdError, type Me, type TdClient, type TdUpdate } from "./td.js";
 import type * as Td from "./tdlib-types.js";
 
-/** A row the board shows on the sign-in's card (services/board/src/mcpauth.ts McpAuthStatus.lines). */
 export type Line = { label: string; value: string; state: "ok" | "warn" | "error" };
-/** The board's McpAuthStatus, as this service answers it. */
 export type AuthStatus = { state: "missing" | "ok" | "expired"; configured: boolean; since: string; detail?: string; login?: string; lines?: Line[] };
 export type DeviceView = {
   state: "idle" | "pending" | "secret" | "ok" | "expired" | "denied" | "cancelled" | "failed";
@@ -29,14 +24,10 @@ export interface Auth {
   deviceState(): DeviceView;
   deviceSecret(value: string): Promise<void>;
   cancel(): void;
-  /** logOut (revokes the session at Telegram), deletes TDLib's folder and the sync state, then exits for a fresh start. */
   disconnect(): Promise<void>;
-  /** Our own close (SIGTERM): resolves on authorizationStateClosed. */
   close(): Promise<void>;
-  /** Set while signed in. Every TdError it throws is checked for a revoked session. */
   td(): TdClient | undefined;
   me(): Me | undefined;
-  /** Called synchronously on authorizationStateReady, before TDLib's next update is dispatched. */
   onReady(fn: (td: TdClient) => void): void;
   setProgress(fn: () => Line | undefined): void;
 }
@@ -79,7 +70,6 @@ export function createAuth(o: {
   // `revoked` (kv) is the status; `revoke_notified` is set only after both reports landed, so a crash before then retries them
   // at the next start. `reporting` is the reports in flight: a Closed that follows LoggingOut waits on the same ones.
   let reporting: Promise<unknown> | undefined;
-  /** Tells the owner once per revoke; resolves once both reports are sent (or failed, to be retried). */
   function revoked(why: string): Promise<unknown> {
     if (ours) return Promise.resolve();
     if (!revokedReason()) {
@@ -148,7 +138,6 @@ export function createAuth(o: {
     client.onUpdate((u) => void (gen === generation && onUpdate(u)));
   }
 
-  /** Resolves once the state is one of `states` (now, or within `ms`), else rejects. */
   function waitFor(states: string[], ms: number): Promise<void> {
     if (state && states.includes(state)) return Promise.resolve();
     return new Promise((resolve, reject) => {

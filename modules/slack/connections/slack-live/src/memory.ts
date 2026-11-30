@@ -1,8 +1,4 @@
-// Channel memory: a short note per bound channel, written by the agent the channel is bound to and stored beside the binding
-// (`mem:<channel>`). One write replaces the whole note (slack.memory, Tier 1: the AI reviewer reads it for private or
-// secret content); a stale base_revision is refused. The code check is where the write may come from: a task that is a thread
-// of that same channel (the kernel names the conversation a task was filed for), by the agent the channel is bound to.
-// The note is cleared when the channel is unbound or handed to another agent (bind.ts).
+// Channel memory: a short note per bound channel (`mem:<channel>`), written by the bound agent. One write replaces the note (slack.memory, Tier 1: the AI reviewer reads it for private or secret content); a stale base_revision is refused. The code check is where the write may come from: a task that is a thread of that same channel, by the bound agent. Cleared when the channel is unbound or handed to another agent (bind.ts).
 import type { Executor } from "@aidenhq/sdk/executor";
 import { bindings, CHANNEL } from "./bind.js";
 import type { Store } from "./store.js";
@@ -16,7 +12,6 @@ export const channelMemoryOf = (store: Store, channel: string): Memory => {
 };
 export const clearMemory = (store: Store, channel: string) => store.delKv(`mem:${channel}`);
 
-/** The conversation a task was filed for (the kernel knows it), or nothing. */
 export type ConversationOf = (task: string) => Promise<{ resource: string; thread: string } | undefined>;
 
 const check = async (store: Store, a: any, requester: { key?: string; task?: string } | undefined, conversationOf: ConversationOf) => {

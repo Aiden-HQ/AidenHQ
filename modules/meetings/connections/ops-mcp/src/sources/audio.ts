@@ -1,7 +1,6 @@
 import { closeSync, existsSync, lstatSync, openSync, readSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 
-/** The audio file recorded next to a transcript (same directory and stem), if any. */
 export function siblingAudio(transcriptPath: string, extensions: string[]): string | undefined {
   const stem = basename(transcriptPath, extname(transcriptPath));
   for (const ext of extensions) {
@@ -12,11 +11,7 @@ export function siblingAudio(transcriptPath: string, extensions: string[]): stri
   return undefined;
 }
 
-/**
- * Length of a PCM WAV recording in ms, from its header's byte rate and the file size.
- * The header's own data size is not trusted: a recorder that died mid-meeting leaves it
- * unfinalized. Returns undefined for anything that isn't a readable WAV.
- */
+/** Length of a PCM WAV recording in ms from its byte rate and the file size; the header's own data size is untrusted (a recorder that died mid-meeting leaves it unfinalized). Undefined for anything that isn't a readable WAV. */
 export function wavDurationMs(path: string): number | undefined {
   const fd = openSync(path, "r");
   try {

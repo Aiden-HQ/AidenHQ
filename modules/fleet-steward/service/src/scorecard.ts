@@ -3,24 +3,18 @@
 import { addDays, dayStart, ownerDay } from "@aidenhq/sdk/owner-day";
 
 export interface Closed { id: string; identifier: string; title: string; status: string; assigneeAgentId?: string | null; createdAt?: string | null; completedAt?: string | null; updatedAt: string }
-/** One row of the kernel's job ledger (/v1/work?agent=): the shape the scorecard reads. */
 export interface Job { state: string; started_at: string | null; task: string; started?: boolean }
 export interface Facts {
-  /** Tasks closed (done or cancelled) over the last 14 days. */
   closed: Closed[];
-  /** Records filed or decided over the last 14 days (/v1/work?since=). */
   records: { requester: string | null; state: string; created_at: string }[];
-  /** Billed cost per agent and owner's day (/v1/work?since=): rows are the calls, priced those that carried a cost. */
   usage: { agent: string | null; day: string; cost_usd: number; calls: number; priced: number }[];
-  /** The agent's jobs, newest first (/v1/work?agent=&since=): how it ended, when it started, and the task it ran. Read from before
-   * the oldest task in `closed` was filed, so every task that ran at all has its row here. */
+  /** The agent's jobs, newest first, read from before the oldest task in `closed` was filed, so every task that ran at all has its row here. */
   jobs: Job[];
 }
 
 const doneAt = (i: Closed) => Date.parse(i.completedAt ?? i.updatedAt);
 const FAILED = ["failed", "timeout", "lost"];
 
-/** `agent.key` names the agent in records (a requester is a key, not an id). */
 export function scorecard(f: Facts, agent: { id: string; key: string }, now = Date.now(), tz = "UTC") {
   const agentId = agent.id;
   const today = ownerDay(now, tz);
@@ -29,11 +23,7 @@ export function scorecard(f: Facts, agent: { id: string; key: string }, now = Da
   const inWeek = (t: number) => t >= week;
   const inPrior = (t: number) => t >= prior && t < week;
   const mine = f.closed.filter((i) => i.status === "done" && i.assigneeAgentId === agentId);
-  // A task the ledger holds no job for was never run by the agent: it filed itself as a holder and closed itself (a ship
-  // record, a pin bump), so it is not work done — and its $0 must not dilute cost.perDone. Only a job that started makes a task
-  // worked: a queued one never ran, and one that failed or was cancelled before launching never got a shell either. The read
-  // covers every job from before the oldest closed task was filed, so an absent row means the task never ran, never that it
-  // fell past the read's cut.
+  // A task with no started job was never run by the agent (it filed itself as a holder and closed itself: a ship record, a pin bump): not work done, and its $0 must not dilute cost.perDone. The read covers every job from before the oldest closed task, so an absent row means it never ran.
   const started = (j: Job) => (j.started === undefined ? j.state !== "admitted" : j.started);
   const worked = new Set(f.jobs.filter(started).map((j) => j.task));
   const ran = (i: Closed) => worked.has(i.id);

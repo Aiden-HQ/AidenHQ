@@ -7,30 +7,23 @@ import { answerMarkup, buttonsMarkup, escape, toTelegramHtml } from "./telegram.
 export interface TgConfig {
   telegramToken?: string;
   telegramChatId?: string;
-  taskUrl?: string; // e.g. https://host/WOR/issues/{id}: task IDs in Telegram messages link here
+  taskUrl?: string;
   boardUrl?: string; // the board's https address (BOARD_LAN_URL): in-app `#/route` links resolve against it
 }
-/** What owner-channel sends (its Message): the text as the agent wrote it, and the chat it belongs to. */
 export type Message = { kind: string; text: string; head?: { agent: string; task: string; issue: string }; actions?: string[]; asks?: boolean; answer?: { options: string[]; since: string };
-  /** The push test's buttons (the kernel's /v1/notify/test): shown, and a press only answers "Test received". */
   inert?: string[];
-  /** An approval card newly waiting for the owner (main.ts shows it with this chat's tokens). */
   card?: { id: string; identifier: string; sentence: string; url: string } };
 
 // A reply sent soon after another, with no new message from the owner in between (two wakes answering the same question,
 // "working on it" then "done"), replaces the earlier Telegram message instead of stacking a second one. It goes as a
 // new message (an edit wouldn't notify them) and the earlier one is deleted.
 const EDIT_WINDOW_MS = 2 * 60_000;
-/** Called for every message from the owner (any channel): the next reply is a new message again. */
 export function markOwnerMessage(store: Store, now = Date.now()): void {
   store.setKv("owner:last_in", String(now));
 }
 
-/** Text within one Telegram message: a longer one is cut, and says so (the board has it whole). */
 const fit = (text: string) => (text.length > 3500 ? `${text.slice(0, 3400)}\n\n… (cut here: the full text is on the board)` : text);
 
-// Telegram: escaped HTML with a small formatting subset (telegram.ts), optional one-tap buttons. If Telegram rejects
-// the HTML, the same text goes again as plain text.
 export async function postTelegram(cfg: TgConfig, text: string, markup?: unknown, store?: Store, now = Date.now(), chat?: { identifier: string; issueId: string; agentName: string }, out?: { id?: number }, asks = false): Promise<boolean> {
   if (!cfg.telegramToken || !cfg.telegramChatId) return false;
   const prev = store ? (JSON.parse(store.getKv("tg:last_out") || "null") as { at: number; id: number; buttons?: boolean; task?: string } | null) : null;
@@ -59,7 +52,7 @@ export async function postTelegram(cfg: TgConfig, text: string, markup?: unknown
   return true;
 }
 
-/** Replaces a sent message's text and drops its buttons (an approval card showing its outcome). False for a failure worth retrying; true also when Telegram says the edit can never apply (message gone, unchanged, too old). */
+/** Replaces a sent message's text and drops its buttons. False for a failure worth retrying; true also when Telegram says the edit can never apply (message gone, unchanged, too old). */
 export async function editTelegram(cfg: TgConfig, messageId: number, text: string): Promise<boolean> {
   const res = await fetch(`https://api.telegram.org/bot${cfg.telegramToken}/editMessageText`, {
     method: "POST",
@@ -71,7 +64,6 @@ export async function editTelegram(cfg: TgConfig, messageId: number, text: strin
   return /message to edit not found|message is not modified|message can't be edited/i.test(why);
 }
 
-/** One owner message on Telegram: off when no bot or no paired chat (owner-channel tries its next channel). */
 export async function transportSend(cfg: TgConfig, store: Store, m: Message, now = Date.now()): Promise<{ sent: boolean; off?: true }> {
   if (!cfg.telegramToken || !cfg.telegramChatId) return { sent: false, off: true };
   const text = m.kind === "alert" ? `🚨 Needs you now\n${m.text}` : m.text;

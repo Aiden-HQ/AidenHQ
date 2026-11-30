@@ -1,27 +1,18 @@
-// One Responses request as one user message to a tool-free `claude -p` (adapter.ts), and its structured answer back as
-// Responses output. The model has no tools of its own: a request with function tools gets the envelope, a JSON schema
-// (`--json-schema`) whose answer is either function calls (with ids we give them) or a final answer in the caller's own
-// format; the caller runs the calls and asks again with their results, so every request carries the whole transcript.
-// The transcript is JSON lines with `<` escaped, so no text in it (a tool's output, a message) can close its block or
-// pose as another turn.
+// One Responses request as one user message to a tool-free `claude -p` (adapter.ts), and its structured answer back as Responses output. A request with function tools gets the envelope: a `--json-schema` whose answer is either function calls (with ids we give) or a final answer in the caller's format; the caller runs the calls and asks again, so every request carries the whole transcript.
+// The transcript is JSON lines with `<` escaped, so no text in it (a tool's output, a message) can close its block or pose as another turn.
 import { randomUUID } from "node:crypto";
 
 export type Item = Record<string, unknown>;
 type Fn = { name: string; description?: string; parameters?: unknown };
-/** What a request asks of the model: its turns, its functions, the format of its answer, and its images. */
 export type Ask = {
   instructions: string;
   input: Item[];
   tools: Fn[];
-  /** The caller's own JSON schema for the answer (Responses `text.format`), if any. */
   schema?: object;
 };
-/** The model's answer: function calls, or a final text (the caller's schema's JSON when it gave one). */
 export type Answer = { calls: { name: string; arguments: string }[]; text: string };
-/** A stream-json user content block (`text` or `image`). */
 export type Block = { type: "text"; text: string } | { type: "image"; source: { type: "base64"; media_type: string; data: string } | { type: "url"; url: string } };
 
-/** The one system prompt every process runs with (the warm one too): the request itself is the user message. */
 export const SYSTEM = [
   "You are the model behind one API request from AidenHQ, a self-hosted assistant.",
   "The user message holds the request: the caller's instructions, the functions you may ask the caller to run (when there are any), the conversation so far as JSON lines (oldest first), and the form your reply takes.",
@@ -29,7 +20,6 @@ export const SYSTEM = [
   "Answer the conversation's last turn. You have no tools of your own here; the listed functions run only when you ask for them in your reply.",
 ].join(" ");
 
-/** The envelope's schema: `final` is the caller's schema's value, or text. */
 export function envelopeSchema(final: object = { type: "string" }) {
   return {
     type: "object",
@@ -41,20 +31,17 @@ export function envelopeSchema(final: object = { type: "string" }) {
   };
 }
 
-/** The `--json-schema` a request runs with: the envelope when it has functions, the caller's schema alone when it has only that, none for plain text. */
 export const schemaFor = (a: Ask): object | undefined => (a.tools.length ? envelopeSchema(a.schema) : a.schema);
 
 const line = (v: unknown) => JSON.stringify(v).replace(/</g, "\\u003c");
 const textOf = (c: unknown): string => (typeof c === "string" ? c : typeof c === "object" && c && typeof (c as { text?: unknown }).text === "string" ? (c as { text: string }).text : "");
 
-/** An `input_image` part → a stream-json image block (a data URL's bytes, or the URL itself). */
 function image(url: string): Block | undefined {
   const m = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=\s]+)$/.exec(url);
   if (m) return { type: "image", source: { type: "base64", media_type: m[1]!, data: m[2]!.replace(/\s/g, "") } };
   return /^https:\/\//.test(url) ? { type: "image", source: { type: "url", url } } : undefined;
 }
 
-/** The request as one user message's content: the request text, then each image it carries, in order. */
 export function userContent(a: Ask): Block[] {
   const images: Block[] = [];
   const rows: string[] = [];
@@ -93,7 +80,6 @@ export function userContent(a: Ask): Block[] {
   return [{ type: "text", text }, ...images];
 }
 
-/** The structured output (or plain text) → the answer, or why it isn't one (for the one repair turn). */
 export function readAnswer(a: Ask, out: { text: string; structured?: unknown }): Answer | { invalid: string } {
   if (!a.tools.length && !a.schema) return { calls: [], text: out.text };
   const s = out.structured;
@@ -118,16 +104,12 @@ export function readAnswer(a: Ask, out: { text: string; structured?: unknown }):
   return { calls: [], text: typeof env.final === "string" && !a.schema ? env.final : JSON.stringify(env.final) };
 }
 
-/** The answer as Responses output items: one message, or one function_call per call (fresh call ids). */
 export function outputItems(ans: Answer): Item[] {
   if (ans.calls.length) return ans.calls.map((c) => ({ type: "function_call", id: `fc_${randomUUID()}`, call_id: `call_${randomUUID()}`, name: c.name, arguments: c.arguments, status: "completed" }));
   return [{ type: "message", id: `msg_${randomUUID()}`, role: "assistant", status: "completed", content: [{ type: "output_text", text: ans.text, annotations: [] }] }];
 }
 
-/**
- * Streams an envelope's text `final` out of the StructuredOutput call's partial JSON as it arrives: only once tool_calls has
- * come as an empty list (calls win), escapes decoded even when split across fragments. feed(fragment) → the new text.
- */
+/** Streams an envelope's text `final` out of the StructuredOutput call's partial JSON as it arrives: only once tool_calls came as an empty list (calls win), escapes decoded even when split across fragments. feed(fragment) → the new text. */
 export function finalStreamer() {
   let buf = "", at = -1, done = false, high = "";
   return (frag: string): string => {

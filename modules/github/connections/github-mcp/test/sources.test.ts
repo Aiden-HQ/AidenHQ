@@ -305,3 +305,35 @@ it("src_github emails: a pass that runs out of time keeps the round open at its 
   expect(writes.map((w) => w.row)).toEqual([{ user_id: "2", email: "bob@work.io" }]);
   expect(scopes.get("emails")?.cursor).toBe("done:2026-11-30T00:15:00.000Z");
 });
+
+it("src_github: a scope whose first scan came back incomplete is not marked baselined, so the next pass backfills", async () => {
+  const { store, scopes, writes } = fakeStore();
+  const issue = (n: number, updated: string) => ({ id: n, number: n, title: `t${n}`, state: "open", user: { id: 1, login: "ann" }, assignees: [], labels: [], html_url: `https://github.com/o/r/issues/${n}`, repository_url: "https://api.github.com/repos/o/r", created_at: updated, updated_at: updated });
+  // The first walk can't account for every item: one moves on every attempt, so all three attempts come back a short.
+  let shifted = true;
+  const gh = {
+    account: async () => ({ user: false, projects: false }),
+    request: async (_o: string, _m: string, path: string) => {
+      if (!path.startsWith("/search/issues")) return {};
+      if (path.includes("pull-request")) return { total_count: 0, items: [] };
+      const page = Number(/[?&]page=(\d+)/.exec(path)![1]);
+      const items = [];
+      for (let i = 0; i < (page === 1 ? (shifted ? 99 : 100) : 0); i++) {
+        const n = shifted && page === 1 && i === 0 ? 1001 : (page - 1) * 100 + i + 1;
+        items.push(issue(n, `2026-11-10T00:00:${String(n % 60).padStart(2, "0")}Z`));
+      }
+      return { total_count: shifted ? 1000 : 100, items };
+    },
+  };
+  await syncOrg(store, gh as any, "o", Date.parse("2026-11-11T00:00:00Z"));
+  // The initial scan wrote a baseline (its rows are backfill), but the scope stays open: the next pass is not a live change.
+  expect(writes.find((w) => w.table === "issue")?.baseline).toBe(true);
+  expect(scopes.get("issues:o")).toEqual({ baselined: false, cursor: null });
+
+  // The next pass reads again from the baseline window and writes as a baseline, not as live changes.
+  shifted = false;
+  writes.length = 0;
+  await syncOrg(store, gh as any, "o", Date.parse("2026-11-11T01:00:00Z"));
+  expect(writes.find((w) => w.table === "issue")?.baseline).toBe(true);
+  expect(scopes.get("issues:o")?.baselined).toBe(true);
+});

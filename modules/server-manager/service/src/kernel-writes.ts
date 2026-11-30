@@ -1,6 +1,5 @@
-// The service's own filings, through the kernel with the module's token (spec §3, §6, §13): a write record for the two kinds, a
-// quiet holder task that keeps a machine's records (so a Tier 2 card still has a task to land on), and the wake the agent gets
-// when a run needs a judgement. The token is read fresh per call, so a token written after start works.
+// The service's own filings through the kernel with the module's token (spec §3, §6, §13): a write record for the two kinds, a quiet holder task for a machine's records (a Tier 2 card needs a task to land on),
+// and the agent wake when a run needs a judgement. The token is read fresh per call, so one written after start works.
 import { kernelClient, KernelError } from "@aidenhq/sdk/kernel-client";
 import { fence } from "@aidenhq/sdk/fence";
 
@@ -16,23 +15,17 @@ export class KernelWrites {
     this.log = i.log ?? (() => undefined);
   }
 
-  /** Files one of the module's kinds. The plan derives the rest of the args; only what the page names is sent, plus its task. */
   async file(kind: "server-manager.patch" | "server-manager.reboot", args: Record<string, unknown>, task?: string): Promise<Filed> {
     const r = (await this.client().call("POST", "/v1/writes", { kind, args, ...(task ? { task } : {}) })) as Filed;
     this.log("write filed", { kind, id: r.id, tier: r.tier, state: r.state });
     return r;
   }
 
-  /** A record's state and, when it has one, its outcome text (the executor's report). */
   async read(id: string): Promise<{ id: string; state: string; outcome?: { ok: boolean; text: string } | null }> {
     return (await this.client().call("GET", `/v1/writes/${id}`)) as { id: string; state: string; outcome?: { ok: boolean; text: string } | null };
   }
 
-  /**
-   * The quiet task that holds a machine's records: filed in the backlog, so it wakes nobody, and keyed by its source so every run
-   * on that machine files onto the same one. A Tier 2 record needs a task (the kernel insists: an approval has somewhere to land),
-   * and this is that place — never a task the owner is asked to act on.
-   */
+  /** The quiet backlog task holding a machine's records (wakes nobody), keyed by its source so every run files onto the same one; the kernel requires a task for a Tier 2 record's approval. Never a task the owner acts on. */
   async holder(machine: string, agent: string): Promise<string> {
     const had = this.holders.get(machine);
     if (had) return had;
@@ -45,7 +38,6 @@ export class KernelWrites {
     return r.id;
   }
 
-  /** Wakes the module's agent with one machine and its evidence (§13). Never throws: a lost wake is logged, not a failed run. */
   async wake(i: { agent: string; machine: string; title: string; body: string; source: string }): Promise<void> {
     try {
       await this.client().call("POST", "/v1/tasks", {
@@ -60,7 +52,6 @@ export class KernelWrites {
     }
   }
 
-  /** The module agent's Paperclip id, read from the kernel's directory by its key. Cached once found. */
   async agentId(): Promise<string> {
     for (const [id, a] of Object.entries((await this.client().call("GET", "/v1/agents"))?.agents ?? {})) {
       if ((a as { key?: string }).key === "server-manager") return id;

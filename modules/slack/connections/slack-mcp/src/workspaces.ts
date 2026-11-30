@@ -1,11 +1,6 @@
-// Several Slack workspaces at once (#1303), as the google module holds several accounts: one sign-in per workspace, each with
-// the workspace's own app (Slack's MCP server takes only a workspace's internal app or a Marketplace one), kept in one file:
-//   /state/workspaces.json (0600, written whole and atomically, only from here):
-//   { primary, bot?, staged?: { client_id, at }, removed: [team_id], workspaces: { <team_id>: { name, domain, client_id, user_id,
-//     access_token, refresh_token, expires_at, scope, ... } } }
-// The primary is the first workspace connected, or the bot's (slack-live binds it): reads default to it, and it is never replaced
-// by another on its own. Each workspace has its own oauth sign-in (src/vendor/oauth.ts, with this file as its store) and its own
-// proxy session (src/vendor/proxy.ts, one lazy upstream session each). The public proxy routes every call here (`hooks.call`).
+// Several Slack workspaces at once, as the google module holds several accounts: one sign-in per workspace, each with the workspace's own app (Slack's MCP server takes only a workspace's internal app or a Marketplace one), kept in /state/workspaces.json (0600, written whole and atomically, only from here):
+//   { primary, bot?, staged?: { client_id, at }, removed: [team_id], workspaces: { <team_id>: { name, domain, client_id, user_id, access_token, refresh_token, expires_at, scope, ... } } }
+// The primary is the first workspace connected, or the bot's (slack-live binds it): reads default to it and another never replaces it on its own. Each workspace has its own oauth sign-in (src/vendor/oauth.ts, this file as its store) and proxy session (src/vendor/proxy.ts, one lazy upstream session each); the public proxy routes every call here (`hooks.call`).
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
@@ -25,16 +20,12 @@ export interface Workspace extends StoredToken {
 
 interface File {
   primary?: string;
-  /** The workspace the bot lives in (slack-live): the primary, which can't be disconnected while it is. */
   bot?: string;
-  /** An app made for a workspace not connected yet: Connect again uses it (after its admins approve it). */
   staged?: { client_id: string; at: string };
-  /** Disconnected workspaces whose src_slack rows slack-live hasn't deleted yet. */
   removed: string[];
   workspaces: Record<string, Workspace>;
 }
 
-/** The workspaces file: held in memory, every change written whole (one writer, so a rotated token is never lost). */
 export function workspacesFile(path: string) {
   const saved = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Partial<File>) : {};
   let data: File = { ...saved, removed: saved.removed ?? [], workspaces: saved.workspaces ?? {} };
@@ -50,7 +41,6 @@ export function workspacesFile(path: string) {
     data = next;
     write();
   };
-  /** One workspace's sign-in, saved in place; the first one connected becomes the primary. */
   const put = (team: string, w: Workspace) => {
     // Only this workspace's entry is replaced: every other one keeps the object a refresh may be holding.
     // A workspace disconnected and connected again stays `removed` until slack-live has deleted its old rows.
@@ -72,8 +62,7 @@ export function workspacesFile(path: string) {
       });
     },
     purged: (team: string) => (data.removed.includes(team) ? (change((d) => void (d.removed = d.removed.filter((t) => t !== team))), true) : false),
-    /** The bot's workspace becomes the primary, once its sign-in is here: whether it is now. An empty `team` clears the bot flag
-     * (the bot was removed): the primary stays where it is, so that workspace's sign-in can be disconnected like any other. */
+    /** The bot's workspace becomes the primary once its sign-in is here. An empty `team` clears the bot flag (the bot was removed); the primary stays, so that workspace can be disconnected like any other. */
     bind(team: string): boolean {
       if (!team) {
         if (data.bot !== undefined) change((d) => void delete d.bot);
@@ -84,7 +73,6 @@ export function workspacesFile(path: string) {
       return true;
     },
     stage: (client_id: string | undefined) => change((d) => void (client_id ? (d.staged = { client_id, at: new Date().toISOString() }) : delete d.staged)),
-    /** A store for oauth: this workspace's entry. A write naming another workspace saves nothing. */
     store(team: string): TokenStore {
       return {
         read: () => data.workspaces[team],
@@ -100,7 +88,6 @@ export function workspacesFile(path: string) {
 }
 export type WorkspacesFile = ReturnType<typeof workspacesFile>;
 
-/** Who a token is: auth.test's team, its name and address, and the user (no scope needed). */
 export async function whoIs(token: string, fetchImpl: typeof fetch = fetch): Promise<{ team_id: string; user_id: string; name?: string; domain?: string }> {
   const r = (await (await fetchImpl("https://slack.com/api/auth.test", { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) })).json()) as Record<string, unknown>;
   if (r.ok !== true || typeof r.team_id !== "string" || typeof r.user_id !== "string") throw new Error(`auth.test: ${String(r.error ?? "no team")}`);
@@ -108,10 +95,7 @@ export async function whoIs(token: string, fetchImpl: typeof fetch = fetch): Pro
   return { team_id: r.team_id, user_id: r.user_id, ...(typeof r.team === "string" ? { name: r.team } : {}), ...(domain ? { domain } : {}) };
 }
 
-/**
- * The single sign-in (token.json, client id in the slack_client_id secret) folded into the workspaces file once. token.json is
- * deleted only after the file holding it is written; a sign-in Slack can't name yet stays where it is and is tried again.
- */
+/** Folds the single sign-in (token.json, client id in the slack_client_id secret) into the workspaces file once; token.json is deleted only after the file is written; a sign-in Slack can't name yet stays and is retried. */
 export async function adoptTokenFile(stateDir: string, ws: WorkspacesFile, clientId: string, fetchImpl: typeof fetch = fetch): Promise<string | undefined> {
   const file = join(stateDir, "token.json");
   if (!existsSync(file)) return undefined;
@@ -132,9 +116,7 @@ export async function adoptTokenFile(stateDir: string, ws: WorkspacesFile, clien
   return team;
 }
 
-/** The four searches that run in every workspace when no `workspace` is given. */
 export const FAN_OUT = new Set(["slack_search_public", "slack_search_public_and_private", "slack_search_channels", "slack_search_users"]);
-/** A merged search's continuation: the per-workspace cursors, opaque to the caller. */
 const CURSOR = "ws1:";
 const FAN_OUT_MS = 45_000;
 /** The merged answer's budget (tool replies stay under about 8k characters), shared between the workspaces that answered. */
@@ -148,7 +130,6 @@ export const WORKSPACE_ARG = {
 const refusal = (text: string): CallToolResult => ({ isError: true, content: [{ type: "text", text }] });
 const textOf = (r: CallToolResult) => (r.content ?? []).map((c) => (c.type === "text" ? c.text : "")).join("\n");
 
-/** One search answer as its results and next cursor: Slack's JSON (`results`, `pagination_info` naming the cursor), else the text as it came. */
 export function searchPage(r: CallToolResult): { results: string; next_cursor?: string } {
   const text = textOf(r);
   try {
@@ -165,25 +146,16 @@ export interface WorkspacesOptions {
   stateDir: string;
   mcpUrl: string;
   log: Logger;
-  /** The setup flow's app (slack_client_id): the first workspace's, or the primary's when it is replaced. */
   clientId: () => string;
-  /** The oauth options every workspace shares (endpoints, scopes, Slack's answer shape). */
   oauth: Pick<OAuthOptions, "endpoints" | "scopes" | "resource" | "tokenAnswer">;
-  /** The scopes pre-selected for a workspace other than the bot's (its app is made from the basic manifest). */
   readScopes: string[];
-  /** /mcp/read's tools (READ_TOOLS). */
   reads: string[];
-  /** Each workspace's own argument and result hooks (posted.ts, the draft and search rules). */
   hooks: (team: string) => Pick<Hooks, "args" | "result">;
-  /**
-   * A sign-in the public proxy's own session was opened from changed: a workspace's grant was saved or removed, or the primary
-   * moved. That session (the one /auth/check and the tool list use) is retired, so it is opened again from the sign-in there now.
-   */
+  /** A sign-in the public proxy's own session was opened from changed (a grant saved or removed, or the primary moved): that session (used by /auth/check and the tool list) is retired and reopened from the sign-in there now. */
   sessionChanged?: () => void;
   fetchImpl?: typeof fetch;
 }
 
-/** The workspaces: their sign-ins, their sessions, the board's view of them and the router every call goes through. */
 export function workspaces(o: WorkspacesOptions) {
   const ws = workspacesFile(join(o.stateDir, "workspaces.json"));
   const fetchImpl = o.fetchImpl ?? fetch;
@@ -192,7 +164,6 @@ export function workspaces(o: WorkspacesOptions) {
   const base = (client: () => { id: string } | undefined, store: TokenStore): Auth =>
     oauth({ name: "Slack", mcpUrl: o.mcpUrl, stateDir: o.stateDir, client, ...o.oauth, store, fetchImpl });
 
-  // One sign-in and one session per workspace, made on first use and kept while it is connected.
   const live = new Map<string, { auth: Auth; proxy: VendorProxy }>();
   function team(id: string) {
     let t = live.get(id);
@@ -215,7 +186,6 @@ export function workspaces(o: WorkspacesOptions) {
   }
   const primaryAuth = () => { const p = ws.primary(); return p ? team(p).auth : undefined; };
 
-  // Sign-ins in flight, by their state: each its own oauth run, saving into the workspace it turns out to be (or must be).
   const flows = new Map<string, { flow: SignInFlow; landed: () => string | undefined; client: string; expires: number }>();
   const signIn: SignInFlow = {
     async scopes(target) {
@@ -226,9 +196,7 @@ export function workspaces(o: WorkspacesOptions) {
     },
     async start(redirectUri, scopes, target) {
       const primary = ws.primary();
-      // Reconnect a workspace (with its own app), add one (with the app made in it), or Connect alone: the primary (or the first
-      // workspace) with the setup flow's app, which is the primary's (the bot's app, or one an organisation or the owner
-      // replaced it with), still bound to the primary's workspace.
+      // Reconnect a workspace (with its own app), add one (with the app made in it), or Connect alone: the setup flow's app, which is the primary's, still bound to the primary's workspace.
       const account = target?.account ?? (target?.client_id ? undefined : primary);
       if (account && !ws.get(account)) throw new SignInError(`${account} isn't a connected Slack workspace`);
       const client = target?.client_id ?? (target?.account ? ws.get(account!)!.client_id : o.clientId() || (account ? ws.get(account)!.client_id : ""));
@@ -251,7 +219,6 @@ export function workspaces(o: WorkspacesOptions) {
       const now = Date.now();
       for (const [k, f] of flows) if (f.expires < now) flows.delete(k);
       flows.set(state, { flow, landed: () => landed, client, expires: now + 10 * 60_000 });
-      // An app made for a workspace not connected yet is kept, so Connect again (after its admins approve it) uses it.
       if (target?.client_id) ws.stage(client);
       return { url };
     },
@@ -259,18 +226,15 @@ export function workspaces(o: WorkspacesOptions) {
       const f = flows.get(state);
       flows.delete(state);
       if (!f) throw new SignInError("this sign-in link expired or was already used; start again from the board");
-      // The new grant is saved by now: its session is retired before anything else is read with it, so a slow auth.test never leaves
-      // the old session answering calls under the previous token.
+      // The new grant is saved: its session is retired before anything else is read with it, so a slow auth.test never leaves the old session answering under the previous token.
       await f.flow.finish(state, code);
       const id = f.landed()!;
       if (ws.data().staged?.client_id === f.client) ws.stage(undefined);
       const fresh = team(id);
-      // Its name and address, for results and permalinks (auth.test needs no scope).
       await whoIs(ws.get(id)!.access_token, fetchImpl).then(
         (who) => ws.put(id, { ...ws.get(id)!, name: who.name ?? ws.get(id)!.name, domain: who.domain ?? ws.get(id)!.domain, user_id: ws.get(id)!.user_id ?? who.user_id }),
         (err: Error) => o.log.warn({ team: id, err: err.message }, "couldn't read the new Slack workspace's name"),
       );
-      // A session this proxy itself had (a reconnect): retired and opened again from the new grant, now that its name is read.
       fresh.auth.mark("ok");
       await fresh.proxy.signedIn();
       // The public proxy's own session may have been opened from this grant too (it is the primary's): it is reopened as well.
@@ -279,11 +243,7 @@ export function workspaces(o: WorkspacesOptions) {
     },
   };
 
-  /**
-   * The bot's workspace bound (relay's POST /internal/primary): when that moves the primary, the public proxy's session (which
-   * listed the tools through the old workspace's sign-in) is retired, so the board's Test connection opens one from the sign-in
-   * that supplies credentials now. An empty team clears the bot flag and moves nothing.
-   */
+  /** The bot's workspace bound (relay's POST /internal/primary): when that moves the primary, the public proxy's session (which listed tools through the old sign-in) is retired, so Test connection opens one from the new credentials. An empty team clears the bot flag and moves nothing. */
   const bindPrimary = (bound: string): boolean => {
     const was = ws.primary();
     const ok = ws.bind(bound);
@@ -291,7 +251,6 @@ export function workspaces(o: WorkspacesOptions) {
     return ok;
   };
 
-  /** The public proxy's sign-in: the primary's for its own session (the tool list) and state; sign-in and disconnect for every workspace. */
   const auth: Auth = {
     headers: () => (primaryAuth() ?? { headers: () => Promise.reject(new AuthError("Slack isn't connected yet (Connect on the board)")) }).headers(),
     refresh: async () => primaryAuth()?.refresh(),
@@ -307,17 +266,14 @@ export function workspaces(o: WorkspacesOptions) {
       if (account === primary && ws.teams().length > 1) throw new SignInError(`${label(account)} is the primary workspace; disconnect the others first`);
       const token = ws.get(account)!.access_token;
       ws.remove(account);
-      // Its session is retired with the sign-in gone (nothing can reconnect it).
       void live.get(account)?.proxy.signedIn();
       live.delete(account);
-      // Revoked at Slack too, best effort: the token is gone from here either way.
       await fetchImpl("https://slack.com/api/auth.revoke", { method: "POST", headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
       o.sessionChanged?.();
       o.log.info({ team: account }, "Slack workspace disconnected");
     },
   };
 
-  /** The board's view: each workspace and its state, an app waiting for approval, and what a refused sign-in means. */
   function status() {
     const primary = ws.primary();
     const accounts = ws.teams().map((id) => {
@@ -339,18 +295,13 @@ export function workspaces(o: WorkspacesOptions) {
     return { accounts, ...(ws.data().staged ? { staged: { client_id: ws.data().staged!.client_id } } : {}), blocked: `This workspace's admins approve apps. Ask them to approve it, then press Connect again.${into}` };
   }
 
-  /** A failure in one workspace: what only the owner can fix names that workspace (the kernel keeps each one's state), else a plain error. */
   function failure(id: string, err: unknown): CallToolResult {
     const state = team(id).auth.status().state;
     if (state === "expired" || (err instanceof AuthError && state !== "ok")) return needsOwner({ cause: state === "expired" ? "expired" : "not_connected", account: id, detail: `Slack's sign-in to ${label(id)} stopped working: the owner reconnects that workspace on the board.` });
     return refusal(`Slack (${label(id)}) error: ${String((err as Error)?.message ?? err).slice(0, 300)}`);
   }
 
-  /**
-   * Whether this workspace's own session advertises `name` (and, on the read endpoint, as a read): asked of the session the call will
-   * use, so a healthy workspace's search is never refused because another workspace's sign-in failed. Undefined when the session
-   * couldn't list its tools (the caller then answers "unknown", a retry).
-   */
+  /** Whether this workspace's own session advertises `name` (on the read endpoint: as a read): asked of the session the call will use, so a healthy workspace's search is never refused because another's sign-in failed. Undefined when the session couldn't list its tools (callers answer "unknown", a retry). */
   async function advertises(id: string, name: string, readOnly: boolean): Promise<boolean | undefined> {
     const t = team(id);
     const list = await t.proxy.list().catch(() => undefined);
@@ -361,10 +312,7 @@ export function workspaces(o: WorkspacesOptions) {
   }
 
   async function one(id: string, name: string, args: Record<string, unknown>, readOnly: boolean): Promise<CallToolResult> {
-    // A write this workspace's session doesn't list is a tool Slack withholds from the sign-in's scopes, not one it lacks: the
-    // kernel already declared, granted and recorded it, so answer with the scope the owner adds (needs.ts), never the vendor's
-    // "Slack doesn't offer". A tool with no mapped scope gets a refusal naming the missing capability. Reads are the kernel's to
-    // check, and a session that couldn't list its tools is asked upstream (a genuine error there still comes back as one).
+    // A write this workspace's session doesn't list is a tool Slack withholds from the sign-in's scopes: answer with the scope the owner adds (needs.ts), never "Slack doesn't offer"; a tool with no mapped scope gets a refusal naming the missing capability. Reads are the kernel's to check; a session that couldn't list tools is asked upstream.
     if (!readOnly && (await advertises(id, name, false)) === false) {
       const scope = TOOL_SCOPES[name];
       if (scope) {
@@ -386,15 +334,13 @@ export function workspaces(o: WorkspacesOptions) {
     }
   }
 
-  /** A search in every workspace (or those a merged cursor continues), each answer labelled with its workspace. */
   async function fanOut(name: string, args: Record<string, unknown>, readOnly: boolean): Promise<CallToolResult> {
     let cursors: Record<string, string> | undefined;
     if (typeof args.cursor === "string" && args.cursor.startsWith(CURSOR)) {
       try { cursors = JSON.parse(Buffer.from(args.cursor.slice(CURSOR.length), "base64url").toString("utf8")) as Record<string, string>; } catch { return refusal("That cursor isn't one this search gave."); }
     }
     const ids = cursors ? Object.keys(cursors).filter((t) => ws.get(t)) : ws.teams();
-    // The page each workspace was reading: kept in the merged cursor it hands back, so a page that failed is retried as the page
-    // it was, not dropped (a workspace whose answer errored keeps its own cursor and is asked it again next time).
+    // The page each workspace was reading is kept in the merged cursor, so a failed page is retried as itself, not dropped.
     const asked: Record<string, string | undefined> = cursors ?? {};
     const answers = await Promise.all(ids.map(async (id) => {
       const from = cursors?.[id];
@@ -412,11 +358,7 @@ export function workspaces(o: WorkspacesOptions) {
     const next: Record<string, string> = {};
     const out = answers.map(({ id, r }) => {
       const workspace = { team_id: id, name: label(id) };
-      // A workspace that errored (or timed out) keeps the page it was reading in the merged cursor, so paging on asks it that page
-      // again: its remaining results are never dropped from the search.
       if (r.isError) {
-        // Kept where it was: the page it was reading, or the start ("" names its first page) when it failed on that one, so
-        // the next continuation asks it again instead of leaving its results out of the search.
         next[id] = asked[id] ?? "";
         return { workspace, error: textOf(r).slice(0, 300) };
       }
@@ -437,7 +379,6 @@ export function workspaces(o: WorkspacesOptions) {
     return ok.length === answers.length ? signedIn(result) : ok.length === 1 ? signedIn(result, ok[0]!.id) : result;
   }
 
-  /** The router (the public proxy's `hooks.call`): `workspace` picks one; a search without it runs in every workspace. */
   async function call(name: string, raw: Record<string, unknown>, readOnly: boolean): Promise<CallToolResult> {
     const { workspace, ...args } = raw;
     if (workspace !== undefined && (typeof workspace !== "string" || !workspace)) return refusal("`workspace` is a Slack team id (results name it).");
@@ -445,9 +386,7 @@ export function workspaces(o: WorkspacesOptions) {
     const id = (workspace as string | undefined) ?? ws.primary();
     if (!id) return needsOwner({ cause: "not_connected", detail: "Slack isn't connected: the owner signs in from the board." });
     if (!ws.get(id)) return refusal(`No connected Slack workspace is ${id}. Connected: ${ws.teams().map((t) => `${label(t)} (${t})`).join(", ")}.`);
-    // A write filed for review is replayed with the arguments it was filed with, and the default workspace can change before it is
-    // approved (the sole one disconnected, another connected and made primary): it names its workspace here, so the approved write
-    // lands where the owner saw it, whatever is primary then. Hence every write names one, even with a single workspace connected.
+    // A write filed for review is replayed with its original arguments, and the default workspace can change before approval: every write names its workspace here, so the approved write lands where the owner saw it.
     if (!readOnly && workspace === undefined && !o.reads.includes(name)) return refusal(`A Slack write names the workspace it is for with \`workspace\` (a team id), so its approval can't move to another workspace. Connected: ${ws.teams().map((t) => `${label(t)} (${t})`).join(", ")}.`);
     // A merged search's cursor continued with `workspace` (a page that was cut) is that workspace's own cursor, not a proxy one.
     const merged = typeof args.cursor === "string" && args.cursor.startsWith(CURSOR);
@@ -461,10 +400,8 @@ export function workspaces(o: WorkspacesOptions) {
     return one(id, name, merged ? { ...args, cursor } : args, readOnly);
   }
 
-  /** Every tool takes `workspace`. */
   const tools = (list: Tool[]): Tool[] => list.map((t) => ({ ...t, inputSchema: { ...t.inputSchema, properties: { ...(t.inputSchema.properties ?? {}), workspace: WORKSPACE_ARG } } }));
 
-  /** Names and addresses a sign-in couldn't read when it landed (permalinks and src_slack need the address): asked again. */
   async function describe() {
     for (const id of ws.teams()) {
       const w = ws.get(id)!;

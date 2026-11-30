@@ -10,7 +10,7 @@ import { SkeletonLines } from "./Skeleton";
 import { BUCKETS, BUCKET_NAMES, type Assignee, type Board, type Bucket, type CommentView, type CrewState, type IssueView, type Label, type Milestone, type Models, type Update } from "./types";
 import { MAX_FILE, PRIORITIES, PRIORITY_NAMES, ago, dayDate, elapsed, fileSize, runTime, handleOf, shortName, todayIn, when, stampOpts } from "./util";
 import { ScheduleField } from "./ScheduleField";
-import { DEFAULT_TIME } from "../../src/schedule";
+import { DEFAULT_TIME } from "@aidenhq/sdk/schedule";
 import { ModelPicker, StatusDot, type StatusTone } from "./ui";
 import { bare, prefixOf, shortId } from "../../src/model-catalog";
 import { useModelCatalog } from "./useModelCatalog";

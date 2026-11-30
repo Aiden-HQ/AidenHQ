@@ -59,7 +59,6 @@ export class TranscriptScanner {
           report.rejected.push({ path: real, reason: "file too large" });
           continue;
         }
-        // Stability gate: mtime must be at least stability_seconds old.
         if (this.now() - st.mtimeMs < this.cfg.transcripts.stability_seconds * 1000) {
           report.settling.push(real);
           continue;
@@ -118,11 +117,7 @@ export class TranscriptScanner {
     return report;
   }
 
-  /**
-   * When the recording next to a transcript ended: the recorder's filename gives the start
-   * and the WAV header the length. Without a readable header, the audio's mtime (when the
-   * recorder last wrote to it). Undefined when there is no audio.
-   */
+  /** When the recording next to a transcript ended: recorder filename start plus WAV header length, else the audio's mtime. Undefined when there is no audio. */
   private recordingEnd(transcript: string, startMs: number | undefined): number | undefined {
     const audio = siblingAudio(transcript, this.cfg.transcripts.audio_extensions);
     if (!audio) return undefined;
@@ -135,7 +130,6 @@ export class TranscriptScanner {
     }
   }
 
-  /** Read a registered local transcript by source ID, re-validating its path. */
   readText(source: SourceRow): string {
     if (source.source_type !== "local_transcript" || !source.path) {
       throw new PathRejectedError("not a local transcript");

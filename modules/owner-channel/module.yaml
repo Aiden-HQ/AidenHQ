@@ -1,10 +1,8 @@
 name: owner-channel
 description: "The one way a message reaches the owner: agents' `notify`, and every message the kernel, the board and the runner have for them. Each one lands once: on its chat on the board, and on the first channel that delivers it (slack, channel-telegram, channel-push and whatsapp are its transports). Approval cards are routed the same way, once. Duplicates drop, muted and routine messages wait for the board or the digest, and a message waits while every channel is down. In the default bundle."
-# It never speaks as the owner and holds no channel token: it takes the kernel's queued owner messages and has the kernel send
-# each one to a channel's transport (kernel.notify), and reads the task a message is about (kernel.cp-read).
+# It never speaks as the owner and holds no channel token: it takes the kernel's queued owner messages, has the kernel send each to a channel's transport (kernel.notify), and reads the task a message is about (kernel.cp-read).
 requires: [ board ] # its ledger on the board's Home (board.reads)
 contributes:
-  # What the owner was told, for Home's "since you last looked" (the board's own read, by id).
   board.reads:
     - { id: told, connection: owner_channel, tool: notify_recent }
 roles:
@@ -26,9 +24,7 @@ prompts:
   # Before telling the owner something, the agent glances at what they were already told.
   - { id: told, file: prompts/told.md, when: { tools: [ owner_channel.notify_recent ] } }
 settings:
-  # The channels a message tries, in order: the first one set up that delivers it gets it (the one the owner last wrote from
-  # in a chat goes first). One that isn't installed or set up is skipped. A silent channel (providers.channel.silent: WhatsApp
-  # never rings the owner for their own account's messages) goes last for decisions, cards and alerts.
+  # The channels a message tries, in order: the first one set up that delivers it gets it (the one the owner last wrote from in a chat goes first); uninstalled or unset ones are skipped. A silent channel (providers.channel.silent: WhatsApp never rings for the owner's own account) goes last for decisions, cards and alerts.
   notify_transports:
     title: Message channels
     default: [ slack, channel-telegram, channel-push, whatsapp ]
@@ -44,7 +40,6 @@ services:
     notify:
       build: ./connections/notify
       tmp: 16m
-      # The kernel's listener is a host address: reached the way every module with no legacy link reaches it.
       egress: true
       data: ["notify:/data"]
       env:
@@ -59,7 +54,6 @@ services:
 generated_secrets:
   - owner_channel_service_key
 data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)
-# Every crew agent can reply to and ask the owner (notify, the "Asking the owner" section), except in an untrusted module,
-# where write tools stay off.
+# Every crew agent can reply to and ask the owner (notify), except in an untrusted module, where write tools stay off.
 default_grants:
   - { tools: [ owner_channel.notify ], when: { fields: { profile: crew } }, unless: { fields: { isolation: untrusted } } }

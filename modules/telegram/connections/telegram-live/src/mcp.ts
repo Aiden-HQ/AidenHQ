@@ -1,6 +1,4 @@
-// The agent tools. Reads go straight to TDLib (never a read-state method: td.ts refuses those in code); every message text and
-// title is fenced as untrusted data. The six sends are kernel records (module.yaml writes.send) run by send.ts: a call that
-// reaches this server directly never sends.
+// The agent tools. Reads go straight to TDLib (never a read-state method: td.ts refuses those in code); every message text and title is fenced as untrusted data. The six sends are kernel records (module.yaml writes.send) run by send.ts: a call reaching this server directly never sends.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { fence } from "@aidenhq/sdk/fence";
@@ -43,7 +41,6 @@ async function fmtMsg(td: TdClient, message: Msg) {
 
 const folders = (c: Chat) => (c.chat_lists ?? []).map((l: any) => (l._ === "chatListFolder" ? l.chat_folder_id : l._ === "chatListArchive" ? "archive" : "main"));
 
-/** Muted as Telegram shows it: the chat's own setting, or its scope's default when it uses that (scopes: a per-call cache). */
 async function chatMuted(td: TdClient, c: Chat, scopes: Map<Scope, number>): Promise<boolean> {
   const s = scopeOf(chatKind(c.type));
   if (!scopes.has(s)) scopes.set(s, (await td.invoke<{ mute_for: number }>({ _: "getScopeNotificationSettings", scope: { _: SCOPE_TD[s] } })).mute_for ?? 0);
@@ -198,9 +195,7 @@ export function buildServer(d: { td: TdClient | undefined; store: Store; me: () 
     },
   );
 
-  // The kernel files every call as its own kind (telegram.send, .reply, .react, .forward, .edit, .delete: one tool each) and runs
-  // it through the executor (send.ts) once approved. The six input shapes are pairwise distinct: the executor checks the args
-  // are the kind's action.
+  // The kernel files every call as its own kind (one tool each) and runs it through the executor (send.ts) once approved; the executor checks the args are the kind's action.
   const sends: [string, string, z.ZodRawShape][] = [
     ["telegram_send", "Send a message as the owner.", { chat_id: chatId, text: text4096 }],
     ["telegram_reply", "Reply to a message as the owner.", { chat_id: chatId, reply_to_message_id: msgId, text: text4096 }],

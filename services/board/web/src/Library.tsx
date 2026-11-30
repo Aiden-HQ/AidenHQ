@@ -6,7 +6,7 @@ import { HttpStatusError, SignInRequired, api } from "./api";
 import { useFlows } from "./SetupButton";
 import { SkeletonLines } from "./Skeleton";
 import { titleOf } from "../../src/library";
-import { isRefusal, nextRuns, parseSchedule } from "../../src/schedule";
+import { isRefusal, nextRuns, parseSchedule } from "@aidenhq/sdk/schedule";
 import { clockFormat } from "./time-format";
 import { runTime } from "./util";
 import type { AuthorityLine, BrowseModule, LibraryNeed, LibraryPlan, LibrarySetting, LibraryTier } from "./types";

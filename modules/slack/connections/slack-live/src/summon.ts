@@ -1,12 +1,6 @@
-// Summoning (the kernel's summon path, POST /summon/context|reply|react with the connection's key): the three calls a source
-// implements so an agent can read the conversation a summons came from, answer in it as the owner, and acknowledge it.
-// The owner's own chats (no `entry`) are done AS THE OWNER through slack-mcp's relay (the same user token slack_send_message uses; slack-live never holds
-// it): reads over the relay's GET, the reply and the reaction over its two fixed-shape POSTs. Ids are the event ids slack-live
-// emits (`<channel>:<ts>`, map.ts), so the kernel's echo guard compares like with like; the bare ts is accepted on input too.
-// A conversation that came in through a bot (the agent-reach entries: `slack:bot`, the instance's, or `slack:app:<id>`, an agent's
-// own app) names its `entry`: its context and 👀 are read and made with that bot's token, and its reply (`reply_as: "agent"`) is
-// posted by that bot, under the agent's name for the instance bot (`username`, bot scope chat:write.customize) and as itself for an
-// agent's own app. No signature: the kernel adds one only for a reply as the owner.
+// Summoning (the kernel's summon path, POST /summon/context|reply|react with the connection's key): an agent reads the conversation a summons came from, answers in it as the owner, and acknowledges it.
+// The owner's own chats (no `entry`) are done AS THE OWNER through slack-mcp's relay (slack-live never holds the user token): reads over its GET, reply and reaction over its two fixed-shape POSTs. Ids are slack-live's event ids (`<channel>:<ts>`, map.ts) so the kernel's echo guard compares like with like; a bare ts is accepted too.
+// A conversation that came in through a bot (`slack:bot`, or `slack:app:<id>` an agent's own app) names its `entry`: context and 👀 use that bot's token, and a reply (`reply_as: "agent"`) is posted by that bot, under the agent's name for the instance bot (`username`, chat:write.customize) and as itself for an agent's own app. No signature: the kernel adds one only for a reply as the owner.
 import { BOT_ENTRY } from "./map.js";
 import { toSlackMrkdwn } from "./mrkdwn.js";
 import type { Api } from "./sources.js";
@@ -16,11 +10,9 @@ export class SummonError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 type Json = Record<string, unknown>;
-/** The agent a reply speaks for (the kernel's `agent`): its key and the name it is known by, and an emoji for its avatar if it has one. */
 type Agent = { key?: string; name?: string; emoji?: string };
 const BOT_HINT = "Add the bot scopes chat:write.customize and users:read to the Slack app (Update your bot app) and reinstall it.";
 const EMOJI = /^:[a-z0-9_+'-]{1,50}:$/;
-/** The bot's reads and writes for one entry (its own token): reads throw Slack's error code, writes answer Slack's JSON as the relay's do. */
 const botCalls = (token: string, fetchFn: typeof fetch) => {
   const call = async (method: string, body: Json) => {
     const res = await fetchFn(`https://slack.com/api/${method}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
@@ -35,9 +27,7 @@ const botCalls = (token: string, fetchFn: typeof fetch) => {
 };
 
 export interface Relay {
-  /** A Slack Web API read as the owner (sources.ts slackApi). */
   read: Api;
-  /** One of the relay's two writes ("post-message" | "add-reaction"): Slack's answer. */
   write: (path: "post-message" | "add-reaction", body: Json) => Promise<Json>;
 }
 
@@ -45,8 +35,7 @@ const str = (v: unknown): string | undefined => (typeof v === "string" && v.leng
 const tsOf = (id: string): string => id.slice(id.lastIndexOf(":") + 1);
 const TS = /^\d+\.\d+$/;
 
-/** Slack's refusals as the kernel should read them: a missing scope or a gone channel is a failure to report, never a 403
- * (that one means "an excluded conversation": the kernel cancels the summons on it). */
+/** Slack's refusals as the kernel should read them: a missing scope or gone channel is a failure to report, never a 403 (that means "an excluded conversation": the kernel cancels the summons). */
 function slackError(method: string, err: unknown, hint = "Add the User Token Scopes chat:write and reactions:write to the Slack app and Connect again."): never {
   const e = String((err as Error)?.message ?? err);
   if (/missing_scope|not_allowed_token_type/.test(e)) throw new SummonError(502, `${method}: ${e}. ${hint}`);
@@ -54,12 +43,10 @@ function slackError(method: string, err: unknown, hint = "Add the User Token Sco
 }
 
 export function summon(o: { relay?: Relay; store: Pick<Store, "getKv" | "setKv" | "delKv">; owner: () => string | undefined;
-  /** Whose sign-in the relay holds (slack-mcp); null while Slack isn't connected. */
   signedIn?: () => Promise<string | null>;
   /** The bot token an entry's calls use (the instance bot's, or a running agent app's): an entry with none is refused. */
   bot?: (entry: string) => string | undefined; fetchFn?: typeof fetch }) {
   const fetchFn = o.fetchFn ?? fetch;
-  /** The reads for a conversation: its entry bot's, or (an owner chat) the owner's own through the relay, after the one-account check. */
   const readerFor = async (entry: string | undefined): Promise<Api> => {
     if (entry) return botCalls(botOf(entry), fetchFn).read;
     await same();
@@ -90,8 +77,7 @@ export function summon(o: { relay?: Relay; store: Pick<Store, "getKv" | "setKv" 
     id: `${channel}:${String(m.ts)}`, author: await author(m, read), is_owner: Boolean(o.owner()) && m.user === o.owner(), text: str(m.text) ?? "", ts: String(m.ts),
   })));
 
-  /** The last `n` messages of the conversation, oldest first, strictly before `before` when given. A thread reads its replies;
-   * a channel's top-level message is its own thread root, so when the thread has nothing before it the channel's history does. */
+  /** The last `n` messages, oldest first, strictly before `before` when given. A thread reads its replies; a channel's top-level message is its own thread root, so when the thread has nothing before it the channel's history does. */
   async function context(b: Json) {
     const channel = str(b.resource), thread = str(b.thread), before = str(b.before) ? tsOf(str(b.before)!) : undefined;
     const n = Math.min(Math.max(Number(b.n) || 10, 1), 50);
@@ -102,7 +88,6 @@ export function summon(o: { relay?: Relay; store: Pick<Store, "getKv" | "setKv" 
     let found: Json[] = [];
     try {
       if (thread) {
-        // Replies come oldest first, a page at a time: read to the cutoff, then keep the last n.
         for (let cursor = "", pages = 0; pages < 10; pages++) {
           const r = await read("conversations.replies", { channel, ts: thread, limit: "200", ...upTo, ...(cursor ? { cursor } : {}) });
           // Slack repeats the thread's parent on every page: one message per ts.
@@ -116,11 +101,7 @@ export function summon(o: { relay?: Relay; store: Pick<Store, "getKv" | "setKv" 
     return { messages: await shape(channel, found.slice(-n), read) };
   }
 
-  /** Posts the reply, threaded under the summons' thread in a channel and top-level in a DM. As the owner (an owner chat) it goes
-   * through the relay; as the agent (`reply_as: "agent"`, with the conversation's `entry`) the entry's bot posts it. A repeated `key` returns the
-   * first id and posts nothing. `in_reply_to` needs no use: the thread root is the anchor, and a DM has no thread.
-   * The attempt is recorded before the post; one whose outcome is unknown (the answer lost, a restart) is reconciled on the
-   * retry by looking for the sender's message with that exact text since the attempt began, and only then posted again. */
+  /** Posts the reply, threaded under the summons' thread in a channel and top-level in a DM; as the owner (owner chat) through the relay, as the agent (`reply_as: "agent"` with `entry`) by the entry's bot. A repeated `key` returns the first id and posts nothing. The attempt is recorded before the post; an unknown outcome (answer lost, a restart) is reconciled on retry by looking for the sender's message with that exact text since the attempt began, and only then posted again. */
   const inflight = new Map<string, Promise<{ id: string }>>();
   async function reply(b: Json) {
     const channel = str(b.resource), thread = str(b.thread), text = str(b.text), key = str(b.key), entry = str(b.entry);
@@ -136,7 +117,6 @@ export function summon(o: { relay?: Relay; store: Pick<Store, "getKv" | "setKv" 
     const running = inflight.get(key);
     if (running) return running;
     const rendered = toSlackMrkdwn(text, { labelled: true });
-    // The instance bot speaks under the agent's name; an agent's own app is the agent already.
     const persona = entry === BOT_ENTRY && asAgent ? { username: (agent.name ?? agent.key ?? "").slice(0, 80), ...(agent.emoji && EMOJI.test(agent.emoji) ? { icon_emoji: agent.emoji } : {}) } : {};
     const read: Api = bot ? bot.read : o.relay!.read;
     // The sender is verified, not guessed: the owner's user id, or the entry bot's own (auth.test), and its exact words.
@@ -173,8 +153,7 @@ export function summon(o: { relay?: Relay; store: Pick<Store, "getKv" | "setKv" 
         o.store.setKv(`summon_pending:${key}`, JSON.stringify({ at: Date.now() }));
         const r = await post();
         if (r.ok !== true || !str(r.ts)) {
-          // Slack answered with a refusal that proves nothing was posted: nothing was posted, so nothing is pending. Any other error (internal_error, a
-          // transport or unreadable answer) and a throw are the uncertain cases: they stay pending.
+          // Slack's refusal proves nothing was posted, so nothing is pending. Any other error (internal_error, transport, unreadable answer) or a throw is uncertain: it stays pending.
           if (r.ok === false && typeof r.error === "string" && /^(channel_not_found|not_in_channel|is_archived|missing_scope|not_allowed_token_type|invalid_auth|token_expired|token_revoked|account_inactive|msg_too_long|no_text|restricted_action|access_denied)$/.test(r.error)) o.store.delKv(`summon_pending:${key}`);
           throw new Error(String(r.error ?? "chat.postMessage failed"));
         }
@@ -204,7 +183,6 @@ export function summon(o: { relay?: Relay; store: Pick<Store, "getKv" | "setKv" 
 }
 export type Summon = ReturnType<typeof summon>;
 
-/** The relay as slack-live reaches it (slack-mcp's /internal, slack_relay_key). */
 export function relayWrites(base: string, key: string, fetchFn: typeof fetch = fetch, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))): Relay["write"] {
   return async (path, body) => {
     for (let attempt = 0; ; attempt++) {
@@ -218,7 +196,6 @@ export function relayWrites(base: string, key: string, fetchFn: typeof fetch = f
   };
 }
 
-/** Whether slack-mcp posted that message for an agent (its record, posted.ts): by channel and ts, or by its words. */
 export const postedByAgent = (base: string, key: string, fetchFn: typeof fetch = fetch) => async (channel: string, ts: string, text: string): Promise<boolean> => {
   const res = await fetchFn(`${base}/internal/posted?${new URLSearchParams({ channel, ts, text })}`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(5_000) });
   if (!res.ok) throw new Error(`slack-mcp posted: ${res.status}`);
@@ -227,9 +204,7 @@ export const postedByAgent = (base: string, key: string, fetchFn: typeof fetch =
 
 /** What slack-mcp remembers (posted.ts), less a day: an older message can't be told from an agent's, so it is never attested. */
 const PROVENANCE_MS = 6 * 86_400_000;
-/** An owner-authored event is the owner's own only if no agent posted it as the owner: an agent's text ("cc Aria") must never
- * summon. A lookup that can't be answered throws, so the event is retried (an unacked socket event is redelivered, a replay is
- * kept), never attested without the answer. */
+/** An owner-authored event is the owner's own only if no agent posted it as the owner: an agent's text ("cc Aria") must never summon. An unanswerable lookup throws, so the event is retried, never attested without the answer. */
 export async function attest<E extends { id: string; resource: string; text?: string; from_owner?: boolean }>(e: E, posted: (channel: string, ts: string, text: string) => Promise<boolean>, now = Date.now()): Promise<E> {
   if (!e.from_owner) return e;
   const ts = tsOf(e.id);

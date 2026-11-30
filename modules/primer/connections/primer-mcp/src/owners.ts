@@ -23,7 +23,5 @@ export function fileOwners(dir = process.env.PRIMER_STATE_DIR ?? "/state"): Owne
 }
 
 const store = () => fileOwners();
-/** The task and agent that published this document, or undefined. */
 export const getOwner = (documentId: string): Owner | undefined => store().get(documentId);
-/** Records who published a document (called when a publish succeeds). */
 export const recordOwner = (documentId: string, owner: Owner): void => store().set(documentId, owner);

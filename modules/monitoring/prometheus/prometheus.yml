@@ -1,5 +1,4 @@
-# The monitoring module's Prometheus (docs/design/monitoring.md): the compose services by name and the board's internal
-# listener. The host processes (the runner, the model gateway, unit and container states) write node-exporter textfiles.
+# Scrapes the compose services by name and the board's internal listener. The host processes (the runner, the model gateway, unit and container states) write node-exporter textfiles.
 global:
   scrape_interval: 30s
   evaluation_interval: 30s
@@ -25,14 +24,12 @@ scrape_configs:
   - job_name: alertmanager
     static_configs:
       - targets: [ "alertmanager:9093" ]
-  # Approval cards (services/board/src/monitoring.ts): the monitoring token only.
   - job_name: board
     metrics_path: /internal/metrics
     authorization:
       credentials_file: /run/secrets/monitoring_token
     static_configs:
       - targets: [ "board:3122" ]
-  # Open detector incidents and firing alerts (modules/fleet-steward/service/src/main.ts): the monitoring token, checked with the kernel.
   - job_name: fleet-steward
     authorization:
       credentials_file: /run/secrets/monitoring_token

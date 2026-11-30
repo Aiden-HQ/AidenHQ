@@ -1,16 +1,11 @@
-// The Maintainer's settings tools, on the module's MCP connection `maintainer` (the Fleet page's): `maintainer_config` reads each
-// maintained repo's settings (the owner's, and an agent's it is granted to: Security Watch reads security_prs), `maintainer_configure`
-// proposes one change (the owner's alone).
-// The change is the owner's own call: it comes back as a typed settings change for the board to show and file on his Save
-// (structuredContent._aidenhq.settings_change), the same as ship's. Nothing is filed here.
+// The Maintainer's settings tools on the module's MCP connection `maintainer`: `maintainer_config` reads each maintained repo's settings (the owner's, and an agent's it is granted to: Security Watch reads security_prs), `maintainer_configure` proposes one change (the owner's alone).
+// The change comes back as a typed settings change (structuredContent._aidenhq.settings_change) for the board to file on his Save, the same as ship's. Nothing is filed here.
 import { ACTIONS, addListed, INACTIVE_GRACE_DAYS, TRIAGE, TRUST_ROLES, parseRepos } from "@aidenhq/sdk/maintained-repos";
-import type { Tool } from "./mcp.ts";
+import type { Tool } from "@aidenhq/sdk/module-mcp";
 
 type Dict = Record<string, unknown>;
-/** The entry fields the page edits (everything but `repo`, which `add` sets); parseRepos checks each value. */
 export const FIELDS = ["fixes", "security_prs", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "fix_label", "trusted", "protected_labels"] as const;
 
-/** maintainer_repos as the instance holds it: its entries, a bare "owner/name" or a map. */
 export function rawRepos(text: string): Dict[] {
   const t = text.trim();
   const list: unknown = !t ? [] : t.startsWith("[") ? JSON.parse(t) : t.split(",").map((x) => x.trim());
@@ -18,7 +13,7 @@ export function rawRepos(text: string): Dict[] {
   return list.map((e) => (typeof e === "string" ? { repo: e } : { ...(e as Dict) }));
 }
 
-/** The list after field changes ({ repo: { field: value | null } }, null back to the default), a repo added (every default, addListed), or a repo removed. Only a listed repo changes. Throws with the reason. */
+/** The list after field changes ({ repo: { field: value | null } }, null = default), a repo added (every default) or removed. Only a listed repo changes; throws with the reason. */
 export function applyRepoChange(list: Dict[], c: { fields?: Record<string, Dict>; remove?: string; add?: string[] }): { value: Dict[]; summary: string[] } {
   let value = list;
   const at = (repo: string) => value.findIndex((e) => String(e.repo).toLowerCase() === repo.toLowerCase());
@@ -40,7 +35,6 @@ export function applyRepoChange(list: Dict[], c: { fields?: Record<string, Dict>
   return { value, summary };
 }
 
-/** What every field is when an entry says nothing, and the choices the page offers. */
 export function defaults() {
   const { repo: _r, owner: _o, name: _n, ...base } = parseRepos("x/y")[0]!;
   return { base, triage: TRIAGE, actions: ACTIONS, roles: TRUST_ROLES, inactive_grace_days: INACTIVE_GRACE_DAYS };

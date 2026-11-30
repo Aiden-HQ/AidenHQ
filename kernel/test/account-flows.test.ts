@@ -137,6 +137,30 @@ test("a sign-in finishes with the suggestion once its probe answers; picks are w
   assert.deepEqual([s.picks.plan.checker.model, s.picks.plan.advisor.model], ["m-2", "m-1"]);
 });
 
+test("the model step clears only the pause its probe saw, never one another login set while the probe ran", async () => {
+  let st = { provider: "openrouter", picks: {} }, release = () => {}, started = false;
+  let paused;
+  const cleared = [];
+  const pick = (model) => ({ model, effort: "" });
+  const adapter = { id: "plan", billing: "plan", probe: async () => { started = true; await new Promise((ok) => (release = ok)); return true; }, catalog: async () => [{ id: "m-1", tools: true }], suggest: () => ({ default: pick("m-1"), checker: pick("m-1"), advisor: pick("m-1") }) };
+  const signin = { id: "plan", label: "Plan", blurb: "", begin: async () => ({ url: "", paste: "code" }), finish: async () => ({ ok: true, account: "me@example.com" }), signedIn: () => true };
+  const raw = () => ({ ...st, ...(paused ? { paused } : {}) });
+  const gw = { provider: () => raw(), setProvider: (v) => { st = v; }, paused: () => paused, unpause: (credential, was) => { cleared.push([credential, was]); } };
+  const step = createModelStep({ signins: () => [signin], adapters: () => [adapter], gw });
+  // The pause the probe answers for: login A's.
+  const mine = { kind: "quota", at: "2026-11-30T00:00:00Z", credential: "gen-a" };
+  paused = mine;
+  const done = step.finish("plan", "a", "code");
+  for (let i = 0; i < 200 && !started; i++) await new Promise((ok) => setTimeout(ok, 5));
+  // A reconnect in another tab, and the new login's own pause, land while the probe runs.
+  const theirs = { kind: "quota", at: "2026-11-30T00:05:00Z", credential: "gen-b" };
+  paused = theirs;
+  release();
+  assert.deepEqual(await done, { ok: true });
+  // The step passes the pause it saw (`was`), so the gateway's own check leaves B's pause standing.
+  assert.deepEqual(cleared, [["gen-a", mine]]);
+});
+
 test("a device sign-in: kept for the session that began it, pending until approved, then finished; it expires", async () => {
   let now = 1_000, approved = false;
   const pick = (model) => ({ model, effort: "" });

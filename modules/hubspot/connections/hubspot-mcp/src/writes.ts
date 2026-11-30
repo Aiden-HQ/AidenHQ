@@ -1,20 +1,12 @@
-// hubspot.crm_write (module.yaml writes.crm_write), the executor side: the kernel files every manage_crm_objects call as a
-// record and calls execute only once the AI reviewer (and, when raised, the owner) approved it. The args are the tool's own,
-// so the digest covers exactly what was reviewed. Creating or updating one or a few records and logging activities
-// (note, task, call, meeting) is the reviewer's (floor Tier 1); a change to more than BULK records is the owner's.
-// HubSpot has no delete tool in the exposed set, so nothing here deletes.
+// hubspot.crm_write executor (module.yaml writes.crm_write): the kernel calls execute only after the AI reviewer (and the owner, when raised) approved the record.
+// The digest covers the tool's own args. One or a few creates/updates and activity logs are the reviewer's (floor Tier 1); more than BULK records is the owner's. No delete tool is exposed.
 import type { Executor } from "@aidenhq/sdk/executor";
 
 /** More records than this in one call is the owner's decision. */
 export const BULK = 5;
 type Call = (tool: string, args: Record<string, unknown>) => Promise<{ text: string; isError?: boolean }>;
 
-/**
- * What a manage_crm_objects call touches, for the card and the tier. TODO(probe): the tool's real argument shape. Guessed:
- * { objectType, operation?, objects | records | inputs: [ { id?, properties } ] } or one object's { id?, properties }.
- */
-// Until HubSpot's real inputSchema is probed, describe() reads only these shapes. The top-level fields it understands. Anything else (or no recognisable records) means it can't count what the call
-// touches, so the plan fails closed: the owner decides (Tier 2), never the reviewer on a guessed count.
+/** What a manage_crm_objects call touches, for the card and the tier. Anything unrecognised can't be counted, so the plan fails closed to the owner (Tier 2). */
 const ITEM = new Set(["id", "objectId", "properties", "associations"]);
 const OPERATIONS = new Set(["create", "update"]);
 const KNOWN = new Set(["objectType", "operation", "action", "objects", "records", "inputs", "items", "id", "objectId", "properties", "associations"]);
@@ -62,8 +54,6 @@ export function crmWriter(call: Call): Executor {
       };
     },
     async execute(rec) {
-      // TODO(probe): HubSpot says manage_crm_objects "requires user confirmation before executing". If a client without
-      // elicitation gets a "confirm" answer or a flag to pass, handle it here: the kernel's approval is the confirmation.
       const r = await call("manage_crm_objects", rec.args);
       return r.isError ? { ok: false, text: r.text.slice(0, 2000) } : { ok: true, text: `Done in HubSpot: ${r.text.slice(0, 1500)}` };
     },

@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { factEmitter, kernelClient } from "@aidenhq/sdk/kernel-client";
 import { configTools } from "./config-tool.ts";
-import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
+import { createMcp, pageHtml, serveMcp } from "@aidenhq/sdk/module-mcp";
 import { parseRepos } from "@aidenhq/sdk/maintained-repos";
 import { maintainerFeed, maintainerReads, maintainerTriageWake, maintainerWake, startMaintainer } from "./watcher.ts";
 

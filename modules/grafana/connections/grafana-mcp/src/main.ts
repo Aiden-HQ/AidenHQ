@@ -1,9 +1,5 @@
-// grafana-mcp: Grafana's MCP tools, passed through whole (src/vendor/proxy.ts; the kernel decides which tools each agent or
-// job reaches, from module.yaml's tags and its grants).
-//   GRAFANA_SOURCE=local: the monitoring module's own Grafana through its mcp-grafana server (modules/monitoring), which runs
-//     with --disable-write and a Viewer service account token from the vault; no sign-in here.
-//   Otherwise a Grafana Cloud stack through Grafana's hosted MCP server, signed in as the owner on the board with the scopes
-//     the owner picks there (grafana:read and grafana:query pre-selected).
+//   GRAFANA_SOURCE=local: the monitoring module's mcp-grafana (--disable-write, Viewer service account token from the vault); no sign-in.
+//   Otherwise a Grafana Cloud stack through the hosted MCP server, signed in as the owner on the board with the scopes picked there.
 import { existsSync, readFileSync } from "node:fs";
 import pino from "pino";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
@@ -14,7 +10,6 @@ const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "grafana
 const readToken = (file: string | undefined) => (file && existsSync(file) ? readFileSync(file, "utf8").trim() || undefined : undefined);
 const local = process.env.GRAFANA_SOURCE === "local";
 const stateDir = process.env.GRAFANA_STATE_DIR ?? "/state";
-// The stack Connect saved.
 const stack = (readToken(process.env.GRAFANA_URL_FILE) ?? "").replace(/\/+$/, "");
 const mcpUrl = process.env.GRAFANA_MCP_URL || "https://mcp.grafana.com/mcp";
 const jwks = kernelJwks();

@@ -1,10 +1,4 @@
-// The one engine's pass for every PR the loop reads but a Dependabot PR that is failing or the Engineer's (loop.ts calls it for each): the hand-off's intake and, once
-// adopted, its round (handoff.ts, rounds.ts). A task's PR (the code host opened it for that task) is adopted at first sight and
-// follows its task: closed with its branch when the task is cancelled, superseded by a newer PR of the same task, or done with no
-// merge of it in flight. This file turns the loop's GitHub reads into their PrView and facts (github's decision from the list
-// node, the CI recoveries' answer), and supplies the GitHub effects they need (a trigger author's role, assignees, update-branch,
-// a close) through github's /internal/ship/* routes. Where the PR waits only on an approval, it reads the PR's own change and code
-// review's verdict and judges the App's approval (safe.ts).
+// The one engine's pass for every PR the loop reads except a failing Dependabot PR or the Engineer's: hand-off intake, then (once adopted) its round (handoff.ts, rounds.ts). A task's PR (opened by the code host for that task) is adopted at first sight and follows its task: closed with its branch when the task is cancelled, superseded by a newer PR of the same task, or done with no merge in flight. This file turns the loop's GitHub reads into PrView and facts and supplies the GitHub effects through github's /internal/ship/* routes; where a PR waits only on an approval it judges the App's approval (safe.ts).
 import { discovered } from "./actions.ts";
 import { withFooter } from "@aidenhq/sdk/attribution";
 import { latestChecks, namedChecks } from "@aidenhq/sdk/checks";
@@ -22,18 +16,13 @@ type Gh = (method: string, path: string, body?: unknown) => Promise<{ status: nu
 export type AdoptedOptions = {
   gh: Gh; state: State;
   settings(repo: string): ShipSettings | null; paused(): boolean;
-  /** The kernel as ship (its module token): throws on a refusal. */
   kernel: { call(method: string, path: string, body?: unknown): Promise<any> };
-  /** github's round decision for an adopted PR (merges.ts decision): decide's answer, the required checks red on the head, DIRTY,
-   * whether the branch merges through a merge queue, the required checks red on the PR's latest merge_group run, and whether an
-   * approval of the head is all it waits on. */
+  /** github's round decision for an adopted PR (merges.ts): decide's answer, required checks red on the head, DIRTY, merge-queue branch, required checks red on the latest merge_group run, and whether only an approval of the head is awaited. */
   decision(repo: string, number: number, head: string, view: { pr: Json; main: { name: string; oid?: string; rollup?: Json }; stackedOn?: number; /** Ask for members' unanswered review comments (member-comments.ts): `since` is the hand-off's time, `author` the member whose own comments on their PR ask nothing (not a task's PR: the code host authors those as the owner), `ignore` the repo's automation accounts (`ignore_authors`). */ comments?: { since: string; author?: string; ignore?: string[] } }): Promise<Decision & { memberComments?: { id: string; kind: string; author: string; path?: string; line?: number }[]; failing?: string[]; redChecks?: string[]; dirty?: boolean; queue?: boolean; groupFailing?: string[]; approval?: boolean; findingsKey?: string }>;
-  /** The report comment, code review's asks and its verdict (effects.ts shipEffects). */
   effects: { comment: RoundDeps["comment"]; askReview: HandoffDeps["askReview"]; askFresh: RoundDeps["askFresh"]; verdict(repo: string, number: number, head: string, live?: { base?: string; association?: string }): Promise<Verdict> };
   log(msg: string, f?: Record<string, unknown>): void;
 };
 
-/** A GraphQL timeline node as a trigger event (a label or a comment), or undefined. */
 function eventOf(n: Json): TriggerEvent | undefined {
   const who = n.actor ?? n.author;
   const base = { id: String(n.id), actor: String(who?.login ?? ""), bot: who?.__typename !== "User", at: String(n.createdAt) };
@@ -43,7 +32,6 @@ function eventOf(n: Json): TriggerEvent | undefined {
   return undefined;
 }
 
-/** The loop's GraphQL node for an open PR as the hand-off reads it. */
 export function viewOf(repo: string, defaultBranch: string, pr: Json, extra: { baseOid?: string; headSeen?: string } = {}): PrView {
   return {
     ...(extra.baseOid && pr.baseRefName === defaultBranch ? { baseOid: extra.baseOid } : {}), ...(extra.headSeen ? { headSeen: extra.headSeen } : {}),
@@ -55,7 +43,6 @@ export function viewOf(repo: string, defaultBranch: string, pr: Json, extra: { b
   };
 }
 
-/** An adoption whose PR left the open list and whose end is recorded (closed, or merged with its report current): gone() is done with it. */
 export const ended = (a: Pick<Kept, "counters" | "reportStale">) => a.counters?.lastRound === "closed" || (!!a.counters?.lastRound?.endsWith(":done") && !a.reportStale);
 
 export function adoptedPass(o: AdoptedOptions) {
@@ -64,10 +51,7 @@ export function adoptedPass(o: AdoptedOptions) {
     view.draft || view.labels.includes(o.settings(repo)?.stop_label ?? "ship:stop");
   /** Per repo, the PRs this scan runs a round on toward the default branch and nobody stopped (see(), kept current by open()): the only ones front() ranks. */
   const eligible = new Map<string, Set<number>>();
-  /**
-   * Whether the PR is first in the repo's merge order (item 19): the earliest hand-off among the repo's open adoptions that ship
-   * still works (eligible, not held). Under `rebase: conflict` only that one is brought up to date; the rest wait their turn.
-   */
+  /** Whether the PR is first in the repo's merge order: the earliest hand-off among the repo's open, eligible, unheld adoptions. Under `rebase: conflict` only that one is brought up to date. */
   const front = (repo: string, number: number, open: Set<number>) => {
     const live = eligible.get(repo.toLowerCase());
     const order = (o.state.all() as Kept[])
@@ -108,7 +92,6 @@ export function adoptedPass(o: AdoptedOptions) {
     },
     // Strict: every path counts (generated ones too), and a head that can't be compared (the author rewrote it away) is a change.
     async sameChange(pr, from) {
-      // The base as a commit (the proxy compares commits only): the default branch's tip this pass read.
       if (!pr.baseOid) return false;
       const read = async (h: string) => {
         const r = await o.gh("GET", `/repos/${pr.repo}/compare/${pr.baseOid}...${h}`);
@@ -158,12 +141,9 @@ export function adoptedPass(o: AdoptedOptions) {
     },
     updateBranch: async (repo, n, head) => void (await must("PUT", `/repos/${repo}/pulls/${n}/update-branch`, { expected_head_sha: head })),
     assign: async (repo, n, logins) => void (await must("POST", `/repos/${repo}/issues/${n}/assignees`, { assignees: logins })),
-    /** The route's own DELETE (ship-routes.ts): the logins ship assigned on a hold, taken back when a gate stall clears. */
     unassign: async (repo, n, logins) => void (await must("DELETE", `/repos/${repo}/issues/${n}/assignees`, { assignees: logins })),
   };
-  /** The PR's own change from its merge base with `base` (GitHub's compare files). */
   const changed = async (repo: string, base: string, head: string) => ((await must("GET", `/repos/${repo}/compare/${base}...${head}`))?.files ?? []) as ChangedFile[];
-  /** judge() at the head: code review's verdict, the PR's change, and the change at the head the verdict stands on when it isn't this one. */
   const approvalOf = async (s: ShipSettings, view: PrView, base: string, verdict: Verdict): Promise<Judged> => {
     // The PR's own change is read only where a pass stands on an earlier head (carries): a completed or absent one needs none.
     const files = verdict.verdict === "pass" && verdict.kind !== "completed" && verdict.kind !== "none" ? await changed(view.repo, base, view.head) : [];
@@ -174,12 +154,7 @@ export function adoptedPass(o: AdoptedOptions) {
     const generated = s.generated?.globs ?? (await discovered(o.gh, view.repo, view.base)).globs;
     return judge(s, { files, generated, verdict, ...(reviewedFiles ? { reviewedFiles } : {}) });
   };
-  /**
-   * A task's PR follows its task (`task`: its identifier, as pr-tasks.json names it). Cancelled: the PR and its branch are left
-   * open for a successor and noted once (a successor publishing to the branch takes it over), and nothing else runs. Superseded by a
-   * newer PR of the same task into the same base, or done with this head half an hour old, each with no merge of it in flight:
-   * closed, and its branch deleted only while still at this head with no other open PR on it. True when the round is skipped.
-   */
+  /** A task's PR follows its task (`task`: its identifier in pr-tasks.json). Cancelled: PR and branch stay open for a successor, noted once, nothing else runs. Superseded by a newer PR of the same task into the same base, or done with this head half an hour old (no merge in flight): closed, its branch deleted only while at this head with no other open PR. True when the round is skipped. */
   const lifecycle = async (a: Kept, view: PrView, pr: Json, work: Json, task: string, newer: string | undefined, stopped: boolean): Promise<boolean> => {
     if (work.status === "cancelled") {
       if (a.kept === task) return true;
@@ -190,7 +165,6 @@ export function adoptedPass(o: AdoptedOptions) {
       o.log("cancelled task's PR left open", { pr: view.url, task });
       return true;
     }
-    // A task that resumed takes its PR back into the merge order.
     if (a.kept) { const { kept: _, ...rest } = a; a = rest as Kept; o.state.put(a); }
     // A merge or an enqueue of it in flight, or the PR in GitHub's merge queue: nothing is retired under it.
     const ours = (r: Json) => (r.args?.prs ?? [r.args ?? {}]).some((p: Json) => String(p.repo).toLowerCase() === view.repo.toLowerCase() && p.number === view.number);
@@ -211,10 +185,7 @@ export function adoptedPass(o: AdoptedOptions) {
     o.log("task's PR closed", { pr: view.url, task });
     return true;
   };
-  /**
-   * The PR this one stood on has left the open list: merged, this PR goes onto the default branch (github's `retarget`, once per
-   * head; GitHub does it itself only when the merged branch is deleted). True when it was asked this pass.
-   */
+  /** The PR this one stood on has left the open list: if merged, this PR is retargeted onto the default branch (github's `retarget`, once per head; GitHub does it itself only when the merged branch is deleted). True when asked this pass. */
   const retargeted = async (a: Kept, view: PrView, to: string): Promise<boolean> => {
     if (a.retarget?.head === view.head) {
       // Filed at this head: a record that ended without it (a refusal, a veto) holds the PR with its reason.
@@ -234,7 +205,6 @@ export function adoptedPass(o: AdoptedOptions) {
     o.log("stacked PR retargeted", { pr: view.url, from: view.base, to });
     return true;
   };
-  /** Closes a record's leftover tasks (`closing`, then the ones `tasksOf` names) and marks it settled once none are left. */
   const settle = async (a: Kept, url: string, why: string): Promise<void> => {
     const queued: Kept = a.closing?.length ? a : { ...a, closing: tasksOf(a) };
     if (!queued.closing?.length) { o.state.put({ ...a, tasksClosed: true }); return; }
@@ -245,37 +215,27 @@ export function adoptedPass(o: AdoptedOptions) {
   return {
     /** A new pass of `repo` (of every repo, without one): its roles are read again; another repo's pass in flight keeps its own. */
     begin(repo?: string) { for (const k of [...roles.keys()]) if (!repo || k.startsWith(`${repo.toLowerCase()}:`)) roles.delete(k); },
-    /**
-     * A repo's scan, before any of its PRs runs: `prs` are the ones the scan will run a round on. Those into the default branch
-     * that nobody stopped are the merge order's candidates (front()), the one definition of who can hold the front.
-     */
+    /** A repo's scan, before any of its PRs runs: `prs` are the ones it will run a round on; those into the default branch that nobody stopped are the merge order's candidates (front()). */
     see(repo: string, defaultBranch: string, prs: Json[]) {
       eligible.set(repo.toLowerCase(), new Set(prs.filter((pr) => pr.baseRefName === defaultBranch && !isStopped(repo, viewOf(repo, defaultBranch, pr), o.state.get(repo, pr.number) as Kept | undefined)).map((pr) => Number(pr.number))));
     },
-    /**
-     * One open PR: intake, then a round once adopted. `ctx.opener`: the task the code host opened it for (its identifier);
-     * `ctx.newer`: a newer open PR of that same task; `ctx.recover`: its CI recoveries (ci-recover.ts), run once its task's
-     * lifecycle has kept it (a PR about to be closed or left for a successor spends no CI).
-     */
+    /** One open PR: intake, then a round once adopted. `ctx.opener`: the task the code host opened it for; `ctx.newer`: a newer open PR of that task; `ctx.recover`: its CI recoveries (ci-recover.ts), run once the task's lifecycle has kept it (a PR about to be closed or left for a successor spends no CI). */
     async open(repo: string, main: { name: string; oid?: string; rollup: Json }, pr: Json, open: Set<number> = new Set([pr.number]), ctx: { opener?: string; newer?: string; stackedOn?: { number: number; base: string }; recover?: () => Promise<Recovery>; rerunRed?: () => Promise<boolean>; bump?: boolean } = {}) {
       // When this process first saw the PR's head: a fork's hand-off counts only for a head already there when it was made.
       const k = `${repo.toLowerCase()}#${pr.number}`;
       if (seen.get(k)?.head !== pr.headRefOid) seen.set(k, { head: String(pr.headRefOid), at: new Date().toISOString() });
       const view = viewOf(repo, main.name, pr, { baseOid: main.oid, headSeen: seen.get(k)!.at });
-      // The task as the kernel keeps it, read once a pass: its id names the adoption's task, its state the PR's lifecycle.
       const work = ctx.opener ? await o.kernel.call("GET", `/v1/work?task=${encodeURIComponent(ctx.opener)}`).catch((e: Error) => (o.log("task read failed", { pr: view.url, err: String(e.message).slice(0, 200) }), undefined)) : undefined;
       const taskId = ctx.opener && work ? String(work.jobs?.find((j: Json) => typeof j.task === "string" && j.task)?.task ?? ctx.opener) : undefined;
       // A task's PR whose task couldn't be read waits a pass: never taken in as a member's meanwhile (the loop reads it again).
       if (ctx.opener && !work) throw new Error(`its task ${ctx.opener} couldn't be read`);
       let a = await intake(handoff, view, taskId, ctx.bump) as Kept | undefined;
-      // The PR is open: a "closed" end from before it was reopened no longer holds (its hold, if any, stays until a trusted trigger).
-      // Its settled marker goes with it: a close this record still owes is no longer answered by the end before the reopen.
+      // The PR is open: a "closed" end from before it was reopened no longer holds; its settled marker goes with it.
       if (a?.counters?.lastRound === "closed") { const { tasksClosed: _, ...rest } = a; a = { ...rest, counters: { ...a.counters, lastRound: undefined } }; o.state.put(a); }
       // A stopped PR gets no CI re-run either: recovery runs only for one nobody stopped.
       const recover = (x: Kept | undefined) => isStopped(repo, view, x) ? Promise.resolve(undefined) : ctx.recover?.();
       if (!a) { await recover(a); return; }
       if (a.owner?.kind === "task") {
-        // Closed by ship (a stop): nothing more until a successor publishes to it.
         if (a.hold?.kind === "stopped") return;
         // A stopped PR is never closed for its task (lifecycle keeps its bookkeeping all the same).
         if (work && await lifecycle(a, view, pr, work, ctx.opener!, ctx.newer, isStopped(repo, view, a))) return;
@@ -293,17 +253,13 @@ export function adoptedPass(o: AdoptedOptions) {
       // A parent recorded before stays the parent while the branch now only feeds another base (a backport): once it merged into
       // the default branch, the child follows it there.
       if (ctx.stackedOn && a.stack && a.stack.number !== ctx.stackedOn.number && ctx.stackedOn.base !== main.name) ctx = { ...ctx, stackedOn: undefined };
-      // A stack: it waits on the PR whose branch is its base (decide says so); once that PR merged, it is retargeted onto the
-      // default branch, brought up to date with it, and then takes the normal path (checks, review, merge). Down a chain too.
-      // The relation is kept whatever holds the PR, so a parent that merged meanwhile is still known.
+      // A stack waits on the PR whose branch is its base (decide says so); once that merged it is retargeted onto the default branch, brought up to date, and takes the normal path. The relation is kept whatever holds the PR.
       if (ctx.stackedOn && (a.stack?.number !== ctx.stackedOn.number || a.stack.branch !== view.base)) { a = { ...a, stack: { number: ctx.stackedOn.number, branch: view.base } }; o.state.put(a); }
       // A stalled hold is round()'s to clear: on a new head, or, for one the gate's decision made, once it decides otherwise (this
       // pass's decision is read below). Any other hold, or a pause, only retries a report that failed.
       const resumes = a.hold?.kind === "stalled" && !!a.counters && (a.counters.head !== view.head || a.hold.onChange === true);
       if ((a.hold && !resumes) || o.paused()) { await retryReport(rounds, a, view); return; }
-      // The PR's own stops hold a retarget too: a draft or the stop label.
       const stopped = isStopped(repo, view, a);
-      // Intake may have changed the adoption since see() (a hand-off clears `assigned`): its stop is read again here.
       if (stopped) eligible.get(repo.toLowerCase())?.delete(pr.number);
       if (!stopped && !ctx.stackedOn && a.stack && a.stack.branch === view.base && view.base !== main.name && await retargeted(a, view, main.name)) return;
       // A stack that reached the default branch (ship's retarget, or GitHub's own once the parent's branch was deleted): its base
@@ -313,7 +269,6 @@ export function adoptedPass(o: AdoptedOptions) {
           try { await rounds.updateBranch(repo, view.number, view.head); }
           catch (e) {
             const why = String((e as Error).message);
-            // A conflict: the normal path's repair makes the new head (a conflicting PR can't merge on the old one anyway).
             // A conflict goes to the repair; nothing new to bring in means it already has the base: either way the normal path runs.
             if (/: 422\b/.test(why) && /conflict|no new commits|up to date/i.test(why)) { const { stack: _, ...rest } = a; a = rest as Kept; o.state.put(a); }
             else { await round(rounds, view, { do: "stall", why: `GitHub refused to bring \`${main.name}\` into it after its retarget: ${why.slice(0, 200)}` }); return; }
@@ -341,40 +296,32 @@ export function adoptedPass(o: AdoptedOptions) {
         a = { ...a, wedgedTold: view.head };
         o.state.put(a);
       }
-      // The head's risk tier, read for every PR (the merge is per tier): code review's verdict with the live base and author. A head
-      // not classified yet waits at approve, enqueue and merge alike; never guessed.
+      // The head's risk tier, read for every PR (the merge is per tier): a head not classified yet waits at approve, enqueue and merge alike; never guessed.
       const s = o.settings(repo);
       // A verdict that can't be read (code review down) is a head not classified: this PR waits, the others' rounds go on.
       const verdict = s ? await o.effects.verdict(repo, pr.number, view.head, { base: view.base, association: String(pr.authorAssociation ?? "") }).catch((e: Error) => { o.log("code review's verdict unreadable", { pr: view.url, err: String(e.message).slice(0, 200) }); return { verdict: "wait", reasons: [], tier: { state: "pending" } } as Verdict; }) : undefined;
       const risk: Risk | undefined = s && verdict ? riskOf(s, verdict) : undefined;
       if (risk?.state === "pending" && ["approve", "enqueue", "merge"].includes(v.do)) Object.assign(v, { do: "wait", why: risk.why });
-      // Waiting only on an approval: the evidence is judged, and decide's `approve` is taken where the tier's `approve` allows it.
       const approval = v.approval && s && verdict && risk && risk.approve !== "off" && main.oid ? await approvalOf(s, view, main.oid, verdict) : undefined;
       if (canApprove(approval)) Object.assign(v, { do: "approve", why: "ready, and no approval on its head yet" });
-      // Red on the base too: the same required check names (on the head or the merge_group run) red on the default branch's head.
-      // The base head's newest judgement per name, as the gate reads a head: a run an edit superseded is not red.
+      // Red on the base too: the same check names red on the default branch's head, judged as the gate reads a head (a run an edit superseded is not red).
       const onBase = new Set(latestChecks(namedChecks(main.rollup)).filter((c) => !c.ok && !c.pending).map((c) => c.name));
-      // Every name red on the head, the aggregate's own roll-up included, so a red non-required check is compared with the base
-      // too (a repo requiring only `ci-required` would otherwise hand an advisory base-red name to the title-only test unmatched).
+      // Every name red on the head, the aggregate's roll-up included: a repo requiring only `ci-required` would otherwise hand an advisory base-red name to the title-only test unmatched.
       const red = [...new Set([...(v.failing ?? []), ...(v.redChecks ?? []), ...(v.groupFailing ?? [])])];
-      // Every name red on this head: the required ones the gate named and every other named check (a code check red beside
-      // `ci-required` keeps the commit instruction, so the title-only test must see it, base-red or not).
+      // Every red name on this head, required or not: a code check red beside `ci-required` keeps the commit instruction, base-red or not.
       const redAtHead = [...new Set([...(v.failing ?? []), ...(v.redChecks ?? [])])];
       // Red while behind a green base: round() has GitHub update the branch once at this head before asking for a fix.
       const behindGreen = v.do === "fix_ci" && main.rollup?.state === "SUCCESS" && main.oid && a.counters?.updated !== view.head
         ? Number((await o.gh("GET", `/repos/${repo}/compare/${main.oid}...${view.head}`)).body?.behind_by) > 0 : false;
       await round(rounds, view, { do: v.do, ...(v.why ? { why: v.why } : {}) }, { decided: true, dirty: !!v.dirty, front: front(repo, pr.number, open), queue: !!v.queue, failing: v.failing ?? [], ...(redAtHead.length ? { redChecks: redAtHead } : {}), groupFailing: v.groupFailing ?? [], onBase: red.filter((n) => onBase.has(n)), ...(approval ? { approval } : {}), ...(risk ? { risk } : {}), ...(v.findingsKey ? { findingsKey: v.findingsKey } : {}), ...(v.memberComments?.length ? { memberComments: v.memberComments } : {}), ...(behindGreen ? { behindGreen } : {}) });
     },
-    /** The adoptions of `repo` whose PR left the open list: a merged one ends its adoption once (a hand-off's task closes, a task's PR tells it). */
     async gone(repo: string, defaultBranch: string, open: Set<number>) {
       for (const a of o.state.all() as Kept[]) {
         if (a.repo.toLowerCase() !== repo.toLowerCase() || open.has(a.number) || (ended(a) && a.tasksClosed)) continue;
-        // An adoption that ended before its tasks were settled (a record kept from before this path existed): its own `holder`
-        // says which tasks to close, so no PR read is needed. Its `lastRound` says whether it merged or was closed.
+        // An adoption that ended before its tasks were settled: its `holder` says which tasks to close, so no PR read is needed; `lastRound` says merged or closed.
         if (ended(a)) {
           const url = `https://github.com/${repo}/pull/${a.number}`;
-          // A queued merge's base is only known from the PR: one into another base is a person's to judge (a wrong-base record
-          // before this change is marked settled without closing, so it is not read again).
+          // A queued merge's base is only known from the PR: one into another base is a person's to judge.
           if (a.queue) {
             const q = await o.gh("GET", `/repos/${repo}/pulls/${a.number}`);
             if (q.status >= 300) continue;
@@ -402,7 +349,6 @@ export function adoptedPass(o: AdoptedOptions) {
           continue;
         }
         const view: PrView = { repo, number: a.number, url: String(r.body.html_url), head: String(r.body.head?.sha), base: String(r.body.base?.ref), defaultBranch, author: String(r.body.user?.login ?? ""), authorBot: r.body.user?.type !== "User", fork: false, canModify: false, draft: false, state: "merged", labels: [], assignees: [], events: [] };
-        // One PR's notice that didn't land never holds the others: it is retried next pass.
         await round(rounds, view, { do: "done" }).catch((e) => o.log("landed round failed", { pr: view.url, err: String((e as Error).message).slice(0, 200) }));
       }
     },

@@ -12,10 +12,7 @@ const hash = (code: string): string => createHash("sha256").update(code).digest(
 /** A message that is shaped like a pairing code: a live credential, so it is never stored or forwarded as chat. */
 export const isCodeShaped = (text: string | undefined): boolean => CODE.test(text?.trim() ?? "");
 
-/**
- * Does a Slack message carry a pairing code? An edit (`message_changed`) keeps the new text under `message.text`, so the outer
- * event's `text` is empty there: both are checked, or an edited DM would store the code in plaintext.
- */
+/** Does a Slack message carry a pairing code? An edit (`message_changed`) keeps the new text under `message.text` and the outer `text` empty: check both, or an edited DM would store the code in plaintext. */
 export const carriesCode = (m: Record<string, unknown> | undefined): boolean => {
   if (!m) return false;
   const inner = m.message && typeof m.message === "object" ? (m.message as Record<string, unknown>) : undefined;
@@ -33,7 +30,6 @@ export function createPairing(db: Database.Database, now: () => number = Date.no
     CREATE TABLE IF NOT EXISTS pair_wrong (user_id TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS pair_owner (id INTEGER PRIMARY KEY CHECK (id = 1), user_id TEXT NOT NULL, channel TEXT NOT NULL, paired_at INTEGER);
     CREATE TABLE IF NOT EXISTS pair_events (event TEXT PRIMARY KEY, at INTEGER NOT NULL);`);
-  // A store made before paired_at existed.
   if (!(db.prepare(`PRAGMA table_info(pair_owner)`).all() as { name: string }[]).some((c) => c.name === "paired_at")) db.exec(`ALTER TABLE pair_owner ADD COLUMN paired_at INTEGER`);
   const getOwner = db.prepare(`SELECT user_id, channel FROM pair_owner WHERE id = 1`);
   const setOwner = db.prepare(`INSERT OR REPLACE INTO pair_owner (id, user_id, channel, paired_at) VALUES (1, ?, ?, ?)`);
@@ -59,16 +55,13 @@ export function createPairing(db: Database.Database, now: () => number = Date.no
 
   return {
     owner,
-    /** Already decided this event? Slack redelivers a slow ack, and a redelivery must not pair twice, report a used code as
-     * wrong, or spend a second try against the wrong-code limit. */
+    /** Already decided this event? A redelivery of a slow ack must not pair twice, report a used code as wrong, or spend a second try against the wrong-code limit. */
     eventHandled: (event: string): boolean => db.prepare(`SELECT 1 AS ok FROM pair_events WHERE event = ?`).get(event) !== undefined,
-    /** Records a decided event, keeping only the last hour: a redelivery comes within seconds. */
     noteEventHandled(event: string): void {
       db.prepare(`DELETE FROM pair_events WHERE at < ?`).run(now() - 3_600_000);
       db.prepare(`INSERT OR REPLACE INTO pair_events (event, at) VALUES (?, ?)`).run(event, now());
     },
     paired: (): boolean => owner() !== undefined,
-    /** When the owner last paired (ISO). */
     pairedAt(): string | undefined {
       const at = (db.prepare(`SELECT paired_at AS at FROM pair_owner WHERE id = 1`).get() as { at: number | null } | undefined)?.at;
       return at ? new Date(at).toISOString() : undefined;
@@ -93,18 +86,11 @@ const namesBot = (b: Body): boolean => Boolean(b?.authorizations?.some((a) => a?
 // itself failed (network, 5xx, 429) — retryable. "refused": the bot credential is missing or Slack rejected it — not retryable.
 type BotDm = "bot" | "other" | "unknown" | "refused";
 
-/** Slack's answers that mean the bot token itself is missing or rejected: retrying cannot fix that. */
 const CREDENTIAL_ERRORS = new Set(["not_authed", "invalid_auth", "token_revoked", "token_expired", "account_inactive", "invalid_token"]);
 
-/**
- * Is this DM one with this bot, rather than the owner's DM with another person? The bot token answers it: the bot sees its own
- * DMs (`conversations.info` -> `is_im`), while a DM between two people answers `channel_not_found`. A transient lookup failure
- * falls back to the event's `authorizations` naming a bot; a rejected credential never does, or pairing would claim success on
- * a bot that cannot reply.
- */
+/** Is this DM one with this bot? The bot token answers it: it sees its own DMs (`conversations.info` -> `is_im`); a DM between two people answers `channel_not_found`. A transient failure falls back to the event's `authorizations` naming a bot; a rejected credential never does, or pairing would claim success on a bot that can't reply. */
 async function botDm(b: Body, channel: string, botToken: string, doFetch: typeof fetch): Promise<BotDm> {
   const transient = (): BotDm => (namesBot(b) ? "bot" : "unknown");
-  // No bot token at all: this service cannot answer a DM, so pairing would be a lie.
   if (!botToken) return namesBot(b) ? "refused" : "unknown";
   let res: Response;
   try {
@@ -128,17 +114,11 @@ async function botDm(b: Body, channel: string, botToken: string, doFetch: typeof
 export interface PairingDeps {
   /** The bot token: the DM channel is looked up with it, so a code pasted into a two-person DM pairs nobody. */
   botToken?: string;
-  /** The HTTP client (tests replace it). */
   fetch?: typeof fetch;
-  /** Called when a code attempt was rejected as wrong or expired. */
   onRejected?: () => void;
 }
 
-/**
- * A DM to the bot that is a pairing code. Only a DM with this bot counts: the owner's user-token events also carry their DMs with
- * other people, and a code pasted there pairs nobody. Returns true when the event was a code attempt (right or wrong), so it
- * goes no further (not to triage, not to src_slack).
- */
+/** A DM to the bot that is a pairing code. Only a DM with this bot counts: the owner's user-token events also carry their DMs with others, and a code pasted there pairs nobody. True when the event was a code attempt, so it goes no further (not to triage, not to src_slack). */
 export async function handlePairingDm(
   pairing: Pairing,
   body: unknown,
@@ -154,9 +134,7 @@ export async function handlePairingDm(
   const events = { event: b?.event_id || (ev.channel && ev.ts ? `${ev.channel}:${ev.ts}` : "") };
   const code = ev.text?.trim() ?? "";
   if (!CODE.test(code)) return false;
-  // The code is checked before the lookup, so ordinary chat in the DM costs no Slack API call.
   const dm = await botDm(b, ev.channel, deps.botToken ?? "", deps.fetch ?? fetch);
-  // A DM between two people is not ours to answer, and pairing it must fail before the code is even looked at.
   if (dm === "other") return false;
   // The bot token is missing or Slack rejected it: no retry can fix that, so say so and leave it for the owner to set up.
   if (dm === "refused") {

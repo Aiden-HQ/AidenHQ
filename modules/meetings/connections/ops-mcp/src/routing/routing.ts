@@ -52,7 +52,6 @@ export interface RoutingInput {
   topics: string[];
 }
 
-/** Supports the `(?i)` inline flag used in the spec's YAML examples. */
 export function compileRegex(pattern: string): RegExp {
   let flags = "";
   let src = pattern;
@@ -99,7 +98,6 @@ export class Router {
       return { ...result, skipped: true };
     }
 
-    // 1. Explicit rules.
     for (const r of file.routes) {
       const titleOk = r.calendar_title_regex ? compileRegex(r.calendar_title_regex).test(input.title) : undefined;
       const emailOk = r.attendee_email_regex
@@ -109,14 +107,12 @@ export class Router {
       if (conds.length && conds.every(Boolean)) add({ path: r.target, method: "rule", confidence: 1, reason: "routing rule" });
     }
 
-    // 2. Previously confirmed mappings.
     if (!result.targets.length) {
       const memory = this.recall(input);
       if (memory.noTarget) return { ...result, skipped: true };
       for (const t of memory.targets) add(t);
     }
 
-    // 3. Strong topic match (configured keywords vs title + extracted topics).
     if (!result.targets.length) {
       const haystack = normalizeTokens([input.title, ...input.topics].join(" "), new Set());
       for (const t of file.topics) {
