@@ -5,7 +5,6 @@ requires:
   - github
   - board # contributes.board.pages
 contributes:
-  # The Fleet page: a module view served by the connection below, on the owner's own calls (docs/design/board-ui.md "Modules").
   board.pages:
     - { id: maintainer, title: Maintainer, icon: shield, order: 20, connection: maintainer, view: "ui://maintainer/page", tools: [ maintainer_config, maintainer_configure ], settings: [ maintainer_repos ] }
 roles:
@@ -13,8 +12,7 @@ roles:
   requests: [ product-issues, ship-admin?, kernel.tasks, kernel.facts ] # kernel.tasks: the issue watcher files a task per labelled or new issue; kernel.facts: its issue.triaged fact
   declares:
     - { id: maintainer, description: "Issues as the owner, labelled as AidenHQ, on the repos in settings.maintainer_repos only (github-mcp github_issue_*, github_label_events, github_repo_* tools)." }
-# The change feed's issue events on the repos maintainer_repos lists (service/src/watcher.ts; kernel events.ts log, read with the
-# module's own committed cursor). The declaration is the grant: the log answers only these kinds and repos.
+# The change feed's issue events on the repos maintainer_repos lists (service/src/watcher.ts); the declaration is the grant: the log answers only these kinds and repos.
 subscribes:
   github:
     kind: [ issues.opened, issues.labeled, issues.unlabeled, issues.closed, issues.reopened, github.resync ]
@@ -49,8 +47,7 @@ agents:
     # Woken by the module's watcher (a task per issue); the 4-hour heartbeat is the backstop.
     heartbeat: 4
     connections:
-      # The Maintainer's reads are tagged `named` in the github module, so naming them is the only way to hold them:
-      # `github: read` would hand every reader the product repo's issues.
+      # The Maintainer's reads are tagged `named` in the github module: `github: read` would hand every reader the product repo's issues.
       # github_product_issue: the Fleet Steward's product-bug reports on the product repo (skill report-product-bug).
       github?: [ github_issue_read, github_search_issues, github_product_issue, github_product_issue_status, github_issue_list, github_label_events, github_issue_comment, github_issue_label, github_issue_state, github_repo_tree, github_repo_file, github_release_graduate ]
       apps: [ app_status, app_logs, app_view, web_view ]
@@ -83,9 +80,7 @@ routines:
     concurrency: skip_if_active
     schedules:
       - { schedule: "0 8 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
-# The Fleet page's connection: the owner's reads and proposed changes to maintainer_repos (each repo's duties and rules)
-# (service/src/config-tool.ts). The board's save files the change; Security Watch is granted the read (whether a repo takes
-# security PRs).
+# The Fleet page's connection: the owner's reads and proposed changes to maintainer_repos (service/src/config-tool.ts); Security Watch is granted the read.
 connections:
   maintainer:
     setup: "Built in: nothing to connect."
@@ -95,11 +90,8 @@ connections:
     tools:
       read: [ maintainer_config ]
       write: [ maintainer_configure ]
-# The issue watcher (service/src/watcher.ts): every few seconds it reads the kernel's log of the github change feed's issue events on
-# the maintained repos (`subscribes:`) and files one task per issue for the Maintainer (kernel.tasks: fixed text naming the repo
-# and number, never the issue's own words; filing the same issue twice is one task). A label's trust is github-mcp's one read of
-# that issue, and at a first start, a feed gap or a resync its bootstrap read of every open labelled issue. github-mcp knows the
-# watcher by its module token (kernel whoami), so no secret is shared with the github module.
+# The issue watcher (service/src/watcher.ts) reads the kernel's log of the change feed's issue events on the maintained repos (`subscribes:`) and files one task per issue (kernel.tasks: fixed text naming repo and number, never the issue's words; the same issue twice is one task).
+# A label's trust is github-mcp's one read of that issue (and its bootstrap read at first start, a feed gap or a resync). github-mcp knows the watcher by its module token (kernel whoami), so no secret is shared.
 services:
   data: true
   run:

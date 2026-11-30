@@ -1,6 +1,3 @@
-// Which chat an owner message belongs to: a reply to an agent's message continues that chat; a leading
-// @name starts a new chat with that agent (an unknown or paused name goes to Aiden, with a note); anything else goes
-// to Aiden's daily chat.
 import { agentPaused } from "@aidenhq/sdk/agent-paused";
 import type { Store } from "./store.js";
 
@@ -32,7 +29,6 @@ export function routeOwnerMessage(text: string, replyTo: { chatId: string; messa
   return { kind: "new", agentId: aiden.id, note: `(No agent called @${m[1]!.split(/\s/)[0]}; sent to Aiden.)` };
 }
 
-/** Recorded in a chat's description when it is created (same marker as the board's): the agent the chat belongs to. */
 export const chatAgentMarker = (agentId: string) => `<!-- aidenhq-chat-agent:${agentId} -->`;
 
 /** The chat's recorded agent; never whoever commented last (any agent could comment to capture the owner's reply). */

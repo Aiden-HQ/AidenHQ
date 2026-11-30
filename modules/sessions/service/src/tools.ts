@@ -7,7 +7,7 @@ import type { Tool } from "@aidenhq/sdk/module-mcp";
 import { reconcile, type Kernel } from "./reconcile.ts";
 import type { Watch, Watches } from "./watches.ts";
 
-/** The connection and kinds a watch can wait for: what the module subscribes to (module.yaml `subscribes`). */
+// What the module subscribes to (module.yaml `subscribes`).
 const SUPPORTED: Record<string, string[]> = { github: ["pull_request.closed"] };
 const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 const view = (w: Watch) => ({ id: w.id, connection: w.connection, kind: w.kind, resource: w.resource, match: w.match, note: w.note, state: w.state, ...(w.fired_by ? { fired_by: w.fired_by } : {}) });

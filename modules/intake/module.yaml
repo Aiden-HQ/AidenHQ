@@ -1,13 +1,10 @@
 name: intake
 description: "Intake: turns what needs you in your inbox, Slack, Telegram, WhatsApp and Primer comments into deduplicated tasks."
-# Design: docs/superpowers/specs/2026-11-30-intake-events-design.md §3. The service (service/) reads every item the kernel's event log
-# brings (subscribes "*") and settles most of them in code by one ordered list of rules (owner, signals, module, learned, builtin);
-# what needs judgment waits in its durable queue, announced to the live intake-judgment routine by small wake events on its own
-# `intake` connection. Its writes go through the kernel's module task API (POST /v1/tasks), never the owner's key.
+# Design: docs/superpowers/specs/2026-11-30-intake-events-design.md §3. The service reads every item of the kernel's event log (subscribes "*") and settles most in code by one ordered list of rules (owner, signals, module, learned, builtin); what needs judgment waits in a durable queue, announced to the live intake-judgment routine by small wake events on its own `intake` connection. Its writes go through the kernel's module task API (POST /v1/tasks), never the owner's key.
 requires:
   - slack
   - google
-  - board # contributes.board.pages, and the todo label its tasks carry
+  - board
 contributes:
   # Intake's page: the queue, the look-back and every rule with its counts (Undo on the owner's and learned ones).
   board.pages:
@@ -35,7 +32,6 @@ agents:
     description: Turns what needs the owner in Slack (asks, promises, pinned messages, the live feed), in Telegram and WhatsApp (the live feed of their chats) and in their inbox (each thread that needs them, and every thread they label Aiden) into deduplicated tasks, pages the owner only for urgent asks, places each new task in the owner's day and closes it once its source shows it answered or delivered.
     reports_to: chief-of-staff
     skills: [ intake.triage, intake.look-back, primer.primer-digest, tasks.delegate-work, tasks.owner-triage ]
-    # Intake: the judgment its service leaves (one live routine for every source), the look-back and the Primer digest.
     department: intake
     roles: [ intake-judge ]
     reasoning_effort: high
@@ -46,19 +42,14 @@ agents:
     connections:
       # No web: it reads untrusted email/Slack, so no outbound fetch (owner, 2026-11-11). app_view only.
       apps: [ app_view, source_new, source_ack ]
-      # The digest of what others did on the owner's Primer documents (the primer-digest routine).
       primer?: [ primer_get_digest ]
-      # Reads only.
       slack: read
       # The owner's Slack user id, for the items it judges, and the Slack DM page for an urgent one (slack, when installed).
       slack_live?: [ slack_owner ]
-      # The owner's Telegram identity and message lookups for the items it judges (telegram, when installed). Reads only.
       telegram_account?: read
-      # The owner's WhatsApp identity and message lookups for the items it judges (whatsapp, when installed). Reads only.
       whatsapp_account?: read
       # gmail_label: clears `Aiden` from a thread whose task is closed; the owner's own labels only, checked in code.
       google_workspace: [ gmail_search, gmail_read_thread, gmail_label ]
-      # Its judgment queue: read a batch, record each outcome, start the look-back, read the rules.
       intake: [ intake_items, intake_rules, intake_decide, intake_lookback ]
       owner_channel: [ notify ]
       # task_schedule: first-pass triage places each owner task it files (skill owner-triage; the board allows only its own, from New).
@@ -74,7 +65,7 @@ routines:
       Today is {{date}}. Your user's email address is ${settings.owner_email}. Items wait for your judgment. Follow your skill triage:
       read each batch with intake_items, decide every item, record the outcomes with intake_decide, then finish with a count line.
     event: { connection: intake, resource: "*", kind: judgment }
-  # Run once when the owner sets up a teammate that needs Intake (trial: the board's setup runs it; no schedule, no event).
+  # Run once when the owner sets up a teammate that needs Intake: the board's setup runs it (no schedule, no event).
   inbox-lookback:
     title: Inbox look-back
     agent: inbox-agent
@@ -135,7 +126,7 @@ services:
       build: ./service
       tmp: 16m
       port: 8105
-      egress: true # the kernel's listener is a host address
+      egress: true
       data: ["intake:/data"]
       points: /points.json
       env:
@@ -147,4 +138,4 @@ services:
 generated_secrets:
   - intake_token
   - intake_service_key
-data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)
+data_version: 0

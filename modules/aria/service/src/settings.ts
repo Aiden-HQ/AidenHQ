@@ -1,13 +1,11 @@
-// Aria's settings as the service holds them: the five module.yaml settings (the instance's value, or the module's default),
-// checked whole. One shape per setting; a bad value is refused with a sentence the owner can act on, on every path (the page's
-// Save goes through aria_configure, which calls validate before it proposes anything).
+// Aria's settings as the service holds them: the five module.yaml settings, checked whole, one shape each. A bad value is refused with a sentence the owner can act on, on every path (the page's Save goes through aria_configure, which validates before proposing).
 type Dict = Record<string, unknown>;
 
 export const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 export const KEYS = ["aria_working_hours", "aria_stretch_hours", "aria_blocking_calendars", "aria_preferences", "aria_optimizer_prompt"] as const;
 export type Key = (typeof KEYS)[number];
 
-/** The module's defaults: modules/aria/module.yaml `settings:` carries the same values (test/settings.test.ts keeps them equal). */
+/** The module's defaults: module.yaml `settings:` carries the same values (test/settings.test.ts keeps them equal). */
 export const DEFAULTS: Record<Key, unknown> = {
   aria_working_hours: { mon: "09:00-18:00", tue: "09:00-18:00", wed: "09:00-18:00", thu: "09:00-18:00", fri: "09:00-18:00", sat: "off", sun: "off" },
   aria_stretch_hours: 2,
@@ -21,7 +19,6 @@ const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const RANGE = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
 const minutes = (hm: string) => Number(hm.slice(0, 2)) * 60 + Number(hm.slice(3, 5));
 
-/** "09:00-12:00,13:00-18:00" as [start, end] minutes of the day; "off" (or nothing) is no range. Throws on a bad range. */
 export function ranges(text: string): [number, number][] {
   const t = text.trim();
   if (t === "off" || t === "") return [];
@@ -40,7 +37,6 @@ const int = (v: unknown, lo: number, hi: number) => typeof v === "number" && Num
 const strings = (v: unknown, max: number, len: number): v is string[] => Array.isArray(v) && v.length <= max && v.every((s) => typeof s === "string" && s.trim() === s && s.length >= 1 && s.length <= len);
 const only = (v: Dict, keys: string[], label: string) => { const x = Object.keys(v).find((k) => !keys.includes(k)); if (x) throw new Error(`${label}: there is no ${x.slice(0, 40)} (${keys.join(", ")})`); };
 
-/** Why `value` isn't a good `key`, or undefined. Whole value, never a partial one. */
 export function problem(key: Key, value: unknown): string | undefined {
   try {
     switch (key) {
@@ -67,7 +63,6 @@ export function problem(key: Key, value: unknown): string | undefined {
   } catch (e) { return (e as Error).message; }
 }
 
-/** The problems with a whole settings map, by key. */
 export function problems(all: Partial<Record<Key, unknown>>): Partial<Record<Key, string>> {
   const out: Partial<Record<Key, string>> = {};
   for (const k of KEYS) { const p = problem(k, all[k]); if (p) out[k] = p; }
@@ -76,7 +71,6 @@ export function problems(all: Partial<Record<Key, unknown>>): Partial<Record<Key
 
 const parse = (text: string | undefined): unknown => { try { return text === undefined || text === "" ? undefined : JSON.parse(text); } catch { return undefined; } };
 
-/** The settings from the service's environment (the instance's values, else the defaults). A list of scalars reaches the service comma-joined. */
 export function readSettings(env: NodeJS.ProcessEnv = process.env): Record<Key, unknown> {
   const from = (name: string, key: Key) => {
     const raw = env[name];

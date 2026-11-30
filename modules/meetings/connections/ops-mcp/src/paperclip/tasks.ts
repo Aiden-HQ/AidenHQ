@@ -41,11 +41,7 @@ function renderTaskBody(d: TaskDraft, marker: string): string {
   return lines.join("\n");
 }
 
-/**
- * Idempotent Paperclip task creation keyed by a marker. Every task is recorded in
- * SQLite before and after creation so reprocessing never creates duplicates, and
- * creation failures are retried later instead of being lost.
- */
+/** Idempotent Paperclip task creation keyed by a marker: each task is recorded in SQLite before and after creation, so reprocessing never duplicates and failed creations are retried later. */
 export class TaskService {
   constructor(
     private readonly db: Db,
@@ -81,7 +77,6 @@ export class TaskService {
     return this.tryCreate(marker, draft);
   }
 
-  /** Retry creations that failed earlier (e.g. Paperclip was down). */
   async retryPending(): Promise<TaskOutcome[]> {
     const rows = this.db.prepare("SELECT * FROM external_tasks WHERE status = 'pending_create'").all() as unknown as ExternalTaskRow[];
     const out: TaskOutcome[] = [];
@@ -102,11 +97,7 @@ export class TaskService {
     return comments.filter((c) => c.author === "user");
   }
 
-  /**
-   * Mark a task resolved locally and try to close it in Paperclip. Paperclip only lets
-   * agent keys update other issues inside a heartbeat run, so when the direct close is
-   * refused the task is handed to the agent through pendingCloses().
-   */
+  /** Marks a task resolved locally and tries to close it in Paperclip. Agent keys may only update other issues inside a heartbeat run, so a refused direct close hands the task to the agent through pendingCloses(). */
   async resolve(marker: string, note: string): Promise<void> {
     const row = this.get(marker);
     if (!row) return;
@@ -125,7 +116,6 @@ export class TaskService {
     }
   }
 
-  /** Record that a user's reply could not be applied (reported once, via the next scan). */
   noteProblem(marker: string, commentId: string, message: string): void {
     const row = this.get(marker);
     if (!row) return;
@@ -136,7 +126,6 @@ export class TaskService {
     this.db.prepare("UPDATE external_tasks SET payload_json = ?, updated_at = ? WHERE marker = ?").run(JSON.stringify(payload), nowIso(), marker);
   }
 
-  /** Unreported problems, marked reported as they are handed out. */
   takeProblems(): { issue_id: string; issue_ref?: string; comment_id: string; comment: string }[] {
     const out: { issue_id: string; issue_ref?: string; comment_id: string; comment: string }[] = [];
     const rows = this.db.prepare("SELECT * FROM external_tasks WHERE status = 'open' AND payload_json LIKE '%\"reported\":false%'").all() as unknown as ExternalTaskRow[];
@@ -152,7 +141,6 @@ export class TaskService {
     return out;
   }
 
-  /** Resolved tasks still open in Paperclip, with the comment the agent should post when closing. */
   async pendingCloses(limit = 10): Promise<{ issue_id: string; issue_ref?: string; comment: string }[]> {
     const rows = this.db
       .prepare("SELECT * FROM external_tasks WHERE status = 'resolved' AND issue_id IS NOT NULL ORDER BY updated_at LIMIT ?")

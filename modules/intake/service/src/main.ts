@@ -1,6 +1,4 @@
-// The intake service on :8105: settles every item the log brings in code (rules.ts), keeps the judgment queue (judgment.ts),
-// owes the kernel its writes through one outbox (effects.ts), learns rules (learn.ts), serves the `intake` connection
-// (tools.ts, Intake's page) and the `intake.rule` executor. GET /status answers the queue's numbers only.
+// The intake service on :8105 (rules.ts, judgment.ts, effects.ts, learn.ts, tools.ts). GET /status answers the queue's numbers only.
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
@@ -23,7 +21,6 @@ const kernelUrl = env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130";
 // The token file is read on every call: the vault may write it after the service starts.
 const kernel = { call: (m: string, p: string, b?: unknown) => kernelClient(kernelUrl, file(env.INTAKE_TOKEN_FILE)).call(m, p, b) };
 // A source's replay can take minutes.
-/** A tool of another connection, called through the kernel's proxy with Intake's own token (module.yaml `calls:`). */
 const tool = async (connection: string, name: string, args: Record<string, unknown>) => {
   const { message } = await mcpClient({ url: (c: string) => `${kernelUrl.replace(/\/$/, "")}/c/${encodeURIComponent(c)}/mcp`, headers: { authorization: `Bearer ${file(env.INTAKE_TOKEN_FILE)}` } })
     .request(connection, "tools/call", { name, arguments: args }, { signal: AbortSignal.timeout(60_000), tool: name });
@@ -36,7 +33,6 @@ const now = () => Date.now();
 const store = openStore(env.INTAKE_DB ?? "/data/intake.db");
 const judgment = createJudgment(store);
 
-// The builtin rules and the other modules' `intake.rules` contributions (config/points/intake.json), restated at every start.
 store.tx(() => {
   for (const b of BUILTIN) store.putRule({ origin: "builtin", ...b }, now());
   store.keepRules("builtin", BUILTIN.map((b) => b.source));
@@ -71,18 +67,13 @@ async function holder(): Promise<string> {
 
 type ReaderRow = { reader?: string; routine?: string; after?: number; paused?: boolean; replays?: string[] };
 const readerRows = async (): Promise<ReaderRow[]> => ((await kernel.call("GET", "/v1/events/readers").catch(() => ({ readers: [] }))) as { readers?: ReaderRow[] }).readers ?? [];
-/** The judgment routine's reader row: where its cursor is, and whether the routine is paused (the digest never runs then). */
 async function judgeReader(): Promise<{ after?: number; paused?: boolean }> {
   const r = (await readerRows()).find((x) => x.routine === "intake-judgment");
   return { after: r?.after, paused: r?.paused };
 }
-/** The sources Intake's own reader reads that can replay a gap (the kernel's reader row). */
 const replayable = async () => (await readerRows()).find((x) => x.reader === "module:intake:*")?.replays ?? [];
 
-/**
- * The open tasks the agent filed before (today's markers: gmail:, slack:, telegram:, whatsapp:) become the conversations'
- * open tasks, so they carry over: a later message is noted on them, a removed label closes them. Read at every start.
- */
+/** Open tasks the agent filed before (today's markers: gmail:, slack:, telegram:, whatsapp:) become the conversations' open tasks, read at every start, so a later message is noted on them and a removed label closes them. */
 async function rebuildMarkers() {
   for (const family of ["gmail:", "slack:", "telegram:", "whatsapp:"]) {
     const { tasks } = (await kernel.call("GET", `/v1/tasks?source=${encodeURIComponent(family)}`)) as { tasks: { id: string; source: string }[] };

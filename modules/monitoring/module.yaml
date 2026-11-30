@@ -1,9 +1,9 @@
 name: monitoring
 description: "Host and fleet monitoring: Prometheus, node-exporter, cAdvisor, Alertmanager and Grafana. Every alert opens or updates a Fleet Steward task; critical ones also tell the owner in one line."
-# docs/design/monitoring.md. Alerts go into the fleet detector (services/board/src/monitoring.ts), so fleet-steward comes along.
+# docs/design/monitoring.md. Alerts go into the fleet detector, so fleet-steward comes along.
 requires:
   - fleet-steward
-  - grafana # mcp-grafana joins its network (grafana_source: local)
+  - grafana # mcp-grafana joins its network
 settings:
   # Grafana's https address on the tailnet, e.g. https://host.tailnet.ts.net:8444 (docs/operations.md, Monitoring). Links in
   # Grafana use it; empty = http://localhost:3131.
@@ -11,11 +11,9 @@ settings:
     title: Grafana address
     default: ""
     type: url
-# Read-only host /, /sys and /proc for node-exporter and cAdvisor (filesystems, CPU, memory, pressure, OOM kills by cgroup).
+# Read-only host /, /sys and /proc for node-exporter and cAdvisor.
 privileged: [host-metrics]
-# Nothing is published beyond loopback; Grafana alone is (127.0.0.1:3131, `tailscale serve` for the tailnet). Each image is
-# built from its folder's Dockerfile, pinned by digest (release dates in docs/design/monitoring.md); Prometheus, Alertmanager
-# and Grafana have their config baked in.
+# Nothing is published beyond loopback; Grafana alone is (127.0.0.1:3131, `tailscale serve` for the tailnet). Prometheus, Alertmanager and Grafana have their config baked in.
 services:
   data: true
   run:
@@ -27,11 +25,10 @@ services:
         - --storage.tsdb.retention.time=30d
         - --web.listen-address=:9090
       data: ["prometheus:/prometheus"]
-      secrets: [monitoring_token] # scrapes the board's /internal/metrics
+      secrets: [monitoring_token]
       links: [board] # the board's internal listener (board:3122) only, on a network only it, Alertmanager and the board share
-      join: [fleet-steward] # scrapes the fleet-steward service's /metrics (incidents open, alerts firing) with the monitoring token
-    # Host metrics: as nobody, the host's / read-only (filesystems), and the textfiles the runner, the kernel and
-    # ops/host-metrics.sh write (unit and container states, the runner's queue). Network counters are its own namespace's.
+      join: [fleet-steward]
+    # Runs as nobody with the host's / read-only, plus the textfiles the runner, the kernel and ops/host-metrics.sh write. Network counters are its own namespace's.
     node-exporter:
       build: ./node-exporter
       user: nobody
@@ -43,9 +40,8 @@ services:
         - --collector.filesystem.mount-points-exclude=^/(dev|proc|run|sys|var/lib/docker/.+|var/lib/containerd/.+|home/.+/\.config/aidenhq)($|/)
       host_mounts: ["/:/host:ro,rslave"]
       data: ["textfile:/textfile:ro"]
-    # CPU, memory and pressure by cgroup (no Docker socket, so no container labels). Container names come from
-    # containers.prom (ops/host-metrics.sh), joined on the cgroup id. The raw whitelist adds the host-side sources: dockerd
-    # and containerd (Docker builds) and /user.slice (the runner's service cgroup holds the Engineer jobs).
+    # By cgroup (no Docker socket, so no container labels): names come from containers.prom (ops/host-metrics.sh), joined on the cgroup id.
+    # The raw whitelist adds dockerd and containerd (Docker builds) and /user.slice (the runner's service cgroup holds the Engineer jobs).
     cadvisor:
       build: ./cadvisor
       user: image
@@ -63,13 +59,13 @@ services:
         - --storage.path=/alertmanager
         - --cluster.listen-address=
       data: ["alertmanager:/alertmanager"]
-      secrets: [monitoring_token] # its webhook into the fleet-steward service (/alerts), checked with the kernel as module monitoring
-      join: [fleet-steward] # it posts its alerts to the fleet-steward service (/alerts), which reads its alert list; its own API (silences) is reachable only by Prometheus, Grafana and that service
+      secrets: [monitoring_token]
+      join: [fleet-steward] # its API (silences) is reachable only by Prometheus, Grafana and that service
     grafana:
       build: ./grafana
       tmp: 64m
       port: 3000
-      ui_port: 3131 # loopback only; the tailnet reaches it through the host's `tailscale serve` (docs/operations.md)
+      ui_port: 3131 # loopback only; the tailnet reaches it through `tailscale serve` (docs/operations.md)
       egress: true # only carries the published port (update checks and plugin installs are off)
       data: ["grafana:/var/lib/grafana"]
       env:
@@ -87,10 +83,8 @@ services:
         GF_NEWS_NEWS_FEED_ENABLED: "false"
         GF_PLUGINS_PREINSTALL_DISABLED: "true"
         GF_PATHS_PROVISIONING: /etc/grafana/provisioning
-    # Grafana's open-source MCP server against this Grafana, for agents through grafana-mcp (modules/grafana with
-    # grafana_source: local): read tools only (--disable-write), the service account token from the vault (a Viewer account;
-    # empty until the owner makes one, docs/design/monitoring.md). It takes no auth of its own: the grafana module's network,
-    # which only it and grafana-mcp share (join), is the boundary.
+    # For agents through grafana-mcp (grafana_source: local): read-only, with a Viewer service account token (empty until the owner makes one).
+    # It takes no auth of its own: the grafana module's network, which only it and grafana-mcp share, is the boundary.
     mcp-grafana:
       build: ./mcp-grafana
       entrypoint: [ "/app/mcp-grafana", "--transport", "streamable-http", "--address", "0.0.0.0:8000", "--endpoint-path", "/mcp", "--allowed-hosts", "mcp-grafana:8000", "--disable-write" ]
@@ -100,13 +94,11 @@ services:
         GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE: ${secrets.grafana_service_account_token}
 board_env:
   MONITORING_TOKEN_FILE: ${secrets.monitoring_token}
-# Made by compile: the scrape and webhook token (Prometheus → the board and the gateway, Alertmanager → the board) and
-# Grafana's admin password (user admin; read it from the vault to sign in).
+# Grafana's admin password (user admin) is read from the vault to sign in.
 generated_secrets:
   - monitoring_token
   - grafana_admin_password
-# Created by compile (empty) so compose can mount it: the local Grafana's service account token for agents' Grafana reads
-# through grafana-mcp (the token alone, `glsa_...`, of a Viewer service account; docs/design/monitoring.md, Agents).
+# Created empty so compose can mount it: the token alone (`glsa_...`) of a Viewer service account (docs/design/monitoring.md, Agents).
 optional_secrets:
   - grafana_service_account_token
-data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)
+data_version: 0

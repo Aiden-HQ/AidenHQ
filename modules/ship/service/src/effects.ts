@@ -1,7 +1,4 @@
-// The hand-off's effects ship makes with its own token: the report comment through the code host's comment op (the kernel's
-// POST /v1/codehost/comment, grant `codehost.comment` in module.yaml), and code review's ask for a fork (its POST /reviews, which
-// admits ship's module token for a one-off review whose summary lands on the adoption's task, and for a gating fresh review of a
-// head), and code review's verdict (GET /v1/verdict, the same token).
+// Ship's effects with its own token: the report comment (code host `comment` op, grant `codehost.comment`), code review's fork review and gating review (POST /reviews) and its verdict (GET /v1/verdict).
 import type { KernelClient } from "@aidenhq/sdk/kernel-client";
 import { MARKER } from "./report.ts";
 import type { Verdict } from "./safe.ts";
@@ -14,7 +11,6 @@ export function shipEffects(kernel: Pick<KernelClient, "call">, o: { codeReview:
       const r = await kernel.call("POST", "/v1/codehost/comment", { repo, number, body, marker: MARKER, ...(id ? { id } : {}) });
       return Number(r.id);
     },
-    /** Code review's verdict at the head, with what it stands on (approval evidence). */
     async verdict(repo: string, number: number, head: string, live: { base?: string; association?: string } = {}): Promise<Verdict> {
       // The caller's live base branch and author association go along: a risk tier computed from other ones answers pending.
       const q = new URLSearchParams({ repo: repo.toLowerCase(), pr: String(number), head, ...(live.base ? { base: live.base } : {}), ...(live.association ? { association: live.association } : {}) });

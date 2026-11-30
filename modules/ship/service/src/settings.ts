@@ -1,5 +1,4 @@
-// Ship's per-repo settings (the one `ship` setting): presets, the effective settings of a repo, validation, and what a change
-// loosens. Every knob is a per-repo setting with no floor in code; `null` caps are unlimited (owner, 2026-11-24).
+// Ship's per-repo settings (the one `ship` setting): presets, a repo's effective settings, validation, and what a change loosens. Every knob is per-repo with no floor in code; `null` caps are unlimited.
 type Dict = Record<string, unknown>;
 
 export const CAP_KEYS = ["wakes_per_head", "ci_rounds", "same_check_heads", "rounds", "usd", "requeue_on_timeout"] as const;
@@ -7,45 +6,32 @@ export type Caps = Record<(typeof CAP_KEYS)[number], number | null>;
 export const HANDOFF = ["none", "label", "all"] as const;
 export const REBASE = ["conflict", "behind"] as const;
 export const APPROVE = ["off", "observe", "on"] as const;
-/** The risk tiers code review classifies each PR head into (kernel/sdk/src/tiers.ts): ship's approve and merge are set per tier. */
 export const TIERS = ["skip", "trivial", "standard", "sensitive"] as const;
 export type Tier = (typeof TIERS)[number];
 export const MERGE = ["off", "ready"] as const;
 export const FIX = ["conflicts", "ci", "review"] as const;
-/** Which Dependabot PRs get an Engineer task: none, only the ones whose checks fail, or all of them. */
 export const DEPENDABOT = ["off", "failing", "all"] as const;
-/** The stages a repo's own workflows run at (actions.ts): before ship's repair of a conflict, before it brings a branch up to
- * date, and before it merges. */
 export const STAGES = ["conflict", "behind", "before_merge"] as const;
-/** One step of a stage: one of the repo's workflows, dispatched on the repo's default branch; an input value's `{pr}` is the PR's number
- * (how the workflow knows which PR). */
+/** One step: a workflow of the repo, dispatched on its default branch; an input value's `{pr}` is the PR's number. */
 export type ActionStep = { workflow: string; inputs?: Record<string, string> };
 
 export interface ShipSettings {
-  /** Whether ship adopts and works this repo's PRs (the Fleet page's Enabled switch). */
   enabled: boolean;
   handoff: (typeof HANDOFF)[number];
   rebase: (typeof REBASE)[number];
-  /** `ci`: the file (in .github/workflows) of the workflow in which the repo's own CI regenerates these paths, instead of a
-   * `command`: the repair takes their base side and runs no generator, and ship merges such a repair's head only once that
-   * workflow's newest run on it succeeded (rounds.ts). */
+  /** `ci`: the workflow file (in .github/workflows) in which the repo's own CI regenerates these paths, instead of a `command`: the repair takes their base side and runs no generator; the head merges only once that workflow's newest run on it succeeded (rounds.ts). */
   generated: { globs: string[]; command: string; ci?: string } | null;
   fix: (typeof FIX)[number][];
   protected: string[];
   caps: Caps;
   /** Per risk tier: whether the App approves (`skip` has no review to approve on, so its approve is always off) and whether ship merges. */
   by_tier: Record<Tier, { approve: (typeof APPROVE)[number]; merge: (typeof MERGE)[number] }>;
-  /** A repo code review doesn't watch has no tier: this is its merge. */
   unwatched: { merge: (typeof MERGE)[number] };
   stop_label: string;
-  /** Automation accounts (GitHub logins, any case) whose comments ship never treats as a member's request (member-comments.ts). */
   ignore_authors: string[];
   /** The repo's own commands and workflows per stage (actions.ts). An ordinary setting: they are the repo's own CI. */
   actions: Partial<Record<(typeof STAGES)[number], ActionStep[]>>;
-  /** Dependabot PRs that get an Engineer task (loop.ts); a duty of its own: it runs whether or not `enabled` is. */
   dependabot: (typeof DEPENDABOT)[number];
-  /** Nudge a human's PR quiet this many days, close it after as many more (drafts double; contributor.ts); null leaves them
-   * alone. A duty of its own, like `dependabot`. */
   quiet_pr_days: number | null;
 }
 
@@ -59,13 +45,11 @@ const CAUTIOUS: ShipSettings = {
   unwatched: { merge: "ready" }, stop_label: "ship:stop", ignore_authors: [], actions: {}, dependabot: "off", quiet_pr_days: null,
 };
 const FULL: ShipSettings = {
-  // Unguarded at ship's own policy layer once handed a PR (a person's PR still waits for the `ship` label or `/ship`; owner,
-  // 2026-11-28). Host rules, human code-owner reviews and kernel authority still apply.
+  // Unguarded at ship's own policy layer once handed a PR (a person's PR still waits for `ship`/`/ship`); host rules, code-owner reviews and kernel authority still apply.
   ...CAUTIOUS, protected: [],
   by_tier: { skip: { approve: "off", merge: "ready" }, trivial: { approve: "on", merge: "ready" }, standard: { approve: "on", merge: "ready" }, sensitive: { approve: "on", merge: "ready" } },
   caps: Object.fromEntries(CAP_KEYS.map((k) => [k, null])) as Caps,
 };
-/** The Fleet page's controls (per repo, and the global pause) and the declared setting each one edits (the same fields the English tool and validate use). */
 export const CONTROLS = {
   enabled: { setting: "enabled", scope: "repo", values: [true, false], label: "On or off" },
   preset: { setting: "preset", scope: "repo", values: ["cautious", "full"], label: "Preset" },
@@ -84,12 +68,9 @@ const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 export interface Scope { fleet: string[] }
 const match = (repo: string, list: string[]) => list.some((c) => { const [a, b] = c.toLowerCase().split("/"); const [r, n] = repo.toLowerCase().split("/"); return (a === "*" || a === r) && (b === "*" || b === n); });
 const ALL: Scope = { fleet: ["*/*"] };
-/** Whether the repo is one of the fleet's own, which ship works with no entry. */
 export const inFleet = (repo: string, scope: Scope) => match(repo, scope.fleet);
-/** Whether removing the repo is allowed (removeRepo's rule, and the Fleet page's Remove button): an entry of a repo outside the fleet's own. */
 export const removable = (repo: string, scope: Scope, hasEntry: boolean) => hasEntry && !inFleet(repo, scope);
 
-/** The entry as a preset name plus overrides: `"full"`, `{ preset, ...fields }` or `{ ...fields }` over `base`. */
 function entryOf(e: unknown, base: "cautious" | "full"): { preset: "cautious" | "full"; over: Dict } {
   if (typeof e === "string") return { preset: e as "cautious" | "full", over: {} };
   if (isMap(e)) { const { preset, ...over } = e; return { preset: (preset as "cautious" | "full") ?? base, over }; }
@@ -107,14 +88,12 @@ function resolve(preset: "cautious" | "full", over: Dict): ShipSettings {
   return s;
 }
 const defaultsOf = (raw: Dict) => entryOf(raw.defaults, "cautious");
-/** The preset a repo's entry (or the defaults) names. */
 export const presetOf = (raw: unknown, repo: string): "cautious" | "full" => {
   const r = isMap(raw) ? raw : {};
   const key = Object.keys(isMap(r.repos) ? r.repos : {}).find((k) => k.toLowerCase() === repo.toLowerCase());
   return entryOf(key ? (r.repos as Dict)[key] : undefined, defaultsOf(r).preset).preset;
 };
 
-/** The settings a repo runs under, or null where ship doesn't work it: not a fleet repo and no entry of its own. */
 export function effective(raw: unknown, repo: string, scope: Scope): ShipSettings | null {
   const r = isMap(raw) ? raw : {};
   const key = Object.keys(isMap(r.repos) ? r.repos : {}).find((k) => k.toLowerCase() === repo.toLowerCase());
@@ -123,7 +102,6 @@ export function effective(raw: unknown, repo: string, scope: Scope): ShipSetting
   if (!key) return resolve(d.preset, d.over);
   const entry = (r.repos as Dict)[key];
   const e = entryOf(entry, d.preset);
-  // An entry spelled with only fields sits over the defaults' preset and overrides.
   const inherits = isMap(entry) && !("preset" in entry);
   return resolve(e.preset, inherits ? { ...d.over, ...e.over, caps: { ...(d.over.caps as Dict), ...(e.over.caps as Dict) }, by_tier: Object.fromEntries(TIERS.map((t) => [t, { ...((d.over.by_tier as Dict)?.[t] as Dict), ...((e.over.by_tier as Dict)?.[t] as Dict) }])), unwatched: { ...(d.over.unwatched as Dict), ...(e.over.unwatched as Dict) } } : e.over);
 }
@@ -132,9 +110,7 @@ const oneOf = (errors: string[], at: string, v: unknown, list: readonly string[]
 const strings = (errors: string[], at: string, v: unknown) => { if (!Array.isArray(v) || v.some((x) => typeof x !== "string" || !x || x.length > 300)) errors.push(`${at}: a list of strings`); };
 const count = (errors: string[], at: string, v: unknown) => { if (v !== null && !(Number.isInteger(v) && (v as number) >= 0)) errors.push(`${at}: a whole number, or null for unlimited`); };
 
-// A step is one of the repo's workflows, never free text: a file name in .github/workflows (it goes into an API path) with string
-// inputs, whose one placeholder is `{pr}` (the PR's number). A workflow reports its run; a comment's bot doesn't, so there are no
-// comment steps.
+// A step is one of the repo's workflows, never free text: a file name in .github/workflows (it goes into an API path) with string inputs whose one placeholder is `{pr}`. A workflow reports its run; a comment's bot doesn't, so there are no comment steps.
 const WORKFLOW = /^[\w.-]{1,100}\.ya?ml$/;
 export function stepError(x: unknown): string | undefined {
   if (isMap(x) && "comment" in x) return "comment steps are gone: use the repo's workflow, { workflow: file.yml, inputs? } (an input may say {pr})";
@@ -146,10 +122,8 @@ export function stepError(x: unknown): string | undefined {
   if (!isMap(x.inputs) || !Object.values(x.inputs).some((v) => String(v).includes("{pr}"))) return "inputs: name the PR with {pr}, e.g. inputs: { pr: \"{pr}\" }";
   return undefined;
 }
-/** A GitHub login (a user's or a bot's `name[bot]`). */
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(\[bot\])?$/;
 
-/** The per-repo fields risk tiers replaced: refused with a message. */
 const OLD = ["approve", "merge", "safe"];
 function checkEntry(errors: string[], at: string, e: unknown) {
   if (typeof e === "string") return void (Object.hasOwn(PRESETS, e) || errors.push(`${at}: preset ${e} (cautious or full)`));
@@ -161,7 +135,6 @@ function checkEntry(errors: string[], at: string, e: unknown) {
   if ("rebase" in e) oneOf(errors, `${at}.rebase`, e.rebase, REBASE);
   if ("dependabot" in e) oneOf(errors, `${at}.dependabot`, e.dependabot, DEPENDABOT);
   if ("quiet_pr_days" in e && e.quiet_pr_days !== null && !(Number.isInteger(e.quiet_pr_days) && (e.quiet_pr_days as number) >= 1 && (e.quiet_pr_days as number) <= 365)) errors.push(`${at}.quiet_pr_days: a whole number of days (1-365), or null for off`);
-  // The old per-repo shape is refused with its way out, never read (risk tiers spec §11).
   for (const k of OLD) if (k in e) errors.push(`${at}.${k}: approve and merge are per tier now: by_tier.<tier>.approve / merge; safe is gone: code review's tier rules say what is small and safe`);
   if ("by_tier" in e) {
     if (!isMap(e.by_tier)) errors.push(`${at}.by_tier: a map of tier (${TIERS.join(", ")}) to { approve, merge }`);
@@ -211,7 +184,6 @@ export function oldShape(raw: unknown): string[] {
   return entries.flatMap(([at, e]) => (isMap(e) ? OLD.filter((k) => k in e).map((k) => `${at}.${k}`) : []));
 }
 
-/** The errors in a raw `ship` value (none: valid). */
 export function validate(raw: unknown): string[] {
   const errors: string[] = [];
   if (!isMap(raw)) return ["ship: a map { defaults, repos, paused }"];
@@ -229,7 +201,6 @@ export function validate(raw: unknown): string[] {
 
 const rank = (list: readonly string[], v: string) => list.indexOf(v);
 const raised = (a: number | null, b: number | null) => (b === null ? a !== null : a !== null && b > a);
-/** Every field a change loosens, by repo (`owner/name.field`, or `defaults.field`): the owner's to approve. */
 export function loosens(before: unknown, after: unknown, scope: Scope = ALL): string[] {
   const b = isMap(before) ? before : {}, a = isMap(after) ? after : {};
   const repos = new Set([...Object.keys(isMap(b.repos) ? b.repos : {}), ...Object.keys(isMap(a.repos) ? a.repos : {})].map((r) => r.toLowerCase()));
@@ -239,10 +210,8 @@ export function loosens(before: unknown, after: unknown, scope: Scope = ALL): st
     if (y.enabled && !x.enabled) add("enabled");
     if (rank(HANDOFF, y.handoff) > rank(HANDOFF, x.handoff)) add("handoff");
     if (y.rebase === "behind" && x.rebase !== "behind") add("rebase");
-    // The owner's gates the Maintainer's entries carried for these duties: every Dependabot PR, and closing quiet human PRs.
-    // `failing` merges green bumps unasked (handoff.ts) and `all` files a task for each: turning either on is the owner's.
+    // `failing` merges green bumps unasked and `all` files a task for each; closing quiet human PRs too: turning any on is the owner's.
     if (y.dependabot !== "off" && y.dependabot !== x.dependabot) add("dependabot");
-    // Any sooner close: switched on, or a shorter window than before.
     if (y.quiet_pr_days !== null && (x.quiet_pr_days === null || y.quiet_pr_days < x.quiet_pr_days)) add("quiet_pr_days");
     for (const t of TIERS) {
       if (rank(APPROVE, y.by_tier[t].approve) > rank(APPROVE, x.by_tier[t].approve)) add(`by_tier.${t}.approve`);
@@ -252,15 +221,13 @@ export function loosens(before: unknown, after: unknown, scope: Scope = ALL): st
     if (y.fix.some((f) => !x.fix.includes(f))) add("fix");
     if (x.protected.some((p) => !y.protected.includes(p))) add("protected");
     for (const k of CAP_KEYS) if (raised(x.caps[k], y.caps[k])) add(`caps.${k}`);
-    // The repair writes the generators' output on these paths: a new glob widens what an untrusted box may change. The command
-    // stays an ordinary setting (it runs only in the credential-free box).
+    // A new glob widens what an untrusted box may change; the command is an ordinary setting (it runs only in the credential-free box).
     if ((y.generated?.globs ?? []).some((g) => !(x.generated?.globs ?? []).includes(g))) add("generated.globs");
     // Back from an explicit list to discovery: the discovered paths may reach past the list, so that is a loosening too.
     if (x.generated && !y.generated) add("generated");
     // `ci` (the repo's CI regenerates) is no loosening: the repair then runs nothing and writes only the base's own blobs on those
     // paths, which the globs already bound, and such a head merges only once that workflow passed on it.
-    // A new ignored account: its comments no longer gate a merge (an agent could name a person), so it is the owner's. Dropping
-    // one is free.
+    // A new ignored account: its comments no longer gate a merge (an agent could name a person): the owner's. Dropping one is free.
     const ignored = (l: string[]) => new Set(l.map((x) => x.toLowerCase()));
     if ([...ignored(y.ignore_authors)].some((l) => !ignored(x.ignore_authors).has(l))) add("ignore_authors");
     // A new step of the repo's own (a workflow it dispatches with the owner's credentials) is the owner's.
@@ -278,7 +245,6 @@ export function loosens(before: unknown, after: unknown, scope: Scope = ALL): st
   return out;
 }
 
-/** The fleet's own repos from the environment: the fleet org and the product repo. */
 export function scopeFrom(e: Record<string, string | undefined>): Scope {
   const ok = (l: unknown[]) => l.map((x) => String(x ?? "").trim()).filter((x) => /^[\w.-]+\/[\w.*-]+$/.test(x));
   return { fleet: ok([e.SHIP_FLEET_ORG ? `${e.SHIP_FLEET_ORG}/*` : "", e.SHIP_PRODUCT_REPO]) };

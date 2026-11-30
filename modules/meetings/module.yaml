@@ -100,4 +100,4 @@ services:
       # KNOWLEDGE_BASES (validated; only the listed folders).
 generated_secrets:
   - ops_service_key
-data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)
+data_version: 0

@@ -1,8 +1,5 @@
-// The summon contract (summon-agents spec, "The source contract"): the kernel calls context / reply / react here, with the
-// service key, for a conversation the owner summoned an agent in. A WhatsApp chat is one conversation (events carry no `thread`).
-// Message ids on this contract are the event ids `<chat jid>:<message id>`; a bare message id is read as in the call's chat.
-// reply goes through send.ts' run (the writes table's idempotency, the per-chat gap, the hourly cap, an allocated id, so ingest
-// drops the echo as agent-sent) and refuses a chat in whatsapp_exclude_chats; react is a plain reaction (no send cap: it is the 3 s ack).
+// The summon contract (summon-agents spec, "The source contract"): the kernel calls context / reply / react here with the service key for a conversation the owner summoned an agent in. A WhatsApp chat is one conversation (events carry no `thread`); message ids are event ids `<chat jid>:<message id>`, a bare id is read in the call's chat.
+// reply goes through send.ts' run (idempotency, per-chat gap, hourly cap, allocated id so ingest drops the echo) and refuses a chat in whatsapp_exclude_chats; react is a plain reaction (no send cap: it is the 3 s ack).
 import { createHash } from "node:crypto";
 import type { Aliases } from "./filter.js";
 import type { Settings } from "./ingest.js";
@@ -18,7 +15,6 @@ const reply = (status: number, body: unknown): Reply => ({ status, body });
 
 const str = (v: unknown, max = 20_000) => (typeof v === "string" && v !== "" && v.length <= max ? v : undefined);
 const JID = /^[0-9A-Za-z._-]{1,64}@(s\.whatsapp\.net|lid|g\.us)$/;
-/** `<chat>:<message>` or a bare message id, in `chat`: the message id. */
 function messageId(v: unknown, chat: string, canon: (j: string) => string): string | undefined {
   const s = str(v, 200);
   if (!s) return undefined;
@@ -39,7 +35,6 @@ export function createSummon(d: { wa: () => WaClient | undefined; store: Store; 
   const page = db.prepare(`SELECT id, sender, from_me, ts, text, media_kind FROM message WHERE chat = ? AND (ts < ? OR (ts = ? AND id < ?)) AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT ?`);
   const contact = db.prepare(`SELECT name, push_name FROM contact WHERE jid = ?`);
 
-  /** The chat of a call, or the refusal: bad id 400, an excluded chat 403, WhatsApp not connected 503. */
   function chatOf(b: any): { chat: string; wa: WaClient } | Reply {
     const r = str(b?.resource, 200);
     if (!r || !JID.test(r)) return reply(400, { error: "resource must be a chat JID" });
@@ -112,7 +107,6 @@ export function createSummon(d: { wa: () => WaClient | undefined; store: Store; 
   }
 
   return {
-    /** `context`, `reply` or `react` (the path after /summon/): a refusal or failure is a status the kernel reads. */
     async handle(op: string, body: unknown): Promise<Reply> {
       try {
         if (op === "context") return context(body);

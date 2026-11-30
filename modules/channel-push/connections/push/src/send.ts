@@ -1,20 +1,17 @@
-// channel-push as a transport of the owner's router (owner-channel): one message becomes one web-push to every enrolled
-// device. A 404 or 410 from a push service means the device is gone: its subscription is deleted. No devices is `off`, so the
-// router tries its next channel.
+// A 404 or 410 from a push service means the device is gone: its subscription is deleted. No devices is `off`, so the router tries its next channel.
 import webpush from "web-push";
 import type { Kernel } from "./kernel.js";
 import { build, type Message } from "./payload.js";
 import type { Store, Subscription } from "./store.js";
 
 export interface Vapid { publicKey: string; privateKey: string; subject: string }
-/** One encrypted push to one subscription; the library's, replaced in tests by a fake push endpoint. */
 export type Push = (sub: Subscription, body: string, o: { ttl: number; urgency: "high" | "normal" }) => Promise<unknown>;
 
 export const TTL_SECONDS = 86400;
 const PUSH_TIMEOUT_MS = 10_000; // each device, so one slow push service never holds the rest past the router's 30 s
 export const webPush = (v: Vapid): Push => (sub, body, o) => webpush.sendNotification(sub, body, { vapidDetails: v, TTL: o.ttl, urgency: o.urgency, timeout: PUSH_TIMEOUT_MS });
 
-/** The card as the kernel has it now, with the tokens it issued for this send (each read re-mints them, the earlier pair stops working); none when this channel may not decide it or the card is no longer pending. */
+/** Each read re-mints the card's tokens: the earlier pair stops working. */
 async function cardOf(kernel: Pick<Kernel, "card">, id: string) {
   const card = await kernel.card(id);
   return { tokens: card?.tokens, details: card ?? undefined };
@@ -28,7 +25,6 @@ export async function transportSend(store: Store, kernel: Pick<Kernel, "card">, 
   if (!payload) return { sent: false };
   const body = JSON.stringify(payload);
   const urgency = m.kind === "decision" || m.kind === "alert" ? "high" : "normal";
-  // Every device at once: each answer is its own (a 404 or 410 deletes that device).
   const results = await Promise.all(subs.map(async ({ id, sub }) => {
     try {
       await push(sub, body, { ttl: TTL_SECONDS, urgency });

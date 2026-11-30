@@ -1,6 +1,5 @@
 import { z } from "zod";
 
-/** Calendar event as supplied by the agent from its read-only calendar tool. */
 export const CalendarEventSchema = z.object({
   id: z.string().min(1).max(1024).describe("Event occurrence ID (for recurring events, the instance ID, not the series ID)"),
   series_id: z.string().max(1024).optional().describe("Recurring series ID (recurringEventId), if any"),
@@ -50,12 +49,11 @@ interface ScoreComponents {
 export interface ScoredCandidate {
   event_id: string;
   title: string;
-  start: string; // UTC ISO
+  start: string;
   end: string;
   score: number;
   components: ScoreComponents;
   explicit_link: boolean;
-  /** Share of a local recording (0–1) that falls inside this event, when the recording's span is known. */
   recording_overlap?: number;
   notes: string[];
 }
@@ -70,7 +68,6 @@ export interface MatchDecision {
   explanation: string;
 }
 
-/** Everything the scorer knows about a source. */
 export interface SourceEvidence {
   startMs?: number; // start time hint (filename / provider)
   endMs?: number; // end time hint (file mtime / doc modified)

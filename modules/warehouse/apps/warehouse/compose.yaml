@@ -1,6 +1,4 @@
-# Shared Postgres warehouse. Roles and schema convention: init/01-roles.sql, AGENTS.md.
-# Secrets (POSTGRES_PASSWORD, READONLY_PASSWORD) are files from the secret vault, mounted at /run/secrets/<KEY> by
-# apps-mcp; never values in env or git.
+# Shared Postgres warehouse. Roles and schema convention: init/01-roles.sql, AGENTS.md. Secrets are files from the vault mounted at /run/secrets/<KEY> by apps-mcp, never env values.
 services:
   postgres:
     build: .
@@ -32,7 +30,7 @@ services:
       - ./backup.sh:/usr/local/bin/backup.sh:ro
     entrypoint: ["/bin/sh", "/usr/local/bin/backup.sh"]
 
-# Named volumes only: apps get no writable host paths (app-warehouse_pgdata, app-warehouse_backups).
+# Named volumes only: apps get no writable host paths.
 volumes:
   pgdata:
   backups:

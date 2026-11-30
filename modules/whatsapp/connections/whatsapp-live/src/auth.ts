@@ -1,8 +1,5 @@
-// Sign-in: the board's QR device sign-in (services/board/src/device-signin.ts, mode qr, with `phone`) over wa's pairing, plus
-// session health. WhatsApp unlinking the device (logged out, about 14 days without the phone using WhatsApp, about 30 days
-// inactive) tells the owner once (a connection need plus one deduplicated notice). A ban or a "client outdated" signal stops
-// everything: wa is closed, nothing is sent or received, one notice names the signal, and nothing relinks by itself: relinking is
-// the owner's Connect. Our own close (SIGTERM) and Disconnect are never a halt.
+// Sign-in: the board's QR device sign-in (services/board/src/device-signin.ts, mode qr, with `phone`) over wa's pairing, plus session health. WhatsApp unlinking the device (logged out, ~14 days without the phone using WhatsApp, ~30 days inactive) tells the owner once.
+// A ban or a "client outdated" signal stops everything (wa closed, nothing sent or received, one notice) and nothing relinks by itself: relinking is the owner's Connect. Our own close (SIGTERM) and Disconnect are never a halt.
 import { existsSync, rmSync } from "node:fs";
 import type { Logger } from "pino";
 import { stripDevice, type Me } from "./filter.js";
@@ -10,13 +7,10 @@ import type { Kernel } from "./kernel.js";
 import { ACCOUNT_TABLES, type Store } from "./store.js";
 import { WaError, type WaClient, type WaEvent } from "./wa.js";
 
-/** A row the board shows on the sign-in's card (services/board/src/mcpauth.ts McpAuthStatus.lines). */
 export type Line = { label: string; value: string; state: "ok" | "warn" | "error" };
-/** The board's McpAuthStatus, as this service answers it. */
 export type AuthStatus = { state: "missing" | "ok" | "expired"; configured: true; since: string; detail?: string; login?: string; lines?: Line[] };
 export type DeviceView = { state: "idle" | "pending" | "ok" | "expired" | "denied" | "cancelled" | "failed"; detail?: string; qr?: string };
 
-/** A refusal the board shows as given (400). */
 export class AuthInputError extends Error {
   status = 400;
 }
@@ -40,9 +34,7 @@ export interface Auth {
   cancel(): void;
   /** logout (ends the link in WhatsApp too), deletes wa's session and every stored row, then exits for a fresh start. */
   disconnect(): Promise<void>;
-  /** Our own close (SIGTERM). */
   close(): Promise<void>;
-  /** Set while connected (not halted, not closing). */
   wa(): WaClient | undefined;
   me(): Me | undefined;
   /** Starts wa again after a restart when a session exists and nothing halted it. */
@@ -51,16 +43,13 @@ export interface Auth {
 }
 
 export function createAuth(o: {
-  /** Spawns wa (its fatal exit is the caller's: the service exits and the container restarts). */
   open: () => WaClient;
   hasSession: () => boolean;
-  /** Everything but the sign-in's own events (messages, mute, contacts…): ingest. */
   dispatch: (e: WaEvent) => Promise<void>;
   /** Deletes the warehouse copy (src_whatsapp) on Disconnect or when another account links. */
   purgeWarehouse?: () => Promise<void>;
   /** Stops the outbox drains (Disconnect: nothing of the old account may land after the purge). */
   quiesce?: () => void;
-  /** The Aiden chat, once, after pairing. */
   onPaired: () => Promise<void>;
   store: Store;
   dataDir: string;
@@ -95,7 +84,6 @@ export function createAuth(o: {
     for (const w of waiters) w();
   };
 
-  /** Tells the owner once per halt: a connection need and one deduplicated notice; retried until both landed. */
   function report(reason: string): void {
     if (store.getKv("halt_notified") === reason) return;
     const text = HALTS[reason] ?? UNLINKED;
@@ -137,7 +125,7 @@ export function createAuth(o: {
         }
         const c = client;
         const who = await c?.call<{ jid: string; lid?: string; phone?: string; push_name?: string }>("me").catch(() => undefined);
-        if (client !== c) return; // cancelled, replaced or halted while we asked: this client is not the link any more
+        if (client !== c) return; // cancelled, replaced or halted while we asked
         if (who?.jid) {
           // Another account than the one this store holds: nothing of the old one stays readable or sendable.
           if (me?.jid && stripDevice(me.jid) !== stripDevice(who.jid)) {
@@ -162,7 +150,7 @@ export function createAuth(o: {
         return;
       }
       case "disconnected":
-        if (state === "connected") setState("connecting"); // wa reconnects by itself
+        if (state === "connected") setState("connecting");
         return;
       case "logged_out":
       case "banned":

@@ -13,18 +13,15 @@ export interface OverviewDeps {
   store: Store;
   apps: () => App[];
   logins: () => Record<string, Login>;
-  /** What the app's passes billed in the owner's day so far: the scheduler's own sum of the gateway ledger. */
   spentToday: (app: string) => Promise<number>;
 }
 
-/** An app's last ended run, as the page's list shows it. */
 function lastRun(store: Store, app: string) {
   const row = store.runs({ app, limit: 20 }).runs.find((r) => r.status !== "running");
   if (!row) return undefined;
   const report = (store.run(row.id).report ?? {}) as Dict;
   const list = (k: string) => (Array.isArray(report[k]) ? (report[k] as Dict[]) : []);
   const cov = (report.coverage ?? {}) as Dict;
-  // A pass's design issue (report.issues.design, set by the UI Reviewer once GitHub took it): shown as a link.
   const issue = (report.issues as Dict | undefined)?.design;
   return {
     run: row.id, ended: row.ended ?? row.started, status: row.status,

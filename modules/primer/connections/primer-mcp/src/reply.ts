@@ -1,18 +1,10 @@
-// primer.reply (module.yaml writes.reply), the executor side: a reply on a comment thread (primer_reply_to_thread) or marking
-// it resolved (primer_resolve_thread). A reply is shown to everyone who can read the document, so it is a kernel record the AI
-// reviewer decides (Tier 1) when the thread is on a document this agent published on this task (owners.ts), and the owner's
-// (Tier 2) on any other. The request names the document; Tier 1 needs the owners map to say this agent published it on this
-// task AND the document's comments (primer_get_comments' `comments`, or `live.comments` for a live document's own threads) (parsed as data) to hold a comment whose `thread_id` field is exactly that thread; an
-// unparseable answer or no exact match is Tier 2. The document_id is for this check only: the upstream tools take just the thread. A `body` is a reply; no `body` resolves the thread.
-// The card says which thread without ids: the document's title and the thread's first comment (lookup.ts, bounded), so two
-// resolve cards on different documents, or two replies sending the same words, are told apart.
+// primer.reply (module.yaml writes.reply), the executor side: a reply on a comment thread (primer_reply_to_thread) or marking it resolved (primer_resolve_thread); a `body` is a reply, none resolves. A reply is shown to everyone who can read the document, so it is Tier 1 (AI reviewer) only when this agent published the document on this task (owners.ts) AND the document's comments (primer_get_comments' `comments`, or `live.comments`, parsed as data) hold a comment whose `thread_id` is exactly that thread; an unparseable answer or no exact match is Tier 2. The document_id is for this check only: the upstream tools take just the thread.
+// The card names the thread without ids: the document's title and the thread's first comment (lookup.ts), so two cards are told apart.
 import type { Executor } from "@aidenhq/sdk/executor";
 import { fileOwners, type Owners } from "./owners.js";
 import { few, threadOf, type Call as Lookup } from "./lookup.js";
 
-/** A Primer call that may name the document a thread is on (the comment loop's batches); Primer's tool doesn't take it. */
 type Call = (tool: string, args: Record<string, unknown>, document?: string) => Promise<{ text: string; isError?: boolean }>;
-/** A Primer write. */
 export type Reply = { document_id: string; thread_id: string; body?: string };
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);

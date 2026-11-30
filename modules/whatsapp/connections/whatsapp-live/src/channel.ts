@@ -1,9 +1,5 @@
-// The chat with Aiden: a WhatsApp group named "Aiden" that holds only the owner, as a channel of the owner's router
-// (owner-channel). Outbound: POST /transport/send renders one owner message (a routed approval card, a question, plain text)
-// into the group, prefixed `Aiden: `; its id is allocated and persisted first, so the echo of it never becomes owner input.
-// Inbound: what the owner writes in the group is an owner message at the kernel; a quoted yes/no to a card's message spends that
-// card's token; a quoted number answers a question's option. Only the owner's own JID counts (from_me, or their canonical
-// JID), and delivery is suspended while anyone else is in the group. Personal WhatsApp has no buttons, hence the replies.
+// The chat with Aiden: a WhatsApp group named "Aiden" holding only the owner, as a channel of owner-channel. Outbound: POST /transport/send renders one owner message into the group, prefixed `Aiden: `; its id is allocated and persisted first, so the echo never becomes owner input.
+// Inbound: what the owner writes in the group is an owner message at the kernel; a quoted yes/no to a card's message spends that card's token, a quoted number answers a question's option. Only the owner's own JID counts, and delivery is suspended while anyone else is in the group. Personal WhatsApp has no buttons, hence the replies.
 import type { Aliases, Me, Msg } from "./filter.js";
 import { memberIds, stripDevice } from "./filter.js";
 import { markAgentSend } from "./ingest.js";
@@ -13,13 +9,11 @@ import { renderWhatsapp } from "./format.js";
 import type { Store } from "./store.js";
 import type { WaClient } from "./wa.js";
 
-/** What owner-channel sends (its Message): the text as the agent wrote it, the chat it belongs to, and a routed card. */
 export type Message = {
   kind: string; text: string; head?: { agent: string; task: string; issue: string }; actions?: string[]; asks?: boolean;
   answer?: { options: string[]; since: string }; inert?: string[]; card?: { id: string; identifier: string; sentence: string; url: string };
 };
 
-/** What a message we posted means to a quoted reply (the `card_msg` table). */
 type Posted =
   | { kind: "card"; card: string; identifier: string; approve: string; reject: string }
   | { kind: "options"; options: string[]; task?: string; since?: string };
@@ -33,7 +27,6 @@ const PREFIX = "Aiden: ";
 const YES = /^\s*(yes|y|approve|approved|ok|okay|👍)\s*[.!]?\s*$/i;
 const NO = /^\s*(no|n|reject|rejected|👎)\s*[.!]?\s*$/i;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-/** Agent- or model-written text on a card: one line, links and WhatsApp markup removed. */
 const plain = (s: string, n: number) => clip(s.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "[link removed]").replace(/[*_~`]/g, ""), n);
 
 export function cardText(c: Card, url: string): string {
@@ -70,7 +63,6 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
   };
   const enqueue = (p: OwnerPayload) => void queue.run(JSON.stringify(p), Date.now());
 
-  /** Posts one message into the Aiden chat; `meta` is what a quoted reply to it means. Returns false when it isn't deliverable. */
   async function post(text: string, meta?: Posted, issue?: string): Promise<boolean> {
     const wa = o.wa();
     const chat = store.getKv("aiden_chat");
@@ -91,7 +83,6 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
   }
 
   return {
-    /** POST /transport/send: one owner message into the Aiden chat. `off` when there is no deliverable chat (owner-channel tries its next). */
     async transport(m: Message): Promise<{ sent: boolean; off?: true }> {
       if (!o.wa() || !store.getKv("aiden_chat") || store.getKv("aiden_suspended") || store.getKv("halt")) return { sent: false, off: true };
       const head = m.head ? `*${m.head.agent}* · ${m.head.task}\n` : "";
@@ -143,7 +134,6 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
       send({ t: "message", text, ...(issue ? { task: issue } : {}) });
     },
 
-    /** The owner drain's delivery of one queued payload; throws when the kernel can't be reached (it stays queued). */
     async deliver(p: OwnerPayload): Promise<void> {
       if (p.t === "message") return kernel.ownerMessage({ sender: "owner", text: p.text, ...(p.task ? { task: p.task } : {}), ...(p.forward ? { forward: p.forward } : {}), ...(p.key ? { key: p.key } : {}) });
       if (p.t === "decide") {
@@ -165,7 +155,6 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
       await post(claimed === "stale" ? "That question was already answered, or it changed." : "Another answer is being sent; try again in a moment.");
     },
 
-    /** On pairing: the "Aiden" group, created once (never again, even if the owner deletes it), and a welcome. */
     async ensureChat(): Promise<void> {
       const wa = o.wa();
       if (!wa) return;

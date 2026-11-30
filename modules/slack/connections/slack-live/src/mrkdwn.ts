@@ -31,7 +31,6 @@ export function toSlackMrkdwn(text: string, o: { boardUrl?: string; labelled?: b
       .replace(/^[ \t]*#{1,6}[ \t]+(.+?)[ \t]*$/gm, "*$1*")
       .replace(/^([ \t]*)[-*][ \t]+/gm, "$1• ")
       .replace(/^[ \t]*&gt;[ \t]?/gm, "> "); // a quote: Slack's own syntax is a literal ">" (escaping made it "&gt;")
-  // Code (fenced and inline) is kept as written; everything between is converted.
   return escape(text.replace(/\u0000/g, ""))
     .split(/(```[\s\S]*?```)/)
     .map((block, b) =>
@@ -44,7 +43,6 @@ export function toSlackMrkdwn(text: string, o: { boardUrl?: string; labelled?: b
                 ? part
                 : part
                     .replace(/\[([^\]\n|]+)\]\((https?:\/\/(?:[^\s()"<>|]|\([^\s()"<>|]*\))+)\)/g, (_, label: string, url: string) => (o.labelled ? hold(`<${url}|${label}>`) : `${label} (${hold(`<${url}>`)})`))
-                    // An in-app route: the same visible address, resolved against the board's own configured origin.
                     .replace(ROUTE_LINK, (_, label: string, route: string) => (board ? `${label} (${hold(`<${board}/#/${route}>`)})` : `[${label}](#/${route})`))
                     .replace(/\*\*([^*\n]+)\*\*/g, "*$1*")
                     .replace(/__([^_\n]+)__/g, "_$1_"),

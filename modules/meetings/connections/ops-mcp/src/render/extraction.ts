@@ -2,7 +2,6 @@ import { z } from "zod";
 
 const line = (max: number) => z.string().trim().min(1).max(max);
 
-/** Structured meeting record produced by the meeting scan from untrusted source text. */
 export const ExtractionSchema = z.object({
   summary: z.string().trim().min(1).max(4000).describe("Brief neutral summary (one paragraph)"),
   decisions: z
@@ -33,12 +32,7 @@ export const ExtractionSchema = z.object({
 
 export type Extraction = z.infer<typeof ExtractionSchema>;
 
-/**
- * Neutralize model-supplied text before it goes into markdown:
- *  - HTML comments are removed so markers cannot be forged;
- *  - newlines are flattened so items cannot inject headings or frontmatter;
- *  - leading heading/quote/list syntax is escaped.
- */
+/** Neutralizes model-supplied text before it enters markdown: HTML comments are removed (so markers can't be forged), newlines flattened (no injected headings or frontmatter), leading heading/quote/list syntax escaped. */
 export function inline(text: string): string {
   return text
     .replace(/<!--|-->/g, "")
@@ -57,18 +51,13 @@ export function paragraph(text: string): string {
     .join("\n\n");
 }
 
-/** The summary of the stub extraction published when a recording captured no usable content. */
 export const NO_CONTENT_SUMMARY = "No content captured in this recording; the source document was empty or contained no usable transcript.";
 
-/**
- * A matched source whose document has no usable text still gets a record: this stub keeps
- * the meeting in `src_meetings` instead of dropping it. It is never produced from source text.
- */
+/** The stub published when a matched source's document has no usable text, so the meeting stays in `src_meetings`. Never produced from source text. */
 export function stubExtraction(summary = NO_CONTENT_SUMMARY): Extraction {
   return { summary: summary || NO_CONTENT_SUMMARY, decisions: [], actions: [], open_questions: [], context: [], people: [], topics: [] };
 }
 
-/** A document whose text is empty or whitespace-only captured nothing usable. */
 export function hasUsableText(text: string | undefined): boolean {
   return (text ?? "").trim().length > 0;
 }

@@ -1,12 +1,8 @@
-// The only door to WhatsApp: `wa`, a small Go program (whatsmeow) this service runs as a child and speaks to in JSON lines.
-// Requests {id, call, args} get {id, ok, result | error}; events {event, seq, data} come unasked. An event whose handler resolves
-// is acknowledged ({call: "ack", args: {seq}}): whatsmeow's synchronous handler waits for that, so WhatsApp redelivers
-// anything this side lost before committing. The real client spawns the child; tests use test/fake-wa.ts. Nothing here ever
-// sets presence or sends a read receipt: the protocol has no call for either.
+// The only door to WhatsApp: `wa`, a Go program (whatsmeow) run as a child and spoken to in JSON lines: requests {id, call, args} get {id, ok, result | error}; events {event, seq, data} come unasked.
+// An event whose handler resolves is acked ({call: "ack", args: {seq}}): whatsmeow's synchronous handler waits for it, so WhatsApp redelivers anything lost before commit. Tests use test/fake-wa.ts. Nothing sets presence or sends a read receipt: the protocol has no call for either.
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
-/** The calls and events of the B1 protocol this service uses. */
 export type WaCall =
   | "connect" | "pair_qr" | "pair_phone" | "logout" | "send" | "react" | "edit" | "revoke" | "forward" | "group_create" | "group_info" | "contacts" | "me";
 
@@ -23,11 +19,9 @@ export class WaError extends Error {
 }
 
 export interface WaClient {
-  /** Throws WaError. */
   call<T = any>(call: WaCall, args?: Record<string, unknown>): Promise<T>;
   /** One handler: its promise gates the ack; a rejection is fatal (onFatal), so the unacked event is redelivered. */
   onEvent(fn: (e: WaEvent) => Promise<void> | void): void;
-  /** Disconnects cleanly (SIGTERM to the child) and resolves when it has exited. */
   close(): Promise<void>;
 }
 

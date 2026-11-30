@@ -46,7 +46,6 @@ export function intakeTools(o: { store: Store; judgment: Judgment; now: () => nu
       name: "intake_lookback",
       description: "Ask every source Intake reads to replay the last `days` days (1 to 7). The replayed items go through Intake's rules and its judgment queue like new ones, once each. Runs in the background: call again with no `days` to see each source's run.",
       inputSchema: { type: "object", properties: { days: { type: "integer", minimum: 1, maximum: 7 } }, additionalProperties: false },
-      // `pending`: judgment items not yet in a batch (a replayed one is batched within seconds of its run).
       run: async (a) => ({ runs: a.days === undefined ? lookbackRuns(store) : await o.lookback(Number(a.days)), pending: (store.db.prepare("SELECT COUNT(*) AS n FROM pending WHERE state = 'queued'").get() as { n: number }).n }),
     },
     {

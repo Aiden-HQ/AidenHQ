@@ -431,6 +431,46 @@ test("a push that would also advance a live other task's PR into another base is
   assert.equal(landed, "", "the branch was not pushed");
 });
 
+// The shared-branch case in its smallest form: the head's PR into the default branch is this task's, and a second PR from the same
+// head into `release` belongs to another live task. The push moves the one head ref, so it advances the release PR too, without
+// that task's authorization: ownership is read across every open PR on the head, not the first one's base, and the publish is
+// refused before anything is pushed.
+test("a shared branch's other-base PR, owned by a live task, blocks the publish", async (t) => {
+  const branch = "agent/ACME-60/fix";
+  const mine = "https://github.com/acme/aidenhq/pull/60";
+  const theirs = "https://github.com/acme/aidenhq/pull/61";
+  const pulls = `/repos/acme/aidenhq/pulls?state=open&head=acme%3A${encodeURIComponent(branch)}`;
+  // GitHub lists the publisher's `main` PR first: the old base-filtered check would keep only that one and never see the release PR.
+  const prs = [
+    { number: 60, html_url: mine, base: { ref: "main" }, head: { sha: "a".repeat(40) } },
+    { number: 61, html_url: theirs, base: { ref: "release" }, head: { sha: "a".repeat(40) } },
+  ];
+  const { root, call, ghCalls } = await setup(t, {
+    routes: (m, p) => (m === "GET" && p === pulls ? { status: 200, body: prs }
+      : m === "GET" && p === "/repos/acme/aidenhq" ? { status: 200, body: { default_branch: "main" } } : undefined),
+    taskStatus: (task) => ({ "ACME-60": "in_progress", "ACME-61": "in_progress" })[task],
+  });
+  mkdirSync(join(root, "cache"), { recursive: true });
+  writeFileSync(join(root, "cache", "pr-tasks.json"), JSON.stringify({ [mine]: { task: "ACME-60", branch }, [theirs]: { task: "ACME-61", branch } }));
+  const origin = join(root, "github", "acme", "aidenhq.git");
+  mkdirSync(dirname(origin), { recursive: true });
+  sh(root, "init", "--quiet", "--bare", "-b", "main", origin);
+  const seed = join(root, "seed-p60");
+  sh(root, "init", "--quiet", "-b", "main", seed); writeFileSync(join(seed, "README.md"), "product\n"); sh(seed, "add", "README.md"); sh(seed, "commit", "--quiet", "-m", "init"); sh(seed, "push", "--quiet", origin, "main");
+  sh(seed, "checkout", "--quiet", "-b", "release"); writeFileSync(join(seed, "rel.txt"), "release\n"); sh(seed, "add", "rel.txt"); sh(seed, "commit", "--quiet", "-m", "release"); sh(seed, "push", "--quiet", origin, "release");
+  const ws = join(root, "tasks", "ACME-60", "aidenhq");
+  sh(root, "clone", "--quiet", origin, ws); sh(ws, "checkout", "--quiet", "-b", branch);
+  writeFileSync(join(ws, "app.js"), "export const x = 60;\n"); sh(ws, "add", "app.js"); sh(ws, "commit", "--quiet", "-m", "Fix it");
+  const sha = boxBundle(ws, branch);
+  const args = { workspace: "ACME-60", only: [{ repo: "acme/aidenhq", branch, sha }], text: { title: "fix(release): it", body: "Why." } };
+  const plan = await call("/aidenhq/v1/executor/plan", { kind: "github.pr", args, requester: { kind: "job", roles: [] }, task: "acme-60" });
+  assert.ok(plan.status >= 400 && plan.status < 500, JSON.stringify(plan.json));
+  assert.match(plan.json.error, /isn't this task's branch/, "the other-base PR's live owner blocks the publish");
+  assert.equal(ghCalls.some((c) => c.method === "PATCH" || c.method === "POST"), false, "nothing was written");
+  const landed = (() => { try { return sh(origin, "rev-parse", "--verify", `refs/heads/${branch}`); } catch { return ""; } })();
+  assert.equal(landed, "", "the shared branch was not pushed");
+});
+
 // The same branch with a sibling into another base both recorded to this task: the push advances both, so both stay this task's.
 // The one bound (the first) is the base the change is reviewed against, and the sibling is not edited -- only its head moved.
 test("a task's own branch with a same-task sibling into another base publishes, and keeps both PRs its own", async (t) => {
@@ -778,6 +818,39 @@ test("a job's commit never reaches what snapshot and bundle serve as GitHub's", 
   assert.equal(readFileSync(join(root, "box-clone", "README.md"), "utf8"), "widget\n");
   assert.throws(() => sh(join(root, "box-clone"), "cat-file", "-e", sha));
   assert.deepEqual(readdirSync(join(root, "cache")).filter((d) => d.startsWith("bundle-")), [], "the scratch bundle is gone once sent");
+});
+
+// The cache holds a fetched ref per branch under a digest, not the branch name: after `release` is cached, a repo that replaces
+// it with `release/v2` still snapshots and bundles the new branch. Name-keyed refs made `refs/remote/release` a stale parent that
+// blocked `refs/remote/release/v2`, so every request for the new branch kept failing though GitHub served it.
+test("a branch replaced by release/v2 is fetched from the cache after release was cached", async (t) => {
+  const { root, raw } = await setup(t);
+  const bare = join(root, "github", "acme-agents", "widget.git");
+  const seed = join(root, "seed-rel");
+  sh(root, "clone", "--quiet", bare, seed);
+  sh(seed, "checkout", "--quiet", "-b", "release");
+  writeFileSync(join(seed, "release.txt"), "release\n");
+  sh(seed, "add", "release.txt");
+  sh(seed, "commit", "--quiet", "-m", "release");
+  sh(seed, "push", "--quiet", bare, "release");
+  const first = await raw("/ops/snapshot", { repo: "acme-agents/widget", ref: "release" });
+  assert.equal(first.status, 200, "the first branch is cached");
+  const cached = new Set(readdirSync(join(root, "cache", "github", "acme-agents", "widget.git", "refs", "remote")));
+  assert.equal(cached.size, 1, "one ref, keyed by the digest of `release`");
+  // GitHub replaces `release` with `release/v2`: a child ref the old name-keyed parent would refuse.
+  sh(seed, "push", "--quiet", bare, ":release");
+  sh(seed, "push", "--quiet", bare, "release:refs/heads/release/v2");
+  const snap = await raw("/ops/snapshot", { repo: "acme-agents/widget", ref: "release/v2" });
+  assert.equal(snap.status, 200, "the replacement branch snapshots");
+  const tgz = join(root, "rel2.tgz");
+  writeFileSync(tgz, Buffer.from(await snap.arrayBuffer()));
+  assert.ok(execFileSync("tar", ["-tzf", tgz], { encoding: "utf8" }).split("\n").includes("release.txt"), "the snapshot is release/v2's tree");
+  const bundled = await raw("/ops/bundle", { repo: "acme-agents/widget", ref: "release/v2" });
+  assert.equal(bundled.status, 200, "and it bundles");
+  const file = join(root, "rel2.bundle");
+  writeFileSync(file, Buffer.from(await bundled.arrayBuffer()));
+  assert.deepEqual(sh(root, "bundle", "list-heads", file).split("\n").sort(), [`${sh(bare, "rev-parse", "release/v2")} refs/heads/release/v2`, `${sh(bare, "rev-parse", "release/v2")} HEAD`].sort());
+  assert.equal(readdirSync(join(root, "cache", "github", "acme-agents", "widget.git", "refs", "remote")).length, 2, "two refs, each keyed by a digest");
 });
 
 test("a bundle names a fork PR's head as code from outside the repo, and a same-repo PR's head as trusted", async (t) => {

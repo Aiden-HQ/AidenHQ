@@ -53,7 +53,6 @@ export function buildServer(store: Store, cfg: SlackConfig, owner: OwnerReader, 
       }),
       annotations: { readOnlyHint: false, openWorldHint: false },
     },
-    // Filed by the kernel as slack.memory and run through the executor (memory.ts) once approved.
     async () => ({ isError: true, content: [{ type: "text" as const, text: "channel_memory runs only as the kernel's slack.memory record" }] }),
   );
   server.registerTool(
@@ -68,8 +67,7 @@ export function buildServer(store: Store, cfg: SlackConfig, owner: OwnerReader, 
       }),
       annotations: { readOnlyHint: false, openWorldHint: true },
     },
-    // The kernel files every call as slack.post and runs it through the executor (post.ts) once approved: a call
-    // that reaches this server directly never posts.
+    // The kernel files every call as slack.post and runs it through the executor (post.ts): a call reaching this server directly never posts.
     async () => ({ isError: true, content: [{ type: "text" as const, text: "slack_post runs only as the kernel's slack.post record" }] }),
   );
   return server;

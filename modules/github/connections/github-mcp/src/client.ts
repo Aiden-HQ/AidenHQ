@@ -209,8 +209,9 @@ export interface GitHubAccess {
   graphql(query: string, variables: Record<string, unknown>, o?: { background?: boolean; actor?: Actor; deadline?: number }): Promise<any>;
   scopes(): string[];
   status(): GitHubStatus;
-  /** Calls `fn` after each content-creating write this process sends (any identity): the change feed reads that repo again soon. */
-  onWrite(fn: (method: string, path: string) => void): void;
+  /** Calls `fn` with GitHub's answer (its status and parsed body) to each content-creating write this process sends (any identity):
+   * the change feed reads that repo again soon and announces what the write made. */
+  onWrite(fn: (method: string, path: string, status: number, body: any) => void): void;
   /** Runs `fn` with every GitHub call it makes counted under `caller` in the hourly count (a call's own `caller` wins). */
   withCaller<T>(caller: string, fn: () => T): T;
 }
@@ -635,7 +636,7 @@ export function createAccess(o: {
     }
   }
 
-  const writeListeners: ((method: string, path: string) => void)[] = [];
+  const writeListeners: ((method: string, path: string, status: number, body: any) => void)[] = [];
   /** Calls answered this hour, by caller, identity, resource (GraphQL and search have their own limits) and status ("feed owner
    * 304"; a 304 is free), logged as the hour turns with the owner's REST limit left: what each reader really costs. */
   let calls = { at: now(), n: new Map<string, number>() };
@@ -674,7 +675,6 @@ export function createAccess(o: {
       // Counted as sent, per identity: how much of the owner's write limit the App takes off it.
       if (now() - p.hour.at >= 3_600_000) p.hour = { at: now(), writes: 0 };
       p.hour.writes++;
-      for (const fn of writeListeners) { try { fn(method, path); } catch { /* a listener never breaks the write */ } }
       o.log?.("github write", { identity: as ? "app" : "owner", key: as?.key ?? "owner", method, path: path.replace(/[0-9a-f]{40}/g, ":sha").replace(/\/[0-9]+/g, "/:n").split("?")[0], status: res.status, writes_this_hour: p.hour.writes });
     }
     observe(p, res, sentFor);
@@ -682,6 +682,7 @@ export function createAccess(o: {
     const text = await res.text();
     let parsed: any = text;
     try { parsed = text ? JSON.parse(text) : {}; } catch { /* a non-JSON answer (a diff, a log) stays text */ }
+    if (createsContent(method, path, body)) for (const fn of writeListeners) { try { fn(method, path, res.status, parsed); } catch { /* a listener never breaks the write */ } }
     // Another identity's token GitHub refused (revoked, or the installation changed): once more with a new token.
     if (as && res.status === 401 && !retried) return attempt(p, method, path, body, resource, background, accept, deadline, as, true, etag, caller);
     // The owner's 401 is a refusal only when GitHub refuses the token itself: a stray 401 (another resource, a blip) is an answer.

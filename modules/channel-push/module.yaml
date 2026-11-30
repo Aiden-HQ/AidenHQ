@@ -1,22 +1,18 @@
 name: channel-push
 description: "Notifications on the owner's phone and desktop (Web Push), with one-tap Approve and Reject on approval cards, and a transport for owner-channel's notify. In the default bundle; it stays off until a device turns notifications on in the board's Settings."
 license: MIT
-# A channel (channel@1): the kernel hands it each routed approval card; it fetches that card's single-use approve and reject tokens
-# bound to this channel and the card's digest, and the board spends one through /decide when the owner taps a button. It can
-# approve every card it is sent. As a transport, the kernel sends it owner-channel's messages one at a time (transport: below),
-# with this module's own token.
+# A channel (channel@1): it fetches each routed card's single-use approve and reject tokens (bound to this channel and the card's
+# digest); the board spends one through /decide on a tap. It can approve every card it is sent. Also a transport for owner-channel.
 privileged: [ speaks-as-owner ]
-requires: [ board ] # the board is where devices turn notifications on and where a tap is decided
+requires: [ board ]
 settings:
-  # What the phone's buttons may decide: all, standard (everything but applies: installs, settings, agents), or none (the
-  # notification only opens the card on the board).
+  # What the phone's buttons may decide: all, standard (everything but applies: installs, settings, agents), or none (the notification only opens the card).
   push_decide:
     title: Phone approvals
     default: all
     values: [ all, standard, none ]
-# The board's Settings, "Phone app", is where a device enrols; the board calls this service (/devices, /decide) through the
-# kernel's /v1/board-api/channel-push (providers.board, with channel_push_pair_token as bearer: the board holds no key). The
-# flow is done once a device is enrolled: GET /pair (the kernel's /v1/signin/channel-push/pair) reports it.
+# The board calls /devices and /decide through the kernel's /v1/board-api/channel-push with channel_push_pair_token as bearer (the board holds no key).
+# The flow is done once GET /pair (via /v1/signin/channel-push/pair) reports a device.
 contributes:
   board.setup_flows:
     - order: 25
@@ -39,20 +35,17 @@ services:
     push:
       build: ./connections/push
       tmp: 16m
-      # The push services (Apple, Google, Mozilla) are outside; the kernel's listener is a host address.
+      # The push services (Apple, Google, Mozilla) are external.
       egress: true
       data: ["push:/data"]
       env:
         PUSH_DB: /data/push.sqlite
         VAPID_FILE: /data/vapid.json
-        # Its own token at the kernel, and the kernel's bearer on /transport/send.
         CHANNEL_TOKEN_FILE: ${secrets.channel_push_token}
-        # The kernel's bearer on /devices, /decide (the board's) and /pair: the setup flow's pair token.
         PAIR_TOKEN_FILE: ${secrets.channel_push_pair_token}
-        # The VAPID subject: the owner's email, else the board's address.
         OWNER_EMAIL: "${settings.owner_email}"
         BOARD_LAN_URL: "${BOARD_LAN_URL:-}"
 generated_secrets:
   - channel_push_token
-  - channel_push_pair_token # the kernel's bearer for the board's calls (compile also adds it for the flow's pair_url)
-data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)
+  - channel_push_pair_token
+data_version: 0
