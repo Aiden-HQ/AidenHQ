@@ -278,18 +278,24 @@ describe("fast chat lane", () => {
     const store = openLaneStore(":memory:");
     const m = memChat();
     const created: string[] = [];
-    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [{ type: "function", function: { name: "task_create", parameters: { type: "object" } } }], call: async (_a, name) => (created.push(name), '{"ok":true}') }, telegram: async () => {} });
+    const sent: { key: string; answers?: string; firstFor?: string }[] = [];
+    const chat: Chat = { ...m.chat, reply: async (a, key, text, a1, a2) => { sent.push({ key, answers: a1, firstFor: a2 }); return m.chat.reply(a, key, text, a1, a2); } };
+    const lane = makeLane({ memory: async () => "", store, chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [{ type: "function", function: { name: "task_create", parameters: { type: "object" } } }], call: async (_a, name) => (created.push(name), '{"ok":true}') }, telegram: async () => {} });
     m.owner("research the market");
     await lane.poke("aria").catch(() => {});
     expect(created).toEqual(["task_create"]);
     expect(store.owesContinue("aria")).toBe(false); // no continuation: it would file the task again
     expect(store.due("task", Date.now() + 3600_000 * 24)).toHaveLength(1); // the stall notice tracks the task
     expect(m.texts().at(-1)).toMatch(/^On it/);
+    // The post-filing acknowledgement is not the answer: it times the first reply with `firstFor`, so the board's `ask` keeps
+    // waiting for the background task's chat_send instead of returning "On it".
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ answers: undefined, firstFor: "c1" });
   });
 
 });
 
-  it("the deadline acknowledgement carries the owner comment it answers, so the kernel's first-reply latency counts it", async () => {
+  it("the deadline acknowledgement times the first reply but is never the answer: it carries `firstFor`, not `answers`", async () => {
     const gw = await serve((req, res) => {
       req.resume();
       req.on("end", () => {
@@ -299,17 +305,18 @@ describe("fast chat lane", () => {
     });
     const m = memChat();
     const store = openLaneStore(":memory:");
-    const answers: (string | undefined)[] = [];
+    const sent: { key: string; answers?: string; firstFor?: string }[] = [];
     const chat: Chat = {
       ...m.chat,
-      reply: async (a, key, text, a1) => { answers.push(a1); return m.chat.reply(a, key, text, a1); },
+      reply: async (a, key, text, a1, a2) => { sent.push({ key, answers: a1, firstFor: a2 }); return m.chat.reply(a, key, text, a1, a2); },
     };
     const lane = makeLane({ memory: async () => "", store, chat, agents: () => ({ aria: { ...agent, deadlineS: 0.05 } }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
     m.owner("what's the weather?");
     await lane.poke("aria");
     await until(() => !lane.busy("aria"));
-    // The owner's comment id is the first line's id, and the acknowledgement carries it.
-    expect(answers[0]).toBe("c1");
+    // The acknowledgement names the owner's comment for timing only; the final answer is the one that answers it.
+    expect(sent.find((x) => x.key.endsWith("-ack"))).toMatchObject({ answers: undefined, firstFor: "c1" });
+    expect(sent.find((x) => !x.key.endsWith("-ack"))).toMatchObject({ answers: "c1", firstFor: undefined });
     expect(m.texts().some((t) => t.startsWith("On it"))).toBe(true);
     expect(m.texts().at(-1)).toBe("Here is the answer.");
   });

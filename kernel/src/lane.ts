@@ -49,7 +49,7 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, fact
 
   return {
     /** One lane turn onto the agent's chat task: the owner's words first (when the lane received them), then its reply. */
-    async exchange(module: string, b: { agent?: unknown; turn?: unknown; owner_text?: unknown; reply?: unknown; via?: unknown; answers?: unknown }) {
+    async exchange(module: string, b: { agent?: unknown; turn?: unknown; owner_text?: unknown; reply?: unknown; via?: unknown; answers?: unknown; first_for?: unknown }) {
       const agent = typeof b.agent === "string" ? b.agent : "";
       const turn = typeof b.turn === "string" && TURN.test(b.turn) ? b.turn : "";
       const said = typeof b.owner_text === "string" ? neutral(b.owner_text.slice(0, 8000)).trim() : "";
@@ -57,6 +57,8 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, fact
       // The owner's comment this reply answers, carried in the reply's tag (job `lane-<turn>_<comment>`, which only the kernel writes):
       // the board's `ask` counts only a reply that answers its own message. The tag's job part is at most 64 characters.
       const answers = typeof b.answers === "string" && /^[A-Za-z0-9-]{1,40}$/.test(b.answers) ? b.answers : "";
+      // An acknowledgement's `first_for`: the same comment id, for the first-reply timing only (no tag, so it never counts as the answer).
+      const firstFor = typeof b.first_for === "string" && /^[A-Za-z0-9-]{1,40}$/.test(b.first_for) ? b.first_for : "";
       const via = typeof b.via === "string" && /^[a-z]{1,20}$/.test(b.via) ? b.via : "chat";
       if (!agent || !turn || (!said && !reply)) throw fail(400, "bad_request", "send {agent, turn ([A-Za-z0-9_-]), owner_text?, reply?, via?, answers?} with at least one text");
       const task = grantsFile().agents?.[agent]?.chat_task;
@@ -73,17 +75,18 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, fact
         out.agent = (await postAsAgent(agent, task, answers ? `${job}_${answers}` : job, reply).catch((e: Error & { status?: number; code?: string }) => {
           throw e.name === "OutcomeError" ? fail(e.status!, e.code!, e.message) : e;
         })).id;
-      if (reply && answers && latency) {
+      const timed = answers || firstFor;
+      if (reply && timed && latency) {
         // The reply's own time; a board chat message (posted by the board, not through `said`) is read back off the response path.
         const repliedAt = Date.now();
         void (async () => {
-          if (!latency.has(answers)) {
+          if (!latency.has(timed)) {
             const r = await owner("GET", `/api/issues/${encodeURIComponent(task)}/comments?order=desc&limit=100`).catch(() => undefined);
-            const c = (Array.isArray(r?.json) ? r.json : []).find((x: { id?: unknown }) => x.id === answers) as { createdAt?: string } | undefined;
+            const c = (Array.isArray(r?.json) ? r.json : []).find((x: { id?: unknown }) => x.id === timed) as { createdAt?: string } | undefined;
             const at = Date.parse(c?.createdAt ?? "");
-            if (Number.isFinite(at)) latency.said(answers, "lane", task, at);
+            if (Number.isFinite(at)) latency.said(timed, "lane", task, at);
           }
-          latency.replied(answers, repliedAt);
+          latency.replied(timed, repliedAt);
         })();
       }
       log("lane exchange", { module, agent, turn, owner: Boolean(said), reply: Boolean(reply) });

@@ -34,6 +34,10 @@ test("image-changes selects a module.yaml-only service image re-pin, and never a
   // The step reads services.run through the repository's own parser (scripts/supply-chain/pins.ts), as CI runs it.
   put("scripts/supply-chain/pins.ts", readFileSync(join(root, "scripts/supply-chain/pins.ts"), "utf8"));
   put("scripts/supply-chain/best-version.ts", readFileSync(join(root, "scripts/supply-chain/best-version.ts"), "utf8"));
+  // The step reads the computer images' named build contexts (scripts/computers.ts COMPUTER_CONTEXTS) from the checkout too.
+  for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
+  put("services/computer/images/agent-base/Dockerfile", "FROM node:24\n");
+  put("modules/apps-platform/starter/bun.lock", "a\n");
   const d = (c: string) => `@sha256:${c.repeat(64)}`;
   const manifest = (ref: string, agent = "agent-base") => `name: primer\nagents:\n  ui-designer:\n    image: ${agent}\nservices:\n  run:\n    primer-db:\n      image: ${ref}\n    primer-server:\n      build: ./server\n`;
   // A quoted service key (`"primer-db":`) is the same service to the compiler, so the selector must read it too.
@@ -53,28 +57,33 @@ test("image-changes selects a module.yaml-only service image re-pin, and never a
   // A docs-only change, and a change to the agent-level `image:` line alone, select nothing.
   put("README.md", "y\n");
   git("commit", "-qam", "docs");
-  assert.equal(select(), "dockerfiles=\nservices=");
+  assert.equal(select(), "dockerfiles=\nservices=\ncontexts=");
   put("modules/design/module.yaml", manifest(`postgres:17.12${d("a")}`, "engineer"));
   git("commit", "-qam", "agent image");
-  assert.equal(select(), "dockerfiles=\nservices=");
+  assert.equal(select(), "dockerfiles=\nservices=\ncontexts=");
   // A module.yaml-only re-pin of the service image selects that registry image (and no Dockerfile).
   put("modules/primer/module.yaml", manifest(`postgres:17.12${d("b")}`).replace("    primer-db:", '    "primer-db":'));
   git("commit", "-qam", "re-pin");
-  assert.equal(select(), `dockerfiles=\nservices=postgres:17.12${d("b")}`);
+  assert.equal(select(), `dockerfiles=\nservices=postgres:17.12${d("b")}\ncontexts=`);
   // The forms the compiler reads as the same ref select too: a plain scalar continued on the next line, and a `build:` with
   // only a comment after it (YAML null, so the service still names an image).
   const multiline = `name: primer\nservices:\n  run:\n    primer-db:\n      build: # use the published image\n      image:\n        postgres:17.12${d("c")}\n`;
   put("modules/primer/module.yaml", multiline);
   git("commit", "-qam", "re-pin, multi-line");
-  assert.equal(select(), `dockerfiles=\nservices=postgres:17.12${d("c")}`);
+  assert.equal(select(), `dockerfiles=\nservices=postgres:17.12${d("c")}\ncontexts=`);
   // A comment line between `image:` and its value is skipped by YAML too: the ref below it is still the service's image.
   put("modules/primer/module.yaml", `name: primer\nservices:\n  run:\n    primer-db:\n      image:\n        # the db\n        postgres:17.12${d("e")}\n`);
   git("commit", "-qam", "re-pin, comment line");
-  assert.equal(select(), `dockerfiles=\nservices=postgres:17.12${d("e")}`);
+  assert.equal(select(), `dockerfiles=\nservices=postgres:17.12${d("e")}\ncontexts=`);
   // A bare `build:` with a real value is this repository's own image: it selects nothing.
   put("modules/primer/module.yaml", `name: primer\nservices:\n  run:\n    primer-db:\n      build: ./server\n      image: postgres:17.12${d("d")}\n`);
   git("commit", "-qam", "built");
-  assert.equal(select(), "dockerfiles=\nservices=");
+  assert.equal(select(), "dockerfiles=\nservices=\ncontexts=");
+  // A change limited to a named context root's lock file (the starter's bun.lock) selects the image that copies that context.
+  put("modules/apps-platform/starter/bun.lock", "b\n");
+  git("commit", "-qam", "context lockfile");
+  // The named contexts travel as one `--context <Dockerfile>:<name>=<dir>` argv word each, from the same mapping selection used.
+  assert.equal(select(), "dockerfiles=services/computer/images/agent-base/Dockerfile\nservices=\ncontexts=services/computer/images/agent-base/Dockerfile:design-system=modules/apps-platform/design-system services/computer/images/agent-base/Dockerfile:app-starter=modules/apps-platform/starter services/computer/images/agent-base/Dockerfile:design-eval=modules/design/eval");
 });
 
 test("neither selection step passes a Dockerfile-specific ignore file to the scanner as a Dockerfile", (t) => {
@@ -83,6 +92,7 @@ test("neither selection step passes a Dockerfile-specific ignore file to the sca
   // matches it as a Dockerfile (`[Dd]ockerfile*`), and the scanner aborts on it with `no FROM line`. A change to the ignore file
   // itself, or to the starter's root `.dockerignore` (its named build context's filter), must still scan the Dockerfile.
   for (const f of ["pins.ts", "best-version.ts"]) put(`scripts/supply-chain/${f}`, readFileSync(join(root, `scripts/supply-chain/${f}`), "utf8"));
+  for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
   const starters = "modules/apps-platform/starter";
   put(`${starters}/Dockerfile`, "FROM node:24\n");
   put(`${starters}/Dockerfile.dockerignore`, "node_modules\n");

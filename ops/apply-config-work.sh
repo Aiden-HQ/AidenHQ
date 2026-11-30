@@ -106,7 +106,10 @@ main() {
   # An apply that died is finished before anything else (the lock says no other apply is running). It moves both
   # checkouts, so a hand-over's record of what ran before no longer holds: it is read again below.
   local recovered=0
-  recoverLogged || true
+  # Not on the left of `||`: that would switch errexit off for the whole recovery, the revert's own `set -e` included.
+  set +e
+  recoverLogged
+  set -e
   if [ "$recover" = 1 ]; then # the boot unit fails, and keeps failing on each retry, while the newest generation is failed or pending
     case "$(genGet "$(( $(genJs next) - 1 ))" health)" in failed|pending) echo "apply alert: the newest generation is $(genGet "$(( $(genJs next) - 1 ))" health) and was not recovered; see its log in $GEN_DIR" >&2; exit 1 ;; esac
     return 0
@@ -206,7 +209,7 @@ main() {
   logTo "$log"
   # Whatever ends this shell from here, a generation left unsettled is reverted on the way out (SIGKILL aside: the next
   # apply or the boot unit does that).
-  trap 'recoverDead || true' EXIT
+  trap 'set +e; recoverDead; :' EXIT # a recovery that fails must not change the exit status; and not under `||` (errexit would be off inside the revert)
   echo "generation $n: product ${product:0:12}, instance ${want:0:12} (log $log)"
 
   # The compiled config before this apply: the live agent check fails only on connections granted since.
@@ -550,9 +553,13 @@ recoverDead() {
   fi
   echo "generation $n: $why, and no apply is finishing it: reverting"
   # Recorded once the revert has an outcome: a recovery killed mid-revert is found unsettled again.
-  # As on the failed path, errexit stays on inside the revert itself, so a ledger write that cannot land ends it rather
-  # than being skipped; the recovery still runs to completion either way.
-  ( set -e; revertTo "$target" "$why" "$GEN_DIR/apply-$target.log" ) || :
+  # As on the failed path, errexit stays on inside the revert itself: as the left side of `||` it would be suppressed, so a
+  # ledger write that cannot land would be skipped. The subshell runs on its own line and its status is captured instead;
+  # the recovery still runs to completion either way.
+  local errexit=+e; case $- in *e*) errexit=-e ;; esac
+  set +e
+  ( set -e; revertTo "$target" "$why" "$GEN_DIR/apply-$target.log" )
+  set "$errexit"
   genJs recovered "$n"
   return 1
 }
