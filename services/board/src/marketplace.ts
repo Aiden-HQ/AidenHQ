@@ -37,6 +37,8 @@ interface Entry {
   writes?: Record<string, { floor: number; panel?: boolean }>;
   secrets?: string[];
   setup?: string;
+  /** A marketplace module's services that build from its source (scripts/modules.ts): the Library saves their image digests. */
+  builds?: string[];
   /** Its own agents' module.yaml values before the instance's overrides: a grant is "read", "write" or a list of tools. */
   defaults?: { agents?: Record<string, { connections?: Record<string, "read" | "write" | string[]> }> };
 }
@@ -76,6 +78,7 @@ export function browseModules(catalog: Entry[], q: string, kind: string, connect
           return { module, ...(row?.label ? { title: row.label } : {}), optional: n.endsWith("?"), installed: Boolean(row?.enabled), ...(row && !row.enabled ? { entry: moduleId(row) } : {}), connected: connected(module) };
         }),
         installed: Boolean(m.enabled),
+        ...(m.builds?.length ? { builds: m.builds } : {}),
         ...(installs[moduleId(m)] ? { install: installs[moduleId(m)] } : {}),
         ...(m.setup_flow?.title ? { setupFlow: { title: m.setup_flow.title } } : {}),
       })),
