@@ -188,13 +188,16 @@ outcomes:
   entry (`routines`), and the kernel's admission gives a routine run's job that model. `reasoning_effort:` on a routine
   works the same way (generated heartbeats use both).
 - **Local modules** (`modules/<name>/` in the instance repo, tier `local`, always on: listing one in `modules:` is a
-  compile error) hold the instance's own agents, skills and routines, compiled like product modules. Their `module.yaml`
-  takes only `name` (the folder's), `description`, `agents` and `routines`, plus a recipe's `kind`, `needs`, `uses`, `group` and `sample`; `skills/<name>/SKILL.md` is found by folder.
-  A local agent takes `name`, `description` (the routing contract), `reports_to`, `model`, `reasoning_effort`,
-  `timeout_sec`, `connections`, `max_parallel`, `image`, `heartbeat`, `web_search`, `graded`, `department`, `chat`,
-  `skills`, `profile` and `teammate` (below); it cannot have roles, and its handbook (`agents/<key>/AGENTS.md`) is plain Markdown with no
-  frontmatter. A local routine takes `title`, `description`, `concurrency`, `schedules`, `agent` (required: any agent),
-  `model` and `event`; it runs at most every 15 minutes (checked after `overrides.routines`, over all its schedules together) and starts active. An agent that writes or designs code lists `engineering.write-code` in `skills`
+  compile error) hold the instance's own agents, skills, routines and code, compiled like product modules with the same
+  schema: a `module.yaml` may declare anything an official one may (settings, connections and `upstream:` remote MCP,
+  services built from its own folders, apps, warehouse sources, engines, writes, roles it declares) except the product's
+  control-plane powers (below); `skills/<name>/SKILL.md` is found by folder. Every agent's identity is its `module.yaml`
+  entry (`name`, `title`, default its `description`, `description` the routing contract, `reports_to`, `teammate`), in
+  every module, and its handbook (`agents/<key>/AGENTS.md`) is plain Markdown with no frontmatter. Its agents may set any
+  agent field; a routine names its `agent` (required), may have a `webhook` (secrets named from module and routine) or
+  `when`, runs at most every 15 minutes (checked after `overrides.routines`, over all its schedules together) and starts
+  active. What stays the instance's own: an instance `agents/<key>.md` is for another module's agent, and
+  `overrides.agents.<key>.connections` for one too (a local agent's grants are its own `module.yaml`). An agent that writes or designs code lists `engineering.write-code` in `skills`
   (how code is written here), plus `engineering.publish` when it runs `aidenhq publish`; every agent gets "How we work".
   The Agent Architect designs local agents (templates in `modules/agent-builder/templates/`); a new one starts with its
   designed grants, and the AI reviewer reads it at apply. The old `agents/<key>/agent.yaml` is a compile error naming
@@ -205,8 +208,11 @@ outcomes:
   trees, with `code changes in <module> (review)`. A settings save writes only the config paths (`SETTINGS_PATHS`). A local
   module's engine runs from the instance checkout at the applied commit (`config/engines.json` `tree: instance`; a
   marketplace module's from its pinned tree, `tree: sources`), and only the product's engine that calls its vendor itself
-  gets the owner's Claude login. A local module's app deploys from the instance checkout (`source: instance`) and builds
-  only in the build box, never on the host.
+  gets the owner's Claude login. A local module's services and apps build in a build box from the instance commit, never on
+  the host: the apply builds its services before the switch (`config/local-builds.json`), and apps-mcp asks the kernel to
+  build an app's service at the app's pin (`POST /v1/builds/app`; the app deploys from the instance checkout, `source:
+  instance`). A fresh install with local services seeds the launcher's `config/computers.json` from the staged compile so its
+  first apply can build them.
 - **A fast-lane tool of an optional connection.** An agent's `chat.tools` entry is `connection.tool`, and must be one of its granted tools. Written `connection?.tool`, it is kept while that connection is granted (its grant is `connection?:`) and dropped while the module is off, so the lane works either way.
 - `image: engineer` on an Engineer (`profile: engineer`): every Engineer has one; its jobs run in that agent computer (a job for an
   agent without one is refused).
@@ -243,8 +249,8 @@ outcomes:
   `node scripts/compile.ts --sizes` prints each crew agent's handbook bytes per section and per kind of run
   (`scripts/handbook.ts`) and writes nothing.
 - Disabling a module pauses its agents and routines; nothing is deleted.
-- **`teammate:`** marks an agent the owner sees by name (a product agent in its `AGENTS.md` frontmatter, a local agent in its
-  `module.yaml` entry); an agent without one is hidden staff. `{ job, sample, staff?, controls?, face?, first? }`:
+- **`teammate:`** marks an agent the owner sees by name (on its `module.yaml` entry, in every module); an agent without one is
+  hidden staff. `{ job, sample, staff?, controls?, face?, first? }`:
   - `job` (1–40 characters) and `sample` (1–140, one line of what it reports) are what the owner reads beside its name.
   - `staff`: the hidden agents it speaks for (keys; never a teammate, never itself). `controls`: the modules it sets up for
     the owner (default its own module). A trailing `?` drops an entry whose agent or module is off; one without `?` must
@@ -267,7 +273,7 @@ outcomes:
     description, department, face, first}]`, `department` the registry's display name); a module that is off and has a broken
     block is left out with a warning. Every third-party marketplace's modules the instance doesn't install are listed too, as
     `browse: true` rows (never enabled), read at the marketplace's pin outside the install graph and cached by it: module.yaml
-    and its agents' frontmatter only, the text capped (a description at 300 characters) and a face only as a kit spec. A broken
+    only, the text capped (a description at 300 characters) and a face only as a kit spec. A broken
     listing is skipped with a warning. The board installs one by its qualified name, `name@marketplace` (one module per name).
 
 ## Projects

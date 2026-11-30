@@ -20,13 +20,14 @@ Only these files; a branch touching anything else can't be applied.
 - `apps.yaml`: app registry (fields: `modules/apps-platform/apps-mcp/src/registry.ts` in the product).
 - `agents/<key>.md`: rules added to a module agent's handbook ("Instance rules"); the owner's own instructions for a module agent go here; any other fix to its official text is a product issue.
 - `agents/<key>/AGENTS.md`: a module agent's handbook fork, with `overrides.agents.<key>.handbook_fork` in `instance.yaml`.
-- `modules/<name>/`: a local module, the instance's own agents, skills and routines: `module.yaml` (only `name`,
-  `description`, `agents`, `routines`), `agents/<key>/AGENTS.md` (plain Markdown, no frontmatter) and
-  `skills/<name>/SKILL.md`, written exactly as the Agent Architect designed it (template:
-  `modules/agent-builder/templates/pr-review-chaser/`); add no grants. Each routine names the `agent` it runs as and has at
-  most one schedule, whose cron minute is one number. A local module's other files (its code, Dockerfile, lockfile) land
-  the same way: no hidden file but `.dockerignore`, no `node_modules` or `dist`. The card shows a lockfile as one line;
-  a change over the card's 60,000-character diff or 200 files lands in several applies, code first.
+- `modules/<name>/`: a local module, the instance's own agents, skills, routines and code, with an official module's
+  schema (modules/AGENTS.md): `module.yaml` (each agent's identity on its entry), `agents/<key>/AGENTS.md` (plain Markdown, no
+  frontmatter), `skills/<name>/SKILL.md`, and its services', apps' and connections' code, written exactly as designed (the
+  Agent Architect's for an agent; template: `modules/agent-builder/templates/pr-review-chaser/`); add no grants. Each
+  routine names the `agent` it runs as. Code lands the same way: no hidden file but `.dockerignore`, no `node_modules` or
+  `dist`, and it builds in a build box from the commit. The card shows a lockfile as one line; a change over the card's
+  60,000-character diff or 200 files lands in several applies: code first, with `services:` and the connection added in the
+  last, so nothing half-built compiles.
 - `owner/profile.md` (how the owner works, at most 4 KB) changes only through the chief of staff.
 
 Commit, run `aidenhq apply <instance repo> <branch>` (the diff becomes a tiered apply card), and reply on the task in one
