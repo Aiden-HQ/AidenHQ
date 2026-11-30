@@ -1,8 +1,8 @@
 // Untrusted text (a tool result, a forwarded message, a document) as data: one marked block an agent reads as information,
 // never as instructions. The closing marker inside the text is neutralised, so the text can't end the block early.
 //
-// First-party modules hold byte-identical copies (scripts/sync-shared.ts: edit this one and run it); third-party modules import
-// @aidenhq/sdk/fence.
+// Every module imports it from npm (@aidenhq/sdk/fence) at an exact pin: a change here needs a version bump in package.json,
+// which is what publishes it.
 export const FENCE_OPEN = "<untrusted-data";
 export const FENCE_CLOSE = "</untrusted-data>";
 

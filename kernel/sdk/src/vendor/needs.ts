@@ -1,8 +1,8 @@
 // The one answer a connection gives when only the owner can fix why a call can't be served (spec 2026-11-20 connect on first
 // use §1): an MCP isError result whose structuredContent is { error: "needs_owner", need }. The kernel's tool proxy reads it
 // before fencing, records the connection as down, and decides who hears about it (the owner, in the conversation they asked
-// in, or the daily digest); the agent gets the kernel's own fixed words, never this text. Import-free: first-party modules
-// hold byte-identical copies (scripts/sync-shared.ts: edit this one and run it).
+// in, or the daily digest); the agent gets the kernel's own fixed words, never this text. Import-free; every module imports it from
+// npm (@aidenhq/sdk/vendor/needs) at an exact pin.
 
 /** The causes only the owner can fix. A vendor that is down or a rate limit is a plain error, never a need. */
 export const OWNER_CAUSES = ["not_connected", "expired", "scope", "sso", "restricted"] as const;

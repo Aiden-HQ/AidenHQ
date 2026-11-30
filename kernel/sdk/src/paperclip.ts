@@ -3,7 +3,7 @@
 // through the kernel with its own token, by lane (kernel/src/cp.ts): "owner" reads at /v1/cp/read and writes at /v1/cp/owner
 // (the board's key), "agent" at /v1/cp/agent (a module acting as the job it serves; `headers` carries its assertion). "direct"
 // is for a caller that holds a Paperclip key itself (a host script, a module not yet behind the kernel). Domain methods and
-// caches stay with the caller. Copied into each caller (scripts/sync-shared.mjs).
+// caches stay with the caller. Imported from npm (@aidenhq/sdk/paperclip) at an exact pin.
 export type PaperclipLane = "owner" | "agent" | "direct";
 
 export class PaperclipError extends Error {
