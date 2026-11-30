@@ -7,7 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApply } from "../src/apply.ts";
-import { createApplyPlanner, providerRemovalRefusal } from "../src/apply-tier.ts";
+import { PRODUCT_COMMITS_CHARS, createApplyPlanner, providerRemovalRefusal } from "../src/apply-tier.ts";
 import { KERNEL_KINDS } from "../src/kinds.ts";
 import { SETTINGS, UPDATER, openRecords } from "../src/records.ts";
 import { computeTier } from "../src/tier.ts";
@@ -84,6 +84,17 @@ test("a pin move of thousands of commits plans under DETAILS_MAX: the roll-up ca
   assert.equal(body.slice(0, 60).length, 60);
   assert.match(body[0], /product change number 0 /);
   assert.equal(body[60], "...and 1940 more (2000 commits in all; compare https://github.com/Aiden-HQ/AidenHQ/compare/" + OLD + "..." + NEW + ")");
+});
+
+test("a roll-up of few but long subjects is capped by characters too, and the notice and compare link still fit", async () => {
+  // 50 rows (under the row cap) of 290-character subjects: 14.5k characters, over the roll-up's character budget.
+  const lines = Array.from({ length: 50 }, (_, i) => `bbbbbbb feat: ${i} ${"x".repeat(280)}`);
+  const k = kernel({ log: async () => lines.join("\n"), productRepo: "Aiden-HQ/AidenHQ" });
+  const r = await k.writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });
+  const rollup = r.context?.productCommits;
+  assert.ok(rollup.length <= PRODUCT_COMMITS_CHARS + 400, `${rollup.length} characters`);
+  assert.match(rollup, /\.\.\.and \d+ more \(50 commits in all; compare https:\/\/github\.com\/Aiden-HQ\/AidenHQ\/compare\//);
+  assert.equal(r.card.details.split(rollup).length, 2, "the card's copy is the same text the reviewer removes");
 });
 
 test("a rollback's compare link points the way its log reads (to...from), so it shows the commits it removes", async () => {

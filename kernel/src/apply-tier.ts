@@ -232,10 +232,19 @@ export const PRODUCT_COMMITS_OPEN = "<<<PRODUCT_COMMITS";
 export const PRODUCT_COMMITS_CLOSE = "PRODUCT_COMMITS>>>";
 /** How many commit subjects the roll-up lists before it summarises the rest: a pin move of hundreds of commits stays small. */
 export const PRODUCT_COMMITS_SHOWN = 60;
+/**
+ * The most characters of commit subjects the roll-up lists, whatever the row count: a few long subjects must not push the card's
+ * details past DETAILS_MAX (the diff takes up to DIFF_MAX of it, and the other facts and the notice below share the rest).
+ */
+export const PRODUCT_COMMITS_CHARS = 8_000;
+/** One subject is cut here, and room is kept under PRODUCT_COMMITS_CHARS for the "...and N more" notice and its compare link. */
+const SUBJECT_MAX = 300;
+const NOTICE_ROOM = 400;
 const SHA = /^[0-9a-f]{40}$/;
 const PRODUCT_SLUG = /^[\w.-]+\/[\w.-]+$/;
 /**
- * The roll-up for a pin move, capped so its size never depends on the commit count: the first PRODUCT_COMMITS_SHOWN subjects,
+ * The roll-up for a pin move, capped so its size never depends on the commit count: the first PRODUCT_COMMITS_SHOWN subjects
+ * (fewer when they reach PRODUCT_COMMITS_CHARS first),
  * then `...and <M> more` with the true total, and a compare link only when both pins are full shas and the product repo is a
  * plain `owner/name` (nothing from the instance config reaches the card unescaped). `product` is the product repository.
  */
@@ -243,9 +252,17 @@ export function productCommits(bump: Bump, product?: string): string {
   // The same characters the card's render() drops (a commit subject may carry them): the reviewer removes exactly this text
   // from the details, so both copies must be identical or the roll-up would stay in the quotable diff.
   const clean = (t: string) => t.replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === "\n" || c === "\t" ? c : " "));
-  const lines = bump.log.split("\n").filter((l) => l.length > 0);
+  const lines = bump.log.split("\n").filter((l) => l.length > 0).map((l) => (l.length > SUBJECT_MAX ? `${l.slice(0, SUBJECT_MAX - 1)}…` : l));
   const total = lines.length;
-  const shown = lines.slice(0, PRODUCT_COMMITS_SHOWN);
+  // Everything fits when both limits hold; otherwise the rows that fit under the characters left after the notice's room.
+  const whole = total <= PRODUCT_COMMITS_SHOWN && lines.join("\n").length <= PRODUCT_COMMITS_CHARS;
+  const shown = whole ? lines : [];
+  for (let used = 0; !whole; ) {
+    const l = lines[shown.length];
+    if (l === undefined || shown.length >= PRODUCT_COMMITS_SHOWN || used + l.length + 1 > PRODUCT_COMMITS_CHARS - NOTICE_ROOM) break;
+    shown.push(l);
+    used += l.length + 1;
+  }
   const more = total - shown.length;
   // A rollback's log is `to..from` (the commits it removes), so its compare points the same way the log reads.
   const [a, b] = bump.back ? [bump.to, bump.from] : [bump.from, bump.to];
@@ -253,9 +270,7 @@ export function productCommits(bump: Bump, product?: string): string {
     ? `https://github.com/${product}/compare/${a}...${b}`
     : undefined;
   // A short move reads whole, as it always has. A long one is capped, and then says how many it left out and how many it has.
-  const body = more > 0
-    ? [...shown, `...and ${more} more (${total} commits in all${link ? `; compare ${link}` : ""})`].join("\n")
-    : bump.log;
+  const body = [...shown, ...(more > 0 ? [`...and ${more} more (${total} commits in all${link ? `; compare ${link}` : ""})`] : [])].join("\n");
   return clean(`${PRODUCT_COMMITS_OPEN}\nProduct commits the pin move brings, already on the product's main (code's account, not the change under review):\n${bump.title.replaceAll("`", "")}:\n${body}\n${PRODUCT_COMMITS_CLOSE}`);
 }
 /** The product pin's move, as the product's git reads it on its main: the commits it adds or removes. */
