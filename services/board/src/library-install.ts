@@ -62,8 +62,9 @@ export function createLibrary(d: {
     const running = inflight.get(entry);
     if (running) return { change: await running };
     let was = kept(entry);
-    // An install that went live and has since been turned off is over: installing again files a new one.
-    if (was?.resumed && !onNow(entry)) (d.store.delMeta(KEY + entry), (was = undefined));
+    // An install that went live is over: installing again (after it was turned off, or saving a marketplace module's images
+    // again, which the kernel plans for an installed one) files a new one.
+    if (was?.resumed) (d.store.delMeta(KEY + entry), (was = undefined));
     if (was?.change && (await stateOf(was)).state !== "failed") return { change: was.change };
     // Filed, its answer lost: the same task (its records say how it went), never a second filing.
     if (was && !was.change && (await stateOf(was)).state !== "failed") {

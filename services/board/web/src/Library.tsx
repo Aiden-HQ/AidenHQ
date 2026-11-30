@@ -240,7 +240,10 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
   const title = useNeedTitle();
   // After a failed install the owner can try again: a fresh plan, read and confirmed again.
   const [retrying, setRetrying] = useState(false);
-  const stage = retrying ? undefined : shown;
+  // An installed marketplace module whose services build from its source is planned again: saving its images again (a new
+  // version, or an image this host lost). Its finished install is over; a save under way shows where it stands.
+  const resave = m.installed && Boolean(m.builds?.length);
+  const stage = retrying || (resave && shown?.state === "active") ? undefined : shown;
   const [state, setState] = useState<PlanState>({ kind: "loading" });
   const [ticked, setTicked] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
@@ -266,9 +269,7 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
       (e) => (e instanceof SignInRequired ? onSignIn() : mine === plan.current && setState({ kind: "error", message: (e as Error).message })),
     );
   }, [m.id, onSignIn]);
-  // An install under way or done needs no plan: the dialog shows where it stands. An installed marketplace module whose
-  // services build from its source is planned again: saving its images again (a new version, or an image this host lost).
-  const resave = m.installed && Boolean(m.builds?.length);
+  // An install under way or done needs no plan: the dialog shows where it stands.
   useEffect(() => (stage || (m.installed && !resave) ? void 0 : read()), [read, stage, m.installed, resave]);
 
   const lines = state.kind === "ready" ? state.plan.authority.lines : [];

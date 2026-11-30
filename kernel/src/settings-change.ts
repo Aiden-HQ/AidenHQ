@@ -25,7 +25,7 @@ import { MEMORY_MAX, compile, numberBounds } from "../../scripts/modules.ts";
 import { loadInputs } from "../../scripts/compiler/inputs.ts";
 import { hostFetch, LIBRARY as LIBRARY_MARKET, LIBRARY_PATH, LIBRARY_URL, remoteModules, withLibrary } from "../../scripts/compiler/sources.ts";
 import { libraryAuthority, planDigest, type LibraryAuthority, type Tuple } from "./library-plan.ts";
-import { remoteBuild, type LocalBuilds } from "../../scripts/compiler/services.ts";
+import { composeKey, type LocalBuild, type LocalBuilds } from "../../scripts/compiler/services.ts";
 import { authorityDiff, imageLine } from "../../scripts/compiler/authority.ts";
 import { BUILDER_IMAGE } from "../../services/computer/builder.ts";
 import type { Write } from "./apply.ts";
@@ -813,18 +813,27 @@ export function createSettingsChanges(d: SettingsDeps) {
       const current = resave ? remoteOf(instance) ?? refuse(`${entry} can't be read`) : undefined;
       const target = official ? undefined : remoteOf({ ...instance, modules: [...listOf(instance).filter((m) => nameOf(m) !== name), resave ? String(entry) : { id: String(entry), sha: listed, source: changes[0]!.source }] }) ?? refuse(`${entry} can't be read`);
       // Its services built in a build box from that commit (or found built already): the digests the save binds.
-      const builds = Object.entries<Dict>((target?.def as Dict | undefined)?.services?.run ?? {}).filter(([, x]) => x?.build != null).map(([svc, x]) => [svc, remoteBuild(name, svc, x.build, target!.root, target!.at, BUILDER_IMAGE)] as const);
-      const digests = builds.length ? await (d.images ?? refuse("building a module's services needs the build box, which this host doesn't run"))({ builder: BUILDER_IMAGE, builds: builds.map(([, b]) => b) }) : {};
-      const images = Object.fromEntries(builds.map(([svc, b]) => [svc, digests[b.tag] ?? refuse(`${entry}: ${svc} wasn't built`)]));
-      if (resave) {
-        const pinned = listOf(instance).find((m) => nameOf(m) === name) as Dict | undefined;
-        if (isMap(pinned) && pinned.sha === target!.at.sha && JSON.stringify(pinned.images ?? {}) === JSON.stringify(images)) refuse(`${entry} already runs the images you saved, at the commit its marketplace lists`);
-        changes.push({ kind: "images", name: String(entry), sha: target!.at.sha, source: { url: target!.at.url, path: target!.at.path }, images });
-      } else if (builds.length) changes[0]!.images = images;
-      const typed: Change[] = [...changes, ...Object.entries(values).map(([key, value]) => ({ kind: "setting", key, value }))];
-      const files = planFiles(typed, { read, localOf: () => undefined, teamOf: () => undefined, moduleHandbook: () => undefined, bundle: bundle() });
-      for (const [p, t] of files) if (t !== null) writeFileSync(join(dir, p), t);
-      const head = (() => { try { return compileTree(d.product, dir); } catch (e) { return refuse(`${entry} doesn't install here: ${(e as Error).message}`); } })();
+      // The install (or the save of its images again) with these image digests, planned on main's instance.yaml and compiled.
+      const original = read("instance.yaml");
+      const pinned = listOf(instance).find((m) => nameOf(m) === name) as Dict | undefined;
+      const planned = (images: Record<string, string>) => {
+        if (original !== undefined) writeFileSync(join(dir, "instance.yaml"), original);
+        const own: Change[] = resave ? [{ kind: "images", name: String(entry), sha: target!.at.sha, source: { url: target!.at.url, path: target!.at.path }, images }] : [Object.keys(images).length ? { ...changes[0]!, images } : changes[0]!];
+        const typed: Change[] = [...own, ...Object.entries(values).map(([key, value]) => ({ kind: "setting", key, value }))];
+        const files = planFiles(typed, { read, localOf: () => undefined, teamOf: () => undefined, moduleHandbook: () => undefined, bundle: bundle() });
+        for (const [p, t] of files) if (t !== null) writeFileSync(join(dir, p), t);
+        const head = (() => { try { return compileTree(d.product, dir); } catch (e) { return refuse(`${entry} doesn't install here: ${(e as Error).message}`); } })();
+        return { typed, files, head };
+      };
+      // Its services that build from its source, exactly as compile resolves them (settings substituted, `when` read): compiled
+      // first with a stand-in digest, then each one built in a build box from that commit (or found built already). Their real
+      // digests are what the plan names and the Save binds.
+      const raw = Object.entries<Dict>((target?.def as Dict | undefined)?.services?.run ?? {}).filter(([, x]) => x?.build != null).map(([svc]) => svc);
+      const builds = raw.length ? planned(Object.fromEntries(raw.map((svc) => [svc, `sha256:${"0".repeat(64)}`]))).head.localBuilds.builds.filter((b: LocalBuild) => b.module === name) : [];
+      const digests = builds.length ? await (d.images ?? refuse("building a module's services needs the build box, which this host doesn't run"))({ builder: BUILDER_IMAGE, builds: builds.map(({ digest: _d, ...b }: LocalBuild) => b) }) : {};
+      const images: Record<string, string> = Object.fromEntries(builds.map((b: LocalBuild) => [raw.find((svc) => composeKey(name, svc) === b.service) ?? refuse(`${entry}: ${b.service} isn't its service`), digests[b.tag] ?? refuse(`${entry}: ${b.service} wasn't built`)]));
+      if (resave && isMap(pinned) && pinned.sha === target!.at.sha && JSON.stringify(pinned.images ?? {}) === JSON.stringify(images)) refuse(`${entry} already runs the images you saved, at the commit its marketplace lists`);
+      const { typed, files, head } = planned(images);
       const headRow = head.catalog.find((m: Dict) => m.name === name && m.enabled) ?? refuse(`${entry} isn't on after the install`);
       // The tuple is what compiled (its source and commit), so a listing that moved between the dialog and the save moves the digest.
       const tuple: Tuple = official ? { url: "aidenhq", path: `modules/${name}`, sha: String(headRow.revision ?? "") } : isMap(headRow.at) ? { url: String(headRow.at.url), path: String(headRow.at.path ?? ""), sha: String(headRow.at.sha) } : refuse(`${entry} has no source after the install`);

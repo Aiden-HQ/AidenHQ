@@ -12,7 +12,7 @@ import { strayFiles } from "../sdk/src/instance-paths.ts";
 import { applyCard, repoKey } from "./kinds.ts";
 import { authorityLines, diffAll, forkChanges, grantOverrides, imageChanges, marketplaceChanges, moduleInputs, skillLines, withGrantOverrides, type ModuleInput } from "../../scripts/compiler/authority.ts";
 import { effective } from "../../scripts/compiler/release.ts";
-import { hostFetch, libraryAt, officialSides, remoteCodeText, withLibrary, withRemote } from "../../scripts/compiler/sources.ts";
+import { hostFetch, libraryAt, officialSides, pinsOf, remoteCodeText, withLibrary, withRemote } from "../../scripts/compiler/sources.ts";
 import { UPDATER, canonical, type Requester } from "./records.ts";
 import { DEFAULT_WEIGHTS, teamProblems } from "./team-routing.ts";
 import type { Raise } from "./tier.ts";
@@ -383,7 +383,11 @@ export function createApplyPlanner(h: {
     const skills = sides ? skillLines(sides) : [];
     // A marketplace module's code runs only as the image its owner saved: a commit that would run another is refused until he
     // saves it (the Library builds it and shows its digest).
-    const unsaved = sides?.images && h.images ? h.images(sides.images) : [];
+    // Only the modules whose pin this commit moves: a host that lost several modules' images saves them one at a time.
+    const pins = (t: string | undefined) => { try { return new Map(pinsOf(parse(t) ?? {}).map((p) => [p.name, JSON.stringify(p)])); } catch { return new Map<string, string>(); } };
+    const [pb, ph] = [pins(baseI), pins(headI)];
+    const moved = sides?.images?.filter((b) => pb.get(b.module) !== ph.get(b.module)) ?? [];
+    const unsaved = moved.length && h.images ? h.images(moved) : [];
     if (unsaved.length) throw new Refused(unsaved.join("; "));
     // A local skill an agent starts using: its whole text, for the reviewer (the diff carries it only when the skill itself
     // changed); the details' size limit refuses one too large to review.

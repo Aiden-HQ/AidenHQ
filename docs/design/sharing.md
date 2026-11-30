@@ -88,7 +88,8 @@ No third-party code is built or run on the importer's host. A marketplace module
 build box ([sandboxing.md](sandboxing.md) "Build box") from the module's pinned commit, and it runs only as the image digest
 the importer's owner saved:
 
-1. **Preview.** The Library's plan (`settings-change.ts` `libraryPlan`) builds each service in a box, or finds it already
+1. **Preview.** The Library's plan (`settings-change.ts` `libraryPlan`) compiles the install to find the services that will run,
+   then builds each one in a box, or finds it already
    built (`kernel/src/local-images.ts` `previewImages`). Each line names the exact image the service will run:
    ``service web: runs image sha256:…, built in a build box from its commit …``. A first build can outlast the board's
    request. The plan then answers "open it again in a few minutes" while the build goes on.
@@ -98,7 +99,7 @@ the importer's owner saved:
 3. **Run.** Compile refuses a marketplace `build:` service with no saved digest. It names the tag compose runs and the
    saved digest in `config/local-builds.json`. Before the switch, the apply requires that tag to be present here as exactly
    the saved digest. It never builds one, since a new build is another image. The apply planner refuses a commit that
-   would run any other image (`savedImageProblems`). A saved digest that is new or changed in instance.yaml is an `owner`
+   moves a module's pin to any other image (`savedImageProblems`). A saved digest that is new or changed in instance.yaml is an `owner`
    line (`authority.ts` `imageChanges`): whoever files it, the owner decides after the AI reviewer.
 4. **Again.** A new version of the module, or an image this host lost (a new host, a pruned image), needs a fresh Save.
    The module's page links to the Library's dialog ("Save its images"). It builds at the commit the marketplace lists now,

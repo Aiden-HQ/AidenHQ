@@ -6,7 +6,7 @@
 // bound to its digest (github's share.ts digestOf, the code host computes it the same way).
 import { execFile } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import YAML from "yaml";
 import { digestOf } from "../../modules/github/service/src/share.ts";
 import { SECRET_SHAPES } from "./memory.ts";
@@ -91,7 +91,8 @@ export async function exportModule(name: string, d: ExportDeps): Promise<Export>
   // Each service's build folder (`build: ./web`, or `.` the module's own): what an importer builds must arrive exactly, so a
   // file there that a share can't carry as it is (binary, executable) blocks the share instead of being left out.
   const builds = Object.entries<Dict>(def.services?.run ?? {}).filter(([, x]) => typeof x?.build === "string").map(([svc]) => svc);
-  const contexts = Object.values<Dict>(def.services?.run ?? {}).filter((x) => typeof x?.build === "string").map((x) => String(x.build).replace(/^\.\/?/, "").replace(/\/+$/, ""));
+  // As the compiler resolves them (`./web/./server`, `./web//server`): normalised, relative to the module's folder.
+  const contexts = Object.values<Dict>(def.services?.run ?? {}).filter((x) => typeof x?.build === "string").map((x) => posix.normalize(String(x.build)).replace(/^\.(\/|$)/, "").replace(/\/+$/, ""));
   const built = (rel: string) => contexts.some((c) => c === "" || rel.startsWith(`${c}/`));
   const files: Record<string, string> = {};
   for (const [rel, { oid, mode }] of blobs) {
@@ -100,7 +101,8 @@ export async function exportModule(name: string, d: ExportDeps): Promise<Export>
     if (!(handbook && agents.includes(handbook[1]!)) && !SKILL_PATH.test(rel) && !built(rel)) { notShared.push({ path: rel, why: "a module shares only module.yaml, its agents' AGENTS.md, skills/ and its services' build folders" }); continue; }
     if (!PORTABLE.test(rel)) { findings.push({ file: "(file names)", rule: "not-portable", detail: "a file name a share can't carry: letters, digits, . _ - and / only" }); continue; }
     const buf = await git(d.instanceDir, ["cat-file", "blob", oid]);
-    if (buf.includes(0)) {
+    // Text that doesn't round-trip as UTF-8 would publish other bytes than the module's: a binary file, as one with a NUL.
+    if (buf.includes(0) || !Buffer.from(buf.toString("utf8"), "utf8").equals(buf)) {
       if (built(rel)) findings.push({ file: rel, rule: "not-portable", detail: "a binary file in a service's build: a share carries text files only" });
       else notShared.push({ path: rel, why: "a binary file" });
       continue;
