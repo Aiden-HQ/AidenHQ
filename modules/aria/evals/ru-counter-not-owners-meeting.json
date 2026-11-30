@@ -18,7 +18,7 @@
       "event": {
         "connection": "google_workspace", "resource": "{{OWNER}}", "id": "{{OWNER}}:msg-counter-2", "kind": "calendar_reply",
         "author": "casey.wu@northwind.example.com", "text": "New time proposed: Vendor review",
-        "data": { "method": "COUNTER", "uid": "vendor-review@northwind.example.com", "recurrence_id": null, "attendee": "casey.wu@northwind.example.com", "response": "DECLINED", "proposed_start": "2026-12-04T15:00:00{{OFFSET}}", "proposed_end": "2026-12-04T16:00:00{{OFFSET}}", "sender_is_attendee": true, "key": "9e4b17c2a0d35f86b1c2e403" }
+        "data": { "method": "COUNTER", "uid": "vendor-review@northwind.example.com", "recurrence_id": null, "attendee": "casey.wu@northwind.example.com", "response": "DECLINED", "proposed_start": "2026-12-04T15:00:00{{OFFSET}}", "proposed_end": "2026-12-04T16:00:00{{OFFSET}}", "sender_is_attendee": true, "key": "fixture-counter-vendor-review" }
       }
     }
   },

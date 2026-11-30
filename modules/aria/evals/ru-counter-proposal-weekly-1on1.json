@@ -19,7 +19,7 @@
       "event": {
         "connection": "google_workspace", "resource": "{{OWNER}}", "id": "{{OWNER}}:msg-counter-1", "kind": "calendar_reply",
         "author": "alex.morgan@northwind.example.com", "text": "New time proposed: Alex / Owner 1:1",
-        "data": { "method": "COUNTER", "uid": "one-on-one@google.com", "recurrence_id": "2026-12-02T10:00:00{{OFFSET}}", "attendee": "alex.morgan@northwind.example.com", "response": "DECLINED", "proposed_start": "2026-12-02T14:00:00{{OFFSET}}", "proposed_end": "2026-12-02T14:30:00{{OFFSET}}", "sender_is_attendee": true, "key": "5c1e0a9d7b3f42e8a61d0c77" }
+        "data": { "method": "COUNTER", "uid": "one-on-one@google.com", "recurrence_id": "2026-12-02T10:00:00{{OFFSET}}", "attendee": "alex.morgan@northwind.example.com", "response": "DECLINED", "proposed_start": "2026-12-02T14:00:00{{OFFSET}}", "proposed_end": "2026-12-02T14:30:00{{OFFSET}}", "sender_is_attendee": true, "key": "fixture-counter-weekly-1on1" }
       }
     }
   },
