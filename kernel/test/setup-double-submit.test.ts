@@ -16,7 +16,7 @@ before(async () => {
   accounts = await openAccounts({ dataDir: ":memory:", hosts: [HOST], adminUrl: `http://${HOST}`, edgeSecret: () => "", notify: () => {}, log: silent });
   adminSrv = await serve(createAdmin({
     accounts,
-    firstRun: { ownerEmail: () => undefined, recoveryKey: () => "", fields: () => [], has: () => false, save: () => {}, forgetRecoveryKey: () => {} },
+    firstRun: { ownerEmail: () => undefined, fields: () => [], has: () => false, save: () => {} },
     ownerMessage: async () => ({ task: { identifier: "WOR-1" } }),
     owner: async () => ({ status: 200, json: {} }),
     hosts: () => [HOST], origins: () => [`http://${HOST}`], frameOrigins: () => [], boardUrl: () => BOARD,

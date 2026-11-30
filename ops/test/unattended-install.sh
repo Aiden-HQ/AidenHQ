@@ -16,7 +16,7 @@
 #   - /setup takes the account only and shows the authenticator's QR at once (no second password prompt; a refresh or a wrong
 #     code keeps the same QR; a second /setup goes on to the authenticator step, never an expired link), its code leads to the
 #     board; /setup/model takes the model key (a card's button starts it; paste on a plain-http loopback address, "Add credit" and
-#     Retry on a 402, then the board); the recovery key then shows once on /recovery-key;
+#     Retry on a 402, then the board); the recovery key is never shown: it stays root-only in /root;
 #   - the board's session comes through the kernel's handoff; its welcome is unfinished; finishing it files one task for
 #     Aiden (source welcome, through the kernel's board tasks) and no chat, writes the welcome-sent marker, and a second
 #     finish files none.
@@ -51,7 +51,7 @@ recorder() { # path body: logs its own path and user to root-steps.log, then run
 }
 recorder ops/vm/setup.sh ':'
 # The vault: its cipher dir (setup's "already made" marker) and a recovery key in root's home, as ops/vault/init.sh leaves it.
-recorder ops/vault/init.sh "runuser -u $U -- mkdir -p $H/.local/share/aidenhq/vault.enc; printf '0123456789abcdef%.0s' 1 2 3 4 > /root/aidenhq-vault-recovery.txt"
+recorder ops/vault/init.sh "runuser -u $U -- mkdir -p $H/.local/share/aidenhq/vault.enc; (umask 077; printf '0123456789abcdef%.0s' 1 2 3 4 > /root/aidenhq-vault-recovery.txt)"
 # The apply (as the user): the real compile (the kernel's generated secrets, the modules' /setup fields in
 # config/kernel/modules.json), then what Paperclip's setup records: the company, and the grants table (Aiden, kernel.fleet-admin).
 recorder ops/apply-config.sh 'cd "$(dirname "${BASH_SOURCE[0]}")/.." && node scripts/compile.ts > /dev/null || exit 1
@@ -247,11 +247,7 @@ const credit = await call("POST", "/setup/model", { csrf: csrfOf(step.text), pro
 want(credit.status === 200 && credit.text.includes("Add credit in OpenRouter") && credit.text.includes('value="retry"'), "a 402 from OpenRouter asks for credit, with Retry");
 const retried = await call("POST", "/setup/model", { csrf: csrfOf(credit.text), provider: "openrouter", action: "retry" });
 want(retried.status === 303 && /\/auth\/start$/.test(retried.location), `Retry passes and goes on to the board (${retried.location})`);
-const rk = await call("GET", "/recovery-key");
-want(rk.status === 200 && rk.text.includes("01234567 89abcdef"), "the recovery key shows on its own page after sign-in");
-const rkDone = await call("POST", "/recovery-key", { csrf: csrfOf(rk.text), choice: "saved" });
-want(rkDone.status === 303, "saving it redirects on");
-want(/No recovery key is waiting/.test((await call("GET", "/recovery-key")).text), "it is shown once");
+want((await call("GET", "/recovery-key")).status === 404, "the kernel has no recovery-key page");
 want((await call("GET", "/auth/password")).status === 200, "the owner is a signed-in admin with an authenticator");
 
 // The board's welcome (#/welcome, Welcome.tsx): its own session through the kernel's handoff, then finished at once.
@@ -260,7 +256,7 @@ let hop = await call("GET", "/auth/start", undefined, 3121);
 for (let i = 0; i < 2 && hop.location?.startsWith("http://127.0.0.1:"); i++) { const l = new URL(hop.location); hop = await call("GET", l.pathname + l.search, undefined, Number(l.port)); }
 want(hop.status === 303 && hop.location === "/" && jar.has("aidenhq-board"), "the board's session comes through the kernel's handoff");
 const wl = await board("GET", "/api/welcome");
-want(wl.status === 200 && wl.json.finished === false && wl.json.modelReady === true && wl.json.recoveryKeyWaiting === false, `the board's welcome is unfinished, the model ready and the recovery key saved (${wl.text})`);
+want(wl.status === 200 && wl.json.finished === false && wl.json.modelReady === true && !("recoveryKeyWaiting" in wl.json), `the board's welcome is unfinished and the model ready (${wl.text})`);
 want(!("wizard" in wl.json), `it lists no wizard flows (${wl.text})`);
 const fin2 = await board("POST", "/api/welcome/finish", {});
 want(fin2.status === 200 && fin2.json.ok === true, `finishing it answers ok (${fin2.text})`);
@@ -279,9 +275,9 @@ node "$work/http.mjs" "$URL" "$MODEL_KEY" "$H/aidenhq/config/points/board.json" 
 [ ! -e "$S/github_bot_token" ] || fail "the first run asked for a GitHub token"
 [ "$(cat "$S/openrouter_key_checked")" = "$(printf %s "$MODEL_KEY" | sha256sum | cut -d' ' -f1)" ] || fail "the model key's passing check isn't recorded (model_ready)"
 [ "$(grep -c 'POST /api/v1/responses key=true max_output_tokens=16' "$work/openrouter.log")" = 2 ] || fail "the model check didn't make two small Responses calls with the key: $(cat "$work/openrouter.log")"
-[ ! -e "$S/vault_recovery_key" ] && [ ! -e /root/aidenhq-vault-recovery.txt ] || fail "the recovery key is still on disk after it was shown"
+[ ! -e "$S/vault_recovery_key" ] && [ "$(stat -c '%U %a' /root/aidenhq-vault-recovery.txt)" = "root 600" ] || fail "the recovery key left root's home, or isn't root-only"
 grep -qF -e "$MODEL_KEY" -e "${URL#*token=}" "$work/kernel.log" && fail "the kernel logged a secret"
-ok "the keys are in the vault (0600), the recovery key is gone, and the kernel's log holds no secret"
+ok "the keys are in the vault (0600), the recovery key stays root-only, and the kernel's log holds no secret"
 [ -e "$H/aidenhq/data/board/welcome-sent" ] || fail "the welcome-sent marker (ops/setup.sh's \"welcome had\") isn't written"
 ok "the welcome-sent marker is written"
 echo "all passed"

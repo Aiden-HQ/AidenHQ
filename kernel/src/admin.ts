@@ -42,8 +42,8 @@ type Deps = {
     linkEmail: (token: string) => Promise<string | undefined>;
     oauth: (req: IncomingMessage, res: ServerResponse, sub: string, search?: string) => Promise<void>; mcpClientName: (clientId: string) => string;
   };
-  /** First-run setup's vault side: the owner email settings fix, the recovery key shown once, and secret writes. */
-  firstRun?: { ownerEmail: () => string | undefined; recoveryKey: () => string; fields: () => SetupField[]; has: (secret: string) => boolean; save: (secret: string, value: string) => void; forgetRecoveryKey: () => void };
+  /** First-run setup's vault side: the owner email settings fix and secret writes. */
+  firstRun?: { ownerEmail: () => string | undefined; fields: () => SetupField[]; has: (secret: string) => boolean; save: (secret: string, value: string) => void };
   ownerMessage: (b: { text?: unknown; task?: unknown }) => Promise<{ task: { identifier: string } }>;
   /** The control plane as the owner (a confirmed status change). */
   owner: Api;
@@ -61,7 +61,7 @@ type Deps = {
   model?: ModelStep;
   /** The app doors' origins as one CSP source (`http://*.localhost:3130`), when there is a door: sign-in ends on a door host. */
   doorSource?: () => string | undefined;
-  /** The board's front door: /recovery-key and the model step send the owner on to its welcome. */
+  /** The board's front door: sign-in and the model step send the owner on to it. */
   boardUrl?: () => string | undefined;
   /** Code review's optional GitHub App (github-app.ts), while the github module is on: made from the manifest flow, saved by the kernel alone. */
   githubApp?: { name: () => string; ready: () => boolean; convert: (code: string) => Promise<MadeApp>; save: (app: MadeApp) => void; remove: () => void };
@@ -93,8 +93,6 @@ export const ROUTES = [
   { method: "GET", path: "/setup/github-app", auth: "admin" },
   { method: "POST", path: "/setup/github-app", auth: "admin+csrf" },
   { method: "GET", path: "/setup/github-app/:state", auth: "manifest-state" },
-  { method: "GET", path: "/recovery-key", auth: "admin" },
-  { method: "POST", path: "/recovery-key", auth: "admin+csrf" },
   { method: "GET", path: "/", auth: "admin" },
   { method: "GET", path: "/approvals", auth: "admin" },
   { method: "GET", path: "/approvals/:id", auth: "admin" },
@@ -183,7 +181,7 @@ export function createAdmin(d: Deps) {
   const redirect = (res: ServerResponse, to: string, cookies: string[] = []) =>
     void res.writeHead(303, { location: to, "cache-control": "no-store", ...(cookies.length ? { "set-cookie": cookies } : {}) }).end();
   const form = (action: string, inner: string, s?: AdminSession | null, cls = "") => `<form method="post" action="${esc(action)}"${cls ? ` class="${cls}"` : ""}>${s ? `<input type="hidden" name="csrf" value="${csrf(s)}">` : ""}${inner}</form>`;
-  const safeNext = (n: string | null) => (n && (/^\/(approvals|owner|recovery-key|setup\/model)[\w/?=&.-]*$/.test(n) || /^\/(auth\/handoff|oauth2\/authorize)\?[\w=&.%:~+-]*$/.test(n)) ? n : welcome());
+  const safeNext = (n: string | null) => (n && (/^\/(approvals|owner|setup\/model)[\w/?=&.-]*$/.test(n) || /^\/(auth\/handoff|oauth2\/authorize)\?[\w=&.%:~+-]*$/.test(n)) ? n : welcome());
 
   async function body(req: IncomingMessage): Promise<URLSearchParams> {
     const chunks: Buffer[] = [];
@@ -560,6 +558,11 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
             if (code) {
               const p = await md.poll(s.session.id, code);
               if (p.state === "none") return redirect(res, `/setup/model${all ? "?switch=1" : ""}`);
+              // The attempt is gone (AidenHQ restarted mid-sign-in): say so, with one button that starts a new one.
+              if (p.state === "lost") {
+                const x = md.signin(url.searchParams.get("provider"));
+                return send(res, 200, modelDoc("Sign-in interrupted", `${backLink(all)}${hd("This sign-in was interrupted", "AidenHQ restarted while you were signing in. Start again for a new code.")}<section class="card form">${x ? begin(s, x, "Start again", true, all) : `<a class="btn primary" href="/setup/model${all ? "?switch=1" : ""}">Start again</a>`}</section>`, s));
+              }
               if (p.state === "pending") return send(res, 200, modelDevice(s, md.signin(p.attempt.id)!, p.attempt, all));
               if (p.outcome.ok) return redirect(res, done(p.id, p.outcome));
               return send(res, p.outcome.retry ? 200 : 400, p.outcome.retry ? modelRetry(s, md.signin(p.id)!, p.outcome, all) : await modelHome(s, failed(p.outcome), all));
@@ -577,7 +580,7 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
             const origin = d.origins().find((o) => new URL(o).host === host || new URL(o).hostname === host) ?? "";
             let via;
             try { via = await md.begin(id, s.account.id, origin, s.session.id); } catch (e) { return send(res, 502, await modelHome(s, err(`${x.label}'s sign-in didn't start: ${(e as Error).message}`), all)); }
-            if (via.device) return redirect(res, `/setup/model?device=${encodeURIComponent(via.device.code)}${all ? "&switch=1" : ""}`);
+            if (via.device) return redirect(res, `/setup/model?device=${encodeURIComponent(via.device.code)}&provider=${encodeURIComponent(id)}${all ? "&switch=1" : ""}`);
             for (const [k, v] of begun) if (Date.now() - v.at > ENROL_MS) begun.delete(k);
             begun.set(s.session.id, { id, via, at: Date.now() });
             return send(res, 200, modelPaste(s, x, via, all));
@@ -589,21 +592,6 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
           // A refused paste shows its page again with the reason, while the sign-in it began is fresh; else the cards.
           const b = begun.get(s.session.id);
           return send(res, 400, b?.id === id && action === "finish" ? modelPaste(s, x, b.via, all, failed(r)) : await modelHome(s, failed(r), all));
-        }
-        case "GET /recovery-key": {
-          if (!s.account.owner) throw new Refusal(403, "only the owner sees the recovery key");
-          const rk = d.firstRun?.recoveryKey();
-          if (!rk) return send(res, 200, doc("Recovery key", `${hd("Vault recovery key", "No recovery key is waiting.")}`, s));
-          const file = `AidenHQ vault recovery key\n${rk}\n`;
-          return send(res, 200, doc("Recovery key", `${hd("Vault recovery key", "Shown once. Without it, a vault whose sealed password is lost can't be opened. Store it somewhere safe, such as a password manager.")}<section class="card form"><pre tabindex="0">${esc(rk.replace(/(.{8})/g, "$1 ").trim())}</pre><a href="data:text/plain;charset=utf-8,${encodeURIComponent(file)}" download="aidenhq-recovery-key.txt">Download as a file</a>${form("/recovery-key", `<label class="choice"><input type="radio" name="choice" value="saved" required> I saved it somewhere safe</label><label class="choice"><input type="radio" name="choice" value="decline"> I don't want a recovery key</label><button class="btn primary block">Continue</button>`, s, "form")}</section>`, s));
-        }
-        case "POST /recovery-key": {
-          if (!s.account.owner) throw new Refusal(403, "only the owner sees the recovery key");
-          const choice = f.get("choice");
-          if (choice !== "saved" && choice !== "decline") throw new Refusal(400, "choose saved or decline");
-          d.firstRun?.forgetRecoveryKey();
-          log("recovery key shown once", { choice, by });
-          return redirect(res, welcome());
         }
         case "GET /auth/password": return send(res, 200, doc("Change password", `${hd("Change password")}${form("/auth/password", `<label class="f"><span class="l">Current password</span><input name="current" type="password" autocomplete="current-password" required></label><label class="f"><span class="l">New password</span><input name="password" type="password" minlength="12" autocomplete="new-password" required><span class="h">At least 12 characters.</span></label><button class="btn primary block" data-pending="Changing…">Change password</button>`, s, "card form")}`, s));
         case "POST /auth/password": {

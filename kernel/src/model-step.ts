@@ -18,7 +18,8 @@ export const ROLES = ["default", "checker", "advisor"] as const;
 export type Role = (typeof ROLES)[number];
 /** A device sign-in in progress, for one admin session: the code the owner types at `url`, until `expiresAt` (ms). */
 export type DeviceAttempt = { id: string; account: string; code: string; url: string; expiresAt: number };
-export type DevicePoll = { state: "pending"; attempt: DeviceAttempt } | { state: "done"; id: string; outcome: Outcome } | { state: "none" };
+/** `lost`: this session has no attempt at all (they live in memory: a kernel restart drops them); `none`: a newer one replaced it. */
+export type DevicePoll = { state: "pending"; attempt: DeviceAttempt } | { state: "done"; id: string; outcome: Outcome } | { state: "none" } | { state: "lost" };
 
 export function createModelStep(o: {
   signins: () => Signin[];
@@ -159,7 +160,8 @@ export function createModelStep(o: {
     poll(session: string, code: string): Promise<DevicePoll> {
       const d = devices.get(session);
       // `code`: the one the asking page shows; a page whose attempt a newer one replaced (another tab) polls nothing.
-      if (!d || d.code !== code) return Promise.resolve({ state: "none" });
+      if (!d) return Promise.resolve({ state: "lost" });
+      if (d.code !== code) return Promise.resolve({ state: "none" });
       // One vendor poll at a time per attempt (a newer attempt in this session polls on its own).
       const running = polling.get(d);
       if (running) return running;

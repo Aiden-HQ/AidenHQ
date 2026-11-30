@@ -140,7 +140,6 @@ export interface AdvancedFlowView {
 export interface WelcomeState {
   finished: boolean;
   modelReady: boolean;
-  recoveryKeyWaiting: boolean;
 }
 
 /** One way to get a flow's paste values (board.setup_flows `ways`). */

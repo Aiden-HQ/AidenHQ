@@ -47,7 +47,7 @@ before(async () => {
   steps = await stepListener(accounts);
   adminSrv = await serve(createAdmin({
     accounts,
-    firstRun: { ownerEmail: () => undefined, recoveryKey: () => "", fields: () => [], has: () => false, save: () => {}, forgetRecoveryKey: () => {} },
+    firstRun: { ownerEmail: () => undefined, fields: () => [], has: () => false, save: () => {} },
     ownerMessage: async () => ({ task: { identifier: "WOR-1" } }),
     owner: async () => ({ status: 200, json: {} }),
     hosts: () => [HOST], origins: () => [`http://${HOST}`], frameOrigins: () => [], boardUrl: () => "http://board.example",
@@ -91,7 +91,7 @@ test("a card's button starts the sign-in: a paste opens in a new tab, a key's fl
     else assert.match(began.body, /Continue with ChatGPT/), assert.doesNotMatch(link, /target=/);
   }
   const began = await call("POST", "/setup/model", jar, `provider=device&action=begin&csrf=${csrf}`);
-  assert.deepEqual([began.status, began.location], [303, "/setup/model?device=WDJB-MJHT"]);
+  assert.deepEqual([began.status, began.location], [303, "/setup/model?device=WDJB-MJHT&provider=device"]);
   const waiting = await call("GET", "/setup/model?device=WDJB-MJHT", jar);
   assert.equal(waiting.status, 200);
   assert.match(waiting.body, /WDJB-MJHT/);
@@ -101,4 +101,9 @@ test("a card's button starts the sign-in: a paste opens in a new tab, a key's fl
   const done = await call("GET", "/setup/model?device=WDJB-MJHT", jar);
   assert.deepEqual([done.status, done.location], [303, "http://board.example/auth/start"]);
   assert.equal(st.provider, "device");
+  // An attempt the kernel no longer holds (a restart drops them): said so, with one button that starts a new one.
+  const lost = await call("GET", "/setup/model?device=WDJB-MJHT&provider=device", jar);
+  assert.equal(lost.status, 200);
+  assert.match(lost.body, /This sign-in was interrupted/);
+  assert.match(lost.body, /name="provider" value="device"><input type="hidden" name="action" value="begin">/);
 });

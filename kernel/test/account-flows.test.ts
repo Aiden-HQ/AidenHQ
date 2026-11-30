@@ -146,13 +146,13 @@ test("a device sign-in: kept for the session that began it, pending until approv
   const step = createModelStep({ signins: () => [signin], adapters: () => [adapter], gw: { provider: () => st, setProvider: (v) => { st = v; }, paused: () => undefined, unpause() {} }, now: () => now });
   const via = await step.begin("dev", "owner", "", "session-a");
   assert.equal(via.device.code, "ABCD-EFGH");
-  assert.deepEqual(await step.poll("session-b", "ABCD-EFGH"), { state: "none" }); // another session never sees it
+  assert.deepEqual(await step.poll("session-b", "ABCD-EFGH"), { state: "lost" }); // another session never sees it
   assert.equal((await step.poll("session-a", "ABCD-EFGH")).state, "pending");
   assert.deepEqual(await step.poll("session-a", "OLD-CODE"), { state: "none" }); // a tab still showing a replaced code polls nothing
   approved = true;
   assert.deepEqual(await step.poll("session-a", "ABCD-EFGH"), { state: "done", id: "dev", outcome: { ok: true } });
   assert.deepEqual([st.provider, st.account], ["dev", "acct-1"]);
-  assert.deepEqual(await step.poll("session-a", "ABCD-EFGH"), { state: "none" });
+  assert.deepEqual(await step.poll("session-a", "ABCD-EFGH"), { state: "lost" });
   await step.begin("dev", "owner", "", "session-a");
   now += 900_001;
   const late = await step.poll("session-a", "ABCD-EFGH");

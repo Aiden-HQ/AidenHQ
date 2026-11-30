@@ -208,7 +208,7 @@ module's own port; the images' `HEALTHCHECK` is the same call).
 
 ## 4. Finish the secrets
 
-1. **Vault recovery key** [human] (an unattended install shows it once on `/recovery-key` after the owner signs in instead, and keeps no copy): copy `/root/aidenhq-vault-recovery.txt` (64 hex characters) into your password
+1. **Vault recovery key** [human] (AidenHQ never shows it in a browser; every install leaves it root-only on the server): copy `/root/aidenhq-vault-recovery.txt` (64 hex characters) into your password
    manager over your own SSH session (`sudo cat /root/aidenhq-vault-recovery.txt`), then
    `sudo shred -u /root/aidenhq-vault-recovery.txt`. This key is the only way in if the TPM state is lost.
 2. **Reboot test** [human]: `sudo reboot`, SSH back in, and run the vault and container checks from step 3 again.
