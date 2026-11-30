@@ -3,6 +3,9 @@
 // pass 10,000, so the sync pages by modified time instead) and answers { results: [{ id (a number), properties }], total, offset }; properties HubSpot has no
 // value for are left out. Neither it nor get_crm_objects can return associations, so the *_ids columns stay empty.
 // search_owners answers { owners: [{ ownerId, name, isActive }], hasMore, offset } (no email; offset is an owner id).
+// Emails come from the `users` object type (confirmed live 2026-11-30: 98 users against 541 owners, the rest deactivated and gone):
+// search_crm_objects { objectType: "users", properties: [hs_email, hubspot_owner_id] } answers { results: [{ id, properties }], total, offset }
+// and hubspot_owner_id is the owner id. get_user_details only answers for the signed-in user.
 
 export type CallHubSpot = (tool: string, args: Record<string, unknown>) => Promise<{ content?: unknown; structuredContent?: unknown; isError?: boolean }>;
 
@@ -128,7 +131,7 @@ export function isoOf(v: unknown): string | null {
 
 /**
  * One page of owners from `offset`, active or not (records keep pointing at people who left); `next` is where the next
- * page starts, absent on the last. HubSpot gives no email.
+ * page starts, absent on the last. No email here: see ownerEmails.
  */
 export async function ownersPage(call: CallHubSpot, offset?: number): Promise<{ owners: { id: string; name: string | null }[]; next?: number }> {
   const o = toolJson(await call("search_owners", { limit: OWNERS_PAGE, ...(offset != null ? { offset } : {}) }), "search_owners");
@@ -137,6 +140,44 @@ export async function ownersPage(call: CallHubSpot, offset?: number): Promise<{ 
   if (!o.hasMore || o.offset == null || Number(o.offset) === offset) return { owners };
   if (!Number.isInteger(Number(o.offset))) throw new Error(`unexpected search_owners offset: ${JSON.stringify(o.offset)}`);
   return { owners, next: Number(o.offset) };
+}
+
+/** A request bounded by what is left of the deadline: a slow users page fails the scan at the deadline instead of running past it. */
+const within = async <T>(p: Promise<T>, deadline: number): Promise<T> => {
+  if (deadline === Infinity) return p;
+  void p.catch(() => undefined); // a late rejection of a request already given up on is not an unhandled one
+  let timer: NodeJS.Timeout | undefined;
+  const spent = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("users scan did not answer within the reference budget")), Math.max(0, deadline - Date.now()))));
+  try {
+    return await Promise.race([p, spent]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+/** Owner id to lowercased email, from the `users` object type (HubSpot's owners answer carries none). Owners without a user
+ * (deactivated ones) have no entry. The map is returned only when every user HubSpot's total counts was read: a page repeated
+ * by a duplicate id, or a scan cut short by the deadline, would otherwise blank the stored email of the users it missed. */
+export async function ownerEmails(call: CallHubSpot, deadline = Infinity): Promise<Map<string, string>> {
+  const emails = new Map<string, string>();
+  const ids = new Set<string>();
+  for (let offset = 0; ; ) {
+    if (Date.now() >= deadline) throw new Error(`users scan did not finish within the reference budget: offset ${offset}`);
+    const o = toolJson(await within(call("search_crm_objects", { objectType: "users", properties: ["hs_email", "hubspot_owner_id"], limit: SEARCH_LIMIT, ...(offset ? { offset } : {}) }), deadline), "search_crm_objects");
+    const records = parseRecords(o);
+    for (const r of records) {
+      ids.add(r.id);
+      const email = String(r.properties.hs_email ?? "").trim().toLowerCase();
+      if (r.properties.hubspot_owner_id != null && email) emails.set(String(r.properties.hubspot_owner_id), email);
+    }
+    offset += records.length;
+    const { total } = counts(o);
+    if (total == null || (!records.length && offset < total)) throw new Error(`incomplete users answer: offset ${offset}, total ${total ?? "missing"}`); // a partial map would blank stored emails
+    if (offset >= total) {
+      if (ids.size < total) throw new Error(`incomplete users answer: ${ids.size} distinct users of ${total}`); // a repeated id leaves one unread
+      return emails;
+    }
+  }
 }
 
 export interface DealPipeline { id: string; label: string; order: number | null }
