@@ -6,6 +6,21 @@ requires:
   - google
 agents:
   open-loops:
+    name: Tess
+    title: Owns every open loop and chases it.
+    description: "Owns every open loop: checks waiting-on tasks for evidence of delivery, closes delivered ones with the evidence and files chase drafts for those that go quiet."
+    reports_to: chief-of-staff
+    teammate:
+      job: Follow-up chaser
+      sample: Jonas Weber still owes you the signed contract (5 days). Chaser drafted for you to send.
+      face:
+        hair: long
+        accessory: headset
+        body: none
+        skin: 1
+        hair_color: 1
+        palette: 1
+      first: 1
     skills: [ tasks.delegate-work, tasks.owner-triage ]
     department: outreach
     reasoning_effort: high

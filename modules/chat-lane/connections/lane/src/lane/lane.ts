@@ -14,7 +14,7 @@
 // ask, posts what it had marked interrupted, and the owner's reply "Resume" runs the ask again. Every post carries a key the kernel posts once.
 import { randomUUID } from "node:crypto";
 import { fillMemory } from "@aidenhq/sdk/fence";
-import { ModelError } from "../aidenhq-sdk/responses.js";
+import { ModelError } from "@aidenhq/sdk/responses";
 import type { Chat, ChatLine } from "./chat.js";
 import type { LaneAgent } from "./config.js";
 import { complete, laneToken, runLoop, type ChatMsg } from "./model.js";

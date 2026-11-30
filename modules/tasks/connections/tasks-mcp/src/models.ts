@@ -9,7 +9,7 @@
 // Granted while the model-tools module is on (advisor_ask: the tasks module's default grant).
 
 import { dataBlock as fence } from "@aidenhq/sdk/fence";
-import { ModelError, respond } from "./aidenhq-sdk/responses.ts";
+import { ModelError, respond } from "@aidenhq/sdk/responses";
 
 export const ADVISOR_MODEL = "role:advisor";
 export const FLASH = "role:default";

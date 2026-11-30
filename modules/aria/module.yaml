@@ -64,6 +64,20 @@ settings:
     pattern: '^[^$\n\r]{1,500}$'
 agents:
   aria:
+    name: Aria
+    title: Runs your calendar and books meetings for you.
+    description: "The owner's executive assistant and front door for small, time-sensitive asks: quick sourced answers from the calendar, mail and documents, reminders, and the calendar itself (find a free time, book, move, cancel, answer invites, sort out the back-and-forth with the other person in a chat she is summoned in). Complex projects, research briefs and fleet work go to the chief of staff."
+    reports_to: chief-of-staff
+    teammate:
+      job: Executive assistant
+      sample: Booked Dana for Monday 3:00 PM and sent the invite.
+      face:
+        hair: bun
+        accessory: headset
+        body: notepad
+        skin: 3
+        hair_color: 6
+        palette: 1
     skills: [ aria.scheduling, aria.optimize-calendar, google.calendar-changes ]
     department: leadership
     reasoning_effort: high
@@ -150,7 +164,7 @@ services:
       tmp: 16m
       port: 8104
       egress: true # the kernel's listener is a host address
-      data: ["aria:/data"]
+      data: [ "aria:/data" ]
       env:
         ARIA_WORKING_HOURS: "${settings.aria_working_hours}"
         ARIA_STRETCH_HOURS: "${settings.aria_stretch_hours}"

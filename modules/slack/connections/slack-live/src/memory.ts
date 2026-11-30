@@ -3,7 +3,7 @@
 // secret content); a stale base_revision is refused. The code check is where the write may come from: a task that is a thread
 // of that same channel (the kernel names the conversation a task was filed for), by the agent the channel is bound to.
 // The note is cleared when the channel is unbound or handed to another agent (bind.ts).
-import type { Executor } from "./aidenhq-sdk/executor.js";
+import type { Executor } from "@aidenhq/sdk/executor";
 import { bindings, CHANNEL } from "./bind.js";
 import type { Store } from "./store.js";
 

@@ -284,7 +284,7 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       const a = agentOf(c.agent);
       text(c.text, a.tier === "local" ? HANDBOOK_MAX : RULES_MAX);
       if (a.tier === "local" && !c.text.trim()) refuse("a local agent's handbook can't be empty");
-      if (a.tier === "local" && /^---\s*\n/.test(c.text)) refuse("a local handbook has no frontmatter: identity is in module.yaml");
+      if (a.tier === "local" && /^---\s*\n/.test(c.text)) refuse("a handbook has no frontmatter: identity is in module.yaml");
       return;
     }
     case "skill": {

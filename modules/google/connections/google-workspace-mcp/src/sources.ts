@@ -10,7 +10,7 @@
 //              prompt version it was made from. A model failure never fails the drive pass.
 // The doc text is untrusted: the summariser gets it fenced as data, with no tools.
 import type { Logger } from "pino";
-import { ModelError, respond } from "./aidenhq-sdk/responses.js";
+import { ModelError, respond } from "@aidenhq/sdk/responses";
 import { readFileSync } from "node:fs";
 import type { DriveFile } from "./workspace.js";
 import { capText, type SourceStore, tableDdl, type Table } from "@aidenhq/sdk/source-store";

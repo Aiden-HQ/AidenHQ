@@ -355,12 +355,15 @@ export function MoveMenu({ current, onPick, label }: { current?: Bucket; onPick:
   );
 }
 
-/** A menu's date step: a day from tomorrow on (the board's timezone) and the button that takes it. */
-export function DateForm({ today, action, primary, onPick }: { today: string; action: string; primary?: boolean; onPick: (date: string) => void }) {
+/**
+ * A menu's date step: a day from tomorrow on (the board's timezone), or from `min` when a menu takes today, and the
+ * button that takes it.
+ */
+export function DateForm({ today, action, primary, min, onPick }: { today: string; action: string; primary?: boolean; /** The earliest day it takes; tomorrow unless a menu wants today too. */ min?: string; onPick: (date: string) => void }) {
   const [date, setDate] = useState("");
   return (
     <form className="menu-date" onSubmit={(e) => (e.preventDefault(), date && onPick(date))}>
-      <input type="date" autoFocus min={addDays(today, 1)} value={date} onChange={(e) => setDate(e.target.value)} aria-label="Date" />
+      <input type="date" autoFocus min={min ?? addDays(today, 1)} value={date} onChange={(e) => setDate(e.target.value)} aria-label="Date" />
       <button type="submit" className={`btn${primary ? " primary" : ""}`} disabled={!date}>
         {action}
       </button>

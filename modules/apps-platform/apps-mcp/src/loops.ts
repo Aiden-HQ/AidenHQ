@@ -206,12 +206,14 @@ export function startLoops(p: Platform, log: Log, beforeTick: () => Promise<void
     await reconcileTick(p, log).catch((err) => log.warn({ err: String(err) }, "reconcile loop failed"));
     // After reconcile: a warehouse it just deployed (a first start) gets its sources in the same tick.
     await p.provisionSources().catch((err) => log.warn({ err: String(err) }, "warehouse sources setup failed"));
-    await healthTick(p, log).catch((err) => log.warn({ err: String(err) }, "health loop failed"));
   };
-  let inflight: Promise<void> | undefined;
+  // Health runs on its own: a deploy waiting on a build box (a local module's app) never holds up another app's health check
+  // and its rollback.
+  let inflight: Promise<void> | undefined, checking: Promise<void> | undefined;
   const run = () => (inflight ??= tick().finally(() => (inflight = undefined)));
-  void run();
-  setInterval(run, everyMs).unref();
+  const health = () => (checking ??= healthTick(p, log).catch((err) => log.warn({ err: String(err) }, "health loop failed")).finally(() => (checking = undefined)));
+  void run().then(health);
+  setInterval(() => { void run(); void health(); }, everyMs).unref();
   return async () => {
     if (inflight) await inflight; // it may have read the registry before the edit
     await run();

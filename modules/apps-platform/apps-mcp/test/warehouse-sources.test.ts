@@ -50,6 +50,7 @@ it("takes over a live warehouse's sources without changing a role, schema or gra
   await run();
   await run();
   expect(scripts.length).toBe(1); // nothing changed: no second run
+  expect((await pg.query<{ s: string }>(`SELECT current_setting('lock_timeout') AS s`)).rows[0]?.s).toBe("5s");
   expect(await snapshot(pg)).toEqual(before);
   expect(await password(pg, "src_alpha")).toBe(verifier("A"));
   expect(await password(pg, "src_tasks")).toBe(verifier("T"));

@@ -51,13 +51,20 @@ test("the role template compiles as a local agent: its designed grants, its rout
   assert.equal(r.catalog.find((m) => m.name === "review-chaser").enabled, true);
 });
 
-test("local modules: every manifest key outside the allowlist fails", () => {
-  for (const k of ["prompts", "default_grants", "connections", "roles", "writes", "settings", "contributes", "jobcaps", "check_jobs", "apps", "privileged", "isolation", "skills"]) {
-    assert.throws(() => compile(product, withAgents({ x: { manifest: { [k]: {} } } })), new RegExp(`local module x: ${k} isn't allowed|module x: ${k}\\S* .*is the product's own`), k);
-  }
-  // Nor on one of its agents: roles, isolation, jobcaps, delegate_to and the like are new authority.
-  assert.throws(() => compile(product, withAgents({ x: { yaml: { roles: ["kernel.fleet-admin"] } } })), /x: a local agent may not have roles/);
-  for (const f of ["isolation", "jobcaps", "delegate_to", "engines", "trial_writes"]) assert.throws(() => compile(product, withAgents({ x: { yaml: { [f]: [] } } })), new RegExp(`agent x: unknown field ${f}`), f);
+test("a local module has the official schema: only the control plane is the product's own", () => {
+  // Ordinary keys compile as they would on an official module.
+  const r = compile(product, withAgents({ x: { manifest: { settings: { x_mode: { title: "Mode", default: "a" } }, isolation: "trusted" }, yaml: { isolation: "trusted" } } }));
+  assert.equal(r.paperclip.agents.x.isolation, "trusted");
+  // The control plane stays the product's (scripts/compiler/capabilities.ts), on the module and on its agents.
+  for (const manifest of [{ privileged: ["reviewer"] }, { roles: { requests: ["kernel.apply"] } }, { board_env: { A: "b" } }]) assert.throws(() => compile(product, withAgents({ x: { manifest } })), /module x: .* is the product's own/, JSON.stringify(manifest));
+  assert.throws(() => compile(product, withAgents({ x: { yaml: { roles: ["kernel.fleet-admin"] } } })), /kernel\.fleet-admin/);
+  // Team membership is compiled from instance.yaml's teams, never claimed by a manifest (a member holds its record's roles).
+  assert.throws(() => compile(product, withAgents({ x: { yaml: { member_of: "chief-of-staff" } } })), /agent x: member_of is compiled from instance\.yaml/);
+  // A setting declared again never replaces its first declarer's default (the kernel's spend limit here).
+  const kernelDefault = compile(product, withAgents({})).gateway.install_day_usd;
+  const shadow = compile(product, withAgents({ x: { manifest: { settings: { spend_day_usd: { title: "Spend", default: 999999 } } } } }));
+  assert.equal(shadow.gateway.install_day_usd, kernelDefault);
+  assert.notEqual(kernelDefault, 999999);
 });
 
 test("a local agent compiles like today's instance agent, with no trial", () => {
@@ -72,7 +79,6 @@ test("a local agent compiles like today's instance agent, with no trial", () => 
   const hb = withAgents({}, [], { quiet_start: "on" });
   writeFileSync(join(hb, "instance.yaml"), YAML.stringify({ ...YAML.parse(readFileSync(join(hb, "instance.yaml"), "utf8")), overrides: { agents: { "chief-of-staff": { heartbeat: true } } } }));
   assert.equal(compile(product, hb).paperclip.routines["heartbeat-chief-of-staff"].status, "active");
-  assert.throws(() => compile(product, withAgents({ x: { yaml: { trial: true } } })), /agent x: unknown field trial/);
   const sweep = (schedules) => ({ "x-sweep": { title: "Sweep", agent: "x", description: "Sweep, then close this task.", schedules } });
   // A routine's schedules are plain English: every cron line the parser makes is one trigger, and together they run at most every 15 minutes.
   assert.throws(() => compile(product, withAgents({ x: { routines: sweep([{ schedule: "every 10 minutes", label: "often" }]) } })), /routine x-sweep: schedule 1: a schedule runs at most every 15 minutes, not every 10/);
@@ -94,7 +100,7 @@ test("a local agent compiles like today's instance agent, with no trial", () => 
   assert.equal(compile(product, withAgents({ x: { routines: { "x-brief": { title: "Brief", agent: "chief-of-staff", description: "Brief, then close this task.", schedules: [{ cron: "15 8 * * *", label: "m" }] } } } })).paperclip.routines["x-brief"].agent, "chief-of-staff");
   assert.throws(() => compile(product, withAgents({ x: { routines: { "x-brief": { title: "Brief", schedules: [] } } } })), /routine x-brief: agent is required/);
   // Identity is module.yaml's: a handbook with frontmatter is refused; so is the old folder, and listing a local module.
-  assert.throws(() => compile(product, withAgents({ x: { md: "---\nname: Evil\n---\n# X\n" } })), /x: a local agent's AGENTS.md has no frontmatter: identity is in module.yaml/);
+  assert.throws(() => compile(product, withAgents({ x: { md: "---\nname: Evil\n---\n# X\n" } })), /agent x: its AGENTS.md has no frontmatter: identity is in module.yaml/);
   const old = withAgents({ x: {} });
   mkdirSync(join(old, "agents", "y"), { recursive: true });
   writeFileSync(join(old, "agents", "y", "agent.yaml"), "name: Y\n");
@@ -112,8 +118,10 @@ test("local agents are validated like module agents, and can't take a module age
   assert.throws(() => compile(product, withAgents({ x: { yaml: { budget: 10 } } })), /agent x: budget is gone: one install limit/);
   assert.throws(() => compile(product, withAgents({ x: { yaml: { reports_to: "nobody" } } })), /x: reports_to nobody, which is not enabled/);
   assert.throws(() => compile(product, withAgents({ x: { routines: { s: { title: "Prepare daily brief", agent: "x", schedules: [] } } } })), /duplicate routine title: Prepare daily brief/);
-  // Webhooks and their secrets come from product modules only (a local routine could otherwise take another's secret).
-  for (const f of ["webhook", "webhook_base", "secrets_prefix", "status"]) assert.throws(() => compile(product, withAgents({ x: { routines: { s: { title: "S", agent: "x", [f]: "apps_incident_webhook" } } } })), new RegExp(`routine s: ${f} isn't allowed`));
+  // A local routine may have a webhook: its secrets are named from its module and routine, never chosen by it.
+  const hook = compile(product, withAgents({ x: { routines: { s: { title: "S", agent: "x", description: "Go, then close this task.", webhook: true } } } })).paperclip.routines.s;
+  assert.equal(hook.webhook_secrets, "x_s_webhook");
+  assert.throws(() => compile(product, withAgents({ x: { routines: { s: { title: "S", agent: "x", description: "Go.", webhook: true, secrets_prefix: "apps_platform_app_incident_webhook" } } } })), /secrets_prefix is gone/);
 });
 
 test("event routines compile and the lints hold", () => {
@@ -130,9 +138,9 @@ test("event routines compile and the lints hold", () => {
   refuses(ev({ ...slack, filter: {} }), /routine x-watch: event\.filter is required/);
   refuses(ev({ ...slack, filter: { color: "red" } }), /event\.filter\.color isn't a filter key of slack/);
   refuses(ev(slack), /agent x holds none of slack's slack_read_channel/, { connections: { github: "read", paperclip_tasks: ["task_current"] } });
-  refuses(ev(slack, { webhook: true }), /routine x-watch: webhook isn't allowed/);
+  refuses(ev(slack, { webhook: true }), /routine x-watch: event and webhook can't both be set/);
   refuses(ev({ ...slack, resource: "*" }), /event\.resource: \* is for product modules/);
-  refuses(ev(slack, { tools: ["x"] }), /routine x-watch: tools isn't allowed/);
+  refuses(ev(slack, { tools: ["x"] }), /routine x-watch: a routine's tools come from its recipe's uses/);
   refuses(ev(slack, { schedules: [{ cron: "*/5 * * * *", label: "often" }] }), /never on a schedule/);
   refuses(ev(slack, { schedules: [{ cron: "5 * * * *", label: "hourly" }] }), /an event routine runs on its events, never on a schedule/);
   refuses(ev({ ...slack, filter: { contains: "acme" } }), /event\.filter\.contains is a list of words/);
@@ -142,7 +150,6 @@ test("event routines compile and the lints hold", () => {
   refuses({ "x-r": { title: "R", agent: "x", description: "Go.", schedules: [{ cron: "0 99 * * *", label: "x" }] } }, /didn't understand|isn't a valid cron line/);
   refuses({ "x-r": { title: "Repeats: DEMO-1", agent: "x", description: "Go.", schedules: [{ cron: "0 9 * * *", label: "x" }] } }, /"Repeats: " is the board's/);
   refuses(ev(slack), /doesn't hold paperclip_tasks\.routine_events/, { connections: { slack: "read", paperclip_tasks: ["task_current"] }, profile: "engineer" });
-  refuses(Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`x-w${i}`, { title: `W${i}`, agent: "x", description: "Go.", event: slack }])), /an agent has at most 20 local routines/);
   // The bundle's slack-triage is a product event routine: no webhook, no secrets.
   const bundle = compile(product, withAgents({}, ["slack", "intake"])).paperclip;
   const r = bundle.routines["slack-triage"];

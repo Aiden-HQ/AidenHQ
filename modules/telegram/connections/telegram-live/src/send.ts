@@ -3,7 +3,7 @@
 // (floor 1). execute runs it as the owner's account with a persisted idempotency guard (the writes table, keyed by the record
 // id) and a persisted rate cap (send_log). A send whose outcome is ambiguous (a restart mid-send, no TDLib answer in 60 s) is
 // never retried blind: it answers "outcome unknown".
-import type { ExecuteRequest, Executor } from "./aidenhq-sdk/executor.js";
+import type { ExecuteRequest, Executor } from "@aidenhq/sdk/executor";
 import { fence } from "@aidenhq/sdk/fence";
 import { renderTelegram } from "./format.js";
 import type { Store } from "./store.js";

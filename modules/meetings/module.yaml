@@ -16,6 +16,20 @@ contributes:
         - { name: changes, time: observed_at }
 agents:
   meetings:
+    name: Nora
+    title: Meeting notes and your action items from them.
+    description: "Meeting notes from transcripts and Google Meet documents: matches them to the calendar, publishes them to the notes vault, and files the owner's own action items as deduplicated tasks."
+    reports_to: chief-of-staff
+    teammate:
+      job: Meeting notes
+      sample: "Leadership sync: 4 actions, 2 are yours, due Friday."
+      face:
+        hair: long
+        accessory: pencil
+        body: notepad
+        skin: 2
+        hair_color: 2
+        palette: 2
     skills: [ meetings.meeting-notes, meetings.meeting-actions, tasks.owner-triage ]
     department: intake
     reasoning_effort: high
@@ -67,7 +81,7 @@ connections:
 labels:
   - { name: meeting-action, color: "#2563eb" }
 secrets:
-  provided: [paperclip_ops_key] # the agent ops-mcp acts as in Paperclip (setup writes it)
+  provided: [ paperclip_ops_key ] # the agent ops-mcp acts as in Paperclip (setup writes it)
 services:
   data: true
   run:
@@ -75,9 +89,9 @@ services:
       build: ./connections/ops-mcp
       tmp: 16m
       # No egress: ops-mcp only talks to Paperclip (and the kernel) on the backplane and the warehouse on sources.
-      links: [backplane]
-      data: ["ops-mcp:/data/ops-mcp"]
-      secrets: [paperclip_ops_key]
+      links: [ backplane ]
+      data: [ "ops-mcp:/data/ops-mcp" ]
+      secrets: [ paperclip_ops_key ]
       env:
         OPS_MCP_CONFIG: /config/system.yaml
         OPS_MCP_TOKEN_FILE: ${secrets.ops_service_key}

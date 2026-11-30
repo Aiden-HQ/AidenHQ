@@ -138,6 +138,22 @@ settings:
 # (the chief of staff) delegates code review asks to it; no heartbeat, no schedule: it runs only when a task asks.
 agents:
   reviewer-manager:
+    name: Max
+    title: Sets up code review when the owner asks, starts one-off reviews and answers questions on its reviews.
+    description: "Code review's agent: watches repos and sets which combos (engine, model, effort) review them when the owner asks the chief of staff (one reviewed settings change), runs a one-off review of a PR link or a whole repository, and answers `aiden` questions on its own reviews. It never reviews code itself: the review runs in code-review's box."
+    reports_to: chief-of-staff
+    teammate:
+      job: PR reviewer
+      sample: "PR #812: 2 findings, one real bug. Fix suggested."
+      controls:
+        - code-review
+      face:
+        hair: spiky
+        accessory: glasses
+        body: none
+        skin: 3
+        hair_color: 3
+        palette: 3
     skills: [ tasks.delegate-work ]
     department: engineering
     reasoning_effort: high
@@ -211,8 +227,8 @@ services:
       tmp: 16m
       port: 8098
       egress: true # the kernel's listener is a host address
-      join: [github] # github-mcp's internal PR read
-      data: ["reviews:/data"]
+      join: [ github ] # github-mcp's internal PR read
+      data: [ "reviews:/data" ]
       env:
         CODE_REVIEW_DB: /data/code-review.sqlite
         OWNER_TIMEZONE: "${settings.timezone}"
