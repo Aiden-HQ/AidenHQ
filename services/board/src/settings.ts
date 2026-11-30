@@ -141,7 +141,7 @@ export interface Sources {
   pendingApprovals: number;
   /** Release updates (kernel/src/updates.ts's display copy, updates.json beside the generations): null when this instance has none. */
   updates?: UpdatesView | null;
-  /** The signed-in owner account's sign-in email: what the Profile page shows as the login (settings.owner_email only constrains setup). */
+  /** The signed-in owner account's sign-in email: what the General page shows as the login (settings.owner_email only constrains setup). */
   ownerAccount?: { email: string; name?: string } | null;
 }
 
