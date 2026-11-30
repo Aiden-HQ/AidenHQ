@@ -1,4 +1,6 @@
-// The owner's backfill checkpoint: a PR whose facts the kernel never took must be walked again after a restart, never recorded done.
+// The owner's backfill checkpoint: a PR whose facts the kernel never took must be walked again after a restart, never recorded
+// done; and a pass paused when GitHub's budget runs low records how far it got, so the next pass resumes after the last accepted
+// page instead of re-walking the PRs the budget already paid for.
 import { createServer, type Server } from "node:http";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -47,6 +49,60 @@ test("a backfill whose facts the kernel refused is not checkpointed as done", as
   await flow.backfill();
   const after = JSON.parse(readFileSync(join(cacheDir, "backfill.json"), "utf8"));
   assert.equal(after.status.state, "done");
+  kernel.close();
+  kernel.closeAllConnections();
+});
+
+/** A full page (100 items) so `pages` asks for the next one, which GitHub never answers: the pass is paused partway through. */
+const page = (start: number) => Array.from({ length: 100 }, (_, i) => start + i);
+
+test("a backfill paused mid-walk records the last accepted page, so the next pass resumes after it", async () => {
+  const REPO = "acme-agents/widget";
+  const posts: { facts: { type: string; subject?: string }[] }[] = [];
+  const kernel = createServer((q, r) => {
+    let body = "";
+    q.on("data", (c) => (body += c)).on("end", () => {
+      if (q.url === "/v1/facts") { posts.push(JSON.parse(body || "{}")); return r.writeHead(200, { "content-type": "application/json" }).end("{}"); }
+      r.writeHead(404).end("{}");
+    });
+  });
+  const url = await listen(kernel);
+  const pr = (n: number) => ({ number: n, head: { sha: n.toString(16).padStart(40, "0"), ref: `f${n}` }, created_at: "2026-01-02T00:00:00Z", updated_at: "2026-01-02T00:00:00Z", title: `t${n}`, body: "b", user: { login: "x" }, state: "open" });
+  // The whole history is two pages (PRs 1-100, then 101-150). On the first pass the second page's answer says the budget is
+  // nearly spent, so the walk pauses at that page's boundary, after the first page's facts are accepted.
+  let lowBudget = true;
+  const gh = async (_m: string, path: string) => {
+    const [clean, query] = path.split("?");
+    if (clean === `/repos/${REPO}/issues` || clean === `/repos/${REPO}/issues/events`) return { status: 200, body: [], headers: new Headers() };
+    if (clean === `/repos/${REPO}/pulls`) {
+      const p = Number(/&page=(\d+)/.exec(query ?? "")?.[1] ?? "1");
+      if (p === 1) return { status: 200, body: page(1).map(pr), headers: new Headers() };
+      // An empty page with a nearly-spent budget: the walk takes its first page, then pauses at that page's boundary.
+      if (lowBudget) return { status: 200, body: [], headers: new Headers([["x-ratelimit-limit", "5000"], ["x-ratelimit-remaining", "100"]]) };
+      return { status: 200, body: page(101).slice(0, 50).map(pr), headers: new Headers([["x-ratelimit-limit", "5000"], ["x-ratelimit-remaining", "4000"]]) };
+    }
+    if (/^\/repos\/[^/]+\/[^/]+\/issues\/\d+\/timeline$/.test(clean!)) return { status: 200, body: [], headers: new Headers() };
+    if (/^\/repos\/[^/]+\/[^/]+\/commits\/[0-9a-f]{40}\/check-runs$/.test(clean!)) return { status: 200, body: { check_runs: [] }, headers: new Headers() };
+    return { status: 200, body: [], headers: new Headers() };
+  };
+  const cacheDir = mkdtempSync(join(tmpdir(), "flow-backfill-"));
+  const flow = createFlow({ kernelUrl: url, key: "k", cacheDir, log: () => {}, repos: async () => [REPO], gh, ours: async () => false, self: async () => "owner1", bot: async () => undefined });
+
+  await flow.backfill();
+  const paused = JSON.parse(readFileSync(join(cacheDir, "backfill.json"), "utf8"));
+  assert.equal(paused.status.state, "paused", "the pass paused on the budget");
+  assert.equal(paused.done?.[REPO], 100, "the checkpoint is the last PR of the accepted page, not 0");
+
+  // The next pass resumes after PR 100: it walks only the second page's PRs, never the first page's again.
+  lowBudget = false;
+  const before = posts.length;
+  await flow.backfill();
+  const resumed = posts.slice(before).flatMap((b) => b.facts);
+  assert.ok(resumed.length > 0, "the second page's facts are sent");
+  const numbers = resumed.map((f) => Number(/^pr:acme-agents\/widget#(\d+)$/.exec(String(f.subject))?.[1] ?? 0)).filter(Boolean);
+  assert.ok(numbers.every((n) => n > 100), `resumed after the checkpoint: ${numbers.filter((n) => n <= 100).slice(0, 5).join(", ")}`);
+  const done = JSON.parse(readFileSync(join(cacheDir, "backfill.json"), "utf8"));
+  assert.equal(done.status.state, "done");
   kernel.close();
   kernel.closeAllConnections();
 });

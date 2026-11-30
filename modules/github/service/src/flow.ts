@@ -241,13 +241,15 @@ export function createFlow(d: FlowDeps) {
     if (limit > 0 && remaining < limit * LOW_SHARE) lowBudget = `GitHub's rate limit is nearly used (${remaining} left)`;
     return r;
   }
-  /** Every page of a list (100 a page), `each` per item; stops with Paused when the budget is low. */
-  async function pages(repo: string, path: string, each: (item: Json) => Promise<void> | void) {
+  /** Every page of a list (100 a page), `each` per item; stops with Paused when the budget is low. `afterPage` runs once a page's
+   * facts are taken (never when the flush is refused), so a caller records its checkpoint after every accepted page. */
+  async function pages(repo: string, path: string, each: (item: Json) => Promise<void> | void, afterPage?: () => void) {
     for (let page = 1; ; page++) {
       const r = await gh(repo, `${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
       const items = Array.isArray(r.body) ? r.body : (r.body?.check_runs ?? []);
       for (const it of items) await each(it);
       await backfillFlush();
+      afterPage?.();
       if (lowBudget) throw new Paused(lowBudget);
       if (items.length < 100) return;
     }
@@ -293,8 +295,10 @@ export function createFlow(d: FlowDeps) {
     });
     const key = repo.toLowerCase();
     // The checkpoint is advanced only once the walk's facts are accepted (below): a page whose POST /v1/facts is refused must not
-    // leave the PRs it held looking done, or a restart would skip them.
+    // leave the PRs it held looking done, or a restart would skip them. It is written after every accepted page too, so a pass
+    // paused between pages resumes from the last one instead of re-walking the PRs the budget already paid for.
     let walked = done[key] ?? 0;
+    const checkpoint = () => { done[key] = walked; writeJson(progressFile, { version: BACKFILL_VERSION, done, status }); };
     await pages(repo, `/repos/${repo}/pulls?state=all&sort=created&direction=asc`, async (p) => {
       if (p.number <= (done[key] ?? 0)) return;
       const head = String(p.head?.sha ?? ""), task = taskOf(repo, p.number);
@@ -311,9 +315,9 @@ export function createFlow(d: FlowDeps) {
       if (p.merged_at) f.merged(repo, p.number, head, String(p.merge_commit_sha ?? ""), p.merged_at, String(p.title ?? ""), String(p.body ?? ""), task, "backfill");
       else if (p.state === "closed") f.closed(repo, p.number, head, p.closed_at ?? p.updated_at, task, "backfill");
       walked = p.number;
-    });
+    }, checkpoint);
     await backfillFlush();
-    done[key] = walked;
+    checkpoint();
     await churnRepo(repo, { all: true, source: "backfill" }).then(backfillFlush);
     done[key] = FINISHED;
   }
