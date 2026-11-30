@@ -2,7 +2,7 @@
 // found inside a chat message.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, minGapOf, nextRuns, parseSchedule } from "../../services/shared/schedule.ts";
+import { MIN_GAP_MINUTES, describeCron, findSchedule, isRefusal, maxGapMinutes, minGapOf, nextRuns, parseSchedule } from "../../services/shared/schedule.ts";
 
 const crons = (text: string) => {
   const p = parseSchedule(text);
@@ -157,6 +157,25 @@ test("'8am or 9am' is ambiguous and refused; a weekday list with a repeat is not
   assert.equal(findSchedule("every weekday at 8am, only include open PRs")?.text, "every weekday at 8am", "an instruction for the run is not a qualifier");
   assert.deepEqual(crons("Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Monday at 9"), ["0 9 * * 1-6"]);
   assert.deepEqual(crons("every Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Sunday at 9"), ["0 9 * * *"]);
+});
+
+test("the longest gap: clock times without a zone, real elapsed instants with one", () => {
+  // The reported bug: Fri 8am EDT -> Mon 8am EST is 73 elapsed hours, though the wall clock reads 72.
+  assert.equal(maxGapMinutes(["0 8 * * 1,3,5"]), 4320, "without a zone, clock times only");
+  assert.equal(maxGapMinutes(["0 8 * * 1,3,5"], "America/New_York"), 4380, "Fri 2026-10-30T12:00Z -> Mon 2026-11-02T13:00Z");
+  // UTC has no change, so the clock gap is the elapsed gap (no regression).
+  assert.equal(maxGapMinutes(["0 8 * * 1,3,5"], "UTC"), 4320);
+  assert.equal(maxGapMinutes(["0 9 * * *"], "UTC"), 1440);
+  assert.equal(maxGapMinutes(["0 9 1 * *"], "UTC"), 44640);
+  assert.equal(maxGapMinutes(["0 9 * * 0"], "Etc/UTC"), 10080);
+  // A spring-forward time is skipped, not stretched: 2am doesn't exist on 2026-03-08 in New York, so the gap is 47h, no rejection.
+  assert.equal(maxGapMinutes(["0 2 * * *"], "America/New_York"), 2820);
+  // A monthly line's gap is unchanged by the zone (no fire crosses a change by less than the month).
+  assert.equal(maxGapMinutes(["0 9 1 * *"], "America/New_York"), 44640);
+  // Only the zone's changes ahead count: Kazakhstan's one-time 2024 UTC+6 to UTC+5 is behind us, so Sun/Tue/Thu 8am stays 72h.
+  assert.equal(maxGapMinutes(["0 8 * * 0,2,4"], "Asia/Almaty"), 4320, "a past offset change isn't a future gap");
+  assert.equal(maxGapMinutes(["0 8 * * 1,3,5"], "Asia/Almaty"), 4320, "no daylight-saving change ahead: the clock gap");
+  assert.equal(maxGapMinutes(["0 9 * *", "0 8 * * 1"], "UTC"), null, "an invalid line is null in either mode");
 });
 
 test("partial matches refuse: repeats the grammar can't say, dotted meridiems, places, and triggers at the same moment", () => {
