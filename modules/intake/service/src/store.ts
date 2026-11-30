@@ -20,7 +20,8 @@ export type Match = {
   present?: string[];
 };
 export type Origin = "owner" | "module" | "learned" | "builtin";
-export type Rule = { id: number; origin: Origin; match: Match; action: string; key: string | null; source: string; hits: number; at: number };
+/** `name`: who or what a sender or channel rule covers, in words people read (a display name), when known. */
+export type Rule = { id: number; origin: Origin; match: Match; action: string; key: string | null; name: string | null; source: string; hits: number; at: number };
 export type Marker = { conv: string; task: string; at: number; key: string | null; author: string | null; open: number };
 export type Pending = { id: string; conv: string; refs: string; bytes: number; low: number; state: "queued" | "offered" | "decided" | "digested"; batch: string | null; at: number };
 export type Op = { key: string; op: "file" | "comment" | "close" | "notify" | "event"; body: string; at: number; tries: number };
@@ -31,7 +32,7 @@ const ORDER = "CASE origin WHEN 'owner' THEN 0 WHEN 'module' THEN 1 WHEN 'learne
 export function openStore(path: string) {
   const db = new DatabaseSync(path);
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
-    CREATE TABLE IF NOT EXISTS rules (id INTEGER PRIMARY KEY, origin TEXT NOT NULL, match TEXT NOT NULL, action TEXT NOT NULL, key TEXT, source TEXT NOT NULL UNIQUE, hits INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS rules (id INTEGER PRIMARY KEY, origin TEXT NOT NULL, match TEXT NOT NULL, action TEXT NOT NULL, key TEXT, name TEXT, source TEXT NOT NULL UNIQUE, hits INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS markers (conv TEXT PRIMARY KEY, task TEXT NOT NULL, at INTEGER NOT NULL, key TEXT, author TEXT, open INTEGER NOT NULL DEFAULT 1);
     CREATE INDEX IF NOT EXISTS markers_task ON markers (task);
     CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, conv TEXT NOT NULL, refs TEXT NOT NULL, bytes INTEGER NOT NULL, low INTEGER NOT NULL, state TEXT NOT NULL, batch TEXT, at INTEGER NOT NULL);
@@ -61,9 +62,9 @@ export function openStore(path: string) {
 
     rules: (): Rule[] => (q(`SELECT * FROM rules ORDER BY ${ORDER}, id`).all() as any[]).map((r) => ({ ...r, match: JSON.parse(r.match) })),
     /** Adds or keeps a rule by its source (a fact seq, a module's entry, a builtin's name); the hit count stays. */
-    putRule(r: { origin: Origin; match: Match; action: string; key?: string | null; source: string }, at: number): number {
-      q("INSERT INTO rules (origin, match, action, key, source, at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (source) DO UPDATE SET match = excluded.match, action = excluded.action, key = excluded.key")
-        .run(r.origin, JSON.stringify(r.match), r.action, r.key ?? null, r.source, at);
+    putRule(r: { origin: Origin; match: Match; action: string; key?: string | null; name?: string | null; source: string }, at: number): number {
+      q("INSERT INTO rules (origin, match, action, key, name, source, at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (source) DO UPDATE SET match = excluded.match, action = excluded.action, key = excluded.key, name = COALESCE(excluded.name, rules.name)")
+        .run(r.origin, JSON.stringify(r.match), r.action, r.key ?? null, r.name ?? null, r.source, at);
       return (q("SELECT id FROM rules WHERE source = ?").get(r.source) as { id: number }).id;
     },
     dropRule: (id: number) => Number(q("DELETE FROM rules WHERE id = ?").run(id).changes) > 0,
@@ -84,7 +85,8 @@ export function openStore(path: string) {
       if (q("SELECT 1 FROM effects WHERE key = ?").get(key)) return;
       q("INSERT OR IGNORE INTO outbox (key, op, body, at) VALUES (?, ?, ?, ?)").run(key, op, JSON.stringify(body), at);
     },
-    outbox: (limit = 200): Op[] => q("SELECT * FROM outbox ORDER BY at, rowid LIMIT ?").all(limit) as Op[],
+    // Wake events first, then the least-retried: a write the kernel keeps refusing for now never holds the others back.
+    outbox: (limit = 200): Op[] => q("SELECT * FROM outbox ORDER BY op = 'event' DESC, tries, at, rowid LIMIT ?").all(limit) as Op[],
     /** An owed write is done: its effect key is kept, so the same write is never owed again. */
     done(key: string, at: number) { store.tx(() => { q("DELETE FROM outbox WHERE key = ?").run(key); q("INSERT OR IGNORE INTO effects (key, at) VALUES (?, ?)").run(key, at); }); },
     failed: (key: string) => void q("UPDATE outbox SET tries = tries + 1 WHERE key = ?").run(key),

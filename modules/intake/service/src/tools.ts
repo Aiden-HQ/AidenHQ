@@ -6,6 +6,7 @@ import { lookbackRuns, type LookbackRun } from "./reader.ts";
 import { ownerRule } from "./learn.ts";
 import type { Store } from "./store.ts";
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ownerOnly = (caller: { kind?: string }, name: string) => { if (caller.kind !== "owner") throw new Error(`Refused: ${name} is the owner's, from Intake's page.`); };
 
 export function intakeTools(o: { store: Store; judgment: Judgment; now: () => number; lookback: (days: number) => LookbackRun[]; status: () => Record<string, unknown> }): Tool[] {
@@ -21,7 +22,7 @@ export function intakeTools(o: { store: Store; judgment: Judgment; now: () => nu
       name: "intake_rules",
       description: "Intake's queue (pending, offered, the oldest waiting) and its rules (owner, module, learned, builtin) with how often each matched, plus the last look-back's runs.",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
-      run: async () => ({ ...o.status(), rules: store.rules().map((r) => ({ id: r.id, origin: r.origin, match: r.match, action: r.action, hits: r.hits, at: new Date(r.at).toISOString() })) }),
+      run: async () => ({ ...o.status(), rules: store.rules().map((r) => ({ id: r.id, origin: r.origin, match: r.match, name: r.name, action: r.action, hits: r.hits, at: new Date(r.at).toISOString() })) }),
     },
     {
       name: "intake_decide",
@@ -36,6 +37,7 @@ export function intakeTools(o: { store: Store; judgment: Judgment; now: () => nu
           if (typeof d?.item !== "string" || !OUTCOMES.includes(d.outcome)) throw new Error("each decision is { item, outcome: nothing|owner|agent|alert|note, agent?, task? }");
           if (d.outcome === "agent" && !d.agent) throw new Error(`${d.item}: an agent outcome names the agent`);
           if ((d.outcome === "note" || d.outcome === "owner" || d.outcome === "agent") && !d.task) throw new Error(`${d.item}: ${d.outcome} names its task`);
+          if (d.task !== undefined && !UUID.test(d.task)) throw new Error(`${d.item}: task is the task's id (the \`id\` task_create returned), not its identifier`);
         }
         return judgment.decide(ds, now());
       },
@@ -49,12 +51,12 @@ export function intakeTools(o: { store: Store; judgment: Judgment; now: () => nu
     {
       name: "intake_rule_add",
       description: "The owner's \"Never show me this\" on Intake's page: an owner rule that sets aside items from this sender (or channel).",
-      inputSchema: { type: "object", required: ["key"], properties: { key: { type: "string" }, action: { enum: ["drop", "leave"] } }, additionalProperties: false },
+      inputSchema: { type: "object", required: ["key"], properties: { key: { type: "string" }, name: { type: "string" }, action: { enum: ["drop", "leave"] } }, additionalProperties: false },
       run: async (a, caller) => {
         ownerOnly(caller, "intake_rule_add");
         const key = String(a.key);
         if (!/^[\w.-]+\|(author|resource)\|.{1,200}$/.test(key)) throw new Error("key is <connection>|author|<sender> or <connection>|resource|<channel>");
-        return { id: ownerRule(store, { key, action: a.action === "leave" ? "leave" : "drop", source: `page:${key}` }, now()) };
+        return { id: ownerRule(store, { key, action: a.action === "leave" ? "leave" : "drop", source: `page:${key}`, name: typeof a.name === "string" ? a.name.slice(0, 200) : null }, now()) };
       },
     },
     {

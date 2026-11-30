@@ -19,7 +19,7 @@ function fresh(path = dbPath()): Store {
   return s;
 }
 const ctx = (s: Store, canRoute = () => false): Ctx => ({ rules: s.rules(), marker: s.marker, canRoute });
-const mail = (over: Partial<Ev> = {}): Ev => ({ connection: "google_workspace", resource: "owner@example.com", id: `owner@example.com:${over.id ?? "m1"}`, kind: "message", thread: "t1", author: "dana@acme.com", author_name: "Dana", text: "Renewal terms\nCan you sign off?", ...over });
+const mail = (over: Partial<Ev> = {}): Ev => ({ connection: "google_workspace", resource: "owner@example.com", kind: "message", thread: "t1", author: "dana@acme.com", author_name: "Dana", text: "Renewal terms\nCan you sign off?", ...over, id: `owner@example.com:${over.id ?? "m1"}` });
 const log = () => {};
 const outbox = (s: Store) => s.outbox().map((o) => ({ op: o.op, key: o.key, body: JSON.parse(o.body) }));
 
@@ -31,6 +31,10 @@ test("rules settle in order: owner, signals, module, builtin, judgment", () => {
   assert.equal(settle(mail({ data: { automated: "list" } }), ctx(s)).action, "drop");
   assert.equal(settle(mail({ kind: "calendar_reply" }), ctx(s)).action, "leave");
   assert.equal(settle(mail(), ctx(s)).action, "judge");
+  // A conversation whose task closed gets no second task from code: re-labelling it is judged.
+  s.putMarker({ conv: "gmail:t8", task: "task-8" }, T0);
+  s.closeTask("task-8");
+  assert.equal(settle({ connection: "google_workspace", resource: "owner@example.com", id: "a:t8:label:6", object: "owner@example.com:t8", kind: "label_change", data: { added: ["Aiden"] } }, ctx(s)).action, "judge");
   // The owner's rule on a sender comes before the module's rule and the signals' absence alike.
   ownerRule(s, { key: "google_workspace|author|dana@acme.com", action: "drop", source: "page:dana" }, T0);
   const owned = settle(mail({ kind: "calendar_reply" }), ctx(s));
@@ -65,25 +69,30 @@ test("judgment stays pending across a restart until intake_decide commits", () =
   settlePage(s, [mail({ id: "m1" }), mail({ id: "m2" }), mail({ id: "m9", thread: "t2" })], 10, () => ctx(s), T0);
   let j = createJudgment(s);
   assert.deepEqual(j.cut(T0 + 1000), [], "a conversation is coalesced for its quiet period first");
+  // A conversation that keeps talking is still offered once its first item has waited the window.
+  settlePage(s, [mail({ id: "m4" })], 11, () => ctx(s), T0 + COALESCE_MS);
   const [batch] = j.cut(T0 + COALESCE_MS + 1);
   const wake = outbox(s).find((o) => o.op === "event")!;
-  assert.deepEqual(wake.body, { connection: "intake", resource: "queue", kind: "judgment", id: `jb:${batch}`, data: { batch, items: 3 } });
+  assert.deepEqual(wake.body, { connection: "intake", resource: "queue", kind: "judgment", id: `jb:${batch}`, data: { batch, items: 4 } });
   j.logged(`jb:${batch}`, 41);
   s.db.close();
 
   // Restart: the batch is still offered; its wake was read (the routine's cursor passed it) without a decision.
   s = openStore(path);
   j = createJudgment(s);
-  assert.equal(j.items(batch, 0).items.length, 3);
+  assert.equal(j.items(batch, 0).items.length, 4);
   assert.deepEqual(j.sweep(T0 + COALESCE_MS + 1000, 41), [], "not before two hours");
   assert.deepEqual(j.sweep(T0 + COALESCE_MS + REANNOUNCE_MS + 2, 40), [], "an unread wake is not repeated");
   assert.deepEqual(j.sweep(T0 + COALESCE_MS + REANNOUNCE_MS + 2, 41), [batch]);
   assert.ok(outbox(s).some((o) => o.body.id === `jb:${batch}:1`));
   const items = j.items(batch, 0).items.map((i) => String(i.item));
-  assert.deepEqual(j.decide(items.map((item) => ({ item, outcome: "nothing" as const })), T0 + REANNOUNCE_MS * 2), { decided: 3, already: [], unknown: [] });
+  assert.deepEqual(j.decide(items.map((item) => ({ item, outcome: "nothing" as const })), T0 + REANNOUNCE_MS * 2), { decided: 4, already: [], unknown: [] });
   assert.equal(j.status(T0).pending, 0);
   assert.deepEqual(j.sweep(T0 + REANNOUNCE_MS * 5, 99), []);
   assert.deepEqual(j.decide([{ item: items[0]!, outcome: "owner", task: "x" }], T0).already, [items[0]]);
+  // A long conversation is split into batches of at most 20 items.
+  settlePage(s, Array.from({ length: 45 }, (_, i) => mail({ id: `l${i}`, thread: "long" })), 50, () => ctx(s), T0);
+  assert.deepEqual(j.cut(T0 + COALESCE_MS + 1).map((b) => j.items(b, 0).items.length + (j.items(b, 0).done ? 0 : 99)), [20, 20, 5]);
 });
 
 test("a note retried after a lost answer posts once", async () => {
@@ -105,6 +114,12 @@ test("a note retried after a lost answer posts once", async () => {
   // The same write is never owed again: settling the item again changes nothing.
   s.tx(() => apply(s, ev, settle(ev, ctx(s)), T0));
   assert.equal(s.outbox().length, 0);
+  // A note on a task that closed meanwhile: the conversation has no open task now, and the item is judged instead.
+  const late = mail({ id: "m6" });
+  s.tx(() => apply(s, late, settle(late, ctx(s)), T0));
+  await drain({ call: async () => ({ comment: "", already: true }) }, s, { now: () => T0, log });
+  assert.equal(s.marker("gmail:t1")!.open, 0);
+  assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM pending WHERE id = ?").get("google_workspace:owner@example.com:m6") as { n: number }).n, 1);
 });
 
 test("over 2,000 pending, old low-value items go into one digest; none while paused", () => {

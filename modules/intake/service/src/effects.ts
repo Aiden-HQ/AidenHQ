@@ -3,6 +3,7 @@
 // makes a no-op (a task's `source`, a comment's `key`, a close of a closed task). A refusal the kernel means for good (400, 403,
 // 404, 422) drops that write and is logged; anything else stays for the next pass.
 import { sendEvents, type SourceEventLike } from "./aidenhq-sdk/event-send.ts";
+import { queueJudgment, type Ev } from "./rules.ts";
 import type { Store } from "./store.ts";
 
 export type Kernel = { call: (method: string, path: string, body?: unknown) => Promise<any> };
@@ -29,9 +30,13 @@ export async function drain(kernel: Kernel, store: Store, o: { now: () => number
     try {
       if (x.op === "file") {
         const t = await kernel.call("POST", "/v1/tasks", b.task);
-        store.tx(() => { store.putMarker({ conv: b.conv, task: String(t.id), key: b.key, author: b.author }, o.now()); store.done(x.key, o.now()); });
+        store.tx(() => { for (const conv of b.convs as string[]) store.putMarker({ conv, task: String(t.id), key: b.key, author: b.author }, o.now()); store.done(x.key, o.now()); });
       } else {
-        if (x.op === "comment") await kernel.call("POST", `/v1/tasks/${encodeURIComponent(b.task)}/comment`, { body: b.body, key: b.key });
+        if (x.op === "comment") {
+          const r = await kernel.call("POST", `/v1/tasks/${encodeURIComponent(b.task)}/comment`, { body: b.body, key: b.key });
+          // The task closed before the note: its conversation has no open task now, and the item is judged instead.
+          if (r?.already) { store.tx(() => { store.closeTask(b.task); if (b.item) queueJudgment(store, b.item as Ev, o.now()); store.done(x.key, o.now()); }); done++; continue; }
+        }
         if (x.op === "close") await kernel.call("POST", `/v1/tasks/${encodeURIComponent(b.task)}/close`, { status: b.status, body: b.body });
         if (x.op === "notify") await kernel.call("POST", "/v1/notify", b);
         store.done(x.key, o.now());

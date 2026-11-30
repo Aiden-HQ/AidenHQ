@@ -122,6 +122,11 @@
           }
         }
       }
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "who or what the key covers, in words people read"
     }
   }
 }

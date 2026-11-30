@@ -42,7 +42,7 @@
   const ACTIONS = { drop: "Set aside", leave: "Left alone", note: "Noted on its task", "route:owner": "A task for you" };
   const action = (a) => ACTIONS[a] ?? (a.startsWith("route:") ? `Handed to ${a.slice(6)}` : a);
   // A rule's match in plain words: what it covers, never a raw selector.
-  function covers(m) {
+  function covers(m, name) {
     if (m.held) return "Messages in a chat where a teammate was summoned";
     if (m.present?.includes("automated")) return "Automated mail (lists, bulk, auto-replies, no-reply senders)";
     if (m.data?.backfill) return "Older items a source loaded when it was connected";
@@ -50,8 +50,8 @@
     const parts = [];
     if (m.connection) parts.push(src(m.connection));
     if (m.kind) parts.push(m.kind.map((k) => k.replace(/_/g, " ")).join(" or "));
-    if (m.author) parts.push(`from ${m.author.join(", ")}`);
-    if (m.resource && m.resource !== "*") parts.push(`in ${m.resource.join(", ")}`);
+    if (m.author) parts.push(`from ${name ?? m.author.join(", ")}`);
+    if (m.resource && m.resource !== "*") parts.push(`in ${name ?? (m.connection === "slack" ? "one channel" : m.resource.join(", "))}`);
     if (m.label) parts.push(`labelled ${m.label.join(", ")}`);
     if (m.contains) parts.push(`mentioning ${m.contains.join(", ")}`);
     return parts.join(" · ") || "Everything";
@@ -69,7 +69,7 @@
       sec("Waiting for judgment", s.oldest_at ? `Oldest ${ago(s.oldest_at)}` : null,
         h("div", { className: "stats" }, stat(s.pending, "waiting"), stat(s.offered, "with Intake now"), stat(s.today?.drop ?? 0, "set aside today"), stat(s.digested_today, "sent to you in a digest today")),
         ...(items.length ? items.map((i) => row(`${src(i.connection)} from ${i.author_name ?? i.author ?? "someone"}`, i.url ? link(i.url, "Open") : null, ago(i.at),
-          i.author ? btn("Never show me this", () => run("intake_rule_add", { key: `${i.connection}|author|${i.author}` }, `Items from ${i.author_name ?? i.author} are set aside from now on. Undo it under Your rules.`)) : null))
+          i.author ? btn("Never show me this", () => run("intake_rule_add", { key: `${i.connection}|author|${i.author}`, ...(i.author_name ? { name: i.author_name } : {}) }, `Items from ${i.author_name ?? i.author} are set aside from now on. Undo it under Your rules.`)) : null))
           : [h("div", { className: "none", textContent: "Nothing waits: every item so far was settled." })])));
     const runs = s.lookback ?? [];
     const back = h("div", { className: "card" }, sec("Look-back", "The last days, replayed through the same rules",
@@ -78,7 +78,7 @@
     const groups = [["owner", "Your rules", "From your corrections; Undo any"], ["learned", "Learned", "From Intake's repeated decisions, each checked by the AI reviewer"], ["module", "From other modules", "Items another module handles itself"], ["builtin", "Built in", null]];
     const rules = h("div", { className: "card" }, ...groups.map(([o, title, hint]) => {
       const rs = s.rules.filter((r) => r.origin === o);
-      return sec(title, hint, ...(rs.length ? rs.map((r) => row(covers(r.match), action(r.action), `${r.hits} matched`, o === "owner" || o === "learned" ? btn("Undo", () => run("intake_rule_undo", { id: r.id }, "Rule removed.")) : null))
+      return sec(title, hint, ...(rs.length ? rs.map((r) => row(covers(r.match, r.name), action(r.action), `${r.hits} matched`, o === "owner" || o === "learned" ? btn("Undo", () => run("intake_rule_undo", { id: r.id }, "Rule removed.")) : null))
         : [h("div", { className: "none", textContent: o === "owner" ? "None yet. Cancel a task Intake filed, or move it to a teammate, and Intake makes it a rule." : "None." })]));
     }));
     $("rows").replaceChildren(h("div", { className: "wrap" }, queue, rules, back));

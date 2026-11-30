@@ -23,26 +23,29 @@ export function createJudgment(store: Store) {
     store.enqueue("event", `event:jb:${batch}:${announce}`, { connection: "intake", resource: "queue", kind: "judgment", id: announce ? `jb:${batch}:${announce}` : `jb:${batch}`, data: { batch, items: n } }, at);
 
   return {
-    /** Cuts the conversations quiet for COALESCE_MS into batches and announces each. Returns the batch ids. */
+    /**
+     * Cuts what has waited COALESCE_MS since its conversation's first queued item into batches, and announces each. A
+     * conversation's items go together while they fit; a long one is split, never held back.
+     */
     cut(now: number): string[] {
       return store.tx(() => {
-        const convs = q("SELECT conv, MIN(at) AS first FROM pending WHERE state = 'queued' GROUP BY conv HAVING MAX(at) <= ? ORDER BY first").all(now - COALESCE_MS) as { conv: string }[];
+        const rows = q(`SELECT p.id, p.bytes FROM pending p JOIN (SELECT conv, MIN(at) AS first FROM pending WHERE state = 'queued' GROUP BY conv HAVING MIN(at) <= ?) c ON c.conv = p.conv
+          WHERE p.state = 'queued' ORDER BY c.first, p.conv, p.at`).all(now - COALESCE_MS) as { id: string; bytes: number }[];
         const out: string[] = [];
-        let cur: string[] = [], n = 0, bytes = 0;
+        let cur: string[] = [], bytes = 0;
         const flush = () => {
-          if (!n) return;
+          if (!cur.length) return;
           const id = randomUUID().slice(0, 18);
-          const marks = cur.map(() => "?").join(",");
-          q(`UPDATE pending SET state = 'offered', batch = ? WHERE state = 'queued' AND conv IN (${marks})`).run(id, ...cur);
+          const set = q("UPDATE pending SET state = 'offered', batch = ? WHERE id = ?");
+          for (const r of cur) set.run(id, r);
           q("INSERT INTO batches (id, at, announced, n) VALUES (?, ?, ?, 0)").run(id, now, now);
-          wake(id, n, 0, now);
+          wake(id, cur.length, 0, now);
           out.push(id);
-          cur = []; n = 0; bytes = 0;
+          cur = []; bytes = 0;
         };
-        for (const { conv } of convs) {
-          const s = q("SELECT COUNT(*) AS n, SUM(bytes) AS b FROM pending WHERE state = 'queued' AND conv = ?").get(conv) as { n: number; b: number };
-          if (n && (n + s.n > BATCH_ITEMS || bytes + s.b > BATCH_BYTES)) flush();
-          cur.push(conv); n += s.n; bytes += s.b;
+        for (const r of rows) {
+          if (cur.length && (cur.length >= BATCH_ITEMS || bytes + r.bytes > BATCH_BYTES)) flush();
+          cur.push(r.id); bytes += r.bytes;
         }
         flush();
         return out;

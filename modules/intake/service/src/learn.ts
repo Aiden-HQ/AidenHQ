@@ -7,6 +7,7 @@
 // - Owner corrections come from task facts, and only the owner's own (actor `account:…`): a cancel within 48 h of filing is a
 //   drop on the item's sender, a reassign to an agent a route to it. The page's "Never show me this" is an owner drop. Each
 //   is keyed by its source (idempotent), can be undone on the page, and removes any learned rule on the same key.
+import { fence } from "@aidenhq/sdk/fence";
 import type { Executor, ExecuteRequest, PlanRequest, PlanResult } from "./aidenhq-sdk/executor.ts";
 import type { Kernel } from "./effects.ts";
 import type { Match, Store } from "./store.ts";
@@ -23,7 +24,7 @@ export function matchOf(key: string): Match {
 /** The rule action an outcome becomes; an alert or a note is never learned. */
 const actionOf = (outcome: string) => (outcome === "nothing" ? "drop" : outcome === "owner" ? "route:owner" : outcome.startsWith("agent:") ? `route:${outcome.slice(6)}` : undefined);
 
-export type RuleArgs = { key: string; match: Match; action: string; evidence: { at: string; kind: string; from: string; text: string }[] };
+export type RuleArgs = { key: string; name?: string; match: Match; action: string; evidence: { at: string; kind: string; from: string; text: string }[] };
 
 /** The keys due a proposal now: LEARN_RUN identical decisions in a row, after the last dropped proposal, no owner rule, no open one. */
 export function dueProposals(store: Store, now: number): RuleArgs[] {
@@ -44,7 +45,8 @@ export function dueProposals(store: Store, now: number): RuleArgs[] {
       const e = JSON.parse(row.refs);
       return [{ at: String(e.at ?? ""), kind: String(e.kind), from: String(e.author_name ?? e.author ?? ""), text: String(e.text ?? "").slice(0, 200) }];
     });
-    out.push({ key, match: matchOf(key), action, evidence });
+    const name = key.split("|")[1] === "author" ? evidence.find((e) => e.from)?.from : undefined;
+    out.push({ key, ...(name ? { name } : {}), match: matchOf(key), action, evidence });
   }
   return out;
 }
@@ -63,10 +65,10 @@ export async function proposeLearned(kernel: Kernel, store: Store, now: number, 
 }
 
 /** Adds an owner rule (a correction or the page's "Never show me this"); a learned rule on the same key goes. */
-export function ownerRule(store: Store, r: { key: string; action: string; source: string }, now: number): number {
+export function ownerRule(store: Store, r: { key: string; action: string; source: string; name?: string | null }, now: number): number {
   return store.tx(() => {
     for (const x of store.db.prepare("SELECT id FROM rules WHERE origin = 'learned' AND key = ?").all(r.key) as { id: number }[]) store.dropRule(x.id);
-    return store.putRule({ origin: "owner", match: matchOf(r.key), action: r.action, key: r.key, source: r.source }, now);
+    return store.putRule({ origin: "owner", match: matchOf(r.key), action: r.action, key: r.key, name: r.name ?? null, source: r.source }, now);
   });
 }
 
@@ -91,7 +93,7 @@ export function ruleExecutor(store: Store, now: () => number): Executor {
           sentence: `Intake learned a rule: items ${who} are ${verb}, as its last ${LEARN_RUN} decisions on them were.`,
           changes: `New learned rule: ${a.action} for items ${who}. The owner can undo it on Intake's page.`,
           reads: "The recent items it would have matched are below, as data.",
-          details: a.evidence.map((e) => `- ${e.at} ${e.kind} from ${e.from}: ${e.text}`).join("\n").slice(0, 6000),
+          details: fence(a.evidence.map((e) => `- ${e.at} ${e.kind} from ${e.from}: ${e.text}`).join("\n").slice(0, 6000), "intake.rule evidence"),
         },
       };
     },
@@ -107,7 +109,7 @@ export function ruleExecutor(store: Store, now: () => number): Executor {
           store.db.prepare("UPDATE proposals SET state = 'dropped', after = ? WHERE key = ?").run(t, a.key);
           return { ok: false, text: "The owner has a rule for these items already; the learned rule is not activated." };
         }
-        store.putRule({ origin: "learned", match: a.match, action: a.action, key: a.key, source: `learned:${a.key}` }, t);
+        store.putRule({ origin: "learned", match: a.match, action: a.action, key: a.key, name: a.name ?? null, source: `learned:${a.key}` }, t);
         store.db.prepare("INSERT INTO proposals (key, state, record, after, at) VALUES (?, 'active', ?, 0, ?) ON CONFLICT (key) DO UPDATE SET state = 'active', at = excluded.at").run(a.key, rec.id, t);
         return { ok: true, text: `Learned rule active: ${a.action} for ${a.key}.` };
       });

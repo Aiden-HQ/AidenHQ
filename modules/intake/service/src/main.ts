@@ -37,12 +37,14 @@ store.tx(() => {
   store.keepRules("module", sources);
 });
 
-// Intake's own agent and whom it may hand items to (the kernel's directory). Routing in code needs the target's read tools on
-// the item's connection; the directory doesn't list tools, so until it does every route to an agent is judged instead.
+// Intake's own agent (the one holding ROLE) and whom it may hand items to (the kernel's directory). Routing in code needs the
+// target's read tools on the item's connection; the directory doesn't list tools, so until it does every route to an agent is
+// judged instead.
+const ROLE = "intake-judge";
 let team: { self?: string; delegates: Set<string>; reads: Record<string, string[]> } = { delegates: new Set(), reads: {} };
 async function loadTeam() {
-  const agents = (await kernel.call("GET", "/v1/agents")).agents as Record<string, { key?: string; module?: string; delegate_to?: string[]; connections?: string[] }>;
-  const self = Object.entries(agents).find(([, a]) => a.module === "intake");
+  const agents = (await kernel.call("GET", "/v1/agents")).agents as Record<string, { key?: string; roles?: string[]; delegate_to?: string[]; connections?: string[] }>;
+  const self = Object.entries(agents).find(([, a]) => (a.roles ?? []).includes(ROLE));
   team = { self: self?.[0], delegates: new Set(self?.[1].delegate_to ?? []), reads: Object.fromEntries(Object.values(agents).filter((a) => a.key && a.connections).map((a) => [a.key!, a.connections!])) };
 }
 const ctx = (): Ctx => ({ rules: store.rules(), marker: store.marker, canRoute: (agent, connection) => team.delegates.has(agent) && (team.reads[agent] ?? []).includes(connection) });
@@ -50,8 +52,7 @@ const ctx = (): Ctx => ({ rules: store.rules(), marker: store.marker, canRoute: 
 async function holder(): Promise<string> {
   const had = store.get("holder");
   if (had) return had;
-  if (!team.self) throw new Error("Intake's agent isn't in the kernel's directory yet");
-  const t = await kernel.call("POST", "/v1/tasks", { title: "Intake: learned rules", description: "Holds Intake's learned-rule proposals. Each is checked by the AI reviewer before it applies; the owner sees and can undo every rule on Intake's page. It is filed quiet on purpose and wakes nobody.", agent: team.self, source: "intake:rules", quiet: true });
+  const t = await kernel.call("POST", "/v1/tasks", { title: "Intake: learned rules", description: "Holds Intake's learned-rule proposals. Each is checked by the AI reviewer before it applies; the owner sees and can undo every rule on Intake's page. It is filed quiet on purpose and wakes nobody.", role: ROLE, source: "intake:rules", quiet: true });
   store.set("holder", String(t.id));
   return String(t.id);
 }
@@ -63,15 +64,33 @@ async function judgeReader(): Promise<{ after?: number; paused?: boolean }> {
   return { after: r?.after, paused: r?.paused };
 }
 
+/**
+ * The open tasks the agent filed before (today's markers: gmail:, slack:, telegram:, whatsapp:) become the conversations'
+ * open tasks, so they carry over: a later message is noted on them, a removed label closes them. Read at every start.
+ */
+async function rebuildMarkers() {
+  for (const family of ["gmail:", "slack:", "telegram:", "whatsapp:"]) {
+    const { tasks } = (await kernel.call("GET", `/v1/tasks?source=${encodeURIComponent(family)}`)) as { tasks: { id: string; source: string }[] };
+    store.tx(() => {
+      for (const t of tasks) {
+        const convs = [t.source.replace(/^gmail:label:/, "gmail:"), ...(t.source.startsWith("slack:pin:") ? [t.source.replace(/^slack:pin:/, "slack:")] : [])];
+        for (const conv of new Set(convs)) if (!store.marker(conv)?.open) store.putMarker({ conv, task: t.id }, now());
+      }
+    });
+  }
+}
+
 const status = () => ({ ...judgment.status(now()), lookback: lookbackRuns(store), rules: store.rules().length, today: store.counts(new Date().toISOString().slice(0, 10)) });
 const reader = createReader({ kernel, store, ctx, now, log });
 const kick = async () => { await drain(kernel, store, { now, log, logged: judgment.logged }); };
 
 void (async () => {
-  let last = 0;
+  let last = 0, rebuilt = false;
   for (;;) {
     try {
       if (!team.self) await loadTeam().catch((e) => log("directory not read yet", { err: String(e.message).slice(0, 200) }));
+      // Before the first page where it can: a failure here never holds the log back.
+      if (!rebuilt) rebuilt = await rebuildMarkers().then(() => true, (e) => (log("open tasks not read yet; retried", { err: String(e.message).slice(0, 200) }), false));
       await reader.tick();
       judgment.cut(now());
       await kick();

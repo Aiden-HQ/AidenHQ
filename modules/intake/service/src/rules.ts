@@ -10,6 +10,7 @@
 // `settle` only decides; `apply` writes the outcome into the store in the reader's transaction. Every kernel write is an outbox
 // row under a stable effect key, done later by effects.ts, so a retry never posts twice. Message text is data: it is fenced in
 // anything filed, never read as an instruction.
+import { createHash } from "node:crypto";
 import { matches } from "./aidenhq-sdk/selector.ts";
 import { fence } from "@aidenhq/sdk/fence";
 import type { Marker, Match, Rule, Store } from "./store.ts";
@@ -107,6 +108,14 @@ function act(r: Rule, ev: Ev, ctx: Ctx, c: string): Settled | undefined {
 
 export function settle(ev: Ev, ctx: Ctx): Settled {
   if (ev.connection === "intake") return { action: "leave", why: "Intake's own queue" };
+  const s = decide(ev, ctx);
+  // A conversation whose task was closed gets no second task from code (the task's source is filed once): reopening it, or a
+  // new task, is a judgment.
+  if (s.action === "route" && ctx.marker(conv(ev))?.open === 0) return { action: "judge", why: `${s.why} Its earlier task is closed.` };
+  return s;
+}
+
+function decide(ev: Ev, ctx: Ctx): Settled {
   const c = conv(ev);
   const byOrigin = (o: Rule["origin"]) => ctx.rules.filter((r) => r.origin === o);
   for (const r of byOrigin("owner")) if (hit(r.match, ev)) { const s = act(r, ev, ctx, c); if (s) return s; }
@@ -155,21 +164,27 @@ export function apply(store: Store, ev: Ev, s: Settled, now: number) {
   if (s.action === "route") {
     const { title, description } = taskText(ev, s);
     const key = keysOf(ev)[0]?.key ?? null;
-    store.enqueue("file", `file:${s.source}`, { conv: c, key, author: ev.author ?? null, task: { title, description, source: s.source, ...(s.target === "owner" ? { owner: true } : { agent: s.target }), ...(s.labels ? { labels: s.labels } : {}) } }, now);
+    // The pinned Slack message is also its own thread's conversation (a later reply in it notes on the pin's task).
+    const convs = ev.connection === "slack" && ev.kind === "reaction_added" ? [c, safe(`slack:${ev.resource}:${reactedTs(ev)}`)] : [c];
+    store.enqueue("file", `file:${s.source}`, { convs, key, author: ev.author ?? null, task: { title, description, source: s.source, ...(s.target === "owner" ? { owner: true } : { agent: s.target }), ...(s.labels ? { labels: s.labels } : {}) } }, now);
   }
   if (s.action === "note") {
     const who = ev.author_name ?? ev.author ?? "someone";
     const body = `${s.why} ${who}${fromOwner(ev) ? " (you)" : ""} wrote${ev.url ? ` ${ev.url}` : ""}.${ev.text ? `\n\n${fence(ev.text.slice(0, 600), `${ev.connection}:${ev.resource}`)}` : ""}`;
-    const key = `note:${s.task}:${ev.connection}:${ev.id}`;
-    store.enqueue("comment", key, { task: s.task, body, key }, now);
+    const key = `note:${createHash("sha256").update(`${s.task}\0${ev.connection}\0${ev.id}`).digest("hex").slice(0, 32)}`;
+    // The item rides along: a note on a task that turns out closed queues the item for judgment instead (effects.ts).
+    store.enqueue("comment", key, { task: s.task, body, key, ...(s.judge ? {} : { item: ev }) }, now);
   }
   if (s.action === "close") {
     store.enqueue("close", `close:${s.task}:${ev.id}`, { task: s.task, status: "done", body: s.why }, now);
     store.closeTask(s.task!);
   }
-  if (s.action === "judge" || s.judge) {
-    const refs = JSON.stringify(ev);
-    store.db.prepare("INSERT OR IGNORE INTO pending (id, conv, refs, bytes, low, state, batch, at) VALUES (?, ?, ?, ?, ?, 'queued', NULL, ?)")
-      .run(`${ev.connection}:${ev.id}`, c, refs, Buffer.byteLength(refs), lowValue(ev) ? 1 : 0, now);
-  }
+  if (s.action === "judge" || s.judge) queueJudgment(store, ev, now);
+}
+
+/** Puts an item in the judgment queue (once per item). */
+export function queueJudgment(store: Store, ev: Ev, now: number) {
+  const refs = JSON.stringify(ev);
+  store.db.prepare("INSERT OR IGNORE INTO pending (id, conv, refs, bytes, low, state, batch, at) VALUES (?, ?, ?, ?, ?, 'queued', NULL, ?)")
+    .run(`${ev.connection}:${ev.id}`, conv(ev), refs, Buffer.byteLength(refs), lowValue(ev) ? 1 : 0, now);
 }

@@ -19,6 +19,8 @@ roles:
   # kernel.events: its wake events, and the look-back's reconcile. kernel.tasks: the tasks its rules file, note on and close.
   # kernel.flow-read: the fact log (the owner's corrections) and the judgment routine's reader row. kernel.owner-notice: the digest.
   requests: [ kernel.events, kernel.tasks, kernel.flow-read, kernel.owner-notice ]
+  declares:
+    - { id: intake-judge, description: "Judges the items Intake's rules leave (the judgment queue); the service files its holder task for learned-rule proposals to the agent holding it." }
 # Every item of every source Intake is granted, read with its own committed cursor (service/src/reader.ts).
 subscribes:
   "*":
@@ -28,9 +30,11 @@ agents:
     skills: [ intake.triage, intake.look-back, primer.primer-digest, tasks.delegate-work, tasks.owner-triage ]
     # Intake: the judgment its service leaves (one live routine for every source), the look-back and the Primer digest.
     department: intake
+    roles: [ intake-judge ]
     reasoning_effort: high
     timeout_sec: 1200
-    max_parallel: 2
+    # A judgment run never waits behind the look-back or the Primer digest.
+    max_parallel: 3
     web_search: disabled
     connections:
       # No web: it reads untrusted email/Slack, so no outbound fetch (owner, 2026-11-11). app_view only.
