@@ -1,4 +1,5 @@
-// The board's one model picker: a button showing the model, a searchable list under it (SearchPicker). The list is OpenRouter's
+// The board's one model picker: a button showing the model (its name, its id under it), a searchable list under it (SearchPicker): the
+// name leads each row, the id follows it, and the suggested model carries a "Suggested" tag. The list is OpenRouter's
 // catalog (useModelCatalog), grouped Recommended / Latest aliases / by provider, newest first, with older versions of a model behind
 // a toggle (model-catalog.ts `listing`). Only a listed id can be picked. With no catalog (loading, or it failed) it offers the
 // recommended models alone.
@@ -7,13 +8,15 @@ import { contextText, listing, priceText, shortId, type Accepts, type CatalogMod
 import { SearchPicker } from "./SearchPicker";
 import { catalogProvider } from "../useModelCatalog";
 
-export function ModelPicker({ value, onChange, catalog, recommended, accepts, label, none, own, disabled, onOpen }: {
+export function ModelPicker({ value, onChange, catalog, recommended, suggested, accepts, label, none, own, disabled, onOpen }: {
   value: string;
   onChange: (id: string) => void;
   /** null while it loads, [] when it couldn't be read. */
   catalog: CatalogModel[] | null;
   /** The short list (the engine's, or the agents' own), shown first. */
   recommended: readonly string[];
+  /** The models marked "Suggested" (the provider's pick for this role). */
+  suggested?: readonly string[];
   /** What the engine can run (its module's `accepts`). */
   accepts?: Accepts;
   /** The engine takes only its own models (a native Claude or Codex): the recommended list is all there is, the catalog is not offered. */
@@ -28,32 +31,35 @@ export function ModelPicker({ value, onChange, catalog, recommended, accepts, la
   const [query, setQuery] = useState("");
   const [older, setOlder] = useState(false);
   const list = useMemo(() => listing({ catalog: own ? [] : catalog ?? [], recommended, accepts, query, showOlder: older, current: value || undefined, provider: catalogProvider() }), [catalog, own, recommended, accepts, query, older, value]);
-  const sections = useMemo(() => [...(none && !query ? [{ title: "", items: [{ id: "", node: <span className="ui-mp-id">{none}</span> }] }] : []), ...list.sections.map((s) => ({
+  const sections = useMemo(() => [...(none && !query ? [{ title: "", items: [{ id: "", node: <span className="ui-mp-title">{none}</span> }] }] : []), ...list.sections.map((s) => ({
     title: s.title,
     items: s.rows.map((r) => {
       const m = r.model;
+      const name = m ? m.name.replace(/^[^:]+:\s*/, "") : shortId(r.id);
       return {
         id: r.id,
         title: m ? `${m.name}${m.reasoning ? " · reasoning" : ""}${m.tools ? " · tools" : ""}` : undefined,
         node: (
           <>
-            <span className="ui-mp-id">{shortId(r.id)}</span>
-            {m && <span className="ui-mp-name">{m.name.replace(/^[^:]+:\s*/, "")}</span>}
+            <span className="ui-mp-title">{name}</span>
+            {suggested?.some((x) => shortId(x) === shortId(r.id)) && <span className="ui-mp-sug">Suggested</span>}
+            {m && <span className="ui-mp-id">{shortId(r.id)}</span>}
             {m && <span className="ui-mp-meta">{m.context ? `${contextText(m.context)} · ` : ""}{priceText(m)}</span>}
           </>
         ),
       };
     }),
-  }))], [list, none, query]);
+  }))], [list, none, query, suggested]);
   const count = list.sections.reduce((n, s) => n + s.rows.length, 0);
   const unavailable = !own && catalog !== null && !catalog.length;
   const shown = value ? shortId(value) : none ?? "Choose a model";
+  const known = value ? catalog?.find((m) => m.id === value) : undefined;
   return (
     <SearchPicker
       label={label}
       triggerLabel={`${label}: ${shown}`}
       value={value}
-      display={<span className={value ? "" : "ui-mp-none"} title={shown}>{shown}</span>}
+      display={known ? <span className="ui-mp-sel" title={shown}><b>{known.name.replace(/^[^:]+:\s*/, "")}</b><small>{shown}</small></span> : <span className={value ? "" : "ui-mp-none"} title={shown}>{shown}</span>}
       sections={sections}
       query={query}
       onQuery={setQuery}

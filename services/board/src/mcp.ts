@@ -535,11 +535,11 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "finish_onboarding",
-      "Finish the owner's onboarding, as the board's last step does: Home stops showing it. Call it once the owner has a teammate set up and chose where the team reaches them (change_settings `notify_transports`, then notify_test).",
+      "Finish the owner's onboarding: Home stops showing its Get started card. Call it once the owner has a teammate set up and chose where the team reaches them (change_settings `notify_transports`, then notify_test).",
       {},
       { ok: z.boolean() },
       "write",
-      async () => out("Onboarding finished.", (await d.accountRoute("POST", "/api/welcome/finish", {}, req)) as { ok: boolean }),
+      async () => out("Onboarding finished.", (await d.accountRoute("POST", "/api/get-started", { action: "dismiss" }, req)) as { ok: boolean }),
     );
 
     tool(

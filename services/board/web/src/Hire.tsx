@@ -1,5 +1,6 @@
 // Hiring (#/team/hire): every teammate the catalog lists, official modules and every installed marketplace's (third-party
-// listings included), filtered by what is available, on the team, per marketplace and by area. Hire sets one up in the
+// listings included), in two groups (On your team, with each one's state and Open or Connect; Available to add, with Add),
+// filtered per marketplace and by area. Nobody on the team is left out. Add sets one up in the
 // detail pane (TeammateSetup, with its name step). "Describe who you need" hands the description to the agent holding the
 // architect role, renders its answer form, and takes the short path (install, or extend a teammate) or hands off to its chat.
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -7,11 +8,10 @@ import { AnswerForm } from "./AnswerForm";
 import { SignInRequired, api } from "./api";
 import { Markdown } from "./markdown";
 import { openQuestions } from "./questions";
-import { RowFace, TeammateSetup, quoted } from "./TeammateSetup";
-import { TrialResult } from "./Welcome";
+import { RowFace, TeammateSetup, TrialResult, quoted } from "./TeammateSetup";
 import { Bone } from "./Skeleton";
 import type { ChatDetail, HireRow, TeammatesList, TrialView } from "./types";
-import { Button, DetailPane, Disclosure, EmptyState, Face, Input, LinkButton, Page, PageHeader, Segmented, Stepper, Tag, faceProps } from "./ui";
+import { Button, DetailPane, Disclosure, EmptyState, Face, Input, LinkButton, Page, PageHeader, Segmented, StatusDot, Stepper, Tag, faceProps } from "./ui";
 import "./hire.css";
 
 /** The marketplace's display name: "AidenHQ" for the official one. */
@@ -36,22 +36,25 @@ export function Hire({ setup, install, chat, owner, onSignIn }: { setup?: string
   return <Browse data={data} setup={setup} install={install} owner={owner} onDescribe={() => setDescribing(true)} reload={load} onSignIn={onSignIn} />;
 }
 
-type Show = "available" | "team" | `m:${string}`;
+type Show = "all" | `m:${string}`;
 
 function Browse({ data, setup, install, owner, onDescribe, reload, onSignIn }: { data: TeammatesList; setup?: string; install?: string; owner: boolean; onDescribe: () => void; reload: () => void; onSignIn: () => void }) {
   const rows = data.rows;
   const [q, setQ] = useState("");
-  const [show, setShow] = useState<Show>("available");
+  const [show, setShow] = useState<Show>("all");
   const [area, setArea] = useState("all");
   // The pane's teammate: ?setup=<ref> or ?install=<id> opens it; Hire on a card too.
   const [open, setOpen] = useState<string | null>(() => rows.find((r) => r.ref === setup || (install && r.id === install))?.ref ?? null);
   const markets = [...new Set(rows.map((r) => r.marketplace))].sort((a, b) => Number(b === "aidenhq") - Number(a === "aidenhq") || a.localeCompare(b));
   const areas = [...new Set(rows.map((r) => r.department))].sort();
-  const onTeam = rows.filter((r) => r.onTeam).length;
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase();
-    return rows.filter((r) => (show === "team" ? r.onTeam : !r.onTeam && (show === "available" || `m:${r.marketplace}` === show)) && (area === "all" || r.department === area) && (!t || words(r).includes(t)));
+    return rows.filter((r) => (show === "all" || `m:${r.marketplace}` === show) && (area === "all" || r.department === area) && (!t || words(r).includes(t)));
   }, [rows, q, show, area]);
+  const groups = [
+    { id: "team", title: "On your team", rows: shown.filter((r) => r.onTeam) },
+    { id: "available", title: "Available to add", rows: shown.filter((r) => !r.onTeam) },
+  ].filter((g) => g.rows.length);
   const row = rows.find((r) => r.ref === open);
   // Where the pane sits above the grid, bring it into view.
   const body = useRef<HTMLDivElement>(null);
@@ -62,7 +65,7 @@ function Browse({ data, setup, install, owner, onDescribe, reload, onSignIn }: {
     <Page className="hire" label="Hire a teammate">
       <PageHeader
         title="Hire a teammate"
-        sub="Each teammate does one job well. Showing who you can add; your current team is under “On your team”."
+        sub="Each teammate does one job well. Your team first, then everyone you can add."
         actions={<a className="hire-link" href="#/team/modules">Browse raw modules <span aria-hidden>→</span></a>}
       />
       <DescribeBand builder={data.builder} builderRow={builderRow} onDescribe={onDescribe} onHire={(r) => setOpen(r.ref)} />
@@ -73,7 +76,7 @@ function Browse({ data, setup, install, owner, onDescribe, reload, onSignIn }: {
         </label>
         <span className="hire-filter">
           <span className="hire-filter-label">Show</span>
-          <Segmented<Show> label="Show" value={show} onChange={setShow} options={[["available", "Available"], ["team", `On your team (${onTeam})`], ...markets.map((m) => [`m:${m}`, market(m)] as const)]} />
+          <Segmented<Show> label="Show" value={show} onChange={setShow} options={[["all", "All"], ...markets.map((m) => [`m:${m}`, market(m)] as const)]} />
         </span>
         {areas.length > 1 && (
           <span className="hire-filter">
@@ -83,45 +86,52 @@ function Browse({ data, setup, install, owner, onDescribe, reload, onSignIn }: {
         )}
       </div>
       <div ref={body} className={`hire-body${row ? " paned" : ""}`}>
-        {shown.length ? (
-          <div className="hire-grid">
-            {shown.map((r, i) => (
-              <article key={r.ref} className={`hire-card ui-card lift enter${r.ref === open ? " on" : ""}`} style={{ "--i": Math.min(i, 12) } as CSSProperties}>
-                <div className="hire-card-head">
-                  <RowFace row={r} size={48} />
-                  <div className="hire-card-who">
-                    <h3><b>{r.name}</b> · {r.job}</h3>
-                    <span className="hire-card-market">{market(r.marketplace)} marketplace{r.department ? ` · ${r.department}` : ""}</span>
-                  </div>
+        {groups.length ? (
+          <div className="hire-groups">
+            {groups.map((g, gi) => (
+              <section key={g.id} className="hire-group" aria-label={g.title}>
+                <h2 className="hire-group-title">{g.title} <span className="hire-group-count">{g.rows.length}</span></h2>
+                <div className="hire-grid">
+                  {g.rows.map((r, i) => (
+                    <article key={r.ref} className={`hire-card ui-card lift enter${r.ref === open ? " on" : ""}`} style={{ "--i": Math.min(i + gi * 4, 12) } as CSSProperties}>
+                      <div className="hire-card-head">
+                        <RowFace row={r} size={48} />
+                        <div className="hire-card-who">
+                          <h3><b>{r.name}</b> · {r.job}</h3>
+                          <span className="hire-card-market">{market(r.marketplace)} marketplace{r.department ? ` · ${r.department}` : ""}</span>
+                        </div>
+                      </div>
+                      <p className="hire-card-desc">{r.description}</p>
+                      <Disclosure summary="Advanced">
+                        <dl className="hire-adv">
+                          <dt>Module</dt>
+                          <dd><code>{r.id}</code></dd>
+                          {r.requires.length > 0 && (<><dt>Turns on</dt><dd>{r.requires.join(", ")}</dd></>)}
+                          {r.connections.length > 0 && (<><dt>Connects</dt><dd>{r.connections.join(", ")}</dd></>)}
+                          {r.browse && (<><dt>Source</dt><dd>Listed by {market(r.marketplace)}; reviewed when installed</dd></>)}
+                        </dl>
+                      </Disclosure>
+                      <div className="hire-card-foot">
+                        {r.onTeam ? <StatusDot tone={r.connections.length || r.pending ? "needs" : "ok"}>{r.connections.length ? "Needs a connection" : r.pending ? "Setup unfinished" : "Ready"}</StatusDot> : <Tag>Not added</Tag>}
+                        {r.onTeam ? (
+                          r.connections.length || r.pending ? <Button size="sm" className="press" onClick={() => setOpen(r.ref)}>{r.connections.length ? "Connect" : "Finish setup"}</Button> : <LinkButton size="sm" href={`#/team/${r.key}`}>Open</LinkButton>
+                        ) : (
+                          <Button size="sm" className="press" onClick={() => setOpen(r.ref)}>Add</Button>
+                        )}
+                      </div>
+                    </article>
+                  ))}
                 </div>
-                <p className="hire-card-desc">{r.description}</p>
-                <Disclosure summary="Advanced">
-                  <dl className="hire-adv">
-                    <dt>Module</dt>
-                    <dd><code>{r.id}</code></dd>
-                    {r.requires.length > 0 && (<><dt>Turns on</dt><dd>{r.requires.join(", ")}</dd></>)}
-                    {r.connections.length > 0 && (<><dt>Connects</dt><dd>{r.connections.join(", ")}</dd></>)}
-                    {r.browse && (<><dt>Source</dt><dd>Listed by {market(r.marketplace)}; reviewed when installed</dd></>)}
-                  </dl>
-                </Disclosure>
-                <div className="hire-card-foot">
-                  <Tag tone={r.onTeam ? "ok" : "neutral"}>{r.onTeam ? "On your team" : "Not hired"}</Tag>
-                  {r.onTeam ? (
-                    <LinkButton size="sm" href={`#/team/${r.key}`}>Talk to {r.name}</LinkButton>
-                  ) : (
-                    <Button variant="primary" size="sm" className="press" onClick={() => setOpen(r.ref)}>Hire</Button>
-                  )}
-                </div>
-              </article>
+              </section>
             ))}
           </div>
         ) : (
-          <EmptyState action={show === "available" && !thirdParty ? <LinkButton size="sm" href="#/team/modules">Add a marketplace</LinkButton> : <Button size="sm" onClick={onDescribe}>Describe who you need instead</Button>}>
-            {q ? `Nothing matches “${q}”.` : show === "team" ? "Nobody from here is on your team yet." : !thirdParty ? "Everyone in the official marketplace is on your team. Add a marketplace to see more." : "Nobody here matches."}
+          <EmptyState action={!thirdParty ? <LinkButton size="sm" href="#/team/modules">Add a marketplace</LinkButton> : <Button size="sm" onClick={onDescribe}>Describe who you need instead</Button>}>
+            {q ? `Nothing matches “${q}”.` : "Nobody here matches."}
           </EmptyState>
         )}
         {row && (
-          <DetailPane open title={`Hire ${row.name}`} onClose={() => (setOpen(null), location.hash.includes("?") && location.replace("#/team/hire"))}>
+          <DetailPane open title={row.onTeam ? `Set up ${row.name}` : `Add ${row.name}`} onClose={() => (setOpen(null), location.hash.includes("?") && location.replace("#/team/hire"))}>
             <HirePane key={row.ref} row={row} owner={owner} onSignIn={onSignIn} onHired={reload} />
           </DetailPane>
         )}
@@ -156,7 +166,7 @@ function HirePane({ row, owner, onSignIn, onHired }: { row: HireRow; owner: bool
             {row.requires.length ? `Turns on ${row.requires.join(", ")} with it. ` : ""}
             {row.connections.length ? "You connect what it needs next; read-only until you say otherwise." : "Nothing to connect."}
           </p>
-          <Button variant="primary" className="press" onClick={() => setGo(true)}>{row.onTeam ? `Set up ${row.name}` : `Hire ${row.name}`}</Button>
+          <Button variant="primary" className="press" onClick={() => setGo(true)}>{row.onTeam ? `Set up ${row.name}` : `Add ${row.name}`}</Button>
         </>
       ) : (
         <TeammateSetup row={row} nameStep onDone={(r) => (setTrial(r.trial), onHired())} onSignIn={onSignIn} />

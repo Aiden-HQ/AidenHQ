@@ -2,7 +2,6 @@ import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { WelcomeGate } from "./Welcome";
 import { preloadBoot } from "./queries";
 import { bootedBuild, watchBuild } from "./build-check";
 // Tokens, then the components, then the older page styles (which may refine a component in place).
@@ -48,11 +47,9 @@ function Root() {
     return () => window.removeEventListener("hashchange", changed);
   }, []);
   return (
-    <WelcomeGate>
-      <ErrorBoundary resetKey={route}>
-        <App updateIn={update} />
-      </ErrorBoundary>
-    </WelcomeGate>
+    <ErrorBoundary resetKey={route}>
+      <App updateIn={update} />
+    </ErrorBoundary>
   );
 }
 

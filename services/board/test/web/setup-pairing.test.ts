@@ -39,7 +39,6 @@ const render = async (restartFor: number | undefined, fail: (e: unknown) => void
   await act(async () => root!.render(strict ? createElement(StrictMode, null, child) : child));
   return el;
 };
-const button = (el: HTMLElement) => el.querySelector<HTMLButtonElement>("button")!;
 const answer = (status: number, body: unknown) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
 const WINDOW = 5 * 60_000;
 
@@ -56,7 +55,6 @@ describe("the Pair step while the bot restarts", () => {
     vi.useFakeTimers();
     const fail = vi.fn();
     const el = await render(WINDOW, fail);
-    await act(async () => button(el).click());
     await act(async () => void (await advance(0)));
     expect(el.textContent).toContain("Restarting the bot…");
     expect(el.textContent).toContain("The bot is restarting with the token you saved. This can take a minute.");
@@ -78,7 +76,6 @@ describe("the Pair step while the bot restarts", () => {
     }));
     const fail = vi.fn();
     const el = await render(WINDOW, fail);
-    await act(async () => button(el).click());
     await act(async () => void (await advance(0)));
     expect(el.textContent).toContain("Restarting the bot…");
     await act(async () => void (await advance(2500)));
@@ -97,7 +94,6 @@ describe("the Pair step while the bot restarts", () => {
     stubGlobal("fetch", vi.fn(async () => answer(409, { error: "Save the bot token first." })));
     const fail = vi.fn();
     const el = await render(undefined, fail);
-    await act(async () => button(el).click());
     expect(fail).toHaveBeenCalledWith(expect.objectContaining({ status: 409, message: "Save the bot token first." }));
     expect(el.textContent).not.toContain("Restarting the bot…");
   });
@@ -107,13 +103,12 @@ describe("the Pair step while the bot restarts", () => {
     stubGlobal("fetch", vi.fn(async () => answer(409, { error: "Save the bot token first." })));
     const fail = vi.fn();
     const el = await render(2500, fail);
-    await act(async () => button(el).click());
     await act(async () => void (await advance(3000)));
     expect(fail).toHaveBeenCalledWith(expect.objectContaining({ status: 409 }));
     expect(el.textContent).not.toContain("Restarting the bot…");
   });
 
-  it("does not mint twice when the button is double-clicked", async () => {
+  it("mints the code as the step opens, once, with no button to press", async () => {
     let posts = 0;
     stubGlobal("fetch", vi.fn(async (_path: string, init?: RequestInit) => {
       if (init?.method !== "POST") return answer(200, { paired: false });
@@ -122,10 +117,6 @@ describe("the Pair step while the bot restarts", () => {
       return answer(200, { code: "ABCD-1234", minted_at: Date.now() });
     }));
     const el = await render(undefined, () => {});
-    await act(async () => {
-      button(el).click();
-      button(el).click();
-    });
     await act(async () => void (await new Promise((r) => setTimeout(r, 50))));
     expect(posts).toBe(1);
   });
@@ -134,7 +125,6 @@ describe("the Pair step while the bot restarts", () => {
     stubGlobal("fetch", vi.fn(async () => answer(502, { error: "the bot is broken" })));
     const fail = vi.fn();
     const el = await render(WINDOW, fail);
-    await act(async () => button(el).click());
     expect(fail).toHaveBeenCalledWith(expect.objectContaining({ status: 502, message: "the bot is broken" }));
     expect(el.textContent).not.toContain("Restarting the bot…");
   });
@@ -149,8 +139,7 @@ describe("the Pair step while the bot restarts", () => {
       }));
       const fail = vi.fn();
       const el = await render(WINDOW, fail);
-      await act(async () => button(el).click());
-      expect(fail).toHaveBeenCalledWith(expect.objectContaining({ status }));
+        expect(fail).toHaveBeenCalledWith(expect.objectContaining({ status }));
       expect(el.textContent).not.toContain("Restarting the bot…");
       expect(calls).toEqual(["POST"]);
       act(() => root!.unmount());
@@ -163,7 +152,6 @@ describe("the Pair step while the bot restarts", () => {
     stubGlobal("fetch", vi.fn(async () => answer(200, { code: "ABCD-1234", minted_at: Date.now() })));
     const fail = vi.fn();
     const el = await render(undefined, fail, true);
-    await act(async () => button(el).click());
     await act(async () => void (await advance(0)));
     expect(el.textContent).toContain("ABCD-1234");
     expect(fail).not.toHaveBeenCalled();
@@ -177,7 +165,6 @@ describe("the Pair step while the bot restarts", () => {
       return answer(409, { error: "Save the bot token first." });
     }));
     const el = await render(WINDOW, () => {});
-    await act(async () => button(el).click());
     await act(async () => void (await advance(0)));
     expect(posts).toEqual(["POST"]);
     act(() => root!.unmount());

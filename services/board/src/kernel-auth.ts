@@ -221,6 +221,8 @@ export function createKernelAuth(o: KernelAuthOptions) {
     // write whose connection dropped mid-request may already have applied, so it says the outcome is unknown instead of inviting
     // a duplicate retry. A timeout is its own answer and stays one.
     call: <T = unknown>(op: string, who: AccountSession, body: Record<string, unknown> = {}) => answered(post<T>(`/v1/accounts/${op}`, { ...body, token: who.token }), !READ_OPS.has(op)),
+    /** Whether a model is connected (the board's key alone: no admin session needed). */
+    modelReady: () => answered(post<{ ready: boolean; model_state: "ready" | "quota" | "auth"; provider?: string }>("/v1/accounts/model_ready", {})),
     /** Every account's id, name, email and whether it is the owner's (labels; no session needed). */
     names: () => post<{ accounts: { id: string; name: string; email: string; owner: boolean }[] }>("/v1/accounts/names", {}).then((j) => j.accounts),
     /** An MCP client's bearer, checked by the kernel for this resource: the account behind it, or null (expired, revoked, another audience, no longer a ready admin). */

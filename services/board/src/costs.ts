@@ -90,8 +90,9 @@ export function modelCatalogCached(gateway: { url: string; token: string } | und
 export const modelCatalogProvider = () => catalogCache?.provider;
 
 /** OpenRouter's text models, waiting for a read (the model picker's route needs the list before it can draw). null when it can't be read. */
-export async function modelCatalog(gateway: { url: string; token: string } | undefined): Promise<CatalogModel[] | null> {
+export async function modelCatalog(gateway: { url: string; token: string } | undefined, provider?: string): Promise<CatalogModel[] | null> {
   if (!gateway) return null;
-  if (catalogCache && Date.now() - catalogCache.at < CATALOG_TTL_MS) return catalogCache.models;
+  // A list read for another provider is not this one's: read again.
+  if (catalogCache && Date.now() - catalogCache.at < CATALOG_TTL_MS && (!provider || !catalogCache.provider || catalogCache.provider === provider)) return catalogCache.models;
   return catalogPending ?? readCatalog(gateway);
 }

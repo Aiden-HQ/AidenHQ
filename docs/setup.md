@@ -291,7 +291,7 @@ read -rs V && printf '%s' "$V" > ~/.config/aidenhq/<name> && chmod 600 ~/.config
 
 ### Telegram (approvals, pages, and account recovery)
 
-On the board, open **Aiden on your phone** (`#/setup/channel-telegram`, also the welcome wizard's reach step) and follow it:
+On the board, open **Aiden on your phone** (`#/setup/channel-telegram`, also Get started's reach step on Home) and follow it:
 
 1. [human] In Telegram, message **@BotFather**, send `/newbot`, choose a name and a username ending in `bot`, and copy the
    token it replies with.
@@ -426,7 +426,7 @@ Day-to-day use: [docs/USAGE.md](USAGE.md). Operations, backups and logs:
 ## Manage AidenHQ from your Claude
 
 The board serves an MCP at `https://<board>/mcp`, so your own Claude (or Codex) can read the fleet, ask Aiden, change
-settings and decide approval cards as you. The welcome wizard ends with these commands for your board, with copy buttons.
+settings and decide approval cards as you. Settings › General › Connect your Claude shows these commands for your board, with copy buttons.
 Add it once:
 
 1. Add the server: `claude mcp add -s user --transport http aidenhq https://<board>/mcp` (inside a session: `! claude mcp add ...`).

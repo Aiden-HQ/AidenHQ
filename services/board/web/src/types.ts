@@ -990,8 +990,6 @@ export type Home = {
   since: { groups: { teammate: FaceRef; latest: SinceItem; count: number }[]; items: SinceItem[]; total: number } | null;
   world: WorldBlock;
   team: TeamNews[];
-  /** Day one (the owner only): his next queued teammate and more the team can do (services/board/src/teammates.ts homeStart). */
-  start?: HomeStart;
 };
 
 // ------------------------------------------------------------ hiring and onboarding (services/board/src/teammates.ts)
@@ -1003,6 +1001,8 @@ export interface HireRow {
   /** `<id>:<key>`. */
   ref: string;
   marketplace: string; browse: boolean; onTeam: boolean;
+  /** Its start was asked for while no model was connected: setup is still to finish. */
+  pending: boolean;
   /** A browse row's face is only ever a checked kit spec, never a file. */
   face: RosterFace;
   requires: string[];
@@ -1014,9 +1014,17 @@ export interface TeammatesList { rows: HireRow[]; first: string | null; builder:
 export interface TrialView { state: "none" | "running" | "done" | "failed"; found: { identifier: string; title: string; labels: string[] }[] }
 /** POST /api/teammates/<ref>/start {trial?}: routine keys resumed and trial routines run. */
 export interface TeammateStart { resumed: string[]; trials: string[] }
-/** GET|PUT /api/teammates/queue: teammate refs, at most 20 each. */
-export interface TeammateQueue { first?: string; next: string[]; later: string[] }
-export type HomeStart = { nextUp: HireRow | null; more: Pick<HireRow, "key" | "name" | "job" | "face">[] };
+/** GET /api/get-started (src/get-started.ts): Home's Get started card and tips, derived by the server; its teammate row is the hiring list's. */
+type GetStartedServer = import("../../src/get-started").GetStarted;
+export type GetStartedView = Omit<GetStartedServer, "teammate"> & { teammate: null | (Omit<NonNullable<GetStartedServer["teammate"]>, "row"> & { row: HireRow }) };
+export type GetStartedStep = GetStartedView["steps"][number]["id"];
+/** POST /api/get-started: the owner's choices on Home, the only state kept. */
+export type GetStartedAct =
+  | { action: "skip"; step: Exclude<GetStartedStep, "model">; skipped?: boolean }
+  | { action: "dismiss" }
+  | { action: "start"; ref: string }
+  | { action: "tip"; id: string }
+  | { action: "tips"; hidden: boolean };
 /** One device the owner gets push notifications on (GET /api/push). */
 export interface PushDevice { id: string; label: string; created: string; last_ok: string | null }
 /** POST /api/notify/test {transport}: the transport's own answer. */

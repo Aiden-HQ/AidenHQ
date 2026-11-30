@@ -33,7 +33,6 @@ import { AskAiden, closeAsk, openAsk, toggleAsk } from "./AskAiden";
 import { CardView, GoogleBanner, NewBuildBanner, PlusIcon, PoweredBy, SignInBanners, SortableCard } from "./components";
 import { CrewPicker, Drawer } from "./Drawer";
 import { SetupFlow } from "./SetupFlow";
-import { Onboarding } from "./Welcome";
 import { Markdown, setSlackTeams } from "./markdown";
 import { BUCKETS, BUCKET_NAMES, type Board, type Bucket, type Card, type NeedRow } from "./types";
 import { ago, dayDate, setTimeFormat, keepsSecureCookies, parkBucket, todayIn, clockOpts } from "./util";
@@ -82,8 +81,6 @@ export type Route =
   | { kind: "team" }
   /** Hiring (#/team/hire): `setup` opens that teammate's setup (a ref), `install` a module id's, `chat` resumes a description. */
   | { kind: "hire"; setup?: string; install?: string; chat?: string }
-  /** Onboarding's teammate and reach screens (Welcome.tsx), on the board while it isn't finished. */
-  | { kind: "welcome" }
   | { kind: "teammate"; key: string; chat?: string; /** Pre-fills the composer (#/team/<key>?text=…). */ text?: string }
   | { kind: "agents" }
   | { kind: "agent"; key: string; tab: AgentTab }
@@ -218,7 +215,6 @@ function parseRoute(): Route {
     const v = (k: string, re: RegExp) => (re.test(p.get(k) ?? "") ? { [k]: p.get(k)! } : {});
     return { kind: "hire", ...v("setup", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?:[a-z0-9-]{1,63}$/), ...v("install", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?$/), ...v("chat", /^[A-Za-z0-9-]{1,40}$/) };
   }
-  if (path === "welcome") return { kind: "welcome" };
   if (path === "team/agents") return { kind: "agents" };
   const agent = new RegExp(`^team/agents/([a-z0-9-]+)(?:/(${AGENT_TABS}))?$`).exec(path);
   if (agent) return { kind: "agent", key: agent[1]!, tab: (agent[2] as AgentTab | undefined) ?? "overview" };
@@ -299,8 +295,6 @@ export function viewOf(r: Route): View | null {
     case "teammate":
     case "hire":
       return "team";
-    case "welcome":
-      return "home";
     case "agent":
       return "agents";
     case "module":
@@ -1072,8 +1066,7 @@ export function App({ updateIn }: { updateIn?: string | null }) {
       )}
 
       <ErrorBoundary resetKey={`${view}:${JSON.stringify(route)}`}>
-      {view === "home" && page.kind === "welcome" && <Onboarding session={session} onSignIn={signInNeeded} />}
-      {view === "home" && page.kind !== "welcome" && <HomeView card={page.kind === "home" ? page.card : undefined} session={session} go={go} onSignIn={signInNeeded} toast={toast} mobile={mobile} timezone={board.timezone} front={route.kind === "home"} day={{ today: mine!.today, triage: mine!.triage.length, week: cardsOf(mine!, "upcoming").length, projects: board.projects, open: () => (tb.setTab("mine"), tb.setFilters({})) }} onDone={markDone} />}
+      {view === "home" && <HomeView card={page.kind === "home" ? page.card : undefined} session={session} go={go} onSignIn={signInNeeded} toast={toast} mobile={mobile} timezone={board.timezone} front={route.kind === "home"} day={{ today: mine!.today, triage: mine!.triage.length, week: cardsOf(mine!, "upcoming").length, projects: board.projects, open: () => (tb.setTab("mine"), tb.setFilters({})) }} onDone={markDone} />}
       {view === "team" && page.kind === "teammate" && <Suspense fallback={<PageLoading />}><TeammateView key={page.key} agentKey={page.key} chat={page.chat} text={page.text} crew={mates} faces={board.assignees} prefix={board.prefix} go={go} onSignIn={signInNeeded} toast={toast} mobile={mobile} /></Suspense>}
       {view === "team" && page.kind === "hire" && <Suspense fallback={<PageLoading />}><HireView key={page.setup ?? page.install ?? ""} setup={page.setup} install={page.install} chat={page.chat} owner={session?.account?.owner === true} onSignIn={signInNeeded} /></Suspense>}
       {view === "team" && page.kind !== "teammate" && page.kind !== "hire" && <Suspense fallback={<PageLoading />}><TeamView go={go} onSignIn={signInNeeded} /></Suspense>}

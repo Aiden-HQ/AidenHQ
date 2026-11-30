@@ -10,7 +10,7 @@ import { useLive } from "./events";
 import { clearDelivered, hereId, pushSupported } from "./phone";
 import { doneAction, formOnly, useNeedsKeys } from "./needs";
 import { QUERIES, homeFrom, useQuery } from "./queries";
-import { MoreTeam, NextUp, WelcomeStepper } from "./GettingStarted";
+import { FirstLook, GetStartedCard, HomeAsk, Tips, useGetStarted } from "./GettingStarted";
 import { Bone } from "./Skeleton";
 import { chipOf } from "./own-tasks";
 import type { About, Approval, Board, Card, FaceRef, Home, NeedRow, SinceItem, Waiting } from "./types";
@@ -59,6 +59,8 @@ export type Day = { today: Card[]; triage: number; week: number; projects: Board
  * (Your day); `onDone` checks one off, as Tasks does. */
 export function HomeView({ card, session, onSignIn, toast, mobile, timezone, front, day, onDone }: { card?: string; session: Session | null; go: (h: string) => void; onSignIn: () => void; toast: Toast; mobile: boolean; timezone: string; front: boolean; day?: Day; onDone?: (c: Card) => void }) {
   const q = useQuery(QUERIES.home, onSignIn);
+  const setup = useGetStarted(onSignIn);
+  const gs = setup.gs;
   const data = q.data;
   const reload = q.reload;
   const [pane, setPane] = useState<Pane>(null);
@@ -258,12 +260,11 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
 
   return (
     <Page className="home" label="Home">
-      {data.start && <WelcomeStepper />}
       <header className="home-head enter">
         <p className="home-date">{date}</p>
         <h1>{`${hello}${needsLine(n)}`.trim()}</h1>
       </header>
-      {notify && (
+      {notify && gs?.phase !== "open" && (
         <Banner action={<span className="home-banner-actions"><LinkButton size="sm" variant="primary" href="#/settings/notifications">Set up</LinkButton><Button size="sm" variant="quiet" onClick={dismissNotify}>Not now</Button></span>}>
           Get a notification on this device when something needs you.
         </Banner>
@@ -273,8 +274,9 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
           Not decided: {unbatched.join("; ")}
         </Banner>
       )}
-      {data.start?.nextUp && <div className="home-nextup enter" style={{ "--i": 1 } as CSSProperties}><NextUp next={data.start.nextUp} reload={reload} /></div>}
-      {data.start && <MoreTeam more={data.start.more} />}
+      {gs && <GetStartedCard gs={gs} reload={setup.reload} act={setup.act} onSignIn={onSignIn} />}
+      {gs && gs.phase !== "hidden" && <HomeAsk secondary={gs.phase === "open"} onSignIn={onSignIn} />}
+      {gs && <FirstLook gs={gs} reload={setup.reload} onSignIn={onSignIn} />}
       {day && onDone && <YourDay day={day} onDone={onDone} />}
       {/* Two rows of two equal halves on one grid: Needs you | You're waiting on, then Today | Since you last looked. A lone card takes its row. */}
       {(needsShown || waitingCard) && (
@@ -348,6 +350,7 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
           </div>}
         </div>
       )}
+      {gs && <Tips gs={gs} act={setup.act} />}
       <TeamRow team={data.team} />
       {detail}
     </Page>
@@ -764,18 +767,21 @@ function TodayCard({ today }: { today: NonNullable<Home["world"]["today"]> }) {
   );
 }
 
-/** The whole team (those with news first), then Hire a teammate (#/team/hire). */
+/** The whole team (those with news first), then Hire a teammate (#/team/hire). "Nothing new" is said once, in the header. */
 function TeamRow({ team }: { team: Home["team"] }) {
+  const news = (line: string) => line !== "" && line !== "Nothing new";
+  const quiet = !team.some((t) => news(t.line));
   return (
     <section className="home-team enter" style={{ "--i": 4 } as CSSProperties} aria-label="Your team">
       <header className="home-team-head">
         <h2 className="home-h2">Your team</h2>
+        {quiet && team.every((t) => t.line === "Nothing new") && <span className="home-sub">Nothing new from anyone yet.</span>}
         <a className="home-team-all" href="#/team">See the whole team →</a>
       </header>
       <div className="home-team-grid">
         {team.map((t) => (
           <Tile key={t.teammate.key} href={`#/team/${t.teammate.key}`} name={t.teammate.key} title={`${t.teammate.name} · ${t.teammate.job}`} face={face(t.teammate, 40)}>
-            {t.line}
+            {news(t.line) ? t.line : undefined}
           </Tile>
         ))}
         <Tile tone="ghost" href="#/team/hire" name="hire" title="Hire a teammate" face={<span className="home-plus" aria-hidden>+</span>}>

@@ -44,14 +44,32 @@ function useSubmit(run: () => Promise<void>) {
 export function SignInScreen() {
   // The page a link opened (a card's #/approvals/<id>) rides through the sign-in, and the board lands on it (kernel-auth.ts).
   const to = location.hash.length > 2 ? `?to=${encodeURIComponent(location.hash)}` : "";
+  const href = `/auth/start${to}`;
+  // No page to click through: the browser goes straight to the sign-in. One that just came back signed out (a sign-in that
+  // didn't finish) shows the button instead, so the two never loop.
+  const [stalled] = useState(() => {
+    try {
+      // An explicit sign-out (in any tab of this browser) leaves the kernel's session alive: it takes a click to sign in again.
+      if (localStorage.getItem(SIGNED_OUT)) return true;
+      const last = Number(sessionStorage.getItem(SIGN_IN_AT) ?? 0);
+      if (Math.abs(Date.now() - last) < 15_000) return true;
+      sessionStorage.setItem(SIGN_IN_AT, String(Date.now()));
+    } catch {
+      /* no storage: it redirects, and the kernel's page says what went wrong */
+    }
+    return false;
+  });
+  useEffect(() => {
+    if (!stalled) location.replace(href);
+  }, [stalled, href]);
   return (
-    <Screen title="Sign in" sub="Admins sign in on the AidenHQ sign-in page, then come back here.">
-      <a className="btn primary" href={`/auth/start${to}`}>
-        Sign in
-      </a>
+    <Screen title="Sign in" sub={stalled ? "Admins sign in on the AidenHQ sign-in page, then come back here." : "Taking you to the sign-in page…"}>
+      {stalled && <a className="btn primary" href={href} onClick={() => { try { localStorage.removeItem(SIGNED_OUT); } catch { /* nothing kept */ } }}>Sign in</a>}
     </Screen>
   );
 }
+const SIGN_IN_AT = "aidenhq.signin.at";
+const SIGNED_OUT = "aidenhq.signed-out";
 
 const browserOf = (ua: string | null) => {
   if (!ua) return "A browser";
@@ -117,7 +135,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
             <a className="link-btn" href={`${session.adminUrl ?? ""}/auth/password`}>
               Password
             </a>{" "}
-            <button className="link-btn" onClick={() => void api.signOut().then(() => (clearCache(), location.reload()))}>
+            <button className="link-btn" onClick={() => void api.signOut().then(() => (clearCache(), (() => { try { localStorage.setItem(SIGNED_OUT, "1"); } catch { /* the kernel session stays: the button is one click */ } })(), location.reload()))}>
               Sign out of the board
             </button>
           </p>

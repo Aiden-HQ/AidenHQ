@@ -54,7 +54,8 @@ import { resolveRoute, type Redirect } from "./signin-route.js";
 import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organisations.js";
 import { setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
 import type { SetupField } from "./config.js";
-import { FINISHED, welcomeRoutes } from "./welcome.js";
+import { getStartedRoutes } from "./get-started.js";
+import { MODEL_FIRST_TEXT } from "./model-first.js";
 import { providerRoutes } from "./settings-provider.js";
 import { GoogleAuthFailed, loopbackPort, type GoogleAuth, type Redo } from "./google.js";
 import { Swr } from "./swr.js";
@@ -1073,6 +1074,14 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     if (owned && req) store.setMeta(`${CHAT_OPENING}${issue.id}`, JSON.stringify({ sha: sha256(description), length: text.length, createdAt: new Date().toISOString() }));
     log.info({ issue: issue.identifier, agent: agent.name }, "chat started");
     return { identifier: issue.identifier, id: issue.id, message: `${issue.id}:opening` };
+  }
+  /** A model-backed send needs a model: refused before any task or message exists, so the owner's draft stays where it was typed.
+   * Read with the board's key, so the owner's MCP sends are held to it too. */
+  async function requireModel() {
+    if (!opts.accounts) return;
+    // The kernel not answering is not "no model": the send goes on and fails where it always did.
+    const ready = await opts.accounts.modelReady().then((r) => r.ready, () => true);
+    if (!ready) throw new HttpError(409, MODEL_FIRST_TEXT);
   }
   const openingOf = (chat: Issue, me: string) => recordedOpening(store, chat, me);
   /** A message of the owner's on one of the chief of staff's open `chat` tasks: the chat's own id names its opening, any other id a comment on it. */
@@ -2345,11 +2354,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const from = url.searchParams.get("from") ?? undefined;
         if (from !== undefined && Number.isNaN(Date.parse(from))) throw new HttpError(400, "from is an ISO time");
         return served(`home:${from ?? ""}`, async () => {
-          const home = await buildHome(await homeDeps(), { accountId: viewer() }, from);
-          // Day one (onboarding's getting-started band): the owner only.
-          const isOwner = Boolean((await opts.accounts?.names().catch(() => []))?.find((a) => a.id === viewer())?.owner);
-          const start = await hiring.homeStart(viewer(), isOwner, store.meta(FINISHED)).catch(() => undefined);
-          return start ? { ...home, start } : home;
+          return buildHome(await homeDeps(), { accountId: viewer() }, from);
         }, 2_000);
       },
     },
@@ -2418,6 +2423,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/api\/chats$/,
       handle: async (_m, body, _u, req) => {
         const input = parse(z.object({ text: z.string().trim().min(1).max(8000), agent: z.string().max(200).optional() }).strict(), body);
+        await requireModel();
         return startChat(input.text, input.agent, req, true);
       },
     },
@@ -2429,6 +2435,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/api\/lane\/([^/]+)\/messages$/,
       handle: async (m, body, _u, req) => {
         const { text } = parse(z.object({ text: z.string().trim().min(1).max(8000) }).strict(), body);
+        await requireModel();
         if (!teammates().keys.has(dec(m[1]!))) throw new HttpError(400, `${dec(m[1]!)} isn't a teammate; hidden agents work through their teammate`);
         return { ok: true, message: await laneSend(pc, opts.lane, dec(m[1]!), text, await laneByline(req)) };
       },
@@ -2630,7 +2637,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       },
     },
     // The model picker's list (OpenRouter's text models, from the kernel's gateway); 503 when it can't be read: the picker then offers each engine's short list.
-    { method: "GET", path: /^\/api\/model-catalog$/, handle: async () => { const models = await modelCatalog(opts.gateway); if (!models) throw new HttpError(503, "The model list isn't available yet"); return { models, provider: modelCatalogProvider() ?? null }; } },
+    { method: "GET", path: /^\/api\/model-catalog$/, handle: async (_m, _b, url) => { const models = await modelCatalog(opts.gateway, url.searchParams.get("provider") ?? undefined); if (!models) throw new HttpError(503, "The model list isn't available yet"); return { models, provider: modelCatalogProvider() ?? null }; } },
     // Module pages (module-views.ts): the Fleet sidebar's entries, a view's tool calls through the kernel, and the owner's Save of the
     // settings a view proposed (shown to him outside the view; only its own module's settings).
     { method: "GET", path: /^\/api\/pages$/, handle: async () => ({ pages: (opts.views?.pages() ?? []).map(({ id, title, icon, order, module }) => ({ id, title, icon, order, module })) }) },
@@ -3102,7 +3109,14 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     pc, store, states: taskStates,
     sources: () => { const s = readSources(settingsFiles()); return { compiled: s.compiled, catalog: s.catalog as HireCatalogRow[], grants: s.grants as HireGrants }; },
     flowStates: async () => (await setupFlows?.states()) ?? [],
+    // The kernel not answering is not "no model": the start goes on and fails where it always did.
+    modelReady: async () => (opts.accounts ? opts.accounts.modelReady().then((r) => r.ready, () => true) : true),
   });
+  const getStarted = opts.accounts && opts.welcomeMarker
+    ? getStartedRoutes({ accounts: opts.accounts, store, marker: opts.welcomeMarker, teammates: hiring, reach: () => readSources(settingsFiles()).compiled?.settings?.notify_transports })
+    : undefined;
+  // The start Get started queued runs by itself once a model is connected and what it waits on is ready.
+  if (getStarted) setInterval(() => void getStarted.dispatch().catch((err) => log.warn({ err: String(err).slice(0, 300) }, "get-started dispatch failed")), 30_000).unref();
   /** One call to the channel-push module as the owner; its status and message pass through. */
   async function pushCall(who: AccountSession, method: string, path: string, body?: unknown): Promise<{ error?: string }> {
     if (!who.account.owner) throw new HttpError(403, "only the owner manages push devices");
@@ -3132,9 +3146,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     { method: "POST", path: /^\/api\/accounts\/([\w-]{1,64})\/role$/, handle: async (m, body, who) => opts.accounts!.call("role", who, { id: m[1]!, role: parse(z.object({ role: RoleSchema }).strict(), body).role }) },
     { method: "POST", path: /^\/api\/accounts\/([\w-]{1,64})\/(disable|enable)$/, handle: async (m, _b, who) => opts.accounts!.call(m[2]!, who, { id: m[1]! }) },
     { method: "POST", path: /^\/api\/accounts\/([\w-]{1,64})\/link$/, handle: async (m, _b, who) => opts.accounts!.call("link", who, { id: m[1]! }) },
-    ...(opts.accounts && opts.welcomeMarker
-      ? [...welcomeRoutes({ accounts: opts.accounts, store, marker: opts.welcomeMarker }), ...providerRoutes({ accounts: opts.accounts })]
-      : []),
+    ...(opts.accounts && opts.welcomeMarker ? [...getStarted!.routes, ...providerRoutes({ accounts: opts.accounts })] : []),
     // Hiring and a teammate's setup (teammates.ts): the list, its start and trial, each account's set-up-next queue.
     ...hiring.routes,
     // The phone app's push devices (channel-push, with the board's bearer): the owner's alone. The module's status passes through
