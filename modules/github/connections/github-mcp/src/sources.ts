@@ -230,35 +230,48 @@ export async function syncOrg(store: SourceStore, gh: Gh, org: string, now = Dat
 }
 
 const EMAILS_EVERY = 7 * DAY;
-const realEmail = (e: unknown): string | null => (typeof e === "string" && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) && !/noreply/i.test(e) ? e.toLowerCase() : null);
+const EMAILS_BATCH = 40;
+const realEmail = (e: unknown): string | null => (typeof e === "string" && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) && !/no-?reply/i.test(e) ? e.toLowerCase() : null);
+/** A person GitHub no longer shows (renamed, deleted, blocked): skipped, where any other failure (rate limit, 5xx) ends the pass to be retried. */
+const gone = (err: unknown) => /failed \((?:404|410|451)\)/.test(String(err));
 
 /**
- * A real email for each person still without one, weekly: the public profile email, else the author address of their latest
- * commits (search by author login). GitHub gives no other address to a non-owner of the org (no SAML or verified-domain read).
- * A person with neither stays null; a call that fails is skipped and tried again next week.
+ * A real email for each person still without one: the public profile email, else the author address of their latest commits in
+ * the configured orgs (search by author login). GitHub gives no other address to a non-owner of the org (no SAML or
+ * verified-domain read). Each pass reads at most EMAILS_BATCH people (scope `emails`: `after:<user_id>` while a round is under way,
+ * `done:<time>` once it ended; the next round starts a week later). A person with neither email stays null until the next round.
  */
-export async function syncEmails(store: SourceStore, gh: Gh, org: string, now = Date.now(), log?: Pick<Logger, "info">): Promise<number> {
-  const st = await store.scope("emails");
-  if (st.cursor && now - Date.parse(st.cursor) < EMAILS_EVERY) return 0;
-  const rows = (await store.pool.query(`SELECT user_id, handle FROM src_github.users WHERE email IS NULL AND NOT coalesce(is_bot, false) AND handle IS NOT NULL`)).rows;
+export async function syncEmails(store: SourceStore, gh: Gh, orgs: string[], now = Date.now(), log?: Pick<Logger, "info">): Promise<number> {
+  const org = orgs[0];
+  if (!org) return 0;
+  const cur = (await store.scope("emails")).cursor ?? "";
+  if (cur.startsWith("done:") && now - Date.parse(cur.slice(5)) < EMAILS_EVERY) return 0;
+  const after = cur.startsWith("after:") ? cur.slice(6) : "0";
+  const rows = (await store.pool.query(
+    `SELECT user_id, handle FROM src_github.users WHERE email IS NULL AND NOT coalesce(is_bot, false) AND handle IS NOT NULL AND user_id ~ '^[0-9]+$' AND user_id::bigint > $1::bigint ORDER BY user_id::bigint LIMIT ${EMAILS_BATCH}`, [after])).rows;
+  const scope = orgs.map((o) => `user:${o}`).join(" ");
   let found = 0;
   for (const { user_id, handle } of rows) {
     let email: string | null = null;
     try {
-      email = realEmail((await gh.request(org, "GET", `/users/${encodeURIComponent(handle)}`)).email);
+      const u = await gh.request(org, "GET", `/users/${encodeURIComponent(handle)}`);
+      if (String(u.id) !== user_id) continue; // the login now belongs to someone else
+      email = realEmail(u.email);
       if (!email) {
-        const r = await gh.request(org, "GET", `/search/commits?q=${encodeURIComponent(`author:${handle}`)}&sort=author-date&order=desc&per_page=10`);
+        const r = await gh.request(org, "GET", `/search/commits?q=${encodeURIComponent(`author:${handle} ${scope}`)}&sort=author-date&order=desc&per_page=10`);
         for (const c of r.items ?? []) if ((email = realEmail(c.commit?.author?.email))) break;
       }
-    } catch {
-      continue;
+    } catch (err) {
+      if (gone(err)) continue;
+      throw err;
     }
     if (email) {
       await store.upsert(USERS, { user_id, email }, { baseline: false });
       found++;
     }
   }
-  await store.saveScope("emails", new Date(now).toISOString(), true);
+  const last = rows.length === EMAILS_BATCH ? `after:${rows[rows.length - 1].user_id}` : `done:${new Date(now).toISOString()}`;
+  await store.saveScope("emails", last, true);
   log?.info({ people: rows.length, found }, "src_github emails read");
   return found;
 }
@@ -319,6 +332,6 @@ export function syncPass(store: SourceStore, gh: Gh, orgs: string[], log: Logger
         log.warn({ org, err: String(err).slice(0, 300) }, "src_github sync failed");
       }
     }
-    if (orgs[0]) await syncEmails(store, gh, orgs[0], Date.now(), log).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "src_github emails failed"));
+    await syncEmails(store, gh, orgs, Date.now(), log).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "src_github emails failed"));
   };
 }

@@ -237,20 +237,27 @@ it("src_github: an org records its own scope row before its first request, so an
   expect(deleted).toEqual(["org:acme"]);
 });
 
-it("src_github emails: the public profile email, else a commit address; noreply never stored; read weekly", async () => {
-  const { store, writes } = fakeStore();
-  (store as any).pool.query = async () => ({ rows: [{ user_id: "1", handle: "ann" }, { user_id: "2", handle: "bob" }, { user_id: "3", handle: "cy" }, { user_id: "4", handle: "di" }] });
+it("src_github emails: the public profile email, else a commit address in the configured orgs; noreply and renamed logins never stored; weekly", async () => {
+  const { store, writes, scopes } = fakeStore();
+  (store as any).pool.query = async () => ({ rows: [{ user_id: "1", handle: "ann" }, { user_id: "2", handle: "bob" }, { user_id: "3", handle: "cy" }, { user_id: "4", handle: "di" }, { user_id: "5", handle: "ed" }] });
+  const searches: string[] = [];
   const gh = {
     request: async (_o: string, _m: string, path: string) => {
-      if (path.startsWith("/users/")) return { email: path.endsWith("/ann") ? "Ann@Corp.com" : path.endsWith("/di") ? "1+di@users.noreply.github.com" : null };
+      if (path.startsWith("/users/")) {
+        const h = path.slice(7);
+        return { id: h === "ed" ? 99 : { ann: 1, bob: 2, cy: 3, di: 4 }[h], email: h === "ann" ? "Ann@Corp.com" : h === "di" ? "1+di@users.noreply.github.com" : h === "ed" ? "ed@evil.io" : null };
+      }
       const q = decodeURIComponent(path);
+      searches.push(q);
       const commit = (email: string) => ({ commit: { author: { email } } });
-      return { items: q.includes("author:bob") ? [commit("noreply@aidenhq.ai"), commit("bob@work.io")] : q.includes("author:di") ? [commit("di@x.org")] : [commit("cy@users.noreply.github.com")] };
+      return { items: q.includes("author:bob") ? [commit("no-reply@aidenhq.ai"), commit("bob@work.io")] : q.includes("author:di") ? [commit("di@x.org")] : [commit("cy@users.noreply.github.com")] };
     },
   };
-  await syncEmails(store, gh as any, "o", Date.parse("2026-11-30T00:00:00Z"));
+  await syncEmails(store, gh as any, ["o", "p"], Date.parse("2026-11-30T00:00:00Z"));
   expect(writes.map((w) => w.row)).toEqual([{ user_id: "1", email: "ann@corp.com" }, { user_id: "2", email: "bob@work.io" }, { user_id: "4", email: "di@x.org" }]);
+  expect(searches[0]).toContain("author:bob user:o user:p");
+  expect(scopes.get("emails")?.cursor).toBe("done:2026-11-30T00:00:00.000Z");
   writes.length = 0;
-  expect(await syncEmails(store, gh as any, "o", Date.parse("2026-12-02T00:00:00Z"))).toBe(0); // within the week
+  expect(await syncEmails(store, gh as any, ["o"], Date.parse("2026-12-02T00:00:00Z"))).toBe(0); // within the week
   expect(writes).toEqual([]);
 });
