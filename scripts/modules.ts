@@ -897,7 +897,7 @@ function displayName(name: string, def: Obj): string | undefined {
   return label ? String(label).trim() : undefined;
 }
 
-export function compile(productDir: string, instanceDir: string, { revision, bundleState, oldBundle, fetch = hostFetch(productDir), door, workDir = hostDirs(productDir).work_dir, browse = false }: { revision?: string; bundleState?: Obj; oldBundle?: Obj; fetch?: Fetch; door?: Obj; workDir?: string; browse?: boolean } = {}) {
+export function compile(productDir: string, instanceDir: string, { revision, instanceRevision, bundleState, oldBundle, fetch = hostFetch(productDir), door, workDir = hostDirs(productDir).work_dir, browse = false }: { revision?: string; instanceRevision?: string; bundleState?: Obj; oldBundle?: Obj; fetch?: Fetch; door?: Obj; workDir?: string; browse?: boolean } = {}) {
   const instFile = join(instanceDir, "instance.yaml");
   if (!existsSync(instFile)) fail(`no instance.yaml in ${instanceDir}: set AIDENHQ_INSTANCE_DIR to your instance checkout (see docs/USAGE.md)`);
   // The product's default library marketplace (modules/library.json) unless the instance lists its own `library`.
@@ -1218,7 +1218,11 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
       if (app.panel != null) fail(`app ${app.name}: panel (a board nav pin) is set only in the instance apps.yaml, never by a module`);
       if (apps.some((x) => x.name === app.name)) fail(`duplicate app: ${app.name}`);
       if (instanceApps.includes(app.name)) fail(`app ${app.name} is already in the instance apps.yaml; rename that app before enabling ${name}`);
-      apps.push({ ...rest, path: relative(productDir, join(root, app.path)), ...(untrusted ? { untrusted: true } : {}), module: name, ...(revision ? { pin: revision } : {}) });
+      // A module app deploys from the checkout its module is applied from, at the applied commit: the product's, or the
+      // instance's for a local module (apps-mcp git.ts; its builds run in the build box, local-build.ts).
+      const local = all.get(name)!.tier === "local";
+      const pin = local ? instanceRevision : revision;
+      apps.push({ ...rest, path: relative(local ? instanceDir : productDir, join(root, app.path)), ...(untrusted ? { untrusted: true } : {}), module: name, ...(local ? { source: "instance" } : {}), ...(pin ? { pin } : {}) });
     }
     // A secret is one module's own: two modules claiming one name would let either mount the other's.
     for (const sec of ownSecrets(def)) {

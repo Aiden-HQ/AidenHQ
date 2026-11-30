@@ -14,6 +14,7 @@ export interface GitEnv {
   agentsOrg?: string; // the fleet org (setting github_fleet_org, else the compiled catalog's repos.fleet_org): always allowed; its repos are fetched through the code host's fetch op
   ops?: CodeHostOps;
   productDir?: string; // the host's product checkout (REPO_DIR): module apps are fetched from it, never from GitHub
+  instanceDir?: string; // the instance checkout (INSTANCE_DIR): a local module's apps (source: instance) are fetched from it
   localRoot?: string; // this server's repos (codehost-local), mounted read-only: `local/*` apps are fetched from there
 }
 
@@ -49,12 +50,14 @@ export function checkOrg(env: GitEnv, app: App): void {
 }
 
 /**
- * A module app's source: the host's product checkout, at the commit the instance applied. Never GitHub, whatever its repo
- * says, and never a checkout this host doesn't have: a module app is part of the product, not a repo an agent registered.
+ * A module app's source: the host checkout its module is applied from, at the applied commit: the product's, or the
+ * instance's for a local module's app (`source: instance`). Never GitHub, whatever its repo says, and never a checkout this
+ * host doesn't have: a module app is part of what the instance applied, not a repo an agent registered.
  */
 const productSource = (env: GitEnv, app: App): string => {
-  if (!env.productDir) throw new Error(`${app.name} is a module app: its source is the host's product checkout, and none is configured (REPO_DIR)`);
-  return env.productDir;
+  const [dir, name] = app.source === "instance" ? [env.instanceDir, "instance checkout (INSTANCE_DIR)"] : [env.productDir, "product checkout (REPO_DIR)"];
+  if (!dir) throw new Error(`${app.name} is a module app: its source is the host's ${name}, and none is configured`);
+  return dir;
 };
 
 /**
@@ -70,7 +73,7 @@ const source = (env: GitEnv, app: App): { url: string; pre: string[] } => {
 /** Latest commit of the app's branch on origin; a module app's head is its product pin. */
 export async function remoteHead(env: GitEnv, app: App): Promise<string> {
   if (app.pin) return app.pin;
-  if (app.module) throw new Error(`${app.name} is a module app without a pin: the compiler sets it on the product commit the instance applies`);
+  if (app.module) throw new Error(`${app.name} is a module app without a pin: the compiler sets it on the commit the instance applies`);
   const ops = viaOps(env, app);
   const s = source(env, app);
   const sha = ops ? await ops.head(app.repo, app.branch) : (await git([...s.pre, "ls-remote", s.url, `refs/heads/${app.branch}`])).split(/\s/)[0];
@@ -98,7 +101,7 @@ async function fetchAll(env: GitEnv, app: App): Promise<string> {
 
 /** A module app's applied product commit: the compiler records it, and its source in the host's checkout is that commit. */
 function pin(env: GitEnv, app: App): string {
-  if (!app.pin) throw new Error(`${app.name} is a module app without a pin: the compiler sets it on the product commit the instance applies`);
+  if (!app.pin) throw new Error(`${app.name} is a module app without a pin: the compiler sets it on the commit the instance applies`);
   return app.pin;
 }
 
