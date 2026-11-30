@@ -950,6 +950,10 @@ Codex review (2026-11-30) findings judged wrong or partly wrong, each checked ag
 - **"Keep the versioned migration available" (a direct pre-A to B upgrade):** not adopted. The coordinator ruled that the
   import is deleted in PR B. B refuses to activate over the legacy tables and says to apply the PR A release first
   (Task 10).
-- **Rollback to a pre-A generation after activation:** unsettled. The old kernel would start an empty `event_log` at seq 1,
-  while services hold higher cursors and would read nothing, silently. The Task 8 VM run measures this. Until a decision,
-  the PR A body says: after activation, roll forward, don't roll back.
+- **Rollback to a pre-A generation after activation:** settled by the coordinator: roll forward only (the owner's standing
+  practice is to fix forward). The PR A body says so, and the Task 8 VM run records what a rollback would do.
+- **A hung legacy run during cutover:** settled by the coordinator. Activation waits at most 30 minutes for fired legacy runs.
+  After that, each still-running one is cancelled through Paperclip and its batch is imported as that routine's next range
+  (redelivered once, logged). Its agent's own idempotency covers a partial first attempt. Task 8's test adds this case.
+- **Direct pre-A to B upgrade:** the loud stop stands (no installs outside our own yet; the owner prefers breaking old data
+  over keeping legacy readers).
