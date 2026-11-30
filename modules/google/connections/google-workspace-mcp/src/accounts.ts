@@ -3,11 +3,10 @@ import { needsOwner } from "./aidenhq-sdk/needs.js";
 import { type AuthStatus, FREEBUSY, GoogleAuthError, GoogleClient, type StoredCredentials, WRITE_SCOPE } from "./google.js";
 import { blocksOf, checkTimes, DEFAULT_HOURS, DEFAULT_STRETCH, DEFAULT_STRETCH_HOURS, HISTORY_DAYS, hhmm, inferHours, locationsOf, minutes, type AttendeeFreebusy, type AttendeeStatus, findTimes, type FindTimesArgs, type FoundTimes, LOOKBACK_MS, type LocationDay, type PersonInput, type PersonView, windowOf } from "./find-times.js";
 import type { DocsOp, SheetsOp, SlidesOp } from "./docs-writes.js";
-import { type DriveSearch, type EventInput, type MailInput, type NormalizedEvent, type SendUpdates, Workspace, type Attendee } from "./workspace.js";
+import { type DriveSearch, type EventInput, type MailInput, type NormalizedEvent, type OccurrenceFound, type SendUpdates, Workspace, type Attendee } from "./workspace.js";
 import { apiNotEnabled, enableRedo, type Redo } from "./google-errors.js";
 import { validZone } from "./zones.js";
 import { mailKey, ReachState, SendLedger } from "./reach.js";
-import { type Cursor, INBOX_BUDGET_MS, startOf } from "./inbox.js";
 
 /**
  * Credentials file, multi-account:
@@ -63,7 +62,7 @@ const SCOPE_WORDS: Record<string, string> = {
   [WRITE_SCOPE.slides]: "writing Google Slides",
 };
 
-/** The account's sign-in lacks the scope a write (or the inbox feed's read) needs (connected before Google writes, or unticked at consent): a reconnect grants it. */
+/** The account's sign-in lacks the scope a write  needs (connected before Google writes, or unticked at consent): a reconnect grants it. */
 export class ScopeMissing extends Error {
   constructor(readonly scope: string, readonly account: string) {
     super(`Google (${account}) hasn't allowed ${SCOPE_WORDS[scope] ?? scope} yet: the owner reconnects Google once to grant it`);
@@ -247,7 +246,7 @@ export class MultiWorkspace {
   private readonly scopes = new Map<string, string[]>();
   private readonly clientIds = new Map<string, string>();
 
-  constructor(path: string, calendarId = "primary", fetchImpl: typeof fetch = fetch, private readonly reach: { claims: (account: string) => Promise<readonly { address: string; from: number }[]>; ledger: SendLedger } = { claims: async () => [], ledger: new SendLedger(new ReachState()) }) {
+  constructor(path: string, calendarId = "primary", fetchImpl: typeof fetch = fetch, private readonly reach: { ledger: SendLedger } = { ledger: new SendLedger(new ReachState()) }) {
     const { primary, accounts } = loadAccounts(path);
     this.primary = primary;
     for (const [email, creds] of accounts) {
@@ -255,7 +254,7 @@ export class MultiWorkspace {
       this.clients.set(email, client);
       this.scopes.set(email, creds.scopes ?? []);
       this.clientIds.set(email, creds.client_id);
-      this.ws.set(email, new Workspace(client, calendarId, () => this.reach.claims(email)));
+      this.ws.set(email, new Workspace(client, calendarId));
     }
   }
 
@@ -339,6 +338,24 @@ export class MultiWorkspace {
 
   async getEvent(id: string, account?: string) {
     return this.firstThat(account, (w) => w.getEvent(id));
+  }
+
+  /**
+   * One occurrence by iCalUID and original start (Workspace.findOccurrence): on `account`, else on every account, preferring the
+   * copy the owner organises (a meeting run from a second account and attended from the first is found on the organiser's side).
+   */
+  async findOccurrence(icalUid: string, originalStart: string | undefined, account?: string): Promise<(OccurrenceFound & { account: string }) | { none: true }> {
+    let first: (OccurrenceFound & { account: string }) | undefined, failed: unknown;
+    for (const [name] of this.order(account)) {
+      // An account that can't be read now never loses a match another account gave; with no match at all, its error stands.
+      let r: OccurrenceFound | { none: true };
+      try { r = (await this.in(name, (w) => w.findOccurrence(icalUid, originalStart))) as OccurrenceFound | { none: true }; } catch (e) { failed ??= e; continue; }
+      if ("none" in r) continue;
+      if (r.organizer_self) return { ...r, account: name };
+      first ??= { ...r, account: name };
+    }
+    if (!first && failed) throw failed;
+    return first ?? { none: true };
   }
 
   /**
@@ -651,7 +668,7 @@ export class MultiWorkspace {
   }
 
   async gmailSend(m: MailInput, account?: string) {
-    // Every send leaves durable provenance (reach.ts): a retry after an unclear failure is reconciled, and the poller can tell it from the owner's own words.
+    // Every send leaves durable provenance (reach.ts): a retry after an unclear failure is reconciled, and the mail feed can tell it from the owner's own words.
     const [name] = this.one(account);
     const s = await this.write(account, WRITE_SCOPE.gmail, (w) => this.reach.ledger.run(`send:${mailKey(name, m)}`, name, { send: (token) => w.gmailSend(m, token), find: (token, since) => w.findSent(token, since) }));
     return { ...s, link: gmailLink(s.thread_id, s.account) };
@@ -659,38 +676,6 @@ export class MultiWorkspace {
 
   gmailLabel(threadId: string, add: string[], remove: string[], account?: string) {
     return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailLabel(threadId, add, remove));
-  }
-
-  /**
-   * Every account's inbox since `cursor` (inbox.ts): threads tagged with their account and link, each account's drop counts,
-   * and the cursor to ack. An account that fails keeps its place (absent from the cursor) and shows its error; an expired or
-   * scope-less sign-in fails the call as the owner's to fix.
-   */
-  async gmailInbox(cursor: Cursor, limit: number) {
-    const threads: Record<string, unknown>[] = [], accounts: Record<string, unknown>[] = [], next: Cursor = {}, served: string[] = [];
-    const names = this.accounts();
-    // One wall-clock budget for the whole call (the kernel's tool timeout is 300 s), split evenly across the accounts still to
-    // serve, so a wide window on a first account cannot starve the others and no account runs the call into the timeout. Each
-    // account that runs out answers `more: true` with its cursor, and the next call continues there.
-    const until = Date.now() + INBOX_BUDGET_MS;
-    for (const [i, name] of names.entries()) {
-      try {
-        // A sign-in that records its scopes and allows no Gmail read is the owner's reconnect, not a per-account error.
-        if ((this.scopes.get(name) ?? []).length && !this.granted(name, WRITE_SCOPE.gmail) && !this.granted(name, GMAIL_READ)) throw new ScopeMissing(GMAIL_READ, name);
-        const share = Date.now() + Math.max(0, until - Date.now()) / (names.length - i);
-        const r = await this.in(name, (w) => w.gmailInbox(name, startOf(cursor[name]), limit, share)) as Awaited<ReturnType<Workspace["gmailInbox"]>>;
-        threads.push(...r.threads.map((t) => ({ account: name, ...t, link: gmailLink(String(t.thread_id), name) })));
-        accounts.push({ account: name, threads: r.threads.length, dropped: r.dropped, more: r.more });
-        next[name] = r.cursor;
-        served.push(name);
-      } catch (err) {
-        // A sign-in only the owner can fix answers the call as needs_owner (toolFailure, the account named), like every other
-        // tool, so the kernel tells the owner; the other accounts keep their cursors and resume after the reconnect.
-        if (err instanceof ScopeMissing || (err instanceof GoogleAuthError && err.expired)) throw err;
-        accounts.push({ account: name, error: String((err as Error).message).slice(0, 200) });
-      }
-    }
-    return { threads, accounts, cursor: next, served };
   }
 
   async gmailThread(id: string, maxChars?: number, account?: string) {

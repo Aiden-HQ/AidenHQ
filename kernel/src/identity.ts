@@ -84,12 +84,13 @@ export function createIdentity({ grants, connections, jobcaps, modules = () => (
   /** A kernel-admitted job by id (its row): a job token's authority is read here, never from the grants table again. */
   job?: (id: string) => AdmittedJob | undefined;
   /** Modules with kernel roles or a token of their own (config/kernel/modules.json): a module with no connection is known by its token. */
-  modules?: () => Record<string, { roles?: string[]; token?: string }>;
+  modules?: () => Record<string, { roles?: string[]; token?: string; tools?: Record<string, string[]> }>;
   secret: (name: string) => string; now?: () => number;
 }) {
   return async function whoami(token: string): Promise<Identity> {
     if (!token) throw new Unknown("no credential");
-    const mod = (m: string, own = false): Identity => ({ kind: "module", module: m, roles: modules()[m]?.roles ?? [], tools: {}, credential: "", ...(own ? { own } : {}) });
+    // By its own token a module also holds the tools its code calls on other connections (module.yaml `calls:`).
+    const mod = (m: string, own = false): Identity => ({ kind: "module", module: m, roles: modules()[m]?.roles ?? [], tools: own ? (modules()[m]?.tools ?? {}) : {}, credential: "", ...(own ? { own } : {}) });
     // A job token is told by its prefix and its HMAC alone: a job call reads no connection secret.
     if (token.startsWith("ahqj_")) {
       const p = verifyToken(secret("gateway_job_secret"), token, now());

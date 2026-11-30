@@ -85,10 +85,9 @@ import { createSharing, vaultValues } from "./module-share.ts";
 import { createMemory, fillMemory } from "./memory.ts";
 import { createEvents, routineRun, SWEEP_MS } from "./events.ts";
 import { openEventsDb } from "./events-db.ts";
-import { cutover } from "./events-cutover.ts";
 import { createSummon, httpCall } from "./summon.ts";
 import { createRouting } from "./routing-tune.ts";
-import { createBoardApi, createSigninApi, type SigninDecl } from "./board-api.ts";
+import { createBoardApi, createSigninApi, forward, type SigninDecl } from "./board-api.ts";
 import { createViews } from "./views.ts";
 import { hostPlanner, providerRemovalRefusal } from "./apply-tier.ts";
 import type { Verdict } from "./tier.ts";
@@ -162,6 +161,8 @@ const issueStatus = async (task: string) => {
 const events = createEvents({
   store: eventsStore, db: records.db, grants: grantsTable as never, connections: connections as never, log, issue: issueStatus,
   subscriptions: () => Object.fromEntries(Object.entries(modulesFile().modules ?? {}).flatMap(([m, d]) => (d.subscribes ? [[m, d.subscribes]] : []))),
+  // A source's replay of a gap (a look-back): its own reconcile URL with its connection's key, given minutes for a long listing.
+  replay: async (c, url, body) => { const a = await forward(resolver, secret, c.module, c, url, "POST", "", "", JSON.stringify(body), 15 * 60_000); return { status: a.status, json: (() => { try { return JSON.parse(a.body); } catch { return undefined; } })() }; },
   run: routineRun(async (p, body) => { const r = await cpApi(p, { method: "POST", body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => ({})) }; }),
   // The summon path (summon.ts, below): claims an owner's summons and its conversation's follow-ups before any routine sees them.
   summon: { attests: (m, c) => summon.attests(m, c), claim: (ev, t) => summon.claim(ev, t), claimed: () => setImmediate(pumpSummons) },
@@ -173,9 +174,11 @@ const events = createEvents({
     return { status: String(j.status ?? ""), assignee: String(j.assigneeAgentId ?? "") };
   },
 });
-// A log already active (any restart after the cutover) takes and serves events at once; only wakes, sweeps and the cutover
-// wait for the previous kernel to exit (below).
-void events.init().catch((e: Error) => log("events: reading whether the log is active failed", { err: String(e.message).slice(0, 300) }));
+// The log takes and serves events at once (unless a skipped release left the legacy router's tables: events.ts says so and stays
+// off); only wakes and sweeps wait for the previous kernel to exit (below).
+const eventsOn = (async function start(): Promise<boolean> {
+  try { return await events.activate(); } catch (e) { log("events start failed; tried again", { err: String((e as Error).message).slice(0, 300) }); await new Promise((r) => setTimeout(r, 10_000)); return start(); }
+})();
 eventsStore.onAppend(() => { if (previousGone()) events.appended(); });
 // Flow's fact log (facts.ts) on the same file, so a kernel change and its fact commit together.
 const facts = openFacts(records.db);
@@ -392,16 +395,10 @@ const afterPrevious = (fn: () => void) => {
   timers.push(t);
 };
 every(() => void advisories.tick(), 10 * 60_000);
-// The event log once the previous kernel has exited (it may still be dispatching legacy batches): the cutover every 10 s until
-// the log is active (ingest answers 503 meanwhile), then the sweep at once and every minute.
+// The event log's sweep once the previous kernel has exited (and the log is on): at once and every minute.
 afterPrevious(() => {
   const sweep = () => void events.sweep().catch((e: Error) => log("events sweep failed", { err: String(e.message).slice(0, 300) }));
-  const cancel = async (task: string, body: string) => { const r = await ownerApi("PATCH", `/api/issues/${encodeURIComponent(task)}`, { status: "cancelled", comment: body }); if (r.status >= 300) throw new Error(`control plane PATCH issue → ${r.status}`); };
-  // Every attempt, the first and each retry, goes through the same caught step.
-  const attempt = (): void => void cutover({ kernelDb: records.db, store: eventsStore, events, grants: grantsTable as never, issue: issueStatus, log, cancel })
-    .then((state) => { if (state !== "active") return void once(attempt, 10_000); sweep(); every(sweep, SWEEP_MS); })
-    .catch((e: Error) => { log("events cutover failed; tried again", { err: String(e.message).slice(0, 300) }); once(attempt, 10_000); });
-  attempt();
+  void eventsOn.then((on) => { if (on) { sweep(); every(sweep, SWEEP_MS); } });
 });
 // The instance's products map (instance.yaml `projects:`): a repo moved into a product moves its project, at start and after an apply.
 every(() => void projects.sync().catch((e: Error) => log("project sync failed", { err: e.message })), 60_000);
@@ -899,7 +896,7 @@ const compileCheck = createCompileCheck({
   cache: path.join(process.env.HOME ?? "/root", ".bun/install/cache"), log,
 });
 const answers = createAnswers({ db: records.db, states: taskStates });
-const backplane = createBackplane({ switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, appBuild, idle, memory, sharing, boardApi: moduleBoardApi, signinApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), repoSnapshot: (module: string, repo: string, ref: string) => codehost.ask(module, "snapshot", { repo, ref }), appToken: codehost.appToken, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), modelReady: () => ({ ...model.status(), provider: model.signin(model.current())?.label ?? model.current() }), modelProvider, modelPicks: (want) => model.setPicks(want), operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, reopened: (id) => idle.reopened(id), facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
+const backplane = createBackplane({ delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, appBuild, idle, memory, sharing, boardApi: moduleBoardApi, signinApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth: createConnectionHealth({ connections, resolver }), connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), repoSnapshot: (module: string, repo: string, ref: string) => codehost.ask(module, "snapshot", { repo, ref }), appToken: codehost.appToken, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), modelReady: () => ({ ...model.status(), provider: model.signin(model.current())?.label ?? model.current() }), modelProvider, modelPicks: (want) => model.setPicks(want), operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ sawn: (id) => jobs.sawn(id), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, reopened: (id) => idle.reopened(id), facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
 // The admin listener's accounts (data/kernel/auth/auth.db) and pages. Accounts not moved yet, or a malformed URL setting: the
 // listener refuses while every other part of the kernel serves.
 const urlOf = (v: string) => { try { return v ? new URL(v) : undefined; } catch { log("ignoring a malformed URL setting", { value: v.slice(0, 100) }); return undefined; } };

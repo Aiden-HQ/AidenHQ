@@ -132,8 +132,9 @@ test("a module lists the open tasks of its own source family, and no other's", a
   t.after(() => s.close());
   const list = (source) => fetch(`${url}/v1/tasks?source=${encodeURIComponent(source)}`, { headers: { authorization: "Bearer design" } });
   assert.deepEqual((await (await list("design:pass:")).json()).tasks.map((x) => [x.identifier, x.source]), [["ACME-1", "design:pass:acme:r1"]]);
-  assert.equal((await list("github:")).status, 400);
-  assert.equal((await list("release:instance:")).status, 400);
+  // Another family is only what the module's own agents made: none here (ACME-2 carries github:x, but no agent of design's made it).
+  assert.deepEqual((await (await list("github:")).json()).tasks, []);
+  assert.deepEqual((await (await list("release:instance:")).json()).tasks, []);
 });
 
 /**
@@ -171,4 +172,62 @@ test("a Ship task that omits its trust flag is untrusted; one that says false is
   // A fork says so.
   const fork = await file({ title: "Ship a/b#3", description: "a fork", source: "ship:a/b/3:1", untrusted: true });
   assert.equal(trust(fork.id), 1, "an explicit true is untrusted");
+});
+
+/** A control plane with one company, its owner, its labels, and tasks made by agents or by the owner's key. */
+function plane() {
+  const AG = "aaaaaaaa-1111-4111-8111-111111111111", OTHER = "bbbbbbbb-1111-4111-8111-111111111111";
+  const patched: any[] = [];
+  const issues = new Map<string, Record<string, any>>(), comments = new Map<string, { body: string }[]>();
+  const add = (i: Record<string, any>) => { const id = `${issues.size + 1}${"c".repeat(7)}-1111-4111-8111-111111111111`; issues.set(id, { id, identifier: `ACME-${issues.size + 1}`, status: "todo", ...i }); return id; };
+  const owner = async (method: string, path: string, body?: any) => {
+    if (method === "GET" && /^\/api\/agents\//.test(path)) return { status: 200, json: { id: path.split("/").pop(), companyId: "c-1", status: "idle", lifecycleHolds: [] } };
+    if (method === "GET" && path === "/api/companies") return { status: 200, json: [{ id: "c-1" }] };
+    if (method === "GET" && path.startsWith("/api/companies/c-1/issues?")) return { status: 200, json: [...issues.values()].filter((i) => i.status === "todo") };
+    if (method === "GET" && path === "/api/companies/c-1") return { status: 200, json: { id: "c-1", defaultResponsibleUserId: "user-owner" } };
+    if (method === "GET" && path === "/api/companies/c-1/labels") return { status: 200, json: [{ id: "l-email", name: "email" }, { id: "l-wait", name: "waiting-on" }] };
+    if (method === "POST" && path === "/api/companies/c-1/issues") { const id = add(body); return { status: 201, json: issues.get(id) }; }
+    const c = /^\/api\/issues\/([^/]+)\/comments$/.exec(path);
+    if (c) return { status: 200, json: comments.get(c[1]!) ?? [] };
+    const m = /^\/api\/issues\/([^/]+)$/.exec(path);
+    if (m && issues.has(m[1]!)) { const i = issues.get(m[1]!)!; if (method === "PATCH") { patched.push(body); if (body.status) i.status = body.status; } return { status: 200, json: i }; }
+    return { status: 404, json: {} };
+  };
+  const posts: { agent: string; scope: string; body: string }[] = [];
+  const plugin = { company: async () => "c-1", post: async (agent: string, p: any) => {
+    posts.push({ agent, scope: p.scope, body: p.body });
+    (comments.get(p.issueId) ?? comments.set(p.issueId, []).get(p.issueId)!).push({ body: p.body });
+    return { status: 200, data: { comment: `cm-${posts.length}` } };
+  } };
+  const tasks = createModuleTasks({ db: new DatabaseSync(":memory:"), owner, agents: () => ({ [AG]: { roles: [], module: "intake" }, [OTHER]: { roles: [], module: "aria" } }), plugin: () => plugin as never });
+  return { AG, OTHER, issues, posts, patched, add, tasks };
+}
+
+test("a module notes on and closes tasks its own agents created, once per effect key; never another module's", async () => {
+  const p = plane();
+  const mine = p.add({ title: "Reply to Alex", description: "Alex asks for the deck.\n\n<!-- source:email:thread-1 -->", assigneeUserId: "user-owner", assigneeAgentId: null, createdByAgentId: p.AG });
+  const theirs = p.add({ title: "Move the 1:1", description: "x\n\n<!-- source:calendar:1 -->", assigneeUserId: "user-owner", assigneeAgentId: null, createdByAgentId: p.OTHER });
+  const first = await p.tasks.comment("intake", mine, { body: "Alex wrote again.", key: "note:msg-2" });
+  const again = await p.tasks.comment("intake", mine, { body: "Alex wrote again.", key: "note:msg-2" });
+  assert.ok(first.comment && (again as { duplicate?: boolean }).duplicate, "the retry of a lost answer posts nothing");
+  assert.deepEqual(p.posts.map((x) => [x.agent, x.scope]), [[p.AG, "created"]], "posted once, as the agent that made the owner's task");
+  assert.match(p.posts[0]!.body, /<!-- effect:note:msg-2 -->$/);
+  assert.deepEqual((await p.tasks.list("intake", "email:")).tasks.map((t) => t.source), ["email:thread-1"], "its agent's task, by marker family");
+  await assert.rejects(p.tasks.comment("intake", theirs, { body: "no" }), /isn't a task intake or its agents filed/);
+  await assert.rejects(p.tasks.close("intake", theirs, { status: "done", body: "no" }), /isn't a task intake/);
+  assert.deepEqual((await p.tasks.list("intake", "calendar:")).tasks, [], "never another module's agent's tasks");
+  assert.equal((await p.tasks.close("intake", mine, { status: "done", body: "The Aiden label was removed." })).status, "done");
+});
+
+test("an owner task filed by a module is assigned to the owner with its labels", async () => {
+  const p = plane();
+  const r = await p.tasks.file("intake", { title: "Reply to Alex", description: "Alex asks for the deck.", owner: true, labels: ["email"], source: "email:thread-9" });
+  const i = p.issues.get(r.id)!;
+  assert.deepEqual([i.assigneeUserId, i.assigneeAgentId, i.labelIds, (r as { owner?: boolean }).owner], ["user-owner", null, ["l-email"], true]);
+  await assert.rejects(p.tasks.file("intake", { title: "t", description: "d", owner: true, labels: ["nope"], source: "email:x" }), /unknown labels: nope/);
+  await assert.rejects(p.tasks.file("intake", { title: "t", description: "d", owner: true, role: "x", source: "email:y" }), /role \| agent \| owner/);
+  // The module's code notes on its own owner task (no agent made it) through the owner's client, with the kernel's tag.
+  await p.tasks.comment("intake", r.id, { body: "More from Alex.", key: "note:m3" });
+  assert.deepEqual(p.posts, []);
+  assert.match(p.patched.at(-1)!.comment, /More from Alex\.\n\n<!-- effect:note:m3 -->\n\n<!-- aidenhq:job=intake kind=comment -->$/);
 });

@@ -134,7 +134,7 @@ test("connections go through the kernel: no compiled service mounts grants; the 
 });
 test("grants entry: models, graded off by default; a removed spend key fails compile naming the replacement", () => {
   const r = compile(mods, finst(["a"], base, { overrides: { agents: { x: { model: "openrouter/m2" } } } })).paperclip;
-  assert.deepEqual(grantEntry("x", r.agents.x, { r1: { agent: "x", model: "m3" }, r2: { agent: "y", model: "m4" } }), { name: "X", models: ["m2", "m3"], graded: false, profile: "crew", reports_to: "boss", engine: "codex-openrouter", model: "m2", max_parallel: 1, routines: { r1: { model: "m3" } } });
+  assert.deepEqual(grantEntry("x", r.agents.x, { r1: { agent: "x", model: "m3" }, r2: { agent: "y", model: "m4" } }), { name: "X", module: "a", models: ["m2", "m3"], graded: false, profile: "crew", reports_to: "boss", engine: "codex-openrouter", model: "m2", max_parallel: 1, routines: { r1: { model: "m3" } } });
   assert.throws(() => compile(mods, finst(["a"], base, { overrides: { agents: { x: { caps: { day_usd: 5 } } } } })), /overrides\.agents\.x\.caps is gone: one install limit, spend_day_usd \/ spend_month_usd/);
   assert.throws(() => compile(mods, finst(["a"], { ...base, eval_day_usd: 5 })), /settings\.eval_day_usd is gone/);
 });
@@ -233,6 +233,28 @@ test("warehouse.sources: each writer gets its own login and the warehouse networ
   assert.throws(() => compile(dir, finst(["warehouse", "beta", "copy"])), /warehouse.sources: src_beta is contributed by both beta and copy: one module per schema/);
   add("stray", `requires: [warehouse]\ncontributes:\n  warehouse.sources:\n    - { schema: src_stray, writer: alpha-sync }\n`);
   assert.throws(() => compile(dir, finst(["warehouse", "stray"])), /module stray: warehouse.sources src_stray: writer alpha-sync is not one of its services/);
+});
+test("an optional point contribution (\"<owner>.<point>?\") is dropped while its owner is off and validated while it is on", () => {
+  const dir = mkdtempSync(join(tmpdir(), "prod-"));
+  cpSync(join(here, "fixtures/mods"), dir, { recursive: true });
+  const add = (name, yaml) => {
+    mkdirSync(join(dir, "modules", name), { recursive: true });
+    writeFileSync(join(dir, "modules", name, "module.yaml"), `name: ${name}\ndescription: ${name}\n${yaml}`);
+    const m = JSON.parse(readFileSync(join(dir, "modules/marketplace.json"), "utf8"));
+    m.plugins.push({ name, source: `./${name}` });
+    writeFileSync(join(dir, "modules/marketplace.json"), JSON.stringify(m));
+  };
+  add("ruler", "points:\n  rules: { schema: schemas/rules.json }\n");
+  mkdirSync(join(dir, "modules/ruler/schemas"));
+  writeFileSync(join(dir, "modules/ruler/schemas/rules.json"), JSON.stringify({ type: "object", required: ["action"], additionalProperties: false, properties: { kind: { type: "string" }, action: { type: "string", enum: ["leave", "drop"] } } }));
+  add("helper", "contributes:\n  \"ruler.rules?\":\n    - { kind: calendar_reply, action: leave }\n");
+  assert.deepEqual(compile(dir, finst(["helper"])).points.ruler ?? {}, {}, "no owner: nothing to validate, nothing compiled");
+  assert.deepEqual(compile(dir, finst(["ruler", "helper"])).points.ruler.rules, [{ kind: "calendar_reply", action: "leave", module: "helper" }]);
+  writeFileSync(join(dir, "modules/helper/module.yaml"), "name: helper\ndescription: helper\ncontributes:\n  \"ruler.rules?\":\n    - { kind: calendar_reply, action: reply }\n");
+  assert.throws(() => compile(dir, finst(["ruler", "helper"])), /module helper: contributes.ruler.rules\[0\]/);
+  // The points compile wires into authority (the warehouse's writers, the board's pages) take requires:, never the optional key.
+  writeFileSync(join(dir, "modules/helper/module.yaml"), "name: helper\ndescription: helper\ncontributes:\n  \"warehouse.sources?\":\n    - { schema: src_helper, writer: sync }\n");
+  assert.throws(() => compile(dir, finst(["helper"])), /contributes to warehouse.sources as optional/);
 });
 test("legacy lists stay closed: links, root secrets and host variables may only shrink", () => {
   const was = {
@@ -404,7 +426,7 @@ test("enumeration (spec §9): every shipped write or destructive tool maps to a 
   const kindOf = Object.fromEntries(writes.map(([ct, floor]) => [ct, routed[ct] ?? `conn.tool@${floor}`]));
   assert.deepEqual(["apps.app_deploy", "apps.app_run_request", "apps.app_restart", "apps.app_rollback", "apps.app_api", "apps.app_remove", "apps.app_create"].map((ct) => kindOf[ct]),
     ["apps-platform.deploy", "apps-platform.run", "apps-platform.restart", "apps-platform.rollback", "apps-platform.api_write", "conn.tool@1", "conn.tool@0"]);
-  assert.deepEqual(Object.fromEntries(Object.entries(kinds).map(([id, k]) => [id, k.floor])), { "apps-platform.deploy": 0, "apps-platform.run": 1, "apps-platform.restart": 0, "apps-platform.rollback": 0, "apps-platform.api_write": 0, "code-review.post": 0, "code-review.notice": 0, "code-review.reply": 0, "code-review.status": 0, "hubspot.crm_write": 1, "primer.publish": 1, "primer.reply": 1, "slack.post": 1, "slack.memory": 1, "slack.bind": 0, "github.push": 0, "github.pr": 0, "github.merge": 0, "github.close": 0, "github.create_repo": 0, "github.setup": 1, "github.publish_module": 2, "github.approve": 0, "github.enqueue": 0, "github.repair": 0, "github.retarget": 0, "github.retitle": 0, "telegram.send": 1, "telegram.reply": 1, "telegram.react": 1, "telegram.forward": 1, "telegram.edit": 1, "telegram.delete": 1,
+  assert.deepEqual(Object.fromEntries(Object.entries(kinds).map(([id, k]) => [id, k.floor])), { "apps-platform.deploy": 0, "apps-platform.run": 1, "apps-platform.restart": 0, "apps-platform.rollback": 0, "apps-platform.api_write": 0, "code-review.post": 0, "code-review.notice": 0, "code-review.reply": 0, "code-review.status": 0, "hubspot.crm_write": 1, "intake.rule": 1, "primer.publish": 1, "primer.reply": 1, "slack.post": 1, "slack.memory": 1, "slack.bind": 0, "github.push": 0, "github.pr": 0, "github.merge": 0, "github.close": 0, "github.create_repo": 0, "github.setup": 1, "github.publish_module": 2, "github.approve": 0, "github.enqueue": 0, "github.repair": 0, "github.retarget": 0, "github.retitle": 0, "telegram.send": 1, "telegram.reply": 1, "telegram.react": 1, "telegram.forward": 1, "telegram.edit": 1, "telegram.delete": 1,
   "whatsapp.send": 1,
   "whatsapp.reply": 1,
   "whatsapp.react": 1,

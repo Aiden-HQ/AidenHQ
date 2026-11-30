@@ -1000,7 +1000,7 @@ const RECHECKED = "owner_rechecked";
 const NOT_ASKS = new Set(["report", "daily-brief", "chat", "settings-change", "recurring"]);
 /** A GitHub PR the task links, anywhere in its title or description. */
 const PR_LINK = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/g;
-/** The `PR:` line an agent files on a task whose ask is to review, approve or merge that one PR (skill triage-slack): the merge finishes it. */
+/** The `PR:` line an agent files on a task whose ask is to review, approve or merge that one PR (the intake skill triage, its Slack reference): the merge finishes it. */
 const PR_LINE = /^PR:\s*https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/m;
 /** Where a task's description starts the text the board appended when the owner merged another task into it (`mergedDescription`). */
 const MERGED_SECTION = /(?:^|\n)## Merged from /;
