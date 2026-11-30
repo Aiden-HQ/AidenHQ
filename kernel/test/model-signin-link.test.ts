@@ -91,14 +91,14 @@ test("a card's button starts the sign-in: a paste opens in a new tab, a key's fl
     else assert.match(began.body, /Continue with ChatGPT/), assert.doesNotMatch(link, /target=/);
   }
   const began = await call("POST", "/setup/model", jar, `provider=device&action=begin&csrf=${csrf}`);
-  assert.deepEqual([began.status, began.location], [303, "/setup/model?device=1"]);
-  const waiting = await call("GET", "/setup/model?device=1", jar);
+  assert.deepEqual([began.status, began.location], [303, "/setup/model?device=WDJB-MJHT"]);
+  const waiting = await call("GET", "/setup/model?device=WDJB-MJHT", jar);
   assert.equal(waiting.status, 200);
   assert.match(waiting.body, /WDJB-MJHT/);
   assert.match(waiting.body, /http-equiv="refresh"/);
   assert.match(waiting.body, /href="https:\/\/device\.example\/activate" target="_blank"/);
   approved = true;
-  const done = await call("GET", "/setup/model?device=1", jar);
+  const done = await call("GET", "/setup/model?device=WDJB-MJHT", jar);
   assert.deepEqual([done.status, done.location], [303, "http://board.example/auth/start"]);
   assert.equal(st.provider, "device");
 });

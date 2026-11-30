@@ -156,9 +156,10 @@ export function createModelStep(o: {
       return via;
     },
     /** The device sign-in this session began: still waiting, finished (the step's outcome), or none (never begun, expired, or done). */
-    poll(session: string): Promise<DevicePoll> {
+    poll(session: string, code: string): Promise<DevicePoll> {
       const d = devices.get(session);
-      if (!d) return Promise.resolve({ state: "none" });
+      // `code`: the one the asking page shows; a page whose attempt a newer one replaced (another tab) polls nothing.
+      if (!d || d.code !== code) return Promise.resolve({ state: "none" });
       // One vendor poll at a time per attempt (a newer attempt in this session polls on its own).
       const running = polling.get(d);
       if (running) return running;

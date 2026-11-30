@@ -556,8 +556,9 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
             const all = url.searchParams.get("switch") === "1";
             if (url.searchParams.get("switching") === "1") return send(res, 200, switchPage(s, url.searchParams.get("to") ?? ""));
             // A device sign-in this session began: waiting (the page refreshes itself), finished, or failed.
-            if (url.searchParams.get("device") === "1") {
-              const p = await md.poll(s.session.id);
+            const code = url.searchParams.get("device");
+            if (code) {
+              const p = await md.poll(s.session.id, code);
               if (p.state === "none") return redirect(res, `/setup/model${all ? "?switch=1" : ""}`);
               if (p.state === "pending") return send(res, 200, modelDevice(s, md.signin(p.attempt.id)!, p.attempt, all));
               if (p.outcome.ok) return redirect(res, done(p.id, p.outcome));
@@ -576,7 +577,7 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
             const origin = d.origins().find((o) => new URL(o).host === host || new URL(o).hostname === host) ?? "";
             let via;
             try { via = await md.begin(id, s.account.id, origin, s.session.id); } catch (e) { return send(res, 502, await modelHome(s, err(`${x.label}'s sign-in didn't start: ${(e as Error).message}`), all)); }
-            if (via.device) return redirect(res, `/setup/model?device=1${all ? "&switch=1" : ""}`);
+            if (via.device) return redirect(res, `/setup/model?device=${encodeURIComponent(via.device.code)}${all ? "&switch=1" : ""}`);
             for (const [k, v] of begun) if (Date.now() - v.at > ENROL_MS) begun.delete(k);
             begun.set(s.session.id, { id, via, at: Date.now() });
             return send(res, 200, modelPaste(s, x, via, all));

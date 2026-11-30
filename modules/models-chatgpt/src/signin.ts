@@ -23,14 +23,19 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
     body: form ? new URLSearchParams(body) : JSON.stringify(body),
     signal: AbortSignal.timeout(30_000),
   });
-  /** A login that lists the account's models and answers a test call with the suggested default; else why not. */
-  async function check(t: TokenSet, current: () => boolean = () => true): Promise<SigninResult> {
-    const mem: Store = { ...s, secret: (n) => (n === TOKENS ? JSON.stringify(t) : s.secret(n)), saveSecret: (n, v) => { if (n !== TOKENS) s.saveSecret(n, v); else t = JSON.parse(v) as TokenSet; } };
+  /**
+   * A login that lists the account's models and answers a test call with the suggested default; else why not. A new login (`t`)
+   * is checked in memory and saved only then; the saved one (no `t`, Retry) is checked through the vault itself, so a refresh it
+   * runs is saved where every caller reads it.
+   */
+  async function check(t?: TokenSet, current: () => boolean = () => true): Promise<SigninResult> {
+    const mem: Store = t ? { ...s, secret: (n) => (n === TOKENS ? JSON.stringify(t) : s.secret(n)), saveSecret: (n, v) => { if (n !== TOKENS) s.saveSecret(n, v); else t = JSON.parse(v) as TokenSet; } } : s;
     const a = createAdapter(mem, o);
     const list = await a.catalog();
     if (!list.length) return { ok: false, why: "ChatGPT signed in, but its model list came back empty. This plan may not include Codex: check it in ChatGPT, then start again." };
     const probe = await a.probe(a.suggest(list).default.model);
     if (probe !== true) return { ok: false, why: probe.kind === "quota" ? "Your ChatGPT plan's Codex limit is reached. Try again once it resets." : `ChatGPT signed in but didn't answer a test call: ${probe.message}` };
+    if (!t) return { ok: true, account: read(s)?.account_id ?? "" };
     if (!current()) return { ok: false, why: "A newer sign-in started meanwhile: finish that one." };
     write(s, t); // only now: the saved login stays until this one works
     s.log("chatgpt signed in", { plan: t.plan ?? "unknown" });
@@ -81,7 +86,7 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
       // Nothing pasted (Retry): check the saved login again (a plan limit that has reset).
       if (pasted) return { ok: false, why: "ChatGPT signs in with a code: start again." };
       const t = read(s);
-      return usable(t) ? check(t) : { ok: false, why: "Sign in to ChatGPT again." };
+      return usable(t) ? check() : { ok: false, why: "Sign in to ChatGPT again." };
     },
     signedIn: () => usable(read(s)),
   };

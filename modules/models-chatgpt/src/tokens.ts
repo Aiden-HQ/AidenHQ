@@ -136,5 +136,5 @@ export function refresh(s: Store, o: Opts, stale: string): Promise<TokenSet> {
   inProcess.set(stale, p);
   return p;
 }
-/** The same login: the workspace and its member. */
-export const same = (a: Pick<TokenSet, "account_id" | "user">, b: Pick<TokenSet, "account_id" | "user">) => a.account_id === b.account_id && (a.user ?? "") === (b.user ?? "");
+/** The same login: the workspace and its member (the user, where both name one). */
+export const same = (a: Pick<TokenSet, "account_id" | "user">, b: Pick<TokenSet, "account_id" | "user">) => a.account_id === b.account_id && (!a.user || !b.user || a.user === b.user);
