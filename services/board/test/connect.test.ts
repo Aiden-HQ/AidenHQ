@@ -2,7 +2,7 @@ import { request } from "node:http";
 import type { AddressInfo } from "node:net";
 import pino from "pino";
 import { afterAll, beforeAll, expect, it } from "bun:test";
-import { createApp } from "../src/app.js";
+import { createApp, readOnlyScopes } from "../src/app.js";
 import { McpAuth } from "../src/mcpauth.js";
 import type { Paperclip } from "../src/paperclip.js";
 import { Store } from "../src/store.js";
@@ -260,3 +260,32 @@ it("passes the account or app to the proxy, and words a refused return with the 
   expect(decodeURIComponent(refused.location!)).toContain("Acme's admin must approve the app first. Acme says your request is waiting for an admin.");
   expect(decodeURIComponent((await get("/multi/callback?error=access_denied", "board.example.ts.net")).location!)).not.toContain("waiting for an admin");
 });
+it("classifies a scope as read-only case-insensitively; ReadWrite, Send, Modify and an unknown shape are not", () => {
+  // Microsoft-style: the write word rides a capitalised token; Mail.Send is not a read.
+  expect(readOnlyScopes(["Files.Read", "Files.ReadWrite", "Mail.Send"])).toEqual(["Files.Read"]);
+  // Google-style: readonly/gmail.modify, plus the identity and refresh scopes kept whatever the split.
+  expect(readOnlyScopes(["gmail.readonly", "gmail.modify", "gmail.send", "openid", "email", "profile", "offline_access"])).toEqual(["gmail.readonly", "openid", "email", "profile", "offline_access"]);
+  // A fully-qualified Google scope, or one with no read word, is never read-only by guess.
+  expect(readOnlyScopes(["https://www.googleapis.com/auth/drive.file", "User.Read", "User.ReadWrite.All"])).toEqual(["User.Read"]);
+  expect(readOnlyScopes(["read", "write", "mcp:read", "mcp:write"])).toEqual(["read", "mcp:read"]);
+});
+
+it("a first connect whose offer has no read-only scope asks for none, never the full write set", async () => {
+  const writes = new McpAuth("Mail", "http://mail", "t", undefined, (async (u: string | URL, init?: RequestInit) => {
+    const path = new URL(String(u)).pathname;
+    seen.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (path === "/auth/status") return Response.json({ state: "missing", configured: true, since: "2026-11-30T00:00:00Z" });
+    if (path === "/auth/scopes") return Response.json({ supported: ["Mail.Send", "Files.ReadWrite"], recommended: ["Mail.Send", "Files.ReadWrite"] });
+    if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=w" });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  const app = createApp({ records, paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [signIn("mail", writes)], session: () => ({ accountId: "owner", role: "admin" as const }), allowedHosts: ["localhost:3121"], mode: "lan" });
+  await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+  try {
+    await new Promise<void>((resolve, reject) => request(`http://127.0.0.1:${(app.address() as AddressInfo).port}/mail/connect`, { headers: { host: "localhost:3121" } }, (res) => (res.resume(), resolve())).on("error", reject).end());
+    expect(seen.at(-1)?.body).toEqual({ redirect_uri: "http://localhost:3121/mail/callback", scopes: [] });
+  } finally {
+    void app.close();
+  }
+});
+

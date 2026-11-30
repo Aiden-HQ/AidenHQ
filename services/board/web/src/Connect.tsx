@@ -68,7 +68,7 @@ type Started = "tab" | "link";
 export function ConnectButton({ c, variant, size, word, open: startOpen, error, onClose }: { c: Connectable; variant?: ButtonVariant; size?: "sm"; word?: string; open?: boolean; error?: string | null; onClose?: () => void }) {
   const [open, setOpen] = useState(Boolean(startOpen));
   const [started, setStarted] = useState<Started | undefined>();
-  // Nothing to ask: straight to the vendor (a first connect takes the recommended scopes; the picker is "Change access" later),
+  // Nothing to ask: straight to the vendor (a first connect takes the read-only scopes; the picker is "Change access" later),
   // and the dialog waits for the address the sign-in ends on.
   const direct = !c.signIn?.fields?.length && (!c.signIn?.offer || c.signIn.state === "missing") && !error && c.signIn?.mode !== "device" && c.signIn?.mode !== "qr";
   const close = () => (setOpen(false), setStarted(undefined), onClose?.());

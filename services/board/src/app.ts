@@ -77,8 +77,33 @@ import { AsideSchema, askGateway, asideMessages, lineageTotal, modelOf, stillSet
 
 /** One module sign-in (board.signins), with its proxy client. */
 /** The board's record of a chat's opening message (store meta key prefix + the chat's id). */
-/** Scope words that change things: a first connect that has no recommended set asks for the others only. */
-const WRITES = new Set(["write", "create", "update", "delete", "manage", "admin", "edit"]);
+/**
+ * Scope words that change things, lowercased: a first connect that has no recommended set keeps only the scopes with none of
+ * them. `readwrite`/`send`/`modify`/`compose`/`full` catch Microsoft's `Files.ReadWrite`, Google's `Mail.Send` and
+ * `gmail.modify`; a scope with no known read word is not read-only (it is never granted unasked).
+ */
+const WRITES = new Set(["write", "readwrite", "create", "update", "delete", "remove", "manage", "admin", "edit", "send", "modify", "compose", "execute", "publish", "upload", "full", "fullcontrol", "owner"]);
+/** A scope's words that say it reads (or names the owner's identity), never data that changes. */
+const READ_WORDS = new Set(["read", "reads", "readonly", "email", "profile"]);
+/** Scopes that are a token's own refresh or the sign-in's identity: kept whatever the word split makes of them. */
+const ALWAYS_READ = new Set(["offline_access", "openid", "openidconnect"]);
+
+/**
+ * The scopes a first connect asks for when the vendor names no recommended set (its recommended list is everything it offers):
+ * the read-only ones only. A scope is read-only when it carries no write word and names a plain read (or identity/token)
+ * permission; one that can't be classified is left out, so a guess never grants access. Empty when none qualify: the caller
+ * then starts with no scopes rather than silently granting every write.
+ */
+export function readOnlyScopes(supported: readonly string[]): string[] {
+  return supported.filter((scope) => {
+    const raw = scope.toLowerCase();
+    if (ALWAYS_READ.has(raw)) return true;
+    const words = raw.split(/[^a-z0-9]+/).filter(Boolean);
+    if (!words.length || words.some((w) => WRITES.has(w))) return false;
+    // A scope is read-only only when a word says so (`Files.Read`, `read:things`); `.All`, `.Access` or a bare name is not.
+    return words.some((w) => READ_WORDS.has(w)) && !words.some((w) => w === "all" || w === "access" || w === "write" || w === "manage");
+  });
+}
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 export interface SignIn { id: string; label: string; connect: string; callback: string; mode?: "redirect" | "device" | "qr"; disconnect?: boolean; phone?: boolean; redirect: Redirect; namedHost?: boolean; missing: string; stopped: string; fields: SetupField[]; auth: McpAuth }
 
@@ -3437,12 +3462,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           return;
         }
         back = kept; // a start that fails retries on the same target
-        // A first connect takes the recommended scopes; where the vendor names none (all offered count), the read-only ones.
+        // A first connect takes the recommended scopes; where the vendor names none (its recommended list is every scope it
+        // offers), the read-only ones only. If nothing classifies as read-only, ask for none — never the full set — so a first
+        // connect can't silently grant writes; the owner adds access with "Change access" afterwards.
         let scopes = picked ? url.searchParams.getAll("scope") : undefined;
         if (!picked && (await auth.status())?.state === "missing") {
           const offer = await auth.scopes(which);
-          const reads = offer?.supported.filter((x) => !x.split(/[:._-]/).some((t) => WRITES.has(t)));
-          if (offer && offer.recommended.length === offer.supported.length && reads?.length && reads.length < offer.supported.length) scopes = reads;
+          if (offer && offer.supported.length > 1 && offer.recommended.length === offer.supported.length) scopes = readOnlyScopes(offer.supported);
         }
         const { url: signIn } = await auth.start(`${origin}${callback}`, scopes, which);
         const state = kept && URL.canParse(signIn) ? new URL(signIn).searchParams.get("state") : null;
