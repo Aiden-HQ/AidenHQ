@@ -54,7 +54,7 @@ export interface PlatformConfig {
   doorsFile?: string; // which apps the gate's doors serve, on which loopback port (doors.ts), beside the previews file
   /** Tells the owner one thing needs them (a `decision` notice, de-duplicated by `key`): the kernel's /v1/notify. */
   notify?: (text: string, key: string) => Promise<void>;
-  /** One source event on the apps connection (the kernel's POST /v1/events): `app.deployed` after a healthy deploy. */
+  /** One source event on the apps connection, handed to the durable outbox that posts it to the kernel's log: `app.deployed` after a healthy deploy. */
   event?: (e: { connection: "apps"; kind: "app.deployed"; resource: string; id: string; data: { sha: string } }) => Promise<void>;
   /** The apps node's `tailscale status --json` (tests stub it). */
   nodeStatus?: () => Promise<{ BackendState?: string; AuthURL?: string }>;

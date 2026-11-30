@@ -10,11 +10,12 @@ import { startPeople } from "./people.js";
 import { buildServer, refreshRegistry, type Board, type Caller } from "./mcp.js";
 import { appsExecutor } from "./executor.js";
 import { serveExecutor } from "./aidenhq-sdk/executor.js";
+import { drainLoop, fileStore, flushEvents, kernelEvents } from "./aidenhq-sdk/event-send.js";
 import { createPlatform } from "./platform.js";
 import { resolveOwnImage } from "./self-image.js";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
-import { posix } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { show } from "./git.js";
 import { MANIFEST_FILE, parseManifest } from "./manifest.js";
 import { githubApi, startPreviews } from "./previews.js";
@@ -54,6 +55,14 @@ const codehost = localRoot(repoDir);
 const helperImage = await resolveOwnImage((args) => promisify(execFile)("docker", args).then((r) => r.stdout));
 log.info({ helperImage }, "helper containers run apps-mcp's own image");
 
+// The apps connection's events (role kernel.events: this module's service key speaks as apps-platform): stored in a durable file
+// beside the database first, posted to the kernel's log in batches by the drain, and removed once the kernel answered for each
+// (a refusal is logged). The module states no scope: every app is its own to publish.
+const dbPath = process.env.APPS_DB ?? "/data/apps-mcp.sqlite";
+const kernelLog = kernelEvents(kernelUrl, serviceKey, "apps");
+const eventOutbox = fileStore<{ connection: string; resource: string; id: string; kind: string; data: { sha: string } }>(join(dirname(dbPath), "event-outbox.json"));
+const eventDrain = drainLoop(() => flushEvents(eventOutbox, kernelLog.post, (r) => log.warn({ id: r.id, why: r.why.slice(0, 200) }, "the kernel's log refused an apps event; dropped")), { log: (m, f) => log.warn(f ?? {}, m) });
+
 const p = createPlatform(
   {
     registryPath: `${registryDir}/apps.yaml`,
@@ -63,7 +72,7 @@ const p = createPlatform(
     hostSecretsDir: need("APPS_HOST_SECRETS_DIR"),
     identityKeyFile: process.env.IDENTITY_KEY_FILE ?? "/secrets/identity_key",
     identityKeysHostFile: need("IDENTITY_KEYS_HOST_FILE"),
-    dbPath: process.env.APPS_DB ?? "/data/apps-mcp.sqlite",
+    dbPath,
     urlBase: process.env.APPS_URL_BASE ?? "",
     edgeDir: process.env.APPS_EDGE_DIR ?? "/edge",
     healthImage: helperImage,
@@ -77,10 +86,10 @@ const p = createPlatform(
       const res = await fetch(`${kernelUrl}/v1/notify`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${serviceKey}` }, body: JSON.stringify({ kind: "decision", text, dedupe_key: key }), signal: AbortSignal.timeout(30_000) });
       if (!res.ok) throw new Error(`kernel notify: ${res.status}`);
     },
-    // role kernel.events: this module's service key speaks as apps-platform, the apps connection's module.
     event: async (e) => {
-      const res = await fetch(`${kernelUrl}/v1/events`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${serviceKey}` }, body: JSON.stringify(e), signal: AbortSignal.timeout(15_000) });
-      if (!res.ok) throw new Error(`kernel events: ${res.status}`);
+      const held = eventOutbox.load();
+      if (!held.some((x) => x.id === e.id)) eventOutbox.save([...held, e]);
+      eventDrain.kick();
     },
   },
   log,
