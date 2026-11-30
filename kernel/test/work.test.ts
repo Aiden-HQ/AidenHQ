@@ -99,9 +99,11 @@ test("the host's apply generations: the pin skips a refused apply, and a missing
   const dir = mkdtempSync(join(tmpdir(), "gens-"));
   const file = join(dir, "generations.jsonl");
   assert.match(fleetGenerations(file).error, /cannot read/);
-  writeFileSync(file, [{ n: 1, product: "aaa", health: "good" }, { n: 2, product: "bbb", health: "refused", reason: "validation" }].map((r) => JSON.stringify(r)).join("\n") + "\n");
+  writeFileSync(file, [{ n: 1, product: "aaa", health: "good", reclaimed_bytes: 1500000000 }, { n: 2, product: "bbb", health: "refused", reason: "validation" }].map((r) => JSON.stringify(r)).join("\n") + "\n");
   const g = fleetGenerations(file);
   assert.deepEqual([g.pin, g.generations.map((x) => x.n), g.generations[0].reason], ["aaa", [2, 1], "validation"]);
+  // reclaimed_bytes: a plain number on a row that recorded one, null on an older row that predates the field.
+  assert.deepEqual(g.generations.map((x) => x.reclaimed_bytes), [null, 1500000000]);
 });
 
 test("an agent's jobs and the records and billed cost since a time are reads of the role", async (t) => {

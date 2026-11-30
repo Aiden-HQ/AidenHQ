@@ -136,6 +136,12 @@ export function createScheduler(d: ScheduleDeps) {
       log("deploy pass (after the running one)", { app: name, ...("refused" in r ? { refused: r.refused } : { run: r.run }) });
       if (!("retry" in r && r.retry) && !("refused" in r && r.refused === "already running")) owed.delete(name);
     }
+    // No after-deploy app: neither feed has anyone to start. The cursors and the handled names reset, so the first read once one
+    // exists takes the watermark then rather than replaying every deploy (and re-reviewing each app) since the last one left, and
+    // a deploy handled for an app that left starts a pass for it once it returns.
+    if (!d.apps().some((a) => a.schedule === "after-deploy")) {
+      delete cursors.apps; delete cursors.github; handled.apps.clear(); handled.github.clear(); return;
+    }
     await feed("apps", (ev, done) => deployed(ev, done, "app.deployed", (a, res) => a.name === res));
     await feed("github", (ev, done) => deployed(ev, done, "push", (a, res) => a.repo?.toLowerCase() === res));
   }

@@ -98,7 +98,7 @@ The rules' test is `modules/monitoring/prometheus/rules.test.yml` (a host-only s
 project, an app at its own limit with an idle host does not fire, a restart-looping runner fires and a steady one, one going
 job to job, or one whose fleet is draining, doesn't; a runner backing off at the cap fires `CiRunnerBackoff`, and a first
 refusal, eight minutes at the cap, a backoff that has since cleared, a runner with no backoff and a drain do not). The
-`checks` job of `.github/workflows/ci.yml` runs `promtool check rules rules.yml` and `promtool test rules
+`promtool` job of `.github/workflows/ci.yml` runs `promtool check rules rules.yml` and `promtool test rules
 rules.test.yml` on every pull request head and push to main, with the image
 `modules/monitoring/prometheus/Dockerfile` pins at the commit the change is based on (a PR's base, main for a merge train,
 main's own tree on a push to main), never the head's: the step runs the image's code, so a PR that could choose the image

@@ -8,8 +8,9 @@ it with no API key. It signs in and calls models the way Codex CLI, Hermes Agent
 
 - Sign-in is OpenAI's device code for Codex's public client: the model page shows a code, you enter it at
   auth.openai.com/codex/device and approve, and the page moves on by itself. If device code sign-in is off for your account,
-  the page links to where you turn it on. The new login replaces the saved one only after it lists your models and answers a
-  test call.
+  the page says to turn it on in ChatGPT's settings (Settings → Security), or, on a Business workspace, to ask an admin to
+  grant Workspace permissions; a refused sign-in also links OpenAI's Codex auth page. The new login replaces the saved one
+  only after it lists your models and answers a test call.
 - Calls go to `chatgpt.com/backend-api/codex/responses` (`store:false`, `stream:true`, finished at `response.completed`), with
   your account's headers. Fields the backend rejects (`max_output_tokens`, `temperature` and others) are removed; leading
   system text becomes the required `instructions`. No chat completions, Anthropic messages or embeddings on this provider.

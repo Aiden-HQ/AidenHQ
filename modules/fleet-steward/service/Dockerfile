@@ -37,5 +37,5 @@ COPY package.json ./
 COPY src ./src
 USER 1000:1000
 EXPOSE 8097
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:8097/healthz').then(r=>process.exit(r.status<600?0:1)).catch(()=>process.exit(1))"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=2s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:8097/healthz').then(r=>process.exit(r.status<600?0:1)).catch(()=>process.exit(1))"]
 CMD ["node", "--disable-warning=ExperimentalWarning", "src/main.ts"]

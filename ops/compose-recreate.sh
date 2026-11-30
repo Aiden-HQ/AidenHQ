@@ -185,7 +185,7 @@ dump() {
   file="$(dumpTo "$dump_base")" || { umask "$was"; echo "refusing: no free dump name in $dump_dir" >&2; return 1; }
   # The warehouse publishes 127.0.0.1:5433 (apps/warehouse/compose.yaml), so the host's own pinned client reaches it.
   docker run --rm -i --network host -e PGPASSWORD="$(cat "$secrets/apps/warehouse/POSTGRES_PASSWORD")" "$dump_image" \
-      pg_dump -h 127.0.0.1 -p 5433 -U warehouse -d warehouse -Fc >"$file" || status=$?
+      pg_dump -h 127.0.0.1 -p 5433 -U warehouse -d warehouse -Fc -Z 1 >"$file" || status=$?
   umask "$was"
   if [ "$status" -ne 0 ]; then
     rm -f -- "$file"

@@ -114,6 +114,83 @@ test("a sparse reader's watermark passes non-matches", async () => {
   } finally { await r.done(); }
 });
 
+test("a selector change resets the reader over a stale cursor: no retained events, a gap, and the reset cursor", async () => {
+  const r = await rig();
+  try {
+    await r.post("slack", ev("e1"), ev("e2"), ev("e3"));
+    const first = await r.events.log("watcher", "slack");
+    assert.deepEqual([first.events, first.next], [[], 0], "a new reader starts at the live tail");
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", contains: ["hello"] };
+    const reset = await r.events.log("watcher", "slack", first.next);
+    assert.deepEqual([reset.events, reset.gap, reset.next], [[], true, 3], "the reset wins over the stale cursor");
+    const cur = await r.store.call<{ acked: number }>("reader.get", { reader: "module:watcher:slack" });
+    assert.equal(cur.acked, reset.next, "the reset cursor is kept, not overwritten by the stale after");
+    // The next call sends the reset cursor, so it reads live events normally.
+    await r.post("slack", ev("e4"));
+    const live = await r.events.log("watcher", "slack", reset.next);
+    assert.deepEqual([live.events.map((e) => e.id), live.gap, live.next], [["e4"], false, 4]);
+  } finally { await r.done(); }
+});
+
+test("a reset by sync() before the module polls, or a retried lost reset, still keeps the stale cursor out", async () => {
+  const r = await rig();
+  try {
+    await r.post("slack", ev("e1"), ev("e2"), ev("e3"));
+    const first = await r.events.log("watcher", "slack");
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", contains: ["hello"] };
+    // The kernel restarts or the config syncs before the module polls: the reset is the row's, not log()'s.
+    await r.events.sync();
+    const held = await r.events.log("watcher", "slack", first.next);
+    assert.deepEqual([held.events, held.gap, held.next], [[], true, 3], "the sync's reset survives the module's stale cursor");
+    // The reset answer is lost and the module retries the same stale cursor: no reset this call, but the row's fence still holds.
+    const retried = await r.events.log("watcher", "slack", first.next);
+    assert.deepEqual([retried.events, retried.gap, retried.next], [[], true, 3], "a retried stale cursor still gets the gap, not retained events");
+    const cur = await r.store.call<{ acked: number }>("reader.get", { reader: "module:watcher:slack" });
+    assert.equal(cur.acked, 3, "the reset cursor is kept");
+    // The gap note clears after its day, while the reset rows are still retained: the cursor is the fence, not the note.
+    await r.store.call("reader.put", { reader: "module:watcher:slack", set: { gap_at: null, gap_why: null } });
+    const unmarked = await r.events.log("watcher", "slack", first.next);
+    assert.deepEqual([unmarked.events, unmarked.gap, unmarked.next], [[], true, 3], "the stale cursor is fenced after the gap note clears");
+    // The module takes the reset cursor: it reads live events and the fence is gone.
+    await r.post("slack", ev("e4"));
+    const live = await r.events.log("watcher", "slack", 3);
+    assert.deepEqual([live.events.map((e) => e.id), live.gap, live.next], [["e4"], false, 4]);
+    assert.deepEqual([(await r.events.log("watcher", "slack", 4)).events, live.gap], [[], false], "once the reset cursor is acknowledged, reads are normal again");
+  } finally { await r.done(); }
+});
+
+test("a reset cursor still retained fences a stale cursor that is already below the prune boundary", async () => {
+  const r = await rig();
+  try {
+    await r.post("slack", ev("e1"));
+    r.tick(4 * 24 * 3600_000);
+    const first = await r.events.log("watcher", "slack");
+    await r.post("slack", ev("e2"), ev("e3"));
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", contains: ["hello"] };
+    await r.events.sync();
+    await r.store.call("prune");
+    assert.equal((await r.store.call<{ pruned: number }>("tail")).pruned, 1, "e1 is past retention, e2 and e3 are not");
+    const p = await r.events.log("watcher", "slack", first.next);
+    assert.deepEqual([p.events, p.gap, p.next], [[], true, 3], "retention keeps the reset, it does not read e2/e3 under the stale cursor");
+    assert.equal((await r.store.call<{ acked: number }>("reader.get", { reader: "module:watcher:slack" })).acked, 3, "the stale cursor does not rewind the reset");
+  } finally { await r.done(); }
+});
+
+test("an ordinary lost-response retry reads again: only a selector/grants reset fences a cursor", async () => {
+  const r = await rig();
+  try {
+    await r.events.log("watcher", "slack");
+    await r.post("slack", ev("e1"), ev("e2"));
+    const page = await r.events.log("watcher", "slack", 0);
+    assert.deepEqual([page.events.map((e) => e.id), page.gap, page.next], [["e1", "e2"], false, 2]);
+    // The module now acknowledges 2, then asks again from 0 (a replay it asked for): nothing reset, so it reads e1–e2 again rather
+    // than being handed a gap it never had.
+    assert.deepEqual((await r.events.log("watcher", "slack", 2)).next, 2);
+    const retried = await r.events.log("watcher", "slack", 0);
+    assert.deepEqual([retried.events.map((e) => e.id), retried.gap, retried.next], [["e1", "e2"], false, 2]);
+  } finally { await r.done(); }
+});
+
 test("a reader whose grant or scope shrinks stops seeing those items on its next page", async () => {
   const r = await rig();
   try {
