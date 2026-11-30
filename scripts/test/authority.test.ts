@@ -154,6 +154,8 @@ test("a new or retargeted warehouse source writer is foreign authority: the owne
   assert.deepEqual(owners(base, src("sync")), [line]);
   assert.deepEqual(owners(src("ingest"), src("sync")), [line]);
   assert.deepEqual(owners(src("sync"), src("sync")), []);
+  const ext = with_({ contributes: { "warehouse.sources": [{ schema: "src_crm", writer: "sync", extensions: true }] } });
+  assert.deepEqual(owners(src("sync"), ext).map((c) => c.what), ["service sync writes warehouse schema src_crm (its login and the warehouse's network, and the extensions in schema public)"]);
 });
 
 test("a module folded into one that already ran: moved authority is no line, only what is new (distro#70)", () => {
