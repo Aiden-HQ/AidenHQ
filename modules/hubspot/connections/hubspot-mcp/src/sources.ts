@@ -511,10 +511,11 @@ export async function syncReference(store: SourceStore, call: CallHubSpot, kinds
   // The owner scan writes a row at a time and resumes where the last pass's budget ran out. Its cursor is an owner id (HubSpot's
   // owner offset is the id of the first owner of a page): the first one not yet written; empty once the scan reached the end.
   // Emails come from a second scan an install's scopes may refuse: owners and pipelines still sync, stored emails stay as they
-  // are, and the error is rethrown at the end so the run still fails loudly.
+  // are, and the error is rethrown at the end so the run still fails loudly. It gets a third of the reference budget, so a slow
+  // users scan can't starve the owner scan that has to keep making progress.
   let emailError: unknown;
-  const emails = await ownerEmails(call).catch((err) => void (emailError = err));
-  if (emailError && Date.now() >= deadline) throw emailError;
+  const usersDeadline = deadline === Infinity ? Infinity : Date.now() + Math.max(0, deadline - Date.now()) / 3;
+  const emails = Date.now() >= deadline ? undefined : await ownerEmails(call, usersDeadline).catch((err) => void (emailError = err));
   const from = (await store.scope("owners")).cursor || undefined;
   let next = from === undefined ? undefined : Number(from);
   scan: do {

@@ -182,6 +182,22 @@ it("owners: every page of search_owners, active or not, by owner id, checkpointe
   expect(writes.map((w) => [w.table, w.row.user_id, w.row.display_name, w.row.email])).toEqual([["users", "11", "Ada Lovelace", null], ["users", "12", null, null], ["users", "20", "Grace Hopper", "grace@example.com"]]);
 });
 
+it("a users scan that repeats a page, or misses the deadline, fails instead of blanking the stored emails", async () => {
+  const owners = { owners: [{ ownerId: 11, name: "Ada Lovelace" }], hasMore: false, offset: 12 };
+  const users = (offset: number) =>
+    offset === 0
+      ? json({ results: [{ id: 1, properties: { hs_email: "ada@example.com", hubspot_owner_id: "11" } }, { id: 2, properties: { hs_email: "x@example.com", hubspot_owner_id: "12" } }], total: 3, offset: 2 })
+      : json({ results: [{ id: 2, properties: { hs_email: "x@example.com", hubspot_owner_id: "12" } }], total: 3, offset: 3 }); // id 2 repeated, id 3 never read
+  const dup = async (tool: string, args: Record<string, any>) => (tool === "search_owners" ? json(owners) : users(Number(args.offset ?? 0)));
+  const { store, writes } = fakeStore();
+  await expect(syncReference(store, dup, ["contacts"])).rejects.toThrow(/incomplete users answer: 2 distinct users of 3/);
+  // Owners still sync without the email field: the stored emails are left as they are, not nulled.
+  expect(writes.map((w) => [w.row.user_id, "email" in w.row])).toEqual([["11", false]]);
+
+  const slow = async (tool: string) => (tool === "search_owners" ? json(owners) : new Promise<never>(() => undefined)); // a users page that never answers
+  await expect(syncReference(fakeStore().store, slow, ["contacts"], Date.now() + 60)).rejects.toThrow(/did not answer within the reference budget/);
+});
+
 it("a search that ran from its start to its end reports HubSpot's total against the distinct records read; a resumed one compares nothing", async () => {
   const mk = (total: number, ids: string[]) => async () => answer(ids.map((id) => deal(id, "2026-11-10T10:00:00.000Z")), ids.length, total);
   const whole = { pass: {} as any };

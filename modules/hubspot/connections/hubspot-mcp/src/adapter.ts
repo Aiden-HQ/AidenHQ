@@ -142,21 +142,41 @@ export async function ownersPage(call: CallHubSpot, offset?: number): Promise<{ 
   return { owners, next: Number(o.offset) };
 }
 
+/** A request bounded by what is left of the deadline: a slow users page fails the scan at the deadline instead of running past it. */
+const within = async <T>(p: Promise<T>, deadline: number): Promise<T> => {
+  if (deadline === Infinity) return p;
+  void p.catch(() => undefined); // a late rejection of a request already given up on is not an unhandled one
+  let timer: NodeJS.Timeout | undefined;
+  const spent = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("users scan did not answer within the reference budget")), Math.max(0, deadline - Date.now()))));
+  try {
+    return await Promise.race([p, spent]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 /** Owner id to lowercased email, from the `users` object type (HubSpot's owners answer carries none). Owners without a user
- * (deactivated ones) have no entry. */
-export async function ownerEmails(call: CallHubSpot): Promise<Map<string, string>> {
+ * (deactivated ones) have no entry. The map is returned only when every user HubSpot's total counts was read: a page repeated
+ * by a duplicate id, or a scan cut short by the deadline, would otherwise blank the stored email of the users it missed. */
+export async function ownerEmails(call: CallHubSpot, deadline = Infinity): Promise<Map<string, string>> {
   const emails = new Map<string, string>();
+  const ids = new Set<string>();
   for (let offset = 0; ; ) {
-    const o = toolJson(await call("search_crm_objects", { objectType: "users", properties: ["hs_email", "hubspot_owner_id"], limit: SEARCH_LIMIT, ...(offset ? { offset } : {}) }), "search_crm_objects");
+    if (Date.now() >= deadline) throw new Error(`users scan did not finish within the reference budget: offset ${offset}`);
+    const o = toolJson(await within(call("search_crm_objects", { objectType: "users", properties: ["hs_email", "hubspot_owner_id"], limit: SEARCH_LIMIT, ...(offset ? { offset } : {}) }), deadline), "search_crm_objects");
     const records = parseRecords(o);
     for (const r of records) {
+      ids.add(r.id);
       const email = String(r.properties.hs_email ?? "").trim().toLowerCase();
       if (r.properties.hubspot_owner_id != null && email) emails.set(String(r.properties.hubspot_owner_id), email);
     }
     offset += records.length;
     const { total } = counts(o);
     if (total == null || (!records.length && offset < total)) throw new Error(`incomplete users answer: offset ${offset}, total ${total ?? "missing"}`); // a partial map would blank stored emails
-    if (offset >= total) return emails;
+    if (offset >= total) {
+      if (ids.size < total) throw new Error(`incomplete users answer: ${ids.size} distinct users of ${total}`); // a repeated id leaves one unread
+      return emails;
+    }
   }
 }
 
