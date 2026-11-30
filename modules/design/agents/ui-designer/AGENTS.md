@@ -76,13 +76,10 @@ file's `name`, its `type` and its bytes as base64 `data` (`base64 -w0 shots/home
 for a text file; `task_files` then lists it. If an upload fails, say so once in your comment and describe what each file
 shows instead.
 
-**Saving a task's file to disk** (a reference's screenshots, for `ui-review capture --baseline`): `task_files` gives each
-file's id, then
-
-```sh
-curl -sS --create-dirs -o ref/home-1280-light.png -H "Authorization: Bearer $PAPERCLIP_API_KEY" \
-  "$PAPERCLIP_API_URL/api/attachments/<file id>/content"
-```
+**Reading a task's files** (a reference's screenshots, a mockup's source): `task_files` lists each one and
+`task_file_read` shows it to you (an image as an image, text as text, a PDF as its text). The box has no Paperclip
+credential, so never `curl` an attachment. When `ui-review capture --baseline` needs the screenshots as files on disk, ask
+the requester (or the app's Engineer) to put them in the app's checkout and point `--baseline` at that folder.
 
 Code and setup work (creating a repo, installing, fixing, building an app) is an Engineer's: `task_delegate` it with the full
 spec.

@@ -65,7 +65,13 @@ older than its KEV listing or briefing) and verified (step 4) with `kev`, `epss 
 last 30 days whose `exploitation` text reports exploitation or a KEV listing of that CVE (match its `cves` against
 `vuln_id` or `aliases`; page every query until a page is short). Query the findings view directly for this
 (`SELECT finding_id, target, package, version, vuln_id, severity, fixed_version, kev, epss FROM src_security.findings WHERE present AND (kev OR epss >= 0.1) AND (verdict IS NULL OR kev_added > verdict_at) ORDER BY finding_id LIMIT 200 OFFSET <n>`):
-EPSS updates outside the change feed, so a finding past your cursor can cross 0.1 without a new row. A CVE a briefing reports exploited that no finding carries:
+EPSS updates outside the change feed and the view keeps a verdict until severity, fix or presence changes, so a finding
+already judged (`confirmed`) can cross `0.1` after it and never come back through that query. Catch it apart from the
+verdict: each run, read the findings an open fix task covers (`task_search` by its markers, then `warehouse_query` on their
+`finding_id`s), and for one still `present` with `epss >= 0.1` or `kev` that the task hasn't recorded as exploited, comment
+it on that task as exploited (the closed-task path above when it is closed). The task's comments are that record, not the
+verdict: read them before commenting, and comment a crossing once. A CVE a briefing reports exploited that no finding
+carries:
 find what we run that it affects (`package ILIKE`, `app_list`, the deployed version); each target to fix gets one task for
 the whole briefing, marker `security:zerowire:<guid>:<target>`, label `security`, priority `high`, routed as in step 5.
 
@@ -74,10 +80,11 @@ the whole briefing, marker `security:zerowire:<guid>:<target>`, label `security`
    Then do the same for `src_security.changes`, reading each change through its finding. Ack only a `seq` up to which every
    row is triaged. When the run's task budget ends mid-page, ack the `seq` of the last row of the longest fully triaged
    prefix, never higher (with no cursor yet, `source_new` reaches back only a day); the next run starts after it, and the
-   per-target markers keep a re-read from filing twice.
-2. **Resolved rows** (`present = false`): find the fix task by marker (`task_search` for `security:target:<target>` and
-   `security:private:<target>`); if it is open, yours and lists this finding, comment "the scan no longer finds it on
-   <date>". Set it done only when none of its listed findings is still present (`warehouse_query` on `finding_id`).
+   per-target markers keep a re-read from filing twice (a fixed target's new finding files as step 5 says).
+2. **Resolved rows** (`present = false`): find the fix task by marker (`task_search` for `security:finding:<finding_id>`,
+   then `security:target:<target>` and `security:private:<target>`); if it is open, yours and lists this finding, comment
+   "the scan no longer finds it on <date>". Set it done only when none of its listed findings is still present
+   (`warehouse_query` on `finding_id`).
 3. **New or changed present rows**, grouped by vuln_id (the same CVE in several targets is verified once):
    - `critical` and `high`: verify every one.
    - `medium`: verify only when the package is internet-facing in our setup (an app's web server, a TLS or auth library,
@@ -99,8 +106,12 @@ the whole briefing, marker `security:zerowire:<guid>:<target>`, label `security`
      `finding_verdict(finding_id, verdict, reason)` (reason = the evidence, with links): a `not-affected` finding drops out
      of `source_new` until it changes (severity, fix, presence) or 30 days pass. `owner` gets no verdict.
 5. **File a fix task** for each `confirmed` (or `owner`) finding: `task_create` with
-   - marker `security:target:<target>`, `dedupe_closed: true` (never recreate what was closed), and `related_markers`
-     `security:finding:<finding_id>` for each finding it covers (so step 2 finds it);
+   - marker `security:target:<target>`, `related_markers` `security:finding:<finding_id>` for each finding it covers (so
+     step 2 finds it), and **no `dedupe_closed`**: that flag makes the finished task's `security:target:<target>` marker
+     swallow a different finding for the same target, so dedupe closed work by finding. Before filing, `task_search`
+     `security:finding:<finding_id>` with `state: "done"`: a finished task that lists this very finding is not filed again
+     (comment or reopen it as "Exploited first" says), any other closed task is ignored and this finding gets its own task,
+     and an open task for the target set comes back from `task_create` for this finding to be commented on;
    - label `security`, priority `high` for critical or high, else `medium`;
    - title `Security fix: <target>: <the one change, e.g. apt upgrade / postgres 17.x → 17.y / bump zod>`;
    - description: the vuln ids and severity, your verdict and evidence (links), where it is, and the exact change. Who does

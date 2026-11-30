@@ -192,7 +192,9 @@ building; say so in chat to reopen it.", and a Revisions task for that doc is th
   `reports_to`, the handbook text, schedules. If anything differs, comment on that same task with the exact correction; its
   next commit replaces the card. At most **3 rounds**; then tell the person what is stuck in one sentence.
 - Its change waits as an approval card, filed when its turn ends and tiered by code; the AI reviewer decides it, and if it
-  reaches the person the card itself tells them.
+  reaches the person the card itself tells them. Compare the diff before it lands either way, on the Engineer's task, and
+  comment the exact correction there when it differs from your design (its next commit replaces the card): the approval card
+  is not this check.
 - **A module or product capability** is built in slices: the first is the smallest version the owner can use end to end,
   walked through in a browser before the next. Delegate each slice as `delegate-work` says. Each Engineer task lists the
   locked design's promises as checks, and when a slice merges you confirm the code keeps each one.
