@@ -1066,6 +1066,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const base = existsSync(join(productDir, "compose.yaml")) ? readYaml(join(productDir, "compose.yaml")) : {};
   const serviceModule: Obj = {};
   const secretOwner: Obj = {};
+  const webhookOf: Obj = {}; // a webhook's secret prefix → the routine that has it
   const networkModule: Obj = {};
   const dataDirs: string[] = [], stateDirs: string[] = [];
   const dataModules: Obj = {};
@@ -1218,6 +1219,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       if (r.secrets_prefix != null) fail(`routine ${key}: secrets_prefix is gone: a webhook's secrets are ${webhookSecrets(name, key)}_url and _secret`);
       if (r.webhook) {
         const w = webhookSecrets(name, key);
+        if (webhookOf[w] && webhookOf[w] !== key) fail(`routines ${webhookOf[w]} and ${key} both name the webhook secrets ${w}: rename one`);
+        webhookOf[w] = key;
         for (const n of [`${w}_url`, `${w}_secret`]) { if (secretOwner[n] && secretOwner[n] !== name) fail(`routine ${key}: its webhook secret ${n} is module ${secretOwner[n]}'s`); secretOwner[n] = name; }
       }
       put(paperclip.routines, key, { ...r, tier, ...(r.webhook ? { webhook_secrets: webhookSecrets(name, key) } : {}), ...(def.kind === "recipe" ? { uses: def.uses, ...(def.web_search ? { web: true } : {}) } : {}) }, "routine");

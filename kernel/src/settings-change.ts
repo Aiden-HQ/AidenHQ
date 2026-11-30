@@ -13,7 +13,7 @@
 // and after (a compile error is the refusal), written on that base and filed as the one kernel.apply with the agent as requester.
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import YAML from "yaml";
@@ -841,7 +841,8 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
       await tree(c.base, dir);
       const touched = [...new Set(c.files.map((f) => /^modules\/([a-z0-9][a-z0-9-]*)\//.exec(f)?.[1]).filter((m): m is string => !!m))];
       const manifest = (m: string) => { const f = join(dir, "modules", m, "module.yaml"); return existsSync(f) ? (YAML.parse(readFileSync(f, "utf8")) ?? {}) : undefined; };
-      const baseDefs = Object.fromEntries(touched.map((m) => [m, manifest(m)]));
+      // A base manifest that doesn't parse counts as none: an apply may repair it (the head must parse and compile).
+      const baseDefs = Object.fromEntries(touched.map((m) => [m, (() => { try { return manifest(m); } catch { return undefined; } })()]));
       const lists = (): Record<string, string[]> => Object.fromEntries(Object.entries<Dict>(compileTree(product, dir).paperclip.agents).map(([k, a]) => [k, a.skills ?? []]));
       // A base that doesn't compile counts as no skills: an apply may repair it (the head must compile).
       const before = (() => { try { return lists(); } catch { return {}; } })();
@@ -850,6 +851,8 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
         if (t === undefined) rmSync(join(dir, f), { force: true });
         else (mkdirSync(dirname(join(dir, f)), { recursive: true }), writeFileSync(join(dir, f), t));
       }
+      const staged = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).reduce((n, e) => n + statSync(join(e.parentPath, e.name)).size, 0);
+      if (staged > TREE_MAX) refuse(`the instance's config and module files would be over ${TREE_MAX >> 20} MB`);
       const after = lists();
       const folders = new Set(c.files.map((f) => /^modules\/[^/]+\/skills\/[^/]+(?=\/)/.exec(f)?.[0]).filter((d): d is string => !!d && existsSync(join(dir, d))));
       const inFolders = [...folders].flatMap((d) => readdirSync(join(dir, d), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => `${join(e.parentPath, e.name).slice(dir.length + 1)}`));

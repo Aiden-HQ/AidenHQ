@@ -249,7 +249,8 @@ const applies = createApply({ db: records.db, log, providerRefusal: (headText, b
 // Its planner (apply-tier.ts): the same code host read and the product checkout.
 const applyPlanner = hostPlanner({ repo, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), sides: applySides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir) }),
   // Every product pin move compiles the instance with the target's own compiler before it is filed (compileCheck, below).
-  preflight: (o) => compileCheck(o) });
+  // The instance checkout is fetched first: the commit's base is on the instance's main, which this checkout may not have yet.
+  preflight: async (o) => (await checkoutMain(instanceDir)([]), compileCheck(o)) });
 // The modules' checks (config/kernel/checks.json): the task.rubric ones (module-filed rubrics) and the write.filed ones every filing runs.
 const checksRegistry = checksFile(path.join(configDir, "kernel", "checks.json"));
 const writes = createWrites({

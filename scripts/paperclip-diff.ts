@@ -73,7 +73,9 @@ export function routinePlan(key: string, r: Obj, agentId: string, hasSecret: (na
     if (r.tier === "local") throw new Error(`routine ${key}: a local routine can't have a webhook`);
     // Secret files: <webhook_secrets>_url / _secret, named by compile from the routine's module and key (modules.ts webhookSecrets).
     if (!/^[a-z0-9_]+_webhook$/.test(String(r.webhook_secrets ?? ""))) throw new Error(`routine ${key}: its webhook has no compiled secret name`);
-    webhook = { label: `${key} webhook`, secret: hasSecret(`${r.webhook_secrets}_secret`) };
+    // Labelled by its secret name: a trigger whose secret files move is a new trigger, so a rollback still finds the old one
+    // (and the files it signs with) as it left them.
+    webhook = { label: String(r.webhook_secrets), secret: hasSecret(`${r.webhook_secrets}_secret`) };
   }
   const body = {
     title: r.title,

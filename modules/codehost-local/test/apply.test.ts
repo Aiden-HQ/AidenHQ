@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { localApply } from "../src/apply.ts";
@@ -49,5 +49,12 @@ test("the settings writer takes only config paths: a local module's code lands t
   git(root, "clone", "-q", "--bare", w, bare);
   const host = localApply({ bare, instanceRepo: "local/aidenhq-instance" });
   const base = git(w, "rev-parse", "HEAD");
+  // An executable module file (an engine's bin) is read like any regular text file.
+  git(w, "checkout", "-q", "-b", "fleet/bin");
+  mkdirSync(join(w, "modules/echo/bin"), { recursive: true });
+  writeFileSync(join(w, "modules/echo/bin/engine"), "#!/bin/sh\necho hi\n", { mode: 0o755 });
+  git(w, "add", "-A"); git(w, "commit", "-qm", "bin");
+  git(w, "push", "-q", bare, "HEAD:refs/heads/fleet/bin");
+  assert.deepEqual((await host.read({ repo: "local/aidenhq-instance", branch: "fleet/bin", sha: git(w, "rev-parse", "HEAD") })).files, ["modules/echo/bin/engine"]);
   await assert.rejects(host.write({ repo: "local/aidenhq-instance", base, branch: "settings/t-1", files: { "modules/echo/service/src/main.ts": "x\n" }, message: "m" }), /files: instance config paths/);
 });
