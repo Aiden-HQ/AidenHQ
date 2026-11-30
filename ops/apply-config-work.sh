@@ -820,7 +820,7 @@ buildImages() {
   done < <(jq -r '.name as $p | .services // {} | to_entries[] | select(.value.build) | .value.build as $b
     | [.key, (.value.image // "\($p)-\(.key)"),
        ([$b.context, ($b.dockerfile // empty | if startswith("/") then . else "\($b.context)/\(.)" end), ($b.additional_contexts // {} | .[])] | join(" ")),
-       ([($b.args // {} | .[] | strings), ($b.additional_contexts // {} | .[])] | join(" ")),
+       ([($b.args // {} | .[] | strings), ($b.additional_contexts // {} | .[])] | map(gsub("[\\n\\r|]"; " ")) | join(" ")),
        ($b | tojson)] | join("|")' <<< "$model")
   for svc in "${order[@]}"; do
     if [ "$(cat "$stamps/$svc" 2>/dev/null)" != "${hash[$svc]}" ] || ! docker image inspect "${img[$svc]}" >/dev/null 2>&1; then want[$svc]=1; fi
