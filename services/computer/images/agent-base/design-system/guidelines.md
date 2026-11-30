@@ -63,8 +63,8 @@ noise. Each is a floor a reviewer can check on a screenshot, in the board and in
 - **One visible primary action:** a screen with a next step offers one filled primary button for it (a card that is
   the screen's own step may carry it), and the other actions are quiet (secondary, ghost or link); a screen with
   nothing to do has none. The primary action is visible without hover and is disabled until it can run.
-  The primary button is solid brand gradient (`--accent-grad`, violet to indigo) with white text and weight 600, taller
-  than the others; secondary buttons are outline or ghost, so the primary is unmistakable.
+  The primary button is a solid fill (the neutral palette's `--accent-grad`, violet to indigo; another palette's
+  `--accent` with `--accent-text`) with weight 600, taller than the others; secondary buttons are outline or ghost, so the primary is unmistakable.
 - **Low noise:** each fact is said once (a banner and a note never repeat each other), in one sentence. Raw ids, hashes
   and internal names sit in a tooltip or a details area, not in prose. Colour and emphasis go to what needs the person's
   attention; calm states are plain text.
