@@ -1,10 +1,6 @@
-// Quality per approval tier, read-only: how many agent changes each approver let through over 7 and 30 days, and how many were
-// reverted or tied to an incident (kernel/sdk/src/quality.ts has the matching rules; the board's fleet_status carries the
-// same line for Fleet Ops' weekly review).
+// Read-only quality per approval tier: how many agent changes each approver let through over 7 and 30 days, and how many were reverted or tied to an incident (rules in kernel/sdk/src/quality.ts).
 //   node scripts/quality.ts [--db <kernel.db>] [--github <file.json>] [--json]
-// Records come from kernel.db (opened read-only). Reverts and incidents from GitHub come from `gh` (the repos the changes
-// touched), or from --github: {"reverts": [Text], "incidents": [Text]}. Without GitHub the report still counts the reverts
-// the fleet opened itself (their text is in the records) and says so.
+// Records come from kernel.db (read-only); reverts and incidents from `gh` or --github {"reverts": [Text], "incidents": [Text]}. Without GitHub it counts only the reverts the fleet opened itself and says so.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";

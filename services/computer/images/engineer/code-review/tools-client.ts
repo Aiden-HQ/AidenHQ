@@ -1,28 +1,20 @@
-// The one MCP client a job's computer has (code mode: docs/design/sessions.md, "Code mode"). A
-// session's generated tool files (<state>/aidenhq-tools/) and the in-box `aidenhq` CLI call connections through it, as the job:
-// POST $AIDENHQ_GATEWAY_URL/c/<connection>/mcp with X-Agent-Key: $AIDENHQ_RUN_TOKEN, which the launcher checks and passes on to
-// the kernel's tool proxy. The proxy decides every call (grants, fencing, tiers, write records); nothing is decided here.
-// The kernel lists a job's tools at launch with the same client (`mcp`), straight to its own proxy with the job token as bearer.
-//
-// A call is sent once and never replayed: a timeout, an oversized result or a needs-owner answer can all mean a write happened.
-// Copied into the engineer image as /opt/aidenhq/lib/tools.ts (scripts/sync-shared.ts); Node runs it with type stripping, so it
-// uses erasable TypeScript only.
+// The one MCP client a job's computer has (docs/design/sessions.md "Code mode"): generated tool files and the in-box `aidenhq` CLI call connections through it as the job: POST $AIDENHQ_GATEWAY_URL/c/<connection>/mcp with X-Agent-Key: $AIDENHQ_RUN_TOKEN, passed to the kernel's tool proxy, which decides every call (grants, fencing, tiers, write records); nothing is decided here.
+// The kernel lists a job's tools at launch with the same client (`mcp`), straight to its proxy with the job token as bearer.
+// A call is sent once and never replayed: a timeout, oversized result or needs-owner answer can all mean a write happened.
+// Copied into the engineer image as /opt/aidenhq/lib/tools.ts (scripts/sync-shared.ts); Node runs it with type stripping, so erasable TypeScript only.
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** What a tool call resolves to: its text blocks as the proxy sent them (fenced for an untrusted connection), its images saved as files. */
 export interface ToolResult { text: string; images: string[]; structured?: unknown }
 
-/** The proxy's refusals: the tool isn't this job's to call. */
 const REFUSALS = ["tool-unlisted", "no-grant", "method-refused"];
 
-/** A call that didn't succeed: refused by the proxy, an error from the tool, or a transport failure. `record`: the write's record, when one was filed. */
+/** A call that didn't succeed (refused, tool error, transport failure). `record`: the write's record, if one was filed. */
 export class ToolError extends Error {
   connection: string;
   tool: string;
   code: string;
-  /** What went wrong, in the proxy's or the tool's own words (the message prefixed with the tool and code). */
   detail: string;
   record?: string;
   constructor(connection: string, tool: string, code: string, detail: string, record?: string) {
@@ -55,22 +47,16 @@ export class ToolPending extends Error {
 }
 
 type Message = { id?: unknown; result?: any; error?: { code?: number; message?: string } };
-/** One JSON-RPC answer: the message with this request's id, and the record id the proxy marks a pending write with. */
 export interface Answer { message: Message; pending?: string }
 
 const PROTOCOL = "2025-06-18";
 
-/** The JSON-RPC messages of an answer: one JSON object, or SSE events, each one's data lines joined (a message may span several). */
 function messages(text: string, sse: boolean): Message[] {
   const raw = sse ? text.split(/\r\n\r\n|\n\n|\r\r/).map((ev) => ev.split(/\r\n|\r|\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(l.startsWith("data: ") ? 6 : 5)).join("\n")).filter((d) => d.trim()) : [text];
   return raw.flatMap((m) => { try { const v = JSON.parse(m); return v && typeof v === "object" && !Array.isArray(v) ? [v as Message] : []; } catch { return []; } });
 }
 
-/**
- * An MCP client over HTTP: `url(connection)` is each connection's endpoint, `headers` the caller's credential. Each connection
- * gets one session per process (initialize once, its mcp-session-id kept), then requests on it. A transport failure throws
- * ToolError (401: the job ended; a status; a timeout), named by `tool` (the tool called, or the method).
- */
+/** An MCP client over HTTP: `url(connection)` is each connection's endpoint, `headers` the caller's credential. One session per connection per process (initialize once, mcp-session-id kept). A transport failure throws ToolError (401: the job ended). */
 export function mcp({ url, headers }: { url: (connection: string) => string; headers: Record<string, string> }) {
   type Session = { id?: string; protocol: string };
   const sessions = new Map<string, Promise<Session>>();
@@ -106,7 +92,6 @@ export function mcp({ url, headers }: { url: (connection: string) => string; hea
       s = (async () => {
         const init = ++ids;
         const { res, text } = await post(connection, "initialize", { id: init, method: "initialize", params: { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "aidenhq-tools", version: "1" } } }, undefined, signal);
-        // The version the connection chose is the session's: every later request carries it.
         const chosen = messages(text, String(res.headers.get("content-type") ?? "").includes("text/event-stream")).find((m) => m.id === init)?.result?.protocolVersion;
         const s: Session = { protocol: typeof chosen === "string" && chosen ? chosen : PROTOCOL, ...(res.headers.get("mcp-session-id") ? { id: res.headers.get("mcp-session-id")! } : {}) };
         await post(connection, "initialize", { method: "notifications/initialized" }, s, signal);
@@ -117,7 +102,6 @@ export function mcp({ url, headers }: { url: (connection: string) => string; hea
     }
     return s;
   }
-  /** One request on the connection's session: its answer, or ToolError when none came. */
   async function request(connection: string, method: string, params: Record<string, unknown>, { signal, tool = method }: { signal: AbortSignal; tool?: string }): Promise<Answer> {
     const sid = await session(connection, signal);
     const id = ++ids;
@@ -132,14 +116,12 @@ export function mcp({ url, headers }: { url: (connection: string) => string; hea
 
 const env = (name: string) => process.env[name] || (() => { throw new Error(`${name} is not set: tools are called from inside a job's computer`); })();
 let box: ReturnType<typeof mcp> | undefined;
-/** The job's own client: the gateway and run token from the box's environment. */
 const client = () => (box ??= mcp({ url: (c) => new URL(`/c/${encodeURIComponent(c)}/mcp`, env("AIDENHQ_GATEWAY_URL")).href, headers: { "x-agent-key": env("AIDENHQ_RUN_TOKEN") } }));
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** How long a Tier 0 write still running is waited for before its record id is handed back. */
 const WRITE_WAIT_MS = 10 * 60_000;
 
-/** A write record as its job reads it (GET /v1/writes/<id>): its outcome fenced by the kernel as the live answer would be. */
 async function record(connection: string, tool: string, id: string) {
   const res = await fetch(new URL(`/v1/writes/${encodeURIComponent(id)}`, env("AIDENHQ_GATEWAY_URL")), { redirect: "error", headers: { authorization: `Bearer ${env("AIDENHQ_RUN_TOKEN")}` }, signal: AbortSignal.timeout(60_000) })
     .catch((e: Error) => { throw new ToolError(connection, tool, "transport", `the gateway didn't answer reading write ${id} (${e.message})`, id); });
@@ -147,7 +129,6 @@ async function record(connection: string, tool: string, id: string) {
   return (await res.json()) as { tier: number; state: string; outcome?: { ok: boolean; text: string } | null; reason?: string };
 }
 
-/** A write the proxy marked pending: waiting on a decision throws ToolPending; a Tier 0 write still running is waited for. */
 async function settle(connection: string, tool: string, id: string): Promise<ToolResult> {
   for (const until = Date.now() + WRITE_WAIT_MS; ;) {
     const r = await record(connection, tool, id);
@@ -159,7 +140,6 @@ async function settle(connection: string, tool: string, id: string): Promise<Too
   }
 }
 
-/** Image blocks saved as files under the temp folder: their paths. */
 function saveImages(content: { type?: string; data?: unknown; mimeType?: unknown }[]) {
   const images = content.filter((c) => c?.type === "image" && typeof c.data === "string");
   if (!images.length) return [];
@@ -171,10 +151,7 @@ function saveImages(content: { type?: string; data?: unknown; mimeType?: unknown
   });
 }
 
-/**
- * One tool of a connection, called once as this job. Resolves to its text and images; throws ToolError (a refusal, the tool's
- * own error, a transport failure) or ToolPending (a write waiting on a decision). `timeoutS`: the connection's tool timeout + 30.
- */
+/** One tool of a connection, called once as this job: resolves to text and images; throws ToolError or ToolPending (a write waiting on a decision). `timeoutS`: the connection's tool timeout + 30. */
 export async function call(connection: string, tool: string, args: unknown = {}, { timeoutS = 330 }: { timeoutS?: number } = {}): Promise<ToolResult> {
   const { message: m, pending } = await client().request(connection, "tools/call", { name: tool, arguments: args ?? {} }, { signal: AbortSignal.timeout(timeoutS * 1000), tool });
   if (pending) return settle(connection, tool, pending);

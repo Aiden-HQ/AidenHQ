@@ -1,8 +1,4 @@
-// Reproduction: the only way a bug reaches the report. Each `bug` of clicks.json (the clicking pass's findings, with steps) is
-// replayed twice, each time in a fresh browser context (signed in from --session when given), with a picture before and after
-// its last step; one judging call per replay says whether the after picture shows the defect. A bug is verified only when both
-// replays show it. `friction` items are replayed once, without a judge, to get their pictures, and go to friction.json: the
-// design review's consolidation reads them as ease candidates. Nothing else writes `bugs`.
+// Reproduction: the only way a bug reaches the report. Each `bug` of clicks.json is replayed twice, each in a fresh context (signed in from --session), with pictures before and after its last step; one judge call per replay says whether the after picture shows the defect. Verified only when both show it. `friction` items are replayed once without a judge for pictures and go to friction.json (the design consolidation reads them as ease candidates). Nothing else writes `bugs`.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -23,7 +19,6 @@ export type ReproOptions = { out: string; model?: string; session?: string; mode
 type Replay = { ok: true; before: string; after: string; changed: { text: boolean; url: boolean }; writes: number; refused: number } | { ok: false; why: string };
 
 const SECRET = /pass|secret|token|otp|totp|pin\b/i;
-/** A step as text for the report; what is typed into a secret-looking field is never written. */
 export function stepText(s: Step): string {
   if ("open" in s) return `open ${s.open}`;
   if ("click" in s) return `click ${s.click}`;
@@ -41,12 +36,11 @@ const validStep = (s: unknown): s is Step => {
   return keys[0] === "fill" ? Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === "string") : ["open", "click", "press", "wait"].includes(keys[0]) && typeof v === "string" && v.length > 0;
 };
 
-/** One step on `page`, kept on the app at `base` (an `open` elsewhere, or a step after the page left it, throws). */
 export async function runStep(page: PwPage, base: string, s: Step): Promise<void> {
   if ("open" in s) {
     const url = new URL(s.open, base);
     if (url.origin !== new URL(base).origin) throw new Error(`open ${s.open}: not on the app under review`);
-    if (page.url() === url.href) await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }); // the same address again is a reload
+    if (page.url() === url.href) await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
     else await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 15_000 });
     await ready(page);
   } else if (new URL(page.url()).origin !== new URL(base).origin) throw new Error(`${stepText(s)}: the page left the app under review (${new URL(page.url()).origin})`);
@@ -57,11 +51,7 @@ export async function runStep(page: PwPage, base: string, s: Step): Promise<void
   else await page.locator(s.wait).first().waitFor({ timeout: STEP_MS });
 }
 
-/** The steps in a fresh context; pictures of the page just before and just after the last step. */
-/**
- * `sockets`: the guard's refused WebSockets so far (read mode stubs them: no request a page event would show). `session`: the
- * session's meta, so a replay that landed signed out is no evidence.
- */
+/** `sockets`: the guard's refused WebSockets so far (read mode stubs them, so no page event shows them). `session`: its meta, so a replay that landed signed out is no evidence. */
 async function replay(newContext: () => Promise<BrowserContext>, base: string, c: Click, out: string, tag: string, sockets: () => Blocked[], session: SessionMeta | null): Promise<Replay> {
   const ctx = await newContext();
   try {
@@ -69,9 +59,8 @@ async function replay(newContext: () => Promise<BrowserContext>, base: string, c
     const steps = c.steps as Step[], last = steps.length - 1;
     const text = () => page.evaluate(() => document.body?.innerText ?? "").catch(() => "");
     let before = "", textBefore = "", urlBefore = "", writes = 0, refused = 0, socketsBefore = 0, acting = false;
-    page.on("request", (r) => { if (before && !["GET", "HEAD", "OPTIONS"].includes(r.method())) writes++; }); // sent by the last step (a guard may then refuse it)
-    // A request the live-app guard refused while a step acted (a click, a fill, a key) or during the last step: what the page
-    // then shows is the guard's doing, not the app's. (Writes a page makes as it loads are not the steps' own.)
+    page.on("request", (r) => { if (before && !["GET", "HEAD", "OPTIONS"].includes(r.method())) writes++; });
+    // A request the guard refused during a step or the last step is the guard's doing, not the app's (writes made while loading aren't the steps' own).
     page.on("requestfailed", (r) => { if ((acting || before) && /BLOCKED_BY_CLIENT/.test(r.failure()?.errorText ?? "")) refused++; });
     let sockets0 = 0;
     for (const [i, s] of steps.entries()) {
@@ -82,14 +71,12 @@ async function replay(newContext: () => Promise<BrowserContext>, base: string, c
       if (acting && i !== last) refused += sockets().slice(sockets0).filter((b) => b.page === pageOf(page.url())).length;
       acting = false;
     }
-    // Evidence is of the app only: a last step that left it (a click or redirect to another origin) is no replay.
     if (new URL(page.url()).origin !== new URL(base).origin) throw new Error(`the last step left the app under review (${new URL(page.url()).origin})`);
     if (session && (await signedOut(page, session))) throw new Error("the session ended (the replay landed signed out)");
     const after = `repro/${tag}-after.png`;
     await page.screenshot({ path: join(out, after) });
     const changed = { text: (await text()) !== textBefore, url: page.url() !== urlBefore };
-    // Read after the evidence: a socket the last step opened late counts too. (Matched by page label: an overlapping replay of
-    // the same page can only drop a bug as untestable, never verify one.)
+    // Read after the evidence so a socket opened late counts (matched by page label: an overlapping replay of the same page can only drop a bug as untestable, never verify one).
     refused += sockets().slice(socketsBefore).filter((b) => b.page === pageOf(urlBefore) || b.page === pageOf(page.url())).length;
     return { ok: true, before, after, changed, writes, refused };
   } catch (e) { return { ok: false, why: (e as Error).message.split("\n")[0] }; }
@@ -114,7 +101,6 @@ async function judge(c: Click, r: Extract<Replay, { ok: true }>, out: string, o:
 
 export type ReproResult = { bugs: Bug[]; friction: number; dropped: string[] };
 
-/** Replays clicks.json (`clicksFile`) against `base`; writes the verified bugs into <out>/report.json and the friction items into <out>/friction.json. */
 export async function repro(base: string, clicksFile: string, o: ReproOptions): Promise<ReproResult> {
   const list = JSON.parse(readFileSync(clicksFile, "utf8")) as unknown;
   if (!Array.isArray(list) || list.some((c) => (c as Click)?.kind !== "bug" && (c as Click)?.kind !== "friction")) throw new Error("candidates have no steps: replay needs clicks.json");
@@ -126,7 +112,7 @@ export async function repro(base: string, clicksFile: string, o: ReproOptions): 
     if (!ok) dropped.push(`${c.title ?? "(untitled)"}: no usable steps`);
     return ok;
   });
-  const batch = Date.now().toString(36); // each run's pictures have their own folder: an earlier bug's evidence is never overwritten
+  const batch = Date.now().toString(36); // own folder per run: never overwrites an earlier bug's evidence
   mkdirSync(join(o.out, "repro", batch), { recursive: true });
   spend.usd = 0; spend.calls = 0;
   const over = () => o.maxUsd !== undefined && spend.usd >= o.maxUsd;
@@ -135,7 +121,7 @@ export async function repro(base: string, clicksFile: string, o: ReproOptions): 
   const l = await launch({ mode: o.mode, session: signedIn?.state ?? null });
   const bugs: Bug[] = [], friction: unknown[] = [];
   let blocked: Blocked[] = [];
-  const disproved = new Set<string>(); // a replay the judge said doesn't show it: only that takes an earlier verified bug out
+  const disproved = new Set<string>();
   try {
     const frozenAt = new Date().toISOString();
     const fresh = (c: Click) => async () => {
@@ -180,27 +166,23 @@ export async function repro(base: string, clicksFile: string, o: ReproOptions): 
   } finally { blocked = l.blocked(); await l.close(); }
 
   const r = JSON.parse(readFileSync(join(o.out, "report.json"), "utf8")) as Report;
-  // An earlier verified bug leaves the report only when this run verified it again (replaced) or a replay disproved it; a run
-  // that couldn't tell (budget, a failed step, the guard, the judge) keeps it.
+  // An earlier verified bug leaves the report only when this run verified it again or a replay disproved it; a run that couldn't tell keeps it.
   const mine = new Set([...disproved, ...bugs.map((b) => `${b.page}|${b.title}`)]);
   r.bugs = [...r.bugs.filter((b) => !mine.has(`${b.page}|${b.title}`)), ...bugs];
   r.cost_usd = Math.round((r.cost_usd + spend.usd) * 1e4) / 1e4;
   r.notes = [...r.notes, ...dropped.map((d) => `clicking pass, not reported: ${d}`)];
-  // What the guard refused while replaying: listed with the capture's own under "Blocked requests".
   r.blocked = [...(r.blocked ?? []), ...blocked];
   saveReport(o.out, r);
   writeFileSync(join(o.out, "friction.json"), JSON.stringify(friction, null, 2));
   return { bugs, friction: friction.length, dropped };
 }
 
-/** `ui-review repro <clicks.json> --out <dir> [--url <app url>] [--session state.json] [--mode read|test-write|any] [--model id] [--max-usd n]` */
 export async function reproCommand(argv: string[]): Promise<number> {
   const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { out: { type: "string" }, url: { type: "string" }, session: { type: "string" }, mode: { type: "string" }, model: { type: "string" }, "max-usd": { type: "string" } } });
   if (!positionals[0] || !v.out) { console.error("usage: ui-review repro <clicks.json> --out <dir> [--url <app url>] [--session state.json] [--mode read|test-write|any] [--model id] [--max-usd n]"); return 2; }
   const report = existsSync(join(v.out, "report.json")) ? (JSON.parse(readFileSync(join(v.out, "report.json"), "utf8")) as Report) : null;
   const url = v.url ?? report?.target;
   if (!url) { console.error("ui-review repro: --url is required when --out has no report.json"); return 2; }
-  // The mode as capture reads it: --mode, else any for a local build and read for everything else.
   const mode = modeOf(v.mode, url);
   if (!mode) { console.error("ui-review repro: --mode is read, test-write or any"); return 2; }
   try {

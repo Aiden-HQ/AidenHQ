@@ -1,10 +1,8 @@
 #!/usr/bin/env node
-// The kernel's contract lock (spec §3.3.5): kernel/contract.lock.json lists every public contract with a lifecycle state,
-// and this script derives the same list from code and fails when the two differ.
-//   node scripts/lean/contract-lock.ts --check [--base <git ref>]   code vs lock (and, with --base, the lock vs that ref's)
-//   node scripts/lean/contract-lock.ts --write                      regenerate fingerprints; keeps states, new entries start `experimental`
-// States: stable (never removed or changed), experimental (may change; edit the lock), obsolete (+ `remove_after`, a date, or
-// null until scheduled; removable once it has passed), removed (a tombstone: the entry must be gone from code).
+// The kernel's contract lock (spec §3.3.5): kernel/contract.lock.json lists every public contract with a lifecycle state; this derives the list from code and fails on a difference.
+//   --check [--base <git ref>]   code vs lock (with --base, also the lock vs that ref's)
+//   --write                      regenerate fingerprints; keeps states, new entries start `experimental`
+// States: stable (never removed or changed), experimental (may change), obsolete (+ `remove_after` date or null; removable once passed), removed (tombstone: must be gone from code).
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,7 +18,6 @@ interface LockEntry { state: string; remove_after?: string | null; fp?: string }
 interface Lock { entries?: Record<string, LockEntry> }
 interface SchemaNode { [k: string]: unknown; properties?: Record<string, SchemaNode>; additionalProperties?: SchemaNode | boolean; items?: SchemaNode; required?: string[] }
 
-/** Every public contract in code: route -> auth kind, schema node -> its shape, manifest key, provider contract major. */
 export async function generate(repo: string) {
   const out: Record<string, string> = {};
   const { ROUTES } = await import(pathToFileURL(join(repo, "kernel/src/backplane.ts")).href);
@@ -38,7 +35,6 @@ export async function generate(repo: string) {
   const dir = join(repo, "kernel/schemas");
   for (const f of readdirSync(dir).filter((f) => f.endsWith(".json")).sort()) walk(`schema ${f}`, JSON.parse(readFileSync(join(dir, f), "utf8")), true);
 
-  // The manifest's top-level keys, as the shipped modules and fixtures use them.
   for (const root of ["modules", "fixtures"]) {
     if (!existsSync(join(repo, root))) continue;
     for (const m of readdirSync(join(repo, root))) {

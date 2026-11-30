@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# sleep for AidenHQ coding agents. Placed first on the job's PATH; a short pause goes to the real sleep. A long one, or
-# pauses adding up past a few minutes in one job (a polling loop around `aidenhq status`, `gh pr checks` or
-# `git ls-remote`), is refused: the kernel wakes the agent when a check, a card or a merge moves, so the turn should end
-# instead of holding the job's slot. The total lives in the job's private /tmp.
+# First on the job's PATH: short pauses go to the real sleep; long ones or cumulative polling past a few minutes are refused
+# (the kernel wakes the agent on check/card/merge changes). The running total lives in the job's private /tmp.
 set -euo pipefail
 
 ONE=60    # seconds one sleep may take
@@ -17,8 +15,7 @@ for d in "${dirs[@]}"; do
 done
 [ -n "$real" ] || { echo "sleep (aidenhq): real sleep not found on PATH" >&2; exit 127; }
 
-# GNU sleep's arguments: numbers with an optional s/m/h/d suffix, summed in whole seconds (a sub-second pause costs
-# nothing); anything else (infinity, --help) counts as long.
+# GNU sleep args (number + optional s/m/h/d) summed in whole seconds; anything else counts as long.
 secs=$(for a in "$@"; do printf '%s\n' "$a"; done | awk '
   { u = substr($0, length($0)); m = 1; a = $0
     if (u == "m") m = 60; else if (u == "h") m = 3600; else if (u == "d") m = 86400

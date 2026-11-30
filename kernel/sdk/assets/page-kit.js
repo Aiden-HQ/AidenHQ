@@ -4,14 +4,12 @@ const waiting = new Map();
 const send = (method, params) => new Promise((ok, ko) => { const id = next++; waiting.set(id, { ok, ko }); parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*"); });
 const notify = (method, params) => parent.postMessage({ jsonrpc: "2.0", method, params }, "*");
 const theme = (ctx) => { for (const [k, v] of Object.entries(ctx?.styles?.variables ?? {})) if (v) document.documentElement.style.setProperty(k, v); if (ctx?.theme) document.documentElement.style.colorScheme = ctx.theme; };
-// The part of this frame the host shows (its host context's frameViewport, { top, height, width } in this frame's coordinates): the
-// board shows the frame inline in its own scrolling page, so the frame's innerHeight runs far below the fold. Kept from the last context.
+// The part of this frame the host shows (host context frameViewport, in this frame's coordinates): the board shows the frame inline in its own scrolling page, so innerHeight runs far below the fold.
 let frameViewport = null, mpOpen = null;
 const hostContext = (ctx) => { if (ctx?.frameViewport) frameViewport = ctx.frameViewport; theme(ctx); };
 addEventListener("message", (e) => {
   if (e.source !== parent) return;
-  // The host's theme or the visible part of the frame changed (a scroll, a resize): restyle, and keep an open picker with its trigger
-  // (re-place it while the trigger is still in sight, close it once the board's scroll has carried the trigger out of sight).
+  // Host theme or visible slice changed: restyle; re-place an open picker while its trigger is in sight, close it once scrolled out.
   if (e.data?.method === "ui/notifications/host-context-changed") { hostContext(e.data.params); mpOpen?.keep?.(); return; }
   const w = waiting.get(e.data?.id);
   if (!w) return;
@@ -22,7 +20,6 @@ addEventListener("message", (e) => {
 const unfence = (v) => typeof v === "string" ? (v.match(/^<untrusted-data[^>]*>([\s\S]*)<\/untrusted-data>$/)?.[1] ?? v).replace(/&lt;(\/?untrusted-data)/gi, "<$1") : Array.isArray(v) ? v.map(unfence) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unfence(x)])) : v;
 const tool = async (name, args) => { const r = await send("tools/call", { name, arguments: args }); if (r?.isError) throw new Error(r.content?.[0]?.text ?? "failed"); return unfence(r.structuredContent ?? {}); };
 new ResizeObserver(() => { const r = document.body.getBoundingClientRect(); notify("ui/notifications/size-changed", { width: Math.ceil(r.width), height: Math.ceil(r.height) }); }).observe(document.body);
-// A message to the owner's chat with the host (ui/message): the host opens its assistant with the text ready to send.
 const ask = (text) => send("ui/message", { role: "user", content: [{ type: "text", text }] });
 const $ = (id) => document.getElementById(id);
 const h = (tag, props, ...kids) => { const el = Object.assign(document.createElement(tag), props); el.append(...kids.filter((k) => k !== null)); return el; };
@@ -33,7 +30,7 @@ const inOrder = (fn) => (queue = queue.then(fn, fn));
 const proposed = (r) => say(`Changes are proposed; Save in the bar above applies them. ${(r.changes ?? []).join("; ")}.`);
 const setSwitch = (b, on) => b.setAttribute("aria-checked", String(!!on));
 const toggle = (on, label, fn) => { const b = h("button", { className: "sw", role: "switch", ariaLabel: label }); setSwitch(b, on); b.addEventListener("click", fn); return b; };
-// A link: the frame can't navigate, so a click asks the host (ui/open-link) to open it in a new tab. Only http(s) addresses are links; any other is plain text.
+// A link: the frame can't navigate, so a click asks the host (ui/open-link); only http(s) addresses are links.
 const link = (url, text) => {
   if (!/^https?:\/\//i.test(String(url ?? ""))) return h("span", { textContent: text ?? String(url ?? "") });
   const a = h("a", { href: url, textContent: text ?? url, className: "lnk", rel: "noopener noreferrer" });
@@ -41,7 +38,7 @@ const link = (url, text) => {
   a.addEventListener("click", open); a.addEventListener("auxclick", open);
   return a;
 };
-// A small safe markdown: headings, lists, fenced code, bold, italics, `code` and [text](http…) links. Built from text nodes only, so nothing in the source is ever HTML; a table or quote is shown as preformatted text.
+// A small safe markdown built from text nodes only (nothing in the source is ever HTML); a table or quote shows as preformatted text.
 const mdInline = (text) => {
   const out = [], re = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*\s][^*]*)\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
   let i = 0, m;
@@ -71,9 +68,7 @@ const md = (src) => {
   flush();
   return root;
 };
-// The help "?" next to a label: help(label, text, { options: { value: meaning }, current, note }) returns the label with its button. One shared
-// tooltip (role=tooltip) opens on hover, on keyboard focus and on tap (a tap pins it; tap again, Escape or a tap elsewhere closes it), and is
-// placed by the button inside the frame, so no card clips it. Call closeHelp() when a render replaces the buttons.
+// Help "?" beside a label: help(label, text, { options: { value: meaning }, current, note }). One shared tooltip (role=tooltip), placed inside the frame so no card clips it; call closeHelp() when a render replaces the buttons.
 const tipEl = h("div", { id: "tip", className: "tip", role: "tooltip", hidden: true });
 document.body.append(tipEl);
 let tipFor = null, tipPinned = false;
@@ -94,7 +89,6 @@ addEventListener("resize", closeHelp);
 let helpN = 0;
 const help = (label, text, more = {}) => {
   const c = { text, ...more }, btn = h("button", { type: "button", className: "q", textContent: "?", ariaLabel: `About ${label}` });
-  // The button's own description (hidden text, read by a screen reader); the shared tooltip is its sighted twin.
   const did = `hd${++helpN}`, desc = [text, ...Object.entries(more.options ?? {}).map(([v, m]) => `${v}: ${m}`), more.note].filter(Boolean).join(" ");
   const dsc = h("span", { id: did, hidden: true, textContent: desc });
   btn.setAttribute("aria-describedby", did); btn.setAttribute("aria-expanded", "false");
@@ -105,12 +99,10 @@ const help = (label, text, more = {}) => {
   btn.addEventListener("click", () => { if (tipFor?.btn === btn && tipPinned) closeHelp(); else { openHelp(btn, c); tipPinned = true; } });
   return h("span", { className: "hd" }, more.bare ? null : label, btn, dsc);
 };
-// "3 hours ago" for an ISO time, or "" when there is none.
 const ago = (iso) => { const s = (Date.now() - Date.parse(iso)) / 1000; if (!(s >= 0)) return ""; const [n, u] = s < 90 ? [0, ""] : s < 5400 ? [Math.round(s / 60), "minute"] : s < 172800 ? [Math.round(s / 3600), "hour"] : [Math.round(s / 86400), "day"]; return u ? `${n} ${u}${n === 1 ? "" : "s"} ago` : "just now"; };
-// The Settings drawers: one field = a help label, an editor and a meta line. editor({ kind: select | checks | list | num | text, label, value, values, titles, f, set })
-// builds the control (list: one item per line; num: blank = null, else a whole number); set(value, live) runs as you type (live: no redraw) and on the change, and
-// keepFocus(render) puts the focus back on the control with the same data-f after a render replaced it.
-// soon(fn): run fn after the current event, and after a pressed pointer is released (a redraw between a press and its click would lose the click); a newer soon(fn) of the same fn replaces a pending one.
+// Settings drawers: editor({ kind: select | checks | list | num | text, label, value, values, titles, f, set }); list: one item per line; num: blank = null; set(value, live) runs as you type (live: no redraw) and on change.
+// keepFocus(render) restores focus to the control with the same data-f after a render.
+// soon(fn): run fn after the current event and after a pressed pointer is released (a redraw between press and click loses the click); a newer soon of the same fn replaces a pending one.
 let pointerDown = false, queued = null;
 for (const [e, v] of [["pointerdown", true], ["pointerup", false], ["pointercancel", false]]) addEventListener(e, () => { pointerDown = v; }, true);
 const soon = (fn) => { queued = fn; const go = () => setTimeout(() => { if (queued === fn) { queued = null; fn(); } }, 0); if (pointerDown) addEventListener("pointerup", go, { once: true }); else go(); };
@@ -122,7 +114,7 @@ const editor = (k) => {
   if (k.kind === "seg") return h("div", { className: "seg", role: "radiogroup", ariaLabel: k.label }, ...k.values.map((v, i) => { const b = h("button", { type: "button", role: "radio", textContent: v, title: k.titles?.[v] }); b.setAttribute("aria-checked", String(v === k.value)); b.tabIndex = v === k.value ? 0 : -1; b.dataset.v = v; b.dataset.f = `${k.f}:${v}`; b.addEventListener("click", () => { if (v !== k.value) k.set(v); });
     b.addEventListener("keydown", (e) => { const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (d) { e.preventDefault(); const n = (i + d + k.values.length) % k.values.length; e.currentTarget.parentNode.children[n].focus(); k.set(k.values[n]); } }); return b; }));
   if (k.kind === "chips") {
-    // One entry per chip; Enter (or leaving the box) adds what is typed, a multi-line paste adds one chip per line, and in a list that is not ordered (no k.dups) a comma-separated one too (a comma inside {braces} stays). k.dups allows a repeated entry (an ordered list).
+    // One entry per chip; Enter (or leaving the box) adds what is typed; a multi-line paste adds one chip per line, and in an unordered list (no k.dups) a comma-separated one too (a comma inside {braces} stays). k.dups allows repeats (an ordered list).
     let items = k.value ?? [];
     const inp = h("input", { type: "text", ariaLabel: k.label, placeholder: k.placeholder ?? "Add one, press Enter", autocomplete: "off", spellcheck: false });
     inp.dataset.f = k.f;
@@ -153,12 +145,9 @@ const editor = (k) => {
   el.addEventListener("change", () => { clearTimeout(typing); const v = read(false); if (v !== undefined) k.set(v); });
   return el;
 };
-// One labelled field of a drawer: help label, editor, then a meta line (default, overridden mark, reset).
 const fld = (label, text, more, ed, ...meta) => h("div", { className: "fld" }, h("div", { className: "fl" }, help(label, text, more)), ed, h("div", { className: "meta" }, ...meta.filter((m) => m)));
 const linkBtn = (text, fn) => { const b = h("button", { type: "button", className: "link", textContent: text }); b.addEventListener("click", fn); return b; };
-// The model picker, the twin of the board's ModelPicker.tsx: a trigger showing the model's plain name over its id, and a searchable list under it
-// (a popover, so a card or dialog can't clip it): Recommended first, then by provider, a "Suggested" tag, a check on the current row, a count footer,
-// arrows + Enter + Escape. modelPicker({ label, value, models, onChange, recommended, suggested, none, custom, name }) returns the element.
+// Model picker, twin of the board's ModelPicker.tsx: searchable popover (a card or dialog can't clip it), Recommended first then by provider. modelPicker({ label, value, models, onChange, recommended, suggested, none, custom, usable, name }) returns the element.
 //   models       ids, or { id, name?, provider?, meta? } (a name and provider are made from the id when absent)
 //   recommended  ids listed first (default: all of models); the rest are grouped by provider
 //   suggested    the id that carries the "Suggested" tag
@@ -167,11 +156,9 @@ const linkBtn = (text, fn) => { const b = h("button", { type: "button", classNam
 //   usable(id)   whether the active provider can run that id: the list and the typed "Use" row offer only ids it can run, so a click
 //                and Enter both pick a model the page will accept
 //   name         the name of the hidden input that carries the chosen id (for a page that submits a form)
-// onChange(id) runs on a pick.
 const MP_WORDS = { gpt: "GPT", glm: "GLM", deepseek: "DeepSeek", openai: "OpenAI", qwen: "Qwen", llm: "LLM", ai: "AI" };
 const MP_VENDORS = { openai: "OpenAI", deepseek: "DeepSeek", "x-ai": "xAI", "meta-llama": "Meta", mistralai: "Mistral", moonshotai: "Moonshot AI", "z-ai": "Z.ai" };
 const mpShort = (id) => String(id ?? "").replace(/^~/, "");
-// "~openai/gpt-6.2-sol-latest" -> "GPT 6.2 Sol"; "claude-opus-4-7" -> "Claude Opus 4.7".
 const mpName = (id) => mpShort(id).split("/").pop().split(":")[0].replace(/-latest$/, "").split("-").reduce((out, w) => {
   if (/^\d{1,2}$/.test(w) && /^\d+(\.\d+)*$/.test(out[out.length - 1] ?? "")) out[out.length - 1] += `.${w}`; else out.push(w);
   return out;
@@ -249,10 +236,7 @@ const modelPicker = (k) => {
     foot.textContent = `${n} model${n === 1 ? "" : "s"}`;
     mark(true);
   };
-  // The frame's visible part, not its whole document: the board shows the frame inline inside its own scrolling page, so the bottom
-  // of `innerHeight` may be far below what the owner can see. The host sends that slice (frameViewport, this frame's coordinates);
-  // without it (another host, or before the first context) this frame is all shown. A phone keyboard shrinks the visual viewport
-  // without changing innerHeight, so the slice also ends at it.
+  // The frame's visible slice (host frameViewport), not its document: the board shows the frame inline, so innerHeight may be far below the fold; without it the whole frame is shown. A phone keyboard shrinks the visual viewport without changing innerHeight, so the slice also ends there.
   const viewport = () => {
     const vv = visualViewport, top = Math.max(frameViewport?.top ?? 0, vv?.offsetTop ?? 0), vvBottom = (vv?.offsetTop ?? 0) + (vv?.height ?? innerHeight);
     const hostBottom = frameViewport ? frameViewport.top + frameViewport.height : innerHeight;
@@ -260,14 +244,11 @@ const modelPicker = (k) => {
   };
   const place = () => {
     const v = viewport(), b = trigger.getBoundingClientRect(), vw = v.width, narrow = vw <= 560, w = narrow ? vw - 16 : Math.min(560, vw - 16);
-    // Room under the trigger down to what is visible, and above it up to the top of it (a trigger a keyboard covers counts as at the
-    // slice's bottom edge, so the panel sits in the visible part); open where the panel fits (300px), else on
-    // the larger side, never past the visible edge.
+    // Room under the trigger to the visible edge and above it to the top (a keyboard-covered trigger counts as at the slice's bottom); open where the panel fits (300px), else on the larger side.
     const below = v.bottom - b.bottom - 8, edge = Math.min(b.top, v.bottom), above = edge - v.top - 8, down = below >= 300 || below >= above, room = Math.max(160, down ? below : above);
     Object.assign(panel.style, { width: `${w}px`, left: `${narrow ? 8 : Math.max(8, Math.min(b.left, vw - w - 8))}px`, maxHeight: `${Math.min(room, 420)}px`, top: down ? `${b.bottom + 4}px` : "auto", bottom: down ? "auto" : `${innerHeight - edge + 4}px` });
   };
-  // After the host's page moved (its scroll, a resize), an open picker stays only while its trigger is in the visible slice: with the
-  // trigger scrolled out, a panel clamped to the edge would sit by nothing and a later Enter would pick a model the owner can't see.
+  // After the host page moved, an open picker stays only while its trigger is visible: a clamped panel beside nothing would let Enter pick a model the owner can't see.
   const keep = () => {
     if (!isOpen()) return;
     const v = viewport(), b = trigger.getBoundingClientRect();
@@ -283,7 +264,6 @@ const modelPicker = (k) => {
     mpOpen?.close(false); mpOpen = { close, keep, has: (n) => panel.contains(n) || trigger.contains(n) }; query = ""; input.value = ""; build(); place();
     panel.showPopover(); trigger.setAttribute("aria-expanded", "true"); input.focus(); mark(true);
   };
-  // A pick redraws the page, which may replace this trigger: the focus goes to its twin (same data-f).
   const refocus = () => { if (!trigger.isConnected && document.activeElement === document.body) document.querySelector(`.mp-trigger[data-f="${CSS.escape(k.label)}"]`)?.focus(); };
   const pick = (id) => { const same = id === value; value = id; paint(); close(true); if (same) return; k.onChange?.(id); refocus(); setTimeout(refocus, 0); };
   trigger.addEventListener("click", () => (isOpen() ? close(true) : open()));

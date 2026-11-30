@@ -1,12 +1,8 @@
-// Who a proxied tool call is for: the kernel's signed caller assertion (X-AidenHQ-Caller, an EdDSA JWT, 60 s), checked
-// against the kernel's keys (GET /v1/jwks). A module trusts nothing else about the caller: not a header, not an argument.
-//
-// Every module imports it from npm (@aidenhq/sdk/caller) at an exact pin: a change here needs a version bump in package.json,
-// which is what publishes it.
+// Who a proxied tool call is for: the kernel's signed caller assertion (X-AidenHQ-Caller, EdDSA JWT, 60 s), checked against the kernel's keys (GET /v1/jwks). A module trusts nothing else about the caller: not a header, not an argument.
+// Modules import it from npm (@aidenhq/sdk/caller) at an exact pin: a change here needs a package.json version bump, which publishes it.
 import { createPublicKey, verify, type JsonWebKey } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 
-/** The calling agent, as the kernel resolved it. `agent` is its control-plane id, `key` its agent key, `call` the call id. */
 export interface Caller { agent: string; key: string; name: string; roles: string[]; task?: string; run?: string; tool: string; call: string; kind: string }
 export type JWK = JsonWebKey & { kid?: string };
 export type JWKS = { keys: JWK[] };
@@ -27,7 +23,6 @@ export function kernelJwks(url = `${process.env.AIDENHQ_KERNEL_URL ?? "http://10
   };
 }
 
-/** The caller of this request, for module `aud`. Throws on a missing, forged, expired or misaddressed assertion. */
 export async function verifyCaller(req: IncomingMessage | { headers: Record<string, unknown> }, jwks: JWKS | (() => Promise<JWKS>), aud: string, now = Date.now()): Promise<Caller> {
   const jwt = String(req.headers[CALLER_HEADER] ?? "");
   const [h, p, s] = jwt.split(".");

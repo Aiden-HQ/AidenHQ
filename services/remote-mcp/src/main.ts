@@ -1,5 +1,4 @@
-// remote-mcp: one `upstream` connection's container (compile generates it from module.yaml; one per connection, each with its
-// own keys and its own sign-in state at /state).
+// One `upstream` connection's container (compile generates it from module.yaml; own keys and sign-in state at /state).
 import pino from "pino";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { readConfig } from "./config.js";

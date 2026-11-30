@@ -1,22 +1,9 @@
 #!/usr/bin/env node
-// The pre-launch agent check (wave 2, item 7): what can be known about each agent before it runs.
+// The pre-launch agent check. At compile (errors fail the build): every model id an agent or its routines name is an OpenRouter id or a role.
+// Advisory (warnings only: handbooks legitimately name other agents' tools and instance commits aren't checked before landing, so a hard failure would block every later apply): every tool a handbook names in backticks is granted to the agent, and every routine says when it is done.
+// At apply (`live --since <previous config>`): each granted connection answers /healthz from the host. A failing one is an error where newly granted since --since (a new agent: all its connections), else a warning; a connection nobody has set up (state "missing", or its service not in the compiled compose) is a note, never an error.
 //
-// At compile (scripts/compile.ts calls staticCheck on the compiled config; errors fail the build):
-//   - every model id an agent or its routines name is an OpenRouter id or a role (gateway grants are built from them: grantEntry).
-// Advisory (warnings in the compile and apply output, never a failure): every tool the agent's handbook names in
-// backticks (scripts/handbook-tools.ts) is granted to it, and every routine of the agent says when it is done (closes or
-// finishes its task). Heuristics: handbooks legitimately name other agents' tools ("hand it to the DevOps Engineer, who
-// files `app_run_request`"), and no instance commit is checked before it lands, so a hard failure here would land and then
-// stop every later apply until reverted.
-// At apply (ops/apply-config.sh runs `node scripts/agent-check.ts live --since <the previous config>` at the end):
-//   - each connection an agent is granted answers its /healthz (which also reports sign-in: 503 until signed in), from the host.
-//   A failing connection is an error (exit 1) where it is newly granted since --since (a new agent: all of its
-//   connections); a warning where it was granted before, so one vendor being down doesn't fail every apply.
-//   A connection nobody has set up yet is a note, never an error, even where newly granted (an upgrade adds the default
-//   bundle's connections to an owner who connected none of them): its /healthz answers `state: "missing"`, or its service
-//   isn't in the compiled compose at all (a `when:` setting not given yet: no container until it is).
-//
-//   node scripts/agent-check.ts [--config config/paperclip.yaml]              the compile checks on a compiled config
+//   node scripts/agent-check.ts [--config config/paperclip.yaml]
 //   node scripts/agent-check.ts live [--config ...] [--since <old paperclip.yaml>]
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -28,20 +15,15 @@ import { ROLE_ID } from "../kernel/sdk/src/provider.ts";
 
 /** An OpenRouter model id: vendor/model, optionally `~` (latest alias) and the `openrouter/` engine prefix. */
 const MODEL_ID = /^(openrouter\/)?~?[a-z0-9][a-z0-9-]*\/[A-Za-z0-9][\w.:-]*$/;
-/** A routine description that says when it is done: it closes or finishes its task. */
 const DONE = /\b(close|closes|finish|finishes|task_finish|done when|done once)\b/i;
 
-/** The fields of a compiled config (config/paperclip.yaml) that these checks read. */
 export interface AgentCfg { model?: unknown; models?: unknown[]; enabled_tools?: Record<string, string[]>; instructions?: string; instructions_extra?: string; mcp_servers?: string[] }
 export interface Cfg { mcp_servers?: Record<string, any>; routines?: Record<string, { agent?: string; model?: unknown; description?: unknown }>; agents?: Record<string, AgentCfg> }
 interface Health { ok: boolean; state?: string; detail?: string; idle?: boolean }
 
 const readText = (f?: string) => (f && existsSync(f) ? readFileSync(f, "utf8") : "");
 
-/**
- * The compile checks on a compiled config (config/paperclip.yaml's shape). Pure but for reading handbooks through
- * `read` (path → text). Returns { errors, warnings }, each a list of one-line messages.
- */
+/** Compile checks on a compiled config; reads handbooks through `read`. Returns { errors, warnings }. */
 export function staticCheck(cfg: Cfg, { read = readText }: { read?: (f?: string) => string } = {}) {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -62,21 +44,13 @@ export function staticCheck(cfg: Cfg, { read = readText }: { read?: (f?: string)
   return { errors, warnings };
 }
 
-/**
- * Each agent's connections granted since `prev` (a compiled config): agent key → Set. Without one (a first install, where
- * nothing is signed in yet) nothing counts as new: every finding is a warning.
- */
+/** Each agent's connections granted since `prev`; without one (first install) nothing is new, so every finding is a warning. */
 export function newGrants(cfg: Cfg, prev?: Cfg) {
   if (!prev) return new Map();
   return new Map(Object.entries(cfg.agents ?? {}).map(([k, a]) => [k, new Set((a.mcp_servers ?? []).filter((c) => !(prev?.agents?.[k]?.mcp_servers ?? []).includes(c)))]));
 }
 
-/**
- * The live check's verdict, given each HTTP connection's health ({ name → { ok, state, detail, idle } }): errors for
- * connections that fail where they are newly granted (`fresh`, from newGrants), warnings for the rest, and notes for those
- * nobody has set up yet (`state: "missing"`, the connection's own answer, or `idle`: its service isn't compiled in), which
- * the owner connects on the board when they want them.
- */
+/** The live verdict from each connection's health: errors where newly granted (`fresh`), warnings otherwise, notes for ones nobody set up (`state: "missing"` or `idle`: service not compiled in). */
 export function liveVerdict(cfg: Cfg, health: Record<string, Health>, fresh: Map<string, Set<string>>) {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -95,10 +69,7 @@ export function liveVerdict(cfg: Cfg, health: Record<string, Health>, fresh: Map
   return { errors, warnings, notes };
 }
 
-/**
- * The service names the compiled compose files define (their keys and the names modules' services declare): a connection
- * whose host isn't one of them has no container by design. Undefined when there is no compiled compose to read.
- */
+/** Service names the compiled compose defines: a connection whose host isn't one has no container by design. Undefined without a compiled compose. */
 export function definedServices(repo: string) {
   const files = ["compose.yaml", "compose.modules.yaml"].map((f) => resolve(repo, f));
   if (!files.every(existsSync)) return undefined;
@@ -112,10 +83,7 @@ export function definedServices(repo: string) {
   return names;
 }
 
-/**
- * Each granted HTTP connection's /healthz, asked from the host at the service's container address, as the kernel reaches it
- * (kernel/src/net.ts): module services share no network with Paperclip any more.
- */
+/** Each granted connection's /healthz from the host at the container address, as the kernel reaches it (kernel/src/net.ts). */
 export function connectionHealth(cfg: Cfg, repo: string, defined = definedServices(repo)): Record<string, Health> {
   const used = new Set(Object.values(cfg.agents ?? {}).flatMap((a) => a.mcp_servers ?? []));
   const all = Object.entries(cfg.mcp_servers ?? {}).filter(([n, c]) => used.has(n) && c.url);
@@ -128,7 +96,6 @@ export function connectionHealth(cfg: Cfg, repo: string, defined = definedServic
   return { ...out, ...JSON.parse(probed.trim().split("\n").at(-1)!) };
 }
 
-/** Prints the result; returns the exit code. */
 export function report(label: string, { errors, warnings, notes = [] }: { errors: string[]; warnings: string[]; notes?: string[] }) {
   for (const n of notes) console.log(`  ${label} note: ${n}`);
   for (const w of warnings) console.log(`  ${label} warning: ${w}`);

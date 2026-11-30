@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { openDb } from "../src/db/db.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
-import { syncMeetings } from "../src/warehouse.js";
+import { meetingsTick, syncMeetings } from "../src/warehouse.js";
 
 // The writer side against a fake store (the SQL is the shared source-store's): what lands, with which baseline flag.
 function fakeStore() {
@@ -12,6 +12,7 @@ function fakeStore() {
     scope: async (s: string) => ({ baselined: !!scopes.get(s), cursor: null }),
     saveScope: async (s: string, _c: string | null, baselined = false) => void scopes.set(s, baselined || !!scopes.get(s)),
     upsert: async (_t: unknown, row: Record<string, any>, o: { baseline: boolean }) => (writes.push({ row, baseline: o.baseline }), "new"),
+    run: async (_s: string, _sc: string, fn: () => Promise<number>) => fn(),
   };
   return { store: store as unknown as SourceStore, writes };
 }
@@ -48,4 +49,25 @@ it("src_meetings: the first pass is a baseline of every published note in full; 
   await syncMeetings(store, { db, vault }, sent);
   expect(writes.map((w) => [w.row.meeting_id, w.baseline, w.row.deleted])).toEqual([["mtg_1", false, true], ["mtg_2", false, false]]);
   expect(writes[0]!.row).not.toHaveProperty("note"); // the tombstone keeps the last stored text
+});
+
+it("src_meetings: a tick before the warehouse secret exists skips without throwing; a later tick with the store syncs", async () => {
+  const db = openDb(":memory:");
+  db.prepare(
+    `INSERT INTO meetings (id, calendar_provider, calendar_event_id, title, start_at, end_at, attendees_json, match_status, extraction_json, created_at, updated_at)
+     VALUES ('mtg_1', 'google', 'ev1', 'Launch sync', '2026-11-10T09:00:00Z', '2026-11-10T09:30:00Z', '[]', 'matched', '{"summary":"Agreed the launch"}', 'x', 'x')`,
+  ).run();
+  const { store, writes } = fakeStore();
+  const src = { db, vault: { exists: () => false, read: () => ({ path: "", content: "", version: "" }) } };
+  const log = { info: () => undefined, warn: () => undefined } as never;
+  let current: SourceStore | undefined;
+  const getStore = () => current;
+  const sent = new Map<string, string>();
+
+  await meetingsTick(getStore, src, sent, log);
+  expect(writes).toHaveLength(0);
+
+  current = store;
+  await meetingsTick(getStore, src, sent, log);
+  expect(writes).toHaveLength(1);
 });

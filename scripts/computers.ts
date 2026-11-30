@@ -1,13 +1,10 @@
-// Agent computers: every kernel job runs in a fresh gVisor container the kernel gets from the host launcher (services/computer).
-// This file holds what compile needs: image tags by content hash, config/computers.json (read by the launcher), and the
-// handbook section of a crew agent with its own `image:`.
+// Agent computers (compile side): image tags by content hash, config/computers.json for the launcher (services/computer), and the handbook section of a crew agent with its own `image:`.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 import { dirHash } from "./dir-hash.ts";
 
-/** The images, and the image each builds FROM (services/computer/images/<name>/Dockerfile). `browser` is the one browser image
- * (agent-browser and its pinned Chrome): every computer builds on it and apps-mcp renders its views in it, so it is always built. */
+/** The images and the image each builds FROM. `browser` (agent-browser and pinned Chrome) is always built: every computer builds on it and apps-mcp renders views in it. */
 export const COMPUTER_IMAGES = { browser: null, "agent-base": "browser", engineer: "agent-base", session: "engineer" };
 /**
  * Extra named build contexts per image (`docker build --build-context <name>=<dir>`, a Dockerfile's `COPY --from=<name>`): folders
@@ -28,10 +25,9 @@ export const CONTEXT_SKIP = ["node_modules", "dist", ".aidenhq", "test-results",
 /** The fields of a compiled agent that this file reads. */
 export interface ComputerAgent { image?: string | null; profile?: string; enabled_tools?: Record<string, string[]>; roles?: string[] }
 
-/** The images an agent may name. */
 const AGENT_IMAGES = ["agent-base", "engineer", "session"];
 
-/** name → docker tag, by content hash (an image's hash covers the one it builds FROM), for the named images and their bases. */
+/** name → docker tag by content hash (covers the base image). */
 export function imageTags(productDir: string, names: string[]) {
   const tags: Record<string, string> = {};
   const add = (name: string): string => {
@@ -47,11 +43,7 @@ export function imageTags(productDir: string, names: string[]) {
   return tags;
 }
 
-/**
- * config/computers.json for the launcher: image tags, and each connection a computer may reach through the gateway (the
- * service's URL and the secret file holding its bearer, which stays on the host). Only images some agent names are listed, and
- * always the browser image.
- */
+/** config/computers.json for the launcher: image tags (images some agent names, plus browser) and each connection a computer may reach through the gateway (URL and the host's bearer secret file). */
 /** Compile fails on an unknown image, or one given to an agent that can't run in a computer yet. */
 export function validateImages(agents: Record<string, ComputerAgent>) {
   for (const [key, a] of Object.entries(agents)) {
@@ -68,14 +60,11 @@ export function validateImages(agents: Record<string, ComputerAgent>) {
   }
 }
 
-/** `max`: settings.computers_max, the agent jobs' computers; `checks`: the check jobs' (CHECK_COMPUTERS_MAX). The launcher
- * keeps both (their sum); the kernel admits each kind against its own. */
+/** `max`: agent jobs' computers (settings.computers_max); `checks`: check jobs' (CHECK_COMPUTERS_MAX). The launcher keeps their sum; the kernel admits each kind against its own. */
 export function computersConfig(paperclip: Record<string, any>, productDir: string, max?: number, checks?: number, providers: string[] = [], hasCheckJobs = false) {
   validateImages(paperclip.agents);
   const used = [...new Set(Object.values<ComputerAgent>(paperclip.agents).map((a) => a.image ?? (a.profile === "session" ? "session" : null)).filter(Boolean) as string[])];
-  // The claude box (services/computer/launcher.ts) runs the unmodified `claude` binary from agent-base, outside the pool: its image
-  // must be built even when no agent names a computer image, or a fresh install's "Sign in with Claude" fails with "no computer
-  // image agent-base". So agent-base is declared whenever a plan provider that needs it is enabled.
+  // The claude box runs the unmodified `claude` binary from agent-base outside the pool: build it even when no agent names an image, or "Sign in with Claude" fails with "no computer image agent-base".
   if (providers.includes("claude")) used.push("agent-base");
   // Every check job runs in the engineer image (kernel/src/checkjobs.ts), whether or not an agent names it.
   if (hasCheckJobs) used.push("engineer");
@@ -110,7 +99,6 @@ const CHECKOUT_LINE = `- Code: \`repo-checkout <org/name> [full commit sha]\` pu
   no SHA: its default branch) at /workspace/repos/<name>: files only, no .git and no credentials, so nothing there can be pushed. Changes go to an Engineer.
 `;
 
-/** A crew agent with its own `image:` gets the computer section in its handbook (an Engineer's prompt comes with its job). */
 const crewComputer = (agent: ComputerAgent) => Boolean(agent.image) && agent.profile !== "engineer";
 
 export const computerSection = (agent: ComputerAgent) => (crewComputer(agent) ? COMPUTER_SECTION + ((agent.roles ?? []).includes("kernel.repo-checkout") ? CHECKOUT_LINE : "") : "");

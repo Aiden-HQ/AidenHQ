@@ -1,10 +1,5 @@
-// Prebuilt release images. A release file may carry `images: { <name>: <registry>/<repo>@sha256:<digest> }`, the images CI
-// built from exactly that release's kernel and modules. <name> is the locally built image's name without `aidenhq/` and
-// `:local`: `board`, `<module>-<service>` for a module's built service, `computer-<image>` for a computer image.
-//   buildable(kernelDir, modulesDir)   every image this checkout builds, grouped in chains (a computer image builds FROM its parent)
-//   useReleaseImages(...)              compile: a built service whose image the release names runs that digest and no longer builds
-//   node scripts/release-images.ts list [kernelDir] [modulesDir]   the chains as JSON (the distro's release workflow builds them)
-// A release without `images`, or a service it doesn't name, builds locally as before (dev, forks).
+// Prebuilt release images: a release file may carry `images: { <name>: <registry>/<repo>@sha256:<digest> }` that CI built from exactly that release. <name> is the local image name without `aidenhq/` and `:local` (`board`, `<module>-<service>`, `computer-<image>`). A release without `images`, or a service it doesn't name, builds locally (dev, forks).
+//   node scripts/release-images.ts list [kernelDir] [modulesDir]   the build chains as JSON (the distro's release workflow builds them)
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,10 +38,7 @@ export function buildable(kernelDir: string, modulesDir = join(kernelDir, "modul
 
 const RESET = Object.assign(new YAML.Scalar(null), { tag: "!reset" });
 
-/**
- * compose.modules.yaml's services after the release's images: each built service (a module's in `generated`, a root one in
- * `root`, the parsed compose.yaml) whose image the release names gets `image: <digest>` and no build.
- */
+/** compose.modules.yaml's services after the release's images: a built service the release names gets `image: <digest>` and no build. */
 export function useReleaseImages(generated: Compose, root: Compose, images: Record<string, string> = {}) {
   const ref = (image?: string) => images[LOCAL.exec(image ?? "")?.[1]!];
   const services = { ...generated.services };

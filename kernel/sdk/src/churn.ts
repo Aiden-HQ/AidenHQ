@@ -1,10 +1,6 @@
-// Code churn (docs/design/flow.md): how much of each merged PR's code is rewritten soon after it landed. A pure function over
-// PRs' unified diffs in merge order: every line is tracked by identity (the PR that added it, and when) through later hunks and
-// renames, so a line counts once: as added by its PR, and, when a later PR removes it inside the window, as rewritten. A hunk
-// a PR removes in one place and adds in another unchanged is a move: the lines keep their owner and count as neither.
+// Code churn (docs/design/flow.md): how much of each merged PR's code is rewritten soon after it landed. Pure over PRs' unified diffs in merge order: every line is tracked by identity (adding PR, when) through later hunks and renames, counting once as added and, when a later PR removes it inside the window, as rewritten. A hunk removed in one place and added unchanged in another is a move: lines keep their owner and count as neither.
 // Copied into the code host's service (scripts/sync-shared.ts); codehost-local calls it from the kernel.
 
-/** The paths churn ignores. */
 export const DEFAULT_CHURN_EXCLUDE = ["**/package-lock.json", "**/bun.lock", "**/dist/**", "**/vendor/**", "**/*.min.*"];
 export type ChurnPr = { pr: string; mergedAt: string; diff: string };
 export type Rewrite = { pr: string; by_pr: string; lines: number; days: number };
@@ -18,7 +14,6 @@ const MIN_MOVE = 8;
 const globRe = (g: string) => new RegExp(`^${g.replace(/[.+^${}()|[\]\\?]/g, "\\$&").replace(/\*\*\//g, "\u0000").replace(/\*\*/g, "\u0001").replace(/\*/g, "[^/]*").replace(/\u0000/g, "(?:.*/)?").replace(/\u0001/g, ".*")}$`);
 
 type FileDiff = { from: string | null; to: string | null; hunks: { start: number; count: number; lines: { op: string; text: string }[] }[] };
-/** A unified diff (git's, with renames) as per-file hunks; binary files and mode-only changes have none. */
 function parse(diff: string): FileDiff[] {
   const out: FileDiff[] = [];
   const lines = diff.split("\n");
@@ -54,11 +49,7 @@ function parse(diff: string): FileDiff[] {
   return out;
 }
 
-/**
- * Per-PR survival from `prs` in merge order. `opts.windowDays`: a removed line counts as rewritten when it was added at most
- * that many days earlier. `opts.exclude`: globs of paths ignored. `added[pr]`: lines the PR added that were not moves.
- * `rewritten`: per (pr, by_pr) the lines of `pr` that `by_pr` removed, and their mean age in whole days.
- */
+/** Per-PR survival from `prs` in merge order. `opts.windowDays`: a removed line counts as rewritten when added at most that many days earlier. `opts.exclude`: ignored path globs. `added[pr]`: non-move lines added. `rewritten`: per (pr, by_pr) the lines of `pr` that `by_pr` removed, with mean age in whole days. */
 export function churn(prs: ChurnPr[], opts: { windowDays: number; exclude: string[] }): { added: Record<string, number>; rewritten: Rewrite[] } {
   const skip = opts.exclude.map(globRe);
   const excluded = (p: string) => skip.some((r) => r.test(p));
@@ -118,12 +109,7 @@ export function churn(prs: ChurnPr[], opts: { windowDays: number; exclude: strin
   return { added, rewritten: [...rewritten.values()].map(({ sum, ...e }) => ({ ...e, days: Math.round(sum / e.lines) })) };
 }
 
-/**
- * Churn over a repo's first-parent history through `git` (args → stdout, run in the repo): each commit whose subject
- * names a PR (`prOf`) is one PR. With a `cursor` only the window before it is read again, so lines added just before it keep
- * their owner; `fresh` says which of the results are new since it. `last`: the newest commit's time, the next cursor.
- * `first`: without a cursor, only the newest that many commits (a first pass on the caller's own thread).
- */
+/** Churn over a repo's first-parent history through `git` (args -> stdout): each commit whose subject names a PR (`prOf`) is one PR. With a `cursor` only the window before it is re-read so lines added just before it keep their owner; `fresh` says which results are new. `last`: newest commit's time, the next cursor. `first`: without a cursor, only the newest that many commits. */
 export async function churnFromGit(git: (args: string[]) => Promise<string>, o: { rev: string; cursor?: string; first?: number; windowDays: number; exclude: string[]; prOf: (subject: string) => string | undefined; onError?: (commit: string, e: unknown) => void }) {
   const since = o.cursor ? [`--since=${new Date(Date.parse(o.cursor) - o.windowDays * DAY).toISOString()}`] : o.first ? [`--max-count=${o.first}`] : [];
   const log = await git(["log", "--first-parent", "--reverse", "--format=%H%x09%cI%x09%s", ...since, o.rev]);

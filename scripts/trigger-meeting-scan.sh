@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Wake the Meeting Librarian: "meeting artifacts may have changed".
-# Sends an HMAC-signed, content-free webhook to the Paperclip routine trigger.
-# Called by the systemd user path unit; safe to run repeatedly.
+# Wakes the Meeting Librarian ("meeting artifacts may have changed") with an HMAC-signed, content-free webhook to the Paperclip routine trigger. Safe to run repeatedly (systemd path unit).
 set -euo pipefail
 
 secrets="${AIDENHQ_SECRETS_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/aidenhq}"

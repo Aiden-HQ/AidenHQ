@@ -1,7 +1,4 @@
-// The non-taste rule checks of one capture, ported from the #1876 script with the same findings and words. Blocking: the page
-// scrolls sideways, failed loads, page errors, serious or critical axe violations (WCAG 2.2 AA). Notes, never a failure:
-// text under 12px, phone controls under 44px, headless LCP and CLS, "One system" and "Copy". Page text is untrusted data:
-// findings quote it, never follow it.
+// The non-taste rule checks of one capture. Blocking: sideways page scroll, failed loads, page errors, serious/critical axe violations (WCAG 2.2 AA). Notes only: text under 12px, phone controls under 44px, headless LCP and CLS, "One system", "Copy". Page text is untrusted: findings quote it, never follow it.
 import { readFileSync } from "node:fs";
 import type { Page as PwPage } from "playwright-core";
 import type { RuleHit } from "./types.ts";
@@ -10,8 +7,7 @@ const AXE = readFileSync(new URL("./node_modules/axe-core/axe.min.js", import.me
 const COPY = JSON.parse(readFileSync(new URL("./copy.json", import.meta.url), "utf8")) as { filler: string[]; chat: string[]; figures: string[] };
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
-// Horizontal page scroll, text under 12px, how many controls are under our 44px phone rule (axe's target-size covers the WCAG
-// 24px floor), and failed loads.
+// Horizontal scroll, text under 12px, controls under our 44px phone rule (axe covers the WCAG 24px floor), failed loads.
 const LAYOUT = () => {
   const vw = document.documentElement.clientWidth;
   const sel = (e: Element) => e.id ? "#" + e.id : e.tagName.toLowerCase() + (typeof e.className === "string" && e.className ? "." + e.className.trim().split(/\s+/).slice(0, 2).join(".") : "");
@@ -26,7 +22,6 @@ const LAYOUT = () => {
   return { overflow: Math.max(0, overflow), wide, small, tiny, failed, lcp: u?.lcp ?? 0, cls: u?.cls ?? 0 };
 };
 
-// The distinct styles in use (as keys), nesting depth, and the visible text, for "One system" and "Copy".
 const SYSTEM = () => {
   const visible = (e: Element) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && !e.closest("[hidden],dialog:not([open])"); };
   const all = [...document.body.querySelectorAll("*")].filter(visible), cs = new Map(all.map((e) => [e, getComputedStyle(e)]));
@@ -56,10 +51,7 @@ function copyFindings(texts: string[]): string[] {
   return [...new Set(hits)].slice(0, 12);
 }
 
-/**
- * The checks of one capture. `where` names the page (and its state); `widest` runs the once-per-page-and-theme checks (axe,
- * page errors, failed loads; with `first`, the first theme, also "One system", "Copy" and vitals); `phone` the 44px count.
- */
+/** The checks of one capture. `where` names the page and state; `widest` runs the once-per-page-and-theme checks (axe, page errors, failed loads; with `first` also "One system", "Copy", vitals); `phone` the 44px count. */
 export async function rules(page: PwPage, o: { where: string; width: number; theme: string; widest: boolean; first: boolean; phone: boolean; errors: string[] }): Promise<RuleHit[]> {
   const hits: RuleHit[] = [], at = `${o.where} ${o.width}px ${o.theme}`;
   const hit = (rule: string, blocking: boolean, text: string) => hits.push({ rule, blocking, text });

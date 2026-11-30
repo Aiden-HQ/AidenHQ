@@ -20,7 +20,6 @@ function requireYaml(moduleDir: string) {
   }
 }
 
-/** The engines a module declares. module.yaml is read with the `yaml` package, from the module's own dependencies or NODE_PATH. */
 export function engineDecls(moduleDir: string): EngineDecl[] {
   const YAML = requireYaml(moduleDir);
   const def = YAML.parse(readFileSync(join(moduleDir, "module.yaml"), "utf8")) ?? {};
@@ -31,7 +30,6 @@ export function engineDecls(moduleDir: string): EngineDecl[] {
 
 const events = (dir: string) => lines(readFrom(join(dir, "events.jsonl"))).values as EngineEvent[];
 
-/** One turn of an engine; resolves with its exit code and events. */
 export async function turn(moduleDir: string, decl: EngineDecl, { session, env = {}, comment, timeoutMs = 30_000 }: { session?: string; env?: Record<string, string>; comment?: string; timeoutMs?: number } = {}) {
   const root = mkdtempSync(join(tmpdir(), "aidenhq-kit-"));
   const [job, work, state] = ["job", "work", "state"].map((d) => join(root, d));
@@ -61,7 +59,6 @@ export async function turn(moduleDir: string, decl: EngineDecl, { session, env =
   }
 }
 
-/** Every engine the module declares: a final event and exit 0, a live comment echoed, a reported session resumed. */
 export async function engineKit(moduleDir: string, env: Record<string, string> = {}) {
   for (const decl of engineDecls(moduleDir)) {
     const where = `${decl.kind}:`;

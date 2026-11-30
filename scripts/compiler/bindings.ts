@@ -1,7 +1,4 @@
-// Virtual capabilities, conflicts and the binding table (spec §3.7, §5.7.1): dependents name a capability (`requires:
-// [engine]`), implementations `provides` it, and a single-provider capability adds `conflicts` on the same name. An apply
-// that leaves any binding dangling is refused, so a replace (B `replaces` A) or a remove can never strand an agent's engine,
-// a grant, a role or a dependency. Pure: the compiler passes the enabled modules' manifests.
+// Virtual capabilities, conflicts and the binding table (spec §3.7, §5.7.1): dependents name a capability (`requires: [engine]`), implementations `provides` it, a single-provider one adds `conflicts` on the same name. An apply leaving any binding dangling is refused, so a replace or remove can't strand an agent's engine, grant, role or dependency.
 
 type Dict = Record<string, unknown>;
 export type ModuleDef = Dict;
@@ -16,10 +13,8 @@ const strs = (v: unknown) => list(v).map((x) => String(isMap(x) ? x.id ?? x.name
 /** Names no module may take: the kernel's own and the provider slots. */
 export const RESERVED = /^(kernel|aidenhq(-.*)?|engine|executor|reviewer|channel)$/;
 const CAPABILITY = /^[a-z][a-z0-9-]*(:[a-z0-9-]+)?$/;
-/** A slot capability needs the matching provider entry. */
 const SLOTS = ["engine", "reviewer", "channel"];
 
-/** Problems in the marketplace's manifests themselves: reserved names, the `provides` grammar, slots, name clashes. */
 export function capabilityProblems(all: Record<string, ModuleDef>): string[] {
   const p: string[] = [];
   for (const [name, def] of Object.entries(all)) {
@@ -34,14 +29,12 @@ export function capabilityProblems(all: Record<string, ModuleDef>): string[] {
   return p;
 }
 
-/** Each virtual capability and the enabled modules that provide it. */
 export function virtualProviders(enabled: Record<string, ModuleDef>): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const [name, def] of Object.entries(enabled)) for (const c of strs(def.provides)) (out[c] = Object.hasOwn(out, c) ? out[c]! : []).push(name);
   return out;
 }
 
-/** Enabled modules that may not sit beside each other: by module name, or by a capability another module provides. */
 export function conflictProblems(enabled: Record<string, ModuleDef>): string[] {
   const providers = virtualProviders(enabled);
   const p: string[] = [];
@@ -65,8 +58,7 @@ export function danglingBindings(enabled: Record<string, ModuleDef>, instance: I
   const kinds = new Set(Object.entries(enabled).flatMap(([n, d]) => Object.keys(map(d.writes)).map((k) => (k.includes(".") ? k : `${n}.${k}`))));
   const providers = virtualProviders(enabled);
   const add = (binding: string, owner: string, missing: string) => out.push({ binding, owner, missing });
-  // A role needs the module that declares it (roles.declares); kernel.* are the kernel's. `id?` (an agent's role or a request) is
-  // optional: held only while its module is enabled.
+  // A role needs the module that declares it (kernel.* are the kernel's); `id?` is held only while its module is enabled.
   const role = (r: string) => r.startsWith("kernel.") || roles.has(r);
 
   const agents: [string, Dict][] = Object.values(enabled).flatMap((d) => Object.entries(map(d.agents))).map(([k, a]) => [k, map(a)]);

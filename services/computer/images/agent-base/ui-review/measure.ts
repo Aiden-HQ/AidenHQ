@@ -1,15 +1,11 @@
-// Design measurements: what a page's numbers say about its consistency (type, colour, radius, spacing, alignment, CTAs, contrast).
-// The engine measures; it decides nothing about taste (the review prompts and rules do). The in-page script is ported from the spike's
-// stats (design/cap.mjs) and #1876's "One system" check.
+// Design measurements: what a page's numbers say about consistency (type, colour, radius, spacing, alignment, CTAs, contrast). Measures only; taste is decided by the review prompts and rules.
 import type { Page as PwPage } from "playwright-core";
 import type { Capture, Measures } from "./types.ts";
 
 type Component = keyof Measures["signatures"];
 
-/** Runs in the page: one pass over the visible elements of the first three viewports. */
 const MEASURE = () => {
   const vw = innerWidth, vh = innerHeight;
-  // Any CSS colour (rgb, oklch, color(), color-mix) as [r, g, b] + alpha, through a canvas.
   const px = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
   px.canvas.width = px.canvas.height = 1;
   const cache = new Map<string, { c: number[]; a: number } | null>();
@@ -34,7 +30,7 @@ const MEASURE = () => {
   const ratio = (a: number[], b: number[]) => { const l1 = lum(a) + 0.05, l2 = lum(b) + 0.05; return Math.max(l1, l2) / Math.min(l1, l2); };
   const darkCanvas = matchMedia("(prefers-color-scheme: dark)").matches && /dark/.test(getComputedStyle(document.documentElement).colorScheme);
   const canvas = darkCanvas ? [18, 18, 18] : [255, 255, 255];
-  // The colour behind an element; null when a background image or gradient sits behind it (the colour is then unknown).
+  // The colour behind an element; null when a background image or gradient sits behind it.
   const bgOf = (el: Element): number[] | null => {
     for (let e: Element | null = el; e; e = e.parentElement) {
       const cs = getComputedStyle(e);
@@ -90,7 +86,6 @@ const MEASURE = () => {
   const values = [...spacing].sort((a, b) => a - b);
   const offScale = values.filter((v) => v % 4 !== 0 && !(v < 8 && v === 2));
 
-  // Left edges 1-3px apart between boxes and text blocks that are not nested in each other: misalignments the eye reads as a mistake.
   const blocks = all.filter((e) => {
     const s = cs.get(e)!, r = e.getBoundingClientRect();
     return !s.display.startsWith("inline") && r.width >= 48 && r.height >= 16 && (isBox(e) || textEls.includes(e));
@@ -105,7 +100,7 @@ const MEASURE = () => {
     }
   }
 
-  // Main content width: the extent of the text, not the container (a max-width app on a 2560 screen shows here).
+  // Main content width: the extent of the text, not the container.
   let minL = 1e9, maxR = 0;
   for (const e of textEls) { const r = e.getBoundingClientRect(); if (r.left >= -5 && r.right <= vw + 5 && r.width < vw) { minL = Math.min(minL, r.left); maxR = Math.max(maxR, r.right); } }
   const content = { width: maxR > minL ? Math.round(maxR - minL) : 0, viewport: vw };
@@ -138,9 +133,7 @@ export async function measurePage(page: PwPage): Promise<Measures> {
   return page.evaluate(MEASURE) as Promise<Measures>;
 }
 
-/** Cross-page consistency: components whose look differs between pages, compared within one width, theme and state (a responsive
- *  button differs between 390 and 1512 by design). A variant that is on every page is the system's own (primary and secondary
- *  buttons); a variant on only some pages is the inconsistency the review looks at. */
+/** Cross-page consistency: components whose look differs between pages, compared within one width, theme and state. A variant on every page is the system's own; one on only some pages is the inconsistency. */
 export function crossPage(caps: Capture[]): { component: string; variants: { signature: string; pages: string[] }[] }[] {
   const out: { component: string; variants: { signature: string; pages: string[] }[] }[] = [];
   const groups = new Map<string, Capture[]>();
@@ -149,7 +142,6 @@ export function crossPage(caps: Capture[]): { component: string; variants: { sig
     for (const component of ["button", "card", "heading", "input"] as Component[]) {
       const by = new Map<string, Set<string>>();
       for (const c of list) for (const s of c.measures.signatures[component]) (by.get(s) ?? by.set(s, new Set()).get(s)!).add(c.page);
-      // Pages that show the component at all: a page without any input is not "missing" the input signature.
       const showing = new Set(list.filter((c) => c.measures.signatures[component].length).map((c) => c.page));
       if (by.size < 2 || showing.size < 2 || ![...by.values()].some((p) => p.size < showing.size)) continue;
       out.push({ component: `${component} (${group})`, variants: [...by.entries()].map(([signature, pages]) => ({ signature, pages: [...pages] })).sort((a, b) => b.pages.length - a.pages.length) });

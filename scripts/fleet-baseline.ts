@@ -1,8 +1,6 @@
 #!/usr/bin/env node
-// A read-only per-agent baseline over a window: runs, billed spend, tasks done and cancelled, write-record outcomes.
-//   node scripts/fleet-baseline.ts --days 14 > out.json
+// Read-only per-agent baseline over a window: runs, billed spend, tasks done and cancelled, write-record outcomes. `node scripts/fleet-baseline.ts --days 14 > out.json`
 // Env: KERNEL_DB (data/kernel/kernel.db), PAPERCLIP_URL, PAPERCLIP_COMPANY_ID, PAPERCLIP_KEY_FILE.
-// Reads only: SQLite opened readOnly, Paperclip GET.
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -45,7 +43,6 @@ export async function baseline({ days, now = new Date() }: { days: number; now?:
   return { window: { from: fromIso, to: now.toISOString() }, agents };
 }
 
-/** Paperclip over GET only: the company's agents and its done/cancelled tasks since a time, paged. */
 export function paperclipReader(url: string, companyId: string, key: string, fetcher: typeof fetch = fetch): Paperclip {
   const client = paperclipClient({ url, token: key, lane: "direct", timeoutMs: 30_000, fetcher });
   const get = (path: string) => client.request("GET", path);
