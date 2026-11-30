@@ -505,9 +505,10 @@ export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, obser
       // the task's newest BATCH_DEEP are read instead, inside the batch's own budget. The newest `keep` live ones are kept.
       type Row = { createdAt?: string; deletedAt?: unknown };
       const page = async (t: string, limit: number) => (await read(`/api/issues/${encodeURIComponent(t)}/comments?order=desc&limit=${limit}`).catch(() => [])) as Row[];
+      const deep = async (t: string) => (await read(`/api/issues/${encodeURIComponent(t)}/comments?order=desc&limit=${BATCH_DEEP}`).catch(() => undefined)) as Row[] | undefined; // a failed deeper read keeps the first page
       const lists = await each(below, async (t) => {
         const first = await page(t, BATCH_COMMENTS);
-        return first.length < BATCH_COMMENTS || first.filter((c) => !c.deletedAt).length >= (keep as number) || outOfTime() ? first : await page(t, BATCH_DEEP);
+        return first.length < BATCH_COMMENTS || first.filter((c) => !c.deletedAt).length >= (keep as number) || outOfTime() ? first : (await deep(t)) ?? first;
       });
       if (gone.signal.aborted) return;
       if (lists.length < below.length) truncated = true;
