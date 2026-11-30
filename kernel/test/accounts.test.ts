@@ -151,25 +151,26 @@ test("a form from an origin the listener doesn't accept names both sides; a miss
   assert.ok(!cut.html.includes(long), "the whole oversized Origin is not echoed");
 });
 
-test("kernel pages carry the theme switch, and the CSP allows exactly its one script", async (t) => {
+test("kernel pages follow the saved theme, and the CSP allows exactly their scripts", async (t) => {
   const { url } = await adminOn(t, kernelData(), () => Date.now());
   const r = await browser(url)("GET", "/auth/sign-in");
-  const script = /<script>([\s\S]*?)<\/script>/.exec(r.html)![1]!;
-  assert.ok(csp(r).includes(`script-src 'sha256-${createHash("sha256").update(script).digest("base64")}'`));
-  assert.match(r.html, /data-theme-set="dark"/);
+  const scripts = [...r.html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${createHash("sha256").update(m[1]!).digest("base64")}'`);
+  assert.equal(scripts.length, 2);
+  assert.ok(csp(r).includes(`script-src ${scripts.join(" ")};`), csp(r));
+  assert.match(r.html, /aidenhq\.theme/);
 
-  // The Message page the board frames follows the board; opened directly it keeps the switch and the saved choice.
+  // The Message page the board frames has no rail; opened directly it is in the shell.
   const spent = new Set();
   const b = browser(url);
   await signIn(b, spent);
   const shown = await b("GET", "/owner/message");
   assert.equal(shown.status, 200);
-  assert.match(shown.html, /data-theme-set="dark"/);
+  assert.match(shown.html, /class="rail"/);
   const framed = browser(url, HOST, false, { "sec-fetch-dest": "iframe" });
   await signIn(framed, spent);
   const inFrame = await framed("GET", "/owner/message");
   assert.equal(inFrame.status, 200);
-  assert.doesNotMatch(inFrame.html, /<script>|data-theme-set/);
+  assert.doesNotMatch(inFrame.html, /class="rail"/);
   assert.match(csp(inFrame), /frame-ancestors https:\/\/board\.example\.com/);
 });
 

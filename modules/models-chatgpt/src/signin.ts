@@ -6,15 +6,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { AUTH, DIRECT, HOST_ID, RESOURCE, TOKEN_URL, claims, planOf, read, usable, write, type Opts, type Store, type TokenSet } from "./tokens.ts";
 
-/** The sign-in each provider module implements (the model step's contract; kernel/src/admin.ts). */
-export interface Signin {
-  id: string; label: string; blurb: string;
-  privacy?: { text: string; links: { label: string; href: string }[] };
-  begin(account: string, origin: string): Promise<{ url: string; paste: "address" | "code" | "key" | null }>;
-  finish(account: string, pasted: string): Promise<{ ok: true; account?: string } | { ok: false; why: string }>;
-  callback?(state: string, q: URLSearchParams): Promise<"ok" | "failed" | "">;
-  signedIn(): boolean;
-}
+import type { Signin } from "../../../kernel/src/gateway/providers.ts";
 
 export const REDIRECT = "http://127.0.0.1:1455/auth/callback";
 const SCOPE = `openid profile email offline_access resource.invoke ${DIRECT}`;
@@ -33,10 +25,10 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
   return {
     id: "chatgpt",
     label: "ChatGPT",
-    blurb: "Use your ChatGPT plan (Go, Plus, Pro or Business). No API key; usage counts against your plan's limits.",
+    blurb: "Sign in with the plan you already pay for (Go, Plus, Pro or Business). Agents use its models, within your plan's limits.",
     privacy: {
-      text: "Prompts, code, tool results and screenshots go to OpenAI under your ChatGPT account's consumer terms (no zero data retention on a plan). To keep them out of model training, turn off \"Improve the model for everyone\" in ChatGPT's Data Controls.",
-      links: [{ label: "ChatGPT Data Controls", href: "https://help.openai.com/en/articles/7730893-data-controls-faq" }],
+      text: "Your prompts go to OpenAI under its consumer terms.",
+      links: [{ label: "How to turn off training", href: "https://help.openai.com/en/articles/7730893-data-controls-faq" }],
     },
     async begin(account) {
       for (const [k, v] of pending) if (Date.now() - v.at > PENDING_MS) pending.delete(k);

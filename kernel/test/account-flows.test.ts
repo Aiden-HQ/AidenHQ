@@ -107,8 +107,7 @@ function planStep() {
 test("model_state is separate: a quota pause and an auth pause leave ready true", async () => {
   const t = planStep();
   assert.deepEqual(t.step.status(), { ready: false, model_state: "ready" });
-  assert.deepEqual(await t.step.finish("plan", "a", "code", true), { ok: true, done: false });
-  assert.equal((await t.step.complete("plan", {}, true)).ok, true);
+  assert.deepEqual(await t.step.finish("plan", "a", "code"), { ok: true }); // signed in and probed: finished, no confirm step
   assert.deepEqual(t.step.status(), { ready: true, model_state: "ready" });
   t.pause({ kind: "quota", at: "2026-11-28T00:00:00Z" });
   assert.deepEqual(t.step.status(), { ready: true, model_state: "quota" });
@@ -118,23 +117,43 @@ test("model_state is separate: a quota pause and an auth pause leave ready true"
   assert.deepEqual(t.step.status(), { ready: true, model_state: "auth" });
 });
 
-test("ack required: a plan with a privacy notice can't finish the step without the acknowledgement", async () => {
+test("a sign-in finishes with the suggestion once its probe answers; picks are written through one validated path and survive a reconnect", async () => {
   const t = planStep();
-  // The acknowledgement comes before `finish`: its probe is the first inference the vendor sees.
-  const before = await t.step.finish("plan", "a", "code");
-  assert.equal(before.ok, false);
-  assert.match(String(before.why), /Acknowledge the privacy notice/);
-  assert.equal(t.signed, false, "no sign-in check was run before the acknowledgement");
-  assert.equal((await t.step.finish("plan", "a", "code", true)).done, false); // signed in, but the step isn't finished
-  const refused = await t.step.complete("plan", {}, false);
-  assert.equal(refused.ok, false);
-  assert.deepEqual([t.state().provider, t.step.ready()], ["openrouter", false]); // nothing written: the gateway never routes to it
-  assert.equal((await t.step.complete("plan", { default: "nope" }, true)).ok, false); // a model its account doesn't list
-  t.quiet(true); // signed in, but the account can't answer (its quota spent): not ready
-  assert.match(String((await t.step.complete("plan", { default: "m-2" }, true)).why), /didn't answer a test call with m-2: quota spent/);
-  assert.equal(t.step.ready(), false);
+  t.quiet(true); // signed in, but the account can't answer (its quota spent): not ready, nothing written
+  assert.match(String((await t.step.finish("plan", "a", "code")).why), /didn't answer a test call with m-1: quota spent/);
+  assert.deepEqual([t.state().provider, t.step.ready()], ["openrouter", false]);
   t.quiet(false);
-  assert.equal((await t.step.complete("plan", { default: "m-2" }, true)).ok, true);
-  const s = t.state();
-  assert.deepEqual([s.provider, s.account, s.picks.plan.default.model, typeof s.privacy_ack, typeof s.ready], ["plan", "me@example.com", "m-2", "string", "string"]);
+  assert.deepEqual(await t.step.finish("plan", "a", "code"), { ok: true });
+  let s = t.state();
+  assert.deepEqual([s.provider, s.account, s.picks.plan.default.model, s.picks.plan.advisor.model, typeof s.privacy_ack, typeof s.ready], ["plan", "me@example.com", "m-1", "m-2", "string", "string"]);
+  // Settings: a model the account doesn't list is refused; a listed one is saved, the other roles kept.
+  assert.match(String((await t.step.setPicks({ checker: "nope" })).why), /nope isn't one of Plan's models/);
+  assert.equal((await t.step.setPicks({ checker: "m-2", advisor: "m-1" })).ok, true);
+  s = t.state();
+  assert.deepEqual([s.picks.plan.default.model, s.picks.plan.checker.model, s.picks.plan.advisor.model], ["m-1", "m-2", "m-1"]);
+  // A reconnect keeps the saved picks, the advisor's too.
+  assert.deepEqual(await t.step.finish("plan", "a", "code"), { ok: true });
+  s = t.state();
+  assert.deepEqual([s.picks.plan.checker.model, s.picks.plan.advisor.model], ["m-2", "m-1"]);
+});
+
+test("a device sign-in: kept for the session that began it, pending until approved, then finished; it expires", async () => {
+  let now = 1_000, approved = false;
+  const pick = (model) => ({ model, effort: "" });
+  let st = { provider: "none", picks: {} };
+  const adapter = { id: "dev", billing: "plan", probe: async () => true, catalog: async () => [{ id: "m-1", tools: true }], suggest: () => ({ default: pick("m-1"), checker: pick("m-1"), advisor: pick("m-1") }) };
+  const signin = { id: "dev", label: "Dev", blurb: "", begin: async () => ({ url: "https://vendor.example/device", paste: null, device: { code: "ABCD-EFGH", expiresAt: now + 900_000 } }), poll: async () => (approved ? { ok: true, account: "acct-1" } : "pending"), finish: async () => ({ ok: false, why: "no" }), signedIn: () => approved };
+  const step = createModelStep({ signins: () => [signin], adapters: () => [adapter], gw: { provider: () => st, setProvider: (v) => { st = v; }, paused: () => undefined, unpause() {} }, now: () => now });
+  const via = await step.begin("dev", "owner", "", "session-a");
+  assert.equal(via.device.code, "ABCD-EFGH");
+  assert.deepEqual(await step.poll("session-b"), { state: "none" }); // another session never sees it
+  assert.equal((await step.poll("session-a")).state, "pending");
+  approved = true;
+  assert.deepEqual(await step.poll("session-a"), { state: "done", id: "dev", outcome: { ok: true } });
+  assert.deepEqual([st.provider, st.account], ["dev", "acct-1"]);
+  assert.deepEqual(await step.poll("session-a"), { state: "none" });
+  await step.begin("dev", "owner", "", "session-a");
+  now += 900_001;
+  const late = await step.poll("session-a");
+  assert.equal(late.state === "done" && !late.outcome.ok && /expired/.test(late.outcome.why), true);
 });

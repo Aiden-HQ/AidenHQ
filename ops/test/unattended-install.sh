@@ -13,9 +13,10 @@
 #     ops/vm/setup.sh tampered after the copy);
 #   - the kernel token reaches setup's fetch, and never the checkout or the output; no key in the kernel's log;
 #   - the kernel answers from the checkout at the release's kernel sha, and the instance pins that release;
-#   - /setup takes the account only, then the TOTP enrolment, then /setup/model the model key (paste first on a plain-http
-#     loopback address, "Add credit" and Retry on a 402, then the board's welcome); the recovery key then shows once on
-#     /recovery-key; a second /setup is refused;
+#   - /setup takes the account only and shows the authenticator's QR at once (no second password prompt; a refresh or a wrong
+#     code keeps the same QR; a second /setup goes on to the authenticator step, never an expired link), its code leads to the
+#     board; /setup/model takes the model key (a card's button starts it; paste on a plain-http loopback address, "Add credit" and
+#     Retry on a 402, then the board); the recovery key then shows once on /recovery-key;
 #   - the board's session comes through the kernel's handoff; its welcome is unfinished; finishing it files one task for
 #     Aiden (source welcome, through the kernel's board tasks) and no chat, writes the welcome-sent marker, and a second
 #     finish files none.
@@ -223,27 +224,29 @@ want(page.status === 200 && !page.text.includes("01234567") && !page.text.includ
 want(page.text.includes('name="password"') && !page.text.includes('name="secret_'), "it asks for the account only: no module keys");
 const badPassword = await call("POST", "/setup", { ...account, password: "short" });
 want(badPassword.status === 400 && (await call("GET", u.pathname + u.search)).status === 200, "a short password is refused and the token stays unspent");
-const done = await call("POST", "/setup", account);
-want(done.status === 303 && done.location === "/auth/enrol", `the submit makes the account and hands over to the authenticator (${done.status} ${done.location})`);
-want((await call("GET", u.pathname + u.search)).status === 410, "a second GET /setup is refused");
-want((await call("POST", "/setup", account)).status === 410, "a second POST /setup is refused");
+const shown = await call("POST", "/setup", account);
+const keyOf = (t) => /class="key"[^>]*>([A-Z2-7 ]+)</.exec(t)?.[1]?.replace(/ /g, "");
+const key = keyOf(shown.text);
+want(shown.status === 200 && key, `the submit makes the account and shows the authenticator's QR at once (${shown.status})`);
+const again = await call("POST", "/setup", account);
+want(again.status === 303 && again.location === "/auth/enrol", `a second POST /setup goes on to the authenticator step (${again.status} ${again.location})`);
 const csrfOf = (t) => /name="csrf" value="([0-9a-f]+)"/.exec(t)?.[1];
 const enrol = await call("GET", "/auth/enrol");
-const shown = await call("POST", "/auth/enrol", { csrf: csrfOf(enrol.text), password: account.password });
-const key = /Key: <code>([A-Z2-7 ]+)<\/code>/.exec(shown.text)?.[1]?.replace(/ /g, "");
-want(shown.status === 200 && key, "the authenticator key is shown");
-const fin = await call("POST", "/auth/enrol", { csrf: csrfOf(shown.text), code: totp(key) });
-want(fin.status === 303 && fin.location === "/setup/model", "the TOTP code finishes enrolment and leads to the model step");
+want(enrol.status === 200 && keyOf(enrol.text) === key, "the authenticator step shows the same QR again");
+const wrong = await call("POST", "/auth/enrol", { csrf: csrfOf(enrol.text), code: String((Number(totp(key)) + 1) % 1e6).padStart(6, "0") });
+want(wrong.status === 400 && keyOf(wrong.text) === key, "a wrong code keeps the same QR");
+const fin = await call("POST", "/auth/enrol", { csrf: csrfOf(wrong.text), code: totp(key) });
+want(fin.status === 303 && /\/auth\/start$/.test(fin.location), `the TOTP code finishes enrolment and leads to the board (${fin.location})`);
 const first = await call("GET", "/setup/model");
-want(first.status === 200 && first.text.includes('value="begin"') && !first.text.includes('name="paste"'), "a GET of the model step only renders: Connect is a POST");
+want(first.status === 200 && first.text.includes('value="begin"') && !first.text.includes('name="paste"'), "a GET of the model step only renders the cards: a card's button (a POST) starts the sign-in");
 const step = await call("POST", "/setup/model", { csrf: csrfOf(first.text), provider: "openrouter", action: "begin" });
-want(step.status === 200 && step.text.includes('name="paste"') && step.text.includes('value="openrouter"') && !step.text.includes(">Connect OpenRouter</a>"), "Connect shows the key field, and on plain-http 127.0.0.1 it stands alone (OpenRouter calls back only to https or localhost)");
+want(step.status === 200 && step.text.includes('name="paste"') && step.text.includes('value="openrouter"') && !step.text.includes(">Continue with OpenRouter</a>"), "the card's button shows the key field, and on plain-http 127.0.0.1 it stands alone (OpenRouter calls back only to https or localhost)");
 const bad = await call("POST", "/setup/model", { csrf: csrfOf(step.text), provider: "openrouter", action: "finish", paste: "not-a-key" });
 want(bad.status === 400 && /valid OpenRouter API key/.test(bad.text), "a malformed model key is refused");
 const credit = await call("POST", "/setup/model", { csrf: csrfOf(step.text), provider: "openrouter", action: "finish", paste: modelKey });
 want(credit.status === 200 && credit.text.includes("Add credit in OpenRouter") && credit.text.includes('value="retry"'), "a 402 from OpenRouter asks for credit, with Retry");
 const retried = await call("POST", "/setup/model", { csrf: csrfOf(credit.text), provider: "openrouter", action: "retry" });
-want(retried.status === 303 && /\/#\/welcome$/.test(retried.location), `Retry passes and goes on to the board's welcome (${retried.location})`);
+want(retried.status === 303 && /\/auth\/start$/.test(retried.location), `Retry passes and goes on to the board (${retried.location})`);
 const rk = await call("GET", "/recovery-key");
 want(rk.status === 200 && rk.text.includes("01234567 89abcdef"), "the recovery key shows on its own page after sign-in");
 const rkDone = await call("POST", "/recovery-key", { csrf: csrfOf(rk.text), choice: "saved" });
@@ -256,9 +259,9 @@ const board = (method, path, json) => call(method, path, json, 3121).then((r) =>
 let hop = await call("GET", "/auth/start", undefined, 3121);
 for (let i = 0; i < 2 && hop.location?.startsWith("http://127.0.0.1:"); i++) { const l = new URL(hop.location); hop = await call("GET", l.pathname + l.search, undefined, Number(l.port)); }
 want(hop.status === 303 && hop.location === "/" && jar.has("aidenhq-board"), "the board's session comes through the kernel's handoff");
-const first = await board("GET", "/api/welcome");
-want(first.status === 200 && first.json.finished === false && first.json.modelReady === true && first.json.recoveryKeyWaiting === false, `the board's welcome is unfinished, the model ready and the recovery key saved (${first.text})`);
-want(!("wizard" in first.json), `it lists no wizard flows (${first.text})`);
+const wl = await board("GET", "/api/welcome");
+want(wl.status === 200 && wl.json.finished === false && wl.json.modelReady === true && wl.json.recoveryKeyWaiting === false, `the board's welcome is unfinished, the model ready and the recovery key saved (${wl.text})`);
+want(!("wizard" in wl.json), `it lists no wizard flows (${wl.text})`);
 const fin2 = await board("POST", "/api/welcome/finish", {});
 want(fin2.status === 200 && fin2.json.ok === true, `finishing it answers ok (${fin2.text})`);
 want((await board("GET", "/api/welcome")).json.finished === true, "the welcome is finished");

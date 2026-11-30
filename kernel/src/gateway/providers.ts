@@ -63,10 +63,19 @@ export interface Signin {
   label: string;
   /** A line or two on the provider's page: what it is, what it costs, where the credential goes. */
   blurb: string;
-  /** Declared by a provider that sends prompts under the user's own consumer terms: the model step needs it acknowledged before it finishes. */
+  /**
+   * Declared by a provider that sends prompts under the user's own consumer terms: one short line shown under the button that
+   * starts the sign-in (that button is the consent), with its link.
+   */
   privacy?: { text: string; links: { label: string; href: string }[] };
-  /** The way in: `url` (empty when there is none here) and what the owner pastes back (the address they land on, a code, a key; null: nothing). `origin` is this admin listener's, for a callback. */
-  begin(account: string, origin: string): Promise<{ url: string; paste: "address" | "code" | "key" | null }>;
+  /**
+   * The way in: `url` (empty when there is none here) and what the owner pastes back (the address they land on, a code, a key;
+   * null: nothing). `origin` is this admin listener's, for a callback. `device`: a device sign-in, the code the owner types at
+   * `url` until `expiresAt` (ms); the page then polls `poll`. A start that fails rejects with the owner's words.
+   */
+  begin(account: string, origin: string): Promise<{ url: string; paste: "address" | "code" | "key" | null; device?: { code: string; expiresAt: number } }>;
+  /** A device sign-in's progress for `account`: still waiting for the owner's approval, or finish's answer (`link`: e.g. where device sign-in is turned on). */
+  poll?(account: string): Promise<"pending" | SigninResult>;
   /** What the owner pasted (empty: check the credential already saved) → signed in with the provider's probe passed, or why not. `retry`: the same credential can be checked again once `why` is dealt with. */
   finish(account: string, pasted: string): Promise<SigninResult>;
   /** A return from the vendor's site to /setup/callback/<state> (no session): finish's answer, or "" when the state is not this provider's. */

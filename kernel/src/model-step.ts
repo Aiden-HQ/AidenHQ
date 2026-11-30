@@ -1,16 +1,24 @@
-// The first-run model step's logic (/setup/model; admin.ts serves its pages): which providers can be signed in to (the provider
-// modules' sign-ins, config/providers.json), the sign-in itself, and finishing the step. Finishing writes provider.json once
-// (the kernel's own state: the chosen provider, its picks, the privacy acknowledgement, and that the sign-in and its probe
-// passed), so the gateway never routes to a provider the owner hasn't finished. Nothing here names a provider: a provider's
-// variation is its module's sign-in and adapter (gateway/providers.ts).
+// The model step's logic (/setup/model, reached from the board's Get started and Settings; admin.ts serves its pages): which
+// providers can be signed in to (the provider modules' sign-ins, config/providers.json), the sign-in itself, finishing it, and the
+// one write of the model picks (Settings). Finishing writes provider.json once (the kernel's own state: the chosen provider, its
+// picks, the privacy acknowledgement, and that the sign-in and its probe passed), so the gateway never routes to a provider the
+// owner hasn't finished. A sign-in that works finishes at once with the saved picks (where the account still lists them) or the
+// provider's suggestion: Settings changes them later. Nothing here names a provider: a provider's variation is its module's sign-in
+// and adapter (gateway/providers.ts).
 import { type Adapter, type Signin, type SigninResult } from "./gateway/providers.ts";
 import type { Picks, ProviderState } from "../sdk/src/provider.ts";
 import type { ProviderSwitch } from "./provider-switch.ts";
 
 export type ModelState = "ready" | "quota" | "auth";
-type Outcome = { ok: true; switching?: true } | Extract<SigninResult, { ok: false }>;
-const fail = (why: string): Outcome => ({ ok: false, why });
+type Failure = Extract<SigninResult, { ok: false }>;
+type Outcome = { ok: true; switching?: true } | Failure;
+const fail = (why: string): Failure => ({ ok: false, why });
 const NOTICE_MS = 600_000;
+export const ROLES = ["default", "checker", "advisor"] as const;
+export type Role = (typeof ROLES)[number];
+/** A device sign-in in progress, for one admin session: the code the owner types at `url`, until `expiresAt` (ms). */
+export type DeviceAttempt = { id: string; account: string; code: string; url: string; expiresAt: number };
+export type DevicePoll = { state: "pending"; attempt: DeviceAttempt } | { state: "done"; id: string; outcome: Outcome } | { state: "none" };
 
 export function createModelStep(o: {
   signins: () => Signin[];
@@ -31,45 +39,45 @@ export function createModelStep(o: {
   const accounts = new Map<string, string>();
   // A callback's outcome, by its state: the unauthenticated return page can't show it, so the owner's own page does.
   const notices = new Map<string, { id: string; outcome: Outcome; at: number }>();
+  // Device sign-ins, by the admin session that began each (only that session's page polls it), and the poll running for one.
+  const devices = new Map<string, DeviceAttempt>();
+  const polling = new Map<string, Promise<DevicePoll>>();
 
-  /** Signed in, its probe passed and the step finished (latched), or an install from before the model step whose key checked out. */
+  /**
+   * Signed in, its probe passed and the step finished (latched), or an install from before the model step whose metered key
+   * checked out (a plan, or a provider with a privacy notice, always finished the step).
+   */
   const ready = (): boolean => {
     const s = o.gw.provider();
     const x = signin(s.provider);
-    return Boolean(s.ready) || Boolean(x && !needsConfirm(x) && x.signedIn());
+    return Boolean(s.ready) || Boolean(x && adapter(x.id)?.billing !== "plan" && !x.privacy && x.signedIn());
   };
   /** Choosing a provider other than the finished step's own: a switch. */
   const switching = (id: string) => ready() && o.gw.provider().provider !== id;
-  /** A provider needs its picks confirmed (a plan's models are the account's own) and its privacy notice acknowledged before the step finishes; a switch always confirms. */
-  const needsConfirm = (x: Signin) => adapter(x.id)?.billing === "plan" || Boolean(x.privacy);
-  const confirms = (x: Signin) => needsConfirm(x) || switching(x.id);
-
-  async function suggest(id: string) {
-    const a = adapter(id)!;
-    const models = await a.catalog().catch(() => [] as Awaited<ReturnType<Adapter["catalog"]>>);
-    const ids = models.filter((m) => m.tools).map((m) => m.id), picks = a.suggest(models);
-    // A reconnect starts from the owner's saved picks, where the account still lists them.
-    const saved = o.gw.provider().picks[id];
-    for (const r of ["default", "checker"] as const) if (saved?.[r]?.model && (!ids.length || ids.includes(saved[r].model))) picks[r] = saved[r];
-    return { picks, models: ids };
-  }
-
   /** Once the step is finished another provider may be signed in only where a switch can follow (`/setup/model?switch=1`, from Settings). */
   const allowed = (id: string) => !ready() || o.gw.provider().provider === id || Boolean(o.switch);
+  /** The button under a privacy line is the consent: recorded before the sign-in's first request to the vendor. */
+  const consent = (x: Signin) => { if (x.privacy) o.log?.("model privacy notice accepted", { provider: x.id }); };
 
-  async function complete(id: string, want: { default?: string; checker?: string }, ack: boolean): Promise<Outcome> {
+  /** The provider's tool-capable models (empty: its list couldn't be read). */
+  const models = async (a: Adapter) => (await a.catalog().catch(() => [] as Awaited<ReturnType<Adapter["catalog"]>>)).filter((m) => m.tools).map((m) => m.id);
+
+  /** The picks a finished sign-in starts with: the owner's saved ones where the account still lists them, else the suggestion. */
+  async function startingPicks(id: string): Promise<Picks> {
+    const a = adapter(id)!;
+    const list = await a.catalog().catch(() => [] as Awaited<ReturnType<Adapter["catalog"]>>);
+    const ids = list.filter((m) => m.tools).map((m) => m.id), picks = a.suggest(list);
+    const saved = o.gw.provider().picks[id];
+    for (const r of ROLES) if (saved?.[r]?.model && (!ids.length || ids.includes(saved[r].model))) picks[r] = saved[r];
+    return picks;
+  }
+
+  /** A provider whose sign-in works → the step finished on it (or the switch to it started). */
+  async function complete(id: string): Promise<Outcome> {
     const x = signin(id), a = adapter(id);
     if (!x || !a || !allowed(id)) return fail("That provider can't be set up here.");
     if (!x.signedIn()) return fail(`Sign in to ${x.label} first.`);
-    if (x.privacy && !ack) return fail("Acknowledge the privacy notice to continue.");
-    const { picks: sug, models } = await suggest(id);
-    const pick = (asked: string | undefined, s: Picks["default"]) => {
-      if (!asked || asked === s.model) return s;
-      if (!models.includes(asked)) throw new Error(`${asked} isn't one of ${x.label}'s models.`);
-      return { model: asked, effort: "" };
-    };
-    let picks: Picks;
-    try { picks = { ...sug, default: pick(want.default, sug.default), checker: pick(want.checker, sug.checker) }; } catch (e) { return fail((e as Error).message); }
+    const picks = await startingPicks(id);
     // The state to save, built on the current one (read again after the probe: a pause may have landed while it ran).
     const build = (): ProviderState => {
       const old = o.gw.provider(), at = new Date(now()).toISOString();
@@ -78,10 +86,9 @@ export function createModelStep(o: {
       if (account) next.account = account; else delete next.account;
       return next;
     };
-    const next = build();
     if (switching(id)) {
       // The state is written by the switch, once the finite jobs have finished (provider-switch.ts).
-      const s = await o.switch!.start(next);
+      const s = await o.switch!.start(build());
       if (s.blocked) return fail(s.blocked.join(" "));
       accounts.delete(id);
       return { ok: true, switching: true };
@@ -98,6 +105,12 @@ export function createModelStep(o: {
     o.log?.("model step finished", { provider: id });
     return { ok: true };
   }
+  /** A sign-in's answer → finished (complete), or why not. */
+  async function took(id: string, r: SigninResult): Promise<Outcome> {
+    if (!r.ok) return r;
+    if (r.account) accounts.set(id, r.account);
+    return complete(id);
+  }
 
   return {
     /** What the step offers: once finished only the chosen provider's, unless `all` (the switch page, `/setup/model?switch=1`). */
@@ -113,26 +126,46 @@ export function createModelStep(o: {
       const p = o.gw.paused();
       return { ready: ready(), model_state: p?.kind === "quota" || p?.kind === "auth" ? p.kind : "ready" };
     },
-    confirms,
-    suggest,
     billing: (id: string) => adapter(id)?.billing,
     dayCap: () => o.dayCap?.(),
-    begin: (id: string, account: string, origin: string) => signin(id)!.begin(account, origin),
     /**
-     * The owner's paste (empty: check what is saved) → signed in; `done`: nothing more to confirm, the step is finished.
-     * `ack`: the privacy notice was accepted. A provider that declares one is refused before `finish`, whose probe is the
-     * first inference the vendor sees: the notice comes before that, never after.
+     * The owner's click on a provider: its way in. A device sign-in is kept for `session` (the page that began it polls it), and
+     * its click is the privacy consent (the vendor sees the account once the code is approved).
      */
-    async finish(id: string, account: string, pasted: string, ack = false): Promise<Outcome & { done?: boolean }> {
+    async begin(id: string, account: string, origin: string, session: string) {
+      const x = signin(id)!;
+      const via = await x.begin(account, origin);
+      if (via.device) {
+        consent(x);
+        for (const [k, v] of devices) if (now() > v.expiresAt) devices.delete(k);
+        devices.set(session, { id, account, code: via.device.code, url: via.url, expiresAt: via.device.expiresAt });
+      }
+      return via;
+    },
+    /** The device sign-in this session began: still waiting, finished (the step's outcome), or none (never begun, expired, or done). */
+    poll(session: string): Promise<DevicePoll> {
+      const run = polling.get(session) ?? (async (): Promise<DevicePoll> => {
+        const d = devices.get(session);
+        if (!d) return { state: "none" };
+        if (now() > d.expiresAt) { devices.delete(session); return { state: "done", id: d.id, outcome: fail("The code expired before it was approved. Start again for a new one.") }; }
+        const x = signin(d.id);
+        const r = x?.poll ? await x.poll(d.account).catch((e: Error) => fail(`The sign-in failed: ${e.message}`)) : fail("That provider has no device sign-in.");
+        if (r === "pending") return { state: "pending", attempt: d };
+        devices.delete(session);
+        return { state: "done", id: d.id, outcome: await took(d.id, r) };
+      })().finally(() => polling.delete(session));
+      polling.set(session, run);
+      return run;
+    },
+    /**
+     * The owner's paste (empty: check what is saved; `retry`) → signed in and the step finished, or why not. The button under the
+     * privacy line is the consent, recorded before the sign-in's own check (the first inference the vendor sees).
+     */
+    async finish(id: string, account: string, pasted: string): Promise<Outcome> {
       const x = signin(id);
       if (!x || !allowed(id)) return fail("That provider can't be set up here.");
-      if (x.privacy && !ack) return fail("Acknowledge the privacy notice before connecting: the check after sign-in is the first request your provider sees.");
-      const r = await x.finish(account, pasted);
-      if (!r.ok) return r;
-      if (r.account) accounts.set(id, r.account);
-      if (confirms(x)) return { ok: true, done: false };
-      const c = await complete(id, {}, false);
-      return c.ok ? { ok: true, done: true } : c;
+      consent(x);
+      return took(id, await x.finish(account, pasted));
     },
     /** A vendor's return, by its state: which provider took it and what came of it; undefined when none did. */
     async callback(state: string, q: URLSearchParams): Promise<{ id: string } | undefined> {
@@ -140,9 +173,8 @@ export function createModelStep(o: {
       for (const x of o.signins()) {
         const r = await x.callback?.(state, q);
         if (!r) continue;
-        if (r.ok && r.account) accounts.set(x.id, r.account);
-        const outcome = r.ok && !confirms(x) ? await complete(x.id, {}, false) : r;
-        notices.set(state, { id: x.id, outcome: outcome.ok ? { ok: true } : outcome, at: now() });
+        const outcome = await took(x.id, r);
+        notices.set(state, { id: x.id, outcome: outcome.ok ? { ok: true, ...(outcome.switching ? { switching: true as const } : {}) } : outcome, at: now() });
         return { id: x.id };
       }
     },
@@ -152,7 +184,34 @@ export function createModelStep(o: {
       notices.delete(state);
       return n;
     },
-    complete,
+    /**
+     * Settings' one write of the active provider's picks: each role given must be one of the account's tool-capable models. A role
+     * left out keeps its pick; a changed model keeps the role's effort.
+     */
+    async setPicks(want: Partial<Record<Role, unknown>>): Promise<{ ok: true; picks: Picks } | Failure> {
+      if (!ready()) return fail("Connect a model first.");
+      const sw = o.switch?.status().state;
+      if (sw === "validating" || sw === "draining") return fail("A provider switch is running: change the models once it is done.");
+      const id = o.gw.provider().provider, a = adapter(id), x = signin(id);
+      if (!a) return fail("The active provider isn't installed.");
+      const label = x?.label ?? id;
+      const list = await models(a);
+      const old = o.gw.provider().picks[id] ?? a.suggest([]);
+      const next: Picks = { ...old };
+      for (const r of ROLES) {
+        const v = want[r];
+        if (v === undefined) continue;
+        if (typeof v !== "string" || !v.trim() || v.length > 200) return fail(`Choose a model for ${r}.`);
+        if (v === old[r]?.model) continue;
+        if (!list.length) return fail(`${label}'s model list couldn't be read. Try again.`);
+        if (!list.includes(v)) return fail(`${v} isn't one of ${label}'s models.`);
+        next[r] = { model: v, effort: old[r]?.effort ?? "" };
+      }
+      const cur = o.gw.provider();
+      o.gw.setProvider({ ...cur, picks: { ...cur.picks, [id]: next } });
+      o.log?.("model picks changed", { provider: id, roles: ROLES.filter((r) => want[r] !== undefined) });
+      return { ok: true, picks: next };
+    },
   };
 }
 export type ModelStep = ReturnType<typeof createModelStep>;
