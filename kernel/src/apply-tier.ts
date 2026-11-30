@@ -232,6 +232,11 @@ export const PRODUCT_COMMITS_OPEN = "<<<PRODUCT_COMMITS";
 export const PRODUCT_COMMITS_CLOSE = "PRODUCT_COMMITS>>>";
 /** How many commit subjects the roll-up lists before it summarises the rest: a pin move of hundreds of commits stays small. */
 export const PRODUCT_COMMITS_SHOWN = 60;
+/**
+ * The character budget for those subjects: a subject is unbounded (a long merge or squash line), so the row cap alone can push the
+ * roll-up past DETAILS_MAX and get the whole apply refused. Once the budget is spent the rest are summarised in `...and N more`.
+ */
+export const PRODUCT_COMMITS_CHARS = 10_000;
 const SHA = /^[0-9a-f]{40}$/;
 const PRODUCT_SLUG = /^[\w.-]+\/[\w.-]+$/;
 /**
@@ -245,7 +250,19 @@ export function productCommits(bump: Bump, product?: string): string {
   const clean = (t: string) => t.replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === "\n" || c === "\t" ? c : " "));
   const lines = bump.log.split("\n").filter((l) => l.length > 0);
   const total = lines.length;
-  const shown = lines.slice(0, PRODUCT_COMMITS_SHOWN);
+  // At most PRODUCT_COMMITS_SHOWN subjects and at most PRODUCT_COMMITS_CHARS of them (the first always fits, so a single huge
+  // subject still reads rather than being dropped for a count).
+  const shown: string[] = [];
+  let chars = 0, truncated = false;
+  for (const line of lines.slice(0, PRODUCT_COMMITS_SHOWN)) {
+    if (chars + line.length + 1 > PRODUCT_COMMITS_CHARS) {
+      // One subject eats the whole budget: keep it, cut with a marker, so the row is listed rather than only counted.
+      if (!shown.length) { shown.push(`${line.slice(0, PRODUCT_COMMITS_CHARS - 1)}…`); truncated = true; }
+      break;
+    }
+    shown.push(line);
+    chars += line.length + 1;
+  }
   const more = total - shown.length;
   // A rollback's log is `to..from` (the commits it removes), so its compare points the same way the log reads.
   const [a, b] = bump.back ? [bump.to, bump.from] : [bump.from, bump.to];
@@ -253,9 +270,8 @@ export function productCommits(bump: Bump, product?: string): string {
     ? `https://github.com/${product}/compare/${a}...${b}`
     : undefined;
   // A short move reads whole, as it always has. A long one is capped, and then says how many it left out and how many it has.
-  const body = more > 0
-    ? [...shown, `...and ${more} more (${total} commits in all${link ? `; compare ${link}` : ""})`].join("\n")
-    : bump.log;
+  const summary = `...and ${more} more (${total} commits in all${link ? `; compare ${link}` : ""})`;
+  const body = more > 0 || truncated ? [...shown, summary].join("\n") : bump.log;
   return clean(`${PRODUCT_COMMITS_OPEN}\nProduct commits the pin move brings, already on the product's main (code's account, not the change under review):\n${bump.title.replaceAll("`", "")}:\n${body}\n${PRODUCT_COMMITS_CLOSE}`);
 }
 /** The product pin's move, as the product's git reads it on its main: the commits it adds or removes. */

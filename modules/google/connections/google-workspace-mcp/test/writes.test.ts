@@ -163,6 +163,20 @@ describe("calendar writes: recurring series", () => {
     expect(g.calls.filter((c) => c.method === "PATCH")).toHaveLength(1);
   });
 
+  it("a rule-and-zone-only update of an existing series carries the zone on the held start and end, without moving them", async () => {
+    // Google returns a series' times in the calendar's default zone; a PATCH with no start/end would leave them there, losing the zone.
+    const master = { id: "series1", etag: '"s1"', summary: "Standup", start: { dateTime: "2026-12-01T06:00:00Z" }, end: { dateTime: "2026-12-01T06:15:00Z" }, recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=TU"] };
+    const rule = ["RRULE:FREQ=WEEKLY;BYDAY=WE"];
+    const g = google({ [`GET ${EV}/series1`]: master, [`PATCH ${EV}/series1`]: { ...master, recurrence: rule } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    await ws.updateEvent("series1", { recurrence: rule, etag: '"s1"', timezone: "Asia/Dubai" }, "all");
+
+    const patch = g.calls.find((c) => c.method === "PATCH")!;
+    // The same instants, now labelled with the zone the rule is expanded from.
+    expect(patch.body).toEqual({ recurrence: rule, start: { dateTime: "2026-12-01T06:00:00Z", timeZone: "Asia/Dubai" }, end: { dateTime: "2026-12-01T06:15:00Z", timeZone: "Asia/Dubai" } });
+  });
+
   it("clearing a series moves its master without checking the occurrences it no longer has", async () => {
     const master = { id: "series1", etag: '"s1"', summary: "Rent", start: { dateTime: "2026-12-01T09:00:00Z" }, end: { dateTime: "2026-12-01T09:30:00Z" }, recurrence: ["RRULE:FREQ=WEEKLY"] };
     const g = google({ [`GET ${EV}/series1`]: master, [`GET ${EV}`]: { items: [] }, [`PATCH ${EV}/series1`]: { ...master, recurrence: undefined } });

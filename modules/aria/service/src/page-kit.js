@@ -240,7 +240,12 @@ const modelPicker = (k) => {
           : [h("span", { className: "mp-nm", textContent: it.name }), it.id === k.suggested ? h("i", { className: "mp-sug", textContent: "Suggested" }) : null, h("span", { className: "mp-id", textContent: mpShort(it.id) }), it.meta ? h("span", { className: "mp-meta", textContent: it.meta }) : null]));
       li.setAttribute("aria-selected", String(on));
       li.addEventListener("pointermove", () => { if (act !== i) { act = i; mark(false); } });
-      li.addEventListener("click", () => pick(it.id));
+      li.addEventListener("click", () => {
+        // A click obeys the same refusal as Enter: a listed row the active provider can't run is never committed (the page would
+        // post a model it rejects), so a click on it keeps what is picked and closes, exactly as choosing the current row would.
+        if (!it.custom && !it.none && k.usable && !k.usable(it.id)) return close(true);
+        pick(it.id);
+      });
       kids.push(li);
     });
     if (!items.length) kids.push(h("li", { className: "mp-empty", role: "presentation", textContent: `No model matches "${typed}".` }));

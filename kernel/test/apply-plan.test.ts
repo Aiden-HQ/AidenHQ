@@ -86,6 +86,31 @@ test("a pin move of thousands of commits plans under DETAILS_MAX: the roll-up ca
   assert.equal(body[60], "...and 1940 more (2000 commits in all; compare https://github.com/Aiden-HQ/AidenHQ/compare/" + OLD + "..." + NEW + ")");
 });
 
+test("long subjects alone are capped by characters too, so a few huge lines can't push the roll-up past DETAILS_MAX", async () => {
+  // 60 subjects of ~2,000 characters: ~120k characters, which fits the 60-row cap but blows the 80k details limit as raw text
+  // (issue #2299: the row cap alone let long subjects trip the refusal).
+  const lines = Array.from({ length: 60 }, (_, i) => `bbbbbbb feat: ${i} ${"x".repeat(2_000)}`);
+  const k = kernel({ log: async () => lines.join("\n"), productRepo: "Aiden-HQ/AidenHQ" });
+  const r = await k.writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });
+  assert.ok(r.card.details.length <= 80_000, `${r.card.details.length} characters`);
+  const rollup = r.context.productCommits;
+  const body = rollup.slice(rollup.indexOf("adding these commits:\n") + "adding these commits:\n".length, -"\nPRODUCT_COMMITS>>>".length).split("\n");
+  const listed = body.slice(0, -1);
+  assert.ok(listed.length < 60, `only ${listed.length} subjects fit the character budget, not the 60-row one`); // few rows fit
+  assert.ok(listed.every((l) => l.length <= 2_100));
+  assert.ok(listed.join("\n").length <= 10_000, `${listed.join("\n").length} characters of subjects`);
+  assert.match(listed[0]!, /^bbbbbbb feat: 0 /);
+  // The summary keeps the true total and the compare link, exactly as the row cap does.
+  assert.equal(body.at(-1), `...and ${60 - listed.length} more (60 commits in all; compare https://github.com/Aiden-HQ/AidenHQ/compare/${OLD}...${NEW})`);
+});
+
+test("one subject longer than the whole budget is kept, cut with a marker, rather than dropped for a count", async () => {
+  const lines = ["bbbbbbb feat: " + "y".repeat(30_000), "bbbbbbb feat: short"];
+  const r = await kernel({ log: async () => lines.join("\n") }).writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });
+  assert.ok(r.card.details.length <= 80_000, `${r.card.details.length} characters`);
+  assert.match(r.context.productCommits, /bbbbbbb feat: y+…\n\.\.\.and 1 more \(2 commits in all\)/);
+});
+
 test("a rollback's compare link points the way its log reads (to...from), so it shows the commits it removes", async () => {
   const lines = Array.from({ length: 100 }, (_, i) => `bbbbbbb feat: change ${i}`);
   // A rollback: from contains to, and the log is to..from.

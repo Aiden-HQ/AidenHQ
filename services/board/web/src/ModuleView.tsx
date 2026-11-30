@@ -57,12 +57,19 @@ const TOKENS: Record<string, string> = {
  * `innerHeight` is its whole height, most of it below the fold; a view placing a popover needs this to keep it in sight.
  * null while the frame isn't mounted.
  */
-function visibleFrame(frame: HTMLIFrameElement | null): { top: number; height: number; width: number } | null {
+export function visibleFrame(frame: HTMLIFrameElement | null): { top: number; height: number; width: number } | null {
   if (!frame) return null;
   const r = frame.getBoundingClientRect();
   // The board's own scrolling box (`.app-main`), which the frame sits in.
   const box = frame.closest(".app-main")?.getBoundingClientRect() ?? { top: 0, bottom: document.documentElement.clientHeight };
-  const top = Math.max(0, box.top - r.top), bottom = Math.min(r.height, box.bottom - r.top);
+  let top = Math.max(0, box.top - r.top), bottom = Math.min(r.height, box.bottom - r.top);
+  // A phone keyboard shrinks the visual viewport without changing innerHeight: its top and bottom in the frame's coordinates end
+  // the slice, so a picker never sits behind the keyboard. (The frame's page-kit intersects the same box in-page.)
+  const vv = window.visualViewport;
+  if (vv) {
+    top = Math.max(top, vv.offsetTop - r.top);
+    bottom = Math.min(bottom, vv.offsetTop + vv.height - r.top);
+  }
   return { top: Math.round(top), height: Math.round(Math.max(0, bottom - top)), width: Math.round(r.width) };
 }
 

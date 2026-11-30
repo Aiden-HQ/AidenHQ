@@ -391,7 +391,7 @@ export class Workspace {
    */
   async updateEvent(id: string, e: EventInput & { add_attendees?: Attendee[]; remove_attendees?: string[]; etag?: string; allow_conflict?: boolean }, sendUpdates: SendUpdates): Promise<NormalizedEvent> {
     const body: Record<string, unknown> = eventFields(e);
-    if (!Object.keys(body).length && !e.add_attendees?.length && !e.remove_attendees?.length) throw new Error("nothing to change: pass a new title, time, description, location, recurrence or attendees");
+    if (!Object.keys(body).length && !e.timezone && !e.add_attendees?.length && !e.remove_attendees?.length) throw new Error("nothing to change: pass a new title, time, timezone, description, location, recurrence or attendees");
     const held = await this.rawEvent(id);
     if (e.etag && held.etag && e.etag !== held.etag) throw new EventChanged();
     // Turning a timed event into a series: Google expands it from a zone, so start and end go out zoned, built from the held times.
@@ -402,6 +402,15 @@ export class Workspace {
         if (!zone) throw new Error("this event has no time zone on record: to make it a series pass timezone (an IANA zone, e.g. Asia/Dubai), or start and end with timezone");
         body.start = when(s0, zone);
         body.end = when(e0, zone);
+      }
+    }
+    // A rule change on an existing series that carries only its zone (`{ recurrence, timezone }`): a PATCH with no start/end would
+    // leave the held start's dateTime in the calendar's default zone, so the zone is lost. Carry it on the held start and end,
+    // at the times Google already holds, without moving a time the caller didn't send.
+    if (e.timezone && !e.start && !e.end && held.recurrence?.length) {
+      for (const side of ["start", "end"] as const) {
+        const h = held[side];
+        if (h?.dateTime) body[side] = when(h.dateTime, e.timezone);
       }
     }
     // A partial time change is checked as the whole interval it makes with the event's other boundary.

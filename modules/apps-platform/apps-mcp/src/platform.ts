@@ -376,13 +376,21 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     return { ...c, ...(await diffForDeploy(cfg.git, app, store.running(app.name) ?? store.goodDeploys(app.name)[0]?.sha, c.sha).catch(() => ({ diff: "", truncated: true }))) };
   };
 
-  /** What an app_run would run now: the healthy deployed commit, the service, and the script's command at that commit. */
+  /**
+   * What an app_run would run now: the commit whose containers are up, but only when its newest deploy record is a healthy one that
+   * was not rolled back. `store.deployed` answers the last row or an older healthy record, which can name the revision that just
+   * failed its probes (a watch rollback that could not stop it, or an old healthy row behind a failed deploy): app_run must never
+   * run against that. A failed probe's rollback that left the previous revision running is refused too, with the reason it names.
+   */
   async function runPlan(app: App, script: string, service?: string): Promise<{ sha: string; service: string; command: string }> {
-    const last = store.deployed(app.name);
-    if (!last || last.status !== "healthy") throw new Error(`${app.name} isn't running a healthy deploy (${last?.status ?? "not deployed"})`);
-    const command = scriptCommand(await show(cfg.git, app, last.sha, posix.join(app.path, "package.json")), script);
+    const running = store.running(app.name);
+    if (!running) throw new Error(`${app.name} isn't running a healthy deploy (not deployed)`);
+    const newest = store.deploysOf(app.name, running)[0];
+    if (!newest) throw new Error(`${app.name} isn't running a healthy deploy (no deploy of ${running.slice(0, 8)} is recorded)`);
+    if (newest.status !== "healthy" || newest.disqualified) throw new Error(`${app.name} isn't running a healthy deploy (its newest deploy of ${running.slice(0, 8)} is ${newest.disqualified ? "disqualified" : newest.status})`);
+    const command = scriptCommand(await show(cfg.git, app, running, posix.join(app.path, "package.json")), script);
     const svc = pickService(engine.services(app), service);
-    return { sha: last.sha, service: svc, command };
+    return { sha: running, service: svc, command };
   }
   /** app_api's transport: a one-shot container on the app's network (like the probe); the request, bearer included, goes on stdin, never argv. */
   /** status 0: the request got no answer (body: why). Throws only when the container couldn't run. */
