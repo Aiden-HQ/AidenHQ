@@ -155,6 +155,7 @@ test("a new or retargeted warehouse source writer is foreign authority: the owne
   assert.deepEqual(owners(src("ingest"), src("sync")), [line]);
   assert.deepEqual(owners(src("sync"), src("sync")), []);
   const ext = with_({ contributes: { "warehouse.sources": [{ schema: "src_crm", writer: "sync", extensions: true }] } });
+  assert.deepEqual(owners(ext, src("sync")), []); // dropping the extensions hands out nothing
   assert.deepEqual(owners(src("sync"), ext).map((c) => c.what), ["service sync writes warehouse schema src_crm (its login and the warehouse's network, and the extensions in schema public)"]);
 });
 

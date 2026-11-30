@@ -293,7 +293,7 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
   // new or retargeted one, or one newly given the extensions, is the owner's.
   const sourceWriters = (x: Dict) => new Map(list(map(x.contributes)["warehouse.sources"]).filter(isMap).map((s) => [String(s.schema), `${id(s.writer)}${s.extensions === true ? "+" : ""}`]));
   const bsw = sourceWriters(b);
-  for (const [schema, w] of sourceWriters(head)) if (bsw.get(schema) !== w) owner(`service ${w.replace(/\+$/, "")} writes warehouse schema ${id(schema)} (its login and the warehouse's network${w.endsWith("+") ? ", and the extensions in schema public" : ""})`);
+  for (const [schema, w] of sourceWriters(head)) if (bsw.get(schema) !== w && bsw.get(schema) !== `${w}+`) owner(`service ${w.replace(/\+$/, "")} writes warehouse schema ${id(schema)} (its login and the warehouse's network${w.endsWith("+") ? ", and the extensions in schema public" : ""})`);
   // Secrets: every name it may mount (generated, optional, provided, connection service keys, jobcap read secrets).
   for (const s of ownSecrets(head).filter((x) => !ownSecrets(b).includes(x))) owner(`adds secret ${id(s)}`);
   if (map(head.secrets).state === true && map(b.secrets).state !== true) owner("gets its own vault dir read-write (secrets.state)");
