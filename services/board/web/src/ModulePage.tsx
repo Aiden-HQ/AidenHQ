@@ -138,9 +138,18 @@ function Loaded({ d, ids, tab, onSignIn, setup, pairing, connect, can, advisory 
   );
 }
 
-/** "Pinned at X": the module is held at its own commit; Follow marketplace removes the pin. */
+/**
+ * "Pinned at X": the module is held at its own commit; Follow marketplace removes the pin. One whose services build from its
+ * source runs only the images its owner saved: its new version (or an image this host lost) is saved again in the Library.
+ */
 function Pin({ m }: { m: ModuleRow }) {
   const [open, setOpen] = useState(false);
+  if (m.builds.length) return (
+    <div className="ui-banner">
+      <span className="ui-banner-text">Pinned at {m.pinned}: its services run only the images you saved.</span>
+      <a className="btn" href={`#/fleet/library?entry=${encodeURIComponent(m.id)}`}>Save its images</a>
+    </div>
+  );
   if (!m.pinned) return null;
   const change: SettingChange = { kind: "pin", name: m.name, sha: null };
   return (
@@ -331,7 +340,13 @@ function Share({ m, onSignIn }: { m: ModuleRow; onSignIn: () => void }) {
             <dt>Goes to</dt>
             <dd>{p.repo}, {p.ref} at {p.base.slice(0, 12)}, as {p.module}/</dd>
             <dt>Runs as</dt>
-            <dd>{p.isolation === "trusted" ? "trusted (its agents write)" : "untrusted"}{p.scripts.length ? `; contains code: ${p.scripts.join(", ")}` : ""}</dd>
+            <dd>{p.isolation === "trusted" ? "trusted (its agents write, or it carries code)" : "untrusted"}{p.scripts.length ? `; contains code: ${p.scripts.join(", ")}` : ""}</dd>
+            {p.builds.length > 0 && (
+              <>
+                <dt>Services</dt>
+                <dd>{p.builds.join(", ")}: each importer builds them from this code in a build box and runs only the image they save.</dd>
+              </>
+            )}
             {Object.entries(p.grants).map(([agent, tools]) => (
               <Fragment key={agent}>
                 <dt>{agent} may use</dt>

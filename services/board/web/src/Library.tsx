@@ -266,8 +266,10 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
       (e) => (e instanceof SignInRequired ? onSignIn() : mine === plan.current && setState({ kind: "error", message: (e as Error).message })),
     );
   }, [m.id, onSignIn]);
-  // An install under way or done needs no plan: the dialog shows where it stands.
-  useEffect(() => (stage || m.installed ? void 0 : read()), [read, stage, m.installed]);
+  // An install under way or done needs no plan: the dialog shows where it stands. An installed marketplace module whose
+  // services build from its source is planned again: saving its images again (a new version, or an image this host lost).
+  const resave = m.installed && Boolean(m.builds?.length);
+  useEffect(() => (stage || (m.installed && !resave) ? void 0 : read()), [read, stage, m.installed, resave]);
 
   const lines = state.kind === "ready" ? state.plan.authority.lines : [];
   const firstSerious = lines.find((l) => l.class === "serious");
@@ -300,7 +302,7 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
   };
   const when = whenOf(m);
   return (
-    <Dialog open onClose={onClose} title={`${m.installed || stage ? "" : "Install "}${titleOf(m.name)}`} wide actions={<Footer m={m} stage={stage} onRetry={shown?.state === "failed" && !retrying ? () => setRetrying(true) : undefined} busy={busy} ready={ready} stale={stale} missing={missing[0]} title={title} onClose={onClose} install={install} />}>
+    <Dialog open onClose={onClose} title={`${resave && !stage ? "Save images: " : m.installed || stage ? "" : "Install "}${titleOf(m.name)}`} wide actions={<Footer m={m} stage={stage} resave={resave} onRetry={shown?.state === "failed" && !retrying ? () => setRetrying(true) : undefined} busy={busy} ready={ready} stale={stale} missing={missing[0]} title={title} onClose={onClose} install={install} />}>
       <div className="lib-dialog">
         <div className="lib-dialog-meta">
           <Tag tone={TIER_TONE[m.tier]}>{TIER_WORD[m.tier]}</Tag>
@@ -318,7 +320,7 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
         {m.kind === "recipe" && <div className="lib-dialog-needs"><b>Needs</b><NeedChips m={m} /></div>}
         {stage ? (
           <Progress stage={stage} />
-        ) : m.installed ? (
+        ) : m.installed && !resave ? (
           <p className="lib-installed">Installed. {m.kind === "recipe" ? <>It is on your <a href="#/tasks/scheduled">Scheduled</a> page.</> : <>Manage it under <a href={`#/team/modules/${m.id}`}>Team, Modules</a>.</>}</p>
         ) : state.kind === "loading" ? (
           <div className="lib-plan-loading"><SkeletonLines lines={4} /></div>
@@ -369,12 +371,12 @@ function InstallDialog({ m, stage: shown, onClose, onFiled, onSignIn }: { m: Bro
   );
 }
 
-function Footer({ m, stage, onRetry, busy, ready, stale, missing, title, onClose, install }: { m: BrowseModule; stage?: Install; onRetry?: () => void; busy: boolean; ready: boolean; stale: boolean; missing?: LibraryNeed; title: (n: LibraryNeed) => string; onClose: () => void; install: () => void }) {
-  if (stage || m.installed) return <>{onRetry && <button className="btn" onClick={onRetry}>Try again</button>}<button className="btn primary" autoFocus onClick={onClose}>{stage && STAGE_TONE[stage.state] === "working" ? "Close: it keeps going" : "Done"}</button></>;
+function Footer({ m, stage, resave, onRetry, busy, ready, stale, missing, title, onClose, install }: { m: BrowseModule; stage?: Install; resave: boolean; onRetry?: () => void; busy: boolean; ready: boolean; stale: boolean; missing?: LibraryNeed; title: (n: LibraryNeed) => string; onClose: () => void; install: () => void }) {
+  if (stage || (m.installed && !resave)) return <>{onRetry && <button className="btn" onClick={onRetry}>Try again</button>}<button className="btn primary" autoFocus onClick={onClose}>{stage && STAGE_TONE[stage.state] === "working" ? "Close: it keeps going" : "Done"}</button></>;
   return (
     <>
       <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
-      {missing ? <a className="btn primary" href={connectHref(missing, m.id)}>{connectWord(missing)} {title(missing)} first</a> : <button className="btn primary" disabled={!ready} onClick={() => void install()}>{busy ? "Installing…" : stale ? "Continue" : "Install"}</button>}
+      {missing ? <a className="btn primary" href={connectHref(missing, m.id)}>{connectWord(missing)} {title(missing)} first</a> : <button className="btn primary" disabled={!ready} onClick={() => void install()}>{busy ? (resave ? "Saving…" : "Installing…") : stale ? "Continue" : resave ? "Save these images" : "Install"}</button>}
     </>
   );
 }

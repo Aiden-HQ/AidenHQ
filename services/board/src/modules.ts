@@ -19,6 +19,7 @@ interface CatalogEntry {
   setup?: string;
   /** The sha instance.yaml pins this module at (`modules: [{ name, sha }]`), when it does. */
   pinned?: string | null;
+  builds?: string[];
   /** What it may write (kind and tier) and the secrets it needs, where the compile records them. */
   writes?: Record<string, { floor: number; panel?: boolean }>;
   secrets?: string[];
@@ -57,6 +58,8 @@ export function moduleStates(catalogJson: string) {
     settings: m.settings ?? {},
     revision: m.revision?.slice(0, 7) ?? null,
     pinned: m.pinned ? m.pinned.slice(0, 7) : null,
+    /** Its services that build from its source: their images are saved again from the Library. */
+    builds: m.enabled && m.builds?.length ? m.builds : [],
     source: m.source ?? null,
     setup: m.setup ?? null,
     ...(m.channel ? { channel: m.channel } : {}),

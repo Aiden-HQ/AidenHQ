@@ -493,6 +493,8 @@ export interface ModuleRow {
   revision: string | null;
   /** The short sha instance.yaml pins this module at; null: it follows its marketplace. */
   pinned: string | null;
+  /** An installed marketplace module's services that build from its source: the Library saves their images again. */
+  builds: string[];
   source: { url: string; path: string } | null;
   setup: string | null;
 }
@@ -770,7 +772,7 @@ export interface SharePreview {
   removes: string[];
   notShared: { path: string; why: string }[];
   findings: { file: string; rule: string; detail: string }[];
-  isolation: "trusted" | "untrusted"; scripts: string[]; grants: Record<string, string[]>;
+  isolation: "trusted" | "untrusted"; scripts: string[]; builds: string[]; grants: Record<string, string[]>;
 }
 export type ChangeStage = "working" | "waiting" | "applying" | "applied" | "failed" | "rejected" | "closed";
 export interface FiledChange {
@@ -887,6 +889,8 @@ export interface BrowseModule {
   marketplace: string;
   tier: LibraryTier;
   installed: boolean;
+  /** A marketplace module's services that build from its source: installed, its dialog saves their images again. */
+  builds?: string[];
   setupFlow?: { title: string };
   kind: "recipe" | "module";
   /** Library index entries only. */

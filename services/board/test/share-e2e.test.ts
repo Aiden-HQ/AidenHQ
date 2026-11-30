@@ -6,7 +6,7 @@
 // digest are refused. The published folder then installs from that marketplace with its routine paused.
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -96,6 +96,11 @@ describe("sharing a local module (V4)", () => {
       "modules/review-chaser/skills/chase/SKILL.md": "---\nname: chase\ndescription: how to chase a review\n---\nAsk once, then again a day later.\n",
       "modules/review-chaser/memory.md": `- ${FACT}\n`,
       "modules/library/module.yaml": "name: library\n",
+      // A module with code: a service built from its own folder.
+      "modules/notes/module.yaml": YAML.stringify({ name: "notes", description: "Notes", services: { run: { web: { build: "./web", port: 8080 } } } }),
+      "modules/notes/web/Dockerfile": `FROM node:24.22.3-bookworm-slim@sha256:${"d".repeat(64)}\nCOPY . /app\nCMD ["node", "/app/src/main.ts"]\n`,
+      "modules/notes/web/src/main.ts": "console.log('notes');\n",
+      "modules/notes/web/run.sh": "#!/bin/sh\nexec node /app/src/main.ts\n",
     }, "init");
     git(root, "clone", "-q", bare, checkout);
     for (const slug of [market, "acme/private-stuff"]) {
@@ -113,7 +118,7 @@ describe("sharing a local module (V4)", () => {
       agents: { chaser: { module: "review-chaser", tier: "local", enabled_tools: { paperclip_tasks: ["task_get", "task_comment"] } } },
       mcp_servers: { paperclip_tasks: { tools: { read: ["task_get"], write: ["task_comment"] } } },
     }));
-    writeFileSync(join(config, "modules.json"), JSON.stringify([{ name: "review-chaser", tier: "local", enabled: true }, { name: "library", tier: "local", enabled: true }, { name: "github", tier: "official", enabled: true }]));
+    writeFileSync(join(config, "modules.json"), JSON.stringify([{ name: "review-chaser", tier: "local", enabled: true }, { name: "notes", tier: "local", enabled: true }, { name: "library", tier: "local", enabled: true }, { name: "github", tier: "official", enabled: true }]));
     const vault = join(root, "vault");
     mkdirSync(join(vault, "github-app"), { recursive: true });
     // A vault file holding the secret inside it (a JSON credential): its value is still found when copied alone.
@@ -192,7 +197,7 @@ describe("sharing a local module (V4)", () => {
     });
     req.on("error", reject).end(JSON.stringify(body));
   });
-  const preview = (repo = market) => post("/api/modules/share/preview", { module: "review-chaser", repo, ref: "main" });
+  const preview = (repo = market, module = "review-chaser") => post("/api/modules/share/preview", { module, repo, ref: "main" });
   const save = (p: any, o: Record<string, unknown> = {}) => post("/api/settings/change", { changes: [{ kind: "share", module: p.module, repo: p.repo, ref: p.ref, source: p.source, base: p.base, digest: p.digest, ...o }] });
   const settled = async (id: string) => {
     for (let i = 0; i < 200; i++) {
@@ -289,5 +294,35 @@ describe("sharing a local module (V4)", () => {
     await expect(writes.request(job, { kind: "github.publish_module", args })).rejects.toMatchObject({ status: 403 });
     await expect(writes.request({ kind: "module", module: "github", roles: [], tools: {} }, { kind: "github.publish_module", args, task: "t1" })).rejects.toMatchObject({ status: 403 });
     await expect(writes.fileKernel("github.publish_module", { args, task: "t1", requester: SETTINGS })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("shares a module's code: its service's build folder, scanned; an importer builds it only once its owner saves the image", async () => {
+    // An executable file in a build folder can't travel as it is (a share carries no modes): a finding, not a quiet change.
+    chmodSync(join(src, "modules/notes/web/run.sh"), 0o755);
+    commitInstance({}, "executable");
+    const blocked = await preview(market, "notes");
+    expect(blocked.body.findings).toEqual([{ file: "web/run.sh", rule: "not-portable", detail: "an executable file in a service's build: a share carries no file modes, so set it in the Dockerfile (RUN chmod +x)" }]);
+    chmodSync(join(src, "modules/notes/web/run.sh"), 0o644);
+    commitInstance({}, "not executable");
+    const p = await preview(market, "notes");
+    expect(p.body.findings).toEqual([]);
+    expect(p.body.files.map((f: any) => f.path)).toEqual(["module.yaml", "web/Dockerfile", "web/run.sh", "web/src/main.ts"]);
+    expect([p.body.isolation, p.body.scripts, p.body.builds]).toEqual(["trusted", ["web/Dockerfile", "web/run.sh", "web/src/main.ts"], ["web"]]);
+    expect(YAML.parse(p.body.files.find((f: any) => f.path === "module.yaml").text).services.run.web.build).toBe("./web");
+    const r = await settled((await save(p.body)).body.record);
+    expect([r.state, r.outcome?.ok]).toEqual(["done", true]);
+    const head = tip(market);
+    expect(git(gh(market), "show", `${head}:notes/web/src/main.ts`)).toBe("console.log('notes');");
+    // The importer: its compile never builds; the service runs only as a digest its owner saved (the Library's build).
+    const inst = mkdtempSync(join(root, "importer-"));
+    const at = (images?: Record<string, string>) => YAML.stringify({ product: "0".repeat(40), modules: ["core", { id: "notes@acme", sha: head, source: { url: gh(market), path: "notes" }, ...(images ? { images } : {}) }], marketplaces: [{ name: "acme", source: { source: "url", url: gh(market) }, sha: head }], settings: { timezone: "UTC", owner_name: "Sam", owner_email: "me@example.com" } });
+    const fetch = { cacheDir: mkdtempSync(join(root, "sources-")) };
+    writeFileSync(join(inst, "instance.yaml"), at());
+    expect(() => compile(join(repoRoot, "scripts/test/fixtures/mods"), inst, { fetch })).toThrow(/runs only as the image digest you save: install notes, or save its images again, from the Library/);
+    const saved = `sha256:${"a".repeat(64)}`;
+    writeFileSync(join(inst, "instance.yaml"), at({ web: saved }));
+    const out = compile(join(repoRoot, "scripts/test/fixtures/mods"), inst, { fetch });
+    expect(out.localBuilds.builds.map((b) => [b.service, b.context, b.from, b.digest])).toEqual([["notes-web", "notes/web", { url: gh(market), sha: head }, saved]]);
+    expect(out.compose.services["notes-web"]).toMatchObject({ image: out.localBuilds.builds[0]!.tag, pull_policy: "never" });
   });
 });
