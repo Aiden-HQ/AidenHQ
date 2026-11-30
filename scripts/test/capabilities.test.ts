@@ -45,6 +45,7 @@ test("every control-plane power is refused to a module outside the product and a
     { codehost: { ops: ["merge"] } },
     { check_jobs: { x: {} } },
     { board_env: { A: "b" } },
+    { checks: [{ id: "x", at: "write.filed", kinds: ["github.push"] }] },
     { providers: { reviewer: {} } },
     { providers: { models: [{}] } },
     { providers: { channel: {} } },
@@ -82,12 +83,15 @@ test("a marketplace module that requests a control-plane power fails compile, ev
   assert.equal(compileTwin(() => {}).engines.twin.module, "twin");
 });
 
-test("a power a setting turns on is checked as compiled: the settings-substituted manifest", () => {
+test("a power a setting would turn on: the manifest is checked as compiled, and what it hands out is literal", () => {
+  // A literal own-module selector is open; the same through a setting is refused (its attach would read the raw text).
+  const own = (d: any) => Object.assign(d, { prompts: [{ id: "p", file: "prompts/p.md", when: { fields: { module: "twin" } } }] });
+  assert.ok(compileTwin(own, [], mods, { "prompts/p.md": "Be brief.\n" }));
+  assert.throws(() => compileTwin((d) => Object.assign(d, { settings: { mode: { title: "Mode", default: "trusted" } }, isolation: "trusted", services: { run: { api: { image: DIGEST } } }, connections: { twin_c: { url: "http://api:1/mcp", auth: "twin_service_key", returns: "${settings.mode}", tools: { read: ["get"], write: [] } } } })), /connections.twin_c.returns: trusted is the product's own/);
   // A prompt kept on its own agents only while the setting names the module itself.
   const prompt = (who: string) => (d: any) => Object.assign(d, { settings: { who: { title: "Who", default: who } }, prompts: [{ id: "p", file: "prompts/p.md", when: { fields: { module: "${settings.who}" } } }] });
   const files = { "prompts/p.md": "Be brief.\n" };
-  assert.ok(compileTwin(prompt("twin"), [], mods, files));
-  assert.throws(() => compileTwin(prompt("core"), [], mods, files), /module twin: prompts.p: reaches other modules' agents is the product's own/);
+  assert.throws(() => compileTwin(prompt("core"), [], mods, files), /module twin: what it hands out is literal outside the product/, "a selector is never a setting");
 });
 
 test("a local module that requests a control-plane power fails compile with the capability message", () => {
@@ -124,5 +128,11 @@ test("a service a module declares but doesn't run keeps its names: another modul
 
 test("outside the product, what a module hands its agents is literal: a setting can't widen a grant unseen", () => {
   const agent = (grant: string) => (d: any) => Object.assign(d, { settings: { level: { title: "Level", default: "read" } }, agents: { helper: { connections: { tasks: grant } } } });
-  assert.throws(() => compileTwin(agent("${settings.level}")), /module twin: an agent's connections, roles and isolation .* are literal outside the product/);
+  assert.throws(() => compileTwin(agent("${settings.level}")), /module twin: what it hands out is literal outside the product/);
+});
+
+test("one agent holds kernel.ops-key: a second holder fails compile", () => {
+  const holders = (d: any) => Object.assign(d, { isolation: "trusted", roles: { requests: ["kernel.ops-key"] }, agents: { scan1: { roles: ["kernel.ops-key"] }, scan2: { roles: ["kernel.ops-key"] } } });
+  const handbook = (n: string) => `---\nname: ${n}\ndescription: A scanner.\ntitle: Scanner\n---\n\n${n} handbook\n`;
+  assert.throws(() => compileTwin(holders, [], mods, { "agents/scan1/AGENTS.md": handbook("Scan1"), "agents/scan2/AGENTS.md": handbook("Scan2") }), /only one agent may hold kernel.ops-key/);
 });

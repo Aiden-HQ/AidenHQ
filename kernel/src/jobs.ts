@@ -199,6 +199,26 @@ export const dispatchesFrom = (modules: () => Record<string, { dispatches?: stri
 
 /** A comment id (a job's `saw`). */
 const SAW = /^[A-Za-z0-9_-]{1,64}$/;
+/**
+ * The agent-held roles kernel.* renamed (#2221): a job admitted before that release, still open when the next kernel adopts it
+ * (a session, a long run), keeps exactly the roles it was admitted with under their new names. Nothing else is touched. It runs
+ * once per database (marked in `job_migrations`), so a role a module declares under one of those names later is never renamed.
+ * Delete this once no instance can still adopt a job admitted before #2221.
+ */
+const RENAMED_ROLES = ["session", "platform-engineer", "architect", "fleet-admin", "fleet-audit", "fleet-settle", "fleet-read", "routing-tuner", "librarian", "repo-checkout", "app-tester", "board-writer", "ops-key"];
+function renameFrozenRoles(db: DatabaseSync) {
+  db.exec("CREATE TABLE IF NOT EXISTS job_migrations (name TEXT PRIMARY KEY)");
+  if (db.prepare("INSERT OR IGNORE INTO job_migrations (name) VALUES ('kernel-roles')").run().changes === 0) return;
+  const open = db.prepare("SELECT id, authority FROM jobs WHERE state IN ('admitted', 'running') AND authority IS NOT NULL").all() as { id: string; authority: string }[];
+  for (const r of open) {
+    let a: { roles?: unknown };
+    try { a = JSON.parse(r.authority); } catch { continue; }
+    if (!Array.isArray(a.roles) || !a.roles.some((x) => RENAMED_ROLES.includes(x))) continue;
+    a.roles = a.roles.map((x) => (RENAMED_ROLES.includes(x) ? `kernel.${x}` : x));
+    db.prepare("UPDATE jobs SET authority = ? WHERE id = ?").run(JSON.stringify(a), r.id);
+  }
+}
+
 const DDL = `CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY, module TEXT NOT NULL, agent TEXT NOT NULL, task TEXT NOT NULL, engine TEXT NOT NULL, pid INTEGER NOT NULL,
   log TEXT NOT NULL, dir TEXT NOT NULL, at INTEGER NOT NULL, jobcaps TEXT NOT NULL, observing INTEGER NOT NULL, live_input INTEGER NOT NULL,
@@ -259,6 +279,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         db.exec("CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state)"); // the pool, admission and adopt: live jobs by state
         // `acked`: the dispatcher's completion acknowledgement. Runs that ended before the column existed were dealt with by the old ledger.
         if (!cols.has("acked")) db.exec("ALTER TABLE jobs ADD COLUMN acked INTEGER; UPDATE jobs SET acked = COALESCE(ended, at) WHERE state NOT IN ('admitted', 'running')");
+        renameFrozenRoles(db);
         db.exec("COMMIT");
         return;
       } catch (e) {

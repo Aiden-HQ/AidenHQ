@@ -70,8 +70,9 @@ tool list, the only way to grant a destructive or a `named` tool. A trailing `?`
 Every module, official, local or a marketplace's, has the same manifest. One compile rule (`scripts/compiler/capabilities.ts`
 `CONTROL_PLANE`, the one list) keeps the gates themselves to the pinned product's own modules (`modules/` at the product pin):
 
-- `privileged`, `codehost` (merge authority), `check_jobs` (kernel-signed check receipts) and `board_env` (env in the board's
-  process);
+- `privileged`, `codehost` (merge authority), `check_jobs` (kernel-signed check receipts), `board_env` (env in the board's
+  process) and `checks` (the kernel's global hooks: a `write.filed` check runs on every filing of its kinds, a `task.rubric`
+  hook receives other modules' rubrics);
 - `providers.reviewer`, `providers.models` (adapters run in the kernel) and `providers.channel` (a channel speaks as the owner);
 - the product-only kernel roles (`KERNEL_ROLES` `product`: apply and identity authority, the jobs, checks, notify, grader,
   lane, routing and test-session routes, and the agent-held `kernel.session`, `kernel.platform-engineer`,
@@ -82,8 +83,12 @@ Every module, official, local or a marketplace's, has the same manifest. One com
   open).
 
 Compile checks it on each enabled module's manifest as compiled (settings substituted), so a setting can't turn a power on.
+Outside the product, what a module hands out is literal (never `${settings.…}`): its agents' `connections`, `roles`,
+`isolation` and `jobcaps`, its `isolation`, its prompts' and default grants' `when`, `unless` and `tools`, and its services'
+`join`. The authority diff reads them unsubstituted, so a settings-only apply can't change them unseen. At most one agent
+holds `kernel.ops-key` (ops-mcp acts as it).
 Instance overrides can't add one: `overrides` sets models, engines, schedules, skills and grants only, and `writes:` only raises
-a floor. A fork of an official module is an ordinary module: it gets none of these, nor the product copy's legacy wiring. The
+a floor. A fork of an official module is an ordinary module: it gets none of these, nor the product copy's legacy wiring or role ids. The
 rest (connections, services, secrets, settings, sign-ins, setup flows, warehouse sources, apps, engines, executors, job tools,
 board pages, event routines and the other kernel roles) is open to every module. A module may not declare a role a product
 module declares.

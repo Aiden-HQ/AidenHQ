@@ -10,8 +10,9 @@ const filled = (v: unknown) => (Array.isArray(v) ? v.length > 0 : isMap(v) ? Obj
 
 /**
  * The closed list of what only a product module may request:
- * - `keys`: host access (`privileged`), merge authority (`codehost`), signed check receipts (`check_jobs`) and env in the
- *   board's own process (`board_env`);
+ * - `keys`: host access (`privileged`), merge authority (`codehost`), signed check receipts (`check_jobs`), env in the
+ *   board's own process (`board_env`) and the kernel's global hooks (`checks`: a write.filed check runs on every filing of
+ *   the kinds it names, any module's; a task.rubric hook receives other modules' rubrics);
  * - `providers`: the AI reviewer, model adapters (they run in the kernel) and owner channels (they speak as the owner);
  * - `roles`: the product-only kernel roles (kinds.ts KERNEL_ROLES `product`), apply and identity authority among them;
  * - `bypasses`: what skips the AI reviewer or the fence on a vendor's returns;
@@ -19,7 +20,7 @@ const filled = (v: unknown) => (Array.isArray(v) ? v.length > 0 : isMap(v) ? Obj
  *   `when.fields.module: <itself>` is open).
  */
 export const CONTROL_PLANE = {
-  keys: ["privileged", "codehost", "check_jobs", "board_env"],
+  keys: ["privileged", "codehost", "check_jobs", "board_env", "checks"],
   providers: ["reviewer", "models", "channel"],
   roles: Object.keys(KERNEL_ROLES).filter((r) => KERNEL_ROLES[r]!.product),
   bypasses: ["connections.<name>.tools.unreviewed", "connections.<name>.returns: trusted", "writes.<kind>.floor: 0"],

@@ -487,7 +487,7 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
     const def = readYaml(join(r, "module.yaml"));
     if (def.name !== k.target) fail(`${k.target}: its fork's module.yaml name is ${def.name}`);
     if (def.apps != null || Object.values(def.services?.run ?? {}).some((s: any) => s?.build != null)) fail(`${k.target}: apps and service builds from a fork aren't supported yet`);
-    out.set(k.target, { name: k.target, root: r, def, marketplace: OFFICIAL, tier: "unlisted", sha: at.sha, source: { url: at.url, path: at.path } });
+    out.set(k.target, { name: k.target, root: r, def, productDef: out.get(k.target)!.def, marketplace: OFFICIAL, tier: "unlisted", sha: at.sha, source: { url: at.url, path: at.path } });
   }
   for (const r of remoteModules(instance, { ...fetch, parse: (t: string) => YAML.parse(t) })) {
     const def = r.def as Obj;
@@ -1113,11 +1113,13 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     // The one capability rule, on the manifest as compiled (settings substituted): the control-plane powers are the pinned
     // product's modules' own. A fork of an official module is an ordinary module (tier unlisted), without them or the legacy wiring.
     const product = all.get(name)!.tier === "official";
-    checkCapabilities(name, def, product);
-    // What a module hands its agents (grants, roles, isolation) is read from its manifest by the authority diff, unsubstituted:
-    // outside the product it is literal, so a settings-only apply can never widen it unseen.
+    // What a module hands out (its agents' grants, roles, isolation and job capabilities, its isolation, whose agents its prompts
+    // and default grants reach, the networks its services join) is read from its manifest unsubstituted, by the authority diff
+    // and where prompts and grants attach: outside the product it is literal, so a settings-only apply can never change it unseen.
     const raw0 = all.get(name)!.def;
-    if (!product && JSON.stringify([raw0.isolation, Object.values<Obj>(raw0.agents ?? {}).map((a) => [a?.connections, a?.roles, a?.isolation])]).includes("${settings.")) fail(`module ${name}: an agent's connections, roles and isolation (and the module's isolation) are literal outside the product, never \${settings.…}`);
+    const selectors = (l: unknown) => [l ?? []].flat().map((e: any) => [e?.when, e?.unless, e?.tools]);
+    if (!product && JSON.stringify([raw0.isolation, Object.values<Obj>(raw0.agents ?? {}).map((a) => [a?.connections, a?.roles, a?.isolation, a?.jobcaps]), selectors(raw0.prompts), selectors(raw0.default_grants), Object.values<Obj>(raw0.services?.run ?? {}).map((x) => x?.join)]).includes("${settings.")) fail(`module ${name}: what it hands out is literal outside the product, never \${settings.…}: its agents' connections, roles, isolation and jobcaps, its isolation, its prompts' and default grants' when, unless and tools, and its services' join`);
+    checkCapabilities(name, def, product);
     const endpoints = product ? LEGACY_ENDPOINTS[name]?.to ?? [] : [];
     if (all.get(name)!.tier === "local") for (const k of Object.keys(def)) if (!LOCAL_MODULE_KEYS.includes(k)) fail(`local module ${name}: ${k} isn't allowed`);
     const isolation = isolationOf(def.isolation, `module ${name}`);
@@ -1350,7 +1352,8 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   const roleOwner: Obj = {};
   for (const name of enabled) for (const r of rolesOf(name).declares) roleOwner[r] = roleOwner[r] ? fail(`role ${r}: declared by ${roleOwner[r]} and ${name}`) : name;
   // A role a product module declares (enabled or not) is the product's: no other module declares it to stand in for that module.
-  const productRoles = new Map([...all.values()].filter((m) => m.tier === "official").flatMap((m) => [m.def.roles?.declares ?? []].flat().map((d: Obj) => [String(d?.id ?? d), m.name] as [string, string])));
+  // From the pinned product's manifests: a fork (an ordinary module) of a role-declaring product module may not keep its roles either.
+  const productRoles = new Map([...all.values()].flatMap((m) => (m.tier === "official" ? [m.def] : m.productDef ? [m.productDef] : []).flatMap((d) => [d.roles?.declares ?? []].flat().map((r: Obj) => [String(r?.id ?? r), m.name] as [string, string]))));
   for (const name of enabled) if (all.get(name)!.tier !== "official") for (const r of rolesOf(name).declares) if (productRoles.has(r)) fail(`module ${name}: role ${r} is declared by the product's ${productRoles.get(r)}`);
   // Kernel roles are the kernel's: a module only requests a defined one, and declares none, nor a role named after a write kind
   // (a role of that name could pass for the grant to file the kind).
@@ -1541,6 +1544,9 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     if (a.profile != null && !JOB_PROFILES.includes(a.profile)) fail(`${key}: profile is ${JOB_PROFILES.join(", ")} (absent: crew)`);
     // The session role (Tier 0 writes on a long-lived job) belongs to the session profile alone; the kernel drops it from any other at admission.
     if ((a.roles ?? []).includes("kernel.session") && a.profile !== "session") fail(`agent ${key}: the kernel.session role is for a profile-session agent`);
+    // ops-mcp acts in Paperclip as one agent (paperclip-setup.ts): kernel.ops-key has at most one holder.
+    const other = (a.roles ?? []).includes("kernel.ops-key") && !a.member_of && Object.keys(paperclip.agents).find((k) => k !== key && !paperclip.agents[k].member_of && (paperclip.agents[k].roles ?? []).includes("kernel.ops-key"));
+    if (other) fail(`agent ${key}: only one agent may hold kernel.ops-key (${other} does)`);
     if (a.caps != null) fail(`${key}: caps ${SPEND_GONE}`);
   }
 

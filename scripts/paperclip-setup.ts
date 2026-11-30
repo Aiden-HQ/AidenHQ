@@ -563,9 +563,8 @@ lap("tasks");
 // grants table (config/grants, host state that survives an apply), so a post.js change without a version bump reinstalls.
 await ensureEventsPlugin({ api, step, pluginDir: join(repo, "services/paperclip-events"), stateFile: join(configDir, "grants", "paperclip-events-installed.json") }).catch((e) => fail(e.message));
 lap("plugins");
-// ops-mcp acts in Paperclip as the agent with the kernel.ops-key role.
+// ops-mcp acts in Paperclip as the agent with the kernel.ops-key role (compile allows at most one: scripts/modules.ts).
 const opsAgents = Object.keys(cfg.agents ?? {}).filter((k) => !cfg.agents[k].member_of && cfg.agents[k].roles?.includes("kernel.ops-key"));
-if (opsAgents.length > 1) fail(`only one agent may hold the kernel.ops-key role (${opsAgents.join(", ")})`);
 const opsAgent = opsAgents.length ? agents[opsAgents[0]!] : undefined;
 const keyChanged = opsAgent ? await ensureOpsKey(opsAgent) : false;
 if (isWork) await ensureAgentKeys({ api, agents, secretsDir, baseUrl, step });

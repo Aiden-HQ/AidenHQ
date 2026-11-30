@@ -149,3 +149,20 @@ test("claim returns a scheduled wake for a live session job; for a crew job it w
   clock += 900_001;
   assert.deepEqual(wakes.claim("dispatch").map((w) => [w.task, w.live_job]), [["t-session", "j-t-session"]]);
 });
+
+test("a job admitted before the kernel.* rename keeps its frozen roles under their new names when the next kernel adopts it", () => {
+  const db = new DatabaseSync(":memory:");
+  createJobs({ db, cfg: {}, cp: {}, mayDispatch: () => false, log: () => {}, boxWrap: "" });
+  const ins = db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, profile, authority) VALUES (?, 'dispatch', 'ag', ?, 'echo', 0, '', '', 0, '[]', 0, 1, ?, 'session', ?)");
+  ins.run("j-live", "t1", "running", JSON.stringify({ profile: "session", roles: ["session", "repo-checkout", "ship-admin"] }));
+  ins.run("j-done", "t2", "done", JSON.stringify({ profile: "session", roles: ["session"] }));
+  db.exec("DELETE FROM job_migrations"); // a database from before the release: the rename hasn't run on it
+  createJobs({ db, cfg: {}, cp: {}, mayDispatch: () => false, log: () => {}, boxWrap: "" }); // the next kernel
+  const roles = (id: string) => JSON.parse((db.prepare("SELECT authority FROM jobs WHERE id = ?").get(id) as { authority: string }).authority).roles;
+  assert.deepEqual(roles("j-live"), ["kernel.session", "kernel.repo-checkout", "ship-admin"], "the same roles, renamed; a module's own role is untouched");
+  assert.deepEqual(roles("j-done"), ["session"], "an ended job's record stays as it was");
+  // Once only: a job admitted after the rename holding a module's own role of an old name keeps it across later restarts.
+  ins.run("j-later", "t3", "running", JSON.stringify({ profile: "crew", roles: ["session"] }));
+  createJobs({ db, cfg: {}, cp: {}, mayDispatch: () => false, log: () => {}, boxWrap: "" });
+  assert.deepEqual(roles("j-later"), ["session"]);
+});
