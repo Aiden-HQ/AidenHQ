@@ -24,8 +24,9 @@ Prefer an app writer rule, then an app health check (`/api/health` `checks`, rea
 then a handbook line (cutting beats adding). Every fix task has marker `coach:<agent key>:<slug>` and `dedupe_closed: true`:
 
 - An official module's handbook or skill, or a shared section: a product issue, never an instance edit or an instance rule
-  standing in for it: `assignee: maintainer`, the Coach marker, briefed as `fleet-check`'s product-bug reference says with
-  fingerprint `product-bug:<module>-<slug>` (the defective text and symptom, not the agent). A grant or a module
+  standing in for it: file it as `fleet-check`'s product-bug reference says in full (the Maintainer when it is in the
+  catalog, else the prefilled link or the Fleet issues log), with the Coach marker and fingerprint
+  `product-bug:<module>-<slug>` (the defective text and symptom, not the agent). A grant or a module
   agent's schedule: `deliverable` `apply`. An agent's definition: `assignee: architect` if in `fleet_catalog`, else the Engineer.
 - The agent's own handbook ("Instance rules" for what the owner asked, a local agent's `AGENTS.md`), a library skill it uses, its own routine or a fact it
   keeps getting wrong: `assignee: chief-of-staff`; the chief of staff hands it to the agent, which changes itself (`self_change`,
