@@ -44,6 +44,7 @@ input.code{font:600 26px/1 var(--mono);letter-spacing:.35em;text-align:center;he
 .foot{margin:0;font-size:14px;color:var(--muted)}.small{font-size:13px}.back{display:inline-flex;align-items:center;gap:6px;font-size:14px;color:var(--muted);text-decoration:none;align-self:flex-start;margin-bottom:-8px}.back:hover{color:var(--text)}
 .err{color:var(--danger);background:var(--danger-soft);border-radius:6px;padding:10px 12px;margin:0;font-size:15px}.ok{color:var(--ok);background:var(--ok-soft);border:1px solid var(--ok-line);border-radius:6px;padding:10px 12px;margin:0}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}
+.pair{display:grid;grid-template-columns:1fr 1fr;padding:0;align-items:stretch}.pair>*{padding:28px}.pair>.side{border-left:1px solid var(--line);justify-content:center}.pair .keybox summary{margin:0 auto}
 .qrcard{display:flex;flex-direction:column;align-items:center;gap:20px;text-align:center}.qr{width:200px;height:200px;border-radius:8px;border:1px solid var(--line);background:#fff;padding:6px}.qr svg{display:block;width:100%;height:100%}
 .keybox{display:flex;flex-direction:column;gap:6px;width:100%}.key,.cmd,pre{font:500 14px/1.5 var(--mono);background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:10px 12px;user-select:all;overflow-wrap:anywhere;display:block;margin:0;white-space:pre-wrap;color:var(--text)}.key{text-align:center;letter-spacing:.04em}
 code{font-family:var(--mono);font-size:.92em;background:var(--surface-2);padding:1px 4px;border-radius:4px}
@@ -59,7 +60,7 @@ code{font-family:var(--mono);font-size:.92em;background:var(--surface-2);padding
 .expired .lede{margin:10px 0 24px}.expired .cmd{margin-top:8px}.expired .foot{border-top:1px solid var(--line);padding-top:16px;margin-top:20px}
 details{font-size:14px;color:var(--muted)}summary{cursor:pointer;color:var(--ink);width:max-content;max-width:100%}details[open] summary{margin-bottom:8px}ul.plain{margin:0;padding-left:20px}
 .content.bare{padding:16px}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.choice{display:flex;gap:10px;align-items:center;font-size:15px}
-@media(max-width:900px){.page{padding:16px 16px 32px}.content{padding:24px 0}.card{padding:20px}.two{grid-template-columns:1fr}.col{gap:20px}h1{font-size:24px}.qr{width:180px;height:180px}.devcode{font-size:26px}}`;
+@media(max-width:900px){.page{padding:16px 16px 32px}.content{padding:24px 0}.card{padding:20px}.two,.pair{grid-template-columns:1fr}.pair>.side{border-left:0;border-top:1px solid var(--line)}.pair>*{padding:20px}.col{gap:20px}h1{font-size:24px}.qr{width:180px;height:180px}.devcode{font-size:26px}}`;
 
 const ICON = {
   mark: `<span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19L12 4l8 15M7.6 14h8.8"/></svg></span>`,
