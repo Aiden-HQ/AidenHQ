@@ -7,7 +7,8 @@ const firstLine = () => new Promise<string>((ok) => { const rl = createInterface
 const result = (o: Record<string, unknown>) => out({ type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: 0.0123, usage: { input_tokens: 5, cache_creation_input_tokens: 100, cache_read_input_tokens: 40, output_tokens: 7 }, ...o });
 
 if (argv[1] === "auth" && argv[2] === "login") {
-  process.stdout.write("Opening browser to sign in…\nIf the browser didn't open, visit:\n\x1b]8;;https://claude.ai/oauth/authorize?code=true&state=s1\x07https://claude.ai/oauth/authorize?code=true&state=s1\x1b]8;;\x07\nPaste code here if prompted > ");
+  const url = process.env.FAKE_LONG_URL === "1" ? `https://claude.ai/oauth/authorize?${"x".repeat(600)}` : "https://claude.ai/oauth/authorize?code=true&state=s1";
+  process.stdout.write(`Opening browser to sign in…\nIf the browser didn't open, visit:\n\x1b]8;;${url}\x07${url}\x1b]8;;\x07\nPaste code here if prompted > `);
   const code = await firstLine();
   if (code === "GOODCODE#state") { process.stdout.write("Login successful.\n"); process.exit(0); }
   process.stdout.write("Couldn't log in: That code wasn't accepted.\n");

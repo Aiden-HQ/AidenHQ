@@ -29,11 +29,18 @@ const SEAT = "This Claude account's seat doesn't include Claude Code. On a Team 
 
 /** A terminal's text without its escapes (claude prints the address as an OSC 8 link). */
 const plain = (s: string) => s.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+/** The refusal, not the prompt echo or the last line claude happened to print. */
+const said = (out: string) => {
+  const lines = plain(out).replace(/Paste code here if prompted >/g, " ").split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const line = [...lines].reverse().find((l) => /(couldn'?t|can'?t|cannot|unable|wasn'?t accepted|not accepted|invalid|expired|denied|refused|error|failed)/i.test(l)) ?? lines[lines.length - 1] ?? "";
+  return line.slice(0, 300);
+};
 
 export function createSignin(deps: AdapterDeps & { probe?(): Promise<true | ProviderError> }, o: { startBox?: () => Promise<void>; urlWaitMs?: number; exitWaitMs?: number } = {}): Signin {
   // The adapter's own probe when the kernel passes it (its warm slot fills), else one of our own.
   const probe = deps.probe ?? (() => createRunner(deps).probe(PICKS.default.model));
-  const pending = new Map<string, { child: ChildProcessWithoutNullStreams; out: string; at: number; exited: boolean; code: number | null }>();
+  type Pending = { child: ChildProcessWithoutNullStreams; out: string; at: number; exited: boolean; code: number | null; finish?: Promise<SigninResult> };
+  const pending = new Map<string, Pending>();
   /** The claude box up, through the launcher (only the kernel's key opens it). */
   const startBox = o.startBox ?? (() => startClaudeBox(deps));
   const exited = (p: { child: ChildProcessWithoutNullStreams; exited: boolean }, ms: number) =>
@@ -86,15 +93,53 @@ export function createSignin(deps: AdapterDeps & { probe?(): Promise<true | Prov
       // Nothing pasted: check the login the box already holds (a reconnect after a lost sign-in or a plan limit).
       if (!pasted.trim()) { await startBox(); return verify(); }
       const p = pending.get(account);
-      if (!p || p.exited || deps.now() - p.at > PENDING_MS) { pending.delete(account); return { ok: false, why: "That sign-in has ended. Start again with Continue with Claude." }; }
+      // A few hundred characters, but never the opening URL at the refusal's expense: keep the reason when it falls past the cut.
+      const output = (q?: Pending) => {
+        const raw = plain(q?.out ?? "");
+        const text = raw.replace(/Paste code here if prompted >/g, " ").replace(/\s+/g, " ").trim();
+        if (!text) return "no output";
+        if (text.length <= 300) return text;
+        const reason = said(raw);
+        const room = 299 - reason.length;
+        return reason && room > 1 ? `${text.slice(0, room)}…${reason}` : `…${text.slice(-299)}`;
+      };
+      const refused = (q: Pending): SigninResult => {
+        const why = said(q.out) || "no answer";
+        deps.log(`claude: sign-in refused: ${output(q)}`);
+        return { ok: false, why: `${why.replace(/[.\s]+$/, "")}. Start again with Connect Claude.` };
+      };
+      const ended = (q?: Pending): SigninResult => {
+        deps.log(`claude: sign-in ended: ${output(q)}`);
+        return { ok: false, why: "That sign-in has ended. Start again with Connect Claude." };
+      };
+      if (!p || deps.now() - p.at > PENDING_MS) {
+        p?.child.kill("SIGKILL");
+        pending.delete(account);
+        return ended(p);
+      }
+      // A paste already with the process: the same answer, not a second write to its stdin.
+      if (p.finish) return p.finish;
+      // A refused process keeps its output until the account starts again, so a second paste shows the refusal, not "ended".
+      if (p.exited) {
+        if (p.code !== 0) return refused(p);
+        pending.delete(account);
+        return verify();
+      }
       const code = pasted.trim();
       if (!/^[A-Za-z0-9_.~#-]{8,2048}$/.test(code)) return { ok: false, why: "That doesn't look like the code claude.ai showed after you signed in. Copy it with its button and paste it whole." };
-      pending.delete(account);
-      p.child.stdin.end(`${code}\n`);
-      await exited(p, o.exitWaitMs ?? 90_000);
-      if (!p.exited) p.child.kill("SIGKILL");
-      if (p.code !== 0) return { ok: false, why: `Claude didn't accept that code: ${plain(p.out).replace(/Paste code here if prompted >/g, "").trim().split("\n").pop()?.slice(0, 300) || "no answer"}. Start again with Continue with Claude.` };
-      return verify();
+      p.finish = (async () => {
+        try {
+          p.child.stdin.end(`${code}\n`);
+          await exited(p, o.exitWaitMs ?? 90_000);
+          if (!p.exited) { p.child.kill("SIGKILL"); p.exited = true; }
+          if (p.code !== 0) return refused(p);
+          if (pending.get(account) === p) pending.delete(account);
+          return await verify();
+        } finally {
+          p.finish = undefined;
+        }
+      })();
+      return p.finish;
     },
     signedIn: () => Boolean(deps.secret(ACCOUNT)),
   };
@@ -103,7 +148,7 @@ export function createSignin(deps: AdapterDeps & { probe?(): Promise<true | Prov
     const st = await command(["claude", "auth", "status", "--json"]);
     let s: { loggedIn?: boolean; authMethod?: string; email?: string; subscriptionType?: string } = {};
     try { s = JSON.parse(st.out.slice(st.out.indexOf("{"))); } catch {}
-    if (!s.loggedIn) return { ok: false, why: "Claude isn't signed in on this server. Sign in with Continue with Claude." };
+    if (!s.loggedIn) return { ok: false, why: "Claude isn't signed in on this server. Sign in with Connect Claude." };
     if (s.authMethod !== "claude.ai") return { ok: false, why: "Claude signed in, but not with a Claude plan. Start again and choose your Claude account." };
     const r = await probe();
     if (r !== true) {
