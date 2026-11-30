@@ -176,6 +176,21 @@ test("a reset cursor still retained fences a stale cursor that is already below 
   } finally { await r.done(); }
 });
 
+test("an ordinary lost-response retry reads again: only a selector/grants reset fences a cursor", async () => {
+  const r = await rig();
+  try {
+    await r.events.log("watcher", "slack");
+    await r.post("slack", ev("e1"), ev("e2"));
+    const page = await r.events.log("watcher", "slack", 0);
+    assert.deepEqual([page.events.map((e) => e.id), page.gap, page.next], [["e1", "e2"], false, 2]);
+    // The module now acknowledges 2, then asks again from 0 (a replay it asked for): nothing reset, so it reads e1–e2 again rather
+    // than being handed a gap it never had.
+    assert.deepEqual((await r.events.log("watcher", "slack", 2)).next, 2);
+    const retried = await r.events.log("watcher", "slack", 0);
+    assert.deepEqual([retried.events.map((e) => e.id), retried.gap, retried.next], [["e1", "e2"], false, 2]);
+  } finally { await r.done(); }
+});
+
 test("a reader whose grant or scope shrinks stops seeing those items on its next page", async () => {
   const r = await rig();
   try {

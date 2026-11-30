@@ -168,6 +168,7 @@ export function createEvents(o: {
   ].filter(Boolean);
 
   /** The reader's row: created at the live tail (or the oldest retained event for `history`); a changed hash moves it to the tail. */
+  const resetKey = (id: string) => `reader.reset:${id}`;
   async function row(r: Reader): Promise<{ row: ReaderRow; reset: boolean }> {
     const cur = await store.call<ReaderRow | undefined>("reader.get", { reader: r.id });
     const { tail, pruned } = await store.call<{ tail: number; pruned: number }>("tail");
@@ -178,7 +179,10 @@ export function createEvents(o: {
     log("events: a reader's selector or grants changed; it starts at the tail", { reader: r.id });
     const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
     if (live && live.state === "open") await store.call("range.set", { id: live.id, set: { state: "done", why: "selector or grants changed", at: now() } });
-    return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: Math.max(cur.acked, tail), gap_at: now(), gap_why: "selector or grants changed", at: now() } }), reset: true };
+    const moved = await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: Math.max(cur.acked, tail), gap_at: now(), gap_why: "selector or grants changed", at: now() } });
+    // The reset boundary is kept until the module advances past it, so a later call (a `sync()`'s reset, a retry) still fences the old cursor.
+    await store.call("meta.set", { k: resetKey(r.id), v: moved.acked });
+    return { row: moved, reset: true };
   }
   const pageArgs = (r: Reader, after: number, through: number | undefined, scan: number, events: number, bytes: number) =>
     ({ reader: r.id, after, ...(through !== undefined ? { through } : {}), grants: r.grants, ...(r.sel.kind ? { kinds: r.sel.kind } : {}), sel: r.sel, code: r.code, scan, events, bytes });
@@ -378,12 +382,13 @@ export function createEvents(o: {
       const { tail, pruned } = await store.call<{ tail: number; pruned: number }>("tail");
       if (after === undefined) return { events: [], next: cur.acked, gap: false, more: cur.acked < tail, tail };
       // A reset by a changed selector or grants starts at the tail: the module's stale `after` can't pull it back before the reset.
-      // The fence is the row's, not this call's, so a reset by `sync()`/`activate()`, or a retried call after a lost answer, keeps it
-      // too; `acked` above the cursor is the boundary (the gap note itself clears after its day, a retained reset does not). This holds
-      // below the prune boundary as well: a reset cursor still retained means no live event precedes it, so `after` cannot read one.
-      if (reset || (cur.acked > pruned && after < cur.acked)) return { events: [], next: cur.acked, gap: true, more: false, tail };
+      // The fence is the stored reset boundary, not this call's, so a reset by `sync()`/`activate()`/`readers()`, or a retried call
+      // after a lost answer, keeps it; an ordinary cursor that a lost answer left behind is not a reset and may read again.
+      const fence = await store.call<number | null | undefined>("meta.get", { k: resetKey(r.id) });
+      if ((reset || (typeof fence === "number" && after < fence)) && cur.acked >= pruned) return { events: [], next: cur.acked, gap: true, more: false, tail };
       const gap = after < pruned;
       await store.call("reader.put", { reader: r.id, set: { acked: after, at: now(), ...(gap ? { gap_at: now(), gap_why: "retention" } : {}) } });
+      if (typeof fence === "number" && Math.max(after, pruned) >= fence) await store.call("meta.set", { k: resetKey(r.id), v: null });
       const p = await read(r, Math.max(after, pruned), undefined, { events: Math.min(Math.max(1, limit), PAGE_EVENTS), bytes: PAGE_BYTES, scan: WINDOWS * PAGE_SCAN });
       return { events: p.rows.map(logged), next: p.next, gap, more: p.more, tail: p.tail };
     },
