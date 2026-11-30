@@ -20,8 +20,7 @@ Usage and migration live in `modules/apps-platform/design-system/README.md`; thi
 - **Where it lives:** `modules/apps-platform/design-system/` (theme, guidelines, checklist) and the starter.
   `scripts/sync-shared.ts` copies the theme into the starter and both into the agent computers' image
   (`/opt/aidenhq/design-system`, `/opt/aidenhq/app-starter`); a test fails on drift. The catalog is the starter's dev-only
-  `catalog.html` (`bun run catalog`). The plain-CSS kit (`components.css`, `kit.js`) is deprecated and kept only for apps
-  that still vendor it.
+  `catalog.html` (`bun run catalog`).
 
 ## Rules
 
@@ -45,7 +44,7 @@ Usage and migration live in `modules/apps-platform/design-system/README.md`; thi
 
 | Path | What |
 |---|---|
-| `modules/apps-platform/design-system/` | `tokens.css`, `shadcn.css`, `presets/`, `guidelines.md`, `review-checklist.md`, `README.md` (usage and migration); the deprecated kit |
+| `modules/apps-platform/design-system/` | `tokens.css`, `shadcn.css`, `presets/`, `guidelines.md`, `review-checklist.md`, `README.md` (usage and migration) |
 | `modules/apps-platform/starter/` | The app starter: blocks, `server.mjs`, example dashboard, catalog, e2e tests |
 | `services/computer/images/agent-base/ui-review/` | The review engine: `capture` (screenshots at every width and theme, measurements, axe, vitals, layout checks, diffs), `routes`, `review` and `fix-check`, all to `report.md` |
 | `modules/design/` | The UI/UX Designer's and the UI Reviewer's handbooks (no scheduled audit: the designer audits an app when it moves to the starter, and on request) |

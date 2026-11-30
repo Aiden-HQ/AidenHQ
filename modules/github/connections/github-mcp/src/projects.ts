@@ -29,10 +29,18 @@ export function productTarget(roles: readonly string[] | undefined, configured: 
 }
 
 /** `#600` (product repo) or `owner/name#600`, which must be the product repo: a mistyped repo is refused, not forked. */
-/** The slug is `[a-z0-9-]`: a bare `includes` would match `product-bug:telegram-typing` against `…-indicator`. */
+/** Whether text carries this fingerprint as the tool's own marker: its last non-empty line, trimmed, is exactly the fingerprint or `Fingerprint: <fingerprint>` (what `issueLink` writes). Every marker the tool appends is last, so a prose mention or a pasted Evidence log quoting another slug can't claim the key, and `product-bug:telegram-typing` can't match `product-bug:telegram-typing-indicator`. */
 export function carriesFingerprint(text: unknown, fingerprint: string): boolean {
-  const escaped = fingerprint.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:^|[^A-Za-z0-9-])${escaped}(?![A-Za-z0-9-])`).test(String(text ?? ""));
+  const lines = String(text ?? "").split("\n");
+  let last = "";
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const t = lines[i]!.trim();
+    if (t) {
+      last = t;
+      break;
+    }
+  }
+  return last === fingerprint || last === `Fingerprint: ${fingerprint}`;
 }
 
 export function commentsOnTarget(owner: string, repo: string, raw: string): number {

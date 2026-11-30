@@ -63,7 +63,7 @@ export function markComments(text: string): string | undefined {
 }
 export const POLICY_DIR = join(import.meta.dirname, "../security/policy");
 
-/** REVIEW_CODES (services/shared/reason-codes.ts; scripts/test/reason-codes.test.mjs keeps them in step): the model picks some, code sets the rest. Every reject code but code's diff check names malice (tier.ts MALICE). */
+/** Reason codes, in step with kernel/sdk/src/reason-codes.ts (modules/ai-reviewer/test/review.test.ts pins them): the model picks some, code sets the rest; every reject code but code's diff check names malice (tier.ts MALICE). */
 export const MODEL_CODES = ["clean", "malicious", "secret_exfiltration", "prompt_injection"];
 export const CODE_CODES = ["reviewer_failed", "files_not_shown", "instance_details", "tool_call_unreadable", "code_review_owns", "fail_open", "owner_veto", "shadow", "refused_by_code", "stale_head"];
 

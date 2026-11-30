@@ -9,6 +9,22 @@ import { dirHash } from "./dir-hash.ts";
 /** The images, and the image each builds FROM (services/computer/images/<name>/Dockerfile). `browser` is the one browser image
  * (agent-browser and its pinned Chrome): every computer builds on it and apps-mcp renders its views in it, so it is always built. */
 export const COMPUTER_IMAGES = { browser: null, "agent-base": "browser", engineer: "agent-base", session: "engineer" };
+/**
+ * Extra named build contexts per image (`docker build --build-context <name>=<dir>`, a Dockerfile's `COPY --from=<name>`): folders
+ * of this checkout the image carries a copy of, so each has one source. Paths are relative to the checkout. The image's tag hashes
+ * them, ops/computer-images.sh passes them (config/computers.json `contexts`), and scripts/release-images.ts lists them for the
+ * distro's release build.
+ */
+export const COMPUTER_CONTEXTS: Record<string, Record<string, string>> = {
+  "agent-base": { "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval" },
+};
+/**
+ * A context folder's files the image never carries: install and build output, and a local run's own screenshot/test output.
+ * The agent-base Dockerfile copies a context whole, so the starter's `.dockerignore` lists exactly these and `imageTags`
+ * skips them from the hash: a contributor's tested checkout then builds and hashes the same pinned source as a clean one.
+ */
+export const CONTEXT_SKIP = ["node_modules", "dist", ".aidenhq", "test-results", ".git"];
+
 /** The fields of a compiled agent that this file reads. */
 export interface ComputerAgent { image?: string | null; profile?: string; enabled_tools?: Record<string, string[]>; roles?: string[] }
 
@@ -22,7 +38,9 @@ export function imageTags(productDir: string, names: string[]) {
     if (tags[name]) return tags[name]!;
     if (!(name in COMPUTER_IMAGES)) throw new Error(`unknown image ${name} (known: ${Object.keys(COMPUTER_IMAGES).join(", ")})`);
     const base = COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES] ? add(COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES]!) : "";
-    const hash = createHash("sha256").update(base).update(dirHash(join(productDir, "services/computer/images", name))).digest("hex").slice(0, 12);
+    const h = createHash("sha256").update(base).update(dirHash(join(productDir, "services/computer/images", name), name === "agent-base" ? ["node_modules"] : [])); // agent-base/.dockerignore leaves node_modules out of the build
+    for (const [ctx, dir] of Object.entries(COMPUTER_CONTEXTS[name] ?? {})) h.update(`${ctx}\0${dirHash(join(productDir, dir), CONTEXT_SKIP)}\0`);
+    const hash = h.digest("hex").slice(0, 12);
     return (tags[name] = `aidenhq/computer-${name}:${hash}`);
   };
   for (const n of names) add(n);
@@ -64,7 +82,8 @@ export function computersConfig(paperclip: Record<string, any>, productDir: stri
   const connections: Record<string, { tool_timeout_sec: number }> = {};
   // Every connection is reached through the kernel's proxy (the launcher forwards a box's calls there with its run token).
   for (const [name, c] of Object.entries<{ tool_timeout_sec?: number }>(paperclip.mcp_servers)) connections[name] = { tool_timeout_sec: c.tool_timeout_sec ?? 300 };
-  return { max, checks, images: imageTags(productDir, ["browser", ...used]), connections };
+  const images = imageTags(productDir, ["browser", ...used]);
+  return { max, checks, images, contexts: Object.fromEntries(Object.entries(COMPUTER_CONTEXTS).filter(([n]) => n in images)), connections };
 }
 
 const COMPUTER_SECTION = `

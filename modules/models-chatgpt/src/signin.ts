@@ -7,8 +7,13 @@ import { createAdapter } from "./adapter.ts";
 import { CLIENT_ID, ISSUER, TOKENS, read, tokenSet, usable, write, type Opts, type Store, type TokenSet } from "./tokens.ts";
 
 const DEVICE_MS = 15 * 60_000; // Codex CLI's limit on a device code
-/** Where the owner turns device-code sign-in on (ChatGPT's security settings). */
-export const DEVICE_HELP = { label: "Turn on device code sign-in", href: "https://chatgpt.com/#settings/Security" };
+/**
+ * What the owner does when device-code sign-in is off. No deep link: the settings URL was a guess nobody could verify through
+ * Cloudflare, and on a Business workspace the toggle is a workspace admin's, not the member's. The path is named instead.
+ */
+export const DEVICE_HELP = { label: "Turn on device code sign-in", hint: "Turn on device code sign-in in ChatGPT's settings (Settings → Security); on a Business workspace, ask an admin to grant Workspace permissions." };
+/** A link that exists: OpenAI's Codex auth page documents device-code sign-in and where it is enabled (personal settings or workspace permissions). */
+export const CODEX_AUTH_DOC = { label: DEVICE_HELP.label, href: "https://developers.openai.com/codex/auth" };
 
 export function createSignin(s: Store, o: Opts = {}): Signin {
   const issuer = o.issuer ?? ISSUER;
@@ -51,7 +56,7 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
     },
     async begin(account) {
       const r = await post("/api/accounts/deviceauth/usercode", { client_id: CLIENT_ID }).catch((e: Error) => { throw new Error(`OpenAI couldn't be reached (${e.message}). Try again.`); });
-      if (r.status === 404) throw new Error(`device code sign-in is off for ChatGPT. ${DEVICE_HELP.label} in ChatGPT's security settings (${DEVICE_HELP.href}), then try again.`);
+      if (r.status === 404) throw new Error(`device code sign-in is off for ChatGPT. ${DEVICE_HELP.hint}`);
       if (r.status === 429) throw new Error("OpenAI is rate-limiting sign-ins. Try again in a minute.");
       const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
       const code = String(j.user_code ?? j.usercode ?? ""), id = String(j.device_auth_id ?? "");
@@ -71,7 +76,7 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
       const r = await post("/api/accounts/deviceauth/token", { device_auth_id: p.id, user_code: p.code }).catch((e: Error) => { s.log("chatgpt device poll failed", { err: String(e.message).slice(0, 200) }); return undefined; });
       if (r && r.status !== (p as { last?: number }).last) { (p as { last?: number }).last = r.status; s.log("chatgpt device poll", { status: r.status }); }
       if (!r || r.status === 403 || r.status === 404 || r.status === 429 || r.status >= 500) { await r?.body?.cancel().catch(() => {}); return "pending"; } // not approved yet, or a passing fault
-      if (!r.ok) { pending.delete(account); return { ok: false, why: `OpenAI refused the sign-in (${r.status}). Device code sign-in may be off for your account.`, link: DEVICE_HELP }; }
+      if (!r.ok) { pending.delete(account); return { ok: false, why: `OpenAI refused the sign-in (${r.status}). Device code sign-in may be off for your account. ${DEVICE_HELP.hint}`, link: CODEX_AUTH_DOC }; }
       const c = (await r.json().catch(() => ({}))) as Record<string, unknown>;
       if (pending.get(account) !== p) return { ok: false, why: "A newer sign-in replaced this one." }; // this answer is the old one's
       pending.delete(account);

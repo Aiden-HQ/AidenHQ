@@ -129,12 +129,19 @@ const editor = (k) => {
     const put = (list) => { items = list; k.set(list); };
     // A list pasted as lines or commas; a comma inside {braces} (nested too) or [brackets] belongs to a glob.
     const splitList = (t) => { const out = [""]; let d = 0; for (const c of t) { if (c === "{" || c === "[") d++; else if ((c === "}" || c === "]") && d) d--; if (c === "\n" || (c === "," && !d)) out.push(""); else out[out.length - 1] += c; } return out; };
-    const add = (vs) => { inp.value = ""; const more = vs.map((x) => x.trim()).filter((x, i, all) => x && (k.dups || (!items.includes(x) && all.indexOf(x) === i))); if (more.length) put([...items, ...more]); };
+    // What is typed is part of the draft before Enter, so a proposal made as the owner types (and Save) already carries it. `taken` is the
+    // entry a removal already put in the list while the box still shows it: it is never added a second time (an ordered list allows dups).
+    let taken = null;
+    // A `taken` entry is only skipped while a chip still carries it; once that chip is removed the text is pending again.
+    const pending = () => { const v = inp.value.trim(); if (v && taken === v && !items.includes(v)) taken = null; return v && v !== taken && (k.dups || !items.includes(v)) ? [...items, v] : items; };
+    const add = (vs) => { inp.value = ""; const was = taken; taken = null; const more = vs.map((x) => x.trim()).filter((x, i, all) => x && x !== was && (k.dups || (!items.includes(x) && all.indexOf(x) === i))); if (more.length) put([...items, ...more]); };
     inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add([inp.value]); } else if (e.key === "Backspace" && !inp.value && items.length) put(items.slice(0, -1)); });
     inp.addEventListener("paste", (e) => { const t = e.clipboardData?.getData("text") ?? ""; if (!/[\n,]/.test(t)) return; e.preventDefault(); const all = inp.value.slice(0, inp.selectionStart) + t + inp.value.slice(inp.selectionEnd); add(k.dups ? all.split("\n") : splitList(all)); });
     // What is typed is proposed with the list as you type (no redraw, so the caret stays): Save always carries it, with or without Enter.
-    let typing; inp.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => { if (!inp.isConnected) return; const v = inp.value.trim(); k.set(v && (k.dups || !items.includes(v)) ? [...items, v] : items, true); }, 200); });
-    return h("div", { className: "chips" }, ...items.map((x, i) => { const b = h("button", { type: "button", className: "x", ariaLabel: `Remove ${x}`, textContent: "\u00d7" }); b.addEventListener("click", () => put(items.filter((_, j) => j !== i))); return h("span", { className: "chip", title: x }, h("span", { textContent: x }), b); }), inp);
+    let typing; inp.addEventListener("input", () => { clearTimeout(typing); if (inp.value.trim() !== taken) taken = null; typing = setTimeout(() => { if (inp.isConnected) k.set(pending(), true); }, 200); });
+    // Removing a chip keeps what is typed but not yet added: it is a chip of the same draft, so a save after the click does not drop it,
+    // and `taken` keeps a second removal or a late debounce from adding it again.
+    return h("div", { className: "chips" }, ...items.map((x, i) => { const b = h("button", { type: "button", className: "x", ariaLabel: `Remove ${x}`, textContent: "\u00d7" }); b.addEventListener("click", () => { const v = inp.value.trim(), list = pending(); if (v && list.length > items.length) taken = v; put(list.filter((_, j) => j !== i)); }); return h("span", { className: "chip", title: x }, h("span", { textContent: x }), b); }), inp);
   }
   const el = k.kind === "select" ? h("select", { ariaLabel: k.label }, ...k.values.map((v) => h("option", { value: v, textContent: v, title: k.titles?.[v], selected: v === k.value })))
     : k.kind === "list" ? h("textarea", { rows: Math.min(6, Math.max(2, (k.value ?? []).length)), value: (k.value ?? []).join("\n"), ariaLabel: k.label, spellcheck: false })

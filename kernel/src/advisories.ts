@@ -59,7 +59,6 @@ export function createAdvisories({ db, repo, catalog, ownerLine, log = () => {},
 }) {
   db.exec("CREATE TABLE IF NOT EXISTS advisories (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS advisory_notices (id TEXT PRIMARY KEY, at TEXT NOT NULL);");
   if (!/^[\w][\w./-]{0,200}$/.test(ref)) throw new Error(`advisories: ${ref} isn't a branch name`);
-  const isAncestor = async (a: string, b: string) => git(repo, ["merge-base", "--is-ancestor", a, b]).then(() => true, () => false);
   let last = { at: 0, key: "" };
 
   /** The open advisories of one marketplace's file (read with `g`, its repository), or a thrown error when it is malformed. */

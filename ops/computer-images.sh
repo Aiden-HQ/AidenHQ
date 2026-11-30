@@ -24,7 +24,10 @@ for name in browser agent-base engineer session; do
   base=""
   if [ -n "${parent[$name]:-}" ]; then base="$(jq -r --arg n "${parent[$name]}" '.images[$n]' config/computers.json)"; fi
   echo "building computer image $tag"
-  docker build --quiet ${base:+--build-arg BASE="$base"} -t "$tag" "services/computer/images/$name" >/dev/null
+  # Extra named build contexts (computers.json `contexts`: scripts/computers.ts COMPUTER_CONTEXTS), a Dockerfile's `COPY --from=<name>`.
+  ctx=()
+  while IFS= read -r c; do ctx+=(--build-context "$c"); done < <(jq -r --arg n "$name" '.contexts[$n] // {} | to_entries[] | "\(.key)=\(.value)"' config/computers.json)
+  docker build --quiet ${base:+--build-arg BASE="$base"} ${ctx[@]+"${ctx[@]}"} -t "$tag" "services/computer/images/$name" >/dev/null
 done
 # apps-mcp's renderer runs the browser image by this name (modules/apps-platform/apps-mcp/src/main.ts): it always names the current build.
 docker tag "$(jq -r '.images.browser' config/computers.json)" aidenhq/computer-browser:current

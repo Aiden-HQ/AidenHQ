@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { issueLink, Projects, productTarget, upstreamReport } from "../src/projects.js";
+import { carriesFingerprint, issueLink, Projects, productTarget, upstreamReport } from "../src/projects.js";
 import { originIds, ownerTerms } from "../src/scrub.js";
 import { accessFor } from "./fake-access.js";
 
@@ -155,6 +155,31 @@ it("a fingerprint recorded by a comments_on filing dedupes a later report to tha
 });
 
 it("a comment's fingerprint matches whole, not as a prefix of a longer one", async () => {
+  const fp = "product-bug:telegram-typing";
+  // Only the tool's own marker (a whole line) counts: a prose mention of the slug does not claim the key.
+  expect(carriesFingerprint("a closing note names product-bug:example-slug in a sentence", "product-bug:example-slug")).toBe(false);
+  expect(carriesFingerprint("report\n\nproduct-bug:example-slug", "product-bug:example-slug")).toBe(true);
+  expect(carriesFingerprint("report\n\nFingerprint: product-bug:example-slug", "product-bug:example-slug")).toBe(true);
+  expect(carriesFingerprint("  product-bug:example-slug  \n", "product-bug:example-slug")).toBe(true);
+  // A longer slug's marker line is not this fingerprint's.
+  expect(carriesFingerprint(`${fp}-indicator`, fp)).toBe(false);
+  expect(carriesFingerprint(`Fingerprint: ${fp}-indicator`, fp)).toBe(false);
+  // A report's Evidence is fenced: a pasted log quoting another defect's slug on its own line is not this issue's marker.
+  const other = "product-bug:other-defect";
+  expect(carriesFingerprint(`report\n\n**Evidence**\n\n\`\`\`text\n${other}\n\`\`\``, other)).toBe(false);
+  expect(carriesFingerprint(`report\n\n\`\`\`text\nFingerprint: ${other}\n\`\`\``, other)).toBe(false);
+  // The tool's own marker after a fenced block still counts.
+  expect(carriesFingerprint(`report\n\n\`\`\`text\nboom\n\`\`\`\n\n${other}`, other)).toBe(true);
+  expect(carriesFingerprint(`report\n\n\`\`\`text\nboom\n\`\`\`\n\nFingerprint: ${other}`, other)).toBe(true);
+  // The marker is only the last non-empty line: a slug earlier in the body never claims the key.
+  expect(carriesFingerprint(`${other}\n\nmore prose after it`, other)).toBe(false);
+  // A stray ``` inside the log, or an unclosed fence before the Evidence block, does not hide the real marker last.
+  const longFence = "````";
+  const logWithTicks = `report\n\n**Evidence**\n\n${longFence}text\n${other}\na log line\n\`\`\`\n${longFence}\n\n${other}`;
+  expect(carriesFingerprint(logWithTicks, other)).toBe(true);
+  const unclosed = `report\n\n\`\`\`\ncode\n\n${longFence}text\nlog\n${longFence}\n\nFingerprint: ${other}`;
+  expect(carriesFingerprint(unclosed, other)).toBe(true);
+
   const { p, opened } = repo([{ number: 600, state: "open", comments: [{ id: 1, body: `longer report\n\nproduct-bug:telegram-typing-indicator` }] }]);
   const shorter = { fingerprint: "product-bug:telegram-typing", title: "typing", body: "typing shows early" };
   expect(await p.reportIssue("acme", "product", shorter, "Maintainer")).toEqual({ deduplicated: false, number: 90, state: "open", url: "u90" });

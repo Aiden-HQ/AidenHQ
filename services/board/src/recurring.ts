@@ -21,7 +21,7 @@ export const RecurringSchema = z.discriminatedUnion("action", [
   z
     .object({
       action: z.literal("set"),
-      /** When it runs, in plain English or a cron line (services/shared/schedule.ts). */
+      /** When it runs, in plain English or a cron line (kernel/sdk/src/schedule.ts). */
       schedule: z.string().trim().min(1).max(200),
       /** Left out: the task keeps the repositories it has (Scheduled's Change time sends only the schedule). */
       repos: z.array(z.string().trim().regex(REPO, "repos are owner/name or GitHub URLs")).max(30).optional(),

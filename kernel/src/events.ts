@@ -168,17 +168,21 @@ export function createEvents(o: {
   ].filter(Boolean);
 
   /** The reader's row: created at the live tail (or the oldest retained event for `history`); a changed hash moves it to the tail. */
-  async function row(r: Reader): Promise<ReaderRow> {
+  const resetKey = (id: string) => `reader.reset:${id}`;
+  async function row(r: Reader): Promise<{ row: ReaderRow; reset: boolean }> {
     const cur = await store.call<ReaderRow | undefined>("reader.get", { reader: r.id });
     const { tail, pruned } = await store.call<{ tail: number; pruned: number }>("tail");
-    if (!cur) return (await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: r.sel.history ? pruned : tail, at: now() } }));
+    if (!cur) return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: r.sel.history ? pruned : tail, at: now() } }), reset: false };
     // Retention passed the cursor (a reader paused or offline for days): the gap is recorded before it reads on.
-    if (cur.sel === r.hash && cur.acked < pruned) return store.call<ReaderRow>("reader.put", { reader: r.id, set: { acked: pruned, gap_at: now(), gap_why: "retention", at: now() } });
-    if (cur.sel === r.hash) return cur;
+    if (cur.sel === r.hash && cur.acked < pruned) return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { acked: pruned, gap_at: now(), gap_why: "retention", at: now() } }), reset: false };
+    if (cur.sel === r.hash) return { row: cur, reset: false };
     log("events: a reader's selector or grants changed; it starts at the tail", { reader: r.id });
     const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
     if (live && live.state === "open") await store.call("range.set", { id: live.id, set: { state: "done", why: "selector or grants changed", at: now() } });
-    return store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: Math.max(cur.acked, tail), gap_at: now(), gap_why: "selector or grants changed", at: now() } });
+    const moved = await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: Math.max(cur.acked, tail), gap_at: now(), gap_why: "selector or grants changed", at: now() } });
+    // The reset boundary is kept until the module advances past it, so a later call (a `sync()`'s reset, a retry) still fences the old cursor.
+    await store.call("meta.set", { k: resetKey(r.id), v: moved.acked });
+    return { row: moved, reset: true };
   }
   const pageArgs = (r: Reader, after: number, through: number | undefined, scan: number, events: number, bytes: number) =>
     ({ reader: r.id, after, ...(through !== undefined ? { through } : {}), grants: r.grants, ...(r.sel.kind ? { kinds: r.sel.kind } : {}), sel: r.sel, code: r.code, scan, events, bytes });
@@ -210,32 +214,33 @@ export function createEvents(o: {
     try { state = await o.routine(rt.id); } catch (e) { log("events: routine lookup failed; retried next wake", { routine: rt.key, err: String((e as Error).message).slice(0, 200) }); return; }
     // A paused or reassigned routine keeps its range: it runs once the routine is active again.
     if (state?.status !== "active" || state.assignee !== rt.agent) return;
+    // The claim is atomic with the lookup above's end: a scheduled run of the same routine that bound the range to `fired` meanwhile
+    // keeps it, and no run is started. `dispatching` stays claimable so an ambiguous run answer is retried with the same key.
+    if (!(await store.call<RangeRow | null>("range.claim", { id: g.id }))) return;
     const last = await store.call<{ key: string; attempt: number; state: string } | undefined>("dispatch.last", { range: g.id });
     // An ambiguous answer (a timeout, a 5xx) is retried with the same key: Paperclip's idempotency returns the same issue.
     const attempt = last?.state === "dispatching" ? last.attempt : (last?.attempt ?? -1) + 1, key = `range:${g.id}:${attempt}`;
     await store.call("dispatch.put", { key, range: g.id, attempt, state: "dispatching", issue: null, at: now() });
-    await store.call("range.set", { id: g.id, set: { state: "dispatching", at: now() } });
     let res: { status: number; issue?: string };
     try { res = await o.run(rt.id, key); } catch (e) { log("events: run failed; retried with the same key", { routine: rt.key, key, err: String((e as Error).message).slice(0, 200) }); return; }
     if (res.status >= 200 && res.status < 300 && res.issue) {
       // A scheduled run of the same routine that bound this range first keeps it.
-      const cur = await store.call<RangeRow>("range.get", { id: g.id });
       await store.call("dispatch.put", { key, range: g.id, attempt, state: "fired", issue: res.issue, at: now() });
-      if (cur.state === "dispatching") await store.call("range.set", { id: g.id, set: { state: "fired", task: res.issue, at: now() } });
+      // Claimed and settled in one conditional write: a scheduled run that bound the range between the claim and here keeps it.
+      await store.call("range.settle", { id: g.id, set: { state: "fired", task: res.issue, at: now() } });
       return;
     }
     if (res.status >= 500 || res.status === 408 || res.status === 429) { log("events: run not taken; retried with the same key", { routine: rt.key, key, status: res.status }); return; }
     // Taken but no task (Paperclip skipped it: an earlier run is still open) or refused: the next wake tries a new key.
     await store.call("dispatch.put", { key, range: g.id, attempt, state: res.status < 300 ? "not_taken" : "refused", issue: null, at: now() });
-    // A run of the same routine that bound the range meanwhile (its schedule) keeps it.
-    const cur = await store.call<RangeRow>("range.get", { id: g.id });
-    if (cur.state === "dispatching") await store.call("range.set", { id: g.id, set: { state: "open", at: now() } });
+    // A run of the same routine that bound the range meanwhile (its schedule) keeps it: the settle is conditional.
+    await store.call("range.settle", { id: g.id, set: { state: "open", at: now() } });
     log("events: run not taken; the next wake tries again", { routine: rt.key, key, status: res.status });
   }
 
   /** One live routine reader: dispatch its open range, or cut one when a match waits past its cursor. */
   async function wakeOne(r: Reader): Promise<void> {
-    const cur = await row(r);
+    const { row: cur } = await row(r);
     const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
     if (live) { if (live.state !== "fired") await dispatch(r, live); return; }
     const p = await read(r, cur.acked, undefined, { events: 1, bytes: PAGE_BYTES, scan: WINDOWS * PAGE_SCAN });
@@ -374,11 +379,17 @@ export function createEvents(o: {
       if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
       const r = moduleReader(module, key);
       if (!r) throw new EventsError(403, `${module} doesn't subscribe to ${key.slice(0, 100)}'s events`);
-      const cur = await row(r);
+      const { row: cur, reset } = await row(r);
       const { tail, pruned } = await store.call<{ tail: number; pruned: number }>("tail");
       if (after === undefined) return { events: [], next: cur.acked, gap: false, more: cur.acked < tail, tail };
+      // A reset by a changed selector or grants starts at the tail: the module's stale `after` can't pull it back before the reset.
+      // The fence is the stored reset boundary, not this call's, so a reset by `sync()`/`activate()`/`readers()`, or a retried call
+      // after a lost answer, keeps it; an ordinary cursor that a lost answer left behind is not a reset and may read again.
+      const fence = await store.call<number | null | undefined>("meta.get", { k: resetKey(r.id) });
+      if ((reset || (typeof fence === "number" && after < fence)) && cur.acked >= pruned) return { events: [], next: cur.acked, gap: true, more: false, tail };
       const gap = after < pruned;
       await store.call("reader.put", { reader: r.id, set: { acked: after, at: now(), ...(gap ? { gap_at: now(), gap_why: "retention" } : {}) } });
+      if (typeof fence === "number" && Math.max(after, pruned) >= fence) await store.call("meta.set", { k: resetKey(r.id), v: null });
       const p = await read(r, Math.max(after, pruned), undefined, { events: Math.min(Math.max(1, limit), PAGE_EVENTS), bytes: PAGE_BYTES, scan: WINDOWS * PAGE_SCAN });
       return { events: p.rows.map(logged), next: p.next, gap, more: p.more, tail: p.tail };
     },
@@ -408,7 +419,7 @@ export function createEvents(o: {
     async readers(): Promise<ReaderInfo[]> {
       const out: ReaderInfo[] = [];
       for (const r of declared()) {
-        const cur = await row(r);
+        const { row: cur } = await row(r);
         const seen = await store.call<number | undefined>("seen", { connections: r.grants.map((g) => g.connection) });
         const w = await store.call<{ n: number; oldest: number | null; scanned_to: number }>("waiting", pageArgs(r, cur.acked, undefined, WAITING_SCAN, 0, 0));
         // A routine's own state, as Paperclip has it now (unknown when it can't be read): a paused reader's events wait.
@@ -439,7 +450,7 @@ export function createEvents(o: {
       const r = key ? routineReader(key) : undefined;
       if (!r || r.routine!.agent !== job.agent) throw new EventsError(403, "this run isn't an event routine's");
       await stillAssigned(r, job.agent);
-      const cur = await row(r);
+      const { row: cur } = await row(r);
       if (!g) {
         const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
         if (live?.state === "fired" && live.task !== job.task) throw new EventsError(409, "another run of this routine holds its events");

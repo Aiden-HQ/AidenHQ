@@ -126,6 +126,8 @@ export interface Listed {
   incomplete: boolean;
 }
 
+/** How long the board waits for the kernel's one batch tree read: a little past the kernel's own deadline (kernel/src/cp.ts BATCH_BUDGET_MS). */
+const TREE_TIMEOUT_MS = 270_000;
 /** The closed issues the snapshot keeps: those updated in the last 48 hours (the board's Done window). */
 export const CLOSED_WINDOW_MS = 48 * 3_600_000;
 /** A read reaches the snapshot as it is for this long; then one incremental read (`changedSince`) brings it up to date. */
@@ -159,9 +161,15 @@ export class Paperclip {
   private writes = 0;
 
   private readonly client;
+  private readonly kernelUrl: string;
+  private readonly key: string;
+  private readonly fetchImpl: typeof fetch;
 
   /** `kernelUrl`: the kernel's backplane; `key`: the board's key on it (gateway_board_key). */
   constructor(kernelUrl: string, readonly companyId: string, key: string, fetchImpl: typeof fetch = fetch) {
+    this.kernelUrl = kernelUrl;
+    this.key = key;
+    this.fetchImpl = fetchImpl;
     this.client = paperclipClient({ url: kernelUrl, token: key, lane: "owner", fetcher: fetchImpl, headers: (method): Record<string, string> => { const account = actingAccount.getStore(); return { ...(account && method !== "GET" ? { "x-aidenhq-account": account } : {}), ...(typedWords.getStore() ? { "x-aidenhq-typed": "owner" } : {}) }; } });
   }
 
@@ -170,18 +178,23 @@ export class Paperclip {
     if (method !== "GET") {
       this.writes++;
       if (/\/routine/.test(path)) this.cache.delete("routines");
+      this.forgetTrees();
     }
     if (method === "GET") return this.client.request<T>(method, path, body || undefined);
-    return this.client.request<T>(method, path, body || undefined).finally(() => void this.writes++);
+    return this.client.request<T>(method, path, body || undefined).finally(() => (this.writes++, this.forgetTrees()));
   }
 
   /**
    * `load`, kept for `ttlMs` after it lands; callers that ask while it is on its way share it (several routes and open
    * boards ask for the same lists at once). A failure is never kept.
    */
-  private cached<T>(key: string, ttlMs: number, load: () => Promise<T>): Promise<T> {
+  private cached<T>(key: string, ttlMs: number, load: () => Promise<T>, join?: () => Promise<T>): Promise<T> {
     const hit = this.cache.get(key);
-    if (hit && (!hit.done || Date.now() - hit.at < ttlMs)) return hit.value as Promise<T>;
+    // A read that may be aborted by its caller's browser is shared only from the cache once it landed: a caller that joins it while
+    // it is on its way gets `join`'s own copy, so one disconnect never fails another's tree.
+    if (hit && hit.done && Date.now() - hit.at < ttlMs) return hit.value as Promise<T>;
+    if (hit && !hit.done && !join) return hit.value as Promise<T>;
+    if (hit && !hit.done && join) return join();
     const entry = { at: Date.now(), done: false, value: undefined as unknown as Promise<unknown> };
     entry.value = load().then(
       (v) => ((entry.at = Date.now()), (entry.done = true), v),
@@ -317,14 +330,36 @@ export class Paperclip {
     return (await this.request<Issue[]>("GET", `/api/companies/${this.companyId}/issues?${q}`)).filter((i) => i.parentId === parentId);
   }
 
-  /** The newest comment on a task, for the crew's one-line summaries; cached briefly. Reads the newest few, not the whole thread. */
-  latestComment(id: string): Promise<Comment | undefined> {
-    return this.cached(`latest:${id}`, 10_000, async () => {
-      const list = await this.request<Comment[]>("GET", `/api/issues/${encodeURIComponent(id)}/comments?order=desc&limit=10`);
-      const live = list.filter((c) => !c.deletedAt).sort((x, y) => (y.createdAt ?? "").localeCompare(x.createdAt ?? ""))[0];
-      // A short page that is all deleted rows has nothing older; a full one may: read the whole bound then.
-      return live ?? (list.length === 10 ? (await this.comments(id)).at(-1) : undefined);
+  /**
+   * The sub-tasks of `ids` and of theirs down `depth` levels, and the newest `comments` comments of every task found below
+   * them, in one kernel read (kernel/src/cp.ts: one call for a page, not one per task). `children` has an entry for each task
+   * whose sub-tasks were read; `comments` is oldest first. `signal` (a request's own) aborts the read when the browser leaves:
+   * it rides only the call that starts the read, never one that joins the kept promise (that caller's browser is still there).
+   */
+  tree(ids: string[], depth = 1, comments = 0, signal?: AbortSignal): Promise<{ children: Map<string, Issue[]>; comments: Map<string, Comment[]>; truncated: boolean }> {
+    // Kept briefly (the task drawer polls) and dropped by any write of the board's own, at its start and its end.
+    this.forgetTrees(true);
+    return this.cached(`tree:${ids.join(",")}:${depth}:${comments}`, 5_000, () => this.readTree(ids, depth, comments, signal), () => this.readTree(ids, depth, comments));
+  }
+
+  /** The kept trees go: a write was made or finished (also those past their time, which nothing else removes). */
+  private forgetTrees(expiredOnly = false) {
+    for (const [k, v] of this.cache) if (k.startsWith("tree:") && (!expiredOnly || (v.done && Date.now() - v.at >= 5_000))) this.cache.delete(k);
+  }
+
+  private async readTree(ids: string[], depth: number, comments: number, signal?: AbortSignal): Promise<{ children: Map<string, Issue[]>; comments: Map<string, Comment[]>; truncated: boolean }> {
+    // The kernel walks the whole tree under one deadline (kernel/src/cp.ts BATCH_BUDGET_MS): the board waits a little longer than
+    // that for the one answer, not 60 s for the read, so a supported tree (400 tasks, six lists in flight) still arrives.
+    const timeout = AbortSignal.timeout(TREE_TIMEOUT_MS);
+    const res = await this.fetchImpl(new URL("/v1/cp/tasks", this.kernelUrl), {
+      method: "POST", signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+      headers: { authorization: `Bearer ${this.key}`, "content-type": "application/json" },
+      body: JSON.stringify({ company: this.companyId, ids, depth, comments }),
     });
+    const text = await res.text();
+    if (!res.ok) throw new PaperclipError(`kernel POST /v1/cp/tasks → ${res.status}: ${text.slice(0, 200)}`, res.status);
+    const out = JSON.parse(text) as { children: Record<string, Issue[]>; comments: Record<string, Comment[]>; truncated: boolean };
+    return { children: new Map(Object.entries(out.children)), comments: new Map(Object.entries(out.comments)), truncated: out.truncated };
   }
 
   /** Tasks with a label (chats): open ones, or the newest finished ones. */

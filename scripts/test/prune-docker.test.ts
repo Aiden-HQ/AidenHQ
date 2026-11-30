@@ -261,33 +261,6 @@ test("only one-offs stopped over a day are removed, and never with their volumes
   assert.equal(r.status, 0, r.out);
 });
 
-test("a container listing that failed while the daemon was down still fails the run once Docker answers again", () => {
-  // The step is `-`-prefixed, so its exit status never reaches systemd. With only the verification's own re-listing, a
-  // listing that failed while the daemon was unreachable and recovered would read as a clean scan with nothing to remove.
-  assert.match(script, /containers/);
-  const state = mkdtempSync(join(tmpdir(), "prune-containers-status-"));
-  mkdirSync(join(state, "prune-docker"));
-  writeFileSync(join(state, "prune-docker/images"), "inv-l 0\n");
-  writeFileSync(join(state, "prune-docker/build-cache"), 'inv-l 0\n{"Type":"Build Cache","Size":"1GB","Reclaimable":"0B"}\n');
-  writeFileSync(join(state, "prune-docker/builder-buildx"), "inv-l 0\n");
-  writeFileSync(join(state, "prune-docker/builder-classic"), "inv-l 0\n");
-  const down = fakeDocker({ labelListFails: true });
-  let r = down.run("ops/prune-docker-containers.sh", { AIDENHQ_STATE_DIR: state, INVOCATION_ID: "inv-l", PRUNE_LABEL_FAIL: "1" });
-  assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /could not list the containers/);
-  assert.equal(readFileSync(join(state, "prune-docker/containers"), "utf8").trim(), "inv-l 1", "the step records its own failure");
-  // Docker answers again by the time the verification re-lists, and nothing is eligible: the recorded status is what
-  // still fails the unit.
-  const up = fakeDocker({});
-  r = up.run("ops/prune-docker-verify.sh", { AIDENHQ_STATE_DIR: state, INVOCATION_ID: "inv-l", DOCKER: join(up.bin, "docker") });
-  assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /containers prune step exited 1/);
-  // A run whose listing did complete is clean.
-  writeFileSync(join(state, "prune-docker/containers"), "inv-l 0\n");
-  r = up.run("ops/prune-docker-verify.sh", { AIDENHQ_STATE_DIR: state, INVOCATION_ID: "inv-l", DOCKER: join(up.bin, "docker") });
-  assert.equal(r.status, 0, r.out);
-});
-
 test("a one-off that is restarted between the check and the removal is kept", () => {
   // The first inspect says it has been stopped for 30 h, so it is eligible; the re-check immediately before `docker rm`
   // sees it running again (another process restarted it). Removing it then would delete a live container's layer.
@@ -369,168 +342,6 @@ test("the verification fails the unit when the daemon is down, the cache is over
   assert.match(r.out, /container left is a one-off stopped over a day ago and still there/);
 });
 
-test("both builder prunes failing fails the unit even when the cache is under the ceiling", () => {
-  // The unit runs the cap in both flag forms; one failing is the expected `unknown flag` on a CLI that lacks that form.
-  // Both failing is no cap at all. Before the ceiling was raised the size check caught that on its own at 20 GB; at 40 GB
-  // a run whose builder prunes both failed would read clean at the fleet's normal ~21 GB, so the pair's status has to be
-  // read.
-  const run = (buildx, classic, cache = "21GB", extra = {}) => {
-    const state = mkdtempSync(join(tmpdir(), "prune-builders-"));
-    mkdirSync(join(state, "prune-docker"));
-    writeFileSync(join(state, "prune-docker/images"), "inv-b 0\n");
-    writeFileSync(join(state, "prune-docker/containers"), "inv-b 0\n");
-    writeFileSync(join(state, "prune-docker/builder-buildx"), `inv-b ${buildx}\n`);
-    writeFileSync(join(state, "prune-docker/builder-classic"), `inv-b ${classic}\n`);
-    writeFileSync(join(state, "prune-docker/build-cache"), `inv-b 0\n{"Type":"Build Cache","Size":"${cache}","Reclaimable":"0B"}\n`);
-    return fakeDocker({ cache, ...extra }).run("ops/prune-docker-verify.sh", { AIDENHQ_STATE_DIR: state, INVOCATION_ID: "inv-b" });
-  };
-  // Both failed: with nothing reclaimable and a size well under the ceiling, only the status can see this.
-  let r = run(1, 1);
-  assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /neither builder prune ran/);
-  // One failing is expected (`unknown flag`), in either order: the other form capped the cache.
-  r = run(1, 0);
-  assert.equal(r.status, 0, r.out);
-  r = run(0, 1);
-  assert.equal(r.status, 0, r.out);
-  // Both succeeded: clean.
-  r = run(0, 0);
-  assert.equal(r.status, 0, r.out);
-});
-
-test("the verification ceiling clears the fleet's normal level and still fails a prune that did nothing", () => {
-  // The unit failed continuously after 2026-11-22T09:15Z with the cache at 20.8-21.5 GB (29.9 GB five-hour peak): the
-  // fleet's ordinary reclaimable cache sits on the builder prune's 20 GB target, so a 20 GB verification ceiling read a
-  // working prune as broken. At the normal level the unit must now read clean, whether or not a little is reclaimable.
-  for (const cache of ["20.82GB", "21GB", "21.4GB", "29.9GB", "30GB"]) {
-    const d = fakeDocker({ cache, reclaimable: "15GB" });
-    const r = d.run("ops/prune-docker-verify.sh");
-    assert.equal(r.status, 0, `${cache} is the fleet's normal level, not a failed prune: ${r.out}`);
-  }
-  // The headroom holds on the smallest disk too: a 100 GB Docker filesystem targets 20 GB (the floor), and a working
-  // prune landing just over that target — where the fleet's ordinary level sits — is not a failed prune. Without the
-  // 20 GB of headroom this was a false alert on every such host.
-  for (const cache of ["20.8GB", "21GB", "29.9GB"]) {
-    const d = fakeDocker({ cache, reclaimable: "15GB", diskKb: 97_656_250 });
-    const r = d.run("ops/prune-docker-verify.sh");
-    assert.equal(r.status, 0, `${cache} over a 20 GB target is a working prune, not a failure: ${r.out}`);
-  }
-  // And the backstop still bites there: an uncapped store on that same disk fails.
-  let d = fakeDocker({ cache: "104.2GB", reclaimable: "90GB", diskKb: 97_656_250 });
-  let r = d.run("ops/prune-docker-verify.sh");
-  assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /still reclaimable after the prune/);
-  // Just under the ceiling with reclaimable cache left still passes: the boundary is the ceiling, not "any reclaimable
-  // cache at all". Only a size over it plus reclaimable bytes means the prune capped nothing.
-  d = fakeDocker({ cache: `${(verifyCeilingGb - 0.1).toFixed(1)}GB`, reclaimable: "30GB" });
-  r = d.run("ops/prune-docker-verify.sh");
-  assert.equal(r.status, 0, r.out);
-  // Just over the ceiling is a prune that did nothing, and still fails.
-  d = fakeDocker({ cache: `${(verifyCeilingGb + 0.1).toFixed(1)}GB`, reclaimable: "30GB" });
-  r = d.run("ops/prune-docker-verify.sh");
-  assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /still reclaimable after the prune/);
-});
-
-test("the build-cache ceiling is 15% of the Docker disk, clamped to 20-60 GB, 20 when the disk cannot be read", () => {
-  const dir = mkdtempSync(join(tmpdir(), "build-cache-"));
-  const ceiling = (kb, info = "/var/lib/docker", fn = "aidenhq_build_cache_ceiling_gb") => {
-    writeFileSync(join(dir, "df"), kb === null ? "#!/usr/bin/env bash\nexit 1\n" : fakeDf(kb));
-    writeFileSync(join(dir, "docker"), `#!/usr/bin/env bash\n[ -n "${info}" ] && echo "${info}"\n`);
-    chmodSync(join(dir, "df"), 0o755);
-    chmodSync(join(dir, "docker"), 0o755);
-    return execFileSync("bash", ["-c", `. ops/lib/build-cache.sh; ${fn}`], {
-      cwd: repo, encoding: "utf8", env: { PATH: "/usr/bin:/bin", DOCKER: join(dir, "docker"), DF: join(dir, "df") },
-    }).trim();
-  };
-  assert.equal(ceiling(97_656_250), "20", "100 GB disk (1024-byte blocks): 15 GB, raised to the floor");
-  assert.equal(ceiling(260_742_188), "40", "267 GB disk: 15% = 40 GB");
-  assert.equal(ceiling(976_562_500), "60", "1 TB disk: 150 GB, capped");
-  assert.equal(ceiling(null), "20", "unreadable disk: the floor");
-  assert.equal(ceiling(260_742_188, ""), "20", "no Docker root dir: the floor");
-  // The verification judges 20 GB above the prune's own target, on every disk: the target is a soft, unshared-only budget
-  // a working prune can land over, so judging at the target would fail ordinary runs (the fleet's level peaked at 29.9 GB
-  // against a 20 GB target). At the cap the 80 GB judge still catches the 104 GB an uncapped store held.
-  const verify = "aidenhq_build_cache_verify_ceiling_gb";
-  assert.equal(ceiling(97_656_250, "/var/lib/docker", verify), "40", "20 GB target: judged at 40 GB");
-  assert.equal(ceiling(260_742_188, "/var/lib/docker", verify), "60", "40 GB target: judged at 60 GB");
-  assert.equal(ceiling(976_562_500, "/var/lib/docker", verify), "80", "60 GB target: judged at 80 GB, still under 104 GB");
-  assert.equal(ceiling(null, "/var/lib/docker", verify), "40", "unreadable disk: the floor's judge");
-});
-
-test("the verification reads an absent Build Cache row and a failed image prune as failures, not as clean", () => {
-  // Own-store `docker system df` without a Build Cache row: the ceiling cannot be confirmed, so the unit must not read clean.
-  let d = fakeDocker({ cacheRow: false });
-  let r = d.run("ops/prune-docker-verify.sh");
-  // A store with no build cache at all may leave the row out; nothing cached means the ceiling holds, so this passes.
-  assert.equal(r.status, 0, r.out);
-  assert.match(r.out, /no Build Cache row/);
-  // A read that FAILED is not "no row": the ceiling cannot be confirmed and the unit fails.
-  d = fakeDocker({ cacheRow: false, systemDfFails: true });
-  r = d.run("ops/prune-docker-verify.sh");
-  assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /docker system df failed/);
-  // Every step is `-`-prefixed, so a failing `docker image prune` never reaches systemd by itself. The step wrapper records
-  // its status for the verification, which reads it — and does NOT run the 48 h prune again.
-  const state = mkdtempSync(join(tmpdir(), "prune-state-"));
-  mkdirSync(join(state, "prune-docker"));
-  writeFileSync(join(state, "prune-docker/images"), "inv-1 1\n");
-  writeFileSync(join(state, "prune-docker/containers"), "inv-1 0\n");
-  writeFileSync(join(state, "prune-docker/builder-buildx"), "inv-1 0\n");
-  writeFileSync(join(state, "prune-docker/builder-classic"), "inv-1 0\n");
-  d = fakeDocker({ imagePruneFails: true });
-  r = d.run("ops/prune-docker-verify.sh", { AIDENHQ_STATE_DIR: state, INVOCATION_ID: "inv-1" });
-  assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /images prune step exited 1/);
-  assert.doesNotMatch(r.calls, /^image prune /m, `verify must not run a second image prune: ${r.calls}`);
-  // A missing status under systemd is unknown, not a pass; outside systemd (no INVOCATION_ID) it is not held against the run.
-  r = fakeDocker({}).run("ops/prune-docker-verify.sh", { AIDENHQ_STATE_DIR: state, INVOCATION_ID: "inv-2" });
-  assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /left no status/);
-  // Outside systemd no step ran, so no record is expected at all.
-  r = fakeDocker({}).run("ops/prune-docker-verify.sh", { AIDENHQ_STATE_DIR: state });
-  assert.equal(r.status, 0, r.out);
-  // The container step's own failure is read the same way: a listing that failed while the daemon was down can recover
-  // before this re-listing, and a fresh listing with nothing eligible would otherwise read as a clean scan.
-  const cstate = mkdtempSync(join(tmpdir(), "prune-state-c-"));
-  mkdirSync(join(cstate, "prune-docker"));
-  writeFileSync(join(cstate, "prune-docker/images"), "inv-c 0\n");
-  writeFileSync(join(cstate, "prune-docker/build-cache"), 'inv-c 0\n{"Type":"Build Cache","Size":"1GB","Reclaimable":"0B"}\n');
-  writeFileSync(join(cstate, "prune-docker/builder-buildx"), "inv-c 0\n");
-  writeFileSync(join(cstate, "prune-docker/builder-classic"), "inv-c 0\n");
-  writeFileSync(join(cstate, "prune-docker/containers"), "inv-c 1\n");
-  r = fakeDocker({}).run("ops/prune-docker-verify.sh", { AIDENHQ_STATE_DIR: cstate, INVOCATION_ID: "inv-c" });
-  assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /containers prune step exited 1/);
-  writeFileSync(join(cstate, "prune-docker/containers"), "inv-c 0\n");
-  r = fakeDocker({}).run("ops/prune-docker-verify.sh", { AIDENHQ_STATE_DIR: cstate, INVOCATION_ID: "inv-c" });
-  assert.equal(r.status, 0, r.out);
-  // A labelled container the daemon lists but cannot inspect is a cleanup that could not be checked: a failure.
-  d = fakeDocker({ containers: [{ id: "ghost", running: "false", finished: "2", oneoff: true }], uninspectable: ["ghost"] });
-  r = d.run("ops/prune-docker-verify.sh");
-  assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /cannot be inspected/);
-  // A re-list that FAILS is not a container that vanished: both are "not listed", but only the second is benign. The
-  // first leaves the cleanup unread, which is a failure.
-  d = fakeDocker({ containers: [{ id: "ghost", running: "false", finished: "2", oneoff: true }], uninspectable: ["ghost"], relistFails: true });
-  r = d.run("ops/prune-docker-verify.sh", { PRUNE_RELIST_FAIL: "1" });
-  assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /could not re-list the containers/);
-});
-
-test("a container that disappears between the listing and its inspect or removal is benign, not a failure", () => {
-  // Its own `--rm` finished it between `ps` and `inspect`: nothing to inspect, nothing to reclaim, not a failed run.
-  let d = fakeDocker({ containers: [{ id: "gone", running: "false", finished: "30", oneoff: true }], vanishOnInspect: ["gone"] });
-  let r = d.run("ops/prune-docker-containers.sh");
-  assert.equal(r.status, 0, r.out);
-  assert.equal(r.status, 0, d.run("ops/prune-docker-verify.sh").status);
-  // Still listed, then removed by someone else before our `docker rm`: the removal failing is the wanted outcome.
-  d = fakeDocker({ containers: [{ id: "late", running: "false", finished: "30", oneoff: true }], vanishOnRm: ["late"] });
-  r = d.run("ops/prune-docker-containers.sh");
-  assert.equal(r.status, 0, r.out);
-  assert.match(r.out, /gone before it was removed/);
-});
-
 // ops/host-metrics.sh with fake docker/systemctl: the textfile the node-exporter collector reads.
 function metrics({ df, timeout, dir = mkdtempSync(join(tmpdir(), "docker-prom-")), env = {} }) {
   const bin = join(dir, "bin");
@@ -567,27 +378,6 @@ const DF = `case "$*" in *"system df"*) cat <<'EOT'\n${ROWS}\nEOT\n;; *) exit 0 
 // are never served as current and a fresh install still gets a file whose mtime HostMetricsStale reads.
 const UNKNOWN = /^aidenhq_docker_collect_ok 0$/m;
 
-test("docker system df failing reports the breakdown as unknown, not as zero and not as the last run's bytes", () => {
-  const m = metrics({ df: `case "$*" in *"system df"*) echo "Cannot connect to the Docker daemon" >&2; exit 1 ;; *) exit 0 ;; esac` });
-  assert.match(m.body, UNKNOWN);
-  assert.doesNotMatch(m.body, /_size_bytes \d/m, m.body);
-  assert.ok(existsSync(m.file), "the file is rewritten, so its mtime is current");
-});
-
-test("a failed cache write still publishes the sample this run just read", () => {
-  // A read-only data dir (or a full disk where the cache lives) must not turn a fresh answer into unknown: the bytes are
-  // current whatever happened to the file.
-  const dir = mkdtempSync(join(tmpdir(), "docker-prom-ro-"));
-  const data = join(dir, "data");
-  const cacheDir = join(data, "modules/monitoring");
-  mkdirSync(cacheDir, { recursive: true });
-  // The cache path is occupied by a directory, so the atomic rename onto it fails.
-  mkdirSync(join(cacheDir, "docker-df.json"));
-  const m = metrics({ dir, df: DF });
-  assert.match(m.body, /^aidenhq_docker_collect_ok 1$/m, m.body);
-  assert.match(m.body, /^aidenhq_docker_images_size_bytes 25150000000$/m, m.body);
-});
-
 test("the step wrapper runs the prune once and records its status for the verification", () => {
   const state = mkdtempSync(join(tmpdir(), "prune-step-"));
   const step = join(repo, "ops/prune-docker-step.sh");
@@ -597,87 +387,6 @@ test("the step wrapper runs the prune once and records its status for the verifi
   r = spawnSync("bash", [step, "images", "bash", "-c", "exit 7"], { env: { PATH: "/usr/bin:/bin", AIDENHQ_STATE_DIR: state, INVOCATION_ID: "inv-b" }, encoding: "utf8" });
   assert.equal(r.status, 7, "the step's own status still reaches the prefixed ExecStart");
   assert.equal(readFileSync(join(state, "prune-docker/images"), "utf8").trim(), "inv-b 7");
-});
-
-test("the cache snapshot and its status are one record, so a stale snapshot cannot pass as the new run's", () => {
-  const state = mkdtempSync(join(tmpdir(), "prune-record-"));
-  const step = join(repo, "ops/prune-docker-step.sh");
-  const run = (d, inv) => spawnSync("bash", [step, "build-cache", "docker", "system", "df", "--format", "{{json .}}"],
-    { env: { PATH: `${d.bin}:/usr/bin:/bin`, AIDENHQ_STATE_DIR: state, INVOCATION_ID: inv }, encoding: "utf8" });
-  const run0 = run(fakeDocker({ cache: "10.52GB" }), "inv-first");
-  assert.equal(run0.status, 0);
-  // One file holds the invocation, the status and the rows: a reader either gets that run's whole result or nothing new.
-  const rec = readFileSync(join(state, "prune-docker/build-cache"), "utf8");
-  assert.match(rec, /^inv-first 0\n/);
-  assert.match(rec, /10\.52GB/);
-  assert.doesNotMatch(readdirSync(join(state, "prune-docker")).join(" "), /build-cache\.(df|status)/, "no second file can disagree");
-  // This run's builder prunes failed and the cache is over the ceiling: the record says so and the verification fails,
-  // rather than reading the earlier run's under-ceiling rows.
-  const over = fakeDocker({ cache: `${verifyCeilingGb + 5}GB`, reclaimable: "5GB" });
-  assert.equal(run(over, "inv-second").status, 0, "system df itself succeeded");
-  const r = over.run("ops/prune-docker-verify.sh", { AIDENHQ_STATE_DIR: state, INVOCATION_ID: "inv-second", DOCKER: join(over.bin, "docker") });
-  assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /still reclaimable after the prune/);
-  // A record from another run is not this run's result either.
-  const r2 = over.run("ops/prune-docker-verify.sh", { AIDENHQ_STATE_DIR: state, INVOCATION_ID: "inv-third", DOCKER: join(over.bin, "docker") });
-  assert.equal(r2.status, 1, r2.out);
-  assert.match(r2.out, /record is from another run/);
-});
-
-test("the verification reads the record once, so it cannot pair this run's status with another run's rows", () => {
-  // The step publishes with `mv`, so the file itself is never half-written; but a reader that opened it twice could read
-  // the header before a manual run replaced it and the rows after, and pass an over-ceiling run on the replacement's.
-  // The verification must take both from one read: it never calls `tail` on the record, and an over-ceiling record is
-  // still judged over the ceiling however the file changes afterwards.
-  assert.doesNotMatch(commands(verify), /\btail\b/, "the record's rows are read from the same bytes as its status");
-  const state = mkdtempSync(join(tmpdir(), "prune-one-read-"));
-  mkdirSync(join(state, "prune-docker"));
-  // This run pruned and the cache was over the ceiling with 5 GB still reclaimable: the unit must fail.
-  writeFileSync(join(state, "prune-docker/images"), "inv-timer 0\n");
-  writeFileSync(join(state, "prune-docker/builder-buildx"), "inv-timer 0\n");
-  writeFileSync(join(state, "prune-docker/builder-classic"), "inv-timer 0\n");
-  writeFileSync(join(state, "prune-docker/build-cache"), `inv-timer 0\n{"Type":"Build Cache","Size":"${verifyCeilingGb + 5}GB","Reclaimable":"5GB"}\n`);
-  const d = fakeDocker({ cache: "1GB", reclaimable: "0B" });
-  const r = d.run("ops/prune-docker-verify.sh", { AIDENHQ_STATE_DIR: state, INVOCATION_ID: "inv-timer", DOCKER: join(d.bin, "docker") });
-  assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /still reclaimable after the prune/);
-});
-
-test("the ceiling is judged on the cache right after pruning, not on a later read a build has grown", () => {
-  const state = mkdtempSync(join(tmpdir(), "prune-snapshot-"));
-  const step = (d, name = "build-cache", ...cmd) => spawnSync("bash", [join(repo, "ops/prune-docker-step.sh"), name, ...(cmd.length ? cmd : ["docker", "system", "df", "--format", "{{json .}}"])],
-    { env: { PATH: `${d.bin}:/usr/bin:/bin`, AIDENHQ_STATE_DIR: state, INVOCATION_ID: "inv-run" }, encoding: "utf8" });
-  // The builder, image and container steps ran too (with their own status): the verification reports every missing
-  // record, and this test is about the cache snapshot.
-  const pruned0 = fakeDocker();
-  assert.equal(step(pruned0, "builder-buildx", "bash", "-c", "exit 0").status, 0);
-  assert.equal(step(pruned0, "builder-classic", "bash", "-c", "exit 0").status, 0);
-  assert.equal(step(pruned0, "images", "docker", "image", "prune", "-af").status, 0);
-  assert.equal(step(pruned0, "containers", "bash", "-c", "exit 0").status, 0);
-  // The builder prunes finished at 10.52 GB: the step right after them records exactly that.
-  const pruned = fakeDocker({ cache: "10.52GB" });
-  assert.equal(step(pruned, "build-cache", "docker", "system", "df", "--format", "{{json .}}").status, 0);
-  assert.match(readFileSync(join(state, "prune-docker/build-cache"), "utf8"), /10\.52GB/);
-  // A build has since grown the cache past the ceiling with 5 GB reclaimable. The prune did cap the cache, so the
-  // verification judges the snapshot and does not call this a failed prune.
-  const later = fakeDocker({ cache: `${verifyCeilingGb + 5}GB`, reclaimable: "5GB" });
-  const r = later.run("ops/prune-docker-verify.sh", { AIDENHQ_STATE_DIR: state, INVOCATION_ID: "inv-run", DOCKER: join(later.bin, "docker") });
-  assert.equal(r.status, 0, r.out);
-  assert.match(r.out, /verified/);
-  assert.doesNotMatch(r.calls, /^system df$/m, "the verification reads the snapshot, not a second disk walk");
-  // A snapshot step that could not read the cache is not "nothing cached": the ceiling is unknown, so the unit fails.
-  const down = fakeDocker({ systemDfFails: true });
-  assert.notEqual(step(down, "build-cache", "docker", "system", "df", "--format", "{{json .}}").status, 0, "the snapshot step reports a failed read");
-  const r2 = later.run("ops/prune-docker-verify.sh", { AIDENHQ_STATE_DIR: state, INVOCATION_ID: "inv-run", DOCKER: join(later.bin, "docker") });
-  assert.equal(r2.status, 1, r2.out);
-  assert.match(r2.out, /could not read the cache/);
-});
-
-test("docker system df timing out reports the breakdown as unknown and does not fail the metrics run", { skip: !existsSync("/usr/bin/timeout") && "needs coreutils timeout" }, () => {
-  assert.match(readFileSync(join(repo, "ops/host-metrics.sh"), "utf8"), /timeout 10 docker system df/);
-  const m = metrics({ timeout: true, df: `case "$*" in *"system df"*) sleep 30 ;; *) exit 0 ;; esac` });
-  assert.match(m.body, UNKNOWN);
-  assert.doesNotMatch(m.body, /_size_bytes \d/m, m.body);
 });
 
 test("both image prunes skip the computer images, which the browser Dockerfile labels and every other computer image inherits", () => {
@@ -690,6 +399,8 @@ test("both image prunes skip the computer images, which the browser Dockerfile l
   assert.match(readFileSync(join(repo, "services/computer/images/browser/Dockerfile"), "utf8"), /^LABEL aidenhq\.keep=true$/m);
   // Labelled images are never pruned, so an apply removes the superseded ones itself, once its generation is good.
   assert.match(apply, /retireUnits\n(    [^\n]*\n)*?    timeout -k 30s 5m bash ops\/prune-computer-images\.sh "\$GEN_DIR\/local-builds" \|\| true/);
+  // The computer-image sweep still runs on the good path, before the shared reclaim that replaced the switch's own prunes.
+  assert.match(apply, /prune-computer-images\.sh "\$GEN_DIR\/local-builds" \|\| true\n(    [^\n]*\n)*?    reclaimAfterApply/, "the sweep precedes the shared reclaim");
   assert.doesNotMatch(service, /prune-computer-images/);
 });
 

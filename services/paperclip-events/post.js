@@ -43,7 +43,7 @@ const text = (s, max) => String(s).replace(/<!--\s*aidenhq:/gi, "<!-- (quoted) a
 /**
  * The task a delegation asked to be filed under, when Paperclip placed it elsewhere (a grandchild becomes a sibling): the
  * create response's `parentAdjusted.requestedParent`, or the task the write was made from. Recorded in the new task's
- * description as `<!-- aidenhq:requested-parent:<id> -->` (services/shared/requested-parent.ts reads it), because a later read
+ * description as `<!-- aidenhq:requested-parent:<id> -->` (kernel/sdk/src/requested-parent.ts reads it), because a later read
  * carries only the placed `parentId`. The marker's namespace is the one `text` above quotes from agent text, so no agent can
  * forge one.
  */

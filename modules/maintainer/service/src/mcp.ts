@@ -16,7 +16,7 @@ const text = (v: unknown, isError = false, structured = false) => ({ content: [{
 /** The Fleet page: an MCP Apps view (text/html;profile=mcp-app) the module serves as a resource. */
 export interface View { uri: string; html: string }
 
-// A page.html with the shared kit (page-kit.css, page-kit.js: services/shared) inlined at its kit:css and kit:js markers.
+// A page.html with the shared kit (page-kit.css, page-kit.js: kernel/sdk/assets) inlined at its kit:css and kit:js markers.
 export function pageHtml(dir: URL): string {
   const read = (f: string) => readFileSync(new URL(f, dir), "utf8");
   return read("./page.html").replace("/*kit:css*/", () => read("./page-kit.css")).replace("/*kit:js*/", () => read("./page-kit.js"));

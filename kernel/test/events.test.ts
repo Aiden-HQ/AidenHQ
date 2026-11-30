@@ -28,13 +28,14 @@ async function rig(o: { pending?: () => { events: number; bytes: number }; repla
   const issues = new Map<string, string>();
   const runs: { routine: string; key: string }[] = [];
   let answer: (key: string) => Promise<{ status: number; issue?: string }> = async (key) => { issues.set(`task-${key}`, "todo"); return { status: 201, issue: `task-${key}` }; };
+  let routineLookup: (id: string) => Promise<{ status: string; assignee: string } | undefined> = async (id) => ({ status: "active", assignee: id === R2 ? "a2" : "a1" });
   const kdb = new DatabaseSync(":memory:");
   const events = createEvents({
     store, db: kdb, grants: () => grants, subscriptions: () => subs,
     connections: () => ({ slack: { module: "slack", events: { reads: ["slack_read_channel"], reconcile: "http://slack-live:8090/reconcile" } } as never, github: { module: "github", events: { reads: ["github_read"] } } as never }),
     ...(o.replay ? { replay: o.replay } : {}),
-    run: async (routine, key) => { runs.push({ routine, key }); return answer(key); },
-    routine: async (id) => ({ status: "active", assignee: id === R2 ? "a2" : "a1" }),
+    run: async (routineId, key) => { runs.push({ routine: routineId, key }); return answer(key); },
+    routine: (id) => routineLookup(id),
     issue: async (id) => (issues.has(id) ? { status: issues.get(id)! } : undefined),
     summon: { attests: () => true, claim: () => false, claimed: () => {} },
     now: () => t,
@@ -42,7 +43,7 @@ async function rig(o: { pending?: () => { events: number; bytes: number }; repla
   await events.activate();
   const done = async () => { events.close(); await store.close(); rmSync(dir, { recursive: true, force: true }); };
   const post = (module: string, ...list: unknown[]) => events.ingest(module, { events: list });
-  return { events, store, kdb, grants, subs, issues, runs, post, done, tick: (ms: number) => void (t += ms), answer: (f: typeof answer) => void (answer = f) };
+  return { events, store, kdb, grants, subs, issues, runs, post, done, tick: (ms: number) => void (t += ms), answer: (f: typeof answer) => void (answer = f), routine: (f: typeof routineLookup) => void (routineLookup = f) };
 }
 const status = async (f: () => unknown) => { try { await f(); } catch (e) { assert.ok(e instanceof EventsError, String(e)); return e.status; } return 200; };
 
@@ -114,6 +115,83 @@ test("a sparse reader's watermark passes non-matches", async () => {
   } finally { await r.done(); }
 });
 
+test("a selector change resets the reader over a stale cursor: no retained events, a gap, and the reset cursor", async () => {
+  const r = await rig();
+  try {
+    await r.post("slack", ev("e1"), ev("e2"), ev("e3"));
+    const first = await r.events.log("watcher", "slack");
+    assert.deepEqual([first.events, first.next], [[], 0], "a new reader starts at the live tail");
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", contains: ["hello"] };
+    const reset = await r.events.log("watcher", "slack", first.next);
+    assert.deepEqual([reset.events, reset.gap, reset.next], [[], true, 3], "the reset wins over the stale cursor");
+    const cur = await r.store.call<{ acked: number }>("reader.get", { reader: "module:watcher:slack" });
+    assert.equal(cur.acked, reset.next, "the reset cursor is kept, not overwritten by the stale after");
+    // The next call sends the reset cursor, so it reads live events normally.
+    await r.post("slack", ev("e4"));
+    const live = await r.events.log("watcher", "slack", reset.next);
+    assert.deepEqual([live.events.map((e) => e.id), live.gap, live.next], [["e4"], false, 4]);
+  } finally { await r.done(); }
+});
+
+test("a reset by sync() before the module polls, or a retried lost reset, still keeps the stale cursor out", async () => {
+  const r = await rig();
+  try {
+    await r.post("slack", ev("e1"), ev("e2"), ev("e3"));
+    const first = await r.events.log("watcher", "slack");
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", contains: ["hello"] };
+    // The kernel restarts or the config syncs before the module polls: the reset is the row's, not log()'s.
+    await r.events.sync();
+    const held = await r.events.log("watcher", "slack", first.next);
+    assert.deepEqual([held.events, held.gap, held.next], [[], true, 3], "the sync's reset survives the module's stale cursor");
+    // The reset answer is lost and the module retries the same stale cursor: no reset this call, but the row's fence still holds.
+    const retried = await r.events.log("watcher", "slack", first.next);
+    assert.deepEqual([retried.events, retried.gap, retried.next], [[], true, 3], "a retried stale cursor still gets the gap, not retained events");
+    const cur = await r.store.call<{ acked: number }>("reader.get", { reader: "module:watcher:slack" });
+    assert.equal(cur.acked, 3, "the reset cursor is kept");
+    // The gap note clears after its day, while the reset rows are still retained: the cursor is the fence, not the note.
+    await r.store.call("reader.put", { reader: "module:watcher:slack", set: { gap_at: null, gap_why: null } });
+    const unmarked = await r.events.log("watcher", "slack", first.next);
+    assert.deepEqual([unmarked.events, unmarked.gap, unmarked.next], [[], true, 3], "the stale cursor is fenced after the gap note clears");
+    // The module takes the reset cursor: it reads live events and the fence is gone.
+    await r.post("slack", ev("e4"));
+    const live = await r.events.log("watcher", "slack", 3);
+    assert.deepEqual([live.events.map((e) => e.id), live.gap, live.next], [["e4"], false, 4]);
+    assert.deepEqual([(await r.events.log("watcher", "slack", 4)).events, live.gap], [[], false], "once the reset cursor is acknowledged, reads are normal again");
+  } finally { await r.done(); }
+});
+
+test("a reset cursor still retained fences a stale cursor that is already below the prune boundary", async () => {
+  const r = await rig();
+  try {
+    await r.post("slack", ev("e1"));
+    r.tick(4 * 24 * 3600_000);
+    const first = await r.events.log("watcher", "slack");
+    await r.post("slack", ev("e2"), ev("e3"));
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", contains: ["hello"] };
+    await r.events.sync();
+    await r.store.call("prune");
+    assert.equal((await r.store.call<{ pruned: number }>("tail")).pruned, 1, "e1 is past retention, e2 and e3 are not");
+    const p = await r.events.log("watcher", "slack", first.next);
+    assert.deepEqual([p.events, p.gap, p.next], [[], true, 3], "retention keeps the reset, it does not read e2/e3 under the stale cursor");
+    assert.equal((await r.store.call<{ acked: number }>("reader.get", { reader: "module:watcher:slack" })).acked, 3, "the stale cursor does not rewind the reset");
+  } finally { await r.done(); }
+});
+
+test("an ordinary lost-response retry reads again: only a selector/grants reset fences a cursor", async () => {
+  const r = await rig();
+  try {
+    await r.events.log("watcher", "slack");
+    await r.post("slack", ev("e1"), ev("e2"));
+    const page = await r.events.log("watcher", "slack", 0);
+    assert.deepEqual([page.events.map((e) => e.id), page.gap, page.next], [["e1", "e2"], false, 2]);
+    // The module now acknowledges 2, then asks again from 0 (a replay it asked for): nothing reset, so it reads e1–e2 again rather
+    // than being handed a gap it never had.
+    assert.deepEqual((await r.events.log("watcher", "slack", 2)).next, 2);
+    const retried = await r.events.log("watcher", "slack", 0);
+    assert.deepEqual([retried.events.map((e) => e.id), retried.gap, retried.next], [["e1", "e2"], false, 2]);
+  } finally { await r.done(); }
+});
+
 test("a reader whose grant or scope shrinks stops seeing those items on its next page", async () => {
   const r = await rig();
   try {
@@ -179,6 +257,94 @@ test("the dispatch row is written before Paperclip is called; an ambiguous answe
     await r.events.wake();
     assert.equal(r.runs.length, 2);
     assert.equal(r.runs[0]!.key, r.runs[1]!.key);
+  } finally { await r.done(); }
+});
+
+test("a scheduled run that binds the range while the dispatch awaits its routine keeps it; no run starts", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("y1"));
+    // Hold the live reader's routine lookup (the dispatch's) until the scheduled run has bound the open range to s1; the
+    // scheduled run's own lookup (its still-assigned check) passes.
+    let release!: () => void, entered!: () => void;
+    const held = new Promise<void>((ok) => { release = ok; });
+    const lookupStarted = new Promise<void>((ok) => { entered = ok; });
+    let lookups = 0;
+    r.routine(async (id) => {
+      if (++lookups === 1) { entered(); await held; }
+      return { status: "active", assignee: id === R2 ? "a2" : "a1" };
+    });
+    const waking = r.events.wake();
+    await lookupStarted;
+    const job = { task: "s1", agent: "a1", routine: "slack-triage" };
+    const p = await r.events.range(job) as { events: { id: string }[] };
+    assert.deepEqual(p.events.map((e) => e.id), ["y1"]);
+    release();
+    await waking;
+    assert.equal(r.runs.length, 0);
+    const live = await r.store.call<{ state: string; task: string | null }>("range.live", { reader: "routine:slack-triage" });
+    assert.deepEqual([live.state, live.task], ["fired", "s1"]);
+    assert.deepEqual(await r.events.ack(job, 1), { acked: 1 });
+  } finally { await r.done(); }
+});
+
+test("a claim moves an open or dispatching range to dispatching and never takes a fired, done or skipped one", async () => {
+  const r = await rig();
+  try {
+    const cut = (id: string, state?: string) => r.store.call<{ id: string; state: string }>("range.cut", { id, reader: "routine:slack-triage", from: 1, to: 1, state });
+    const claim = (id: string) => r.store.call<{ state: string } | null>("range.claim", { id });
+    await cut("r1");
+    assert.equal((await claim("r1"))?.state, "dispatching");
+    assert.equal((await claim("r1"))?.state, "dispatching");
+    for (const state of ["fired", "done", "skipped"]) {
+      await r.store.call("range.set", { id: "r1", set: { state } });
+      assert.equal(await claim("r1"), null);
+      assert.equal((await r.store.call<{ state: string }>("range.get", { id: "r1" })).state, state);
+    }
+  } finally { await r.done(); }
+});
+
+test("a scheduled run that binds the range between the dispatch's range read and its write keeps it", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("w1"));
+    // The window the reviewer named: Paperclip's answer is in, the dispatch has read the range, and the scheduled run binds it to s1
+    // right before the dispatch writes it back. The store's final range write is the seam: it binds first, then runs normally.
+    const job = { task: "s1", agent: "a1", routine: "slack-triage" };
+    const call = r.store.call.bind(r.store);
+    let bound: Promise<unknown> | undefined;
+    (r.store as { call: typeof r.store.call }).call = ((op: string, args?: unknown) => {
+      if (!bound && (op === "range.set" || op === "range.settle")) { bound = r.events.range(job); return bound.then(() => call(op, args)); }
+      return call(op, args);
+    }) as typeof r.store.call;
+    await r.events.wake();
+    assert.ok(bound, "the dispatch reached its final range write");
+    const p = await bound as { events: { id: string }[] };
+    assert.deepEqual(p.events.map((e) => e.id), ["w1"]);
+    const live = await r.store.call<{ state: string; task: string | null }>("range.live", { reader: "routine:slack-triage" });
+    assert.deepEqual([live.state, live.task], ["fired", "s1"]);
+    assert.deepEqual(await r.events.ack(job, 1), { acked: 1 });
+  } finally { await r.done(); }
+});
+
+test("a settle moves a dispatching range and never overwrites a fired one", async () => {
+  const r = await rig();
+  try {
+    const cut = (id: string) => r.store.call<{ id: string }>("range.cut", { id, reader: "routine:slack-triage", from: 1, to: 1 });
+    const settle = (id: string, set: Record<string, unknown>) => r.store.call<{ state: string; task: string | null } | null>("range.settle", { id, set });
+    await cut("r1");
+    // Not claimed by the dispatch: the settle leaves an open range alone.
+    const open = await settle("r1", { state: "fired", task: "x" });
+    assert.deepEqual([open!.state, open!.task], ["open", null]);
+    await r.store.call("range.claim", { id: "r1" });
+    // Claimed: the dispatch settles it to `fired`.
+    const set = await settle("r1", { state: "fired", task: "d1" });
+    assert.deepEqual([set!.state, set!.task], ["fired", "d1"]);
+    // A scheduled run's binding is never reopened by a later settle.
+    const again = await settle("r1", { state: "open" });
+    assert.deepEqual([again!.state, again!.task], ["fired", "d1"]);
   } finally { await r.done(); }
 });
 

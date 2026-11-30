@@ -6,10 +6,8 @@ AidenHQ is licensed under the GNU Affero General Public License, version 3 only
 (see LICENSE). Other licensing arrangements are available from the copyright
 holder.
 
-Exception: the app starter (modules/apps-platform/starter/, and its copy in
-services/computer/images/agent-base/app-starter/) and the design system
-(modules/apps-platform/design-system/, and its copy in
-services/computer/images/agent-base/design-system/) are licensed under the MIT
+Exception: the app starter (modules/apps-platform/starter/) and the design system
+(modules/apps-platform/design-system/) are licensed under the MIT
 License (see the LICENSE file in each). Apps built from them carry no AGPL
 obligations.
 

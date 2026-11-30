@@ -26,6 +26,8 @@
 //                              open wait is claimed once (200 ok, 409 stale|taken) before it is posted; a failed post releases it (answers.ts)
 //   GET  /v1/cp/read/<path>    (a channel, or a module with role kernel.cp-read) the control plane's read routes, as the owner;
 //                              with the board's key, the board's reads (cp.ts createBoardCp)
+//   POST /v1/cp/tasks          (the board's key) {company, ids, depth?, comments?}: the sub-tasks of those tasks (and theirs, `depth` levels) and the
+//                              newest comments of each task found, in one read (cp.ts createBoardCp)
 //   ANY  /v1/cp/owner/<path>   (the board's key) the owner's writes the board makes, X-AidenHQ-Account the admin's (cp.ts)
 //   POST /v1/brake/notify      (the owner's router) may an agent message the owner about a task again (brake.ts)
 //   POST /v1/channel/exchange  (a module with role kernel.lane) a fast-lane turn written to its agent's chat task (lane.ts)
@@ -152,7 +154,7 @@ import type { Lane } from "./lane.ts";
 import { INPUT_MAX, type Checks as CheckJobs } from "./checkjobs.ts";
 import type { Answers } from "./answers.ts";
 import { CP_READ_PATHS, isChannel, neutral, type Api, type Channels, type ModulesFile } from "./channels.ts";
-import { requestedParentOf } from "../../services/shared/requested-parent.ts";
+import { requestedParentOf } from "../sdk/src/requested-parent.ts";
 import type { Grant, Identity, Whoami } from "./identity.ts";
 import { TestSessionError, type TestSessions } from "./test-session.ts";
 import type { Jobs } from "./jobs.ts";
@@ -217,6 +219,7 @@ export const ROUTES = [
   { method: "POST", path: "/v1/answers/release", auth: "module|board" },
   { method: "GET", path: "/v1/cp/read/*", auth: "module|board" },
   { method: "ANY", path: "/v1/cp/owner/*", auth: "board" },
+  { method: "POST", path: "/v1/cp/tasks", auth: "board" },
   { method: "POST", path: "/v1/brake/notify", auth: "module" },
   { method: "POST", path: "/v1/notify", auth: "board" },
   { method: "POST", path: "/v1/notify/test", auth: "board" },
@@ -805,6 +808,11 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           if (!boardCp) throw fail(503, "unavailable", "the board's control-plane routes are off");
           return await boardCp(req, res, read ? "read" : "owner", m[0]!, query);
         }
+        case "POST /v1/cp/tasks": {
+          if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
+          if (!boardCp) throw fail(503, "unavailable", "the board's control-plane routes are off");
+          return await boardCp(req, res, "tasks", m[0]!, query);
+        }
         case "POST /v1/connections/:module/ok": {
           if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
           if (!connectionState) throw fail(503, "unavailable", "connection state is off");
@@ -1199,7 +1207,13 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           return send(res, 200, { pending: wakes.pending(w.module!, task, { retry: params.get("retry") ?? undefined, except: params.get("except") ?? "" }) });
         }
         const b = await json(req);
-        if (hit.path === "/v1/wakes/claim") return send(res, 200, { wakes: wakes.claim(w.module!, Math.min(Math.max(Number(b.limit) || 20, 1), 100)) });
+        if (hit.path === "/v1/wakes/claim") {
+          // `?wait=<s>` (up to 25, under the client's 30 s timeout): held until a wake opens or a job ends, so a claim never waits out a poll interval.
+          const waitMs = Math.min(Math.max(Number(new URLSearchParams(q ?? "").get("wait")) || 0, 0), 25) * 1000;
+          const gone = new AbortController();
+          res.on("close", () => gone.abort());
+          return send(res, 200, { wakes: await wakes.claimWait(w.module!, Math.min(Math.max(Number(b.limit) || 20, 1), 100), waitMs, gone.signal) });
+        }
         if (hit.path === "/v1/routines/cancel") {
           const r = await wakes.cancelRoutineRun(w.module!, b).catch((e: { name?: string; status?: number; code?: string; message: string }) => {
             throw e.name === "OutcomeError" ? fail(e.status!, e.code!, e.message) : e;
