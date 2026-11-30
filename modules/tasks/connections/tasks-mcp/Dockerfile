@@ -8,6 +8,15 @@ FROM debian:sid-slim@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05
 # Debian sid, not bookworm: Debian 12 has no fix for pam CVE-2025-6020 or zlib CVE-2026-85091, and Debian 13's node image
 # still carries zlib CVE-2026-85091 (fixed in 13, not yet in the image: image-scan fails it). Node and npm come from the node
 # stage above, as services/computer/images/browser does; this base has no `node` account, so it is re-created.
+# glibc 2.43-8 (uploaded 2026-11-28) fixes CVE-2026-84243 (gettext LANGUAGE path traversal, high), which this base's
+# layer carries at 2.43-7. Naming a package is what upgrades it; libc-gconv-modules-extra follows libc6's exact Depends.
+# The check fails the build on a stale mirror rather than ship 2.43-7.
+RUN apt-get update && apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 \
+ && for p in libc6 libc-bin libc-gconv-modules-extra; do \
+      v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 2.43-8 \
+        || { echo "glibc: $p is ${v:-not installed}, need >= 2.43-8" >&2; exit 1; }; \
+    done \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local /usr/local
 RUN groupadd --gid 1000 node && useradd --uid 1000 --gid node --create-home --shell /bin/bash node
 ENV NODE_ENV=production
