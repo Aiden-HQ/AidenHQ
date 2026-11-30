@@ -1013,8 +1013,8 @@ switchOver() {
   # In tailscale exposure the host's name also carries the module door (8447 → the gate; docs/design/app-doors.md).
   [ "$(cat config/exposure 2>/dev/null)" != tailscale ] || node scripts/host-serve.ts door
   # The root-owned firewall files are installed only by ops/vm/setup.sh (the installer's rerun): an older one has no door flag.
-  # Only public exposure opens 8447 on the public interface, so only there does an older firewall keep it open.
-  if [ "$(cat config/exposure 2>/dev/null)" = public ] && [ -e /etc/systemd/system/aidenhq-public-fw.service ] && [ ! -e /etc/systemd/system/aidenhq-public-fw.path ]; then
+  # Only an installed firewall in public mode opens 8447 (its EXPOSURE, which setup.sh writes; unset is tailscale).
+  if [ -e /etc/systemd/system/aidenhq-public-fw.service ] && [ ! -e /etc/systemd/system/aidenhq-public-fw.path ] && grep -qx 'EXPOSURE=public' /etc/default/aidenhq-public-fw 2>/dev/null; then
     echo "NOTICE: this host's public firewall predates the module-door flag (8447 stays open): rerun the installer (https://get.aidenhq.ai) or 'sudo bash ops/vm/setup.sh' to update it"
   fi
   lap compose # the kernel unit, data moves, then compose: recreates what changed
