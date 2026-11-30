@@ -75,7 +75,8 @@ describe("a reply to an existing chat before a model is connected", () => {
   } as unknown as Paperclip;
   const who = { account: { id: "owner", email: "o@example.com", name: "Sam", role: "admin", owner: true }, session: { id: "s", expiresAt: "" }, ready: true, token: "t" };
   const accounts = { sessionOf: async () => who, modelReady: async () => ({ ready: false, model_state: "none" }) };
-  const app = createApp({ taskStates: fakeStates([]), paperclip: pc, store: new Store(":memory:"), records: fakeRecords([]), log: pino({ level: "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }), accounts: accounts as never });
+  const states = fakeStates([]);
+  const app = createApp({ taskStates: states, paperclip: pc, store: new Store(":memory:"), records: fakeRecords([]), log: pino({ level: "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }), accounts: accounts as never });
   let port = 0;
   beforeAll(async () => {
     await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
@@ -96,5 +97,20 @@ describe("a reply to an existing chat before a model is connected", () => {
     const yes = await post("/api/issues/WOR-11/comments", { body: "hello", brief: true });
     expect(yes.status).toBe(200);
     expect(posted).toEqual(["hello"]);
+  });
+
+  it("refuses a chat's answer from the question form before it is claimed or posted", async () => {
+    const no = await post("/api/issues/WOR-10/answer", { body: "Wait", wait_since: "2026-11-10T10:00:00.000Z" });
+    expect(no.status).toBe(409);
+    expect(((await no.json()) as { error: string }).error.startsWith(MODEL_FIRST)).toBe(true);
+    expect(posted).toEqual(["hello"]);
+    expect(states.claims).toEqual([]);
+  });
+
+  it("still takes an ordinary task's answer with no model", async () => {
+    const yes = await post("/api/issues/WOR-11/answer", { body: "Wait", wait_since: "2026-11-10T10:00:00.000Z" });
+    expect(yes.status).toBe(200);
+    expect(posted).toEqual(["hello", "Wait"]);
+    expect(states.claims).toEqual([`claim ${task.id} 2026-11-10T10:00:00.000Z`]);
   });
 });
