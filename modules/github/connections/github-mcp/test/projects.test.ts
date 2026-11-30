@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { issueLink, Projects, productTarget, upstreamReport } from "../src/projects.js";
+import { carriesFingerprint, issueLink, Projects, productTarget, upstreamReport } from "../src/projects.js";
 import { originIds, ownerTerms } from "../src/scrub.js";
 import { accessFor } from "./fake-access.js";
 
@@ -155,6 +155,16 @@ it("a fingerprint recorded by a comments_on filing dedupes a later report to tha
 });
 
 it("a comment's fingerprint matches whole, not as a prefix of a longer one", async () => {
+  const fp = "product-bug:telegram-typing";
+  // Only the tool's own marker (a whole line) counts: a prose mention of the slug does not claim the key.
+  expect(carriesFingerprint("a closing note names product-bug:example-slug in a sentence", "product-bug:example-slug")).toBe(false);
+  expect(carriesFingerprint("report\n\nproduct-bug:example-slug", "product-bug:example-slug")).toBe(true);
+  expect(carriesFingerprint("report\n\nFingerprint: product-bug:example-slug", "product-bug:example-slug")).toBe(true);
+  expect(carriesFingerprint("  product-bug:example-slug  \n", "product-bug:example-slug")).toBe(true);
+  // A longer slug's marker line is not this fingerprint's.
+  expect(carriesFingerprint(`${fp}-indicator`, fp)).toBe(false);
+  expect(carriesFingerprint(`Fingerprint: ${fp}-indicator`, fp)).toBe(false);
+
   const { p, opened } = repo([{ number: 600, state: "open", comments: [{ id: 1, body: `longer report\n\nproduct-bug:telegram-typing-indicator` }] }]);
   const shorter = { fingerprint: "product-bug:telegram-typing", title: "typing", body: "typing shows early" };
   expect(await p.reportIssue("acme", "product", shorter, "Maintainer")).toEqual({ deduplicated: false, number: 90, state: "open", url: "u90" });
