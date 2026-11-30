@@ -3067,11 +3067,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     boardUrl: (host) => httpsBoard?.origin ?? `http://${host}`,
     redirectUrl: async (signin, host) => {
       const s = (opts.signIns ?? []).find((x) => x.id === signin);
-      if (!s) return undefined;
-      const origin = (await routeOf(s, host)).origin ?? httpsBoard?.origin ?? SIGNIN_LOOPBACK;
-      // A hand-made client is registered with the redirect these steps show: keep it, so Connect asks for exactly that one.
-      if (s.redirect === "preregistered" && !store.meta(`signin_redirect:${s.id}`)) store.setMeta(`signin_redirect:${s.id}`, origin);
-      return `${origin}${s.callback}`;
+      return s && `${(await routeOf(s, host)).origin ?? httpsBoard?.origin ?? SIGNIN_LOOPBACK}${s.callback}`;
     },
   }) : undefined;
   const hiring = createTeammates({
