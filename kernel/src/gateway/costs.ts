@@ -15,7 +15,7 @@ const STEP_MS = 15 * 60_000;
 /** Calls and their rollup are kept 62 days, so the Costs tab can set the last 30 days against the 30 before (and a run page still has its calls). */
 export const CALLS_KEPT_MS = 62 * DAY_MS;
 /** The rollup's shape: a new one is rebuilt from the calls kept, in one transaction, at the first start that runs it. */
-const VERSION = "1";
+const VERSION = "2";
 
 /** The 15-minute UTC bucket of an ISO time (`YYYY-MM-DDTHH:MM`). */
 const BUCKET = (c: string) => `substr(${c}, 1, 14) || CASE WHEN substr(${c}, 15, 2) < '15' THEN '00' WHEN substr(${c}, 15, 2) < '30' THEN '15' WHEN substr(${c}, 15, 2) < '45' THEN '30' ELSE '45' END`;
@@ -23,8 +23,9 @@ const KEY = "t, agent, model, kind, issue, run, real_run, status";
 const SUMS = "calls, priced, usd, input, cached, output, ms_sum, ms_n, first, last";
 // A call's key columns: no agent or task is ''; its run is the real run id when it named one (real_run), else its credential's key.
 const keyOf = (r: string) => `${BUCKET(`${r}at`)}, COALESCE(${r}agent_id, ''), COALESCE(NULLIF(${r}model, ''), 'unknown'), ${r}kind, COALESCE(${r}issue_id, ''), COALESCE(${r}run_id, ${r}run_key), ${r}run_id IS NOT NULL, ${r}status`;
-/** One call's sums. An unsettled call's amount is the gateway's hold, not a bill: no dollars, not priced. */
-const ADD = `INSERT INTO cost_rollup (${KEY}, ${SUMS}) VALUES (${keyOf("NEW.")}, 1, NEW.status != 'unsettled' AND NEW.cost_usd IS NOT NULL,
+/** One call's sums. An unsettled call's amount is the gateway's hold, not a bill: no dollars, not priced. An estimated one (a plan's
+ * reservation-only settlement) is priced at the reservation and counted as an estimate, not an error. */
+const ADD = `INSERT INTO cost_rollup (${KEY}, ${SUMS}) VALUES (${keyOf("NEW.")}, 1, NEW.status NOT IN ('unsettled') AND NEW.cost_usd IS NOT NULL,
     CASE WHEN NEW.status != 'unsettled' THEN NEW.cost_usd END, NEW.input, NEW.cached, NEW.output, COALESCE(NEW.ms, 0), NEW.ms IS NOT NULL, NEW.at, NEW.at)
   ON CONFLICT (${KEY}) DO UPDATE SET calls = calls + 1, priced = priced + excluded.priced, usd = CASE WHEN excluded.usd IS NULL THEN usd ELSE COALESCE(usd, 0) + excluded.usd END,
     input = input + excluded.input, cached = cached + excluded.cached, output = output + excluded.output, ms_sum = ms_sum + excluded.ms_sum, ms_n = ms_n + excluded.ms_n,
@@ -35,8 +36,8 @@ const GROUP = "GROUP BY 1, 2, 3, 4, 5, 6, 7, 8";
 /** Rebuilds bucket `b` from the calls kept (an index range on calls_at), when `cond` holds. */
 const rebuild = (b: string, cond = "1") => `DELETE FROM cost_rollup WHERE t = ${b} AND ${cond};
   INSERT INTO cost_rollup (${KEY}, ${SUMS}) ${SELECT} AND at >= ${b} AND at < strftime('%Y-%m-%dT%H:%M', ${b}, '+15 minutes') AND ${cond} ${GROUP};`;
-/** Failed calls: a status other than ok or a cut-off. */
-const FAILED = "status NOT IN ('ok', 'unsettled', 'interrupted')";
+/** Failed calls: a status other than ok, a cut-off or a reservation-only estimate. */
+const FAILED = "status NOT IN ('ok', 'unsettled', 'interrupted', 'estimated')";
 const REPORTED = "at, run_key, run_id, agent_id, issue_id, kind, model, input, cached, output, cost_usd, ms, status";
 
 /** Makes the rollup and its triggers, and fills it from the ledger, once per VERSION; in one write transaction. */
@@ -97,8 +98,8 @@ export function pruneCalls(db: DatabaseSync, now: number) {
 
 /** A group's figures. errors: calls that failed (a status other than ok or a cut-off); ms: summed over ok calls that timed themselves. */
 const METRICS = `COALESCE(SUM(usd), 0) AS usd, SUM(calls) AS calls, SUM(input) AS input, SUM(cached) AS cached, SUM(output) AS output,
-  SUM(CASE WHEN status NOT IN ('ok', 'unsettled', 'interrupted') THEN calls ELSE 0 END) AS errors,
-  SUM(CASE WHEN status IN ('unsettled', 'interrupted') THEN calls ELSE 0 END) AS interrupted,
+  SUM(CASE WHEN status NOT IN ('ok', 'unsettled', 'interrupted', 'estimated') THEN calls ELSE 0 END) AS errors,
+  SUM(CASE WHEN status IN ('unsettled', 'interrupted', 'estimated') THEN calls ELSE 0 END) AS interrupted,
   SUM(CASE WHEN status = 'ok' THEN ms_sum ELSE 0 END) AS msSum, SUM(CASE WHEN status = 'ok' THEN ms_n ELSE 0 END) AS msN`;
 /** The drill-down's groupings (fixed SQL, never caller text): a and b are the group's columns; '' reads as null. */
 const GROUPS = {

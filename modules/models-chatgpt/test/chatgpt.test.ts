@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAdapter, toCodex } from "../src/adapter.ts";
 import { createSignin } from "../src/signin.ts";
-import { CLIENT_ID, read, write, type TokenSet } from "../src/tokens.ts";
+import { CLIENT_ID, read, tokenSet, write, type TokenSet } from "../src/tokens.ts";
 
 const jwt = (c: Record<string, unknown>) => `h.${Buffer.from(JSON.stringify(c)).toString("base64url")}.s`;
 const access = (name: string, account = "acct-1") => jwt({ name, exp: Math.floor(Date.now() / 1000) + 3600, "https://api.openai.com/auth": { chatgpt_account_id: account, chatgpt_plan_type: "plus" } });
@@ -118,6 +118,20 @@ describe("models-chatgpt adapter (Codex backend)", () => {
     expect(toCodex({ model: "m", input: "hi" })).toMatchObject({ instructions: "You are a helpful assistant.", input: [{ role: "user", content: "hi" }] });
     expect(toCodex({ model: "m", input: [], previous_response_id: "r" })).toHaveProperty("refused");
     expect((await a.invoke("chat/completions" as never, {}, { signal: AbortSignal.timeout(1000), headers: {} })).status).toBe(400);
+  });
+
+  test("a login's generation survives a refresh and changes on a new sign-in", async () => {
+    write(vault, signedIn({ generation: "login-a" }));
+    const a = createAdapter(vault, o);
+    current = access("new"); // the upstream rotated: the held token meets a 401, the adapter refreshes
+    expect(a.credential?.()).toBe("login-a");
+    expect((await a.invoke("responses", { model: "gpt-6-luna", input: "hi" }, { signal: AbortSignal.timeout(10_000), headers: {} })).status).toBe(200);
+    expect(read(vault)?.refresh_token).toBe("r-new");
+    expect(a.credential?.()).toBe("login-a"); // a refresh is the same login
+    // A fresh sign-in (a token set built with no prior) is a new generation, before anything is saved.
+    const fresh = tokenSet({ access_token: access("brand-new"), refresh_token: "r-brand" }, Date.now());
+    expect(fresh?.generation).toBeTruthy();
+    expect(fresh?.generation).not.toBe("login-a");
   });
 
   test("refresh serialised: two calls on a rotated token refresh once", async () => {

@@ -453,12 +453,12 @@ test("gateway: a stream that fails in-band is booked free as stream_error (OpenR
   rig.answers = [(res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: { model: "m", total_cost: 0.0042, native_tokens_prompt: 10_000, native_tokens_completion: 3 } }))];
   await rig.gw.trueUp();
   assert.deepEqual(rig.rows().map((x) => [x.status, x.cost_usd]), [["interrupted", 0.0042]]);
-  // Without a generation id it stays at what is known used, never $0 (the input was sent), still `unsettled` (a hold, not a bill, for the board).
+  // Without a generation id no true-up can settle it: it is `estimated` at what is known used, never $0 and never a hold for good.
   rig.fresh();
   rig.answers = [streamed(sse([{ type: "response.output_text.delta", delta: "Hi" }]))];
   await rig.call();
   [row] = rig.rows();
-  assert.deepEqual([row.status, row.cost_usd > 0.01, row.cost_usd < known], ["unsettled", true, true]);
+  assert.deepEqual([row.status, row.cost_usd > 0.01, row.cost_usd < known], ["estimated", true, true]);
   assert.doesNotMatch(JSON.stringify(rig.logged), /secret provider text/, "provider and model text stay out of the journal");
 });
 
@@ -612,12 +612,18 @@ const planRig = async (t, upstream, { settings = {}, planPrice, ...o } = {}) => 
   const stateFile = join(dir, "provider.json");
   writeFileSync(stateFile, JSON.stringify({ provider: "acme-plan", picks: { "acme-plan": PLAN_PICKS } }));
   const told = [];
-  const gw = createGateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), stateFile, adapters: [planAdapter(upstream.url, { ...o, planPrice })], secret: (n) => ({ gateway_job_secret: "job-secret", gateway_lane_secret: "lane-secret" })[n] ?? "", jobLive: () => true, retryDelaysMs: [0, 0, 0], notifyOwner: (text) => void told.push(text) });
+  const gw = createGateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), stateFile, adapters: [planAdapter(upstream.url, { ...o, planPrice })], secret: (n) => ({ gateway_job_secret: "job-secret", gateway_lane_secret: "lane-secret", gateway_board_key: "gw-board" })[n] ?? "", jobLive: () => true, retryDelaysMs: [0, 0, 0], notifyOwner: (text) => void told.push(text) });
   const front = await serve((req, res) => gw.handle(req, res));
   t.after(() => { upstream.s.close(); front.s.close(); gw.close(); });
   const job = (n) => mintToken("job-secret", { kind: "job", job: `run${n}`, agentId: "ag1", issueId: null, ttlMs: 3600_000 }, Date.now());
   const post = (cred, path = "/api/v1/responses", body = { model: "role:default", stream: true, input: [] }, signal) => fetch(front.url + path, { method: "POST", headers: { authorization: `Bearer ${cred}`, "content-type": "application/json" }, body: JSON.stringify(body), ...(signal ? { signal } : {}) });
   return { gw, front, told, stateFile, job, post };
+};
+/** planRig with the fake's credential generation in play: `generation` is what the adapter reports now, `pauses` what it stamped. */
+const fencedRig = async (t, upstream, { generation = "gen-a", ...o } = {}) => {
+  const held = { now: generation };
+  const rig = await planRig(t, upstream, { ...o, credential: () => held.now });
+  return { ...rig, setGeneration: (g) => void (held.now = g) };
 };
 const completedSse = (model) => `data: ${JSON.stringify({ type: "response.completed", response: { id: "resp-1", model, usage: { input_tokens: 5, output_tokens: 2 } } })}\n\n`;
 
@@ -692,6 +698,77 @@ test("gateway: plan routes refused: a route the plan doesn't serve is 400 unsupp
   assert.equal(refused.status, 402);
   assert.equal((await refused.json()).error.type, "cap_reached");
   assert.equal(hits, 0);
+});
+
+test("gateway: a pause from a superseded login is ignored and a late unpause can't clear the current login's pause", async (t) => {
+  // A quota on generation A pauses as A. The owner reconnects (the adapter reports B): A's pause is not in force, so calls run and
+  // the provider view is ready; a late unpause naming A can't clear B's own pause.
+  let quota = true, hits = 0;
+  const upstream = await serve((req, res) => { hits++; void read(req); if (quota) return json(res, 429, { error: { code: "usage_limit_reached", message: "limit" } }); res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse("plan-m")); });
+  const rig = await fencedRig(t, upstream);
+  assert.equal((await rig.post(rig.job(1))).status, 429);
+  const stateOf = () => JSON.parse(readFileSync(rig.stateFile, "utf8"));
+  assert.equal(stateOf().paused.credential, "gen-a");
+  // The reconnect: a new login (generation B). A's pause is stale, so the view is ready and the next call goes up and answers.
+  rig.setGeneration("gen-b");
+  quota = false;
+  const view = await (await fetch(`${rig.front.url}/api/v1/provider`, { headers: { authorization: `Bearer ${rig.job(2)}` } })).json();
+  assert.equal(view.state, "ready");
+  assert.equal((await rig.post(rig.job(2))).status, 200);
+  assert.equal(hits, 2, "A's stale pause did not refuse B's call");
+  // The current login's own pause (stamped B) is not cleared by a late unpause from A, and is by unpause("B").
+  rig.gw.pause("auth", undefined, "gen-b");
+  assert.equal(stateOf().paused.credential, "gen-b");
+  rig.gw.unpause("gen-a");
+  assert.equal(stateOf().paused.credential, "gen-b");
+  assert.equal((await (await fetch(`${rig.front.url}/api/v1/provider`, { headers: { authorization: `Bearer ${rig.job(3)}` } })).json()).state, "auth");
+  rig.gw.unpause("gen-b");
+  assert.equal(stateOf().paused, undefined);
+});
+
+test("gateway: a reconnect clears a pre-reconnect pause", async (t) => {
+  let quota = true;
+  const upstream = await serve((req, res) => { void read(req); if (quota) return json(res, 429, { error: { code: "usage_limit_reached", message: "limit" } }); res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse("plan-m")); });
+  const rig = await fencedRig(t, upstream);
+  assert.equal((await rig.post(rig.job(1))).status, 429);
+  assert.equal(rig.gw.paused().credential, "gen-a");
+  // The reconnect saves a new login (B): the pause A left is no longer in force, and the model step clears it by its generation.
+  rig.setGeneration("gen-b");
+  assert.equal(rig.gw.paused(), undefined);
+  rig.gw.unpause(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused?.credential);
+  assert.equal(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused, undefined);
+  quota = false;
+  assert.equal((await rig.post(rig.job(2))).status, 200);
+});
+
+test("gateway: a usage-less plan stream with no true-up settles at the reservation as estimated, priced and not an error", async (t) => {
+  // The plan adapter has no trueUp and the stream ends after output without final usage: the row is `estimated` at the
+  // reservation (its input estimate plus the output bound), never a hold left `unsettled` for good.
+  const upstream = await serve((req, res) => { void read(req); res.writeHead(200, { "content-type": "text/event-stream" }); res.end(sse([...opened("resp-x"), { type: "response.output_text.delta", delta: "Hi" }]) + "data: [DONE]\n\n"); });
+  const rig = await planRig(t, upstream);
+  const r = await rig.post(rig.job(1), "/api/v1/responses", { model: "role:default", stream: true, input: "x".repeat(30_000) });
+  assert.equal(r.status, 200);
+  await r.text().catch(() => {});
+  for (let i = 0; i < 200 && rig.gw.inflight() > 0; i++) await new Promise((ok) => setTimeout(ok, 10));
+  const row = { ...rig.gw.db.prepare("SELECT status, cost_usd FROM calls ORDER BY rowid").get() };
+  assert.equal(row.status, "estimated");
+  // Priced at the reservation: the input's estimate (a token per 3 bytes) plus the granted output bound, well over the input alone.
+  const inUsd = Math.ceil(JSON.stringify({ model: "plan-m", stream: true, input: "x".repeat(30_000) }).length / 3) / 1e6;
+  assert.ok(row.cost_usd > inUsd, `${row.cost_usd} > ${inUsd}`);
+  // TrueUp has nothing to read (the adapter has none), so the row stays estimated.
+  await rig.gw.trueUp();
+  assert.equal({ ...rig.gw.db.prepare("SELECT status FROM calls ORDER BY rowid LIMIT 1").get() }.status, "estimated");
+  // The cost report counts it as priced and as an estimate, never as an error ($1/M in and out here; the hold is the body's tokens
+  // plus the whole 4,096-token output bound).
+  const from = new Date(Date.now() - 600_000).toISOString(), to = new Date(Date.now() + 600_000).toISOString();
+  const w = { from, to, order: [from, to] };
+  const res = await fetch(`${rig.front.url}/v1/costs/summary`, { method: "POST", headers: { authorization: "Bearer gw-board" }, body: JSON.stringify(w) });
+  assert.equal(res.status, 200, await res.clone().text());
+  const body = await res.json();
+  const g = body.groups.find((x) => x.calls === 1);
+  assert.equal(g.errors, 0, "estimated is not an error");
+  assert.equal(g.interrupted, 1, "it is reported with the interrupted/estimated figure");
+  assert.ok(g.usd > 0.004, `priced: ${g.usd}`);
 });
 
 test("gateway: interactive slot: with one agent call in flight on {max: 2, interactive: 1}, a second agent call waits while a lane call goes through", async (t) => {

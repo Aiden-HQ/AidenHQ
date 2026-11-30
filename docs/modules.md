@@ -156,7 +156,9 @@ the active provider and whether it bills per call (`metered`) or to the owner's 
 (`default`, `checker`, `advisor`, `chat`) resolves to (`{model, effort?}`), whether an embedding model is reachable, and
 `ready`, `quota` (a plan limit paused model calls) or `auth` (the sign-in expired or was revoked). A model call may name
 `role:<role>` as its model. A paused provider's calls answer 429 `quota` or 403 `auth` at once; a route the provider
-doesn't serve answers 400 `unsupported`.
+doesn't serve answers 400 `unsupported`. A pause is fenced by the login that set it (the provider's `credential()`): one a
+superseded sign-in left is ignored (a reconnect runs again), and a late unpause from that sign-in can't clear the current one's.
+`embeddings` false means the active provider serves none and no other ready one does, so task search is keyword-only.
 
 ## Job views: a refused write and its rule code
 
