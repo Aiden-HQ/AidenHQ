@@ -134,6 +134,9 @@ type Base = { repo: string; base: string; read: (path: string) => Promise<string
 const MAX_TEXT = 1 << 20, MAX_TOTAL = 8 << 20, MAX_FILES = 200;
 /** Entries per git/trees request of a merge commit's tree (each request builds on the last). */
 const TREE_BATCH = 1000;
+/** The most times a signed merge takes in a base that moved while it built its tree, before it refuses (`baseMoved`): each
+ * attempt applies only the base's new delta, so three land a base that moved during any one build. */
+const BASE_MOVES = 3;
 /** How long a repair waits for ship's check job: its recipe's 30-minute limit and a few minutes for a free computer. */
 const REPAIR_WAIT_MS = 40 * 60_000;
 /** The lockfiles a repair may rewrite besides the plan's generated globs (ship's recipe regenerates them). */
@@ -1357,106 +1360,163 @@ export function createService(o: Options) {
    * entry in `want` is the base's own names that object (GitHub holds it, any mode), and any other is uploaded and must be a
    * regular file, with a mode the head or the base already gives it (`unwritable`). Everything before the one branch write only
    * makes objects nothing points at, each checked: the tree git's own, the commit verified with those parents. Right before that
-   * write the authority (`still`) and the base (still at `baseSha`, else `baseMoved`, its new tip, for the caller to say what to do
-   * again) are read once more. The branch then moves bound to the head exactly (updateRefs' beforeOid), so a push in between is
+   * write the authority (`still`) and the base are read once more: when the base moved while the tree was built, its delta is
+   * merged into the tree already made (only the delta's paths uploaded) and the commit and ref write follow on the new tip, up to
+   * BASE_MOVES times; a delta conflicting with the head's own changes, or that many moves, is `baseMoved`, its new tip, for the
+   * caller to say what to do again. The branch then moves bound to the head exactly (updateRefs' beforeOid), so a push in between is
    * GitHub's refusal (ship-head-moved), never overwritten; a lost answer is read back from the branch.
    */
   async function mergeSigned(at: At, m: { head: string; baseSha: string; base: string; want: string; message: string; /** Why the write may not go on (the adoption, the PR read again), asked right before the branch moves. */ still: () => Promise<string | undefined> }): Promise<{ sha: string } | { text: string } | { baseMoved: string }> {
     const raw = rawGit(at.dir);
-    const wantTree = await git(at.dir, ["rev-parse", `${m.want}^{tree}`]);
     const headTree = await git(at.dir, ["rev-parse", `${m.head}^{tree}`]);
     // The paths where `want` isn't the base's, with the base's mode there: only these carry the push's own content.
     const own = new Map<string, string>();
-    const fromBase = NUL(await raw(["diff-tree", "-r", "-z", "--no-renames", m.baseSha, wantTree]));
+    const fromBase = NUL(await raw(["diff-tree", "-r", "-z", "--no-renames", m.baseSha, m.want]));
     for (let i = 0; i + 1 < fromBase.length; i += 2) own.set(fromBase[i + 1]!, fromBase[i]!.replace(/^:/, "").split(" ")[0]!);
-    const recs = NUL(await raw(["diff-tree", "-r", "-z", "--no-renames", headTree, wantTree]));
+    // The push's own tree, split into what GitHub already holds (the base's or the head's own object) and what must be uploaded as a
+    // blob: kept, so a base that moved during the build only re-sends the delta's paths on the next attempt. `base` is the base the
+    // tree is currently the merge of; on a retry it is the tip it moved from.
     type Entry = { path: string; mode: string; type: string; sha?: string | null; content?: string };
     const typeOf = (mode: string) => (mode === "160000" ? "commit" : "blob");
-    // Removals first: a path that turns from a directory into a file is free before the file lands, in any batch.
-    const removals: Entry[] = [], entries: Entry[] = [], uploads: { entry: Entry; sha: string }[] = [];
-    let total = 0, files = 0;
-    for (let i = 0; i + 1 < recs.length; i += 2) {
-      const [om, nm, , sha] = recs[i]!.replace(/^:/, "").split(" ");
-      const path = recs[i + 1]!;
-      if (nm === "000000") { removals.push({ path, mode: om!, type: typeOf(om!), sha: null }); continue; }
-      const entry: Entry = { path, mode: nm!, type: typeOf(nm!) };
-      entries.push(entry);
-      const baseMode = own.get(path);
-      if (baseMode === undefined) { entry.sha = sha!; continue; }
-      const refused = unwritable(path, om!, nm!);
-      if (refused && unwritable(path, baseMode, nm!)) return { text: `${refused} (${at.url}): nothing was pushed.` };
-      if (++files > MAX_FILES) return { text: `ship-scope: more than ${MAX_FILES} changed files in one push (${at.url}): nothing was pushed.` };
-      const bytes = await blobOf(at.dir, sha!);
-      if ((total += bytes.length) > MAX_TOTAL) return { text: `ship-scope: more than ${MAX_TOTAL >> 20} MB of changed files in one push (${at.url}): nothing was pushed.` };
-      // Text goes inline in the tree; bytes that aren't UTF-8 go up as a blob first.
-      const text = bytes.toString("utf8");
-      if (Buffer.from(text, "utf8").equals(bytes)) entry.content = text;
-      else uploads.push({ entry, sha: sha! });
-    }
-    // A refused object write: GitHub not answering is an error asked again, its own refusal the reason; the branch is untouched.
-    const refusal = async (r: { status: number; body: any }, what: string): Promise<{ text: string }> => {
-      const why = String(r.body?.message || `HTTP ${r.status}`);
+    let base = m.baseSha, tree = m.want;
+    const uploaded = new Set<string>();
+    let moves = 0;
+    /**
+     * The tree the base's delta makes of the tree already built (`built`), and the tip it is the merge of: git's own merge of the
+     * new tip into `built` with the old tip as the merge base, so the head's changes and the push's own resolution stay and only
+     * the delta's paths move. The base branch is read again from GitHub into this write's cache: the delta is the newest tip's.
+     * Undefined when that merge conflicts (the delta and the head's own change disagree, which the push doesn't get to resolve),
+     * when a path the delta changed isn't its in the result, or when the base can't be fetched: the caller refuses to move, as
+     * before.
+     */
+    const mergeDelta = async (from: string, built: string): Promise<{ tree: string; to: string } | undefined> => {
+      let to: string;
+      try {
+        const ref = `refs/remote/${createHash("sha256").update(`base:${m.base}`).digest("hex")}`;
+        await git(at.dir, ["fetch", "--quiet", "--no-tags", remote(at.s.slug), `+refs/heads/${m.base}:${ref}`], await token());
+        to = await git(at.dir, ["rev-parse", "--verify", `${ref}^{commit}`]);
+      } catch { return undefined; }
+      if (to === from) return { tree: built, to };
+      const clean = (args: string[]) => git(at.dir, ["merge-tree", "--write-tree", "--no-messages", ...args]).then((t) => t, (e: { code?: number }) => { if (e.code === 1) return ""; throw e; });
+      // Each path a tree (which is `from` plus changes) differs from `from` on, with its entry.
+      const entries = async (tree: string) => {
+        const recs = NUL(await raw(["diff-tree", "-r", "-z", "--no-renames", from, await git(at.dir, ["rev-parse", `${tree}^{tree}`])]));
+        const map = new Map<string, string>();
+        for (let i = 0; i + 1 < recs.length; i += 2) map.set(recs[i + 1]!, recs[i]!.replace(/^:/, "").split(" ").slice(0, 3).join(" "));
+        return map;
+      };
+      const delta = await entries(to);
+      const merged = await clean([`--merge-base=${from}`, built, to]);
+      if (!merged) return undefined;
+      const made = await entries(merged);
+      return [...delta.keys()].every((path) => made.get(path) === delta.get(path)) ? { tree: merged, to } : undefined;
+    };
+    // Each tree built and its commit (made and verified) ahead of the base's read, so a base that moved only re-writes the tree
+    // with the delta's paths (and the commit) and moves the branch, the build done once.
+    for (;;) {
+      const treeNow = await git(at.dir, ["rev-parse", `${tree}^{tree}`]);
+      const recs = NUL(await raw(["diff-tree", "-r", "-z", "--no-renames", headTree, treeNow]));
+      // Removals first: a path that turns from a directory into a file is free before the file lands, in any batch.
+      const removals: Entry[] = [], entries: Entry[] = [], pending: Entry[] = [];
+      let total = 0, files = 0;
+      for (let i = 0; i + 1 < recs.length; i += 2) {
+        const [om, nm, , sha] = recs[i]!.replace(/^:/, "").split(" ");
+        const path = recs[i + 1]!;
+        if (nm === "000000") { removals.push({ path, mode: om!, type: typeOf(om!), sha: null }); continue; }
+        const entry: Entry = { path, mode: nm!, type: typeOf(nm!) };
+        entries.push(entry);
+        const baseMode = own.get(path);
+        if (baseMode === undefined) { entry.sha = sha!; continue; }
+        const refused = unwritable(path, om!, nm!);
+        if (refused && unwritable(path, baseMode, nm!)) return { text: `${refused} (${at.url}): nothing was pushed.` };
+        if (++files > MAX_FILES) return { text: `ship-scope: more than ${MAX_FILES} changed files in one push (${at.url}): nothing was pushed.` };
+        const bytes = await blobOf(at.dir, sha!);
+        if ((total += bytes.length) > MAX_TOTAL) return { text: `ship-scope: more than ${MAX_TOTAL >> 20} MB of changed files in one push (${at.url}): nothing was pushed.` };
+        // Text goes inline in the tree; bytes that aren't UTF-8 go up as a blob first.
+        const text = bytes.toString("utf8");
+        if (Buffer.from(text, "utf8").equals(bytes)) entry.content = text;
+        else if (uploaded.has(sha!)) entry.sha = sha!;
+        else pending.push(entry);
+      }
+      // A refused object write: GitHub not answering is an error asked again, its own refusal the reason; the branch is untouched.
+      const refusal = async (r: { status: number; body: any }, what: string): Promise<{ text: string }> => {
+        const why = String(r.body?.message || `HTTP ${r.status}`);
+        if (workflowRefusal(why)) await needWorkflow();
+        if (unanswered(r.status, why)) throw fail(502, `GitHub didn't answer ${what} on ${at.url}: ${why.slice(0, 200)}`);
+        return { text: refusedPush(at, `GitHub refused ${what}: ${why}`) };
+      };
+      for (const u of pending) {
+        // Sent once per push: a retry after a base move re-sends only the delta's own bytes.
+        const want = u.sha!;
+        const b = await at.actor.rest("POST", `/repos/${at.into}/git/blobs`, { content: (await blobOf(at.dir, want)).toString("base64"), encoding: "base64" });
+        if (b.status >= 300) return refusal(b, `the blob of \`${u.path}\``);
+        if (b.body?.sha !== want) return { text: refusedPush(at, `GitHub's blob of \`${u.path}\` is \`${String(b.body?.sha).slice(0, 12)}\`, not git's \`${want.slice(0, 12)}\``) };
+        u.sha = want;
+        uploaded.add(want);
+      }
+      const all = [...removals, ...entries];
+      let made = headTree;
+      for (let i = 0; i < all.length; i += TREE_BATCH) {
+        const t = await at.actor.rest("POST", `/repos/${at.into}/git/trees`, { base_tree: made, tree: all.slice(i, i + TREE_BATCH) });
+        if (t.status >= 300) return refusal(t, "the merge's tree");
+        made = String(t.body?.sha ?? "");
+      }
+      if (made !== treeNow) return { text: refusedPush(at, `GitHub's tree is \`${made.slice(0, 12)}\`, not git's \`${treeNow.slice(0, 12)}\``) };
+      const c = await at.actor.rest("POST", `/repos/${at.into}/git/commits`, { message: m.message || `Merge branch '${m.base}'`, tree: made, parents: [m.head, base] });
+      if (c.status >= 300) return refusal(c, "the merge commit");
+      const sha = String(c.body?.sha ?? "");
+      const parents = ((c.body?.parents ?? []) as { sha?: unknown }[]).map((p) => String(p?.sha));
+      if (!/^[0-9a-f]{40}$/.test(sha) || c.body?.tree?.sha !== treeNow || parents.length !== 2 || parents[0] !== m.head || parents[1] !== base) return { text: refusedPush(at, `GitHub's commit \`${sha.slice(0, 12)}\` isn't the planned merge of \`${base.slice(0, 12)}\` into \`${m.head.slice(0, 12)}\` with tree \`${treeNow.slice(0, 12)}\``) };
+      if (c.body?.verification?.verified !== true) {
+        const why = String(c.body?.verification?.reason ?? "no verification");
+        // GitHub signs a REST commit only for the App. The owner's own sign-in (the actor chosen when the App isn't installed)
+        // gets an unsigned commit: that is acceptable where the branch doesn't require signatures, and still refused where it does.
+        // The App path keeps the strict check, because nobody else is expected to make its commits unsigned.
+        if (at.actor.kind !== "owner") return { text: refusedPush(at, `GitHub didn't sign the merge commit (${why}), so it isn't written`) };
+        if (await signedOnly(at.s.slug, at.ref)) return { text: refusedPush(at, `GitHub didn't sign the merge commit (${why}), and \`${at.ref}\` requires signed commits, so it isn't written`) };
+      }
+      const repo = await gh("GET", `/repos/${at.into}`);
+      if (repo.status >= 300 || !repo.body?.node_id) throw fail(502, `GitHub GET ${at.into}: ${repo.status}`);
+      // The write's authority and the base it records, read once the commit is ready, right before the one write that moves the branch.
+      const stopped = await m.still();
+      if (stopped) return { text: stopped };
+      const baseNow = await gh("GET", refPath(at.s.slug, m.base));
+      if (baseNow.status >= 300) throw fail(502, `GitHub GET ${m.base}'s tip: ${baseNow.status}`);
+      const tip = String(baseNow.body?.object?.sha ?? "");
+      if (tip !== base) {
+        // The base moved while the tree was built (minutes, for a large merge): its delta merges into the tree already made, its
+        // blobs the only new uploads, and the same commit and ref write follow on the new tip. A delta that conflicts with the
+        // head's own changes, or a fourth read that still finds it moved, refuses as before (the caller says what to do next).
+        const delta = moves < BASE_MOVES ? await mergeDelta(base, tree) : undefined;
+        if (!delta) return { baseMoved: tip };
+        base = delta.to;
+        tree = delta.tree;
+        moves++;
+        continue;
+      }
+      // A lost answer is read back from the branch: at the merge, it landed; still at the head, the error stands; else someone moved it.
+      const settle = async (e: unknown): Promise<{ sha: string } | { text: string }> => {
+        const now = await tipOf(at);
+        if (now === sha) return announced(at, { sha });
+        if (!now || now === m.head) throw e;
+        return { text: refusedPush(at, `GitHub didn't answer moving the branch (${String((e as Error)?.message ?? e).slice(0, 150)}), and it is now at \`${now.slice(0, 12)}\``, now) };
+      };
+      let r: { status: number; body: any };
+      try {
+        r = await at.actor.mutate("UPDATE_REFS", { input: { repositoryId: repo.body.node_id, refUpdates: [{ name: `refs/heads/${at.ref}`, beforeOid: m.head, afterOid: sha }] } });
+      } catch (e) { return settle(e); }
+      const errors = (r.body?.errors ?? []) as { message?: unknown; type?: unknown }[];
+      if (r.status < 300 && !errors.length && r.body?.data?.updateRefs) return announced(at, { sha });
+      const why = String(errors.map((e) => String(e?.message ?? "")).filter(Boolean).join("; ") || r.body?.message || `HTTP ${r.status}`);
       if (workflowRefusal(why)) await needWorkflow();
-      if (unanswered(r.status, why)) throw fail(502, `GitHub didn't answer ${what} on ${at.url}: ${why.slice(0, 200)}`);
-      return { text: refusedPush(at, `GitHub refused ${what}: ${why}`) };
-    };
-    for (const u of uploads) {
-      const b = await at.actor.rest("POST", `/repos/${at.into}/git/blobs`, { content: (await blobOf(at.dir, u.sha)).toString("base64"), encoding: "base64" });
-      if (b.status >= 300) return refusal(b, `the blob of \`${u.entry.path}\``);
-      if (b.body?.sha !== u.sha) return { text: refusedPush(at, `GitHub's blob of \`${u.entry.path}\` is \`${String(b.body?.sha).slice(0, 12)}\`, not git's \`${u.sha.slice(0, 12)}\``) };
-      u.entry.sha = u.sha;
+      if (unanswered(r.status, why) || errors.some((e) => e?.type === "RATE_LIMITED") || (!errors.length && r.status < 300)) return settle(fail(502, `GitHub didn't answer moving ${at.url}'s branch: ${why.slice(0, 200)}`));
+      // A ref update GitHub refused: a push in between (the branch isn't at the head), else its own reason (a rule).
+      const now = await tipOf(at);
+      if (now === sha) return announced(at, { sha });
+      if (now && now !== m.head) return { text: `ship-head-moved: ${at.url} moved while writing (it is at \`${now.slice(0, 12)}\`, not \`${m.head.slice(0, 12)}\`): nothing was pushed; read it again.` };
+      if (!now) throw fail(502, `GitHub refused moving ${at.url}'s branch and its head couldn't be read: ${why.slice(0, 200)}`);
+      return { text: refusedPush(at, `GitHub refused moving the branch to the merge: ${why}`) };
     }
-    const all = [...removals, ...entries];
-    let tree = headTree;
-    for (let i = 0; i < all.length; i += TREE_BATCH) {
-      const t = await at.actor.rest("POST", `/repos/${at.into}/git/trees`, { base_tree: tree, tree: all.slice(i, i + TREE_BATCH) });
-      if (t.status >= 300) return refusal(t, "the merge's tree");
-      tree = String(t.body?.sha ?? "");
-    }
-    if (tree !== wantTree) return { text: refusedPush(at, `GitHub's tree is \`${tree.slice(0, 12)}\`, not git's \`${wantTree.slice(0, 12)}\``) };
-    const c = await at.actor.rest("POST", `/repos/${at.into}/git/commits`, { message: m.message || `Merge branch '${m.base}'`, tree, parents: [m.head, m.baseSha] });
-    if (c.status >= 300) return refusal(c, "the merge commit");
-    const sha = String(c.body?.sha ?? "");
-    const parents = ((c.body?.parents ?? []) as { sha?: unknown }[]).map((p) => String(p?.sha));
-    if (!/^[0-9a-f]{40}$/.test(sha) || c.body?.tree?.sha !== wantTree || parents.length !== 2 || parents[0] !== m.head || parents[1] !== m.baseSha) return { text: refusedPush(at, `GitHub's commit \`${sha.slice(0, 12)}\` isn't the planned merge of \`${m.baseSha.slice(0, 12)}\` into \`${m.head.slice(0, 12)}\` with tree \`${wantTree.slice(0, 12)}\``) };
-    if (c.body?.verification?.verified !== true) {
-      const why = String(c.body?.verification?.reason ?? "no verification");
-      // GitHub signs a REST commit only for the App. The owner's own sign-in (the actor chosen when the App isn't installed)
-      // gets an unsigned commit: that is acceptable where the branch doesn't require signatures, and still refused where it does.
-      // The App path keeps the strict check, because nobody else is expected to make its commits unsigned.
-      if (at.actor.kind !== "owner") return { text: refusedPush(at, `GitHub didn't sign the merge commit (${why}), so it isn't written`) };
-      if (await signedOnly(at.s.slug, at.ref)) return { text: refusedPush(at, `GitHub didn't sign the merge commit (${why}), and \`${at.ref}\` requires signed commits, so it isn't written`) };
-    }
-    const repo = await gh("GET", `/repos/${at.into}`);
-    if (repo.status >= 300 || !repo.body?.node_id) throw fail(502, `GitHub GET ${at.into}: ${repo.status}`);
-    // The write's authority and the base it records, read once the commit is ready, right before the one write that moves the branch.
-    const stopped = await m.still();
-    if (stopped) return { text: stopped };
-    const baseNow = await gh("GET", refPath(at.s.slug, m.base));
-    if (baseNow.status >= 300) throw fail(502, `GitHub GET ${m.base}'s tip: ${baseNow.status}`);
-    if (baseNow.body?.object?.sha !== m.baseSha) return { baseMoved: String(baseNow.body?.object?.sha ?? "") };
-    // A lost answer is read back from the branch: at the merge, it landed; still at the head, the error stands; else someone moved it.
-    const settle = async (e: unknown): Promise<{ sha: string } | { text: string }> => {
-      const tip = await tipOf(at);
-      if (tip === sha) return announced(at, { sha });
-      if (!tip || tip === m.head) throw e;
-      return { text: refusedPush(at, `GitHub didn't answer moving the branch (${String((e as Error)?.message ?? e).slice(0, 150)}), and it is now at \`${tip.slice(0, 12)}\``, tip) };
-    };
-    let r: { status: number; body: any };
-    try {
-      r = await at.actor.mutate("UPDATE_REFS", { input: { repositoryId: repo.body.node_id, refUpdates: [{ name: `refs/heads/${at.ref}`, beforeOid: m.head, afterOid: sha }] } });
-    } catch (e) { return settle(e); }
-    const errors = (r.body?.errors ?? []) as { message?: unknown; type?: unknown }[];
-    if (r.status < 300 && !errors.length && r.body?.data?.updateRefs) return announced(at, { sha });
-    const why = String(errors.map((e) => String(e?.message ?? "")).filter(Boolean).join("; ") || r.body?.message || `HTTP ${r.status}`);
-    if (workflowRefusal(why)) await needWorkflow();
-    if (unanswered(r.status, why) || errors.some((e) => e?.type === "RATE_LIMITED") || (!errors.length && r.status < 300)) return settle(fail(502, `GitHub didn't answer moving ${at.url}'s branch: ${why.slice(0, 200)}`));
-    // A ref update GitHub refused: a push in between (the branch isn't at the head), else its own reason (a rule).
-    const tip = await tipOf(at);
-    if (tip === sha) return announced(at, { sha });
-    if (tip && tip !== m.head) return { text: `ship-head-moved: ${at.url} moved while writing (it is at \`${tip.slice(0, 12)}\`, not \`${m.head.slice(0, 12)}\`): nothing was pushed; read it again.` };
-    if (!tip) throw fail(502, `GitHub refused moving ${at.url}'s branch and its head couldn't be read: ${why.slice(0, 200)}`);
-    return { text: refusedPush(at, `GitHub refused moving the branch to the merge: ${why}`) };
   }
 
   /**

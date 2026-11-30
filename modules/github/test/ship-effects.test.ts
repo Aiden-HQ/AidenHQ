@@ -117,6 +117,8 @@ async function setup(t, { generation = 2, queue = {}, asyncMerge = { put: () => 
   let duringRepair;
   // A write GitHub refuses for its own reasons (a repository rule), never a moved head: the branch reads back at the expected head.
   let refuseRef = false;
+  // The base moving right after the merge commit is made, before the base is read again (`onBaseCommit`).
+  let onBaseCommit;
   // GitHub's signed commits (createCommitOnBranch inputs), as sent.
   const signed = [];
   const writes = githubWrites(() => origin, { signed: signedBranches, refuse: () => (refuseRef ? "Repository rule violations found\n\nCommits must have verified signatures.\n\n" : undefined) });
@@ -144,6 +146,8 @@ async function setup(t, { generation = 2, queue = {}, asyncMerge = { put: () => 
     if (path === "/graphql" && body.query.includes("createCommitOnBranch")) signed.push(body.variables.input);
     const wrote = writes(method, path, body, as);
     if (wrote) {
+      // A base that moves while the merge's tree and commit are built (`onBaseCommit`): the push's own commit is made first.
+      if (method === "POST" && path === `/repos/${REPO}/git/commits`) onBaseCommit?.();
       if (path === "/graphql" && wrote.body.data?.createCommitOnBranch && body.variables.input.branch.branchName === "contrib") pr.head = wrote.body.data.createCommitOnBranch.commit.oid;
       if (path === "/graphql" && wrote.body.data?.updateRefs) for (const u of body.variables.input.refUpdates) if (u.name === "refs/heads/contrib") pr.head = u.afterOid;
       return wrote;
@@ -232,7 +236,7 @@ async function setup(t, { generation = 2, queue = {}, asyncMerge = { put: () => 
     for (let i = 0; i < 300 && outcomes.length === n; i++) await new Promise((r) => setTimeout(r, 10));
     return outcomes[n];
   };
-  return { memberPr, root, ws, origin, base, c1, cacheDir: join(root, "cache"), fileToDir, fix, main, H, F, pr, queue, calls, call, run, adoption, handoffHead, handle, checks, repairResult, signed, duringRepair: (fn) => { duringRepair = fn; }, refuseRef: (v) => { refuseRef = v; } };
+  return { memberPr, root, ws, origin, base, c1, cacheDir: join(root, "cache"), fileToDir, fix, main, H, F, pr, queue, calls, call, run, adoption, handoffHead, handle, checks, repairResult, signed, duringRepair: (fn) => { duringRepair = fn; }, onBaseCommit: (fn) => { onBaseCommit = fn; }, refuseRef: (v) => { refuseRef = v; } };
 }
 
 test("a push onto an adopted PR's branch is one commit GitHub makes and signs, bound to the head it expects; a contributor's push in between wins", async (t) => {
@@ -334,6 +338,83 @@ test("a push that merges the base after a conflict lands as one merge commit Git
   assert.equal(signed.length, 0);
   assert.equal(calls.filter((c) => /update-branch/.test(c.path)).length, 0);
   assert.equal(pr.head, head);
+});
+
+/** A commit on `main` (in a clone of `origin`, made once) with `files` written as given: its tip. */
+function moveMain(origin, ws, files, message) {
+  const dir = join(dirname(ws), "late-main");
+  if (!existsSync(dir)) sh(dirname(ws), "clone", "--quiet", "-b", "main", origin, dir);
+  sh(dir, "fetch", "--quiet", "origin", "main");
+  sh(dir, "checkout", "--quiet", "-B", "main", "origin/main");
+  for (const [path, text] of Object.entries(files)) {
+    if (text === null) { sh(dir, "rm", "--quiet", path); continue; }
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+    sh(dir, "add", path);
+  }
+  sh(dir, "commit", "--quiet", "-m", message);
+  sh(dir, "push", "--quiet", origin, "main");
+  return sh(dir, "rev-parse", "HEAD");
+}
+
+/** A clone of `origin` (`dir`) holding every commit on GitHub's side, with a way to fetch its branches again, and git's own merge
+ * of two trees in it (merge-tree prints its tree first, and exits 1 with the conflict stages after it, when it conflicts). */
+function githubView(dir) {
+  const fetch = () => sh(dir, "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*");
+  fetch();
+  const mergeOf = (...args) => { try { return sh(dir, "merge-tree", "--write-tree", "--no-messages", ...args); } catch (e) { return String((e as { stdout?: string }).stdout ?? "").trim(); } };
+  const treeOf = (rev) => sh(dir, "rev-parse", `${rev}^{tree}`);
+  return { dir, fetch, mergeOf, treeOf };
+}
+
+test("a base that moves while the merge is built lands on its new tip in the same push: the delta merges into the built tree, only its paths sent", async (t) => {
+  const { ws, origin, c1, run, calls, signed, pr, onBaseCommit } = await setup(t, { appOps: ["pr", "push"] });
+  const { tip, fixer, done } = conflictedMerge(ws, origin);
+  // The push's merge as its tree (`done` merges the base into the head and resolves it), in a clone of the bare origin: git's own
+  // tree of merging the base's delta into that tree is the expected one there.
+  const view = githubView(fixer);
+  const built = view.treeOf(done);
+  const deltaOf = (from, to) => view.mergeOf(`--merge-base=${from}`, built, to).split("\n")[0];
+  const before = view.treeOf(deltaOf(tip, tip));
+  // main moves on (a new file and an edit of its own), right after GitHub makes the merge commit.
+  let newTip, first = true;
+  onBaseCommit(() => { if (!first) return; first = false; newTip = moveMain(origin, ws, { "m.txt": "m, edited\n", "later.txt": "later\n" }, "main moves again"); });
+  const ok = await run("k-00000000000000bb", "github.push", { workspace: "TASK-1", only: [{ repo: REPO, branch: "contrib", sha: done }], pr: { repo: REPO, number: 7 }, expected: c1, generation: 2 });
+  assert.equal(ok.ok, true, ok.text);
+  assert.ok(newTip, "the base moved while the merge was built");
+  // The branch holds one merge commit, its parents the head and main's NEW tip, its tree git's own merge of the delta and the push.
+  const head = sh(origin, "rev-parse", "refs/heads/contrib");
+  assert.equal(sh(origin, "rev-list", "--count", "--first-parent", `${c1}..${head}`), "1", "one commit on the head");
+  assert.equal(sh(origin, "rev-list", "--parents", "-n", "1", head), `${head} ${c1} ${newTip}`);
+  view.fetch();
+  const tree = view.treeOf(deltaOf(tip, newTip));
+  assert.equal(sh(origin, "rev-parse", `${head}^{tree}`), tree, "git's own merge of the base's delta and the push's tree");
+  assert.notEqual(tree, before, "the base's own move is in the tree");
+  assert.equal(sh(origin, "show", `${head}:later.txt`), "later");
+  assert.equal(sh(origin, "show", `${head}:m.txt`), "m, edited");
+  assert.equal(sh(origin, "show", `${head}:b.txt`), "resolved: b and b from main", "the push's own resolution is kept");
+  assert.equal(sh(origin, "show", `${head}:c.txt`), "after the merge", "the push's own commit after the merge is kept");
+  // The old tip's commit was made first (nothing points at it), then the branch moved once, from the head exactly.
+  assert.deepEqual(calls.filter((c) => c.method === "POST" && c.path === `/repos/${REPO}/git/commits`).map((c) => c.body.parents), [[c1, tip], [c1, newTip]]);
+  assert.deepEqual(calls.filter((c) => c.path === "/graphql" && String(c.body?.query).includes("updateRefs")).map((c) => c.body.variables.input.refUpdates), [[{ name: "refs/heads/contrib", beforeOid: c1, afterOid: head }]], "one ref write, bound to the head");
+  assert.equal(signed.length, 0);
+  assert.equal(pr.head, head);
+});
+
+test("a base delta that conflicts with the head's own change refuses as before, and nothing is written", async (t) => {
+  const { ws, origin, c1, run, calls, onBaseCommit } = await setup(t, { appOps: ["pr", "push"] });
+  const { tip, done } = conflictedMerge(ws, origin);
+  // main moves on a path the push resolved to its own content (`b.txt`): the delta conflicts with the push's resolution.
+  let newTip;
+  onBaseCommit(() => { onBaseCommit(undefined); newTip = moveMain(origin, ws, { "b.txt": "b changed in main again\n" }, "main changes b.txt"); });
+  const r = await run("k-00000000000000bc", "github.push", { workspace: "TASK-1", only: [{ repo: REPO, branch: "contrib", sha: done }], pr: { repo: REPO, number: 7 }, expected: c1, generation: 2 });
+  assert.equal(r.ok, false, JSON.stringify(r));
+  assert.match(r.text, /^ship-scope: `main` moved to/, r.text);
+  assert.equal(r.text.includes(`\`${newTip.slice(0, 12)}\``), true, "it names the new tip");
+  assert.equal(sh(origin, "rev-parse", "refs/heads/contrib"), c1, "the branch is unchanged");
+  assert.equal(calls.filter((c) => c.path === "/graphql" && String(c.body?.query).includes("updateRefs")).length, 0, "no ref write");
+  // The commit on the old tip was made before the base was read again (nothing points at it); no commit on the new tip.
+  assert.deepEqual(calls.filter((c) => c.method === "POST" && c.path === `/repos/${REPO}/git/commits`).map((c) => c.body.parents), [[c1, tip]]);
 });
 
 test("a base merge whose commit GitHub didn't sign is still refused where the branch requires signed commits", async (t) => {
