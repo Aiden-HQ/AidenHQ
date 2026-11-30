@@ -251,24 +251,33 @@ export async function syncEmails(store: SourceStore, gh: Gh, orgs: string[], now
     `SELECT user_id, handle FROM src_github.users WHERE email IS NULL AND NOT coalesce(is_bot, false) AND handle IS NOT NULL AND user_id ~ '^[0-9]+$' AND user_id::bigint > $1::bigint ORDER BY user_id::bigint LIMIT ${EMAILS_BATCH}`, [after])).rows;
   const scope = orgs.map((o) => `user:${o}`).join(" ");
   let found = 0;
+  let done = after; // the last person fully read: a failure keeps the round's place there
   for (const { user_id, handle } of rows) {
     let email: string | null = null;
     try {
       const u = await gh.request(org, "GET", `/users/${encodeURIComponent(handle)}`);
-      if (String(u.id) !== user_id) continue; // the login now belongs to someone else
+      if (String(u.id) !== user_id) {
+        done = user_id; // the login now belongs to someone else
+        continue;
+      }
       email = realEmail(u.email);
       if (!email) {
         const r = await gh.request(org, "GET", `/search/commits?q=${encodeURIComponent(`author:${handle} ${scope}`)}&sort=author-date&order=desc&per_page=10`);
         for (const c of r.items ?? []) if ((email = realEmail(c.commit?.author?.email))) break;
       }
     } catch (err) {
-      if (gone(err)) continue;
-      throw err;
+      if (!gone(err)) {
+        await store.saveScope("emails", `after:${done}`, true);
+        throw err;
+      }
+      done = user_id;
+      continue;
     }
     if (email) {
       await store.upsert(USERS, { user_id, email }, { baseline: false });
       found++;
     }
+    done = user_id;
   }
   const last = rows.length === EMAILS_BATCH ? `after:${rows[rows.length - 1].user_id}` : `done:${new Date(now).toISOString()}`;
   await store.saveScope("emails", last, true);
