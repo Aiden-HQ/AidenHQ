@@ -226,7 +226,8 @@ export class MeetingService {
   /** Register a Drive document revision (Phase 2). Content is fingerprinted, not stored. */
   registerDriveDocument(input: { file_id: string; title: string; modified_time: string; version?: string; mime_type?: string; web_link?: string; account?: string; content: string }): Record<string, unknown> {
     const hints = parseMeetDocTitle(input.title, this.cfg.timezone);
-    const { source, created } = this.sources.upsert({
+    const noUsableText = !hasUsableText(input.content) || undefined;
+    const { source: upserted, created } = this.sources.upsert({
       source_type: "google_drive",
       external_id: input.file_id,
       content_hash: sha256(input.content),
@@ -240,9 +241,19 @@ export class MeetingService {
         end_hint: input.modified_time,
         time_basis: hints.startMs !== undefined ? "provider" : "mtime",
         drive: { file_id: input.file_id, mime_type: input.mime_type, web_link: input.web_link, version: input.version, account: input.account },
-        no_usable_text: !hasUsableText(input.content) || undefined,
+        no_usable_text: noUsableText,
       },
     });
+    // An unchanged revision is a no-op in the store. Backfill the emptiness flag for documents
+    // registered before it existed, so a re-read of an old empty row can still publish its stub.
+    let source = upserted;
+    if (!created) {
+      const md = this.sources.metadata(source);
+      if (md.no_usable_text !== noUsableText) {
+        this.sources.setMetadata(source.id, { ...md, no_usable_text: noUsableText });
+        source = this.sources.get(source.id)!;
+      }
+    }
     return { created, ...this.describe(source) };
   }
 
@@ -284,8 +295,9 @@ export class MeetingService {
       }
       return { source_id: s.id, status: "matched", decided_by: existing.decided_by, event_id: existing.chosen_event_id, explanation: existing.explanation };
     }
-    const known = this.sourceText(s, input.source_text);
-    const noText = known !== undefined && !hasUsableText(known);
+    // A retried match may omit the Drive text: keep the emptiness recorded at registration then,
+    // rather than clearing it. A local read failure stays "unknown", not empty.
+    const noText = this.sourceContentState(s, input.source_text) === "empty";
 
     const evidence = this.evidence(s, md, input.hints, input.source_text);
     const candidates = scoreCandidates(evidence, input.events, this.cfg);
@@ -552,14 +564,14 @@ export class MeetingService {
   }
 
   /** After the meeting note is written: delete the recording's audio and mark the source organized. */
-  private finishOrganizing(sourceId: string): { file?: string; audio_deleted?: boolean } | undefined {
+  private finishOrganizing(sourceId: string, keepAudio = false): { file?: string; audio_deleted?: boolean } | undefined {
     const s = this.requireSource(sourceId);
     if (s.source_type !== "local_transcript" || !s.path) return undefined;
     const md = this.sources.metadata(s);
     if (!md.organized?.from && this.cfg.transcripts.organize.rename) return undefined; // rename failed: retry later
     let audio: string | undefined;
     try {
-      if (this.cfg.transcripts.organize.delete_audio) audio = deleteAudio(this.cfg, this.scanner.roots(), md.organized?.from ?? s.path);
+      if (!keepAudio && this.cfg.transcripts.organize.delete_audio) audio = deleteAudio(this.cfg, this.scanner.roots(), md.organized?.from ?? s.path);
     } catch (err) {
       this.log.warn({ source_id: s.id, err: String(err) }, "deleting the recording's audio failed; retried on the next scan");
       return { file: s.path.split("/").pop() };
@@ -588,8 +600,9 @@ export class MeetingService {
       const meeting = decision?.chosen_event_id ? this.meetingByEvent(decision.chosen_event_id) : undefined;
       if (!meeting) continue;
       const before = s.path;
+      const keepAudio = this.sourceContentState(s) !== "text";
       this.renameSource(s, meeting);
-      const out = this.finishOrganizing(s.id);
+      const out = this.finishOrganizing(s.id, keepAudio);
       if (!out) continue;
       done++;
       if (this.requireSource(s.id).path !== before && meeting.extraction_json && this.vault.available()) {
@@ -660,6 +673,7 @@ export class MeetingService {
       meeting = this.meeting(meeting.id);
     }
 
+    const contentState = this.sourceContentState(s);
     let extraction: Extraction;
     if (extractionInput !== undefined) {
       const parsed = ExtractionSchema.safeParse(extractionInput);
@@ -669,9 +683,13 @@ export class MeetingService {
         throw new UserFacingError(`Invalid extraction: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`, "invalid_extraction");
       }
       extraction = parsed.data;
+    } else if (contentState === "unknown") {
+      // The local transcript changed or became unreadable after it matched. Publishing the old
+      // extraction would mark this revision processed without ever reading its content: retry.
+      throw new UserFacingError("The source could not be read; retry on the next scan", "source_unreadable");
     } else if (meeting.extraction_json) {
       extraction = JSON.parse(meeting.extraction_json) as Extraction;
-    } else if (this.isEmptySource(s)) {
+    } else if (contentState === "empty") {
       // The recording produced no usable text: publish a stub so the meeting stays in the record
       // instead of dropping out of `src_meetings` forever.
       extraction = stubExtraction();
@@ -747,7 +765,9 @@ export class MeetingService {
 
     // Every action stays in the notes and in src_meetings.meetings; Intake files the owner's own as tasks (intake, meeting-actions).
     this.sources.setStatus(s.id, result.status === "processed" ? "processed" : "obsidian_write_pending", result.status === "processed" ? undefined : "vault unavailable");
-    if (result.status === "processed") result.transcript = this.finishOrganizing(s.id);
+    // A stub contains none of the recording's content: keep its audio so it can be recovered or
+    // retranscribed. An unknown (unreadable) source is kept the same way.
+    if (result.status === "processed") result.transcript = this.finishOrganizing(s.id, contentState !== "text");
     this.finishRun(runId, "ok", { note: result.canonical_note, targets: result.targets });
     this.log.info(
       {
@@ -872,15 +892,18 @@ export class MeetingService {
   // ---------------------------------------------------------------- internals
 
   /**
-   * A matched source with no usable text (empty or whitespace-only document). A Drive source's text is
-   * only known at registration or match, so its recorded flag decides; a local transcript is read.
+   * Whether the source's content is known: "text", "empty" (a read succeeded with no usable text),
+   * or "unknown" (a local transcript changed or could not be read). A Drive document's text is only
+   * known at registration or match, so its recorded flag decides unless fresh text is supplied; a
+   * local transcript is re-read so a stale flag never publishes content that was never read.
    */
-  private isEmptySource(s: SourceRow): boolean {
-    const md = this.sources.metadata(s);
-    if (md.no_usable_text !== undefined) return md.no_usable_text;
-    if (s.source_type !== "local_transcript") return false; // its text is only known when supplied or recorded at registration
-    const text = this.sourceText(s);
-    return text !== undefined && !hasUsableText(text); // a read error stays a failure to retry, not an empty recording
+  private sourceContentState(s: SourceRow, suppliedText?: string): "text" | "empty" | "unknown" {
+    if (s.source_type === "local_transcript") {
+      const text = this.sourceText(s);
+      return text === undefined ? "unknown" : hasUsableText(text) ? "text" : "empty";
+    }
+    if (suppliedText !== undefined) return hasUsableText(suppliedText) ? "text" : "empty";
+    return this.sources.metadata(s).no_usable_text === true ? "empty" : "text";
   }
 
   private writeCanonical(meeting: MeetingRow, x: Extraction, s: SourceRow): PublishResult["canonical_note"] {

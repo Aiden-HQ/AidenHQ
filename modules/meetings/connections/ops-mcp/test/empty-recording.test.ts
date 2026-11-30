@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { NO_CONTENT_SUMMARY } from "../src/render/extraction.js";
-import { event, makeEnv, people } from "./helpers.js";
+import { event, makeEnv, people, writeAt } from "./helpers.js";
 
 const LIQUIDITY = event({ id: "evt_liquidity", title: "Liquidity", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alice", "Alex") });
 const TITLE = "Liquidity - 2026/10/04 14:00 GMT+02:00 - Notes by Gemini";
@@ -96,5 +96,79 @@ describe("empty recording keeps the meeting in the record", () => {
     // Nothing was written for it.
     expect(meetingRows(env)).toHaveLength(0);
     expect(existsSync(join(env.vault, "Meetings"))).toBe(true);
+  });
+
+  it("backfills the empty flag when an existing Drive revision is re-read", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_old_empty", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", content: " \n " }) as { source_id: string };
+    await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [LIQUIDITY], hints: { title_guesses: [], people: [] }, source_text: " \n " });
+
+    // Simulate a row registered before the emptiness flag existed.
+    const old = JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(reg.source_id) as { metadata_json: string }).metadata_json);
+    delete old.no_usable_text;
+    env.app.db.prepare("UPDATE sources SET metadata_json = ? WHERE id = ?").run(JSON.stringify(old), reg.source_id);
+
+    // Re-reading the unchanged document restores the flag, so the old stuck meeting publishes its stub.
+    const again = env.app.meetings.registerDriveDocument({ file_id: "drive_old_empty", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", content: " \n " }) as { source_id: string };
+    expect(again.source_id).toBe(reg.source_id);
+    const md = JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(reg.source_id) as { metadata_json: string }).metadata_json) as { no_usable_text?: boolean };
+    expect(md.no_usable_text).toBe(true);
+    const r = (await env.app.meetings.publish(reg.source_id)) as { status: string };
+    expect(r.status).toBe("processed");
+  });
+
+  it("keeps the known emptiness when a retried match omits the Drive text", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_no_text_retry", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", content: "" }) as { source_id: string };
+
+    // A retry without source_text must not erase the emptiness recorded at registration.
+    const first = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] } })) as { status: string };
+    expect(first.status).toBe("unmatched");
+    const md = JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(reg.source_id) as { metadata_json: string }).metadata_json) as { no_usable_text?: boolean };
+    expect(md.no_usable_text).toBe(true);
+
+    const second = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [LIQUIDITY], hints: { title_guesses: [], people: [] } })) as { status: string };
+    expect(second.status).toBe("matched");
+    const r = (await env.app.meetings.publish(reg.source_id)) as { status: string };
+    expect(r.status).toBe("processed");
+  });
+
+  it("keeps the recording audio when an empty local transcript is published", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+    const transcript = join(env.transcripts, "Liquidity-2026-10-04_14-00.txt");
+    const audio = join(env.transcripts, "Liquidity-2026-10-04_14-00.wav");
+    writeAt(transcript, "  \n");
+    writeAt(audio, "recording", "2026-10-04T14:30:00+02:00");
+
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    const m = (await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [LIQUIDITY], hints: { title_guesses: [], people: [] } })) as { status: string };
+    expect(m.status).toBe("matched");
+
+    const r = (await env.app.meetings.publish(sourceId)) as { status: string; transcript?: { audio_deleted?: boolean } };
+    expect(r.status).toBe("processed");
+    expect(existsSync(audio)).toBe(true);
+    expect(r.transcript?.audio_deleted).toBe(false);
+  });
+
+  it("does not publish a local transcript that changed after it matched", async () => {
+    const env = makeEnv({ routing: "routes: []\n" });
+    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+    const transcript = join(env.transcripts, "Liquidity-2026-10-04_14-00.txt");
+    writeAt(transcript, "");
+
+    const scan = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
+    const sourceId = scan.work[0]!.source_id;
+    const m = (await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [LIQUIDITY], hints: { title_guesses: [], people: [] } })) as { status: string };
+    expect(m.status).toBe("matched");
+
+    // New content arrives between the match and the publish: the cached emptiness is stale.
+    writeAt(transcript, "Alice: here are the actual notes.", "2026-10-04T14:50:00+02:00");
+    await expect(env.app.meetings.publish(sourceId)).rejects.toThrow(/could not be read/);
+    const src = env.app.db.prepare("SELECT status FROM sources WHERE id = ?").get(sourceId) as { status: string };
+    expect(src.status).not.toBe("processed");
   });
 });
