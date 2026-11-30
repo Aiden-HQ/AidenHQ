@@ -95,7 +95,7 @@ async function main(): Promise<{ out: string[]; code: number }> {
   // The reviews the gate runs on this change: its tier from the whole change as GitHub lists it (renames detected), asked of code review
   // as this job (the token goes with the call, so before it is taken out of the env below).
   // The repo as the CLI reads a clone's origin (aidenhq://, or a GitHub https or ssh address).
-  const repo = /^(?:aidenhq:\/\/|https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/*$/i.exec(git("remote", "get-url", "origin"))?.[1];
+  const repo = /^(?:aidenhq:\/\/|https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/*$/i.exec(git("config", "--get", "remote.origin.url"))?.[1];
   if (!repo) throw new Error("origin isn't a clone of a repository (aidenhq clone <org/repo>)");
   const numstat = raw("diff", "--numstat", "-z", "-M", "--ignore-submodules=none", base, head).split("\0");
   const files: { path: string; previous?: string; additions: number; deletions: number }[] = [];
@@ -108,8 +108,8 @@ async function main(): Promise<{ out: string[]; code: number }> {
   // The connection returns untrusted text: its answer comes fenced, so the data is read from inside the fence and each combo checked.
   let fenced = "";
   try { fenced = (await call("code_review", "code_review_combos", { repo, base: baseBranch, files }, { timeoutS: 60 })).text; } catch (e) {
-    // Not this job's to call: code review isn't in this install (a connection that fails is an error, below).
-    if (!(e instanceof ToolError && ["tool-unlisted", "no-grant"].includes(e.code))) throw e;
+    // Not this job's to call, or no such connection (the gateway's 404): code review isn't in this install. Any other failure is an error.
+    if (!(e instanceof ToolError && (["tool-unlisted", "no-grant"].includes(e.code) || (e.code === "transport" && /answered 404/.test(e.detail))))) throw e;
     remember(INCOMPLETE);
     return { out: [`self-review: ${at}: not reviewed: code review isn't connected, so which reviews gate this change isn't known; no model ran`], code: 0 };
   }
