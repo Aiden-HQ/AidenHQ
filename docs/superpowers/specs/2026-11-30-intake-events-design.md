@@ -1,8 +1,8 @@
 # Intake events: every source, every module, at a million items a day
 
-Status: draft for the owner's approval (2026-11-30). Reviewed by Codex (two rounds). Builds on the event router
-(`kernel/src/events.ts`), the GitHub change feed (`modules/github/README.md`, "The change feed") and the summon path
-(`2026-11-28-summon-agents-design.md`).
+Status: draft for the owner's approval (2026-11-30). Reviewed by Codex (three rounds) and a builder check. Builds on the event
+router (`kernel/src/events.ts`), the GitHub change feed (`modules/github/README.md`, "The change feed"), module-filed tasks
+(`kernel/src/modtasks.ts`, `POST /v1/tasks`) and the summon path (`2026-11-28-summon-agents-design.md`).
 
 ## Intent and why
 
@@ -15,9 +15,10 @@ only as a Gmail message with an `invite.ics`). Aria, whose skill covers declines
    never hands an item to another agent.
 
 The owner wants the general fix, not a calendar special case: **anything Intake processes, from any source present or future,
-can reach any module that wants it**, around the clock, and the system stays fast for a heavy individual: a big-company Slack
-with thousands of messages an hour in their channels, a large GitHub org, busy mail. Design target: **1,000,000 items a day**
-on one instance. Most of Intake's work is mechanical and runs in code; the agent sees only what needs judgment.
+can reach any module that wants it**, around the clock, for any user, and the system stays fast for a heavy individual: a
+big-company Slack with thousands of messages an hour in their channels, a large GitHub org, busy mail. Design target:
+**1,000,000 items a day** on one instance. Most of Intake's work is mechanical and runs in code; the agent sees only what needs
+judgment.
 
 ## Owner decisions (2026-11-30, fixed)
 
@@ -27,189 +28,199 @@ on one instance. Most of Intake's work is mechanical and runs in code; the agent
 3. **Intake is 24/7.** No work-hours cron.
 4. **Scale case: one heavy individual**, 1M items a day across Slack, GitHub, mail and others. No per-user or per-tenant split.
 5. **Mostly mechanical.** Intake's routine decisions run in code; agent runs are for judgment only.
-6. Codex consulted on the simplest long-term design (done: two rounds, folded in below).
+6. **Simplest long-term design, flexible for future users and modules**, Codex consulted each round.
 
 ## Goals
 
-- Rakesh's proposal reaches Aria within about a minute, any hour, and she handles it as a proposal (not as a decline to cancel).
-- Any module subscribes to any source's items by declaration (module.yaml), with no kernel or source change.
-- Intake gives every item nobody subscribed to an outcome: nothing, merged into an existing task, a task for the owner, or a
-  task for the agent whose description fits.
-- At 1M items a day: ingest keeps up with bursts of 100+ items a second without stalling the kernel's other work, storage grows
-  with items (not items × subscribers), and agent runs stay in the hundreds a day.
-- Nothing is lost silently: a full or failing path pushes back on the source, which keeps its place and retries.
+- Rakesh's proposal reaches Aria within about a minute, any hour, and she handles it as a proposal (not a decline to cancel).
+- Any module (official, local or third-party) subscribes to any source's items by declaration, within its grants, with no
+  kernel or source change.
+- Intake gives every item an outcome: nothing, a note on an existing task, a task for the owner, or a task for the agent whose
+  description fits.
+- At 1M items a day: bursts of 100–200 items a second are absorbed without stalling the kernel's other work; storage grows with
+  items, not items × subscribers; agent work is bounded and its backlog visible.
+- Nothing is lost or doubled silently: sources keep their place on push-back, readers acknowledge what they finished, and gaps
+  are reported.
 
 ## Non-goals
 
 - Multi-user or multi-tenant partitioning (the hosted team version). Keep identity fields extensible; build nothing for it.
-- Regex filters. Cut on Codex's advice: a bad pattern on untrusted text can stall the shared ingest path, and `contains` covers
-  today's needs. Add a safe-engine (RE2) `regex` the first time a module needs one.
-- Delivery guarantees between subscribers (one subscriber acting does not stop another). Each subscriber keeps its own actions
-  idempotent.
-- A Calendar API change feed (phase 3, below).
-- Replacing Primer's daily digest routine (it digests, it does not triage a stream).
+- Regex filters (a bad pattern on untrusted text stalls the shared path; `contains` covers today). Add a safe-engine `regex`
+  the first time a module needs one.
+- Per-subscriber retention, a generic attachment store, a revision engine, a transform pipeline. Added the second time needed.
+- Coordination between subscribers: each keeps its own actions idempotent.
+- A Calendar API change feed (phase 3).
+- Primer's daily digest routine (it digests; it does not triage a stream).
 
 ## Anti-goals
 
-- A second delivery path. Routines and code services read the same log the same way.
-- Per-item agent runs, or one Paperclip issue per incoming batch at volume.
-- Rules that send or write outside AidenHQ. Mechanical rules only drop, merge, route, open or close tasks.
+- A second delivery or matching path. Routines and code services read one log through one selector and one matcher.
+- Per-item agent runs, or a Paperclip issue per incoming batch.
+- Rules that send or write outside AidenHQ. Intake's rules only drop, note, route, open or close tasks.
 
 ## Approaches considered
 
-1. **Typed kinds plus direct subscriptions only.** Sources tag what code can parse; modules subscribe. Cheap and fast, but a
-   reschedule asked in plain words never reaches Aria, and every new need is a new kind in some source module.
-2. **Intake routes everything.** One dispatcher reads all items and assigns each by agent description. Simple to reason about,
-   but every routed item costs a model call: impossible at 1M a day.
-3. **Both, on one log (chosen).** One append-only log every subscriber reads by cursor. Modules that know what they want
-   subscribe to it directly (kind, author, label, data, `contains`, any source). Intake is one more subscriber: a rules engine
-   in code that settles most items, plus an agent for the residue. Codex's second round cut the parts of an earlier draft
-   that added machinery: regex, and a kernel "who else got it" note on each event (a routine that got an item can be paused or
-   fail afterwards, so Intake would skip on a false promise).
+1. **Typed kinds plus direct subscriptions only.** Cheap and fast, but a reschedule asked in plain words never reaches Aria,
+   and every new need becomes a new kind in some source.
+2. **Intake routes everything.** One dispatcher reads all items and assigns each by agent description. Every routed item
+   costs a model call: impossible at 1M a day.
+3. **One log, readers with cursors, Intake as a code-first reader (chosen).** Modules that know what they want read the log
+   directly; Intake is one more reader that settles most items in code and gives the residue to its agent. Cut along the way,
+   on Codex's advice: regex; a kernel "who else got it" note; matching at ingest plus at read (one matcher, at read);
+   "Intake skips any kind some agent subscribes to" (a subscription is interest, not ownership); learning rules from the
+   agent's own repeated decisions (weak evidence; see Rules).
 
 ## Design
 
-### 1. One log, read by cursor (kernel)
+### 1. One log, one reader contract (kernel)
 
-Today the router writes each item twice: to `event_log` when a code service subscribes, and as a copy per matching routine in
-`event_queue` (batches of 60 s / 20 items, one Paperclip run each, a fleet-wide cap of 2,000 pending with silent overflow).
-That multiplies storage and writes by subscribers and stalls under bursts.
+Today the router writes each item to `event_log` (for code services) and once more per matching routine to `event_queue`
+(60 s / 20-item batches, one Paperclip run each, a fleet-wide cap of 2,000 pending, silent overflow drop). That multiplies
+writes by subscribers, runs two delivery paths, and drops under bursts.
 
 - **One store.** Every accepted item is appended once to the event log, in its own SQLite file (`data/kernel/events.db`, WAL),
-  so ingest bursts never block the kernel database the gateway, ledger and jobs use. Unique on `(connection, id)`. Indexed by
-  `seq` and `(connection, kind, seq)`. Rows hold the existing `SourceEvent` envelope (text clipped as today), never full
-  payloads: `url` and `data` point back to the source or warehouse (`src_*`) row. Retention stays 3 days.
-- **Every subscriber is a reader with a cursor.** Code services already are (`subscribes:`, `GET /v1/events/log`,
-  `event_readers`). Routines become readers too: the kernel holds a cursor per routine. `event_queue` and `event_batches`, and
-  the per-routine copy, are deleted (one path).
-- **Matching once, at ingest, in memory.** Subscriptions (routines' `event:`, modules' `subscribes:`) are compiled into an
-  in-memory index by connection and kind. Ingest evaluates each item against the candidates and bumps a per-subscriber
-  `pending` counter; no row per subscriber. The filter keys stay `kind`, `author`, `label`, `contains`, `bot`, plus `data`
-  equality on a key.
-- **`connection: "*"`.** A subscription may name any source. It matches only connections whose `events.reads` its agent holds
-  (checked at match and again at read), so a new source needs the usual grant and nothing else. Resource scoping is unchanged.
-- **Waking a routine.** A routine with pending matches fires one run; at most one run per routine is in flight. The run reads
-  its items with `routine_events`, a cursor read filtered by its subscription (`limit` by bytes), and the cursor advances when
-  the run ends, so items that arrive during a run join the next one. Bursts merge into fewer, larger runs instead of stacking.
-  The first item in a quiet period waits at most the existing 60 s window, so a burst lands in one run.
-- **Batch ingest and backpressure.** `POST /v1/events` takes an array (up to a few hundred items) committed in one
-  transaction. When the log writer is behind (a queue-depth or latency bound, builder's choice of numbers), the kernel answers
-  `429` with `Retry-After` and commits nothing; sources keep their checkpoint and retry. A subscriber whose cursor falls past
-  retention shows as `behind` in `GET /v1/events/readers` and in the fleet status, never silently.
-- **Dedupe key.** `(connection, id)` everywhere (today the routine queue dedupes on `id` alone and drops `connection`, which
-  would collide across sources under `*`).
-- **Summons keep their path.** An item with `to_agent` (summon.ts) still goes to that agent's summons and to no routine.
+  written by an off-event-loop writer (a worker) in byte- and count-bounded transactions, so bursts never block the gateway,
+  proxy or jobs. Rows hold the `SourceEvent` envelope (text clipped as today), never full payloads: `url` and `data` point back
+  to the source or warehouse (`src_*`) row. Retention stays 3 days, pruned incrementally.
+- **Event identity.** An event has its own `id` (unique per connection) and an `object` id (the message, thread, PR) with an
+  optional `revision` or `deleted: true`, so edits, deletes and label changes are distinct events about one object.
+- **One reader contract for code services and routines.** A reader is a code service (`subscribes:`) or a routine (`event:`).
+  Each declares one **selector**: `connection` (a name or `*`), `resource`, `kind`, and the filter keys `author`, `label`,
+  `contains`, `bot`, plus equality on flat `data` keys. A reader sees only connections and resources it is granted, checked
+  at delivery against current grants; `*` means "every source within my grants". Local and third-party modules get resource
+  grants from the owner like any other (today `resource: "*"` is official-only; this generalises it to "within grants").
+  `event_queue`, `event_batches` and the separate service-read path are deleted.
+- **One matcher, at read.** A reader pages the log from its cursor with its selector; indexes cover the selectors in use
+  (`(connection, kind, seq)`, `(kind, seq)`), each page bounded by rows scanned and bytes returned, and the reader's scanned
+  watermark moves past non-matches so a sparse reader never rescans. An append notifies waiting readers; there are no
+  per-reader counters, so a restart recovers from cursors alone.
+- **Acknowledged cursors.** A page has a scanned watermark and an acknowledged cursor. A routine run gets a fixed sequence range
+  and a stable run id; a retry of that run gets the same range; the cursor advances only when the run ends successfully or has
+  durably handed the items off (filed tasks). After 3 failed tries the range is skipped, recorded and reported (a poison item
+  never blocks a reader). At most one run per routine is in flight; items arriving meanwhile join the next range.
+- **Where a new reader starts.** At the live tail by default (quiet start). A reader may ask for retained history (up to 3
+  days). A reader whose cursor falls past retention, or whose selector or grants change, shows as a gap in
+  `GET /v1/events/readers` and fleet status; recovery beyond 3 days is the source's reconciliation (below), not a longer log.
+- **Batch ingest and push-back.** `POST /v1/events` takes an array, committed together. When the writer is behind it answers
+  `429` with `Retry-After` and commits nothing; a source keeps its checkpoint. One small source helper (shared code) does
+  outbox, batching, retry, `429` and quarantine-and-report for permanently refused events; GitHub's feed already does this and
+  is the model.
+- **Summons keep their path.** An item with `to_agent` (summon.ts) still goes to that agent's summons; the claim and re-offer
+  behaviour moves onto the log unchanged.
 
-### 2. Sources publish everything, 24/7 (each source module)
+### 2. Sources publish what they ingest, 24/7 (each source module)
 
-- **Gmail (google module).** One poller per connected mailbox reads Gmail's History API (`history.list` from a saved
-  `historyId`; resync from a fresh baseline on `404`), every ~15–60 s like GitHub's feed, with an outbox so a refused or failed
-  send keeps its place. It emits one item per new message:
-  - `calendar_reply` when the message carries an iTIP `REPLY` or `COUNTER` (`text/calendar` part), parsed in code: `data`
-    holds the event `UID`, `RECURRENCE-ID`, the attendee, their response and, for `COUNTER`, the proposed start and end.
-    Checked before the automated-mail rules, so calendar replies are never dropped as automated.
-  - `message` for everything else, with `labels` (Gmail labels, category), `data` flags for automated mail (list, bulk,
-    auto-reply, no-reply), `thread`, sender, subject and snippet as `text`.
-  - Label changes (`Aiden` added or removed) and the owner's own sent replies as `label_change` and `message` with
-    `from_owner`, so Intake keeps its label and "answered" behaviour.
+The rule for every source: **every item a source ingests (into its `src_*` warehouse schema, or that it reads live) is also
+posted to the log.** A source's scope stays what the owner selected for it (channels the Slack listener sees, the repos and
+orgs GitHub watches, connected mail accounts); this spec widens no source's scope.
 
-  The agent-address poller merges into this one reader (it is the same mailbox): mail to an agent's address still becomes a
-  summons (`to_agent`). `gmail_inbox_new` and `gmail_inbox_ack` are deleted.
-- **Slack, Telegram, WhatsApp, GitHub.** Already post events. They switch to batch posts and honour `429`. GitHub's feed
-  already has the outbox; the others gain one where they lack it.
-- **Future sources** post `SourceEvent`s and are done.
+- **Gmail (google module).** One reader per connected mailbox on Gmail's History API (`history.list` from a saved
+  `historyId`; on expired history, reconcile from a fresh listing before adopting the new checkpoint, and report any gap), every
+  ~15–30 s, through the source helper. `connection: google_workspace`, `resource` = the account address. It emits:
+  - `calendar_reply` when a message carries an iTIP `REPLY` or `COUNTER` (`text/calendar` part), parsed in code before the
+    automated-mail checks: `data` holds the event `UID`, `RECURRENCE-ID`, the attendee, their response and, for `COUNTER`,
+    the proposed start and end.
+  - `message` for everything else, with Gmail `labels` and category, `data` flags for automated mail (list, bulk, auto-reply,
+    no-reply), `thread`, sender, and subject plus snippet as `text`; the owner's own sent mail with `from_owner`.
+  - `label_change` when a label is added or removed (the `Aiden` label drives Intake today).
 
-### 3. Intake: a rules engine in code, an agent for judgment (intake module)
+  The agent-address poller merges into this reader, keeping its address assignment, `to_agent` summons and send provenance.
+  `gmail_inbox_new` and `gmail_inbox_ack` are deleted. Scopes are unchanged (`gmail.modify` already covers History).
+- **Slack, Telegram, WhatsApp, GitHub** already post events; they move to the source helper (batches, `429`). Telegram and
+  WhatsApp emit edits and deletes as the warehouse paths already see them.
+- **Future sources** post `SourceEvent`s through the helper and are done. A module that derives its own kinds reads the log and
+  publishes them on its own connection with a stable id and the origin event's reference.
 
-Intake gains a code service (like the github feed or code-review services) that reads the log by cursor over every intake
-source (`connection: "*"`), and keeps the agent for what code cannot settle.
+### 3. Intake: code first, agent for judgment (intake module)
 
-**The service decides each item, in code, in this order:**
+Intake gains a code service that reads the log (`connection: "*"`, within Intake's grants; a new source is read once granted).
+It uses the kernel's module task API (`POST /v1/tasks`, role `kernel.tasks`, extended to note on and close the tasks the module
+filed) for its writes, never the owner's key. One ordered list of **rules** settles each item:
 
-1. **Taken by a subscriber's kind.** An item whose kind an agent subscribes to (from the compiled subscriptions, a fixed fact
-   of config, not a runtime promise) is that agent's: Intake does nothing. `calendar_reply` reaches Aria this way.
-2. **Noise.** Automated mail, bot messages and other source-flagged noise is dropped and counted.
-3. **An existing task's conversation.** An item in a thread or conversation that already has an open task (by source marker)
-   is attached to that task as a note; the owner's own reply that answers it closes it (today's "answered" rule, now in code);
-   a removed `Aiden` label closes its task.
-4. **Rules.** Declared and learned rules (below) can drop an item, or route it to a named agent or to the owner, by source,
-   author, channel, label, kind or `contains`.
-5. **Needs judgment.** Everything left joins the judgment queue.
+1. **Owner rules** (the owner's own, below) first.
+2. **Explicit signals:** the `Aiden` label (open, or close when removed), the owner's pin or reaction; an item in a conversation
+   that has an open Intake task (by source marker, indexed in Intake's store) is attached to that task, not judged again.
+   Whether a reply *answers* the task stays a judgment, made by the agent when it next sees the task's notes.
+3. **Module rules:** a module may declare rules for its own items in module.yaml, e.g. Aria: `kind: calendar_reply → leave`
+   (she reads them herself). A rule is Intake's explicit policy, so fan-out stays independent.
+4. **Mechanical noise:** source-flagged automated mail, bot messages and the like are dropped and counted.
+5. **Judgment:** everything else is coalesced by conversation into Intake's durable judgment queue.
 
-**The Intake agent works the judgment queue** in batches sized by bytes (a few hundred compact items), one run in flight. For
-each item it picks: nothing, a task for the owner (today's criteria in `triage-email` / `triage-slack`), a task for another
-agent whose one-line description fits (`task_team` / fleet catalog, within its delegation grants, with the source link the
-assignee can read), or an alert. It reads a full thread only when an item may need someone.
+**The Intake agent works the judgment queue** in batches sized by bytes, one run in flight, woken by the service. Per item:
+nothing, a task for the owner (today's criteria in `triage-email` / `triage-slack`), a task for the agent whose one-line
+description fits (`task_team` / fleet catalog, within delegation grants, with a source link the assignee can read), or an alert.
+It opens a full thread only when an item may need someone. The queue's depth and age are shown on Intake's page and in fleet
+status; when it exceeds what the agent can work, the oldest low-value items are summarised in one owner digest rather than
+dropped silently.
 
-**Rules, and learning them.** Rules are data in the Intake service's own store, never handbook text. Each records where it
-came from: a module's declaration, the owner's setting, or learned. A rule is learned when the agent makes the same decision
-for the same key (sender, channel, …) repeatedly, or when the owner corrects a decision (a closed-as-noise task, a reassign).
-Learned rules apply at once (the owner wants few approvals), are listed on Intake's page with their origin and counts, and a
-later correction removes or reverses one. Rules never send or write outside AidenHQ. *Builder: the exact repetition threshold
-and the page layout are yours; keep the rule shape one small JSON object.*
+**Rules.** One list of small records `{ match, action, scope, origin, counts }`, stored in Intake's own store, never in
+handbook text. `match` uses the reader selector's keys; `action` is `drop | note | route:<agent|owner> | leave`. Origins:
+`owner` (a correction, below), `module` (declared), `builtin` (noise flags). An owner correction (a task closed as noise, a
+reassign, "never show me X") becomes a narrow owner rule at once and can be undone on Intake's page. [OPEN: whether the agent's
+own repeated decisions also become rules; see questions.] Every rule shows its counts; nothing is filtered invisibly.
 
-**Visible counts.** Each Intake pass records how many items each outcome took (dropped, merged, closed, routed, judged) so a
-dashboard or the owner can see the engine is working, and "nothing" is never a silent claim.
+**The same code runs the look-back.** The setup look-back (7 days) reads the source's reconciliation through the same rules.
+Existing Intake task markers keep their format, so open tasks carry over.
 
 ### 4. Aria (aria module)
 
-- A routine subscribed to `calendar_reply` on `google_workspace`, waking her with the items.
-- Her scheduling skill handles a `COUNTER` before the decline rules: resolve `UID` plus `RECURRENCE-ID` to the Google
-  occurrence, check the owner organises it, accept or counter the proposed time per her booking rules (reviewed write with
-  the event's current revision), and tell the person and the owner. Today "everyone else declined a meeting the owner
-  organises: cancel that occurrence" would have cancelled the 1:1.
-- Act once per occurrence and proposal (an idempotency key on both), so a later Calendar feed or a repeat email does not
-  double-act.
+- A routine reading `calendar_reply` on `google_workspace` (resource: the owner's accounts), plus the module rule above.
+- Her scheduling skill handles a `COUNTER` before the decline rules: find the occurrence by `iCalUID` plus `RECURRENCE-ID`
+  across the owner's calendars; if it is not there or the owner does not organise it, note it on her task and stop; else accept
+  the proposed time if it fits her booking rules or offer the next good time (a reviewed write against the event's current
+  revision), then tell the person and the owner. Today "everyone else declined a meeting the owner organises: cancel that
+  occurrence" would have cancelled the 1:1.
+- One action per occurrence and proposal (an idempotency key on both), so a retry or the later Calendar feed never double-acts.
 
 ### 5. Performance budget (1M items a day, one instance)
 
 | Path | Load | Budget |
 |---|---|---|
-| Ingest | ~12 items/s average, bursts 100–200/s | batch of 100 committed in well under 100 ms; kernel event loop never blocked by ingest for more than a few ms per batch |
-| Storage | 1M rows/day × compact envelope, 3-day retention | a few GB at most, in its own file; grows with items, not subscribers |
-| Matching | 1M × candidate subscriptions | in-memory index; microseconds per item |
-| Gmail | one History call per mailbox per poll | within per-user Gmail quota with headroom |
-| Intake service | all items, in code | keeps up with ingest; behind shows as reader lag |
-| Agent runs | judgment residue | hundreds a day, falling as rules are learned; at most one run in flight per routine |
-| Paperclip | runs only for judgment batches, tasks and subscribed routines | never one issue per incoming batch at volume |
+| Ingest | ~12/s average, bursts 100–200/s | off-loop writer; a 100-item batch commits well under 100 ms; event-loop stalls of a few ms at most |
+| Storage | 1M rows/day, 3-day retention | ~3 GB of envelopes plus indexes, in its own file; grows with items, not readers |
+| Reads | sparse and broad readers | bounded pages, indexed selectors, watermarks past non-matches |
+| Gmail | one History call per mailbox per poll, plus message and attachment reads | inside per-user Gmail quota; poll + read + wake within the one-minute target |
+| Intake service | every item, in code | keeps up with ingest; task-marker lookups local and indexed; writes batched |
+| Agent | judgment residue | bounded and visible; sized from measured residue on real traffic, not promised up front |
+| Paperclip | judgment batches, tasks, subscribed routines | never one issue per incoming batch |
 
-A throwaway load test (synthetic 1M/day with bursts and five subscribers) is part of the build, run before merge, and its
-numbers go in the PR. Not a CI test.
+A throwaway load-and-recovery run gates the rollout: synthetic 1M/day with bursts, sparse and broad readers, retention expiry,
+a kernel restart mid-run, and real task and agent throughput. Its numbers go in the PR. Not a CI test.
 
 ## Behaviour that changes or goes
 
 Each is a deliberate drop; the owner approves the list with this spec.
 
-- Intake's `inbox-scan` cron (`*/30 8-19 * * 1-5`) goes; email triage runs on events, 24/7.
+- Intake's `inbox-scan` cron (`*/30 8-19 * * 1-5`) goes; email is handled on events, 24/7.
 - `gmail_inbox_new` / `gmail_inbox_ack` and Intake's inbox cursor go; the log cursor replaces them.
-- The per-routine event queue (60 s / 20-item batches, fleet-wide 2,000 cap, silent overflow drop) goes; runs read by cursor
-  and backpressure is `429`.
-- Intake's per-source triage routines (`slack-triage`, `telegram-triage`, `whatsapp-triage`) collapse into the service plus one
-  judgment routine. Their skills' rules move to code where mechanical and stay as the judgment skill where not.
-- Noise filtering, thread merge, "answered" and label-removed closes move from Intake's model run into code.
+- The per-routine event queue (60 s / 20-item batches, fleet-wide 2,000 cap, silent overflow drop) goes; runs take
+  acknowledged ranges and sources get `429`.
+- Intake's per-source routines (`slack-triage`, `telegram-triage`, `whatsapp-triage`) become the service plus one judgment
+  routine. Mechanical parts of their skills move to code; the judgment criteria stay as skill text.
+- Noise filtering, thread attachment and label-driven open/close move from Intake's model runs into code.
+- A new routine or module starts at the live tail (not at whatever was queued).
 
 ## Phases
 
-1. **Kernel log and cursors** (one store, cursor delivery for routines, `*`, batch ingest, `429`, own DB file) with the load
-   test. Slack, Telegram, WhatsApp and GitHub sources move to batch posts.
-2. **Gmail source, Intake service, Aria.** Closes the incident. Learned rules can land in a follow-up PR within this phase.
-3. **Calendar API change feed** (`events.list` with a saved `syncToken` per calendar, full resync on `410`), for owners who turn
-   calendar email off. Publishes `calendar_change`; Aria's idempotency key stops double action with `calendar_reply`.
-
-Changes that must deploy together land in one PR (the kernel contract and its sources), or in dependency order with each PR
-safe on `main` alone.
+1. **Kernel log and reader contract** (one store, off-loop writer, one selector and matcher, acknowledged cursors, `*` within
+   grants, batch ingest and `429`, the source helper) with every existing source moved over, in one PR so main stays
+   deployable; gated by the load-and-recovery run. Existing routines cut over after their pending batches and in-flight runs
+   finish.
+2. **Gmail source, Intake service and judgment queue, Aria.** Closes the incident.
+3. **Calendar API change feed** (`events.list` with a saved `syncToken` per calendar, full resync on `410`), for owners who
+   turn calendar email off. Publishes `calendar_change`; Aria's idempotency key prevents double action.
 
 ## Left to the builder
 
-- Numbers: poll intervals, batch byte sizes, the `429` threshold, rule-learning threshold.
-- Table layouts, the in-memory index's shape, the Intake page's layout (within the design-system guidelines).
-- How the existing triage skills split into code rules and the judgment skill, as long as today's owner-task criteria hold.
+- Numbers: poll intervals, page and batch sizes, the `429` threshold, retry counts other than the stated 3.
+- Table layouts, index choices beyond those named, the worker's shape, Intake's page layout (design-system guidelines).
+- How the triage skills split into code and judgment text, as long as today's owner-task criteria hold.
 
 ## Risks
 
-1. **Kernel refactor of a live path.** Every subscriber moves to cursor reads at once (one way, no dual path). Mitigation: the
-   load test, and deploying phase 1 with all sources in one PR.
-2. **Wrong occurrence or double action on calendar replies.** Mitigation: resolve by `UID` + `RECURRENCE-ID`, check organiser
-   and revision, idempotency on occurrence and proposal, reviewed writes.
-3. **A learned rule hides something the owner needed.** Mitigation: counts and origin per rule on Intake's page; any
-   correction reverses it; rules never act outside AidenHQ.
+1. **Lost or doubled work at cutover or crash** (partial runs, pruned cursors, summon re-offers). Mitigation: acknowledged
+   ranges, the recovery run, cutover after pending work drains.
+2. **Judgment or Paperclip saturation** while the log is healthy. Mitigation: code-first rules, coalescing, visible backlog,
+   digest instead of silent drop.
+3. **Wrong or repeated calendar action** on an ambiguous or stale occurrence. Mitigation: UID + recurrence lookup, organiser and
+   revision checks, idempotency, reviewed writes.
