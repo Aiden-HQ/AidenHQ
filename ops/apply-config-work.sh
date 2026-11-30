@@ -833,14 +833,6 @@ setupInputs() {
   cat .env config/*.yaml config/*.json 2>/dev/null | sed "s/$(git rev-parse HEAD)//g" || true
 }
 
-# The shared sources read the product's SQL and script, the writers' passwords, and live in the warehouse container: a
-# recreated one (new id) or one that was not running is set up again.
-warehouseInputs() {
-  git ls-tree HEAD modules/warehouse ops/warehouse-sources.sh
-  cat "${AIDENHQ_SECRETS_DIR:-/nonexistent}"/warehouse_src_*_password 2>/dev/null || true
-  docker inspect -f '{{.Id}} {{.State.Running}}' app-warehouse-postgres-1 2>/dev/null || true
-}
-
 # The generated files: the staged copy must be exactly what the real compile wrote.
 GENERATED=(paperclip.yaml apps.modules.yaml modules.json computers.json local-builds.json gateway.json jobcaps.json kernel/connections.json kernel/writes.json engines.json providers.json gate.json cloudflared.yml module-data.json Caddyfile module-door)
 sameAsStaged() {
@@ -1045,8 +1037,6 @@ switchOver() {
   lap compose # the kernel unit, data moves, then compose: recreates what changed
   stepRun setup setupInputs node scripts/paperclip-setup.ts
   lap setup
-  stepRun warehouse warehouseInputs ops/warehouse-sources.sh # shared sources: roles, schemas, src_meta (skips while the warehouse isn't running)
-  lap warehouse
 
   # The Docker prune (prune-docker.timer, every four hours): setup installed it once, so a changed unit reaches the host
   # here. Its last EnvironmentFile= names the checkout this apply applied, written every apply like the host-metrics
@@ -1363,7 +1353,7 @@ APPLY_PHASES=(
   "instance|3|checking your instance" "product|3|updating AidenHQ's code" "deps|20|installing tooling"
   "validate|5|checking the configuration" "reconcile|2|checking what changed" "snapshot|5|taking a safety snapshot"
   "compile|10|preparing the services" "computer-images|40|preparing agent computers" "compose|240|downloading and starting the services"
-  "setup|90|setting up Aiden and the agents" "warehouse|20|preparing the data warehouse" "units|5|starting background services"
+  "setup|90|setting up Aiden and the agents" "units|5|starting background services"
   "prune|5|tidying up" "health|60|waiting for the services to be healthy" "agent-check|20|checking the agents"
 )
 # The whole script is read before it runs: the checkout above may rewrite this file.

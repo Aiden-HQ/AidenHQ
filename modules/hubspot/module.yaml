@@ -26,6 +26,7 @@ contributes:
         Agents read as you, so they see only what you can see in HubSpot. Every change they make to the CRM is reviewed first.
   warehouse.sources:
     - schema: src_hubspot
+      writer: hubspot-mcp
       about: "src_hubspot.contacts / companies / deals (pipeline_label, stage_label, amount, owner, associated company and contact ids) / deals_won (HubSpot's won stages) / deal_stages (every stage with its won flag) / activities (emails, calls, meetings, notes, tasks and who they are logged against) / changes / users (HubSpot owners)"
       identity: users
       views:
@@ -85,7 +86,6 @@ services:
       tmp: 16m
       port: 8092
       egress: true
-      links: [sources] # the warehouse (shared sources)
       state: /state
       env:
         HUBSPOT_MCP_URL: "${settings.hubspot_mcp_url}"
@@ -98,8 +98,6 @@ services:
         MCP_TOKEN_FILE: ${secrets.hubspot_service_key}
         # The kernel's key to its sign-in endpoints (/auth/*: the board's Connect, through the kernel's /v1/signin).
         HUBSPOT_AUTH_TOKEN_FILE: ${secrets.hubspot_auth_token}
-        # Shared sources (src_hubspot): its warehouse login.
-        WAREHOUSE_PASSWORD_FILE: ${secrets.warehouse_src_hubspot_password}
 # The kernel calls hubspot.crm_write's plan, execute and status on hubspot-mcp, with the connection's key (executor@1).
 providers:
   executor:
@@ -123,5 +121,3 @@ writes:
 generated_secrets:
   - hubspot_service_key
   - hubspot_auth_token
-  # src_hubspot's warehouse login (ops/warehouse-sources.sh gives the role this password).
-  - warehouse_src_hubspot_password

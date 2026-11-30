@@ -9,6 +9,7 @@ import { openAsk, useAskOpen } from "./AskAiden";
 import type { ChatRow, ModuleRow, PageRow, RosterAgent, SpendNow } from "./types";
 import { Face, Kbd, faceProps } from "./ui";
 import { Icon, type IconName } from "./ui/icons";
+import { THEMES, setTheme, useTheme } from "./ui/theme";
 import { Ticker } from "./ui/Ticker";
 
 export type NavView = "home" | "tasks" | "sessions" | "apps" | "team" | "agents" | "modules" | "library" | "scheduled" | "costs" | "flow" | "decisions" | "settings";
@@ -279,6 +280,7 @@ export function Palette({ open, onClose, go, roster, apps, onNewTask, tasks = []
     if (open) void load(QUERIES.chats.key, QUERIES.chats.fetch, QUERIES.chats.persist).then(() => setChatsAt(Date.now()), () => {});
   }, [open]);
 
+  const theme = useTheme();
   const entries = useMemo<Entry[]>(() => {
     if (!open) return [];
     const nav = (hash: string) => () => (onClose(), go(hash));
@@ -288,6 +290,7 @@ export function Palette({ open, onClose, go, roster, apps, onNewTask, tasks = []
     return [
       { id: "ask", kind: "Action", label: "Ask Aiden", hint: askKey, icon: "chat", run: () => (onClose(), openAsk()) },
       { id: "new-task", kind: "Action", label: "New task", icon: "plus", run: () => (onClose(), onNewTask()) },
+      ...THEMES.filter(([t]) => t !== theme).map(([t, name]) => ({ id: `theme-${t}`, kind: "Action", label: t === "system" ? "Use system theme" : `Switch to ${name.toLowerCase()} theme`, icon: "palette" as const, run: () => (onClose(), setTheme(t)) })),
       ...tasks.map((t) => ({ ...t, run: () => (onClose(), t.run()) })),
       ...ITEMS.filter((i) => i.view !== "sessions" || sessions).map((i) => ({ id: `v-${i.view}`, kind: "Go to", label: i.name, icon: i.icon, run: nav(hrefOf(i.view)) })),
       ...pages.map((p) => ({ id: `pg-${p.id}`, kind: "Go to", label: p.title, icon: p.icon, run: nav(pageHref(p)) })),
@@ -301,11 +304,11 @@ export function Palette({ open, onClose, go, roster, apps, onNewTask, tasks = []
       ...modules.map((m) => ({ id: `m-${m.id}`, kind: "Module", label: m.id, hint: m.description, icon: "modules" as const, run: nav(`#/team/modules/${m.id}`) })),
       { id: "help", kind: "Go to", label: "Keyboard shortcuts", icon: "help", run: nav("#/help") },
     ];
-  }, [open, roster, apps, go, onClose, onNewTask, tasks, sessions, chatsAt]);
+  }, [open, roster, apps, go, onClose, onNewTask, tasks, sessions, chatsAt, theme]);
 
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase();
-    if (!t) return entries.filter((e) => e.kind !== "Module" && e.kind !== "Settings").slice(0, 14);
+    if (!t) return entries.filter((e) => e.kind !== "Module" && e.kind !== "Settings" && !e.id.startsWith("theme-")).slice(0, 14);
     return entries
       .map((e) => ({ e, s: Math.max(score(e.label, t), score(e.hint ?? "", t) - 300, e.kind.toLowerCase().startsWith(t) ? 100 : -1) }))
       .filter((x) => x.s >= 0)

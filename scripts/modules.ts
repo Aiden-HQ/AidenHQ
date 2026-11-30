@@ -26,6 +26,7 @@ import type { Fetch } from "./compiler/sources.ts";
 import { browseMarketplaces, checkout, forkBase, forksOf, hostFetch, marketplaceEntries, marketplacesOf, OFFICIAL, onFork, pinsOf, remoteModules, THIRD_PARTY, withLibrary } from "./compiler/sources.ts";
 import { effective } from "./compiler/release.ts";
 import { compilePoints } from "./compiler/points.ts";
+import { sourceSecret, warehouseWriters } from "./compiler/warehouse.ts";
 import { gateMode } from "../kernel/src/gates.ts";
 import { oldShape, validate as validateShip } from "../modules/ship/service/src/settings.ts";
 import { parseRepos } from "../kernel/sdk/src/maintained-repos.ts";
@@ -115,7 +116,8 @@ function eventRoutine(key: string, r: Obj, paperclip: Obj) {
  * links: root services a module's services share a network with (board: internal API, metrics, the lane; sign-ins go
  * through the kernel's /v1/signin; paperclip:
  * owner chat, webhooks; one network per pair), or root networks (backplane: the kernel's listener for services without
- * egress, which can't route to it from an internal network; sources: the warehouse).
+ * egress, which can't route to it from an internal network). A source writer's warehouse network is no legacy link:
+ * compile gives it to the writer its module names in warehouse.sources (compiler/warehouse.ts).
  */
 export const LEGACY_LINKS: Record<string, { until: string; to: string[] }> = {
   "chat-lane": { until: "3a", to: ["board"] },
@@ -125,23 +127,8 @@ export const LEGACY_LINKS: Record<string, { until: string; to: string[] }> = {
   "fleet-steward": { until: "4c", to: ["apps-mcp"] },
   monitoring: { until: "4c", to: ["board"] },
   tasks: { until: "3e", to: ["backplane"] },
-  meetings: { until: "4c", to: ["backplane", "sources"] },
-  // Source writers reach the warehouse network until 3g removes the lists (owner-approved, 2026-11-17).
-  google: { until: "3g", to: ["sources"] },
-  jira: { until: "3g", to: ["sources"] },
-  hubspot: { until: "3g", to: ["sources"] },
-  github: { until: "3g", to: ["sources"] },
-  // Slack's advanced part (what channel-slack was): the src_slack writer's warehouse network.
-  slack: { until: "3g", to: ["sources"] },
-  // Telegram's and WhatsApp's one service is the sign-in and the src_telegram / src_whatsapp writer (warehouse network).
-  telegram: { until: "3g", to: ["sources"] },
-  whatsapp: { until: "3g", to: ["sources"] },
-  security: { until: "4c", to: ["paperclip", "sources"] },
-  // The server-manager service writes src_servers (one sanitized status row per machine) as a source writer, until 3g.
-  "server-manager": { until: "3g", to: ["sources"] },
-  // The task search service writes src_tasks like every source writer, until 3g removes the lists (owner-directed: task
-  // search moved out of the kernel into the warehouse module, 2026-11-23).
-  warehouse: { until: "3g", to: ["sources"] },
+  meetings: { until: "4c", to: ["backplane"] },
+  security: { until: "4c", to: ["paperclip"] },
 };
 /** Root secrets (the root compose's) a module's services may mount, until the same units. Closed; may only shrink. */
 export const LEGACY_SECRETS: Record<string, string[]> = {
@@ -937,6 +924,8 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   // Module-owned points (spec §3.6): config/points/<owner>.json, one file for every module that defines any ({} when off).
   const compiled = compilePoints(enabledDefs, Object.fromEntries(enabled.map((n) => [n, all.get(n)!.root])));
   const points = Object.fromEntries([...all.values()].filter((m) => m.def.points).map((m) => [m.name, compiled[m.name] ?? {}]));
+  // Each source's writer service (warehouse.sources): compile wires its login and the warehouse's network (services.ts).
+  const writers = warehouseWriters(compiled.warehouse?.sources ?? [], enabledDefs, ownSecrets);
   const warnings: string[] = [];
 
   // Settings: the kernel's and the modules' defaults, then the instance; required ones must end up set.
@@ -1223,9 +1212,10 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
       if (secretOwner[sec] && secretOwner[sec] !== name) fail(`modules ${secretOwner[sec]} and ${name} both declare the secret ${sec}`);
       secretOwner[sec] = name;
     }
+    for (const schema of Object.values(writers[name] ?? {})) secretOwner[sourceSecret(schema)] = name;
     // Its compose services, generated from `services:` (no module compose); settings substituted as compose text (no $).
     const raw = all.get(name)!.def;
-    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, local: true, ...(all.get(name)!.tier === "local" ? { instance: { dir: instanceDir, builder: BUILDER_IMAGE } } : {}), remoteMcp: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, workDir, settings });
+    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, local: true, ...(all.get(name)!.tier === "local" ? { instance: { dir: instanceDir, builder: BUILDER_IMAGE } } : {}), remoteMcp: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, writes: writers[name], workDir, settings });
     serviceShares.push(...gen.shares);
     for (const [k, s] of Object.entries(gen.services) as [string, Obj][]) {
       if (k in (base.services ?? {})) fail(`module ${name}: its service ${k} has a root service's name`);
@@ -1275,6 +1265,9 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   // The board reads its points (sign-ins, setup flows, pages) once at start: their hash in its environment recreates it on the
   // apply that changes them (a module enabled or disabled), since it no longer gains a module's secret or network to notice.
   mergeService(compose.services, "board", { environment: { BOARD_POINTS_REV: createHash("sha256").update(JSON.stringify(points.board ?? {})).digest("hex").slice(0, 16) }, secrets: [] });
+  // apps-mcp likewise reads the warehouse's sources once at start (its read tools and their descriptions): a changed list
+  // recreates it, and its start sets the sources up (before compile.ts adds the logins, so staged and real agree).
+  mergeService(compose.services, "apps-mcp", { environment: { WAREHOUSE_POINTS_REV: createHash("sha256").update(JSON.stringify(points.warehouse ?? {})).digest("hex").slice(0, 16) }, secrets: [] });
   const edge = edgeConfig(settings, [...instanceAppDefs, ...serviceShares], apps, door);
   if (edge) {
     for (const [k, svc] of Object.entries(edge.compose.services)) mergeService(compose.services, k, svc);
@@ -1662,7 +1655,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   // Secrets of channels the owner may not use: created empty when missing so compose starts (compile.ts).
   const optionalSecrets = enabled.flatMap((name) => all.get(name)!.def.optional_secrets ?? []);
   // Host-only tokens a module needs: created random when missing (compile.ts).
-  const generatedSecrets = [...KERNEL_DEFAULTS.generated_secrets, ...enabled.flatMap((name) => all.get(name)!.def.generated_secrets ?? [])];
+  const generatedSecrets = [...KERNEL_DEFAULTS.generated_secrets, ...enabled.flatMap((name) => all.get(name)!.def.generated_secrets ?? []), ...Object.values(writers).flatMap((w) => Object.values(w).map(sourceSecret))];
   validateImages(paperclip.agents); // image: an agent computer (module, local module or instance override)
   // Every agent's jobs run on an engine (after the overrides that may set it): its own `engine:`, else the one enabled engine
   // that runs in a computer (when several do, the one marked `default: true`).

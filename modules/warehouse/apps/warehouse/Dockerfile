@@ -20,7 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgssapi-krb5-
         || { echo "$p is ${v:-not installed}, below 1.21.3-5+deb13u2" >&2; exit 1; }; \
     done
 # pgvector for task search (docs/design/task-search.md): the base's own PGDG trixie repo, 0.8.7-1.pgdg13+2
-# (published 2026-11-10). sources.sql creates the extension.
+# (published 2026-11-10). apps-mcp's sql/sources.sql creates the extension.
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-17-pgvector=0.8.7-1.pgdg13+2
 RUN rm -rf /var/lib/apt/lists/*
 # The upstream image's gosu is its prebuilt 1.20 release (2026-10-25), cut with go1.24.6: 60 stdlib rows in the

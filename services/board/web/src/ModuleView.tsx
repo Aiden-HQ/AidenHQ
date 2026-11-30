@@ -10,6 +10,7 @@ import { IN_FLIGHT } from "./settings-ui";
 import type { FiledChange } from "./types";
 import { SecretMaps } from "./SecretMaps";
 import { Button, Page, PageHeader } from "./ui";
+import { onThemeChange, resolvedTheme } from "./ui/theme";
 import { openAsk } from "./AskAiden";
 import "./modules.css";
 
@@ -53,7 +54,7 @@ const TOKENS: Record<string, string> = {
 function hostContext() {
   const root = getComputedStyle(document.documentElement);
   const variables = Object.fromEntries(Object.entries(TOKENS).map(([k, v]) => [k, root.getPropertyValue(v).trim()]));
-  return { theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light", styles: { variables }, displayMode: "inline", platform: matchMedia("(max-width: 720px)").matches ? "mobile" : "web", locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+  return { theme: resolvedTheme(), styles: { variables }, displayMode: "inline", platform: matchMedia("(max-width: 720px)").matches ? "mobile" : "web", locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
 }
 
 export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined; /** The part of the address after the page's own (#/team/m/<id>/<sub>): handed to the view in its host context. */ sub?: string; onSignIn: () => void }) {
@@ -111,6 +112,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     const dark = matchMedia("(prefers-color-scheme: dark)");
     const restyle = () => frame.current?.contentWindow?.postMessage({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: hostContext() }, "*");
     dark.addEventListener("change", restyle);
+    const unTheme = onThemeChange(restyle);
     async function onMessage(e: MessageEvent) {
       // Only the frame this page made, never another window or frame; its origin is "null" (opaque), so the source is the check.
       if (!frame.current || e.source !== frame.current.contentWindow || loads.current > 1) return;
@@ -165,7 +167,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       if (live && loads.current <= 1) answer(m, r.error ? { error: { code: r.error.code ?? -32000, message: String(r.error.message ?? "failed") } } : { result: r.result });
     }
     window.addEventListener("message", onMessage);
-    return () => (live = false, window.removeEventListener("message", onMessage), dark.removeEventListener("change", restyle));
+    return () => (live = false, window.removeEventListener("message", onMessage), dark.removeEventListener("change", restyle), unTheme());
   }, [id, sub, onSignIn, attempt]);
 
   useEffect(() => {

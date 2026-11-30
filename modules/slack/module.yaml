@@ -55,6 +55,7 @@ contributes:
   # Its schema and the views agents read with source_new (the warehouse's point, modules/warehouse/schemas/sources.json).
   warehouse.sources:
     - schema: src_slack
+      writer: slack-live
       about: "src_slack.messages / threads / changes / users"
       identity: users
       views:
@@ -228,8 +229,6 @@ services:
       build: ./connections/slack-live
       tmp: 16m
       egress: true
-      # src_slack: the warehouse (the shared-sources network). Until 3g.
-      links: [ sources ]
       data: ["slack-live:/data"]
       env:
         SLACK_LIVE_DB: /data/slack-live.sqlite
@@ -249,8 +248,7 @@ services:
         # Agents with a Slack app of their own (reach.ts): the agents, and their token pairs by agent key.
         SLACK_AGENT_APPS: "${settings.slack_agent_apps}"
         SLACK_AGENT_APPS_FILE: ${secrets.slack_agent_apps}
-        # Shared sources (src_slack): its warehouse login; the gap sync reads as the owner through slack-mcp's relay.
-        WAREHOUSE_PASSWORD_FILE: ${secrets.warehouse_src_slack_password}
+        # Shared sources (src_slack): the gap sync reads as the owner through slack-mcp's relay.
         RELAY_KEY_FILE: ${secrets.slack_relay_key}
 generated_secrets:
   - slack_service_key
@@ -259,6 +257,4 @@ generated_secrets:
   - slack_token
   # slack-live's key to slack-mcp's relay of the owner's sign-in (whose it is; the gap sync's reads).
   - slack_relay_key
-  # src_slack's warehouse login (ops/warehouse-sources.sh gives the role this password).
-  - warehouse_src_slack_password
 data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)

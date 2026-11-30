@@ -28,6 +28,7 @@ contributes:
   # the execution path: a failed publish is logged and skipped. No key, address, user name or package list is in it.
   warehouse.sources:
     - schema: src_servers
+      writer: ssh
       about: "src_servers.servers (one sanitized status row per machine) / fleet"
       views:
         - { name: servers, time: updated_at }
@@ -48,8 +49,6 @@ secrets:
 generated_secrets:
   - server_manager_token
   - server_manager_service_key
-  # src_servers' warehouse login (ops/warehouse-sources.sh gives the role this password).
-  - warehouse_src_servers_password
 # The connection name is `server_manager` (underscore): the launcher routes a job's MCP calls only at /c/<name>/mcp for
 # names matching ^[a-z0-9_]+$, and compile refuses any other, so the agent's grant can start a run.
 connections:
@@ -137,9 +136,7 @@ services:
       # Servers are usually private, so this service (alone) reaches them: agent computers can't.
       egress: true
       data: ["state:/data"]
-      # The warehouse's network (LEGACY_LINKS: `server-manager: { until: "3g", to: ["sources"] }`), for the status row only.
-      links: [sources]
-      secrets: [ servers_keys, warehouse_src_servers_password ]
+      secrets: [ servers_keys ]
       env:
         SERVERS_STATE_DIR: /data
         SERVERS_KEYS_FILE: /run/secrets/servers_keys
@@ -148,6 +145,5 @@ services:
         SERVERS_MACHINES: "${settings.servers_machines}"
         # Due times and quiet windows are the owner's wall clock (§12): a scheduled run is due in this zone, never the container's.
         OWNER_TIMEZONE: "${settings.timezone}"
-        WAREHOUSE_PASSWORD_FILE: ${secrets.warehouse_src_servers_password}
         AIDENHQ_KERNEL_URL: http://10.231.0.1:3130
 data_version: 0 # its data dir's format (known_hosts/, the durable due-slot records): bumped by each forward-only migration

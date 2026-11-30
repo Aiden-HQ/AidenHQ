@@ -39,6 +39,7 @@ import { ensureIdentityKeys } from "./identity.ts";
 import { report, staticCheck } from "./agent-check.ts";
 import { publishHandbooks, sizesReport } from "./handbook.ts";
 import { checkDataVersion } from "./compiler/data-version.ts";
+import { scramVerifier, sourceSecret } from "./compiler/warehouse.ts";
 import { hostFetch } from "./compiler/sources.ts";
 import { readRelease } from "./compiler/release.ts";
 import { hostEnv, loadInputs } from "./compiler/inputs.ts";
@@ -97,6 +98,13 @@ const secretsDir = env("AIDENHQ_SECRETS_DIR");
 if (!stage) for (const l of migrateSettings(YAML.parse(readFileSync(join(instanceDir, "instance.yaml"), "utf8"))?.settings, secretsDir, out.secretPatterns)) console.log(`  ${l}`);
 if (secretsDir && !stage) ensureOptionalSecrets(secretsDir, out.optionalSecrets, "paperclip_auth_secret");
 if (secretsDir && !stage) for (const n of ensureOptionalSecrets(secretsDir, out.generatedSecrets, "paperclip_auth_secret", true)) console.log(`  created secret ${n}`);
+// Each source writer's login as the warehouse stores it (a SCRAM verifier, never the password): apps-mcp sets it on the role
+// (modules/apps-platform/apps-mcp/src/warehouse-sources.ts). A source whose secret has no value yet gets none: its role is left as is.
+for (const src of (out.points.warehouse?.sources ?? []) as { schema: string; login?: string }[]) {
+  const file = secretsDir && join(secretsDir, sourceSecret(src.schema));
+  const pw = file && existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+  if (pw) src.login = scramVerifier(pw, src.schema);
+}
 // App identity keys (docs/design/app-identity.md): the gate's and apps-mcp's signing keys and the public keys.json every app
 // mounts. Before compose: a missing bind source would become a directory.
 if (secretsDir && !stage) for (const n of ensureIdentityKeys(secretsDir)) console.log(`  created key ${n}`);
