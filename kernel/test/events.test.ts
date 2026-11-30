@@ -309,11 +309,14 @@ test("a reader no config declares is dropped on the next sync; a gap clears afte
     // The routine is removed from the config: its row (and range) goes on the next sync.
     delete r.grants.routine_events![R2];
     await r.events.sync();
+    assert.ok((await rows()).some((x) => x.reader === "routine:digest"), "kept while an apply might still roll back");
+    r.tick(3600_000);
+    await r.events.sync();
     assert.ok(!(await rows()).some((x) => x.reader === "routine:digest"));
     assert.ok((await rows()).some((x) => x.reader === "routine:slack-triage"));
     // A gap shows for its day, then clears by itself.
     await r.store.call("reader.put", { reader: "routine:slack-triage", set: { gap_at: Date.parse("2026-11-30T10:00:00Z"), gap_why: "retention" } });
-    r.tick(3600_000);
+    r.tick(1000);
     await r.events.sync();
     assert.ok((await rows()).find((x) => x.reader === "routine:slack-triage")!.gap_at);
     r.tick(24 * 3600_000);

@@ -47,6 +47,8 @@ export const REOFFER = "reoffer";
 /** The legacy event router's tables (before the event log): their presence stops the log from starting. */
 /** How long a reader's gap flag stays: the Fleet Steward reports a gap seen within this day. */
 const GAP_KEEP_MS = 24 * 3600_000;
+/** How long a reader stays undeclared before its row is dropped (a rolled-back apply or a half-written config file keeps it). */
+const ABSENT_MS = 3600_000;
 const LEGACY = ["event_queue", "event_batches", "event_log", "event_log_pruned", "event_readers"];
 /** How many scan windows one read walks before it answers an empty page (a sparse reader's catch-up). */
 const WINDOWS = 20;
@@ -159,6 +161,7 @@ export function createEvents(o: {
     const conns = (s.selector.connection === "*" ? evented() : [s.selector.connection]).filter((c) => reads(s.agent, c));
     return build(`routine:${key}`, s.selector, conns, { routine: { id, key, agent: s.agent, live: s.live } });
   }
+  const absent = new Map<string, number>();
   const declared = (): Reader[] => [
     ...Object.entries(modSubs()).flatMap(([m, subs]) => Object.keys(subs).map((k) => moduleReader(m, k)!)),
     ...Object.values(routines()).filter((s) => s.selector).map((s) => routineReader(s.key)!),
@@ -271,11 +274,18 @@ export function createEvents(o: {
      */
     async sync(): Promise<void> {
       for (const r of declared()) await row(r);
-      // The keep list is read right here, after the last await: a declaration that changed meanwhile has its row already. An
-      // unreadable config reads as empty (the watched files fall back to {} mid-rewrite): it drops nothing.
-      const keep = declared().map((r) => r.id);
-      if (!keep.length || !Object.keys(o.grants().agents ?? {}).length) return;
-      const stale = await store.call<string[]>("reader.tidy", { keep, gapsBefore: now() - GAP_KEEP_MS });
+      // A reader is dropped only once no config has declared it for ABSENT_MS: a config read mid-rewrite (the watched files fall back
+      // to {}) or an apply that is rolled back leaves rows alone. The keep list is read here, after the last await.
+      const declaredNow = new Set(declared().map((r) => r.id)), t = now();
+      for (const id of [...absent.keys()]) if (declaredNow.has(id)) absent.delete(id);
+      const keep = [...declaredNow];
+      for (const { reader } of await store.call<ReaderRow[]>("reader.list")) {
+        if (declaredNow.has(reader)) continue;
+        if (!absent.has(reader)) absent.set(reader, t);
+        if (t - absent.get(reader)! < ABSENT_MS) keep.push(reader);
+      }
+      const stale = await store.call<string[]>("reader.tidy", { keep, gapsBefore: t - GAP_KEEP_MS });
+      for (const id of stale) absent.delete(id);
       if (stale.length) log("events: readers no longer declared were dropped", { readers: stale });
     },
 
