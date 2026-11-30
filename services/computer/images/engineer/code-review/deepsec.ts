@@ -114,13 +114,15 @@ const fileHash = (root: string, p: string) => { try { if (!plain(root, p)) retur
  * fileHash) or that a stopped run left mid-processing is pending, a changed one's findings dropped. `gone`: records of files the
  * commit doesn't have, never laid. */
 export function layCarried(carried: string | undefined, files: string, root: string) {
-  const was = new Map<string, Record<string, unknown>>(), gone: [string, unknown][] = [];
+  // Each gone entry carries the record's fileHash and the scan time it was handed (its `lastScannedAt`), so an older run's removal
+  // of a file a newer run has since restored to the same hash is refused rather than dropping the newer record.
+  const was = new Map<string, Record<string, unknown>>(), gone: [string, unknown, unknown][] = [];
   if (!carried || !existsSync(carried)) return { was, gone };
   const j = JSON.parse(gunzipSync(readFileSync(carried), { maxOutputLength: 512 << 20 }).toString("utf8"));
   for (const [p, r] of Object.entries<Record<string, unknown>>(j?.records ?? {})) {
     if (!recordPath(p) || !r || typeof r !== "object" || r.filePath !== p) continue;
     const hash = fileHash(root, p);
-    if (hash === undefined) { gone.push([p, r.fileHash]); continue; }
+    if (hash === undefined) { gone.push([p, r.fileHash, r.lastScannedAt ?? null]); continue; }
     const changed = hash !== r.fileHash;
     const rec = changed || r.status === "processing" ? { ...r, status: "pending", lockedByRunId: undefined, lockedAt: undefined, ...(changed ? { fileHash: hash, findings: [] } : {}) } : r;
     mkdirSync(dirname(join(files, `${p}.json`)), { recursive: true });
@@ -133,8 +135,7 @@ export function layCarried(carried: string | undefined, files: string, root: str
  * with the fileHash and the scan time it was handed, so an older run's removal never drops a newer record of the path). */
 export function leave({ was, gone }: ReturnType<typeof layCarried>, files: string, keep: string, tree: boolean) {
   const records = Object.fromEntries([...recordsIn(files)].filter(([p, r]) => !was.has(p) || settled(was.get(p)!) !== settled(r)));
-  const removed = gone.map(([p, hash]) => [p, hash, (was.get(p) as { lastScannedAt?: unknown } | undefined)?.lastScannedAt ?? null]);
-  writeFileSync(keep, gzipSync(JSON.stringify({ records, removed: tree ? removed : [] })));
+  writeFileSync(keep, gzipSync(JSON.stringify({ records, removed: tree ? gone : [] })));
 }
 
 /** deepsec's finding records under `data/<id>/files/` (one JSON per scanned file), as findings and the analysed files. */
