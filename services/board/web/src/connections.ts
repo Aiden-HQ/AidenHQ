@@ -108,6 +108,8 @@ const NOT_CONNECTED: Record<string, string> = {
 const notConnectedReason = (name: string, reason: string) =>
   NOT_CONNECTED[name] ? [NOT_CONNECTED[name], reason === "Not connected yet." ? null : reason].filter(Boolean).join(" ") : reason;
 
+/** What each missing Google scope lets agents do, for the reconnect line (the free/busy scope has its own line). */
+const MISSING_SCOPE_WORDS: Record<string, string> = { "calendar.events": "change your calendar", "gmail.modify": "send email", "drive.file": "write Docs", documents: "write Docs", spreadsheets: "write Sheets", presentations: "write Slides" };
 const day = (iso: string) => new Date(iso).toLocaleString(undefined, { weekday: "short", ...clockOpts() });
 
 /**
@@ -125,12 +127,12 @@ export function connectionStatus(row: ConnectionRow, canConnect: { signIn: boole
     if (!g.accounts.length) return { status: "signed_out", reason: g.error ? `No Google account connected (${g.error}).` : "No Google account connected.", ...connect("Connect Google", "/google/connect") };
     const expired = g.accounts.filter((a) => a.state === "expired" || a.state === "error");
     if (expired.length) return { status: "signed_out", reason: `${expired.map((a) => a.email).join(", ")} stopped working (since ${day(expired[0]!.since)}).`, ...connect("Reconnect", `/google/connect?account=${encodeURIComponent(expired[0]!.email)}`) };
-    // Connected before Google writes: reads work; one reconnect grants calendar changes and Gmail drafts, sends and labels.
+    // Connected before some Google writes: reads work; one reconnect grants what the account's missing scopes name.
     const short = g.accounts.filter((a) => a.missing?.length);
     if (short.length) {
       const [a] = short;
       const only = a!.missing!.every((m) => m === "calendar.events.freebusy");
-      return { status: "signed_out", reason: only ? `${a!.email}: reconnect to see colleagues' calendars (scheduling uses their free/busy).` : `${a!.email} needs new access: reconnect once so agents can change your calendar and send email (each change reviewed first).`, ...connect("Reconnect", `/google/connect?account=${encodeURIComponent(a!.email)}`) };
+      return { status: "signed_out", reason: only ? `${a!.email}: reconnect to see colleagues' calendars (scheduling uses their free/busy).` : `${a!.email} needs new access: reconnect once so agents can ${[...new Set(a!.missing!.map((m) => MISSING_SCOPE_WORDS[m]).filter(Boolean))].join(", ")} as you (each change reviewed first).`, ...connect("Reconnect", `/google/connect?account=${encodeURIComponent(a!.email)}`) };
     }
   }
 

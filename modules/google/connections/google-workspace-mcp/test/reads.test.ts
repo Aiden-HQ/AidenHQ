@@ -44,16 +44,28 @@ describe("sheets_read", () => {
       const url = new URL(String(input));
       if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
       calls.push(url);
-      return Response.json(url.pathname.includes("/values/") ? { range: "Pricing!A1:B3", values: [["a", "1"], ["b", "2"], ["c", "3"]] } : { spreadsheetId: "S1", properties: { title: "Rates" }, sheets: [{ properties: { sheetId: 7, title: "Pricing", gridProperties: { rowCount: 50, columnCount: 4 } } }] });
+      return Response.json(url.pathname.includes("/values/") ? { range: "Pricing!A1:B4", values: [["a", "1"], ["b", "2"], ["c", "3"], ["d", "4"]] } : { spreadsheetId: "S1", properties: { title: "Rates" }, sheets: [{ properties: { sheetId: 7, title: "Pricing", gridProperties: { rowCount: 50, columnCount: 4 } } }] });
     }) as typeof fetch;
     const w = ws(impl);
 
     expect(await w.readSheet("https://docs.google.com/spreadsheets/d/S1/edit#gid=0")).toEqual({ id: "S1", title: "Rates", tabs: [{ title: "Pricing", sheet_id: 7, rows: 50, columns: 4 }] });
     expect(calls[0]!.pathname).toBe("/v4/spreadsheets/S1");
 
-    expect(await w.readSheet("S1", "'Pricing'!A1:B3")).toEqual({ id: "S1", range: "Pricing!A1:B3", values: [["a", "1"], ["b", "2"], ["c", "3"]], truncated: false });
-    expect(calls[1]!.pathname).toBe("/v4/spreadsheets/S1/values/'Pricing'!A1%3AB3");
+    expect(await w.readSheet("S1", "'Pricing'!A1:B4")).toEqual({ id: "S1", range: "Pricing!A1:B4", values: [["a", "1"], ["b", "2"], ["c", "3"], ["d", "4"]], truncated: false });
+    expect(calls[1]!.pathname).toBe("/v4/spreadsheets/S1/values/'Pricing'!A1%3AB4");
     expect(calls[1]!.searchParams.get("valueRenderOption")).toBe("FORMATTED_VALUE");
-    expect(await w.readSheet("S1", "'Pricing'!A1:B3", 20)).toMatchObject({ values: [["a", "1"], ["b", "2"]], truncated: true, next_range: "'Pricing'!A3:B3" });
+    // The page is budgeted on the pretty-printed reply: two rows fit 880 characters (600 of envelope, 100 kept for the continuation), the third does not.
+    expect(await w.readSheet("S1", "'Pricing'!A1:B4", 880)).toMatchObject({ values: [["a", "1"], ["b", "2"]], truncated: true, next_range: "'Pricing'!A3:B4" });
+  });
+
+  it("a single oversized cell is cut with a marker, so the read always moves on", async () => {
+    const impl = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      return Response.json({ range: "T!A1:A1", values: [["x".repeat(5000)]] });
+    }) as typeof fetch;
+    const r = (await ws(impl).readSheet("S1", "'T'!A1:A1")) as { values: string[][] };
+    expect(r.values[0]![0]).toEndWith("[cut: 3000 more chars]");
+    expect(r.values[0]![0]!.length).toBeLessThan(2100);
   });
 });

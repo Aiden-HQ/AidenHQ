@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { GoogleClient } from "./google.js";
+import { GoogleAuthError, type GoogleClient } from "./google.js";
 import { docIdFrom, flattenTabs } from "./workspace.js";
 
 /** The Docs, Sheets and Slides writes (write-tools.ts registers them; each is a reviewed record acting as the owner). */
@@ -19,6 +19,15 @@ const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
 const DOCS = "https://docs.googleapis.com/v1/documents";
 const SLIDES = "https://slides.googleapis.com/v1/presentations";
 const link = (kind: "document" | "spreadsheets" | "presentation", id: string) => `https://docs.google.com/${kind}/d/${id}/edit`;
+
+/** A failure after a file was created names it; a sign-in refusal keeps its type (accounts.ts turns it into the reconnect). */
+function partial(e: unknown, url: string): unknown {
+  if (e instanceof GoogleAuthError) {
+    e.message += ` (a file was already created: ${url})`;
+    return e;
+  }
+  return new Error(`created ${url} but filling it failed: ${(e as Error).message}`, { cause: e });
+}
 
 export async function docsWrite(g: GoogleClient, o: DocsOp): Promise<Record<string, unknown>> {
   if (o.op === "create") {
@@ -71,14 +80,15 @@ export function checkShape(range: string, values: Cell[][]): void {
 export async function sheetsWrite(g: GoogleClient, o: SheetsOp): Promise<Record<string, unknown>> {
   // RAW: values are stored as typed literals, so text from a document is never executed as a formula.
   if (o.op === "create") {
-    // The first tab is sized to the rows, so a large initial grid fits.
+    // Google's default grid (1000 rows by 26 columns) stays; it grows only when the initial values need more.
     const cols = o.values?.length ? widthOf(o.values) : 0;
-    const grid = cols ? { gridProperties: { rowCount: Math.max(o.values!.length, 1), columnCount: cols } } : {};
-    const s = await g.request<{ spreadsheetId: string; sheets: { properties: { title: string } }[] }>("POST", SHEETS, {}, { properties: { title: o.title }, ...(cols ? { sheets: [{ properties: grid }] } : {}) });
+    const big = cols > 26 || (o.values?.length ?? 0) > 1000;
+    const grid = { gridProperties: { rowCount: Math.max(o.values?.length ?? 0, 1000), columnCount: Math.max(cols, 26) } };
+    const s = await g.request<{ spreadsheetId: string; sheets: { properties: { title: string } }[] }>("POST", SHEETS, {}, { properties: { title: o.title }, ...(big ? { sheets: [{ properties: grid }] } : {}) });
     const out = { id: s.spreadsheetId, url: link("spreadsheets", s.spreadsheetId) };
     if (!o.values?.length) return out;
     const range = `'${s.sheets[0]!.properties.title.replace(/'/g, "''")}'!A1`;
-    const u = await put(g, s.spreadsheetId, `${range}:${endCell(o.values)}`, o.values).catch((e) => { throw new Error(`created ${out.url} but filling it failed: ${(e as Error).message}`); });
+    const u = await put(g, s.spreadsheetId, `${range}:${endCell(o.values)}`, o.values).catch((e) => { throw partial(e, out.url); });
     return { ...out, updated_range: u };
   }
   const id = sheetIdFrom(o.spreadsheet);
@@ -112,7 +122,6 @@ export async function slidesWrite(g: GoogleClient, o: SlidesOp): Promise<Record<
   const created = o.op === "create" ? await g.request<Deck>("POST", SLIDES, {}, { title: o.title }) : undefined;
   const id = created?.presentationId ?? presentationIdFrom((o as { presentation: string }).presentation);
   const url = link("presentation", id);
-  const fail = (e: unknown) => new Error(created ? `created ${url} but filling it failed: ${(e as Error).message}` : (e as Error).message);
   try {
     const deck = created ?? (await g.get<Deck>(`${SLIDES}/${encodeURIComponent(id)}`, { fields: "presentationId,layouts.layoutProperties.name" }));
     if (!deck.layouts?.some((l) => l.layoutProperties?.name === "TITLE_AND_BODY")) throw new Error("this deck's theme has no Title and body layout, so slides can't be added to it");
@@ -131,6 +140,6 @@ export async function slidesWrite(g: GoogleClient, o: SlidesOp): Promise<Record<
     if (requests.length) await g.request("POST", `${SLIDES}/${encodeURIComponent(id)}:batchUpdate`, {}, { requests });
     return { id, url, slide_ids: slideIds };
   } catch (e) {
-    throw fail(e);
+    throw created ? partial(e, url) : e;
   }
 }

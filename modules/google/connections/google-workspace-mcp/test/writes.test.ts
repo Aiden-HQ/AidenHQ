@@ -192,6 +192,20 @@ describe("Docs, Sheets and Slides writes", () => {
     await expect(ws.slidesWrite({ op: "append", presentation: "P2", slides: [{ title: "x" }] })).rejects.toThrow(/no Title and body layout/);
   });
 
+  it("sheets create keeps Google's default grid and grows it only for big initial values; slides rethrow a sign-in refusal unchanged", async () => {
+    const g = google({ "POST /v4/spreadsheets": { spreadsheetId: "S1", sheets: [{ properties: { title: "Sheet1" } }] }, "PUT /v4/spreadsheets/S1/values/'Sheet1'!A1%3AAB1": { updatedRange: "Sheet1!A1:AB1" }, "PUT /v4/spreadsheets/S1/values/'Sheet1'!A1%3AA1": { updatedRange: "x" } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    await ws.sheetsWrite({ op: "create", title: "Small", values: [["h"]] });
+    expect(g.calls.find((c) => c.method === "POST")!.body).toEqual({ properties: { title: "Small" } });
+    g.calls.length = 0;
+    await ws.sheetsWrite({ op: "create", title: "Wide", values: [Array.from({ length: 28 }, () => 1)] });
+    expect(g.calls.find((c) => c.method === "POST")!.body).toMatchObject({ sheets: [{ properties: { gridProperties: { rowCount: 1000, columnCount: 28 } } }] });
+
+    const denied = (async (input: string | URL) => (new URL(String(input)).hostname === "oauth2.googleapis.com" ? Response.json({ access_token: "at", expires_in: 3600 }) : new Response("no", { status: 401 }))) as typeof fetch;
+    const err = await new MultiWorkspace(creds(), "primary", denied).slidesWrite({ op: "append", presentation: "P1", slides: [{ title: "x" }] }).catch((e) => e);
+    expect(readNeed(toolFailure(err))).toMatchObject({ cause: "expired" });
+  });
+
   it("an account signed in before these scopes answers needs_owner scope naming the capability, without calling Google", async () => {
     const g = google({});
     const ws = new MultiWorkspace(creds(), "primary", g.impl);

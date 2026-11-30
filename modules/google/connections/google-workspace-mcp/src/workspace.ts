@@ -471,7 +471,7 @@ export class Workspace {
 
   /**
    * A spreadsheet: its tabs without `range`, else the formatted cell values of a tab-qualified A1 range ('Tab'!A1:D20), cut after
-   * `maxChars` of JSON (whole rows); then `truncated` is set and `next_range` is the range to ask for next.
+   * `maxChars` of reply (whole rows); then `truncated` is set and `next_range` is the range to ask for next.
    */
   async readSheet(input: string, range?: string, maxChars = 8_000) {
     const id = sheetIdFrom(input);
@@ -480,15 +480,26 @@ export class Workspace {
       return { id: s.spreadsheetId, title: s.properties?.title ?? "", tabs: (s.sheets ?? []).map(({ properties: p }) => ({ title: p.title, sheet_id: p.sheetId, rows: p.gridProperties?.rowCount ?? 0, columns: p.gridProperties?.columnCount ?? 0 })) };
     }
     const r = await this.g.get<{ range: string; values?: string[][] }>(`${SHEETS}/${encodeURIComponent(id)}/values/${encodeURIComponent(range)}`, { valueRenderOption: "FORMATTED_VALUE" });
+    // The budget is the reply as main.ts sends it (pretty-printed JSON, envelope included); a cell is cut at CELL_CHARS with a marker.
+    const reply = (values: string[][], more: boolean, rows: number) => ({ id, range: r.range, values, truncated: more, ...(more ? nextRange(range, rows) : {}) });
+    const size = (values: string[][], more: boolean) => REPLY_ENVELOPE + JSON.stringify(reply(values, false, 0), null, 2).length + (more ? NEXT_RANGE_CHARS : 0);
     const values: string[][] = [];
-    let size = 0;
-    for (const row of r.values ?? []) {
-      size += JSON.stringify(row).length;
-      if (size > maxChars && !values.length) throw new Error(`row ${values.length + 1} of ${r.range} is longer than a reply allows (${maxChars} characters): ask for fewer columns`);
-      if (size > maxChars) return { id, range: r.range, values, truncated: true, ...nextRange(range, values.length) };
-      values.push(row);
+    const rows = r.values ?? [];
+    for (const [i, row] of rows.entries()) {
+      const more = i < rows.length - 1;
+      let cells = row.map((c) => cutCell(c, CELL_CHARS));
+      if (!values.length) {
+        // A row too wide for one reply goes out with its cells cut shorter (so the read moves on), or is refused when even that can't fit.
+        for (let cap = CELL_CHARS; size([cells], more) > maxChars; cap = Math.floor(cap / 2)) {
+          if (cap < 10) throw new Error(`row 1 of ${r.range} is too wide for one reply: ask for fewer columns`);
+          cells = row.map((c) => cutCell(c, cap));
+        }
+      } else if (size([...values, cells], more) > maxChars) {
+        return reply(values, true, values.length);
+      }
+      values.push(cells);
     }
-    return { id, range: r.range, values, truncated: false };
+    return reply(values, false, values.length);
   }
 
   /** Gmail search (Gmail query syntax). Returns message metadata, newest first. */
@@ -964,6 +975,14 @@ export function docsBodyToMarkdown(content: DocsStructural[] = []): string {
   }
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
+
+/** What main.ts adds around a tool's result (the untrusted notice, the serving account), counted in a reply's budget. */
+const REPLY_ENVELOPE = 600;
+/** The longest cell text a read returns; the rest is named in a marker. */
+const CELL_CHARS = 2_000;
+/** Room kept for `truncated: true` and `next_range`. */
+const NEXT_RANGE_CHARS = 100;
+const cutCell = (c: string, cap: number) => (c.length > cap ? `${c.slice(0, cap)} [cut: ${c.length - cap} more chars]` : c);
 
 /** The rest of A1 range `range` after its first `rows` rows (`'Tab'!A1:D20` after 5 rows is `'Tab'!A6:D20`), when it can be told. */
 function nextRange(range: string, rows: number): { next_range?: string } {
