@@ -247,7 +247,8 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     if (!isIngested(chatId, messageId)) return;
     store.tx(() => {
       pushRow(item, dedupe);
-      if (event) push("kernel", { connection: "telegram_account", resource: String(chatId), kind: "message", object: `${chatId}:${messageId}`, ...event, id: `${chatId}:${messageId}:${event.id}` } satisfies SourceEvent);
+      // An excluded chat's later edits and deletes stay out of the log, as its new messages do.
+      if (event && !settings.exclude.has(chatId)) push("kernel", { connection: "telegram_account", resource: String(chatId), kind: "message", object: `${chatId}:${messageId}`, ...event, id: `${chatId}:${messageId}:${event.id}` } satisfies SourceEvent);
     });
   };
 
@@ -475,8 +476,8 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
   }
   /** The kernel target, in batches: a row leaves only when the kernel answered for its event (a refusal sets it aside, reported). */
   async function drainKernel(kernel: Pick<Kernel, "events">): Promise<number> {
-    // The chats stored are the scope the owner approved; stated when it changes, tried again on the next pass when it failed.
-    await kernel.events.scope((q.cps.all() as { id: number }[]).map((r) => String(r.id)));
+    // The chats stored and not excluded now are the scope the owner approved; stated when it changes, tried again on the next pass when it failed.
+    await kernel.events.scope((q.cps.all() as { id: number }[]).filter((r) => !settings.exclude.has(r.id)).map((r) => String(r.id)));
     let n = 0;
     for (;;) {
       const rows = q.nextEvents.all() as { seq: number; payload: string }[];

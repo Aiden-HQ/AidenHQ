@@ -5,9 +5,10 @@
 // 1. Quiesce: wait until every legacy batch fired into a task has that task ended (a definitive read). After HUNG_MS a run still
 //    going is cancelled through Paperclip and its batch is delivered again as its routine's next range (once, logged).
 // 2. Import, once, into events.db: the log's rows with their seqs, where it was pruned to, each module reader's cursor, and each
-//    routine's undelivered batches as its first range, their events inline (never re-appended: nobody else sees them twice).
+//    routine's undelivered batches as its first range: appended after them under release `only:<reader>`, so no other reader
+//    sees them (and they are still served through the reader's current grants, scope and selector, page by page).
 // 3. Activate when grants.json says the new contract (`events_contract: 2`, written by the new setup): drop the legacy tables,
-//    then start ingest and wakes.
+//    then start ingest and wakes. grants.json counts only once every routine_events entry has the new shape (`selector`).
 import type { DatabaseSync } from "node:sqlite";
 import type { EventsDb } from "./events-db.ts";
 import type { Events, GrantsTable } from "./events.ts";
@@ -36,7 +37,8 @@ export async function cutover(o: {
       try { st = await o.issue(b.task); } catch { running.push(b); continue; }
       if (st && !["done", "cancelled"].includes(st.status)) running.push(b);
     }
-    const ended = new Set<string>();
+    // The batches of hung runs cancelled so far: kept in events.db, so a pass that fails part way still replays each one.
+    const ended = new Set<string>(JSON.parse(String(await store.call("meta.get", { k: "cutover_replay" }) ?? "[]")) as string[]);
     if (running.length) {
       const since = Number(await store.call("meta.get", { k: "cutover_since" }) ?? 0) || now();
       await store.call("meta.set", { k: "cutover_since", v: since });
@@ -46,11 +48,13 @@ export async function cutover(o: {
       }
       // Past the wait: each hung run is cancelled and its batch becomes its routine's next range (delivered again, once).
       for (const b of running) {
+        // The obligation is kept before the cancel, so a cancel that lands while this pass fails still replays the batch.
+        ended.add(b.id);
+        await store.call("meta.set", { k: "cutover_replay", v: JSON.stringify([...ended]) });
         try { await o.cancel(b.task, "Cancelled by the kernel's move to the event log: this run's events are delivered again to the routine's next run."); } catch (e) {
           log("events: cutover couldn't cancel a hung legacy run; tried again", { task: b.task, err: String((e as Error).message).slice(0, 200) });
           return "waiting";
         }
-        ended.add(b.id);
         log("events: cutover cancelled a hung legacy run; its events go to the routine's next run", { task: b.task, batch: b.id });
       }
     }
@@ -61,7 +65,7 @@ export async function cutover(o: {
     const pruned = has("event_log_pruned") ? Number((db.prepare("SELECT max(through) AS m FROM event_log_pruned").get() as { m: number | null }).m ?? 0) : 0;
     const readers = has("event_readers") ? (db.prepare("SELECT module, connection, after FROM event_readers").all() as { module: string; connection: string; after: number }[]).map((r) => ({ reader: `module:${r.module}:${r.connection}`, acked: r.after })) : [];
     const pending = db.prepare("SELECT id, routine FROM event_batches WHERE state IN ('open', 'sealed', 'firing') OR (state = 'fired' AND id IN (SELECT value FROM json_each(?)))").all(JSON.stringify([...ended])) as { id: string; routine: string }[];
-    const byReader = new Map<string, { id: string; events: object[] }>();
+    const byReader = new Map<string, { id: string; events: Record<string, unknown>[] }>();
     for (const b of pending) {
       const s = sub(b.routine), k = s?.key, connection = s?.connection ?? s?.selector?.connection ?? "";
       const events = (db.prepare("SELECT body FROM event_queue WHERE batch = ? AND body IS NOT NULL ORDER BY seq").all(b.id) as { body: string }[]).map((q) => ({ connection, ...JSON.parse(q.body) }));
@@ -77,12 +81,16 @@ export async function cutover(o: {
         return { seq: r.seq, connection: r.connection, resource: r.resource, id: r.id, object: body.object ?? r.id, kind: r.kind, author: body.author ?? null, bot: body.bot === true, held: false, release: "", body: r.body, at: r.at };
       }),
       pruned, readers,
-      ranges: [...byReader].map(([reader, r]) => ({ id: r.id, reader, inline: JSON.stringify(r.events) })),
+      ranges: [...byReader].map(([reader, r]) => ({
+        id: r.id, reader,
+        rows: r.events.map(({ connection, ...e }) => ({ connection: String(connection), resource: String(e.resource), id: String(e.id), object: String(e.object ?? e.id), kind: String(e.kind), author: typeof e.author === "string" ? e.author : null, bot: e.bot === true, held: false, release: "", body: JSON.stringify(e), at: now() })),
+      })),
     });
     log("events: cutover imported the legacy log", { rows: rows.length, pruned, readers: readers.length, ranges: byReader.size });
   }
   // 3. Activate.
-  if (o.grants().events_contract !== 2) { log("events: cutover waits for the new setup (grants.json events_contract 2)"); return "waiting"; }
+  const g = o.grants();
+  if (g.events_contract !== 2 || Object.values(g.routine_events ?? {}).some((s) => !s.selector)) { log("events: cutover waits for the new setup (grants.json events_contract 2, every routine with a selector)"); return "waiting"; }
   db.exec("BEGIN IMMEDIATE");
   try { for (const t of LEGACY) db.exec(`DROP TABLE IF EXISTS ${t}`); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
   await o.events.activate();

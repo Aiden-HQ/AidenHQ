@@ -38,10 +38,17 @@ export async function sendEvents(post: EventPost, events: SourceEventLike[]): Pr
       if (r.retryAfterS !== undefined) out.retryAfterMs = Math.max(0, r.retryAfterS) * 1000;
       return out;
     }
-    const results = ((r.json ?? {}) as { results?: { id?: string; index?: number; refused?: string }[] }).results ?? [];
-    const refused = new Map<number, string>();
-    for (const x of results) if (typeof x.index === "number" && typeof x.refused === "string") refused.set(x.index, x.refused);
-    batch.forEach((e, i) => (refused.has(i) ? out.refused.push({ id: e.id, why: refused.get(i)! }) : out.sent.push(e.id)));
+    // Only an answer for every event counts: a cut or malformed body sends nothing from this batch on.
+    const results = ((r.json ?? {}) as { results?: { id?: string; index?: number; seq?: number; duplicate?: boolean; refused?: string }[] }).results;
+    if (!Array.isArray(results) || results.length !== batch.length) return out;
+    const answered = batch.map((e, i) => {
+      const x = results[i];
+      if (x && x.index === i && typeof x.refused === "string") return { refused: x.refused };
+      if (x && x.id === e.id && (typeof x.seq === "number" || x.duplicate === true)) return { sent: true };
+      return undefined;
+    });
+    if (answered.some((a) => !a)) return out;
+    answered.forEach((a, i) => (a!.refused !== undefined ? out.refused.push({ id: batch[i]!.id, why: a!.refused }) : out.sent.push(batch[i]!.id)));
   }
   return out;
 }
@@ -83,26 +90,30 @@ export async function flushEvents<T extends SourceEventLike>(
  */
 export function drainLoop(flush: () => Promise<{ sent: number; left: number; retryAfterMs?: number }>, o: { idleMs?: number; log?: (msg: string, f?: Record<string, unknown>) => void } = {}) {
   let stopped = false, wake: (() => void) | undefined, timer: ReturnType<typeof setTimeout> | undefined, backoff = 1000;
-  const wait = (ms: number) => new Promise<void>((resolve) => {
-    wake = () => { clearTimeout(timer); wake = undefined; resolve(); };
-    timer = setTimeout(wake, ms);
+  /** A wait; only an idle one (`kickable`) ends early on `kick`: push-back and backoff always run their course. */
+  const wait = (ms: number, kickable: boolean) => new Promise<void>((resolve) => {
+    const done = () => { clearTimeout(timer); wake = undefined; resolve(); };
+    wake = kickable || stopped ? done : undefined;
+    timer = setTimeout(done, ms);
     timer.unref?.();
   });
   void (async () => {
     while (!stopped) {
       try {
         const r = await flush();
-        if (r.left > 0 && r.sent === 0) { await wait(Math.max(backoff, r.retryAfterMs ?? 0)); backoff = Math.min(backoff * 2, 60_000); continue; }
+        // The kernel pushed back (even after taking earlier chunks): wait what it asked before sending more.
+        if (r.retryAfterMs !== undefined) { await wait(Math.max(r.retryAfterMs, 1000), false); continue; }
+        if (r.left > 0 && r.sent === 0) { await wait(backoff, false); backoff = Math.min(backoff * 2, 60_000); continue; }
         backoff = 1000;
-        if (r.left === 0) await wait(o.idleMs ?? 2000);
+        if (r.left === 0) await wait(o.idleMs ?? 2000, true);
       } catch (e) {
         o.log?.("event drain failed; retrying", { err: String((e as Error)?.message ?? e).slice(0, 200) });
-        await wait(backoff);
+        await wait(backoff, false);
         backoff = Math.min(backoff * 2, 60_000);
       }
     }
   })();
-  return { kick: () => wake?.(), stop: () => { stopped = true; wake?.(); } };
+  return { kick: () => wake?.(), stop: () => { stopped = true; clearTimeout(timer); } };
 }
 
 /**

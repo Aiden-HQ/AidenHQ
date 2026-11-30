@@ -16,10 +16,10 @@ export type Grant = { connection: string; resources: string[] | "*" };
  * A page: rows after `after` up to `through` (the range's fixed tail, or the log's), scanning at most `scan` rows, returning at
  * most `events` rows or `bytes` of body. `code`: a code reader (sees held rows, flagged; never a summons' re-offer of one).
  */
-export type PageArgs = { after: number; through?: number; grants: Grant[]; kinds?: string[]; sel: Selector; code: boolean; scan: number; events: number; bytes: number };
+export type PageArgs = { reader?: string; after: number; through?: number; grants: Grant[]; kinds?: string[]; sel: Selector; code: boolean; scan: number; events: number; bytes: number };
 export type PageOut = { rows: Row[]; next: number; more: boolean; tail: number; scanned: number; matched_bytes: number };
 export type ReaderRow = { reader: string; sel: string | null; acked: number; at: number; gap_at: number | null; gap_why: string | null; skipped: number };
-export type RangeRow = { id: string; reader: string; from_seq: number; to_seq: number; acked: number; served: number; task: string | null; tries: number; state: string; at: number; why: string | null; inline: string | null };
+export type RangeRow = { id: string; reader: string; from_seq: number; to_seq: number; acked: number; served: number; task: string | null; tries: number; state: string; at: number; why: string | null };
 export type DispatchRow = { key: string; range: string; attempt: number; state: string; issue: string | null; at: number };
 
 const PRUNE_EVERY_MS = 10_000, PRUNE_ROWS = 20_000, KEEP_MS = 3 * 24 * 3600_000, RANGES_KEEP_MS = 7 * 24 * 3600_000;
@@ -30,11 +30,11 @@ const shared = clock ? new Float64Array(clock) : undefined;
 const now = () => (shared ? shared[0]! : Date.now());
 
 const db = new DatabaseSync(file);
-db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;
+db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;
   CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, connection TEXT NOT NULL, resource TEXT NOT NULL, id TEXT NOT NULL, object TEXT NOT NULL, kind TEXT NOT NULL, author TEXT, bot INTEGER NOT NULL, held INTEGER NOT NULL, release TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE (connection, id, release));
   CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);
   CREATE TABLE IF NOT EXISTS readers (reader TEXT PRIMARY KEY, sel TEXT, acked INTEGER NOT NULL, at INTEGER NOT NULL, gap_at INTEGER, gap_why TEXT, skipped INTEGER NOT NULL DEFAULT 0);
-  CREATE TABLE IF NOT EXISTS ranges (id TEXT PRIMARY KEY, reader TEXT NOT NULL, from_seq INTEGER NOT NULL, to_seq INTEGER NOT NULL, acked INTEGER NOT NULL, served INTEGER NOT NULL, task TEXT, tries INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, at INTEGER NOT NULL, why TEXT, inline TEXT);
+  CREATE TABLE IF NOT EXISTS ranges (id TEXT PRIMARY KEY, reader TEXT NOT NULL, from_seq INTEGER NOT NULL, to_seq INTEGER NOT NULL, acked INTEGER NOT NULL, served INTEGER NOT NULL, task TEXT, tries INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, at INTEGER NOT NULL, why TEXT);
   CREATE UNIQUE INDEX IF NOT EXISTS ranges_live ON ranges (reader) WHERE state IN ('open', 'dispatching', 'fired');
   CREATE INDEX IF NOT EXISTS ranges_task ON ranges (task);
   CREATE INDEX IF NOT EXISTS ranges_state ON ranges (state);
@@ -66,9 +66,14 @@ function selects(a: PageArgs, r: { connection: string; resource: string; held: n
   if (!a.code && r.held) return false;
   // A code reader got the held original already (flagged): a summons' hand-back of it is the routines' only.
   if (a.code && r.release === "reoffer") return false;
+  // A legacy batch the cutover carried over is its routine's only.
+  if (r.release.startsWith("only:") && r.release !== `only:${a.reader ?? ""}`) return false;
   const g = a.grants.find((x) => x.connection === r.connection);
   if (!g || (g.resources !== "*" && !g.resources.some((x) => x.toLowerCase() === r.resource.toLowerCase()))) return false;
-  return matches(a.sel, { connection: r.connection, ...JSON.parse(r.body) });
+  const e = { connection: r.connection, ...JSON.parse(r.body) };
+  // A source's backfill (history it imported) is never live work: a routine reads it only when its selector asks for it.
+  if (!a.code && e.data?.backfill === true && a.sel.data?.backfill !== true) return false;
+  return matches(a.sel, e);
 }
 
 /** The scan window: rows on the primary key after `after`, so a page costs what it scans whatever the selector. */
@@ -119,7 +124,7 @@ function prune(): number {
 const reader = (r: string) => db.prepare("SELECT * FROM readers WHERE reader = ?").get(r) as ReaderRow | undefined;
 const range = (id: string) => db.prepare("SELECT * FROM ranges WHERE id = ?").get(id) as RangeRow | undefined;
 const fields = (o: Record<string, unknown>, allowed: string[]) => Object.entries(o).filter(([k]) => allowed.includes(k));
-const READER_FIELDS = ["sel", "acked", "at", "gap_at", "gap_why"], RANGE_FIELDS = ["from_seq", "to_seq", "acked", "served", "task", "tries", "state", "at", "why", "inline"];
+const READER_FIELDS = ["sel", "acked", "at", "gap_at", "gap_why"], RANGE_FIELDS = ["from_seq", "to_seq", "acked", "served", "task", "tries", "state", "at", "why"];
 
 const ops: Record<string, (a: any) => unknown> = {
   append: (a: { rows: AppendRow[] }) => append(a.rows),
@@ -140,8 +145,8 @@ const ops: Record<string, (a: any) => unknown> = {
     return reader(a.reader);
   },
   "reader.drop": (a: { reader: string }) => void db.prepare("DELETE FROM readers WHERE reader = ?").run(a.reader),
-  "range.cut": (a: { id: string; reader: string; from: number; to: number; state?: string; inline?: string }) => {
-    db.prepare("INSERT INTO ranges (id, reader, from_seq, to_seq, acked, served, state, at, inline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(a.id, a.reader, a.from, a.to, a.from - 1, a.from - 1, a.state ?? "open", now(), a.inline ?? null);
+  "range.cut": (a: { id: string; reader: string; from: number; to: number; state?: string }) => {
+    db.prepare("INSERT INTO ranges (id, reader, from_seq, to_seq, acked, served, state, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(a.id, a.reader, a.from, a.to, a.from - 1, a.from - 1, a.state ?? "open", now());
     return range(a.id);
   },
   "range.get": (a: { id: string }) => range(a.id),
@@ -171,11 +176,16 @@ const ops: Record<string, (a: any) => unknown> = {
   "dispatch.get": (a: { key: string }) => db.prepare("SELECT * FROM dispatches WHERE key = ?").get(a.key),
   "dispatch.last": (a: { range: string }) => db.prepare("SELECT * FROM dispatches WHERE range = ? ORDER BY attempt DESC LIMIT 1").get(a.range),
   "dispatch.put": (a: DispatchRow) => void db.prepare("INSERT INTO dispatches (key, range, attempt, state, issue, at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET state = excluded.state, issue = excluded.issue, at = excluded.at").run(a.key, a.range, a.attempt, a.state, a.issue, a.at),
-  /** The one-shot cutover import (events-cutover.ts): legacy log rows with their seqs, readers and inline ranges, in one transaction. */
-  import: (a: { rows: (AppendRow & { seq: number })[]; pruned: number; readers: { reader: string; acked: number }[]; ranges: { id: string; reader: string; inline: string }[] }) => tx(() => {
+  /**
+   * The one-shot cutover import (events-cutover.ts), in one transaction: legacy log rows with their seqs, where it was pruned to,
+   * module readers' cursors, then each routine's undelivered legacy events appended after them under release `only:<reader>`
+   * (its own range: no other reader sees them) with the reader just before them. A repeat of the import changes nothing.
+   */
+  import: (a: { rows: (AppendRow & { seq: number })[]; pruned: number; readers: { reader: string; acked: number }[]; ranges: { id: string; reader: string; rows: AppendRow[] }[] }) => tx(() => {
+    if (meta("imported")) return;
     const ins = db.prepare("INSERT OR IGNORE INTO events (seq, connection, resource, id, object, kind, author, bot, held, release, body, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)");
-    for (const r of a.rows) ins.run(r.seq, r.connection, r.resource, r.id, r.object, r.kind, r.author, r.bot ? 1 : 0, r.body, r.at);
-    const top = Math.max(a.pruned, ...a.rows.map((r) => r.seq), 0);
+    let top = a.pruned;
+    for (const r of a.rows) { ins.run(r.seq, r.connection, r.resource, r.id, r.object, r.kind, r.author, r.bot ? 1 : 0, r.body, r.at); if (r.seq > top) top = r.seq; }
     // New appends continue after the legacy seqs (a pruned tail with no rows left keeps its place too).
     if (top) {
       db.prepare("INSERT INTO sqlite_sequence (name, seq) SELECT 'events', ? WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'events')").run(top);
@@ -184,10 +194,13 @@ const ops: Record<string, (a: any) => unknown> = {
     setMeta("pruned_through", Math.max(pruned(), a.pruned));
     for (const r of a.readers) db.prepare("INSERT INTO readers (reader, sel, acked, at) VALUES (?, NULL, ?, ?) ON CONFLICT (reader) DO UPDATE SET acked = excluded.acked, sel = NULL").run(r.reader, r.acked, now());
     for (const g of a.ranges) {
-      const acked = (reader(g.reader)?.acked ?? tail());
-      if (!reader(g.reader)) db.prepare("INSERT INTO readers (reader, sel, acked, at) VALUES (?, NULL, ?, ?)").run(g.reader, acked, now());
-      db.prepare("INSERT OR IGNORE INTO ranges (id, reader, from_seq, to_seq, acked, served, state, at, inline) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?)").run(g.id, g.reader, acked + 1, acked, acked, acked, now(), g.inline);
+      const seqs = g.rows.map((r) => { const res = insert.run(r.connection, r.resource, r.id, r.object, r.kind, r.author, r.bot ? 1 : 0, 0, `only:${g.reader}`, r.body, r.at); return Number(res.lastInsertRowid); });
+      if (!seqs.length) continue;
+      const from = seqs[0]!, to = seqs[seqs.length - 1]!;
+      db.prepare("INSERT INTO readers (reader, sel, acked, at) VALUES (?, NULL, ?, ?) ON CONFLICT (reader) DO UPDATE SET acked = excluded.acked, sel = NULL").run(g.reader, from - 1, now());
+      db.prepare("INSERT INTO ranges (id, reader, from_seq, to_seq, acked, served, state, at) VALUES (?, ?, ?, ?, ?, ?, 'open', ?)").run(g.id, g.reader, from, to, from - 1, from - 1, now());
     }
+    setMeta("imported", 1);
   }),
 };
 

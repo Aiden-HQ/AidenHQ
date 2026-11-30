@@ -147,7 +147,7 @@ export function createEvents(o: {
     return build(`module:${module}:${key}`, sel, conns, { module });
   }
   function routineReader(key: string): Reader | undefined {
-    const hit = Object.entries(routines()).find(([, s]) => s.key === key);
+    const hit = Object.entries(routines()).find(([, s]) => s.key === key && s.selector);
     if (!hit) return undefined;
     const [id, s] = hit;
     const conns = (s.selector.connection === "*" ? evented() : [s.selector.connection]).filter((c) => reads(s.agent, c));
@@ -155,7 +155,7 @@ export function createEvents(o: {
   }
   const declared = (): Reader[] => [
     ...Object.entries(modSubs()).flatMap(([m, subs]) => Object.keys(subs).map((k) => moduleReader(m, k)!)),
-    ...Object.values(routines()).map((s) => routineReader(s.key)!),
+    ...Object.values(routines()).filter((s) => s.selector).map((s) => routineReader(s.key)!),
   ].filter(Boolean);
 
   /** The reader's row: created at the live tail (or the oldest retained event for `history`); a changed hash moves it to the tail. */
@@ -164,6 +164,8 @@ export function createEvents(o: {
     const { tail, pruned } = await store.call<{ tail: number; pruned: number }>("tail");
     if (!cur) return (await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: r.sel.history ? pruned : tail, at: now() } }));
     if (cur.sel === null) return (await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash } }));
+    // Retention passed the cursor (a reader paused or offline for days): the gap is recorded before it reads on.
+    if (cur.sel === r.hash && cur.acked < pruned) return store.call<ReaderRow>("reader.put", { reader: r.id, set: { acked: pruned, gap_at: now(), gap_why: "retention", at: now() } });
     if (cur.sel === r.hash) return cur;
     log("events: a reader's selector or grants changed; it starts at the tail", { reader: r.id });
     const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
@@ -171,7 +173,7 @@ export function createEvents(o: {
     return store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: Math.max(cur.acked, tail), gap_at: now(), gap_why: "selector or grants changed", at: now() } });
   }
   const pageArgs = (r: Reader, after: number, through: number | undefined, scan: number, events: number, bytes: number) =>
-    ({ after, ...(through !== undefined ? { through } : {}), grants: r.grants, ...(r.sel.kind ? { kinds: r.sel.kind } : {}), sel: r.sel, code: r.code, scan, events, bytes });
+    ({ reader: r.id, after, ...(through !== undefined ? { through } : {}), grants: r.grants, ...(r.sel.kind ? { kinds: r.sel.kind } : {}), sel: r.sel, code: r.code, scan, events, bytes });
   /** Pages from `after` until a page holds events, the end (`through`, else the tail) or `windows` scan windows. */
   async function read(r: Reader, after: number, through: number | undefined, limits: { events: number; bytes: number; scan: number }, windows = WINDOWS): Promise<PageOut> {
     let p: PageOut, scanned = 0;
@@ -211,7 +213,9 @@ export function createEvents(o: {
     if (res.status >= 500 || res.status === 408 || res.status === 429) { log("events: run not taken; retried with the same key", { routine: rt.key, key, status: res.status }); return; }
     // Taken but no task (Paperclip skipped it: an earlier run is still open) or refused: the next wake tries a new key.
     await store.call("dispatch.put", { key, range: g.id, attempt, state: res.status < 300 ? "not_taken" : "refused", issue: null, at: now() });
-    await store.call("range.set", { id: g.id, set: { state: "open", at: now() } });
+    // A run of the same routine that bound the range meanwhile (its schedule) keeps it.
+    const cur = await store.call<RangeRow>("range.get", { id: g.id });
+    if (cur.state === "dispatching") await store.call("range.set", { id: g.id, set: { state: "open", at: now() } });
     log("events: run not taken; the next wake tries again", { routine: rt.key, key, status: res.status });
   }
 
@@ -236,9 +240,10 @@ export function createEvents(o: {
     /** Whether the log is active (events-cutover.ts activates it once, after the legacy router is quiet). */
     active: () => active,
     async activate(): Promise<void> {
+      // Every reader's row first, at the tail as it is now (nothing is taken before this), then ingest opens.
+      await api.sync();
       await store.call("meta.set", { k: "active", v: 1 });
       active = true;
-      await api.sync();
     },
     /** Loads whether the log was activated before (a restart). */
     async init(): Promise<boolean> {
@@ -276,7 +281,8 @@ export function createEvents(o: {
       const claimed = new Set<number>();
       if (o.summon && good.length) {
         db.exec("BEGIN IMMEDIATE");
-        try { for (const g of good) if (o.summon.claim(g.ev, t)) claimed.add(g.i); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
+        // History a source backfilled never summons anyone (an old mention is not a new ask).
+        try { for (const g of good) if (g.ev.data?.backfill !== true && o.summon.claim(g.ev, t)) claimed.add(g.i); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
       }
       let out: Awaited<ReturnType<EventsDb["append"]>>;
       try {
@@ -374,17 +380,14 @@ export function createEvents(o: {
       const range = g!;
       const use = spent.get(job.task) ?? { bytes: 0, rows: 0 };
       const left = () => ({ bytes: Math.max(0, RUN_MATCHED_BYTES - use.bytes), rows: Math.max(0, RUN_SCAN_ROWS - use.rows) });
-      // Events a cutover carried over from a legacy batch come first, once.
-      if (range.inline) {
-        return { events: (JSON.parse(range.inline) as SourceEvent[]).map((e) => ({ ...e, seq: range.to_seq, at: iso(range.at) })), next: range.to_seq, done: true, budget_left: left() };
-      }
       const from = Math.max(after ?? range.acked, range.acked, range.from_seq - 1);
       if (from >= range.to_seq || !left().bytes || !left().rows) return { events: [], next: Math.max(from, range.acked), done: true, budget_left: left() };
       const p = await read(r, from, range.to_seq, { events: RANGE_PAGE_EVENTS, bytes: RANGE_PAGE_CHARS, scan: left().rows });
       use.bytes += p.matched_bytes; use.rows += p.scanned;
       spent.set(job.task, use);
       await store.call("range.set", { id: range.id, set: { served: Math.max(range.served, p.next) } });
-      if (!p.rows.length && p.next > range.acked) await store.call("range.ack", { id: range.id, through: p.next });
+      // A page with nothing of the run's that starts at its acknowledged cursor acknowledges what it scanned (nothing to process).
+      if (!p.rows.length && from === range.acked && p.next > range.acked) await store.call("range.ack", { id: range.id, through: p.next });
       return { events: p.rows.map(logged), next: p.next, done: p.next >= range.to_seq || !left().bytes || !left().rows, budget_left: left() };
     },
     /** The run finished every event through `through` (at most what it was served): its range and its reader's cursor move there. */
@@ -394,7 +397,6 @@ export function createEvents(o: {
       if (!g || g.state !== "fired") throw new EventsError(409, "this run holds no events to acknowledge");
       const r = routineReader(g.reader.replace(/^routine:/, ""));
       if (!r || r.routine!.agent !== job.agent) throw new EventsError(403, "this run isn't the routine's");
-      if (g.inline) { await store.call("range.set", { id: g.id, set: { inline: null } }); return { acked: g.to_seq }; }
       if (!Number.isInteger(through) || through > g.served) throw new EventsError(422, `ack at most the last page's next (${g.served})`);
       return { acked: (await store.call<RangeRow>("range.ack", { id: g.id, through })).acked };
     },
@@ -438,7 +440,7 @@ export function createEvents(o: {
           try { st = await o.issue(g.task!); } catch { continue; }
           if (st && !["done", "cancelled"].includes(st.status)) continue;
           spent.delete(g.task!);
-          if (g.acked >= g.to_seq && !g.inline) { await store.call("range.set", { id: g.id, set: { state: "done", at: now() } }); continue; }
+          if (g.acked >= g.to_seq) { await store.call("range.set", { id: g.id, set: { state: "done", at: now() } }); continue; }
           const progress = g.acked >= g.from_seq;
           const tries = progress ? 0 : g.tries + 1;
           if (tries >= RANGE_TRIES) {

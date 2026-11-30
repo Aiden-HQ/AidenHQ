@@ -303,8 +303,8 @@ export function createIngest(o: {
   }
   /** The kernel target, in batches: a row leaves only when the kernel answered for its event (a refusal sets it aside, reported). */
   async function drainKernel(kernel: Pick<Kernel, "events">): Promise<number> {
-    // The chats stored are the scope the owner approved; stated when it changes, tried again on the next pass when it failed.
-    await kernel.events.scope((q.chatJids.all() as { jid: string }[]).map((r) => r.jid));
+    // The chats stored and not excluded now are the scope the owner approved; stated when it changes, tried again on the next pass when it failed.
+    await kernel.events.scope((q.chatJids.all() as { jid: string }[]).map((r) => r.jid).filter((jid) => storesChat(jid, settings.exclude, canon)));
     let n = 0;
     for (;;) {
       const rows = q.nextEvents.all() as { seq: number; payload: string }[];

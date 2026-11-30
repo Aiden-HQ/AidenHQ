@@ -57,11 +57,14 @@ test("cutover waits for fired legacy runs, then imports cursors, log seqs and pe
     assert.equal(await r.step(), "active");
     assert.deepEqual(tables(r.kernelDb), ["event_scopes"]);
     assert.deepEqual((await r.events.log("code-review", "github", 30)).events.map((e) => e.seq), [31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
-    // New appends continue after the legacy seqs.
-    assert.equal(((await r.events.ingest("github", { events: [{ connection: "github", resource: "acme/a", id: "p41", kind: "push" }] })).results[0] as { seq: number }).seq, 41);
-    // slack-triage's first range is its sealed batch, inline; nobody else sees those events.
+    // New appends continue after the legacy seqs and the 3 carried-over events (41-43).
+    assert.equal(((await r.events.ingest("github", { events: [{ connection: "github", resource: "acme/a", id: "p41", kind: "push" }] })).results[0] as { seq: number }).seq, 44);
+    // slack-triage's first range is its sealed batch, its own only (a code reader of slack never sees it).
     const p = await r.events.range({ task: "T-new", agent: "a1", routine: "slack-triage" }) as { events: { id: string; connection: string }[] };
     assert.deepEqual(p.events.map((e) => [e.connection, e.id]), [["slack", "s1"], ["slack", "s2"], ["slack", "s3"]]);
+    // Served through the reader's current grants: an agent that lost its read tool gets none of them.
+    (r.grants.agents as any).a1.tools.slack = [];
+    assert.deepEqual((await r.events.range({ task: "T-new", agent: "a1", routine: "slack-triage" }, 40) as { events: unknown[] }).events, []);
   } finally { await r.done(); }
 });
 
