@@ -1,15 +1,13 @@
 #!/usr/bin/env node
 // Copies shared code into the services that use it. Each service is its own Docker build context, so it holds a
 // byte-identical copy; scripts/test/shared.test.ts fails when one drifts (the official modules' under modules/ included).
-//   kernel/sdk/src/{caller,fence}.ts the caller assertion check and the fence, in every module server (src/aidenhq-sdk/)
+// The caller check, the fence and the vendor kit (proxy, oauth, needs) are no longer copied: every service imports them from
+// @aidenhq/sdk at an exact pin (kernel/sdk/README.md). What is still copied here is not in the published SDK's exports yet.
 //   kernel/sdk/src/executor.ts       the executor side of write kinds, in each module server with an executor
 //   kernel/sdk/src/tools-client.ts   the box's one MCP client, in the engineer image (lib/tools.ts) and the ui-review engine
-//   kernel/sdk/src/vendor/{proxy,oauth,needs}.ts  the vendor pass-through, in each vendor connection (src/vendor/); needs.ts
-//                                    (the needs_owner answer) also in google-workspace-mcp (src/aidenhq-sdk/)
 //   kernel/sdk/src/reviewer.ts       the reviewer side of reviewer@1, in the reviewer module's service
 //   kernel/sdk/src/kernel-client.ts  the module-to-kernel client, in each module that calls the kernel
 //   kernel/sdk/src/checks.ts         how check results are read, in the merge gate (codehost-github) and the PR watcher
-//   kernel/sdk/src/paperclip.ts      the one Paperclip HTTP client (lanes through the kernel, or direct), in the board, tasks-mcp and ops-mcp
 //   kernel/sdk/src/maintained-repos.ts  maintainer_repos and its per-repo duties, in github-mcp and the Maintainer (src/aidenhq-sdk/)
 //   kernel/sdk/src/attribution.ts    the AidenHQ commit trailer and text footer, in github-mcp and the code host (src/aidenhq-sdk/)
 //   kernel/sdk/src/box-bundle.ts     a job's branch from its box's bundle, never its .git, in the code host (src/aidenhq-sdk/)
@@ -21,7 +19,6 @@
 //   kernel/sdk/src/judge.ts          the judges' models, cross-family choice and model call, in the reviewer, grading and code-review services
 //   kernel/sdk/src/{responses,provider}.ts  the one Responses reader and the provider's roles and error kinds, in every first-party model caller
 //   services/shared/review-files.ts  the changed files as the reviewer reads them, in the reviewer module's service
-//   kernel/sdk/src/source-store.ts   the shared-sources writer side, in every source writer
 //   kernel/sdk/src/quality.ts        the revert and incident linker, in the board (the kernel's flow DORA imports it)
 //   kernel/sdk/src/task-state-types.ts  a task's state as the kernel serves it, in the board
 //   kernel/sdk/src/owner-day.ts      the owner's day (midnight in the owner's timezone), in the board, fleet-steward, design and code-review (the kernel imports it)
@@ -52,34 +49,6 @@ export const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  */
 export function sharedCopies(root = repo) {
   const files = {
-  // Every module server checks the kernel's caller assertion (and fences what it must) with the SDK (lean-core 2a).
-  ...Object.fromEntries(["caller.ts", "fence.ts"].map((f) => [`kernel/sdk/src/${f}`, [
-    "modules/apps-platform/apps-mcp/src",
-    "services/board/src",
-    "modules/clickhouse/connections/clickhouse-mcp/src",
-    "modules/github/connections/github-mcp/src",
-    "services/remote-mcp/src",
-    "modules/google/connections/google-workspace-mcp/src",
-    "modules/grafana/connections/grafana-mcp/src",
-    "modules/hubspot/connections/hubspot-mcp/src",
-    "modules/jira/connections/jira-mcp/src",
-    "modules/meetings/connections/ops-mcp/src",
-    "modules/slack/connections/slack-live/src",
-    "modules/telegram/connections/telegram-live/src",
-    "modules/whatsapp/connections/whatsapp-live/src",
-    "modules/chat-lane/connections/lane/src",
-    "modules/primer/connections/primer-mcp/src",
-    "modules/slack/connections/slack-mcp/src",
-    "modules/tasks/connections/tasks-mcp/src",
-    // The fleet-steward and code-review services check the caller's assertion on their connections.
-    "modules/fleet-steward/service/src",
-    "modules/code-review/service/src",
-    // The design service checks the caller's assertion on its connection.
-    "modules/design/service/src",
-    // The grading service checks the tasks module's assertion when it files a rubric, and the owner's router on notify; the
-    // grading service, the reviewer and dispatch fence their prompts' data blocks (dataBlock).
-    ...(f === "caller.ts" ? ["modules/grading/service/src", "modules/owner-channel/connections/notify/src", "modules/ship/service/src", "modules/maintainer/service/src", "modules/sessions/service/src", "modules/server-manager/service/src", "modules/aria/service/src"] : ["modules/grading/service/src", "modules/ai-reviewer/service/src", "modules/dispatch/service/src", "modules/warehouse/search/src"]),
-  ].map((d) => `${d}/aidenhq-sdk/${f}`)])),
   // The module MCP endpoint (tools and a Fleet page view): ship's, the Maintainer's and code review's.
   "modules/ship/service/src/mcp.ts": ["modules/maintainer/service/src/mcp.ts", "modules/code-review/service/src/mcp.ts", "modules/sessions/service/src/mcp.ts", "modules/design/service/src/mcp.ts", "modules/server-manager/service/src/mcp.ts", "modules/aria/service/src/mcp.ts"],
   // The Fleet pages' shared kit (the common styles and bridge script), inlined into each module's page.html when it is served (mcp.ts pageHtml).
@@ -95,13 +64,6 @@ export function sharedCopies(root = repo) {
   "kernel/sdk/src/executor.ts": ["modules/apps-platform/apps-mcp/src/aidenhq-sdk/executor.ts", "modules/primer/connections/primer-mcp/src/aidenhq-sdk/executor.ts", "modules/slack/connections/slack-live/src/aidenhq-sdk/executor.ts", "modules/telegram/connections/telegram-live/src/aidenhq-sdk/executor.ts", "modules/whatsapp/connections/whatsapp-live/src/aidenhq-sdk/executor.ts", "modules/hubspot/connections/hubspot-mcp/src/aidenhq-sdk/executor.ts", "modules/github/service/src/aidenhq-sdk/executor.ts", "modules/code-review/service/src/aidenhq-sdk/executor.ts", "modules/server-manager/service/src/aidenhq-sdk/executor.ts"],
   // A change's tests (the secret scan, supply chain, lint, tests and build), run the same for a change request on this server.
   ...Object.fromEntries(["tests.sh", "history.sh"].map((f) => [`modules/github/checks/${f}`, [`modules/codehost-local/checks/${f}`]])),
-  // The vendor connections' shared pass-through (owner, 2026-11-18: every connection exposes its vendor's whole MCP server),
-  // in each vendor connection's src/vendor/.
-  ...Object.fromEntries(["proxy.ts", "oauth.ts", "needs.ts"].map((f) => [`kernel/sdk/src/vendor/${f}`, [...["clickhouse/connections/clickhouse-mcp", "grafana/connections/grafana-mcp", "hubspot/connections/hubspot-mcp", "github/connections/github-mcp", "jira/connections/jira-mcp", "primer/connections/primer-mcp", "slack/connections/slack-mcp"].map((d) => `modules/${d}/src/vendor/${f}`),
-    // The remote MCP image every `upstream` connection runs.
-    `services/remote-mcp/src/vendor/${f}`,
-    // The needs_owner answer, in the one hand-written connection without the vendor proxy.
-    ...(f === "needs.ts" ? ["modules/google/connections/google-workspace-mcp/src/aidenhq-sdk/needs.ts"] : [])]])),
   // The reviewer side of reviewer@1, in the reviewer module's service (its own Docker build context).
   "kernel/sdk/src/reviewer.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/reviewer.ts"],
   // The instance-details scan: the reviewer's code check, and the code-review service that removes them before it files.
@@ -150,26 +112,11 @@ export function sharedCopies(root = repo) {
   // The review core (the CI reviewer's codex runner, its brief and parse, and its read-only repo tools): CI's code-review job
   // and the code review module's recipe run the same code (canonical in the CI template, MIT, copied as is into app repos).
   ...Object.fromEntries(["code-review.ts", "review-tools.ts"].map((f) => [`modules/ci/template/.github/${f}`, [`modules/code-review/recipe/${f}`]])),
-  "kernel/sdk/src/source-store.ts": [
-    "modules/slack/connections/slack-live/src/source-store.ts",
-    "modules/telegram/connections/telegram-live/src/source-store.ts",
-    "modules/whatsapp/connections/whatsapp-live/src/source-store.ts",
-    "modules/github/connections/github-mcp/src/source-store.ts",
-    "modules/hubspot/connections/hubspot-mcp/src/source-store.ts",
-    "modules/jira/connections/jira-mcp/src/source-store.ts",
-    "modules/meetings/connections/ops-mcp/src/source-store.ts",
-    "modules/google/connections/google-workspace-mcp/src/source-store.ts",
-    "modules/security/scanner/src/source-store.ts",
-    "modules/server-manager/service/src/source-store.ts",
-    "modules/warehouse/search/src/source-store.ts",
-  ],
   // Model-format text: the sentinel/edge policy a job's last message goes through, and the one tool-call markup definition the
   // task tools refuse and the kernel's reply sanitizer strips (the task tools hold a synced copy: see the SDK's engine side below).
   // Who said it: a comment posted for someone else is never the owner's words (dispatch, task_comments, the board).
   "kernel/sdk/src/for-others.ts": ["modules/dispatch/service/src/aidenhq-sdk/for-others.ts", "modules/tasks/connections/tasks-mcp/src/aidenhq-sdk/for-others.ts", "services/board/src/aidenhq-sdk/for-others.ts"],
   // Whether an agent is paused (Paperclip's lifecycle holds, never its status): the board, the Telegram channel and the Fleet Steward.
-  // The one Paperclip client: the board (owner lane), the task tools (agent lane) and ops-mcp (its own key).
-  "kernel/sdk/src/paperclip.ts": ["services/board/src/aidenhq-sdk/paperclip.ts", "modules/tasks/connections/tasks-mcp/src/aidenhq-sdk/paperclip.ts", "modules/meetings/connections/ops-mcp/src/aidenhq-sdk/paperclip.ts"],
   "kernel/sdk/src/agent-paused.ts": ["services/board/src/aidenhq-sdk/agent-paused.ts", "modules/channel-telegram/connections/telegram/src/aidenhq-sdk/agent-paused.ts", "modules/fleet-steward/service/src/aidenhq-sdk/agent-paused.ts"],
   // The revert and incident linker: the board's quality report and the kernel's flow DORA (flow.ts imports the original).
   "kernel/sdk/src/quality.ts": ["services/board/src/aidenhq-sdk/quality.ts"],

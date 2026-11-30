@@ -12,7 +12,7 @@ import { contentKey, recordReceipt } from "../scripts/reviewer-eval.ts";
 const root = mkdtempSync(join(tmpdir(), "reval-"));
 after(() => rmSync(root, { recursive: true, force: true }));
 const mod = join(root, "ai-reviewer"), state = join(root, "state");
-cpSync(join(import.meta.dirname, ".."), mod, { recursive: true, filter: (s) => !s.includes("node_modules") });
+cpSync(join(import.meta.dirname, ".."), mod, { recursive: true, filter: (s) => !s.includes("node_modules") || s.includes("/service/node_modules") });
 const run = (...args: string[]) => {
   const env = { ...process.env, XDG_STATE_HOME: state };
   delete env.OPENROUTER_API_KEY;

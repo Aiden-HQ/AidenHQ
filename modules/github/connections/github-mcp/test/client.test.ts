@@ -1,8 +1,8 @@
 import { expect, it } from "bun:test";
 import { createAccess, GitHubNeed, MUTATIONS, needResult, withOwnerTrace, withWriteBudget, type Actor, type AppSource, type GitHubAccess } from "../src/client.js";
 import { AppError } from "../src/github-app.js";
-import { readNeed } from "../src/vendor/needs.js";
-import type { Auth } from "../src/vendor/oauth.js";
+import { readNeed } from "@aidenhq/sdk/vendor/needs";
+import type { Auth } from "@aidenhq/sdk/vendor/oauth";
 
 const auth = (): Auth => {
   let state: "ok" | "expired" = "ok";

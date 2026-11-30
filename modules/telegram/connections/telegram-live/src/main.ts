@@ -15,9 +15,9 @@ import { sender } from "./send.js";
 import { createSummon } from "./summon.js";
 import { openStore } from "./store.js";
 import { openTd, TdError } from "./td.js";
-import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.js";
+import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { serveExecutor } from "./aidenhq-sdk/executor.js";
-import { SourceStore } from "./source-store.js";
+import { SourceStore } from "@aidenhq/sdk/source-store";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "telegram-live" }, redact: ["authorization", "*.authorization", "password", "*.password", "value", "*.value"] });
 // Secrets come from NAME_FILE (a compose secret) or NAME, read when needed: the board writes provided ones while this runs.

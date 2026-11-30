@@ -8,7 +8,7 @@ import { chatKind, classify, formatted, isMuted, ownerAuthored, SCOPE_TD, scopeO
 import type { Kernel, SourceEvent } from "./kernel.js";
 import { fullContent } from "./rich.js";
 import { contentRow, DDL, editedRow, messageRow, reactionRow, senderId, tombstone, userRow, writeRow, type WarehouseItem } from "./sources.js";
-import { SourceStore, type Row } from "./source-store.js";
+import { SourceStore, type Row } from "@aidenhq/sdk/source-store";
 import type { Store } from "./store.js";
 import { TdError, type Me, type TdClient, type TdUpdate } from "./td.js";
 import type * as Td from "./tdlib-types.js";

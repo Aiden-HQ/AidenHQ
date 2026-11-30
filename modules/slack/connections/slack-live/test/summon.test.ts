@@ -3,7 +3,7 @@
 import { describe, expect, it } from "bun:test";
 import { toSourceEvent } from "../src/map.js";
 import { gapSync, replayQueue, type Api } from "../src/sources.js";
-import type { SourceStore } from "../src/source-store.js";
+import type { SourceStore } from "@aidenhq/sdk/source-store";
 import { toSlackMrkdwn } from "../src/mrkdwn.js";
 import { attest, summon, SummonError, type Relay } from "../src/summon.js";
 import { openStore } from "../src/store.js";

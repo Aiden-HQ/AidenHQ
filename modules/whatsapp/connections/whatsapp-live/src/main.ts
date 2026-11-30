@@ -18,9 +18,9 @@ import { sender } from "./send.js";
 import { createSummon } from "./summon.js";
 import { openStore } from "./store.js";
 import { openWa } from "./wa.js";
-import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.js";
+import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { serveExecutor } from "./aidenhq-sdk/executor.js";
-import { SourceStore } from "./source-store.js";
+import { SourceStore } from "@aidenhq/sdk/source-store";
 import { purge } from "./sources.js";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "whatsapp-live" }, redact: ["authorization", "*.authorization"] });

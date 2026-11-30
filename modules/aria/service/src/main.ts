@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { kernelClient } from "./aidenhq-sdk/kernel-client.ts";
-import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.ts";
+import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { configTools } from "./config-tool.ts";
 import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
 import { KEYS, problem, readSettings, type Key } from "./settings.ts";

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
-import { paperclipClient, PaperclipError } from "./aidenhq-sdk/paperclip.js";
+import { paperclipClient, PaperclipError } from "@aidenhq/sdk/paperclip";
 
 export { PaperclipError };
 

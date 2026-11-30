@@ -3,7 +3,7 @@
 // Primer, in place of OAuth to a hosted one; nothing for the owner to paste. Its status is checked against Primer
 // (GET /api/me, kept 30 seconds per token).
 import { existsSync, readFileSync } from "node:fs";
-import { AuthError, type Auth } from "./vendor/oauth.js";
+import { AuthError, type Auth } from "@aidenhq/sdk/vendor/oauth";
 
 export const connectorToken = (file: string | undefined) => () => {
   const secret = file && existsSync(file) ? readFileSync(file, "utf8").trim() : "";

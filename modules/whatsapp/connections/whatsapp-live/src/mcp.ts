@@ -3,7 +3,7 @@
 // (module.yaml writes.send) run by send.ts: a call that reaches this server directly never sends.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { fence } from "./aidenhq-sdk/fence.js";
+import { fence } from "@aidenhq/sdk/fence";
 import { kindOf, type Aliases, type Me } from "./filter.js";
 import type { Store } from "./store.js";
 

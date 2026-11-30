@@ -5,11 +5,11 @@
 // through /auth/* with its own token.
 import { existsSync, readFileSync } from "node:fs";
 import pino from "pino";
-import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.js";
+import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { hooks } from "./hooks.js";
 import { SCOPES } from "./policy.js";
-import { oauth } from "./vendor/oauth.js";
-import { createVendorProxy } from "./vendor/proxy.js";
+import { oauth } from "@aidenhq/sdk/vendor/oauth";
+import { createVendorProxy } from "@aidenhq/sdk/vendor/proxy";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "clickhouse-mcp" }, redact: ["authorization", "*.authorization", "token", "*.token", "code"] });
 const readToken = (file: string | undefined) => (file && existsSync(file) ? readFileSync(file, "utf8").trim() || undefined : undefined);

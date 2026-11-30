@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseFeed } from "../src/zerowire.js";
 import { DDL, parseTargets, readSbomBatch, scanPass, type Batch } from "../src/scan.js";
-import type { SourceStore } from "../src/source-store.js";
+import type { SourceStore } from "@aidenhq/sdk/source-store";
 
 // The writer against an in-memory store that keys rows like Postgres would (the SQL itself follows the other writers).
 function fakeStore(failIngestInsert = { value: false }) {

@@ -1,7 +1,7 @@
 // The module's MCP connection (a stateless JSON-RPC subset: initialize, tools/list, tools/call), for the kernel's proxy. Every
 // call carries the kernel's caller assertion (aidenhq-sdk/caller.ts), whose signed roles gate the tools; the connection returns
 // untrusted, so the proxy fences every answer (and the alert text inside carries its own fence).
-import type { Caller } from "./aidenhq-sdk/caller.ts";
+import type { Caller } from "@aidenhq/sdk/caller";
 import { unchangedSince } from "./aidenhq-sdk/repeat.ts";
 
 export interface Tool {

@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
-import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.ts";
+import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { kernelClient } from "./aidenhq-sdk/kernel-client.ts";
 import { designTools } from "./tools.ts";
 import { DAY, openStore } from "./store.ts";

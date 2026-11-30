@@ -3,7 +3,7 @@
 // once more with a recovery note. The Steward reads what is open and what recovered with `fleet_detector`. Sources: the kernel's
 // jobs (stuck, failing and silent runs), the control plane's tasks and agents, apps-mcp (apps.read) and Alertmanager's alerts.
 import { createHash } from "node:crypto";
-import { fence } from "./aidenhq-sdk/fence.ts";
+import { fence } from "@aidenhq/sdk/fence";
 import type { KernelClient } from "./aidenhq-sdk/kernel-client.ts";
 import { addDays, dayStart, ownerDay, ownerZone } from "./aidenhq-sdk/owner-day.ts";
 

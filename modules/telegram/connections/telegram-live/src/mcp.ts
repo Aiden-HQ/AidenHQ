@@ -3,7 +3,7 @@
 // reaches this server directly never sends.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { fence } from "./aidenhq-sdk/fence.js";
+import { fence } from "@aidenhq/sdk/fence";
 import { chatKind, formatted, isMuted, SCOPE_TD, scopeOf, type Scope } from "./filter.js";
 import { renderTelegram } from "./format.js";
 import { fullContent } from "./rich.js";

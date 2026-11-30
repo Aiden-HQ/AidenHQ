@@ -8,7 +8,7 @@ import { classify, detect, parseAptConfig, parseHolds, parseOsRelease, parsePoli
 import type { Machine } from "./config.ts";
 import type { StatusRow } from "./status-store.ts";
 import { TIMEOUTS, type Connection } from "./ssh.ts";
-import type { Table } from "./source-store.ts";
+import type { Table } from "@aidenhq/sdk/source-store";
 
 /**
  * The read pass (§5). `apt-get -s upgrade` decides what apt would upgrade and a held package is not in it; `apt-cache policy`
@@ -250,7 +250,7 @@ export function publishRow(machine: Machine, checked: Checked, at: string): Reco
 export async function ensureSchema(log: (msg: string, f?: Record<string, unknown>) => void): Promise<void> {
   try {
     // Loaded lazily: pg is the container's dependency, and a test that imports this file's pure functions never needs it.
-    const { SourceStore } = await import("./source-store.ts");
+    const { SourceStore } = await import("@aidenhq/sdk/source-store");
     const store = SourceStore.fromEnv("servers");
     if (!store) return log("no warehouse password yet (warehouse module or warehouse_src_servers_password missing); src_servers not created");
     await store.migrate(DDL);
@@ -267,7 +267,7 @@ export async function ensureSchema(log: (msg: string, f?: Record<string, unknown
 export async function publish(rows: Record<string, unknown>[], inventory: string[], log: (msg: string, f?: Record<string, unknown>) => void): Promise<void> {
   if (!rows.length && !inventory.length) return;
   try {
-    const { SourceStore } = await import("./source-store.ts");
+    const { SourceStore } = await import("@aidenhq/sdk/source-store");
     const store = SourceStore.fromEnv("servers");
     if (!store) return log("no warehouse password yet (warehouse module or warehouse_src_servers_password missing); status not published");
     await store.migrate(DDL);

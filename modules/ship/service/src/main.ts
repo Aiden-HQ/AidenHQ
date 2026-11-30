@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { kernelClient } from "./aidenhq-sdk/kernel-client.ts";
-import { kernelJwks, verifyCaller } from "./aidenhq-sdk/caller.ts";
+import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { adoptedPass, ended } from "./adopted.ts";
 import type { Kept } from "./handoff.ts";
 import { ciRecover } from "./ci-recover.ts";

@@ -1,4 +1,4 @@
-import { fence } from "../aidenhq-sdk/fence.js";
+import { fence } from "@aidenhq/sdk/fence";
 import type { Config } from "../config.js";
 import type { Db } from "../db/db.js";
 import { tx } from "../db/db.js";

@@ -4,7 +4,7 @@
 // id) and a persisted rate cap (send_log). A send whose outcome is ambiguous (a restart mid-send, no TDLib answer in 60 s) is
 // never retried blind: it answers "outcome unknown".
 import type { ExecuteRequest, Executor } from "./aidenhq-sdk/executor.js";
-import { fence } from "./aidenhq-sdk/fence.js";
+import { fence } from "@aidenhq/sdk/fence";
 import { renderTelegram } from "./format.js";
 import type { Store } from "./store.js";
 import { TdError, type TdClient } from "./td.js";
