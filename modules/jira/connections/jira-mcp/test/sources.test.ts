@@ -12,7 +12,7 @@ function fakeStore() {
     scope: async (s: string) => scopes.get(s) ?? { baselined: false, cursor: null },
     saveScope: async (s: string, cursor: string | null, baselined = false) => void scopes.set(s, { baselined: baselined || !!scopes.get(s)?.baselined, cursor: cursor ?? scopes.get(s)?.cursor ?? null }),
     upsert: async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => (writes.push({ table: t.name, row, baseline: o.baseline }), "new"),
-    pool: { query: async () => ({ rows: [{ key: "PRJ-1" }, { key: "PRJ-9" }] }) },
+    pool: { query: async (sql: string) => ({ rows: /src_jira\.users/.test(sql) ? [{ user_id: "a2" }, { user_id: "a3" }] : [{ key: "PRJ-1" }, { key: "PRJ-9" }] }) },
   };
   return { store: store as unknown as SourceStore, writes, scopes };
 }
@@ -28,7 +28,8 @@ it("src_jira: the first pass is a baseline over the last 30 days, later passes f
   });
   let issues = [issue("PRJ-1", "2026-11-10T10:00:00.000+0000")];
   const jql: string[] = [];
-  const call = async (_tool: string, args: Record<string, any>) => {
+  const call = async (tool: string, args: Record<string, any>) => {
+    if (tool === "getJiraUser") return { content: [{ type: "text", text: JSON.stringify({ data: args.accountId === "a2" ? { accountId: "a2", emailAddress: "bo@x" } : { accountId: "a3" } }) }] };
     jql.push(args.jql);
     return { content: [{ type: "text", text: JSON.stringify({ issues: args.fields[0] === "updated" ? [{ key: "PRJ-1" }] : issues, isLast: true }) }] };
   };
@@ -39,6 +40,8 @@ it("src_jira: the first pass is a baseline over the last 30 days, later passes f
   expect(writes.find((w) => w.table === "sprint")).toMatchObject({ row: { sprint_id: 7, board_id: 3, state: "active" }, baseline: true });
   expect(writes.find((w) => w.table === "users")?.row).toMatchObject({ user_id: "a1", email: "ann@x" });
   expect(scopes.get("issues")).toEqual({ baselined: true, cursor: "2026-11-10T10:00:00.000Z" });
+  // people without an email are asked once: a2's profile shows it (stored), a3's hides it (nothing written)
+  expect(writes.filter((w) => w.table === "users" && w.row.user_id !== "a1")).toEqual([{ table: "users", row: { user_id: "a2", email: "bo@x" }, baseline: false }]);
 
   writes.length = 0;
   jql.length = 0;

@@ -88,7 +88,7 @@ CREATE OR REPLACE VIEW src_jira.confluence_pages AS
     summary, summary_rev, summary_model, summary_prompt, summarized_at, ${common}, tsv
   FROM src_jira.confluence_page;
 COMMENT ON VIEW src_jira.confluence_pages IS 'Confluence pages on the configured site (pages modified in the last 30 days, then every change; Confluence is not in src_docs). Metadata, the link, a search excerpt, and a short summary by a cheap model (summary_model, summary_prompt) of version summary_rev, made once the page was quiet 3 hours: a pointer for finding pages, never evidence. Read the page live (getConfluenceContent, or Glean) before quoting, claiming or acting on it. space = space key. owner_id = the page creator''s account id (join src_jira.users). baseline = from the first sync. Changes (title, version = an edit, space = moved, owner_id): src_jira.changes, entity confluence_page, scope = space.';
-COMMENT ON TABLE src_jira.users IS 'Jira people by account id: display name, email when Jira shows it.';
+COMMENT ON TABLE src_jira.users IS 'Jira people by account id: display name, email (from the issue payloads, else getJiraUser once per person, retried weekly while the profile hides it).';
 GRANT SELECT ON src_jira.confluence_pages, src_jira.issues, src_jira.sprints, src_jira.changes, src_jira.users, src_jira.boards, src_jira.board_sprints TO agents_open;`;
 
 /** The text blocks of a tool result. */
@@ -167,6 +167,29 @@ async function putIssue(put: (t: Table, row: Row, baseline: boolean) => Promise<
     await put(USERS, { user_id: u.accountId, display_name: u.displayName ?? null, ...(u.emailAddress ? { email: u.emailAddress } : {}), is_bot: u.accountType === "app" }, false);
 }
 
+/** Account ids getJiraUser was asked about, and when: a person whose profile hides their email is asked again only after a week. */
+const askedAt = new Map<string, number>();
+const EMAIL_RETRY_MS = 7 * DAY;
+const EMAILS_PER_PASS = 50;
+
+/**
+ * Emails for people the issue payloads showed without one (Jira hides emailAddress there per profile visibility; getJiraUser,
+ * with the sign-in's read:account scope, returns it). Once per account, retried weekly if still hidden; a failed lookup is
+ * skipped until then. The cross-source people matcher links on this email.
+ */
+export async function syncUserEmails(store: SourceStore, call: CallJira, put: (t: Table, row: Row, baseline: boolean) => Promise<void>, now: number): Promise<void> {
+  const { rows } = await store.pool.query(`SELECT user_id FROM src_jira.users WHERE email IS NULL AND is_bot IS NOT TRUE`);
+  let n = 0;
+  for (const { user_id } of rows as { user_id: string }[]) {
+    if (n >= EMAILS_PER_PASS) break;
+    if (now - (askedAt.get(user_id) ?? -Infinity) < EMAIL_RETRY_MS) continue;
+    askedAt.set(user_id, now);
+    n++;
+    const email = await call("getJiraUser", { accountId: user_id }).then((r) => toolJson(r, "getJiraUser")?.emailAddress, () => undefined);
+    if (typeof email === "string" && email.includes("@")) await put(USERS, { user_id, email }, false);
+  }
+}
+
 /** The weekly delete check refused an answer too short to trust. */
 class Refused extends Error {}
 
@@ -186,6 +209,7 @@ export async function syncJira(store: SourceStore, call: CallJira, site: string,
     if (u && Date.parse(u) > Date.parse(newest)) newest = new Date(Date.parse(u)).toISOString();
   }
   await store.saveScope("issues", newest, true);
+  await syncUserEmails(store, call, put, now);
 
   const rec = await store.scope("reconcile");
   if (rec.baselined && now - Date.parse(rec.cursor ?? "") < 7 * DAY) return written;
