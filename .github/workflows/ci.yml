@@ -405,7 +405,7 @@ jobs:
                   found="$found $df"; break ;;
               esac
             done <<< "$changed"
-          done < <(git ls-files -z | grep -izE '(^|/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$' | grep -zvE '\.(m?[jt]s|json|md|ya?ml|sh)$')
+          done < <(git ls-files -z | grep -izE '(^|/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$' | grep -zvE '\.(m?[jt]s|json|md|ya?ml|sh|dockerignore)$')
           # A module's service image is pinned in its manifest (modules/<name>/module.yaml, services.run.<service>.image), not
           # in a Dockerfile, so a module.yaml-only change would select nothing. The service images whose ref changes between
           # base and head are printed one space-separated line of digest-pinned references (the scan step passes each as
@@ -642,6 +642,11 @@ jobs:
           # Likewise a base whose scanner predates --advisory scans without it: its findings still fail the job there, as
           # they did before this flag, and the first PR after the flag lands gets the advisory behaviour.
           grep -q -- '--advisory' "$RUNNER_TEMP/image-scan.ts" && advisory=(--advisory) || advisory=()
+          # The computer images' named build contexts (scripts/computers.ts COMPUTER_CONTEXTS): files of this checkout, not images. A base
+          # whose scanner predates --context can't read a Dockerfile that names one (the first change after the flag lands is scanned).
+          contexts=()
+          df=services/computer/images/agent-base/Dockerfile # = scripts/computers.ts COMPUTER_CONTEXTS (read from the base, so literal here)
+          grep -q -- '--context' "$RUNNER_TEMP/image-scan.ts" && contexts=(--context "$df:design-system=modules/apps-platform/design-system" --context "$df:app-starter=modules/apps-platform/starter" --context "$df:design-eval=modules/design/eval")
           # Likewise a base whose scanner predates --service-image: its scan is the Dockerfile one, and the service image is
           # scanned from the first change after the scanner that reads it lands (the same rule as --accepted).
           if [ -n "$SERVICES" ] && ! grep -q -- '--service-image' "$RUNNER_TEMP/image-scan.ts"; then
@@ -657,7 +662,7 @@ jobs:
           # already grammar-checked; split on spaces like DOCKERFILES and passed one --service-image each, so a ref is one argv word.
           service_args=()
           for ref in $SERVICES; do service_args+=(--service-image "$ref"); done
-          GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" "${advisory[@]}" --exceptions "$RUNNER_TEMP/exceptions.yaml" "${accepted[@]}" \
+          GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" "${advisory[@]}" --exceptions "$RUNNER_TEMP/exceptions.yaml" "${accepted[@]}" "${contexts[@]}" \
             "${service_args[@]}" \
             --local aidenhq/computer-engineer=services/computer/images/engineer/Dockerfile \
             --local aidenhq/computer-agent-base=services/computer/images/agent-base/Dockerfile \
