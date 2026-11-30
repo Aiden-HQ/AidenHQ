@@ -446,10 +446,15 @@ export function createService(o: Options) {
    * The verified state plan.ts tiers a request on (its `s`) and the card's facts (target, sentence, the diff the reviewer
    * reads): read from the workspace, the cache and GitHub, never the args.
    */
-  /** A repo member's own PR title and body for the reviewer (never commit messages, which any contributor may write): their stated reason. */
-  async function memberTextOf(slug: string, number: number, pr: any): Promise<string | undefined> {
+  /**
+   * A repo member's own PR body for the reviewer: their stated reason, bound to the files that PR changes. Never the title (an
+   * agent's github.retitle changes it under the member's name) nor commit messages (any contributor may write them). Each entry
+   * is at most 3,000 characters, which the reviewer's MAX_MEMBER_TEXT covers for a whole 30-PR batch.
+   */
+  async function memberTextOf(slug: string, number: number, pr: any, files: string[] = []): Promise<string | undefined> {
     if ((await flow.kindOf(pr.user?.login, pr.author_association, slug, { number, body: String(pr.body ?? "") })) !== "owner") return undefined;
-    return `${slug}#${number} by ${String(pr.user?.login ?? "")}\nTitle: ${String(pr.title ?? "")}\n\n${String(pr.body ?? "").slice(0, 3000)}`;
+    const list = files.slice(0, 20).join(", ") + (files.length > 20 ? `, and ${files.length - 20} more` : "");
+    return `${slug}#${number} by ${String(pr.user?.login ?? "")}, which changes only: ${list.slice(0, 800)}\n\n${String(pr.body ?? "").slice(0, 2000)}`;
   }
   async function stateFor(kind: string, a: any, requester?: PlanRequest["requester"], task?: string) {
     // The Platform Engineer's line: a requester holding the platform-engineer role (the kernel's record of who asked, never the
@@ -517,7 +522,7 @@ export function createService(o: Options) {
       return { ...(kind.endsWith(".retitle") ? { from: String(pr.title ?? "") } : {}), state: { ...base, prs: [{ repo: s.slug, number: n, head: pr.head?.sha, base: pr.base?.sha, headMatches: pr.head?.sha === a.head, checks: kind.endsWith(".enqueue") ? await checksAt(s, String(pr.head?.sha)) : [], ship, ...(files ? { files } : {}),
         // A product enqueue takes the product merge's eligibility: ci-required green and code review's pass on this head.
         ...(kind.endsWith(".enqueue") && same(s.slug, o.productRepo) ? { verdict: await o.reviewGate(s.slug, n, String(pr.head?.sha), { base: String(pr.base?.ref ?? ""), association: String(pr.author_association ?? "") }) } : {}),
-        ownHead: pushedHeads().includes(pushedKey(s.slug, String(pr.head?.sha))) }] }, facts: { target: url, sentence: `${what} (generation ${a.generation}).`, diff }, ...(kind.endsWith(".enqueue") && diff ? { memberText: await memberTextOf(s.slug, n, pr) } : {}) };
+        ownHead: pushedHeads().includes(pushedKey(s.slug, String(pr.head?.sha))) }] }, facts: { target: url, sentence: `${what} (generation ${a.generation}).`, diff }, ...(kind.endsWith(".enqueue") && diff ? { memberText: await memberTextOf(s.slug, n, pr, files ?? []) } : {}) };
     }
     // What the reviewer reads beside the diff (review): each changed file at the reviewed head, and the PR's Evidence section.
     const reads: { name: string; read: () => Promise<string> }[] = [];
@@ -552,7 +557,7 @@ export function createService(o: Options) {
           files = (await git(head.dir, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", mb || EMPTY_TREE, head.sha])).split("\0").filter(Boolean);
           for (const f of files) reads.push({ name: `${s.slug} ${f}`, read: () => git(head.dir, ["show", `${head.sha}:${f}`]) });
           bases.push({ repo: s.slug, base: String(pr.base?.ref ?? ""), read: (path) => git(into.dir, ["show", `${into.sha}:${path}`]), dir: into.dir, tip: into.sha });
-          const said = await memberTextOf(s.slug, Number(p.number), pr);
+          const said = await memberTextOf(s.slug, Number(p.number), pr, files ?? []);
           if (said) memberText.push(said);
         }
         own.add(`${s.slug.toLowerCase()}#${Number(p.number)}`);

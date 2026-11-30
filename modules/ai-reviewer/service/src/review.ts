@@ -28,8 +28,8 @@ import type { JudgeRoles, JudgeTool } from "./aidenhq-sdk/judge.ts";
 export { MAX_DIFF } from "./aidenhq-sdk/judge.ts";
 /** A delegated chain (the task and its parent's request) is long text: whole up to this, never cut mid-sentence by a tighter cap. */
 const MAX_CHAIN = 24_000;
-/** A member's PR title and body (the github planner cuts each PR's body to 3,000 characters, so a batch of eight fits). */
-const MAX_MEMBER_TEXT = 24_000;
+/** A member's PR title and body (the github planner keeps each PR's entry under 3,000 characters, so a merge's 30 PRs fit whole). */
+const MAX_MEMBER_TEXT = 90_000;
 /**
  * The task's comments as the model reads them (markComments): the kernel keeps whole newest ones under 14,000 characters, and
  * the marks code adds stay within this, so the fence never cuts one (markComments drops whole oldest ones past it).
