@@ -59,16 +59,18 @@ const LAG_MS = 10 * MIN;
  * reader started at seq 0 below a prune point with nothing to have lost (a source the owner never connected), so it is skipped.
  * A gap on a connection that has delivered is raised as before. A gap with another cause is raised whatever the connection did.
  */
-export function feedLag(readers: Reader[], t: number, deliveredConnections: Iterable<string> = []): { key: string; reason: string }[] {
-  const delivered = new Set([...deliveredConnections, ...readers.filter((r) => r.delivered).map((r) => r.connection)]);
+export function feedLag(readers: Reader[], t: number, deliveredConnections?: Iterable<string>): { key: string; reason: string }[] {
+  // Only the retention-gap decision needs this: when the lookup failed (`undefined`), a retention gap stays raised rather than
+  // guessing, and a reader's own delivery marker still answers for it. The other feed incidents never depend on it.
+  const delivered = deliveredConnections === undefined ? undefined : new Set([...deliveredConnections, ...readers.filter((r) => r.delivered).map((r) => r.connection)]);
   // A `*` reader covers every connection: any delivery at all means its gap could have lost something.
-  const everDelivered = (r: Reader, known: Set<string>) => known.has(r.connection) || (r.connection === "*" && known.size > 0);
+  const everDelivered = (r: Reader) => delivered === undefined || delivered.has(r.connection) || (r.connection === "*" && delivered.size > 0);
   return readers.flatMap((r) => [
     ...(r.waiting > 0 && age(r.oldest, t) > LAG_MS ? [{ key: r.reader, reason: `${r.reader} hasn't acknowledged ${r.connection} events for ${mins(age(r.oldest, t))} (${r.waiting} waiting${r.read_at ? `; last read ${mins(age(r.read_at, t))} ago` : ""})` }] : []),
     // Keyed by the count, so each further skipped range is its own finding (the count only grows).
     ...((r.skipped ?? 0) > 0 ? [{ key: `${r.reader}:skipped:${r.skipped}`, reason: `${r.reader} skipped ${r.skipped} ${r.connection} event range${r.skipped === 1 ? "" : "s"} after its tries: those events were never acknowledged` }] : []),
     // A retention gap on a source that never delivered anything is not a loss: it is recorded on the reader row, not raised.
-    ...(r.gap && age(r.gap.at, t) < DAY_MS && !(r.gap.why === "retention" && !everDelivered(r, delivered)) ? [{ key: `${r.reader}:gap`, reason: `${r.reader} missed ${r.connection} events: ${r.gap.why} (${r.gap.at})` }] : []),
+    ...(r.gap && age(r.gap.at, t) < DAY_MS && !(r.gap.why === "retention" && !everDelivered(r) && r.delivered !== true) ? [{ key: `${r.reader}:gap`, reason: `${r.reader} missed ${r.connection} events: ${r.gap.why} (${r.gap.at})` }] : []),
   ]);
 }
 
@@ -964,8 +966,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
     async feedLag() {
       const readers = ((await d.kernel.call("GET", "/v1/events/readers")) as { readers?: Reader[] }).readers ?? [];
       const r = await d.apps<{ sources?: SourceRow[]; failing_scopes?: FailingScope[]; short_scopes?: ShortScope[] }>("/internal/sources").catch(() => undefined);
-      if (!r) return undefined;
-      return feedLag(readers, now(), [...(r.sources ?? []), ...(r.failing_scopes ?? []), ...(r.short_scopes ?? [])].map((x) => x.source));
+      return feedLag(readers, now(), r && [...(r.sources ?? []), ...(r.failing_scopes ?? []), ...(r.short_scopes ?? [])].map((x) => x.source));
     },
     // Billed spend today far above the recent days' (the kernel's one work read, which carries the day's top components and subjects).
     async spend() {

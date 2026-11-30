@@ -497,9 +497,14 @@ test("the feedLag check reads readers and the source list: a never-delivered rea
   assert.deepEqual(await never.feedLag(), []);
   const ran = checks({ kernel, kv: kvOf(), apps: async () => ({ sources: [{ source: "whatsapp_account", last_ok: ago(1), failing: false }] }), alerts: async () => [], openKeys: () => [], now: () => NOW });
   assert.deepEqual((await ran.feedLag()).map((i) => i.key), ["routine:whatsapp-triage:gap"]);
-  // A source list that couldn't be read is "not checked", never a guess that the connection never delivered.
+  // A source list that couldn't be read never suppresses a gap on a guess that the connection never delivered; the other feed
+  // incidents do not depend on that lookup and are raised either way.
   const unread = checks({ kernel, kv: kvOf(), apps: async () => { throw new Error("down"); }, alerts: async () => [], openKeys: () => [], now: () => NOW });
-  assert.equal(await unread.feedLag(), undefined);
+  assert.deepEqual((await unread.feedLag()).map((i) => i.key), ["routine:whatsapp-triage:gap"]);
+  const overdue = [{ ...readers[0], waiting: 4, oldest: ago(1), gap: undefined }];
+  const k2 = { ...kernel, call: async (_m, p) => { if (p === "/v1/events/readers") return { readers: overdue as never }; throw new Error(`unexpected ${p}`); } };
+  const lag = checks({ kernel: k2, kv: kvOf(), apps: async () => { throw new Error("down"); }, alerts: async () => [], openKeys: () => [], now: () => NOW });
+  assert.deepEqual((await lag.feedLag()).map((i) => i.key), ["routine:whatsapp-triage"]);
 });
 
 test("a failing slack row 61 minutes after its last good pass raises one source incident", () => {
