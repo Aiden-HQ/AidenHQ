@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type GoogleClient, GoogleApiError } from "./google.js";
+import { type GoogleClient, GoogleApiError, GoogleAuthError } from "./google.js";
 import { blocksOf, conflictWith } from "./find-times.js";
 import { type DocsOp, docsWrite, type SheetsOp, SHEETS, sheetIdFrom, sheetsWrite, type SlidesOp, slidesWrite } from "./docs-writes.js";
 import { dateIn, renderInZone, wallInstant, zoneOrUtc } from "./zones.js";
@@ -205,7 +205,7 @@ export class Workspace {
     const ids = [...new Set(events.flatMap((e) => (e.series_id ? [e.series_id] : [])))];
     const rules = new Map<string, string[] | undefined>();
     for (let i = 0; i < ids.length; i += SERIES_READS) {
-      await Promise.all(ids.slice(i, i + SERIES_READS).map(async (id) => rules.set(id, await this.rawEvent(id).then((m) => m.recurrence, () => undefined))));
+      await Promise.all(ids.slice(i, i + SERIES_READS).map(async (id) => rules.set(id, await this.rawEvent(id).then((m) => m.recurrence, (err) => (err instanceof GoogleAuthError && err.expired ? Promise.reject(err) : undefined)))));
     }
     return events.map((e) => {
       const rule = e.series_id ? rules.get(e.series_id) : undefined;
@@ -398,7 +398,7 @@ export class Workspace {
     if (e.recurrence?.length && !held.recurrence?.length) {
       const [s0, e0] = [e.start ?? held.start?.dateTime, e.end ?? held.end?.dateTime];
       if (s0?.includes("T") && e0?.includes("T")) {
-        const zone = e.timezone ?? held.start?.timeZone;
+        const zone = e.timezone ?? held.start?.timeZone ?? held.end?.timeZone;
         if (!zone) throw new Error("this event has no time zone on record: to make it a series pass timezone (an IANA zone, e.g. Asia/Dubai), or start and end with timezone");
         body.start = when(s0, zone);
         body.end = when(e0, zone);
