@@ -13,7 +13,7 @@ export function createLatency(db: DatabaseSync, log: (msg: string, f?: Record<st
   return {
     /** The owner's message arrived (a lane turn's words, or a board chat message read back when its reply lands). */
     said: (id: string, via: string, task: string, at = Date.now()) => safe(() => void db.prepare("INSERT OR IGNORE INTO reply_latency (id, via, task, owner_at) VALUES (?, ?, ?, ?)").run(id, via, task, at)),
-    has: (id: string) => Boolean(db.prepare("SELECT 1 FROM reply_latency WHERE id = ?").get(id)),
+    has: (id: string) => { try { return Boolean(db.prepare("SELECT 1 FROM reply_latency WHERE id = ?").get(id)); } catch { return true; } },
     /** The reply to message `id` landed: the first one counts. */
     replied: (id: string, at = Date.now()) => safe(() => void db.prepare("UPDATE reply_latency SET reply_at = ? WHERE id = ? AND reply_at IS NULL").run(at, id)),
     /**
