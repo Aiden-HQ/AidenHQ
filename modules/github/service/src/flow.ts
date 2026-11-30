@@ -20,11 +20,11 @@
 // backfill uses, so a repeat records once.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { churnFromGit, DEFAULT_CHURN_EXCLUDE } from "./aidenhq-sdk/churn.ts";
-import { factEmitter, kernelClient, type FactIn, type KernelError } from "./aidenhq-sdk/kernel-client.ts";
-import { hasFooter, hasTrailer } from "./aidenhq-sdk/attribution.ts";
+import { churnFromGit, DEFAULT_CHURN_EXCLUDE } from "@aidenhq/sdk/churn";
+import { factEmitter, kernelClient, type FactIn, type KernelError } from "@aidenhq/sdk/kernel-client";
+import { hasFooter, hasTrailer } from "@aidenhq/sdk/attribution";
 import type { Hook } from "./feed.ts";
-import { judgedOnHead, latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
+import { judgedOnHead, latestChecks, namedChecks } from "@aidenhq/sdk/checks";
 
 type Json = any;
 /** GitHub as the owner, background (git-auth.ts Gh). */

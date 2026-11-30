@@ -2,7 +2,7 @@
 // POST /v1/codehost/comment, grant `codehost.comment` in module.yaml), and code review's ask for a fork (its POST /reviews, which
 // admits ship's module token for a one-off review whose summary lands on the adoption's task, and for a gating fresh review of a
 // head), and code review's verdict (GET /v1/verdict, the same token).
-import type { KernelClient } from "./aidenhq-sdk/kernel-client.ts";
+import type { KernelClient } from "@aidenhq/sdk/kernel-client";
 import { MARKER } from "./report.ts";
 import type { Verdict } from "./safe.ts";
 

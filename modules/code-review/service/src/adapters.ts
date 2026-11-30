@@ -14,8 +14,8 @@ import { lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import type { KernelClient } from "./aidenhq-sdk/kernel-client.ts";
-import { withoutInstanceDetails } from "./aidenhq-sdk/instance-details.ts";
+import type { KernelClient } from "@aidenhq/sdk/kernel-client";
+import { withoutInstanceDetails } from "@aidenhq/sdk/instance-details";
 import type { Executor } from "@aidenhq/sdk/executor";
 import type { CodeHost, Permission, Posted, Poster, PrComment, PrSource, PullRequest, Review, ReviewRunner, ReviewSpec, RunResult, Status, Thread } from "./seams.ts";
 

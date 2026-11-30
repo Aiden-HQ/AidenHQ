@@ -2,7 +2,7 @@
 // for a fan-out). The board folds them into the parent card. Pure functions; I/O is in app.ts.
 import type { Assignee } from "./board.js";
 import type { Issue } from "./paperclip.js";
-import type { StateRow } from "./aidenhq-sdk/task-state-types.js";
+import type { StateRow } from "@aidenhq/sdk/task-state-types";
 import { waitsForAnswer } from "./task-state.js";
 
 export type CrewState = "needs" | "failed" | "working" | "queued" | "waiting" | "done";
@@ -173,7 +173,7 @@ export function mentionedAgents(text: string, assignees: Assignee[]): Assignee[]
 const displayTextOf = (s: string) => s.replace(/<!--[\s\S]*?-->/g, "").replace(/```[\s\S]*?```|`[^`\n]*`/g, " ");
 
 /** Marks a message on the user's task that names only other agents: the Researcher leaves it to them. */
-export { FOR_OTHERS } from "./aidenhq-sdk/for-others.js";
+export { FOR_OTHERS } from "@aidenhq/sdk/for-others";
 
 /** Where a message delivered to an agent's part came from: the chat, the original comment, and a line saying so. */
 export interface DeliveredFrom {

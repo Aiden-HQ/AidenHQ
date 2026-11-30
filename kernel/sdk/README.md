@@ -4,7 +4,7 @@ The code AidenHQ modules share, one copy on npm. MIT. Entry points: `types`, `en
 `caller` and `fence` (every module server: the kernel's caller assertion and the untrusted-text fence), `executor` (write
 kinds), `reviewer` (reviewer@1), `judge` (the judges' model call), `responses` and `provider` (the one streaming Responses reader, the roles a caller names and the error kinds), `paperclip` (the Paperclip HTTP client), `source-store` (source writers; `pg` is a peer
 dependency) and `vendor/proxy`, `vendor/oauth`, `vendor/needs` (vendor connections; the MCP SDK, zod and pino are peer dependencies).
-Also exported (0.5.0): `kernel-client` (the module-to-kernel client), `tools-client` (the box's MCP client), `tiers` (risk tiers), `checks`
+Also exported (0.5.0, with `executor` above): `kernel-client` (the module-to-kernel client), `tools-client` (the box's MCP client), `tiers` (risk tiers), `checks`
 (how check results are read), `repeat` (a repeat read's "unchanged" answer and size-bounded pages), `owner-day`, `attribution`,
 `maintained-repos`, `instance-paths`, `instance-details`, `pass-rule`, `box-bundle`, `pin-owner`, `churn`, `closed-event`, `for-others`,
 `model-text`, `quality`, `task-state-types` and `agent-paused`.
@@ -12,8 +12,8 @@ Also exported (0.5.0): `kernel-client` (the module-to-kernel client), `tools-cli
 Every module imports it, the official ones in this repo included: a service depends on an exact version
 (`"@aidenhq/sdk": "X.Y.Z"`), its `bun.lock` pins the integrity, and its `bunfig.toml` names `minimumReleaseAgeExcludes =
 ["@aidenhq/sdk"]` (our own scope is exempt from the 7-day rule, so a pin may be the day it is published). Not everything here
-is on that path yet: the files `scripts/sync-shared.ts` still copies (the AI reviewer's service and the check recipes, which run with no
-install step; the code host, still being moved) are not imported from npm.
+is on that path: the AI reviewer's service (its eval runs from a bare snapshot), the check recipes and the engineer image (no install step) and
+the engines' `sdk/` folders (each runs from its module folder alone) still hold copies (`scripts/sync-shared.ts`).
 
 ## Releasing
 

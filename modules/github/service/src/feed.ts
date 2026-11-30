@@ -17,7 +17,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
+import { latestChecks, namedChecks } from "@aidenhq/sdk/checks";
 import type { Kind } from "./flow.ts";
 
 type Json = any;

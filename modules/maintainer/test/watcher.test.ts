@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { maintainerPump, maintainerTriageWake, maintainerWake } from "../service/src/watcher.ts";
 import { parseFiling } from "../../grading/service/src/store.ts";
-import { parseRepos } from "../service/src/aidenhq-sdk/maintained-repos.ts";
+import { parseRepos } from "@aidenhq/sdk/maintained-repos";
 
 const kv = () => {
   const m = new Map();

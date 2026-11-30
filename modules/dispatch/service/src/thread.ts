@@ -3,7 +3,7 @@
 // asker's and a fleet overseer's, on any task (the chief of staff, role fleet-admin, or the Fleet Steward, role fleet-audit, in the grants table, never Paperclip metadata) start work as an agent's
 // request; any other agent's comment starts nothing and is told, once, whom to ask.
 import { dataBlock as fence } from "@aidenhq/sdk/fence";
-import { forOthers } from "./aidenhq-sdk/for-others.ts";
+import { forOthers } from "@aidenhq/sdk/for-others";
 
 /** The kernel's posts for a job (outcomes): its own words on the task, which wake nobody. */
 export const SELF_TAG = /<!-- aidenhq:job=/;

@@ -2,7 +2,7 @@
 // kernel's caller assertion's (mcp.ts passes the verified caller), never an argument: a session arms, lists and cancels its own
 // task's watches only.
 import { randomBytes } from "node:crypto";
-import { KernelError } from "./aidenhq-sdk/kernel-client.ts";
+import { KernelError } from "@aidenhq/sdk/kernel-client";
 import type { Tool } from "./mcp.ts";
 import { reconcile, type Kernel } from "./reconcile.ts";
 import type { Watch, Watches } from "./watches.ts";

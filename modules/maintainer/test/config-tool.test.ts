@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseRepos } from "../service/src/aidenhq-sdk/maintained-repos.ts";
+import { parseRepos } from "@aidenhq/sdk/maintained-repos";
 import { applyRepoChange, configTools, defaults, rawRepos } from "../service/src/config-tool.ts";
 
 const owner = { agent: "", roles: [], kind: "owner" };

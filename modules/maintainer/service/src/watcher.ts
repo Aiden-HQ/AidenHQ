@@ -36,8 +36,8 @@
  * Pull requests (quiet contributor PRs, Dependabot) are the ship module's (its per-repo settings).
  */
 import { readFileSync } from "node:fs";
-import { kernelClient, type FactIn } from "./aidenhq-sdk/kernel-client.ts";
-import { BUILD_LABEL, FEATURE_LABEL, TRIAGE_ADMISSION_PER_AUTHOR_DAY, TRIAGE_CAP_PER_AUTHOR_DAY, type MaintainedRepo } from "./aidenhq-sdk/maintained-repos.ts";
+import { kernelClient, type FactIn } from "@aidenhq/sdk/kernel-client";
+import { BUILD_LABEL, FEATURE_LABEL, TRIAGE_ADMISSION_PER_AUTHOR_DAY, TRIAGE_CAP_PER_AUTHOR_DAY, type MaintainedRepo } from "@aidenhq/sdk/maintained-repos";
 
 const MIN = 60_000;
 const STATE_KEY = "maintainer_issues";

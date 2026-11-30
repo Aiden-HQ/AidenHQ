@@ -6,9 +6,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { GitHubRefused } from "./github.js";
 import { GitHubNeed, writeBudgetDeadline, writeBudgetSpent } from "./client.js";
 import { publicText } from "./scrub.js";
-import { withFooter } from "./aidenhq-sdk/attribution.js";
+import { withFooter } from "@aidenhq/sdk/attribution";
 import type { GitHubAccess } from "./client.js";
-import { BUILD_LABEL, FEATURE_LABEL, VERDICT_LABELS, type MaintainedRepo } from "./aidenhq-sdk/maintained-repos.js";
+import { BUILD_LABEL, FEATURE_LABEL, VERDICT_LABELS, type MaintainedRepo } from "@aidenhq/sdk/maintained-repos";
 
 const PAGE_CAP = 10;
 const ISSUE_CAP = 200;

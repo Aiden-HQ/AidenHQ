@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { factEmitter, kernelClient } from "./aidenhq-sdk/kernel-client.ts";
+import { factEmitter, kernelClient } from "@aidenhq/sdk/kernel-client";
 import { githubReview, githubSource, kernelCodeHost, kernelPoster, kernelRunner, reviewExecutor } from "./adapters.ts";
 import { loadCatalog } from "./catalog.ts";
 import { primerPublisher } from "./primer-client.ts";

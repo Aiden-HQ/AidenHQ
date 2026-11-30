@@ -1,6 +1,6 @@
 // The kernel's channel routes (spec §2.5), with this module's own token (its connection's service key). This channel holds no
 // Paperclip key: owner messages, decisions and reads all go through the kernel, which stamps them as this channel's.
-import { kernelClient as baseClient } from "./aidenhq-sdk/kernel-client.js";
+import { kernelClient as baseClient } from "@aidenhq/sdk/kernel-client";
 export type Fetch = typeof fetch;
 
 export interface Card {
