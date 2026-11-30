@@ -86,6 +86,14 @@ test("a pin move of thousands of commits plans under DETAILS_MAX: the roll-up ca
   assert.equal(body[60], "...and 1940 more (2000 commits in all; compare https://github.com/Aiden-HQ/AidenHQ/compare/" + OLD + "..." + NEW + ")");
 });
 
+test("a rollback's compare link points the way its log reads (to...from), so it shows the commits it removes", async () => {
+  const lines = Array.from({ length: 100 }, (_, i) => `bbbbbbb feat: change ${i}`);
+  // A rollback: from contains to, and the log is to..from.
+  const k = kernel({ log: async () => lines.join("\n"), productRepo: "Aiden-HQ/AidenHQ", texts: { base: yaml(NEW), head: yaml(OLD) } });
+  const r = await k.writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });
+  assert.match(r.context.productCommits, new RegExp(`compare https://github\\.com/Aiden-HQ/AidenHQ/compare/${OLD}\\.\\.\\.${NEW}`));
+});
+
 test("only a full-sha pair of pins with a plain product repo gets a compare link: anything else is left out", async () => {
   const lines = Array.from({ length: 100 }, (_, i) => `bbbbbbb feat: change ${i}`);
   const rollup = async (o) => (await kernel({ log: async () => lines.join("\n"), ...o }).writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" })).context.productCommits;

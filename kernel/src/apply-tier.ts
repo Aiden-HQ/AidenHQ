@@ -247,8 +247,10 @@ export function productCommits(bump: Bump, product?: string): string {
   const total = lines.length;
   const shown = lines.slice(0, PRODUCT_COMMITS_SHOWN);
   const more = total - shown.length;
-  const link = product && PRODUCT_SLUG.test(product) && bump.from && SHA.test(bump.from) && SHA.test(bump.to)
-    ? `https://github.com/${product}/compare/${bump.from}...${bump.to}`
+  // A rollback's log is `to..from` (the commits it removes), so its compare points the same way the log reads.
+  const [a, b] = bump.back ? [bump.to, bump.from] : [bump.from, bump.to];
+  const link = product && PRODUCT_SLUG.test(product) && a && b && SHA.test(a) && SHA.test(b)
+    ? `https://github.com/${product}/compare/${a}...${b}`
     : undefined;
   // A short move reads whole, as it always has. A long one is capped, and then says how many it left out and how many it has.
   const body = more > 0
