@@ -13,7 +13,7 @@ import { openRecords } from "../src/records.ts";
 import { createWrites } from "../src/writes.ts";
 
 test("apply lands instance config and a local module's files; build output, hidden files and other trees never", () => {
-  assert.deepEqual(strayFiles(["instance.yaml", "apps.yaml", "owner/profile.md", "agents/chief-of-staff.md", "agents/chief-of-staff/AGENTS.md", "modules/review-chaser/module.yaml", "modules/review-chaser/agents/review-chaser/AGENTS.md", "modules/library/skills/triage-notes/SKILL.md"]), []);
+  assert.deepEqual(strayFiles(["instance.yaml", "apps.yaml", "owner/profile.md", "agents/chief-of-staff.md", "agents/chief-of-staff/AGENTS.md", "modules/review-chaser/module.yaml", "modules/review-chaser/agents/review-chaser/AGENTS.md", "modules/library/skills/triage-notes/SKILL.md", "modules/library/skills/triage-notes/references/detail.md"]), []);
   assert.deepEqual(strayFiles(["modules/echo/service/src/main.ts", "modules/echo/service/bun.lock", "modules/echo/service/Dockerfile", "modules/echo/service/.dockerignore", "modules/x/skills/s/run.sh"]), []);
   const out = ["agents/x/agent.yaml", "agents/x/memory.md", "ops/apply-config.sh", "agents/x/evil.md", "agents/x/y/AGENTS.md", "modules/X/module.yaml", "modules/echo/service/node_modules/x.js", "modules/echo/dist/a.js", "modules/echo/.env", "modules/echo/../x", "scripts/x.ts"];
   assert.deepEqual(strayFiles(out), out);

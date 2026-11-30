@@ -16,7 +16,7 @@ const SKIP = /^(no-?reply|notifications?|bot|mailer-daemon)@|@users\.noreply\.gi
 /**
  * Links to propose: per email, the users not yet linked. They join the person an already-linked user of that email has;
  * with none, a new person, but only when the email spans two or more sources. An email whose users are linked to
- * different people is left alone (the owner sorts it out).
+ * different people is left alone (the librarian's lint flags it).
  */
 export function proposals(users: SourceUser[], linked: Linked[]): Proposal[] {
   const personOf = new Map(linked.map((l) => [`${l.source}/${l.source_user_id}`, l.person_id]));
@@ -75,23 +75,66 @@ function write(d: WarehouseDeps, groups: Proposal[]) {
 /** Confirms or rejects one proposed link (and only a proposed one), recording who decided and why. The caller's role is checked in mcp.ts. */
 export async function decideIdentity(d: WarehouseDeps, by: string, a: { source: string; source_user_id: string; decision: "confirm" | "reject"; reason: string }) {
   const found = await d.pool.query(
-    "SELECT i.status, i.email, p.email AS person_email FROM src_meta.person_identity i JOIN src_meta.person p USING (person_id) WHERE i.source = $1 AND i.source_user_id = $2",
+    "SELECT i.status, i.email, i.person_id, p.email AS person_email FROM src_meta.person_identity i JOIN src_meta.person p USING (person_id) WHERE i.source = $1 AND i.source_user_id = $2",
     [a.source, a.source_user_id],
   );
   const row = found.rows[0];
   const status = row?.status;
   if (!status) throw new Error(`no identity link for ${a.source}/${a.source_user_id}`);
   if (status !== "proposed") throw new Error(`${a.source}/${a.source_user_id} is already ${status}; only a proposed link can be decided`);
-  // The gate is in code, not the agent's judgment: a confirm needs the link's email to be the person's email exactly.
+  // The gate is in code, not the agent's judgment. A confirm needs: the link's email to equal the person's email; every
+  // proposed link on that person (this one included) to still carry that email in its source (a source can correct it
+  // after the proposal was written, and the stored copy would then be stale); and no other approved account from the
+  // same source on that person (one person, one account per source; a second account stays proposed).
+  // Approved links are not re-read: they were confirmed when decided, and one can't be rejected, so a later drift there
+  // must not lock the person out of ever confirming another source (the librarian's lint flags that drift). The write
+  // below re-applies the one-account rule in its own transaction and UPDATE.
   const same = (x: unknown) => String(x ?? "").trim().toLowerCase();
-  if (a.decision === "confirm" && (!same(row.email) || same(row.email) !== same(row.person_email)))
-    throw new Error(`${a.source}/${a.source_user_id}: its email doesn't match the person's email, so it can't be confirmed (reject it or leave it for the owner)`);
+  if (a.decision === "confirm") {
+    if (!same(row.email) || same(row.email) !== same(row.person_email))
+      throw new Error(`${a.source}/${a.source_user_id}: its email doesn't match the person's email, so it can't be confirmed (reject it, or leave it proposed with the reason)`);
+    const personSources = await d.pool.query(
+      "SELECT source, source_user_id FROM src_meta.person_identity WHERE person_id = $1 AND status = 'proposed' ORDER BY source, source_user_id",
+      [row.person_id],
+    );
+    for (const u of personSources.rows) {
+      const users = await d.pool.query(`SELECT email FROM src_${u.source}.users WHERE user_id = $1`, [u.source_user_id]);
+      const current = users.rows[0]?.email;
+      if (current === undefined)
+        throw new Error(`${a.source}/${a.source_user_id}: linked ${u.source}/${u.source_user_id} is no longer in src_${u.source}.users, so the person can't be confirmed (reject it, or leave it proposed with the reason)`);
+      if (same(current) !== same(row.email))
+        throw new Error(`${a.source}/${a.source_user_id}: ${u.source} now shows email ${same(current) || "(none)"} for ${u.source_user_id}, not ${same(row.email)}; reject the stale link (or leave it proposed with the reason)`);
+    }
+    const other = await d.pool.query(
+      "SELECT source_user_id FROM src_meta.person_identity WHERE person_id = $1 AND source = $2 AND status = 'approved' AND source_user_id <> $3 LIMIT 1",
+      [row.person_id, a.source, a.source_user_id],
+    );
+    if (other.rows[0])
+      throw new Error(`${a.source}/${a.source_user_id}: this person already has ${a.source}/${other.rows[0].source_user_id} approved, so a second ${a.source} account can't be confirmed (leave it proposed with the reason)`);
+  }
   const next = a.decision === "confirm" ? "approved" : "rejected";
-  await d.sql(
-    `UPDATE src_meta.person_identity SET status = :'status', decided_at = now(), decided_by = :'by', decision_reason = :'reason'
-     WHERE source = :'source' AND source_user_id = :'uid' AND status = 'proposed';`,
-    { status: next, by, reason: a.reason, source: a.source, uid: a.source_user_id },
-  );
+  const update = `UPDATE src_meta.person_identity SET status = :'status', decided_at = now(), decided_by = :'by', decision_reason = :'reason'
+     WHERE source = :'source' AND source_user_id = :'uid' AND status = 'proposed'`;
+  const vars = { status: next, by, reason: a.reason, source: a.source, uid: a.source_user_id, pid: String(row.person_id) };
+  if (a.decision === "reject") {
+    await d.sql(`${update};`, vars);
+  } else {
+    // The read checks above can race: two confirms of two accounts on one person and source each lock their own row, see no
+    // approved sibling, and both write. So a confirm locks the person's row first, in the same psql session and transaction:
+    // a second confirm waits there, then its UPDATE runs as a new statement with a fresh snapshot (READ COMMITTED) that sees
+    // the first one's approved row, and its own NOT EXISTS keeps the link proposed.
+    await d.sql(
+      `BEGIN;
+  UPDATE src_meta.person SET updated_at = updated_at WHERE person_id = :'pid';
+  ${update}
+   AND NOT EXISTS (SELECT 1 FROM src_meta.person_identity o WHERE o.person_id = :'pid' AND o.source = :'source' AND o.status = 'approved' AND o.source_user_id <> :'uid');
+  COMMIT;`,
+      vars,
+    );
+  }
+  const after = await d.pool.query("SELECT status FROM src_meta.person_identity WHERE source = $1 AND source_user_id = $2", [a.source, a.source_user_id]);
+  if (after.rows[0]?.status !== next)
+    throw new Error(`${a.source}/${a.source_user_id}: another ${a.source} account on this person was approved at the same time, so this link can't be confirmed and stays proposed (reject it, or leave it with the reason)`);
   return { source: a.source, source_user_id: a.source_user_id, status: next, decided_by: by };
 }
 

@@ -231,7 +231,7 @@ outcomes:
   text. What an agent needs only for some work is a skill (below), which its engine reads natively from the job's engine home.
 - `skills/<name>/SKILL.md` in a module: a skill in Codex's format (`name`, which is its folder's name, and a one-line
   `description`), with id `<module>.<name>`. A SKILL.md or prompt over 10,000 characters fails compile for an official module and warns for a local or marketplace one (an engine
-  cuts a longer read). An agent gets exactly the skills it lists: its effective list is
+  cuts a longer read); the detail goes in `references/<name>.md` beside `SKILL.md`, which an apply lands with the skill. An agent gets exactly the skills it lists: its effective list is
   `(skills ∪ overrides.agents.<key>.skills.add) − overrides.agents.<key>.skills.remove`, the one override shape for every
   agent, local or module. Membership and grants select nothing. A listed skill of an available module that isn't enabled
   is dropped. Compile lists every enabled skill under `skills:` in `config/paperclip.yaml` and each agent's effective list

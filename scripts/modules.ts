@@ -1611,8 +1611,9 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   for (const { id, file } of [...enabledSkills, ...prompts]) {
     const n = readFileSync(file, "utf8").length;
     if (n <= READING_MAX) continue;
-    // An official module is the product's own text and fails; a local or marketplace module's skill (not ours to split, and a local one's reference files can't land through an agent's apply) warns.
-    const message = `${id} (${basename(dirname(file))}/${basename(file)}): ${n} characters; required reading stays under ${READING_MAX} (modules/agent-anatomy.md "Required reading"): move detail to a reference file`;
+    // An official module is the product's own text and fails; a local or marketplace module's skill (not ours to split) warns.
+    // The detail goes in a references/<name>.md beside SKILL.md, which an apply lands.
+    const message = `${id} (${basename(dirname(file))}/${basename(file)}): ${n} characters; required reading stays under ${READING_MAX} (modules/agent-anatomy.md "Required reading"): move detail to references/<name>.md beside SKILL.md`;
     if (all.get(id.slice(0, id.indexOf(".")))?.tier === "official") fail(message); else warnings.push(message);
   }
   const skillTools: Record<string, string[]> = Object.fromEntries(enabledSkills.map((s) => [s.id, s.tools]));

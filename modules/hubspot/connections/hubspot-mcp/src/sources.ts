@@ -7,7 +7,7 @@
 // record never fails the others (a record that can't be shaped is skipped and counted; a database error is rethrown).
 // HubSpot sends no delete signal, so a record deleted there stays here. No LLM.
 import type { Logger } from "pino";
-import { ACTIVITY_TYPES, dealPipelines, isoOf, ownersPage, OBJECTS, SEARCH_LIMIT, searchPage, searchTie, SETTING_OBJECTS, type CallHubSpot, type CrmRecord, type ObjectDef } from "./adapter.js";
+import { ACTIVITY_TYPES, dealPipelines, isoOf, ownerEmails, ownersPage, OBJECTS, SEARCH_LIMIT, searchPage, searchTie, SETTING_OBJECTS, type CallHubSpot, type CrmRecord, type ObjectDef } from "./adapter.js";
 import { capText, SourceStore, tableDdl, USERS, type Pass, type Row, type Table } from "@aidenhq/sdk/source-store";
 
 const CONTACT: Table = {
@@ -510,6 +510,12 @@ export async function syncReference(store: SourceStore, call: CallHubSpot, kinds
   let written = 0;
   // The owner scan writes a row at a time and resumes where the last pass's budget ran out. Its cursor is an owner id (HubSpot's
   // owner offset is the id of the first owner of a page): the first one not yet written; empty once the scan reached the end.
+  // Emails come from a second scan an install's scopes may refuse: owners and pipelines still sync, stored emails stay as they
+  // are, and the error is rethrown at the end so the run still fails loudly. It gets a third of the reference budget, so a slow
+  // users scan can't starve the owner scan that has to keep making progress.
+  let emailError: unknown;
+  const usersDeadline = deadline === Infinity ? Infinity : Date.now() + Math.max(0, deadline - Date.now()) / 3;
+  const emails = Date.now() >= deadline ? undefined : await ownerEmails(call, usersDeadline).catch((err) => void (emailError = err));
   const from = (await store.scope("owners")).cursor || undefined;
   let next = from === undefined ? undefined : Number(from);
   scan: do {
@@ -519,7 +525,7 @@ export async function syncReference(store: SourceStore, call: CallHubSpot, kinds
         await store.saveScope("owners", o.id);
         break scan;
       }
-      if ((await store.upsert(USERS, { user_id: o.id, display_name: o.name, is_bot: false }, { baseline: false })) !== "same") written++;
+      if ((await store.upsert(USERS, { user_id: o.id, display_name: o.name, ...(emails ? { email: emails.get(o.id) ?? null } : {}), is_bot: false }, { baseline: false })) !== "same") written++;
     }
     next = page.next;
     await store.saveScope("owners", next === undefined ? "" : String(next));
@@ -531,6 +537,7 @@ export async function syncReference(store: SourceStore, call: CallHubSpot, kinds
     for (const s of stages)
       if ((await store.upsert(DEAL_STAGE, { stage_id: s.id, label: s.label, pipeline: s.pipeline, display_order: s.order, probability: s.probability, is_closed: s.closed, is_won: s.won }, { baseline: false })) !== "same") written++;
   }
+  if (emailError) throw emailError;
   return written;
 }
 

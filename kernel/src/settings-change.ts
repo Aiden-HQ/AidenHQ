@@ -869,8 +869,8 @@ function moduleSkillOwner(roots: string[]): (name: string) => string | undefined
   return (name) => roots.flatMap((root) => (existsSync(root) ? readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name !== "library" && existsSync(join(root, e.name, "skills", name, "SKILL.md"))).map((e) => e.name) : [])).sort()[0];
 }
 
-/** A local module's files that steer its agents (its manifest, handbooks and skills' SKILL.md): any other file of it is code, a script in a skill folder too. */
-const STEERING = /^modules\/[^/]+\/(module\.yaml|agents\/[^/]+\/AGENTS\.md|skills\/[^/]+\/SKILL\.md)$/;
+/** A local module's files that steer its agents (its manifest, handbooks, and skills' SKILL.md and references/*.md): any other file of it is code, a script in a skill folder too. */
+const STEERING = /^modules\/[^/]+\/(module\.yaml|agents\/[^/]+\/AGENTS\.md|skills\/[^/]+\/(SKILL\.md|references\/[^/]+\.md))$/;
 
 /**
  * Both sides of an apply as the planner reads them (apply-tier.ts): the compiled effective skill lists (agent key → skill ids)
@@ -898,14 +898,24 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
         if (t === undefined) rmSync(join(dir, f), { force: true });
         else (mkdirSync(dirname(join(dir, f)), { recursive: true }), writeFileSync(join(dir, f), t));
       }
-      const staged = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).reduce((n, e) => n + statSync(join(e.parentPath, e.name)).size, 0);
-      if (staged > TREE_MAX) refuse(`the instance's config and module files would be over ${TREE_MAX >> 20} MB`);
+      // The tree as this commit would leave it, by checkoutTree's own bounds: an apply that grows it past them is refused
+      // here, never landed as a main the next apply couldn't load as its base.
+      treeSize(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => { const p = join(e.parentPath, e.name); return { path: p.slice(dir.length + 1), size: statSync(p).size }; }), "would be");
       const after = lists();
       const folders = new Set(c.files.map((f) => /^modules\/[^/]+\/skills\/[^/]+(?=\/)/.exec(f)?.[0]).filter((d): d is string => !!d && existsSync(join(dir, d))));
       const inFolders = [...folders].flatMap((d) => readdirSync(join(dir, d), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => `${join(e.parentPath, e.name).slice(dir.length + 1)}`));
-      // Each local skill an agent starts using, with its text (the reviewer reads what it newly steers).
+      // Each local skill an agent starts using, with its text and its references' (the reviewer reads what it newly steers:
+      // a reference directs the agent as its SKILL.md does, and the diff carries only the ones this commit changes).
       const newly = new Set(Object.entries(after).flatMap(([k, ids]) => ids.filter((id) => !(before[k] ?? []).includes(id))));
-      const enabledTexts = Object.fromEntries([...newly].flatMap((id) => { const [m, n] = [id.slice(0, id.indexOf(".")), id.slice(id.indexOf(".") + 1)]; const f = join(dir, "modules", m, "skills", n, "SKILL.md"); return existsSync(f) ? [[id, readFileSync(f, "utf8")]] : []; }));
+      const enabledTexts = Object.fromEntries([...newly].flatMap((id) => {
+        const [m, n] = [id.slice(0, id.indexOf(".")), id.slice(id.indexOf(".") + 1)];
+        const skillDir = join(dir, "modules", m, "skills", n);
+        const f = join(skillDir, "SKILL.md");
+        if (!existsSync(f)) return [];
+        const refDir = join(skillDir, "references");
+        const refs = existsSync(refDir) ? readdirSync(refDir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".md")).sort((x, y) => x.name.localeCompare(y.name)).map((e) => `references/${e.name}:\n${readFileSync(join(refDir, e.name), "utf8")}`) : [];
+        return [[id, [readFileSync(f, "utf8"), ...refs].join("\n\n")]];
+      }));
       // Text alone (a handbook or a skill) is the diff and the skill lines' to show: only authority and code are listed.
       const local = touched.filter((m) => baseDefs[m] || manifest(m)).map((m) => authorityDiff(m, baseDefs[m], manifest(m), c.files.some((f) => f.startsWith(`modules/${m}/`) && !STEERING.test(f))))
         .filter((d) => d.changes.some((x) => x.what !== "text only"));
@@ -914,6 +924,15 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
       rmSync(dir, { recursive: true, force: true });
     }
   };
+}
+
+/** The largest instance config the kernel reads (checkoutTree; everything but a local module's code): an apply that would make it bigger can't be read as the next apply's base. */
+export const CONFIG_MAX_BYTES = 2 * 1024 * 1024;
+/** checkoutTree's bounds on a tree's files: the config at most CONFIG_MAX_BYTES, everything at most TREE_MAX. */
+function treeSize(files: { path: string; size: number }[], verb: "is" | "would be") {
+  const sum = (l: typeof files) => l.reduce((n, e) => n + e.size, 0);
+  if (sum(files.filter((e) => !MODULE_FILE.test(e.path) || SETTINGS_PATHS.test(e.path))) > CONFIG_MAX_BYTES) refuse(`the instance's config ${verb} over 2 MB: remove or shorten a file first`);
+  if (sum(files) > TREE_MAX) refuse(`the instance's config and module files ${verb} over ${TREE_MAX >> 20} MB`);
 }
 
 /**
@@ -933,9 +952,7 @@ export function checkoutTree(dir: string) {
       const m = /^(\d{6}) (\w+) ([0-9a-f]{40}) +(-|\d+)\t(.+)$/s.exec(l) ?? refuse("the instance tree didn't read");
       return { mode: m[1]!, type: m[2]!, sha: m[3]!, size: Number(m[4]), path: m[5]! };
     }).filter((e) => e.type === "blob" && (e.mode === "100644" || e.mode === "100755") && (!e.path.startsWith("modules/") || APPLY_PATHS.test(e.path)));
-    const size = (l: typeof entries) => l.reduce((n, e) => n + e.size, 0);
-    if (size(entries.filter((e) => !MODULE_FILE.test(e.path) || SETTINGS_PATHS.test(e.path))) > 2 * 1024 * 1024) refuse("the instance's config is over 2 MB");
-    if (size(entries) > TREE_MAX) refuse(`the instance's config and module files are over ${TREE_MAX >> 20} MB`);
+    treeSize(entries, "is");
     for (const e of entries) {
       if (e.path.split("/").some((part) => part === ".." || part === "")) continue;
       mkdirSync(dirname(join(to, e.path)), { recursive: true });

@@ -84,6 +84,29 @@ it("background calls wait below the 20% reserve", async () => {
   expect(sent[2]!.at).toBe(before);
 });
 
+it("a background read with a deadline refuses the reserve wait instead of sleeping to the reset", async () => {
+  let clock = 1_000_000;
+  const reset = Math.floor(clock / 1000) + 3600;
+  const sent: string[] = [];
+  const access = createAccess({
+    auth: auth(),
+    now: () => clock,
+    sleep: async (ms) => void (clock += ms),
+    fetchImpl: async (u) => {
+      sent.push(new URL(String(u)).pathname);
+      return answer(200, {}, { "x-ratelimit-remaining": "1", "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(reset), "x-ratelimit-resource": "core" });
+    },
+  });
+  await access.rest("GET", "/repos/acme/api");
+  const before = clock;
+  // Below the reserve, a pass that has a deadline gets a rate_limited need now, so it can yield to its next run.
+  const err = await access.rest("GET", "/users/ann", undefined, { background: true, deadline: before + 60_000 }).catch((e) => e);
+  expect(err).toBeInstanceOf(GitHubNeed);
+  expect(err.need).toEqual({ cause: "rate_limited", until: new Date(reset * 1000).toISOString() });
+  expect(clock).toBe(before);
+  expect(sent).toEqual(["/repos/acme/api"]);
+});
+
 it("a refused token is an expired need; the client sends nothing to the owner itself", async () => {
   const access = createAccess({ auth: auth(), fetchImpl: async () => answer(401, { message: "Bad credentials" }) });
   const err = await access.rest("GET", "/user").catch((e) => e);
