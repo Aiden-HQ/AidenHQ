@@ -7,6 +7,7 @@ import { setRoutinePaused } from "./fleet.js";
 import { grantsTable } from "./grants.js";
 import { AccountError, type AccountSession } from "./kernel-auth.js";
 import { moduleId } from "./modules.js";
+import { MODEL_FIRST_TEXT } from "./model-first.js";
 import type { Agent, Paperclip } from "./paperclip.js";
 import type { Compiled } from "./settings.js";
 import type { SetupRoute } from "./setup-flows.js";
@@ -75,6 +76,8 @@ export type TeammatesDeps = {
   sources: () => { compiled: Compiled | null; catalog: HireCatalogRow[]; grants: HireGrants };
   /** The setup flows' done states (setup-flows.ts `states`). */
   flowStates: () => Promise<{ module: string; done: boolean }[]>;
+  /** Whether a model is connected for this admin: a teammate's routines resume (its schedules start) only once one is. Unset: always. */
+  modelReady?: (who: AccountSession) => Promise<boolean>;
   now?: () => number;
 };
 
@@ -184,6 +187,8 @@ export function createTeammates(d: TeammatesDeps) {
         const row = await resolve(m[1]!);
         const { trial } = z.object({ trial: z.boolean().optional() }).strict().parse(body ?? {});
         if (!row.onTeam) throw new AccountError(409, `${row.name} isn't on the team yet: turn on ${row.id} first`);
+        // Its schedules and first look are model-backed: they stay paused until a model is connected.
+        if (d.modelReady && !(await d.modelReady(who))) throw new AccountError(409, MODEL_FIRST_TEXT);
         const p = plan(row);
         const resumed: string[] = [];
         for (const key of p.resume) {

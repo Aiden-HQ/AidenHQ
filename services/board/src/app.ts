@@ -3060,6 +3060,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     pc, store, states: taskStates,
     sources: () => { const s = readSources(settingsFiles()); return { compiled: s.compiled, catalog: s.catalog as HireCatalogRow[], grants: s.grants as HireGrants }; },
     flowStates: async () => (await setupFlows?.states()) ?? [],
+    // The kernel not answering is not "no model": the start goes on and fails where it always did.
+    modelReady: async (who) => (opts.accounts ? opts.accounts.call<{ ready: boolean }>("model_ready", who).then((r) => r.ready, () => true) : true),
   });
   /** One call to the channel-push module as the owner; its status and message pass through. */
   async function pushCall(who: AccountSession, method: string, path: string, body?: unknown): Promise<{ error?: string }> {

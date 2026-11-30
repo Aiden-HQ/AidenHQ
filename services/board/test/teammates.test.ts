@@ -117,12 +117,17 @@ describe("teammates", () => {
     expect(gs.steps.find((s: { id: string }) => s.id === "key").state).toBe("skipped");
     expect([gs.teammate.wanted, gs.teammate.started]).toEqual([true, false]);
 
+    // The start itself is model-backed: refused until a model is connected, then it runs.
+    const gated = createTeammates({ pc, store: store2, states, sources: () => ({ compiled: compiled as never, catalog, grants }), flowStates: async () => [], modelReady: async () => model.ready });
+    const gatedStart = gated.routes.find((r) => r.method === "POST" && r.path.test("/api/teammates/x/start"))!;
+    const startPath = `/api/teammates/${encodeURIComponent("open-loops:open-loops")}/start`;
+    await expect(gatedStart.handle(startPath.match(gatedStart.path)!, {}, who("owner"), "")).rejects.toThrow(/Connect a model first/);
+
     // Everything is derived from live state: a model connects, the key is saved, the start runs, the channel is set.
     model = { ready: true, model_state: "ready" };
     waiting = false;
     reach = { value: ["channel-telegram"], set: true };
-    const start = fresh.routes.find((r) => r.method === "POST" && r.path.test("/api/teammates/x/start"))!;
-    await start.handle(`/api/teammates/${encodeURIComponent("open-loops:open-loops")}/start`.match(start.path)!, {}, who("owner"), "");
+    await gatedStart.handle(startPath.match(gatedStart.path)!, {}, who("owner"), "");
     gs = await read();
     expect(gs.steps.map((s: { state: string }) => s.state)).toEqual(["done", "done", "done", "done"]);
     expect([gs.phase, gs.teammate.wanted, gs.teammate.started]).toEqual(["done", false, true]);

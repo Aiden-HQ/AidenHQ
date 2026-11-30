@@ -144,7 +144,8 @@ primary; all but the first can be skipped and come back:
 3. **Set up the recommended teammate** (the lowest `teammate.first`, else the first listed by job): its sample result, what it
    still needs to connect (each module's own Connect, in a new tab), and **Start**. Start is accepted at once and kept; the
    shared `TeammateSetup` then turns its module on, runs its setup flows inline, resumes its routines and runs its trial once
-   (idempotent: `trial:<ref>` and Paperclip's keys), holding the start until a model is ready. The first look runs in the
+   (idempotent: `trial:<ref>` and Paperclip's keys), holding the start until a model is ready (the start route itself answers
+   "Connect a model first" until then, so its schedules stay paused). The first look runs in the
    background and shows on Home as a card ("is taking a first look"), never a screen to wait on. It continues while Home is
    open or when the owner next opens it.
 4. **Choose where we reach you.** Telegram, Slack or the board only. A channel that is set up gets the fixed test message the
