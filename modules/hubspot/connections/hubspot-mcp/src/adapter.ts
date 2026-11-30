@@ -3,6 +3,9 @@
 // pass 10,000, so the sync pages by modified time instead) and answers { results: [{ id (a number), properties }], total, offset }; properties HubSpot has no
 // value for are left out. Neither it nor get_crm_objects can return associations, so the *_ids columns stay empty.
 // search_owners answers { owners: [{ ownerId, name, isActive }], hasMore, offset } (no email; offset is an owner id).
+// Emails come from the `users` object type (confirmed live 2026-11-30: 98 users against 541 owners, the rest deactivated and gone):
+// search_crm_objects { objectType: "users", properties: [hs_email, hubspot_owner_id] } answers { results: [{ id, properties }], total, offset }
+// and hubspot_owner_id is the owner id. get_user_details only answers for the signed-in user.
 
 export type CallHubSpot = (tool: string, args: Record<string, unknown>) => Promise<{ content?: unknown; structuredContent?: unknown; isError?: boolean }>;
 
@@ -128,7 +131,7 @@ export function isoOf(v: unknown): string | null {
 
 /**
  * One page of owners from `offset`, active or not (records keep pointing at people who left); `next` is where the next
- * page starts, absent on the last. HubSpot gives no email.
+ * page starts, absent on the last. No email here: see ownerEmails.
  */
 export async function ownersPage(call: CallHubSpot, offset?: number): Promise<{ owners: { id: string; name: string | null }[]; next?: number }> {
   const o = toolJson(await call("search_owners", { limit: OWNERS_PAGE, ...(offset != null ? { offset } : {}) }), "search_owners");
@@ -137,6 +140,22 @@ export async function ownersPage(call: CallHubSpot, offset?: number): Promise<{ 
   if (!o.hasMore || o.offset == null || Number(o.offset) === offset) return { owners };
   if (!Number.isInteger(Number(o.offset))) throw new Error(`unexpected search_owners offset: ${JSON.stringify(o.offset)}`);
   return { owners, next: Number(o.offset) };
+}
+
+/** Owner id to lowercased email, from the `users` object type (HubSpot's owners answer carries none). Owners without a user
+ * (deactivated ones) have no entry. */
+export async function ownerEmails(call: CallHubSpot): Promise<Map<string, string>> {
+  const emails = new Map<string, string>();
+  for (let offset = 0; ; ) {
+    const o = toolJson(await call("search_crm_objects", { objectType: "users", properties: ["hs_email", "hubspot_owner_id"], limit: SEARCH_LIMIT, ...(offset ? { offset } : {}) }), "search_crm_objects");
+    const records = parseRecords(o);
+    for (const r of records) {
+      const email = String(r.properties.hs_email ?? "").trim().toLowerCase();
+      if (r.properties.hubspot_owner_id != null && email) emails.set(String(r.properties.hubspot_owner_id), email);
+    }
+    offset += records.length;
+    if (!records.length || offset >= (counts(o).total ?? 0)) return emails;
+  }
 }
 
 export interface DealPipeline { id: string; label: string; order: number | null }

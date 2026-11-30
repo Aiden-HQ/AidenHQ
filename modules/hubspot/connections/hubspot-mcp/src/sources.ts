@@ -7,7 +7,7 @@
 // record never fails the others (a record that can't be shaped is skipped and counted; a database error is rethrown).
 // HubSpot sends no delete signal, so a record deleted there stays here. No LLM.
 import type { Logger } from "pino";
-import { ACTIVITY_TYPES, dealPipelines, isoOf, ownersPage, OBJECTS, SEARCH_LIMIT, searchPage, searchTie, SETTING_OBJECTS, type CallHubSpot, type CrmRecord, type ObjectDef } from "./adapter.js";
+import { ACTIVITY_TYPES, dealPipelines, isoOf, ownerEmails, ownersPage, OBJECTS, SEARCH_LIMIT, searchPage, searchTie, SETTING_OBJECTS, type CallHubSpot, type CrmRecord, type ObjectDef } from "./adapter.js";
 import { capText, SourceStore, tableDdl, USERS, type Pass, type Row, type Table } from "@aidenhq/sdk/source-store";
 
 const CONTACT: Table = {
@@ -510,6 +510,7 @@ export async function syncReference(store: SourceStore, call: CallHubSpot, kinds
   let written = 0;
   // The owner scan writes a row at a time and resumes where the last pass's budget ran out. Its cursor is an owner id (HubSpot's
   // owner offset is the id of the first owner of a page): the first one not yet written; empty once the scan reached the end.
+  const emails = await ownerEmails(call);
   const from = (await store.scope("owners")).cursor || undefined;
   let next = from === undefined ? undefined : Number(from);
   scan: do {
@@ -519,7 +520,7 @@ export async function syncReference(store: SourceStore, call: CallHubSpot, kinds
         await store.saveScope("owners", o.id);
         break scan;
       }
-      if ((await store.upsert(USERS, { user_id: o.id, display_name: o.name, is_bot: false }, { baseline: false })) !== "same") written++;
+      if ((await store.upsert(USERS, { user_id: o.id, display_name: o.name, email: emails.get(o.id) ?? null, is_bot: false }, { baseline: false })) !== "same") written++;
     }
     next = page.next;
     await store.saveScope("owners", next === undefined ? "" : String(next));

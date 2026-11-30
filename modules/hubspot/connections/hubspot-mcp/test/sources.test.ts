@@ -130,14 +130,17 @@ it("activities: one table keyed by type and id, body capped, the setting selects
   expect(() => selected(["deals", "tickets"])).toThrow(/unknown tickets/);
 });
 
-it("owners: every page of search_owners, active or not, by owner id, checkpointed a page at a time (HubSpot sends no email)", async () => {
+it("owners: every page of search_owners, active or not, by owner id, checkpointed a page at a time with the email of those that have a user", async () => {
   const pages: Record<string, unknown> = {
     "": { owners: [{ ownerId: 11, name: "Ada Lovelace", isActive: false }, { ownerId: 12, name: " ", isActive: true }], hasMore: true, offset: 20 },
     "20": { owners: [{ ownerId: 20, name: "Grace Hopper", isActive: true }], hasMore: false, offset: 21 },
     "12": { owners: [{ ownerId: 12, name: " ", isActive: true }], hasMore: true, offset: 20 },
   };
   const seen: unknown[] = [];
-  const call = async (tool: string, args: Record<string, any>) => (expect(tool).toBe("search_owners"), seen.push(args.offset), json(pages[String(args.offset ?? "")]));
+  const call = async (tool: string, args: Record<string, any>) =>
+    tool === "search_crm_objects"
+      ? (expect(args.objectType).toBe("users"), json({ results: [{ id: 900, properties: { hs_email: "Grace@Example.com", hubspot_owner_id: "20" } }, { id: 901, properties: { hubspot_owner_id: "12" } }], total: 2, offset: 2 }))
+      : (expect(tool).toBe("search_owners"), seen.push(args.offset), json(pages[String(args.offset ?? "")]));
   expect(await ownersPage(call)).toEqual({ owners: [{ id: "11", name: "Ada Lovelace" }, { id: "12", name: null }], next: 20 });
   expect(await ownersPage(call, 20)).toEqual({ owners: [{ id: "20", name: "Grace Hopper" }] });
   seen.length = 0;
@@ -176,7 +179,7 @@ it("owners: every page of search_owners, active or not, by owner id, checkpointe
   expect((await store.scope("owners")).cursor).toBe("");
   writes.length = 0;
   await syncReference(store, call, ["contacts"]);
-  expect(writes.map((w) => [w.table, w.row.user_id, w.row.display_name])).toEqual([["users", "11", "Ada Lovelace"], ["users", "12", null], ["users", "20", "Grace Hopper"]]);
+  expect(writes.map((w) => [w.table, w.row.user_id, w.row.display_name, w.row.email])).toEqual([["users", "11", "Ada Lovelace", null], ["users", "12", null, null], ["users", "20", "Grace Hopper", "grace@example.com"]]);
 });
 
 it("a search that ran from its start to its end reports HubSpot's total against the distinct records read; a resumed one compares nothing", async () => {
@@ -270,6 +273,7 @@ it("deals: pipelines and their stages land with names, win probability and close
   const stage = (id: string, label: string, displayOrder: number, probability: string, extra = {}) => ({ id, label, displayOrder, metadata: { probability, ...extra } });
   const call = async (tool: string, args: Record<string, any>) => {
     if (tool === "search_owners") return json({ owners: [] });
+    if (tool === "search_crm_objects") return json({ results: [], total: 0 });
     expect(tool).toBe("discover_hubspot_schema");
     expect(args).toEqual({ query: { _queryType: "GET_PIPELINES", objectType: "DEAL" } });
     return json({ pipelineResults: { objectType: "DEAL", results: [
@@ -293,6 +297,6 @@ it("the deals view names the pipeline and deals_won keeps only won stages", () =
 
 it("a pipelines answer without a results array fails the reference pass instead of recording nothing", async () => {
   const { store } = fakeStore();
-  const call = async (tool: string) => (tool === "search_owners" ? json({ owners: [] }) : json({ pipelineResults: {} }));
+  const call = async (tool: string) => (tool === "search_owners" ? json({ owners: [] }) : tool === "search_crm_objects" ? json({ results: [], total: 0 }) : json({ pipelineResults: {} }));
   await expect(syncReference(store, call, ["deals"])).rejects.toThrow(/GET_PIPELINES/);
 });
