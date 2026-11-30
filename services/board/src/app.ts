@@ -3428,7 +3428,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // The board's Connect asks for the sign-in's own values and offers its scopes before it comes here (owner, 2026-11-18);
         // a Connect from elsewhere (an old link) gets that dialog first: values missing, or a choice of scopes not yet made.
         const picked = url.searchParams.has("picked");
-        if ((s.fields.length && asksValues(await auth.status(0))) || (!picked && (await auth.offers()))) {
+        // The picker is "Change access" on a connection that has been connected; a first connect takes the recommended scopes.
+        const first = (await auth.status(0))?.state === "missing";
+        if ((s.fields.length && asksValues(await auth.status(0))) || (!picked && !first && (await auth.offers()))) {
           res.writeHead(302, { ...SECURITY_HEADERS, location: dialogOf(s.id, undefined, kept), "cache-control": "no-store" }).end();
           return;
         }

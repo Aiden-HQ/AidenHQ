@@ -110,11 +110,15 @@ it("asks for a per-install value in the Connect dialog first, never a setup page
   expect(JSON.parse((await get("/api/sign-ins/site")).body)).toMatchObject({ configured: false, fields: [{ secret: "site_url", label: "Site address" }], scopes: null });
 });
 
-it("offers the vendor's scopes in the Connect dialog, then starts the sign-in with the owner's pick", async () => {
+it("a first connect starts the sign-in with the recommended scopes: no picker; a connected one opens the picker (Change access)", async () => {
   const first = await get("/acme/connect");
-  expect(first).toMatchObject({ status: 302, location: "/#/settings/connections?connect=acme" });
+  expect(first).toMatchObject({ status: 302, location: "https://auth.example.com/authorize?state=s" });
+  expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/acme/callback" } }); // no scopes: the proxy's recommended set
   expect(first.csp).toContain("form-action 'none'");
+  signedIn = true;
+  expect(await get("/acme/connect")).toMatchObject({ status: 302, location: "/#/settings/connections?connect=acme" });
   expect(JSON.parse((await get("/api/sign-ins/acme")).body)).toMatchObject({ id: "acme", label: "Acme", connect: "/acme/connect", configured: true, fields: [], scopes: { supported: ["read:things", "write:things"], recommended: ["read:things"] } });
+  signedIn = false;
   const go = await get("/acme/connect?picked=1&scope=read%3Athings&scope=write%3Athings");
   expect(go).toMatchObject({ status: 302, location: "https://auth.example.com/authorize?state=s" });
   expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/acme/callback", scopes: ["read:things", "write:things"] } });

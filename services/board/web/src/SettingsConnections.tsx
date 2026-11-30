@@ -6,7 +6,7 @@ import { ConnectButton, ConnectDialog, GoogleButton, GoogleConnect, RedoLinks } 
 import { OrganisationPicker } from "./Organisation";
 import { STATUS_LABEL, connectionStatus, displayName, sourceStatus, type ConnectionRow, type ConnectionsData, type Status, type Verdict } from "./connections";
 import { Group, Page, Row } from "./settings-ui";
-import { SetupButton } from "./SetupButton";
+import { SetupButton, useFlows } from "./SetupButton";
 import { SignInAccounts } from "./SignInAccounts";
 import { SignInLines, linesNeeding } from "./SignInLines";
 import { Banner, Button, Dialog, LinkButton, Section, StatusDot, Tile, TileGrid, type StatusTone } from "./ui";
@@ -87,6 +87,8 @@ export function ConnectionsPage({ conns, can, refresh, onRefresh }: { conns: Con
 /** One connection: a tile with its state and its one action (Connect, Reconnect, Set up); everything else in its dialog. */
 function ConnectionTile({ r, v, can, connect: asked, onAsked, onRefresh }: { r: ConnectionRow; v: Verdict; can: Can; connect?: { error: string | null; account?: string | null; clientId?: string | null; redo?: Redo | null }; onAsked: () => void; onRefresh: () => void }) {
   const [open, setOpen] = useState(false);
+  // A module's optional second setup path (a bot, its own app) is the connection's "Advanced" link, not a choice at first connect.
+  const advanced = useFlows()?.find((f) => f.module === r.module)?.advanced;
   const c = { id: r.signIn?.id ?? r.name, label: displayName(r.name), signIn: r.signIn };
   // A module sign-in connects in one click (Connect.tsx); Google's own Connect is a link; one that needs its client made first
   // (a setup flow) says Set up.
@@ -145,6 +147,11 @@ function ConnectionTile({ r, v, can, connect: asked, onAsked, onRefresh }: { r: 
           {!connect && r.setup && v.status === "not_configured" && <p className="st-hint">{r.setup}</p>}
           <Facts r={r} />
           {r.google && <GoogleAccounts g={r.google} />}
+          {advanced && (
+            <p className="st-hint">
+              <a href={`#/setup/${r.module}?path=advanced`}>Advanced: {advanced.title}</a>
+            </p>
+          )}
         </div>
       </Dialog>
     </>

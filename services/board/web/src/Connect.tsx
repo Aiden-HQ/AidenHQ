@@ -68,8 +68,9 @@ type Started = "tab" | "link";
 export function ConnectButton({ c, variant, size, word, open: startOpen, error, onClose }: { c: Connectable; variant?: ButtonVariant; size?: "sm"; word?: string; open?: boolean; error?: string | null; onClose?: () => void }) {
   const [open, setOpen] = useState(Boolean(startOpen));
   const [started, setStarted] = useState<Started | undefined>();
-  // Nothing to ask: straight to the vendor, and the dialog waits for the address the sign-in ends on.
-  const direct = !c.signIn?.fields?.length && !c.signIn?.offer && !error && c.signIn?.mode !== "device" && c.signIn?.mode !== "qr";
+  // Nothing to ask: straight to the vendor (a first connect takes the recommended scopes; the picker is "Change access" later),
+  // and the dialog waits for the address the sign-in ends on.
+  const direct = !c.signIn?.fields?.length && (!c.signIn?.offer || c.signIn.state === "missing") && !error && c.signIn?.mode !== "device" && c.signIn?.mode !== "qr";
   const close = () => (setOpen(false), setStarted(undefined), onClose?.());
   const press = () => {
     if (direct) {
@@ -171,7 +172,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
 
   const connect = async () => {
     setTouched(true);
-    if (!view || busy || view.preflight || bad.length || (on && !on.size)) return;
+    if (!view || busy || view.preflight || bad.length || (on && !on.size && view.state !== "missing")) return;
     // A device or QR sign-in continues in this dialog once its fields are saved: no tab.
     const inDialog = view.mode === "device" || view.mode === "qr";
     const w = inDialog ? null : newTab();
@@ -196,7 +197,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         if (inDialog) return (setView(fresh), setBusy(""));
         now = fresh;
         // Its scopes are on offer only once it knows its address: the picker comes now, and Connect again.
-        if (fresh.scopes && !on) {
+        if (fresh.scopes && !on && fresh.state !== "missing") {
           w?.close();
           setView(fresh);
           setOn(new Set((fresh.scopes.granted ?? fresh.scopes.recommended).filter((s) => fresh.scopes!.supported.includes(s))));
@@ -310,7 +311,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
           </label>
         );
       })}
-      {phase === "ask" && view?.scopes && on && <Picker offer={view.scopes} on={on} setOn={setOn} />}
+      {phase === "ask" && view?.scopes && on && view.state !== "missing" && <Picker offer={view.scopes} on={on} setOn={setOn} />}
       {phase === "ask" && view && !fields.length && !view.scopes && !problem && <p>{label} opens in a new tab. Sign in there and allow access.</p>}
     </Dialog>
   );
@@ -608,17 +609,30 @@ export function GoogleConnect({ account, error, redo: redoFrom, started, onClose
  * Connect or reconnect a Google account in one press: Google's consent opens in a new tab in the click itself, and the dialog
  * waits for the address it ends on (GoogleConnect). `account`: the one to reconnect.
  */
-export function GoogleButton({ account, word, variant, size }: { account?: string; word: string; variant?: ButtonVariant; size?: "sm" }) {
+export function GoogleButton({ account, word, variant, size, before }: { account?: string; word: string; variant?: ButtonVariant; size?: "sm"; before?: () => Promise<void> }) {
   const [started, setStarted] = useState<Started | undefined>();
-  const press = () => {
+  const [busy, setBusy] = useState(false);
+  // `before`: what must be in place first (the organisation's app applied); the tab is opened in the click, then sent on.
+  const press = async () => {
     const w = newTab();
     const path = `/google/connect?go=1${account ? `&account=${encodeURIComponent(account)}` : ""}`;
+    if (before) {
+      setBusy(true);
+      try {
+        await before();
+      } catch {
+        w?.close();
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
     if (w) w.location.href = abs(path);
     setStarted(w ? "tab" : "link");
   };
   return (
     <>
-      <Button variant={variant} size={size} onClick={press}>{word}</Button>
+      <Button variant={variant} size={size} disabled={busy} onClick={() => void press()}>{busy ? "Working…" : word}</Button>
       {started && <GoogleConnect account={account} started={started} onClose={() => setStarted(undefined)} />}
     </>
   );
