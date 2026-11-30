@@ -214,6 +214,15 @@ test("an older DeepSec run that finishes last never overwrites a newer record of
   // A newer run's record of the same version (its fileHash) is taken, so a rescan that only restamped the file is kept.
   store.write("acme/app", mergeRecords(store.read("acme/app"), gz({ records: { "src/a.ts": at("src/a.ts", t2, { lastScannedAt: "2026-11-19T10:09:00Z" }) }, removed: [] }), true));
   assert.equal(held()["src/a.ts"].lastScannedAt, "2026-11-19T10:09:00Z");
+  // A restoration: the newer commit brought src/a.ts back unchanged (the same hash as the older run was handed); the older run's tree
+  // then names it gone with that hash. Its removal carries the scan time it was handed (t1), older than the held record (10:09), so the
+  // newer record stays; a removal from a run as new as the record still drops it.
+  const h = "h-same";
+  store.write("acme/app", mergeRecords(undefined, gz({ records: { "src/r.ts": at("src/r.ts", t2, { fileHash: h }) }, removed: [] }), true));
+  store.write("acme/app", mergeRecords(store.read("acme/app"), gz({ records: {}, removed: [["src/r.ts", h, t1]] }), true));
+  assert.ok(held()["src/r.ts"], "an older run's removal never drops a newer same-hash record");
+  store.write("acme/app", mergeRecords(store.read("acme/app"), gz({ records: {}, removed: [["src/r.ts", h, t2]] }), true));
+  assert.equal(held()["src/r.ts"], undefined, "the run as new as the record drops it");
 });
 
 test("a record with no scan time (a run that leaves a fresh one) still lays over an older one; only a strictly newer held record refuses", () => {

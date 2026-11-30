@@ -130,10 +130,11 @@ export function layCarried(carried: string | undefined, files: string, root: str
   return { was, gone };
 }
 /** The records this run changed (new, or different from what it was handed), and on a tree the carried ones of files gone (each
- * with the fileHash it was handed, so a newer record of the path is never dropped). */
+ * with the fileHash and the scan time it was handed, so an older run's removal never drops a newer record of the path). */
 export function leave({ was, gone }: ReturnType<typeof layCarried>, files: string, keep: string, tree: boolean) {
   const records = Object.fromEntries([...recordsIn(files)].filter(([p, r]) => !was.has(p) || settled(was.get(p)!) !== settled(r)));
-  writeFileSync(keep, gzipSync(JSON.stringify({ records, removed: tree ? gone : [] })));
+  const removed = gone.map(([p, hash]) => [p, hash, (was.get(p) as { lastScannedAt?: unknown } | undefined)?.lastScannedAt ?? null]);
+  writeFileSync(keep, gzipSync(JSON.stringify({ records, removed: tree ? removed : [] })));
 }
 
 /** deepsec's finding records under `data/<id>/files/` (one JSON per scanned file), as findings and the analysed files. */
