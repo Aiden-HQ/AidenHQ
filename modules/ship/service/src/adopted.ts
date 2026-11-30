@@ -243,8 +243,8 @@ export function adoptedPass(o: AdoptedOptions) {
     if (!next.closing?.length) o.state.put({ ...next, tasksClosed: true });
   };
   return {
-    /** A new pass: roles are read again. */
-    begin() { roles.clear(); },
+    /** A new pass of `repo` (of every repo, without one): its roles are read again; another repo's pass in flight keeps its own. */
+    begin(repo?: string) { for (const k of [...roles.keys()]) if (!repo || k.startsWith(`${repo.toLowerCase()}:`)) roles.delete(k); },
     /**
      * A repo's scan, before any of its PRs runs: `prs` are the ones the scan will run a round on. Those into the default branch
      * that nobody stopped are the merge order's candidates (front()), the one definition of who can hold the front.

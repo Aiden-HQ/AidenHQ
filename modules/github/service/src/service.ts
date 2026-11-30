@@ -183,7 +183,12 @@ const PENDING = "ship-enqueue-pending:";
 
 export function createService(o: Options) {
   const log = o.log ?? (() => {});
-  const remote = o.remoteUrl ?? ((slug: string) => `https://github.com/${slug}.git`);
+  // Each remote URL a push names, back to its repo: a push that lands is announced (git below).
+  const remotes = new Map<string, string>();
+  const remote = (slug: string) => { const url = (o.remoteUrl ?? ((s: string) => `https://github.com/${s}.git`))(slug); remotes.set(url, slug); return url; };
+  // The change feed (feed.ts, started by main.ts): the train's product tip comes from its snapshot, and every branch this process
+  // moves is announced through it at once.
+  let feed: Pick<Feed, "tip" | "moved" | "merged"> | undefined;
   mkdirSync(o.cacheDir, { recursive: true });
   // The only git config any command here reads: safe.directory for workspaces another uid owns, nothing that runs a program.
   const gitconfig = join(o.cacheDir, "gitconfig");
@@ -192,7 +197,11 @@ export function createService(o: Options) {
   async function git(dir: string, args: string[], token?: string): Promise<string> {
     const env = token ? { ...ENV, AIDENHQ_GIT_TOKEN: token } : ENV;
     const full = [...SAFE_GIT_ARGS, ...(token ? CREDENTIAL_ARGS : []), "--git-dir", dir, ...args];
-    return (await run("git", full, { env, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
+    const out = (await run("git", full, { env, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
+    // A push that landed (`… <remote> <sha>:refs/heads/<branch>`, the one form pushed here) moved that branch on GitHub.
+    const spec = args[0] === "push" ? /^([0-9a-f]{40}):refs\/heads\/(.+)$/.exec(args.at(-1) ?? "") : null, slug = remotes.get(args.at(-2) ?? "");
+    if (spec && slug) feed?.moved(slug, spec[2]!, spec[1]!);
+    return out;
   }
   /**
    * The same clone, read for tree data: git's own bytes, never trimmed (a tree path may start with whitespace).
@@ -1286,6 +1295,8 @@ export function createService(o: Options) {
   }
   /** Where a signed write lands: `url` names it in outcomes (the PR, or the repo and branch), `publish` a task publish (its refusal is the task's, not ship's). */
   type At = { s: ReturnType<typeof slugOf>; url: string; into: string; ref: string; dir: string; publish?: boolean; /** The write attempt's push actor: every commit and ref write of it. */ actor: Actor };
+  /** A signed write that moved its branch to `r.sha`: announced through the change feed at once (feed.ts moved). */
+  const announced = <T extends { sha: string }>(at: At, r: T): T => (feed?.moved(at.into, at.ref, r.sha), r);
   /** The branch's ref read now: its full sha, or "" where GitHub didn't answer it. */
   const tipOf = async (at: At) => { const now = await gh("GET", refPath(at.into, at.ref)).catch(() => undefined); return now && now.status < 300 ? String(now.body?.object?.sha ?? "") : ""; };
   /** A GitHub answer that is no answer (a 5xx, a rate limit): the write fails as an error and is asked again, never a refusal held for a person. */
@@ -1309,7 +1320,7 @@ export function createService(o: Options) {
     const made = r.body?.data?.createCommitOnBranch?.commit;
     if (r.status < 300 && !r.body?.errors?.length && made?.oid) {
       if (made.tree?.oid !== want) return { text: refusedPush(at, `GitHub's commit holds tree \`${String(made.tree?.oid).slice(0, 12)}\`, not git's \`${want.slice(0, 12)}\` (a file mode its signed commits don't keep)`, String(made.oid)) };
-      return { sha: String(made.oid) };
+      return announced(at, { sha: String(made.oid) });
     }
     const why = String((r.body?.errors ?? []).map((e: { message?: unknown }) => String(e?.message ?? "")).filter(Boolean).join("; ") || r.body?.message || `HTTP ${r.status}`);
     if (workflowRefusal(why)) await needWorkflow();
@@ -1407,7 +1418,7 @@ export function createService(o: Options) {
     // A lost answer is read back from the branch: at the merge, it landed; still at the head, the error stands; else someone moved it.
     const settle = async (e: unknown): Promise<{ sha: string } | { text: string }> => {
       const tip = await tipOf(at);
-      if (tip === sha) return { sha };
+      if (tip === sha) return announced(at, { sha });
       if (!tip || tip === m.head) throw e;
       return { text: refusedPush(at, `GitHub didn't answer moving the branch (${String((e as Error)?.message ?? e).slice(0, 150)}), and it is now at \`${tip.slice(0, 12)}\``, tip) };
     };
@@ -1416,13 +1427,13 @@ export function createService(o: Options) {
       r = await at.actor.mutate("UPDATE_REFS", { input: { repositoryId: repo.body.node_id, refUpdates: [{ name: `refs/heads/${at.ref}`, beforeOid: m.head, afterOid: sha }] } });
     } catch (e) { return settle(e); }
     const errors = (r.body?.errors ?? []) as { message?: unknown; type?: unknown }[];
-    if (r.status < 300 && !errors.length && r.body?.data?.updateRefs) return { sha };
+    if (r.status < 300 && !errors.length && r.body?.data?.updateRefs) return announced(at, { sha });
     const why = String(errors.map((e) => String(e?.message ?? "")).filter(Boolean).join("; ") || r.body?.message || `HTTP ${r.status}`);
     if (workflowRefusal(why)) await needWorkflow();
     if (unanswered(r.status, why) || errors.some((e) => e?.type === "RATE_LIMITED") || (!errors.length && r.status < 300)) return settle(fail(502, `GitHub didn't answer moving ${at.url}'s branch: ${why.slice(0, 200)}`));
     // A ref update GitHub refused: a push in between (the branch isn't at the head), else its own reason (a rule).
     const tip = await tipOf(at);
-    if (tip === sha) return { sha };
+    if (tip === sha) return announced(at, { sha });
     if (tip && tip !== m.head) return { text: `ship-head-moved: ${at.url} moved while writing (it is at \`${tip.slice(0, 12)}\`, not \`${m.head.slice(0, 12)}\`): nothing was pushed; read it again.` };
     if (!tip) throw fail(502, `GitHub refused moving ${at.url}'s branch and its head couldn't be read: ${why.slice(0, 200)}`);
     return { text: refusedPush(at, `GitHub refused moving the branch to the merge: ${why}`) };
@@ -1962,7 +1973,7 @@ export function createService(o: Options) {
   const merges = createMerges({
     ship: o.ship, approvals: (repo: string, n: number) => appApprovals.of(repo, n), actorFor: (repo: string) => actorOn(repo, "merge"), actorByKey: (key: string) => access.actorByKey(key),
     bot: async () => (await o.app?.identity())?.login,
-    flow, taskOf: (repo, n) => flow.taskOf(repo, n),
+    flow, taskOf: (repo, n) => flow.taskOf(repo, n), merged: (repo, n, head, sha, at) => feed?.merged(repo, n, head, sha, at),
     taskStatus: async (task) => String(((await kernel("GET", `/v1/work?task=${encodeURIComponent(task)}`)) as { status?: unknown })?.status ?? "") || null,
     // A task's id from its identifier: the kernel's work read resolves it by its jobs, which carry the id.
     taskIdOf: async (identifier) => {
@@ -2346,8 +2357,6 @@ export function createService(o: Options) {
     });
     return { sha };
   }
-  // The change feed (feed.ts, started by main.ts): the train's product tip comes from its snapshot.
-  let feed: Pick<Feed, "tip"> | undefined;
   // The train lands the bump through GitHub: an instance repo on this server (local/…, codehost-local's) is not its to move.
   const train = o.productRepo && o.instanceRepo && slugOf(o.instanceRepo).org.toLowerCase() !== LOCAL_ORG ? createReleaseTrain({
     dir: join(o.cacheDir, "release"), productRepo: o.productRepo, instanceRepo: o.instanceRepo, windowMinutes: 60, kernel, log, now: o.now, connected: () => access.connected(),
@@ -2439,7 +2448,7 @@ export function createService(o: Options) {
     startReleases: () => train?.start(),
     train, managedRepos: () => (access.connected() ? managedRepos() : Promise.resolve([] as string[])),
     /** The change feed this service's train reads its product tip from. */
-    useFeed: (f: Pick<Feed, "tip">) => { feed = f; },
+    useFeed: (f: Pick<Feed, "tip" | "moved" | "merged">) => { feed = f; },
     /** Held writes run once GitHub is connected again: checked every 30 s. */
     startHeld: () => { const t = setInterval(() => void stepHeld(), 30_000); t.unref?.(); return () => clearInterval(t); },
     stepHeld,
