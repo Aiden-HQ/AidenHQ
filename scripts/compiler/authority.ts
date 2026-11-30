@@ -288,6 +288,11 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
   // replies as the owner. The authority is the kernel.attest-owner role; a new or changed contract is the reviewer's.
   if (head.summon != null && !eq(b.summon, head.summon)) review("changes its summon contract (summon: where summoned teammates read and reply as the owner)");
 
+  // A source writer (contributes warehouse.sources: a schema and the service writing it) gets that schema's warehouse login
+  // and the warehouse's network (compiler/warehouse.ts), as a link would: a new or retargeted one is the owner's.
+  const sourceWriters = (x: Dict) => new Map(list(map(x.contributes)["warehouse.sources"]).filter(isMap).map((s) => [String(s.schema), String(s.writer)]));
+  const bsw = sourceWriters(b);
+  for (const [schema, w] of sourceWriters(head)) if (bsw.get(schema) !== w) owner(`service ${id(w)} writes warehouse schema ${id(schema)} (its login and the warehouse's network)`);
   // Secrets: every name it may mount (generated, optional, provided, connection service keys, jobcap read secrets).
   for (const s of ownSecrets(head).filter((x) => !ownSecrets(b).includes(x))) owner(`adds secret ${id(s)}`);
   if (map(head.secrets).state === true && map(b.secrets).state !== true) owner("gets its own vault dir read-write (secrets.state)");

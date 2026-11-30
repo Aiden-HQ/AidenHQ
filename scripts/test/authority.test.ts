@@ -146,6 +146,16 @@ test("H6: a provided secret named like a model key is still only owner:true (the
   assert.deepEqual(foreign.changes.at(-1), { what: "adds secret openai_api_key", owner: true, ownerOnly: true });
 });
 
+test("a new or retargeted warehouse source writer is foreign authority: the owner decides it after the reviewer", () => {
+  const src = (writer) => with_({ contributes: { "warehouse.sources": [{ schema: "src_crm", writer }] } });
+  const origin = { base: "acme at 0123456789ab (tier unlisted)", head: "acme at 0123456789ab (tier unlisted)" };
+  const line = { what: "service sync writes warehouse schema src_crm (its login and the warehouse's network)", owner: true, ownerOnly: true };
+  const owners = (b, h) => authorityDiff("acme-crm", b, h, false, [], origin).changes.filter((c) => c.owner);
+  assert.deepEqual(owners(base, src("sync")), [line]);
+  assert.deepEqual(owners(src("ingest"), src("sync")), [line]);
+  assert.deepEqual(owners(src("sync"), src("sync")), []);
+});
+
 test("a module folded into one that already ran: moved authority is no line, only what is new (distro#70)", () => {
   // The product drops chan-a; chan-b, already running, now carries chan-a's write kind, privileged entry, executor, secret and
   // App grant in its own namespace. instance.yaml still lists chan-a (current() reads it as chan-b): no rewrite.

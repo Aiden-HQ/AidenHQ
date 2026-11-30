@@ -1,7 +1,7 @@
 # Warehouse (Postgres 17)
 
 Shared Postgres for curated fleet data. Compose: `compose.yaml`. Roles: `init/01-roles.sql` (first init only) and
-`sources.sql` (idempotent; apps-mcp runs it from each source module's `warehouse.sources` entry).
+apps-mcp's `sql/sources.sql` (idempotent; it runs it from each source module's `warehouse.sources` entry).
 
 ## Access
 - `readonly` (LOGIN): member of `agents_open`, SELECT on curated views; read-only transactions, 15s statement timeout.

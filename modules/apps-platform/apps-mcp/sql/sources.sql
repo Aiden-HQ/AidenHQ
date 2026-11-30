@@ -1,6 +1,6 @@
 -- Shared sources (docs/design/sources.md): the roles, schemas and src_meta every source writer needs. Idempotent; apps-mcp
--- runs it as the superuser (modules/apps-platform/apps-mcp/src/warehouse-sources.ts) on the warehouse's first start, after a
--- recreate and whenever the sources list or this file changes, after a preamble that sets `aidenhq.sources`: the compiled
+-- runs it as the superuser (src/warehouse-sources.ts) on the warehouse's first start, after a recreate and whenever the
+-- sources list or this file (its image) changes, after a preamble that sets `aidenhq.sources`: the compiled
 -- warehouse.sources list (config/points/warehouse.json), each { schema, login?, readable, extensions }.
 --
 -- Each writer logs in as role <schema> (member of `writers`) and owns schema <schema>; it creates its own tables and views at
@@ -34,7 +34,9 @@ BEGIN
     END IF;
     EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I AUTHORIZATION %I', r, r);
     EXECUTE format('REVOKE ALL ON SCHEMA %I FROM PUBLIC', r);
-    IF (s->>'readable')::boolean THEN EXECUTE format('GRANT USAGE ON SCHEMA %I TO agents_open', r); END IF;
+    IF (s->>'readable')::boolean THEN EXECUTE format('GRANT USAGE ON SCHEMA %I TO agents_open', r);
+    ELSE EXECUTE format('REVOKE USAGE ON SCHEMA %I FROM agents_open', r);
+    END IF;
     IF (s->>'extensions')::boolean THEN
       -- The extensions' types and operators live in public, which init revokes from PUBLIC: only such a writer may use them.
       EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', r);

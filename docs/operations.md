@@ -395,7 +395,7 @@ exact email match only).
 - A module declares each schema it writes and the service that writes it (`warehouse.sources`: `schema`, `writer`). Compile
   gives that service its login (role `<schema>`, the generated secret `warehouse_<schema>_password`, as
   `WAREHOUSE_PASSWORD_FILE`) and the `sources` network. apps-mcp creates the writer roles, their schemas and `src_meta`
-  (`sources.sql`) on the warehouse's first start, after a recreate and whenever the list or the SQL changes (its loop tick,
+  (its `sql/sources.sql`) on the warehouse's first start, after a recreate and whenever the list or apps-mcp's image changes (its loop tick,
   every 2 minutes; its log says `warehouse sources set up`); each writer creates its own tables and views at start. A role
   gets its login as a SCRAM verifier compile derives from the secret, so apps-mcp never holds a writer's password. A source
   that leaves the list keeps its role and data.

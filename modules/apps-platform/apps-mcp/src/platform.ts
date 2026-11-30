@@ -103,8 +103,11 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
   // The sources' roles and schemas (warehouse-sources.ts), one step of every loop tick.
   const provisionSources = sourcesProvisioner({
     points: process.env.WAREHOUSE_POINTS_FILE ?? "/config/points/warehouse.json",
-    sql: `${cfg.git.productDir}/${SOURCES_SQL}`,
-    container: () => exec(["inspect", "-f", "{{.Id}} {{.State.Running}}", WAREHOUSE.container], { timeout: 15_000 }).then((o) => /^(\S+) true$/.exec(o.trim())?.[1], () => undefined),
+    sql: SOURCES_SQL,
+    // Ready over TCP: on a fresh volume the image first runs its init scripts on a socket-only server, which must finish first.
+    container: () => exec(["exec", WAREHOUSE.container, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "warehouse", "-d", WAREHOUSE.db], { timeout: 15_000 })
+      .then(() => exec(["inspect", "-f", "{{.Id}}", WAREHOUSE.container], { timeout: 15_000 }))
+      .then((o) => o.trim() || undefined, () => undefined),
     run: superSql,
     log,
   });

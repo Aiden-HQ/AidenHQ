@@ -138,7 +138,7 @@ the task text fenced as data (reasoning off and room for the JSON: a cut-off ans
 
 ## Warehouse
 
-- The image adds Debian's `postgresql-17-pgvector` (pinned); `sources.sql` runs `CREATE EXTENSION IF NOT EXISTS vector`.
+- The image adds Debian's `postgresql-17-pgvector` (pinned); apps-mcp's `sql/sources.sql` runs `CREATE EXTENSION IF NOT EXISTS vector`.
   The warehouse module contributes `src_tasks` to its own `warehouse.sources` point (writer `warehouse-search`, no views, so
   no `agents_open` grant; `extensions: true` for `public`, where the extension's types live). `init/` only runs on an empty
   volume, so both live in `sources.sql`.

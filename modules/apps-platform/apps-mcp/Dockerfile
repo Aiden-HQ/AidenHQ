@@ -59,6 +59,8 @@ COPY --from=compose /usr/local/bin/docker-compose /usr/local/lib/docker/cli-plug
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+# The warehouse's sources setup (src/warehouse-sources.ts): bound to this image, so only a switched-to product runs it.
+COPY sql ./sql
 COPY package.json ./
 EXPOSE 8090
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:8090/healthz').then(r=>process.exit(r.status<600?0:1)).catch(()=>process.exit(1))"]

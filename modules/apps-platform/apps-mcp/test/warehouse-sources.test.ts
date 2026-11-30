@@ -8,7 +8,7 @@ import { sourcesProvisioner } from "../src/warehouse-sources.js";
 // The sources' roles and schemas against real Postgres SQL (PGlite): a warehouse set up the way the old fixed-list script left
 // it keeps every role's config, membership, schema owner and grants when the compiled list takes over, and a second run
 // changes nothing.
-const wh = join(import.meta.dir, "../../../warehouse/apps/warehouse");
+const wh = join(import.meta.dirname, "../../../warehouse/apps/warehouse");
 const verifier = (c: string) => `SCRAM-SHA-256$4096:${c.repeat(22)}==$${c.repeat(43)}=:${c.repeat(43)}=`;
 
 async function warehouse() {
@@ -28,7 +28,7 @@ const snapshot = async (pg: PGlite) => ({
   roles: (await pg.query(`SELECT r.rolname, r.rolcanlogin, array_to_string(r.rolconfig, ';') AS config,
       (SELECT string_agg(b.rolname, ',' ORDER BY b.rolname) FROM pg_auth_members m JOIN pg_roles b ON b.oid = m.roleid WHERE m.member = r.oid) AS member_of
     FROM pg_roles r WHERE r.rolname LIKE 'src\\_%' OR r.rolname IN ('writers', 'agents_open') ORDER BY 1`)).rows,
-  schemas: (await pg.query(`SELECT nspname, pg_get_userbyid(nspowner) AS owner, nspacl::text AS acl FROM pg_namespace WHERE (nspname LIKE 'src\\_%' AND nspname <> 'src_meta') OR nspname = 'public' ORDER BY 1`)).rows,
+  schemas: (await pg.query<{ nspname: string; owner: string; acl: string }>(`SELECT nspname, pg_get_userbyid(nspowner) AS owner, nspacl::text AS acl FROM pg_namespace WHERE (nspname LIKE 'src\\_%' AND nspname <> 'src_meta') OR nspname = 'public' ORDER BY 1`)).rows,
 });
 const password = async (pg: PGlite, r: string) => (await pg.query<{ p: string }>(`SELECT rolpassword AS p FROM pg_authid WHERE rolname = $1`, [r])).rows[0]?.p;
 
@@ -45,7 +45,7 @@ it("takes over a live warehouse's sources without changing a role, schema or gra
     { schema: "src_tasks", writer: "warehouse-search", module: "warehouse", extensions: true, login: verifier("T") },
   ] }));
   const scripts: string[] = [];
-  const run = sourcesProvisioner({ points, sql: join(wh, "sources.sql"), container: async () => "c1", run: async (s) => { scripts.push(s); await pg.exec(s); }, log: { info: () => {} } });
+  const run = sourcesProvisioner({ points, sql: join(import.meta.dirname, "../sql/sources.sql"), container: async () => "c1", run: async (s) => { scripts.push(s); await pg.exec(s); }, log: { info: () => {} } });
   const betaPw = await password(pg, "src_beta");
   await run();
   await run();
@@ -69,6 +69,6 @@ it("refuses a list value outside its alphabet before anything runs", async () =>
   const dir = mkdtempSync(join(tmpdir(), "wh-"));
   const points = join(dir, "warehouse.json");
   writeFileSync(points, JSON.stringify({ sources: [{ schema: "src_x", login: "x'; DROP ROLE writers; --" }] }));
-  const run = sourcesProvisioner({ points, sql: join(wh, "sources.sql"), container: async () => "c1", run: async () => { throw new Error("ran"); }, log: { info: () => {} } });
+  const run = sourcesProvisioner({ points, sql: join(import.meta.dirname, "../sql/sources.sql"), container: async () => "c1", run: async () => { throw new Error("ran"); }, log: { info: () => {} } });
   await expect(run()).rejects.toThrow(/src_x's login is not a SCRAM verifier/);
 });
