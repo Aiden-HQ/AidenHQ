@@ -32,8 +32,8 @@ modelPicker({ label: "Reviewer 1 model", value: c.model, models: engine.models, 
 
 `models` are ids (or `{ id, name?, provider?, meta? }`); `custom` lets a typed id that isn't listed be used; `none` adds a "no model" row
 that picks `""`; `name` gives the hidden input that carries the id when a page submits a form; `usable(id)` (optional) says whether the
-page's active model provider can run an id, so a suggestion it can't run sorts after the ones it can and Enter's first match is a model
-the page accepts. Edit the picker in `services/shared/`, then sync.
+page's active model provider can run an id: the list and the typed "Use" row offer only ids it can run, so a click and Enter both pick a
+model the page accepts. Edit the picker in `services/shared/`, then sync.
 
 ## A new app
 
