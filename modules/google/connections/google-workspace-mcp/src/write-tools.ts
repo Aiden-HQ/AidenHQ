@@ -31,7 +31,7 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
   const eventFields = {
     description: z.string().max(8000).optional(),
     location: z.string().max(500).optional(),
-    timezone: z.string().max(64).optional().describe("IANA zone for the times, e.g. Asia/Dubai"),
+    timezone: z.string().max(64).optional().describe("IANA zone for the times, e.g. Asia/Dubai. A timed recurring event (recurrence with a time) needs it: Google expands the series from the zone"),
     recurrence: z
       .array(z.string().min(1).max(RECURRENCE_LINE_CHARS))
       .max(RECURRENCE_LINES)
@@ -45,7 +45,7 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
     "calendar_create_event",
     {
       description:
-        "Create an event on your calendar and invite attendees (Google emails them per send_updates). meet: add a Google Meet link. recurrence (an RRULE and the like) makes it a recurring series; start and end are its first occurrence. A time another event holds is refused (nothing is created) unless allow_conflict: for a series this checks the first occurrence, not later ones. request_key makes a retried call create one event: the same key answers the event it made. Reviewed before it runs.",
+        "Create an event on your calendar and invite attendees (Google emails them per send_updates). meet: add a Google Meet link. recurrence (an RRULE and the like) makes it a recurring series; start and end are its first occurrence, and a timed series needs timezone. A time another event holds is refused (nothing is created) unless allow_conflict: for a series this checks the first occurrence, not later ones. request_key makes a retried call create one event: the same key answers the event it made. Reviewed before it runs.",
       inputSchema: { title: z.string().min(1).max(500), start: time, end: time, attendees: guests.optional(), meet: z.boolean().optional(), ...eventFields, request_key: z.string().min(1).max(200).describe("One fixed string per booking you intend (e.g. the task id and the slot); reuse it when retrying"), allow_conflict: allowConflict, send_updates: sendUpdates, account: writeAccount },
       annotations: rw,
     },

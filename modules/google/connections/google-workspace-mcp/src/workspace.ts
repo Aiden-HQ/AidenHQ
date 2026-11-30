@@ -181,6 +181,15 @@ export class Workspace {
 
   async listEvents(start: string, end: string, query?: string, max = 100): Promise<NormalizedEvent[]> {
     const out: NormalizedEvent[] = [];
+    // An expanded occurrence carries no rule (`recurrence` is the master's alone): each series is answered from its master.
+    const masters = new Map<string, Promise<GEvent>>();
+    const withRule = async (e: NormalizedEvent): Promise<NormalizedEvent> => {
+      if (!e.series_id) return e;
+      const master = masters.get(e.series_id) ?? this.rawEvent(e.series_id);
+      masters.set(e.series_id, master);
+      const rule = (await master).recurrence;
+      return rule ? { ...e, recurrence: rule } : e;
+    };
     let pageToken: string | undefined;
     do {
       const page = await this.g.get<{ items?: GEvent[]; nextPageToken?: string }>(`${CAL}/calendars/${encodeURIComponent(this.calendarId)}/events`, {
@@ -196,7 +205,7 @@ export class Workspace {
       out.push(...(page.items ?? []).map(normalizeEvent));
       pageToken = page.nextPageToken;
     } while (pageToken && out.length < max);
-    return out.slice(0, max);
+    return Promise.all(out.slice(0, max).map(withRule));
   }
 
   async getEvent(id: string): Promise<NormalizedEvent> {
@@ -322,6 +331,8 @@ export class Workspace {
     const done = await this.rawEvent(id).catch((err) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
     if (done?.status === "cancelled") throw new Error("A booking made under this request_key was cancelled, so Google keeps its id: nothing was created. Use a new request_key for a new booking");
     if (done) return normalizeEvent(done);
+    // Google expands a timed series from its zone, so it takes one where a single event could do with the offset alone.
+    if (e.recurrence?.length && e.start?.includes("T") && !e.timezone) throw new Error("a recurring event with a time needs timezone (an IANA zone, e.g. Asia/Dubai): Google expands the series from it");
     if (e.start && e.end) await this.assertFree({ start: e.start, end: e.end, timezone: e.timezone }, id, e.allow_conflict);
     const body = {
       id,

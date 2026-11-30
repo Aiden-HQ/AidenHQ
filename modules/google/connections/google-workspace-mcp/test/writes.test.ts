@@ -97,15 +97,36 @@ describe("calendar writes", () => {
 });
 
 describe("calendar writes: recurring series", () => {
-  it("create with an RRULE sends it and answers it", async () => {
+  it("create with an RRULE sends it and answers it, with the zone Google expands the series from", async () => {
     const rule = ["RRULE:FREQ=MONTHLY;BYMONTHDAY=1"];
-    const held = { id: "series1", etag: '"s1"', summary: "Rent", start: { dateTime: "2026-12-01T09:00:00Z" }, end: { dateTime: "2026-12-01T09:30:00Z" }, recurrence: rule };
+    const held = { id: "series1", etag: '"s1"', summary: "Rent", start: { dateTime: "2026-12-01T13:00:00+04:00", timeZone: "Asia/Dubai" }, end: { dateTime: "2026-12-01T13:30:00+04:00", timeZone: "Asia/Dubai" }, recurrence: rule };
     const g = google({ [`GET ${EV}`]: { items: [] }, [`POST ${EV}`]: held });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
-    const made = await ws.createEvent({ title: "Rent", start: "2026-12-01T09:00:00Z", end: "2026-12-01T09:30:00Z", recurrence: rule, request_key: "rent" }, "all");
+    const made = await ws.createEvent({ title: "Rent", start: "2026-12-01T13:00:00+04:00", end: "2026-12-01T13:30:00+04:00", timezone: "Asia/Dubai", recurrence: rule, request_key: "rent" }, "all");
 
-    expect(g.calls.find((c) => c.method === "POST")!.body).toMatchObject({ recurrence: rule });
+    expect(g.calls.find((c) => c.method === "POST")!.body).toMatchObject({ recurrence: rule, start: { dateTime: "2026-12-01T13:00:00+04:00", timeZone: "Asia/Dubai" } });
+    expect(made.recurrence).toEqual(rule);
+  });
+
+  it("a timed series without a timezone is refused before Google is called, so it never fails there", async () => {
+    const g = google({ [`GET ${EV}`]: { items: [] } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    await expect(ws.createEvent({ title: "Rent", start: "2026-12-01T09:00:00Z", end: "2026-12-01T09:30:00Z", recurrence: ["RRULE:FREQ=MONTHLY"], request_key: "rent" }, "all")).rejects.toThrow(/needs timezone/);
+
+    expect(g.calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("an all-day series needs no timezone: its dates carry no time", async () => {
+    const rule = ["RRULE:FREQ=YEARLY"];
+    const held = { id: "birthday", etag: '"b1"', summary: "Birthday", start: { date: "2026-12-01" }, end: { date: "2026-12-02" }, recurrence: rule };
+    const g = google({ [`GET ${EV}`]: { items: [] }, [`POST ${EV}`]: held });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    const made = await ws.createEvent({ title: "Birthday", start: "2026-12-01", end: "2026-12-02", recurrence: rule, request_key: "birthday" }, "none");
+
+    expect(g.calls.find((c) => c.method === "POST")!.body).toMatchObject({ start: { date: "2026-12-01" }, recurrence: rule });
     expect(made.recurrence).toEqual(rule);
   });
 
@@ -127,7 +148,7 @@ describe("calendar writes: recurring series", () => {
   it("a recurrence line that is not an RFC 5545 kind is refused before Google is called", async () => {
     const g = google({ [`GET ${EV}`]: { items: [] } });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
-    await expect(ws.createEvent({ title: "x", start: "2026-12-01T09:00:00Z", end: "2026-12-01T09:30:00Z", recurrence: ["FREQ=MONTHLY"], request_key: "k" }, "all")).rejects.toThrow(/RRULE:/);
+    await expect(ws.createEvent({ title: "x", start: "2026-12-01T09:00:00Z", end: "2026-12-01T09:30:00Z", timezone: "Asia/Dubai", recurrence: ["FREQ=MONTHLY"], request_key: "k" }, "all")).rejects.toThrow(/RRULE:/);
     expect(g.calls.some((c) => c.method === "POST")).toBe(false);
   });
 
@@ -299,7 +320,7 @@ describe("the write tools over MCP", () => {
 
   it("calendar_create_event and calendar_update_event take a recurrence and reach Google's series master with it", async () => {
     const rule = ["RRULE:FREQ=WEEKLY;BYDAY=MO"];
-    const master = { id: "series1", etag: '"s1"', summary: "Sync", start: { dateTime: "2026-11-30T10:00:00Z" }, end: { dateTime: "2026-11-30T10:30:00Z" }, recurrence: rule };
+    const master = { id: "series1", etag: '"s1"', summary: "Sync", start: { dateTime: "2026-11-30T14:00:00+04:00", timeZone: "Asia/Dubai" }, end: { dateTime: "2026-11-30T14:30:00+04:00", timeZone: "Asia/Dubai" }, recurrence: rule };
     const g = google({ [`GET ${EV}`]: { items: [] }, [`POST ${EV}`]: master, [`GET ${EV}/series1`]: master, [`PATCH ${EV}/series1`]: { ...master, recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=WE"] } });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
     const server = new McpServer({ name: "t", version: "0" });
@@ -310,7 +331,7 @@ describe("the write tools over MCP", () => {
     await client.connect(ct);
     const call = async (name: string, args: Record<string, unknown>) => ((await client.callTool({ name, arguments: args })).content as { text: string }[])[0]!.text;
 
-    expect(JSON.parse(await call("calendar_create_event", { title: "Sync", start: "2026-11-30T10:00:00Z", end: "2026-11-30T10:30:00Z", recurrence: rule, request_key: "sync", send_updates: "all" }))).toMatchObject({ id: "series1", recurrence: rule });
+    expect(JSON.parse(await call("calendar_create_event", { title: "Sync", start: "2026-11-30T14:00:00+04:00", end: "2026-11-30T14:30:00+04:00", timezone: "Asia/Dubai", recurrence: rule, request_key: "sync", send_updates: "all" }))).toMatchObject({ id: "series1", recurrence: rule });
     expect(g.calls.find((c) => c.method === "POST")!.body).toMatchObject({ recurrence: rule });
 
     expect(JSON.parse(await call("calendar_update_event", { id: "series1", recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=WE"], send_updates: "all" }))).toMatchObject({ recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=WE"] });
