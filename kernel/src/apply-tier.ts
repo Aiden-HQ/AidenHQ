@@ -346,6 +346,11 @@ export function createApplyPlanner(h: {
   verifyRelease(baseText: string, name: string, sha: string): Promise<string | null>;
   /** What the kernel itself says of this commit, shown and reviewed with its diff: a routing experiment's code-made evidence (routing-tune.ts). */
   notes?(sha: string, requester: Requester | undefined, task: string | undefined): string | undefined;
+  /**
+   * The compile preflight (compile-check.ts) for a product pin move: does the instance at the commit's base with the commit's
+   * own instance.yaml compile against the pin it moves to? Throws when the check couldn't run (a 503 to file again).
+   */
+  preflight?(o: { product: string; pin: string; instance: string; instanceYaml: string }): Promise<{ ok: boolean; error?: string }>;
   /** Both sides of the commit (settings-change.ts applySides): the compiled skill lists, its files with each touched skill folder's, and the local modules' authority diffs. */
   sides?(c: Read): Promise<Sides>;
 }) {
@@ -388,9 +393,16 @@ export function createApplyPlanner(h: {
     // The updater's own release move, to exactly the instance.yaml its verification writes (which may drop the obsolete
     // `aidenhq` marketplace entry: its only other change).
     const releaseVerified = !eq(parse(baseI)?.release, parse(headI)?.release) && (await updaterMove(requester, baseI, headI));
-    // A product pin move lands alone (the product it moves to compiles the instance on apply; nothing here can compile with it).
+    // A product pin move lands alone: the compile preflight below checks exactly that tree, and nothing else rides with it.
     const alone = ["product", "release", ...(releaseVerified ? ["marketplaces"] : [])];
     if (bump && (c.files.length !== 1 || changedKeys(parse(baseI), parse(headI)).some((k) => !alone.includes(k)))) throw new Refused("a product pin move lands alone: file the other changes in their own commit");
+    // A pin move lands alone, so the base tree with the commit's instance.yaml is exactly what the apply compiles: compiled now
+    // with the target's own compiler, before it is filed (a release move changes `release:` with the pin, so the file goes whole).
+    if (bump && h.preflight) {
+      if (!c.base || headI === undefined) throw new Unread("the commit's base isn't known; try again");
+      const v = await h.preflight({ product: bump.to, pin: bump.to, instance: c.base, instanceYaml: headI }).catch((e: Error) => { throw new Unread(`couldn't compile the instance against ${bump.to.slice(0, 12)} (${String(e?.message ?? e).slice(0, 200)}); try again`); });
+      if (!v.ok) throw new Refused(`the instance doesn't compile against ${bump.to.slice(0, 12)}: ${v.error ?? "the staged compile failed"}`);
+    }
     // The module sides and the skill lines: whenever the change touches instance.yaml or any module folder. Skill lines come from
     // both sides compiled with the running product, so a product pin move (judged by the module authority diff) has none.
     const config = c.files.some((f) => f === "instance.yaml" || f === "apps.yaml" || f.startsWith("modules/") || f.startsWith("agents/"));
@@ -444,11 +456,12 @@ export const hostProduct = (repo: string): ProductGit => ({
 });
 
 /** The planner on this host: the code host's read and the product checkout. */
-export function hostPlanner({ repo, instanceRepo, read, verifyRelease, notes, sides }: {
+export function hostPlanner({ repo, instanceRepo, read, verifyRelease, notes, sides, preflight }: {
   repo: string; instanceRepo: () => string | undefined; read: (s: Source) => Promise<Read>;
   verifyRelease: (baseText: string, name: string, sha: string) => Promise<string | null>;
   notes?: (sha: string, requester: Requester | undefined, task: string | undefined) => string | undefined;
   sides?: (c: Read) => Promise<Sides>;
+  preflight?: (o: { product: string; pin: string; instance: string; instanceYaml: string }) => Promise<{ ok: boolean; error?: string }>;
 }): ApplyPlanner {
-  return createApplyPlanner({ instanceRepo, read, notes, sides, product: hostProduct(repo), modules: (b, h) => moduleTierState(b, h, repo), verifyRelease });
+  return createApplyPlanner({ instanceRepo, read, notes, sides, preflight, product: hostProduct(repo), modules: (b, h) => moduleTierState(b, h, repo), verifyRelease });
 }
