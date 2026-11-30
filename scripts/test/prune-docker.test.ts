@@ -690,6 +690,8 @@ test("both image prunes skip the computer images, which the browser Dockerfile l
   assert.match(readFileSync(join(repo, "services/computer/images/browser/Dockerfile"), "utf8"), /^LABEL aidenhq\.keep=true$/m);
   // Labelled images are never pruned, so an apply removes the superseded ones itself, once its generation is good.
   assert.match(apply, /retireUnits\n(    [^\n]*\n)*?    timeout -k 30s 5m bash ops\/prune-computer-images\.sh "\$GEN_DIR\/local-builds" \|\| true/);
+  // The computer-image sweep still runs on the good path, before the shared reclaim that replaced the switch's own prunes.
+  assert.match(apply, /prune-computer-images\.sh "\$GEN_DIR\/local-builds" \|\| true\n(    [^\n]*\n)*?    reclaimAfterApply/, "the sweep precedes the shared reclaim");
   assert.doesNotMatch(service, /prune-computer-images/);
 });
 
