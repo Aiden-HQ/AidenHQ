@@ -278,7 +278,7 @@ button.st-row-hit:hover { background: var(--hover); }
 .st-bar-text > .st-bar-error { color: var(--bad-text); white-space: normal; }
 .st-bar-actions { flex: none; display: flex; gap: 8px; }
 
-  .st-card .ui-field-row { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 760px) {
   .st-bar { flex-direction: column; align-items: stretch; bottom: 8px; }
   .st-bar-actions { justify-content: flex-end; }
   .st-bar-text > span { white-space: normal; }
