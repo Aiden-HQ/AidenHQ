@@ -388,10 +388,10 @@ export const api = {
   module: (name: string) => call<ModuleDetail>("GET", `/api/modules/${encodeURIComponent(name)}`),
   /** Installed modules whose setup flow isn't done (docs/design/guided-setup.md); a 404 means no flows. */
   settings: () => call<SettingsData>("GET", "/api/settings"),
-  modelCatalog: () => call<{ models: CatalogModel[]; provider?: string | null }>("GET", "/api/model-catalog"),
+  modelCatalog: (provider?: string) => call<{ models: CatalogModel[]; provider?: string | null }>("GET", `/api/model-catalog${provider ? `?provider=${encodeURIComponent(provider)}` : ""}`),
   modelProvider: () => call<ModelProviderView>("GET", "/api/model-provider"),
   /** Settings' three model picks (src/settings-provider.ts): a model id each, validated by the kernel. */
-  setModelPicks: (picks: { default: string; checker: string; advisor: string }) => call<ModelProviderView>("PUT", "/api/model-provider/picks", picks),
+  setModelPicks: (picks: { default?: string; checker?: string; advisor?: string }) => call<ModelProviderView>("PUT", "/api/model-provider/picks", picks),
   connections: (fresh = false) => call<ConnectionsData>("GET", `/api/settings/connections${fresh ? "?fresh" : ""}`),
   /** Files a settings change as the Engineer's task; its commit becomes an apply card. */
   testGoogle: () => call<TestResult>("POST", "/api/google/check"),

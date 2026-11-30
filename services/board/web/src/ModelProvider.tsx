@@ -29,6 +29,7 @@ export function ModelProviderPage({ session, onSignIn }: { session: Session | nu
   const [v, setV] = useState<ModelProviderView | null>(null);
   const [err, setErr] = useState("");
   const switching = v?.state === "switching";
+  const connected = v?.ready !== false;
   useEffect(() => {
     let live = true, t: ReturnType<typeof setTimeout>;
     const load = () => api.modelProvider().then((r) => { if (live) (setV(r), setErr("")); }).catch((e) => { if (e instanceof SignInRequired) onSignIn(); else if (live) setErr((e as Error).message); }).finally(() => { if (live) t = setTimeout(load, switching ? 3000 : 30_000); });
@@ -38,21 +39,23 @@ export function ModelProviderPage({ session, onSignIn }: { session: Session | nu
 
   const owner = Boolean(session?.account?.owner);
   const setup = `${admin.url}/setup/model?switch=1`;
-  const s = v ? STATE[v.state] : undefined;
-  const [catalog, refreshCatalog] = useModelCatalog();
+  const s = v ? (!connected ? { tone: "idle" as StatusTone, word: "Not connected" } : STATE[v.state]) : undefined;
+  const [catalog, refreshCatalog] = useModelCatalog(v?.provider);
   // What the owner picked and has not saved yet; reset to the saved picks whenever the provider's own read changes them.
   const saved = picksOf(v);
-  const [draft, setDraft] = useState<Picks | null>(null);
-  const picks = draft ?? saved;
-  const dirty = draft !== null && ROLES.some((r) => draft[r.key] !== saved[r.key]);
+  // Only the roles the owner edited are kept and sent: a role changed elsewhere meanwhile is not rolled back by this Save.
+  const [draft, setDraft] = useState<Partial<Picks>>({});
+  const picks: Picks = { ...saved, ...draft };
+  const edited = ROLES.filter((r) => draft[r.key] !== undefined && draft[r.key] !== saved[r.key]);
+  const dirty = edited.length > 0;
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const save = async () => {
     setBusy(true);
     setNote("");
     try {
-      setV(await api.setModelPicks(picks));
-      setDraft(null);
+      setV(await api.setModelPicks(Object.fromEntries(edited.map((r) => [r.key, draft[r.key]!]))));
+      setDraft({});
       setNote("Saved.");
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
@@ -64,6 +67,7 @@ export function ModelProviderPage({ session, onSignIn }: { session: Session | nu
   return (
     <Page title="Model provider" sub="Everything runs on one provider at a time: agents, Aiden's chat, reviewers and graders.">
       {err && <Banner tone="danger">{err}</Banner>}
+      {v && !connected && <Banner tone="warn" action={owner && admin.url ? <LinkButton size="sm" variant="primary" href={`${admin.url}/setup/model`}>Connect a model</LinkButton> : undefined}>No model is connected yet. Connect one, then choose the models here.</Banner>}
       {v?.state === "quota" && <Banner tone="warn">Your plan's usage limit is reached. Model calls are paused and parked work resumes by itself once it resets.</Banner>}
       {v?.state === "auth" && <Banner tone="danger" action={owner && admin.url ? <LinkButton size="sm" href={`${admin.url}/setup/model?provider=${encodeURIComponent(v.provider)}&again=1`}>Reconnect</LinkButton> : undefined}>The sign-in expired or was revoked. Model calls are paused until you reconnect.</Banner>}
       {v?.switch.state === "failed" && <Banner tone="warn">The last switch to {v.switch.to} didn't finish: {(v.switch.blocked ?? []).join(" ")}</Banner>}
@@ -105,7 +109,7 @@ export function ModelProviderPage({ session, onSignIn }: { session: Session | nu
               {ROLES.map((r) => (
                 <div key={r.key} className="ui-field">
                   <span className="ui-field-label">{r.label}</span>
-                  <ModelPicker label={r.label} value={picks[r.key]} catalog={catalog} recommended={recommendedFor(r.key)} suggested={v?.suggested?.[r.key] ? [v.suggested[r.key]!] : []} accepts={{ tools: true }} disabled={!owner || switching || busy} onOpen={refreshCatalog} onChange={(m) => (setNote(""), setDraft({ ...picks, [r.key]: m }))} />
+                  <ModelPicker label={r.label} value={picks[r.key]} catalog={catalog} recommended={recommendedFor(r.key)} suggested={v?.suggested?.[r.key] ? [v.suggested[r.key]!] : []} accepts={{ tools: true }} disabled={!owner || !connected || switching || busy} onOpen={refreshCatalog} onChange={(m) => (setNote(""), setDraft({ ...draft, [r.key]: m }))} />
                   <span className="ui-field-help">{r.help}</span>
                 </div>
               ))}

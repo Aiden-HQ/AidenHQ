@@ -6,7 +6,7 @@ import { MODEL_FIRST } from "../../src/model-first";
 import { SignInRequired, admin, api, type SetupFlowView } from "./api";
 import { openAsk } from "./AskAiden";
 import { ConnectButton, useConnectNeeded } from "./Connect";
-import { useLive } from "./events";
+import { useEvents, useLive } from "./events";
 import { SetupFlow } from "./SetupFlow";
 import { askKey } from "./Shell";
 import { TeammateSetup, moduleTitle, quoted } from "./TeammateSetup";
@@ -211,7 +211,13 @@ function ReachItem({ gs, open, reload, onSignIn }: { gs: GetStartedView; open: b
   const [chosen, setChosen] = useState(false);
   const [error, setError] = useState("");
   const readFlows = useCallback(() => api.setupFlows().then((r) => setFlows(r.flows), (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message))), [onSignIn]);
-  useEffect(() => void readFlows(), [readFlows]);
+  useEffect(() => void readFlows(), [readFlows, open]);
+  // Slack or Telegram set up in another tab or its own page: read again when it says so or the owner comes back.
+  useEvents(["setup", "connections"], readFlows);
+  useEffect(() => {
+    window.addEventListener("focus", readFlows);
+    return () => window.removeEventListener("focus", readFlows);
+  }, [readFlows]);
   const flow = pick === "board" ? undefined : flows?.find((f) => f.module === pick);
   const ready = pick === "board" || (!!flow && (pick === "slack" ? !!flow.advanced?.done : flow.done));
   const test: Test = tests[pick] ?? { busy: false };
@@ -269,6 +275,7 @@ function ReachItem({ gs, open, reload, onSignIn }: { gs: GetStartedView; open: b
       {open && pick === "channel-telegram" && flow && !ready && <div className="gs-flow"><SetupFlow key={pick} inline module={pick} onDone={() => void readFlows()} onSignIn={onSignIn} /></div>}
       {pick === "slack" && !ready && <p className="gs-text">Slack messages come from your own Slack app. <a href="#/setup/slack">Set it up</a>, then come back here.</p>}
       {pick !== "board" && ready && !chosen && <p className="gs-text"><Button size="sm" onClick={() => setChosen(true)}>Send a test message</Button></p>}
+      {pick === "slack" && ready && <p className="gs-hint">Slack carries messages and questions. Approval cards go to your next channel, or stay on this board.</p>}
       {pick !== "board" && ready && chosen && (
         <p className="gs-text" role="status">
           {test.busy ? "Sending a test message…" : test.sent ? <StatusDot tone="ok">Sent ✓ · check your {pick === "slack" ? "Slack" : "Telegram"}</StatusDot> : test.reason ? <span className="gs-warn">Not sent: {test.reason}. <button type="button" className="link-btn" onClick={() => void send(pick)}>Try again</button></span> : null}
@@ -330,7 +337,9 @@ export function HomeAsk({ secondary, onSignIn }: { secondary: boolean; onSignIn:
       return STARTER;
     }
   });
+  const latest = useRef(text);
   const edit = (t: string) => {
+    latest.current = t;
     setText(t);
     try {
       if (t && t !== STARTER) localStorage.setItem(ASK_DRAFT, t);
@@ -346,8 +355,10 @@ export function HomeAsk({ secondary, onSignIn }: { secondary: boolean; onSignIn:
     setBusy(true);
     setError("");
     try {
+      const sent = text;
       const { identifier } = await api.newChat(text.trim());
-      edit("");
+      // Words typed while it was sending are the next question: only the sent draft is cleared.
+      if (latest.current === sent) edit("");
       openAsk({ chat: identifier });
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();

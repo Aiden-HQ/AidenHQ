@@ -49,8 +49,10 @@ export function SignInScreen() {
   // didn't finish) shows the button instead, so the two never loop.
   const [stalled] = useState(() => {
     try {
+      // An explicit sign-out (in any tab of this browser) leaves the kernel's session alive: it takes a click to sign in again.
+      if (localStorage.getItem(SIGNED_OUT)) return true;
       const last = Number(sessionStorage.getItem(SIGN_IN_AT) ?? 0);
-      if (Math.abs(Date.now() - last) < 15_000 || last > Date.now()) return true;
+      if (Math.abs(Date.now() - last) < 15_000) return true;
       sessionStorage.setItem(SIGN_IN_AT, String(Date.now()));
     } catch {
       /* no storage: it redirects, and the kernel's page says what went wrong */
@@ -62,11 +64,12 @@ export function SignInScreen() {
   }, [stalled, href]);
   return (
     <Screen title="Sign in" sub={stalled ? "Admins sign in on the AidenHQ sign-in page, then come back here." : "Taking you to the sign-in page…"}>
-      {stalled && <a className="btn primary" href={href}>Sign in</a>}
+      {stalled && <a className="btn primary" href={href} onClick={() => { try { localStorage.removeItem(SIGNED_OUT); } catch { /* nothing kept */ } }}>Sign in</a>}
     </Screen>
   );
 }
 const SIGN_IN_AT = "aidenhq.signin.at";
+const SIGNED_OUT = "aidenhq.signed-out";
 
 const browserOf = (ua: string | null) => {
   if (!ua) return "A browser";
@@ -132,7 +135,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
             <a className="link-btn" href={`${session.adminUrl ?? ""}/auth/password`}>
               Password
             </a>{" "}
-            <button className="link-btn" onClick={() => void api.signOut().then(() => (clearCache(), (() => { try { sessionStorage.setItem(SIGN_IN_AT, String(Date.now() + 3_600_000)); } catch { /* the kernel session stays: the button is one click */ } })(), location.reload()))}>
+            <button className="link-btn" onClick={() => void api.signOut().then(() => (clearCache(), (() => { try { localStorage.setItem(SIGNED_OUT, "1"); } catch { /* the kernel session stays: the button is one click */ } })(), location.reload()))}>
               Sign out of the board
             </button>
           </p>

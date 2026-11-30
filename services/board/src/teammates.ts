@@ -55,6 +55,8 @@ export interface HireRow {
   /** `<id>:<key>`: the one handle for a selection (two marketplaces may list the same agent key). */
   ref: string;
   marketplace: string; browse: boolean; onTeam: boolean;
+  /** Its start was asked for and refused or unfinished (no model yet): setup is still to finish. */
+  pending: boolean;
   /** A browse row's face is only ever a checked kit spec, never a file. */
   face: HireFace;
   /** The modules turned on with it. */
@@ -87,6 +89,8 @@ const UNRUN_MS = 10 * 60_000;
 const OFFICIAL = "aidenhq";
 /** Meta key prefix: a teammate whose start ran (`started:<ref>`). */
 const STARTED = "started:";
+/** `pending:<ref>`: a start asked for while a model was missing, still to finish. */
+const PENDING = "pending:";
 
 export function createTeammates(d: TeammatesDeps) {
   const now = d.now ?? Date.now;
@@ -113,7 +117,7 @@ export function createTeammates(d: TeammatesDeps) {
       const id = moduleId(m);
       return {
         key: t.key, name: t.name, job: t.job, sample: t.sample, description: t.description ?? "", department: t.department ?? "General",
-        module: m.name, id, ref: `${id}:${t.key}`, marketplace: from(m), browse: Boolean(m.browse), onTeam: onTeam(compiled, m, t.key),
+        module: m.name, id, ref: `${id}:${t.key}`, marketplace: from(m), browse: Boolean(m.browse), onTeam: onTeam(compiled, m, t.key), pending: Boolean(d.store.meta(`${PENDING}${id}:${t.key}`)) && !d.store.meta(`${STARTED}${id}:${t.key}`),
         face: faceOf(t.key, t.face, Boolean(m.browse)), requires: m.requires ?? [],
         connections: closureOf(catalog, m).map((x) => x.name).filter((n) => open.has(n)),
         ...(t.first ? { first: t.first } : {}),
@@ -175,6 +179,8 @@ export function createTeammates(d: TeammatesDeps) {
   /** Resume the teammate's routines and run its trial once (idempotent). The route and Get started's queued start both run it. */
   async function runStart(row: HireRow, trial?: boolean) {
     const p = plan(row);
+    // The module can read as on while apply is still creating its routines in Paperclip: not started until they all exist.
+    if ([...p.resume, ...p.trials.map((t) => t.key)].some((k) => !liveId(k))) throw new AccountError(409, `${row.name} is still being set up: try again in a moment.`);
     const resumed: string[] = [];
     for (const key of p.resume) {
       const id = liveId(key);
@@ -232,7 +238,7 @@ export function createTeammates(d: TeammatesDeps) {
         const { trial } = z.object({ trial: z.boolean().optional() }).strict().parse(body ?? {});
         if (!row.onTeam) throw new AccountError(409, `${row.name} isn't on the team yet: turn on ${row.id} first`);
         // Its schedules and first look are model-backed: they stay paused until a model is connected.
-        if (d.modelReady && !(await d.modelReady(who))) throw new AccountError(409, MODEL_FIRST_TEXT);
+        if (d.modelReady && !(await d.modelReady(who))) { d.store.setMeta(`${PENDING}${row.ref}`, new Date(now()).toISOString()); throw new AccountError(409, MODEL_FIRST_TEXT); }
         return runStart(row, trial);
       },
     },

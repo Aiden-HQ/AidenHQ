@@ -125,7 +125,7 @@ describe("the board's sign-in through the kernel's handoff", () => {
     kernel.down(true);
     try {
       // Signed in and past the session check's few-second cache, then the kernel goes down mid-request (an apply).
-      const r = await get("/api/welcome", { cookie: `aidenhq-board=${token}` });
+      const r = await get("/api/accounts", { cookie: `aidenhq-board=${token}` });
       expect(r.status).toBe(503);
       expect(r.json.error).toBe("AidenHQ is applying a change; give it a few seconds and try again.");
       expect(r.json.error).not.toMatch(/fetch failed|\/v1\//);

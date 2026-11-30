@@ -1001,6 +1001,8 @@ export interface HireRow {
   /** `<id>:<key>`. */
   ref: string;
   marketplace: string; browse: boolean; onTeam: boolean;
+  /** Its start was asked for while no model was connected: setup is still to finish. */
+  pending: boolean;
   /** A browse row's face is only ever a checked kit spec, never a file. */
   face: RosterFace;
   requires: string[];

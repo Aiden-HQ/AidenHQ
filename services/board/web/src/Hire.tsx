@@ -112,9 +112,9 @@ function Browse({ data, setup, install, owner, onDescribe, reload, onSignIn }: {
                         </dl>
                       </Disclosure>
                       <div className="hire-card-foot">
-                        {r.onTeam ? <StatusDot tone={r.connections.length ? "needs" : "ok"}>{r.connections.length ? "Needs a connection" : "Ready"}</StatusDot> : <Tag>Not added</Tag>}
+                        {r.onTeam ? <StatusDot tone={r.connections.length || r.pending ? "needs" : "ok"}>{r.connections.length ? "Needs a connection" : r.pending ? "Setup unfinished" : "Ready"}</StatusDot> : <Tag>Not added</Tag>}
                         {r.onTeam ? (
-                          r.connections.length ? <Button size="sm" className="press" onClick={() => setOpen(r.ref)}>Connect</Button> : <LinkButton size="sm" href={`#/team/${r.key}`}>Open</LinkButton>
+                          r.connections.length || r.pending ? <Button size="sm" className="press" onClick={() => setOpen(r.ref)}>{r.connections.length ? "Connect" : "Finish setup"}</Button> : <LinkButton size="sm" href={`#/team/${r.key}`}>Open</LinkButton>
                         ) : (
                           <Button size="sm" className="press" onClick={() => setOpen(r.ref)}>Add</Button>
                         )}
