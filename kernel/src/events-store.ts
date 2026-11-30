@@ -39,7 +39,8 @@ db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeo
   CREATE INDEX IF NOT EXISTS ranges_task ON ranges (task);
   CREATE INDEX IF NOT EXISTS ranges_state ON ranges (state);
   CREATE TABLE IF NOT EXISTS dispatches (key TEXT PRIMARY KEY, range TEXT NOT NULL, attempt INTEGER NOT NULL, state TEXT NOT NULL, issue TEXT, at INTEGER NOT NULL);
-  CREATE INDEX IF NOT EXISTS dispatches_range ON dispatches (range);`);
+  CREATE INDEX IF NOT EXISTS dispatches_range ON dispatches (range);
+  CREATE TABLE IF NOT EXISTS deliveries (connection TEXT PRIMARY KEY, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, n INTEGER NOT NULL);`);
 
 const meta = (k: string) => (db.prepare("SELECT v FROM meta WHERE k = ?").get(k) as { v: unknown } | undefined)?.v;
 const setMeta = (k: string, v: unknown) => db.prepare("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v").run(k, v as never);
@@ -53,10 +54,16 @@ const tx = <T>(f: () => T): T => {
 
 const insert = db.prepare("INSERT INTO events (connection, resource, id, object, kind, author, bot, held, release, body, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 const known = db.prepare("SELECT 1 FROM events WHERE connection = ? AND id = ? AND release = ?");
+/**
+ * A connection's durable delivery marker: it had at least one event, ever. It outlives retention pruning, so a reader whose
+ * cursor fell past the prune point can be told from one that never had anything to read (a source the owner never connected).
+ */
+const delivered = db.prepare("INSERT INTO deliveries (connection, first_at, last_at, n) VALUES (?, ?, ?, 1) ON CONFLICT (connection) DO UPDATE SET last_at = excluded.last_at, n = n + 1");
 // A duplicate is looked up first: a conflicting insert would still spend a seq.
 function append(rows: AppendRow[]): AppendResult[] {
   return tx(() => rows.map((r) => {
     if (known.get(r.connection, r.id, r.release)) return { duplicate: true as const };
+    delivered.run(r.connection, r.at, r.at);
     return { seq: Number(insert.run(r.connection, r.resource, r.id, r.object, r.kind, r.author, r.bot ? 1 : 0, r.held ? 1 : 0, r.release, r.body, r.at).lastInsertRowid) };
   }));
 }
@@ -132,6 +139,8 @@ const ops: Record<string, (a: any) => unknown> = {
   page,
   waiting,
   prune: () => prune(),
+  /** The connections that have ever delivered an event (the durable marker, unaffected by pruning). */
+  deliveries: () => (db.prepare("SELECT connection FROM deliveries ORDER BY connection").all() as { connection: string }[]).map((r) => r.connection),
   "meta.get": (a: { k: string }) => meta(a.k),
   "meta.set": (a: { k: string; v: unknown }) => void setMeta(a.k, a.v),
   "reader.get": (a: { reader: string }) => reader(a.reader),
@@ -185,7 +194,7 @@ const ops: Record<string, (a: any) => unknown> = {
     if (meta("imported")) return;
     const ins = db.prepare("INSERT OR IGNORE INTO events (seq, connection, resource, id, object, kind, author, bot, held, release, body, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)");
     let top = a.pruned;
-    for (const r of a.rows) { ins.run(r.seq, r.connection, r.resource, r.id, r.object, r.kind, r.author, r.bot ? 1 : 0, r.body, r.at); if (r.seq > top) top = r.seq; }
+    for (const r of a.rows) { ins.run(r.seq, r.connection, r.resource, r.id, r.object, r.kind, r.author, r.bot ? 1 : 0, r.body, r.at); delivered.run(r.connection, r.at, r.at); if (r.seq > top) top = r.seq; }
     // New appends continue after the legacy seqs (a pruned tail with no rows left keeps its place too).
     if (top) {
       db.prepare("INSERT INTO sqlite_sequence (name, seq) SELECT 'events', ? WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'events')").run(top);
@@ -194,7 +203,7 @@ const ops: Record<string, (a: any) => unknown> = {
     setMeta("pruned_through", Math.max(pruned(), a.pruned));
     for (const r of a.readers) db.prepare("INSERT INTO readers (reader, sel, acked, at) VALUES (?, NULL, ?, ?) ON CONFLICT (reader) DO UPDATE SET acked = excluded.acked, sel = NULL").run(r.reader, r.acked, now());
     for (const g of a.ranges) {
-      const seqs = g.rows.map((r) => { const res = insert.run(r.connection, r.resource, r.id, r.object, r.kind, r.author, r.bot ? 1 : 0, 0, `only:${g.reader}`, r.body, r.at); return Number(res.lastInsertRowid); });
+      const seqs = g.rows.map((r) => { const res = insert.run(r.connection, r.resource, r.id, r.object, r.kind, r.author, r.bot ? 1 : 0, 0, `only:${g.reader}`, r.body, r.at); delivered.run(r.connection, r.at, r.at); return Number(res.lastInsertRowid); });
       if (!seqs.length) continue;
       const from = seqs[0]!, to = seqs[seqs.length - 1]!;
       db.prepare("INSERT INTO readers (reader, sel, acked, at) VALUES (?, NULL, ?, ?) ON CONFLICT (reader) DO UPDATE SET acked = excluded.acked, sel = NULL").run(g.reader, from - 1, now());

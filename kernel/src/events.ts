@@ -34,7 +34,12 @@ export type RoutineReader = { key: string; agent: string; selector: Selector; li
 export type GrantsTable = { agents?: Record<string, AgentGrant>; routine_events?: Record<string, RoutineReader>; events_contract?: number };
 export type EventsConnection = Connection & { events?: { reads?: string[] } };
 export type IngestAnswer = { results: ({ id: string; seq: number; held?: true } | { id: string; duplicate: true } | { index: number; refused: string })[] };
-export type ReaderInfo = { reader: string; module?: string; routine?: string; connection: string; after: number; read_at: string; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number };
+/**
+ * `delivered`: its connection has posted at least one event ever (the store's `deliveries` marker, which pruning doesn't
+ * touch). A reader on a connection that never delivered has nothing to have lost: a `gap` on it is a starting point below the
+ * prune point, not missing events. Ingest-only sources (no events) are the caller's second signal.
+ */
+export type ReaderInfo = { reader: string; module?: string; routine?: string; connection: string; after: number; read_at: string; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number; delivered: boolean };
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 
 export const TEXT_MAX = 2000, LABELS_MAX = 10, DATA_KEYS = 20, DATA_BYTES = 2048, LOG_KEEP_MS = 3 * 24 * 3600_000;
@@ -351,13 +356,14 @@ export function createEvents(o: {
     /** Every declared reader: where it is, when it last read, how many of its events wait (counted within WAITING_SCAN rows). */
     async readers(): Promise<ReaderInfo[]> {
       const out: ReaderInfo[] = [];
+      const ever = new Set(await store.call<string[]>("deliveries"));
       for (const r of declared()) {
         const cur = await row(r);
         const w = await store.call<{ n: number; oldest: number | null; scanned_to: number }>("waiting", pageArgs(r, cur.acked, undefined, WAITING_SCAN, 0, 0));
         out.push({
           reader: r.id, ...(r.module ? { module: r.module } : {}), ...(r.routine ? { routine: r.routine.key } : {}), connection: r.sel.connection,
           after: cur.acked, read_at: iso(cur.at), waiting: w.n, waiting_scanned_to: w.scanned_to, oldest: w.oldest ? iso(w.oldest) : null,
-          ...(cur.gap_at ? { gap: { at: iso(cur.gap_at), why: cur.gap_why ?? "" } } : {}), skipped: cur.skipped,
+          ...(cur.gap_at ? { gap: { at: iso(cur.gap_at), why: cur.gap_why ?? "" } } : {}), skipped: cur.skipped, delivered: ever.has(r.sel.connection),
         });
       }
       return out;

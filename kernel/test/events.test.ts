@@ -92,6 +92,21 @@ test("a re-offer retried after a crash is appended once", async () => {
   } finally { await r.done(); }
 });
 
+test("readers carry a durable delivered marker: true once the connection posted, false for one that never did", async () => {
+  const r = await rig();
+  try {
+    // A routine on a connection that never posted (the owner never connected that source).
+    (r.grants.routine_events as any)["33333333-3333-4333-8333-333333333333"] = { key: "wa-triage", agent: "a1", live: true, selector: { connection: "whatsapp_account", resource: "*", kind: ["message"] } };
+    await r.events.sync();
+    await r.post("slack", ev("w1"));
+    const byReader = Object.fromEntries((await r.events.readers()).map((x) => [x.reader, x.delivered]));
+    assert.equal(byReader["routine:wa-triage"], false);
+    assert.equal(byReader["routine:slack-triage"], true);
+    // The marker is its own table, so pruning the event row leaves it standing.
+    assert.deepEqual(await r.store.call<string[]>("deliveries"), ["slack"]);
+  } finally { await r.done(); }
+});
+
 test("one matcher: kind, author, label, contains (any case), bot and data equality", () => {
   const e = { connection: "slack", resource: "C1", kind: "message", author: "U1", labels: ["x"], text: "Deploy is red", bot: false, data: { state: "open" } };
   assert.equal(matches({ connection: "slack", resource: "*", kind: ["push"] }, e), false);

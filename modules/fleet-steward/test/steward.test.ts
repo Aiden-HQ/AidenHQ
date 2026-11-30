@@ -473,6 +473,31 @@ test("feedLag flags a routine reader behind and a skipped range", () => {
   assert.deepEqual(feedLag([{ reader: "module:ship:github", connection: "github", waiting: 3, oldest: minAgo(2), read_at: old, after: 9 }], NOW), []);
 });
 
+test("feedLag: a retention gap on a never-delivered source files nothing; on a delivered one it still raises", () => {
+  const gap = { at: minAgo(30), why: "retention" };
+  const reader = (o) => ({ reader: "routine:whatsapp-triage", connection: "whatsapp_account", waiting: 0, oldest: null, read_at: minAgo(40), after: 0, gap, ...o });
+  // Never delivered: no events ever (delivered false) and no ingest runs. The gap stays recorded on the row, not raised.
+  assert.deepEqual(feedLag([reader({ delivered: false })], NOW, []), []);
+  // A connection that delivered an event (its durable marker) has a real gap.
+  assert.deepEqual(feedLag([reader({ delivered: true })], NOW, []).map((x) => x.key), ["routine:whatsapp-triage:gap"]);
+  // A connection with no events but ingest runs (its source is in /internal/sources) has delivered too.
+  assert.deepEqual(feedLag([reader({ delivered: false })], NOW, ["whatsapp_account"]).map((x) => x.key), ["routine:whatsapp-triage:gap"]);
+  // Only a retention gap is waved through: a gap from a changed selector or grant is raised whatever the connection did.
+  assert.deepEqual(feedLag([reader({ delivered: false, gap: { at: minAgo(30), why: "selector or grants changed" } })], NOW).map((x) => x.key), ["routine:whatsapp-triage:gap"]);
+});
+
+test("the feedLag check reads readers and the source list: a never-delivered reader's gap files no incident", async () => {
+  const readers = [{ reader: "routine:whatsapp-triage", connection: "whatsapp_account", waiting: 0, oldest: null, read_at: ago(1), after: 0, gap: { at: ago(1), why: "retention" }, skipped: 0, delivered: false }];
+  const kernel = { read: async () => [], call: async (_m, p) => { if (p === "/v1/events/readers") return { readers: readers as never }; throw new Error(`unexpected ${p}`); } };
+  const never = checks({ kernel, kv: kvOf(), apps: async () => ({ sources: [] }), alerts: async () => [], openKeys: () => [], now: () => NOW });
+  assert.deepEqual(await never.feedLag(), []);
+  const ran = checks({ kernel, kv: kvOf(), apps: async () => ({ sources: [{ source: "whatsapp_account", last_ok: ago(1), failing: false }] }), alerts: async () => [], openKeys: () => [], now: () => NOW });
+  assert.deepEqual((await ran.feedLag()).map((i) => i.key), ["routine:whatsapp-triage:gap"]);
+  // A source list that couldn't be read is "not checked", never a guess that the connection never delivered.
+  const unread = checks({ kernel, kv: kvOf(), apps: async () => { throw new Error("down"); }, alerts: async () => [], openKeys: () => [], now: () => NOW });
+  assert.equal(await unread.feedLag(), undefined);
+});
+
 test("a failing slack row 61 minutes after its last good pass raises one source incident", () => {
   const [f, ...rest] = staleSources([{ source: "slack", last_ok: minAgo(61), failing: true }], NOW);
   assert.equal(rest.length, 0);

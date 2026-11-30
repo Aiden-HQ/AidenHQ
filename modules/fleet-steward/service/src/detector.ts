@@ -47,19 +47,26 @@ export function failingScopes(rows: FailingScope[]): { key: string; reason: stri
 }
 
 /** One reader of the kernel's event log (GET /v1/events/readers): a module's code service (`module:<m>:<key>`) or a routine (`routine:<key>`). */
-type Reader = { reader: string; connection: string; after: number | null; read_at: string | null; waiting: number; oldest: string | null; skipped?: number; gap?: { at: string; why: string } };
+type Reader = { reader: string; connection: string; after: number | null; read_at: string | null; waiting: number; oldest: string | null; skipped?: number; gap?: { at: string; why: string }; delivered?: boolean };
 const LAG_MS = 10 * MIN;
 /**
  * A reader of the kernel's event log that is behind (events waiting over 10 minutes: its handler failing, a stopped service, a routine that
  * doesn't run), that skipped a range after its tries (`skipped`: events it never acknowledged were passed over), or that met a gap in the
  * log in the last day (events pruned before it read them).
+ *
+ * `deliveredConnections` (the ingest-run sources from `/internal/sources`, plus the readers' own `delivered` markers) says which
+ * connections ever delivered anything. A retention gap on a connection that never delivered is noise, not an incident: the
+ * reader started at seq 0 below a prune point with nothing to have lost (a source the owner never connected), so it is skipped.
+ * A gap on a connection that has delivered is raised as before. A gap with another cause is raised whatever the connection did.
  */
-export function feedLag(readers: Reader[], t: number): { key: string; reason: string }[] {
+export function feedLag(readers: Reader[], t: number, deliveredConnections: Iterable<string> = []): { key: string; reason: string }[] {
+  const delivered = new Set([...deliveredConnections, ...readers.filter((r) => r.delivered).map((r) => r.connection)]);
   return readers.flatMap((r) => [
     ...(r.waiting > 0 && age(r.oldest, t) > LAG_MS ? [{ key: r.reader, reason: `${r.reader} hasn't acknowledged ${r.connection} events for ${mins(age(r.oldest, t))} (${r.waiting} waiting${r.read_at ? `; last read ${mins(age(r.read_at, t))} ago` : ""})` }] : []),
     // Keyed by the count, so each further skipped range is its own finding (the count only grows).
     ...((r.skipped ?? 0) > 0 ? [{ key: `${r.reader}:skipped:${r.skipped}`, reason: `${r.reader} skipped ${r.skipped} ${r.connection} event range${r.skipped === 1 ? "" : "s"} after its tries: those events were never acknowledged` }] : []),
-    ...(r.gap && age(r.gap.at, t) < DAY_MS ? [{ key: `${r.reader}:gap`, reason: `${r.reader} missed ${r.connection} events: ${r.gap.why} (${r.gap.at})` }] : []),
+    // A retention gap on a source that never delivered anything is not a loss: it is recorded on the reader row, not raised.
+    ...(r.gap && age(r.gap.at, t) < DAY_MS && !(r.gap.why === "retention" && !delivered.has(r.connection)) ? [{ key: `${r.reader}:gap`, reason: `${r.reader} missed ${r.connection} events: ${r.gap.why} (${r.gap.at})` }] : []),
   ]);
 }
 
@@ -949,7 +956,15 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       return [...staleSources(r.sources, now()), ...failingScopes(r.failing_scopes ?? []), ...shortScopes(r.short_scopes ?? [])];
     },
     // A code service or routine behind on the kernel's event log, or that skipped a range or met a gap.
-    async feedLag() { return feedLag(((await d.kernel.call("GET", "/v1/events/readers")) as { readers?: Reader[] }).readers ?? [], now()); },
+    // The readers plus the sidecar's source list: an ingest-only source (no events, so a `delivered: false` reader) counts as delivered.
+    // No warehouse (a `{}` answer) has no ingest runs to add; a source list that failed to read makes this pass "not checked" rather
+    // than guess that a connection never delivered.
+    async feedLag() {
+      const readers = ((await d.kernel.call("GET", "/v1/events/readers")) as { readers?: Reader[] }).readers ?? [];
+      const r = await d.apps<{ sources?: SourceRow[]; failing_scopes?: FailingScope[]; short_scopes?: ShortScope[] }>("/internal/sources").catch(() => undefined);
+      if (!r) return undefined;
+      return feedLag(readers, now(), [...(r.sources ?? []), ...(r.failing_scopes ?? []), ...(r.short_scopes ?? [])].map((x) => x.source));
+    },
     // Billed spend today far above the recent days' (the kernel's one work read, which carries the day's top components and subjects).
     async spend() {
       const t = now();

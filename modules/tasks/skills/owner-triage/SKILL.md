@@ -56,6 +56,11 @@ one who had to act (the owner for an answer, the other person for something owed
 `reopened_at` when `task_get` shows one: a task the owner reopened closes again only on evidence newer than the reopen.
 Read the task again with `task_get` right before the close; one that changed meanwhile is decided afresh.
 
+A repair blocked only because a source is not connected — no events and no ingest runs for that connection, so nothing shows
+it was ever connected — is closed with that evidence and is not escalated to the owner. Linking a source is the owner's
+optional setup, not a repair: a gap or a missing sync on a connection that never delivered is noise, not something they must
+act on. A source that has delivered (events or ingest runs) and now fails is a real repair and follows the steps above.
+
 Cancel with `task_cancel` and the link when the ask is gone: withdrawn by the person who asked, or past a deadline after
 which it no longer matters, as the source says. A duplicate is `task_cancel` with `issue`, `duplicate_of: <identifier>`
 and the comment "Duplicate of <identifier>": keep the task with the fuller context; the cancel carries the duplicate's source
