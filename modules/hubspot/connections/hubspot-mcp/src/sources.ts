@@ -510,7 +510,10 @@ export async function syncReference(store: SourceStore, call: CallHubSpot, kinds
   let written = 0;
   // The owner scan writes a row at a time and resumes where the last pass's budget ran out. Its cursor is an owner id (HubSpot's
   // owner offset is the id of the first owner of a page): the first one not yet written; empty once the scan reached the end.
-  const emails = await ownerEmails(call);
+  // Emails come from a second scan an install's scopes may refuse: owners and pipelines still sync, stored emails stay as they
+  // are, and the error is rethrown at the end so the run still fails loudly.
+  let emailError: unknown;
+  const emails = await ownerEmails(call).catch((err) => void (emailError = err));
   const from = (await store.scope("owners")).cursor || undefined;
   let next = from === undefined ? undefined : Number(from);
   scan: do {
@@ -520,7 +523,7 @@ export async function syncReference(store: SourceStore, call: CallHubSpot, kinds
         await store.saveScope("owners", o.id);
         break scan;
       }
-      if ((await store.upsert(USERS, { user_id: o.id, display_name: o.name, email: emails.get(o.id) ?? null, is_bot: false }, { baseline: false })) !== "same") written++;
+      if ((await store.upsert(USERS, { user_id: o.id, display_name: o.name, ...(emails ? { email: emails.get(o.id) ?? null } : {}), is_bot: false }, { baseline: false })) !== "same") written++;
     }
     next = page.next;
     await store.saveScope("owners", next === undefined ? "" : String(next));
@@ -532,6 +535,7 @@ export async function syncReference(store: SourceStore, call: CallHubSpot, kinds
     for (const s of stages)
       if ((await store.upsert(DEAL_STAGE, { stage_id: s.id, label: s.label, pipeline: s.pipeline, display_order: s.order, probability: s.probability, is_closed: s.closed, is_won: s.won }, { baseline: false })) !== "same") written++;
   }
+  if (emailError) throw emailError;
   return written;
 }
 
