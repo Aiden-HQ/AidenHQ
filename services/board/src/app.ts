@@ -2824,6 +2824,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const send = async () => {
           const { ctx, issue } = await editableIssue(ref);
           const sentKey = sendId ? `sent:${issue.id}:${sendId}` : undefined;
+          // A chat's reply is model-backed like a new chat: refused before the message is stored or the chat reopened, so a message
+          // nothing can answer never exists. A retry of a send already stored skips the check: it finishes the first try's reopen.
+          if (isChat(issue, ctx) && !(sentKey && store.meta(sentKey))) await requireModel();
           // `message`: the id of the message this request created, which a caller waiting on its reply follows.
           const view = async (message?: string) => ({ ...(brief ? { identifier: issue.identifier } : await issueView(issue.id)), ...(message ? { message } : {}) });
           // @-mentions: the agents named, other than the one this chat is with, get the message on their part.
@@ -2906,7 +2909,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const ref = dec(m[1]!);
         if (!REF.test(ref)) throw new HttpError(400, "bad task reference");
         const { body: text, wait_since: waitSince } = parse(z.object({ body: z.string().trim().min(1).max(30_000), wait_since: z.string().min(1) }).strict(), body);
-        const issue = await pc.issue(ref);
+        const [issue, ctx] = await Promise.all([pc.issue(ref), context()]);
+        // A chat's answer is model-backed like its reply: refused before it is claimed or posted, so the kernel's one-shot claim is
+        // not spent on words no model can run. An ordinary task's answer is the owner's own note there and needs no model.
+        if (isChat(issue, ctx)) await requireModel();
         const claimed = await taskStates.claimAnswer(issue.id, waitSince);
         if (claimed !== "ok") throw new HttpError(409, "Already answered, or the question changed.");
         const started = Date.now() - 5000;
