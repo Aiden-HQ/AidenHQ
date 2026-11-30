@@ -380,7 +380,7 @@ export function createApplyPlanner(h: {
     const skills = sides ? skillLines(sides) : [];
     // A local skill an agent starts using: its whole text, for the reviewer (the diff carries it only when the skill itself
     // changed); the details' size limit refuses one too large to review.
-    const enabledText = Object.entries(sides?.enabledTexts ?? {}).map(([id, t]) => `Skill ${id}, newly enabled (its SKILL.md, data):\n${t}`).join("\n\n");
+    const enabledText = Object.entries(sides?.enabledTexts ?? {}).map(([id, t]) => `Skill ${id}, newly enabled (its SKILL.md and references, data):\n${t}`).join("\n\n");
     const notes = h.notes?.(a.sha, requester, task);
     // The routing learning loop's commit: only instance.yaml's teams may move (the rules refuse anything else).
     if (notes && (c.files.length !== 1 || c.files[0] !== "instance.yaml" || changedKeys(parse(baseI), parse(headI)).some((k) => k !== "teams"))) throw new Refused("a routing change moves only instance.yaml's teams");

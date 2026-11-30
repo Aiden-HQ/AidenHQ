@@ -843,9 +843,18 @@ export function skillSides({ product, fetch, tree }: { product: string; fetch: (
       const after = lists();
       const folders = new Set(c.files.map((f) => /^modules\/[^/]+\/skills\/[^/]+(?=\/)/.exec(f)?.[0]).filter((d): d is string => !!d && existsSync(join(dir, d))));
       const inFolders = [...folders].flatMap((d) => readdirSync(join(dir, d), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => `${join(e.parentPath, e.name).slice(dir.length + 1)}`));
-      // Each local skill an agent starts using, with its text (the reviewer reads what it newly steers).
+      // Each local skill an agent starts using, with its text and its references' (the reviewer reads what it newly steers:
+      // a reference directs the agent as its SKILL.md does, and the diff carries only the ones this commit changes).
       const newly = new Set(Object.entries(after).flatMap(([k, ids]) => ids.filter((id) => !(before[k] ?? []).includes(id))));
-      const enabledTexts = Object.fromEntries([...newly].flatMap((id) => { const [m, n] = [id.slice(0, id.indexOf(".")), id.slice(id.indexOf(".") + 1)]; const f = join(dir, "modules", m, "skills", n, "SKILL.md"); return existsSync(f) ? [[id, readFileSync(f, "utf8")]] : []; }));
+      const enabledTexts = Object.fromEntries([...newly].flatMap((id) => {
+        const [m, n] = [id.slice(0, id.indexOf(".")), id.slice(id.indexOf(".") + 1)];
+        const skillDir = join(dir, "modules", m, "skills", n);
+        const f = join(skillDir, "SKILL.md");
+        if (!existsSync(f)) return [];
+        const refDir = join(skillDir, "references");
+        const refs = existsSync(refDir) ? readdirSync(refDir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".md")).sort((x, y) => x.name.localeCompare(y.name)).map((e) => `references/${e.name}:\n${readFileSync(join(refDir, e.name), "utf8")}`) : [];
+        return [[id, [readFileSync(f, "utf8"), ...refs].join("\n\n")]];
+      }));
       return { before, after, files: [...new Set([...c.files, ...inFolders])], enabledTexts };
     } finally {
       rmSync(dir, { recursive: true, force: true });
