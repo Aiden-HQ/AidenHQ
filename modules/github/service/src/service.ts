@@ -2049,8 +2049,8 @@ export function createService(o: Options) {
     // Paths are literal (GIT_LITERAL_PATHSPECS): `*` or `:(glob)…` is that file, and the entry must be exactly it.
     const m = /^(\d{6}) (\w+) ([0-9a-f]{40})\t([^\0]*)\0?$/.exec(entry);
     if (!m || m[4] !== p) throw fail(422, `${p.slice(0, 200)} didn't resolve to exactly that path at ${rev.slice(0, 12)}`);
-    // A regular file, executable or not (a local module's engine bin is run directly in its box).
-    if ((m[1] !== "100644" && m[1] !== "100755") || m[2] !== "blob") throw fail(422, `${p.slice(0, 200)} isn't a regular file at ${rev.slice(0, 12)}`);
+    // A regular file; a local module's code may be executable (an engine bin is run directly in its box), a config file never.
+    if ((m[1] !== "100644" && !(m[1] === "100755" && !SETTINGS_PATHS.test(p))) || m[2] !== "blob") throw fail(422, `${p.slice(0, 200)} isn't a regular file at ${rev.slice(0, 12)}`);
     const size = Number(await git(dir, ["cat-file", "-s", m[3]!]));
     if (!(size <= MAX_TEXT)) throw fail(413, `${p.slice(0, 200)} is too large to review (${size} bytes)`);
     const t = (await run("git", [...SAFE_GIT_ARGS, "--git-dir", dir, "cat-file", "blob", m[3]!], { env: ENV, maxBuffer: MAX_TEXT + 1 })).stdout;
