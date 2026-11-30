@@ -441,6 +441,70 @@ jobs:
           echo "dockerfiles=${found# }" >> "$GITHUB_OUTPUT"
           echo "services=$services" >> "$GITHUB_OUTPUT"
 
+  # The monitoring rules (promtool, in a docker image), beside the test jobs: the pull takes longer than most suites.
+  promtool:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # Depth 2: a pull request's merge commit and both its parents (HEAD^1 is main now).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # A merge train's base is main (the other refs need no fetch: a pull request has HEAD^1 and a push to main uses its own tree).
+      - name: Fetch main
+        if: startsWith(github.ref, 'refs/heads/merge-train/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+      # The monitoring rules, checked with the image modules/monitoring/prometheus/Dockerfile pins. The checker comes from the
+      # commit the change is based on -- the PR's base, main for a merge train, or main's own tree on a push to main -- never
+      # the head, like the suite map and the eval gate below: this step runs code from the image, so a PR able to choose the
+      # image could point it at a promtool that exits 0 and skip the rules. Only the rules under test come from the head; a
+      # change to the Dockerfile still runs on main's push with its own image. `test rules` also runs `check rules`
+      # internally; both are run so a malformed rule file fails with promtool's own message before a test does. A pull request
+      # that leaves modules/monitoring/prometheus alone skips all three steps (a push to main or a merge train always checks them).
+      # They are a job of their own, not a test suite: only a job with the base commit can read the image from it, while the suites' jobs
+      # run PR code on a shallow checkout. They are not in `checks` because every test job waits for that, and the docker pull (~15 s) would
+      # delay them; no PR code runs here, so the rules are checked on a clean checkout.
+      - name: promtool image
+        id: promtool
+        run: |
+          # a merge train is a push of main plus the PRs: its base is main, never an earlier train commit
+          [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1)
+          case "$GITHUB_REF" in refs/heads/merge-train/*) PR_BASE=$(git rev-parse origin/main) ;; refs/heads/main) PR_BASE= ;; esac
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet "$PR_BASE" HEAD -- modules/monitoring/prometheus; then
+            echo "the monitoring rules are unchanged: promtool skipped"
+            exit 0
+          fi
+          if [ -n "${PR_BASE:-}" ]; then
+            image=$(git show "$PR_BASE:modules/monitoring/prometheus/Dockerfile" | sed -n 's/^FROM \([^ ]*\).*/\1/p' | head -n 1)
+          else
+            image=$(sed -n 's/^FROM \([^ ]*\).*/\1/p' modules/monitoring/prometheus/Dockerfile | head -n 1)
+          fi
+          # A digest is what makes the image immutable: the base's Dockerfile is pinned (the policy job dates a change to it),
+          # and an unpinned one must fail here rather than resolve a mutable tag.
+          case "$image" in
+            *@sha256:*) ;;
+            *) echo "::error::promtool image ${image:-<none>} is not digest-pinned"; exit 1 ;;
+          esac
+          echo "promtool from ${image}"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - name: promtool check rules
+        if: steps.promtool.outputs.image != ''
+        env:
+          IMAGE: ${{ steps.promtool.outputs.image }}
+        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" check rules rules.yml
+      - name: promtool test rules
+        if: steps.promtool.outputs.image != ''
+        env:
+          IMAGE: ${{ steps.promtool.outputs.image }}
+        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" test rules rules.test.yml
+
   # The 7-day rule (lockfile entries, images, actions, apt packages and global installs this change adds or alters must be
   # 7+ days old, unless an owner-approved security exception in .github/supply-chain-exceptions.yaml (read from the head)
   # covers them, and every one is pinned: scripts/supply-chain/pins.ts) and the PR title. Beside the plan, never before
@@ -516,49 +580,6 @@ jobs:
               process.exit(1);
             }
           '
-      # The monitoring rules, checked with the image modules/monitoring/prometheus/Dockerfile pins. The checker comes from the
-      # commit the change is based on -- the PR's base, main for a merge train, or main's own tree on a push to main -- never
-      # the head, like the suite map and the eval gate below: this step runs code from the image, so a PR able to choose the
-      # image could point it at a promtool that exits 0 and skip the rules. Only the rules under test come from the head; a
-      # change to the Dockerfile still runs on main's push with its own image. `test rules` also runs `check rules`
-      # internally; both are run so a malformed rule file fails with promtool's own message before a test does. A pull request
-      # that leaves modules/monitoring/prometheus alone skips all three steps (a push to main or a merge train always checks them).
-      # They live in this job, not in a test suite: only it has the base commit to read the image from, while the suites' jobs
-      # run PR code on a shallow checkout. They are here, not in `checks`, so the docker pull stays off the path every test job waits for.
-      - name: promtool image
-        id: promtool
-        if: ${{ !cancelled() && github.event.action != 'edited' }}
-        run: |
-          # a merge train is a push of main plus the PRs: its base is main, never an earlier train commit
-          [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1)
-          case "$GITHUB_REF" in refs/heads/merge-train/*) PR_BASE=$(git rev-parse origin/main) ;; refs/heads/main) PR_BASE= ;; esac
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet "$PR_BASE" HEAD -- modules/monitoring/prometheus; then
-            echo "the monitoring rules are unchanged: promtool skipped"
-            exit 0
-          fi
-          if [ -n "${PR_BASE:-}" ]; then
-            image=$(git show "$PR_BASE:modules/monitoring/prometheus/Dockerfile" | sed -n 's/^FROM \([^ ]*\).*/\1/p' | head -n 1)
-          else
-            image=$(sed -n 's/^FROM \([^ ]*\).*/\1/p' modules/monitoring/prometheus/Dockerfile | head -n 1)
-          fi
-          # A digest is what makes the image immutable: the base's Dockerfile is pinned (the policy job dates a change to it),
-          # and an unpinned one must fail here rather than resolve a mutable tag.
-          case "$image" in
-            *@sha256:*) ;;
-            *) echo "::error::promtool image ${image:-<none>} is not digest-pinned"; exit 1 ;;
-          esac
-          echo "promtool from ${image}"
-          echo "image=$image" >> "$GITHUB_OUTPUT"
-      - name: promtool check rules
-        if: ${{ !cancelled() && steps.promtool.outputs.image != '' }}
-        env:
-          IMAGE: ${{ steps.promtool.outputs.image }}
-        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" check rules rules.yml
-      - name: promtool test rules
-        if: ${{ !cancelled() && steps.promtool.outputs.image != '' }}
-        env:
-          IMAGE: ${{ steps.promtool.outputs.image }}
-        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" test rules rules.test.yml
 
   # The `image-scan` check: for each image this change could alter, grype scans its directory (lock files, manifests) and
   # every base image its FROM and COPY --from lines name, pulled from the registry, and fails on a high or critical
@@ -706,7 +727,7 @@ jobs:
           path: .eval-state
           key: reviewer-eval-${{ needs.checks.outputs.eval_key }}
 
-  # The one result a merge waits for: every job above passed (packages, modules, board and reviewer-eval may be skipped:
+  # The one result a merge waits for: every job above passed (promtool, packages, modules, board and reviewer-eval may be skipped:
   # the change doesn't touch them). image-scan is advisory, so it is not here. Jobs that
   # need another appear only once it finishes, so without this a PR can look all green for a moment before its tests
   # exist; the code host treats this check as required once the base branch has it (modules/github/service/src/merge-gate.ts withGate).
@@ -717,7 +738,7 @@ jobs:
     # `skipped` aggregate is a pass to GitHub. It posts the head's newest real results instead (below), which clears a
     # title-only red once the title is fixed and keeps a real failure red (merge-gate.ts judgedOnHead, editedTitleCheck).
     if: ${{ !cancelled() }}
-    needs: [checks, policy, packages, modules, board, reviewer-eval]
+    needs: [checks, policy, promtool, packages, modules, board, reviewer-eval]
     runs-on: ubuntu-latest
     # The edit step waits for the head's in-flight checks (up to 9 minutes); a shorter timeout would kill it and post a red
     # that no suite caused.
@@ -850,7 +871,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.packages, .modules, .board, .["reviewer-eval"]] | all(.result | IN("success", "skipped")))' >/dev/null
+          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.promtool, .packages, .modules, .board, .["reviewer-eval"]] | all(.result | IN("success", "skipped")))' >/dev/null
       # A fork's PR gets no eval key, so its reviewer-eval is skipped: one that changes the reviewer's code fails here until
       # the maintainer pushes its branch to this repo, where the eval runs.
       - if: needs.checks.outputs.eval == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository

@@ -165,7 +165,7 @@ test("ci-required's gate still fails a genuinely failed suite and still passes s
   // That is why a cancelled run is kept off it by the `if` above, never by relaxing the gate.
   const run = workflow().jobs["ci-required"]!.steps!.find((step) => step.run?.includes(".checks.result"))!.run!;
   const results = (over: Record<string, { result: string }>) => ({
-    checks: { result: "success" }, policy: { result: "success" }, packages: { result: "skipped" },
+    checks: { result: "success" }, policy: { result: "success" }, promtool: { result: "skipped" }, packages: { result: "skipped" },
     modules: { result: "skipped" }, board: { result: "skipped" }, "reviewer-eval": { result: "skipped" }, ...over,
   });
   const gate = (needs: unknown) => {
@@ -176,6 +176,7 @@ test("ci-required's gate still fails a genuinely failed suite and still passes s
   assert.equal(gate(results({ checks: { result: "failure" } })), 1, "a failed suite fails the gate");
   assert.equal(gate(results({ "reviewer-eval": { result: "failure" } })), 1);
   assert.equal(gate(results({ policy: { result: "failure" } })), 1, "an invalid edited title still posts red");
+  assert.equal(gate(results({ promtool: { result: "failure" } })), 1, "a failed rules check fails the gate");
 });
 
 test("an edit's ci-required restates the head's real verdict: a fixed title clears it, a real failure stays red", async () => {

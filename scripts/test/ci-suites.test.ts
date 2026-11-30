@@ -14,7 +14,7 @@ test("every scripts/test/*.test.ts runs in exactly one suite", () => {
     const in_ = suites.filter((s: { run: string }) => s.run.split(/\s+/).includes(`./test/${f}`)).map((s: { name: string }) => s.name);
     // A file split over several runners (TEST_SHARD=k/n in the run) is listed once per shard, k = 1..n.
     const shards = suites.filter((s: { name: string }) => in_.includes(s.name)).map((s: { run: string }) => /TEST_SHARD=(\d+)\/(\d+)/.exec(s.run));
-    if (in_.length > 1) {
+    if (in_.length > 1 || shards[0]) {
       assert.ok(shards.every((m: RegExpExecArray | null) => m && Number(m[2]) === in_.length), `${f} is in ${in_.length} suites (${in_.join(", ")}): list it in exactly one, or give each TEST_SHARD=k/${in_.length}`);
       assert.deepEqual(shards.map((m: RegExpExecArray | null) => Number(m![1])).sort(), in_.map((_: string, i: number) => i + 1), `${f}: the shards must be 1..${in_.length}`);
     }
