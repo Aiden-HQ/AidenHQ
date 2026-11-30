@@ -176,7 +176,7 @@ const modelPicker = (k) => {
   const info = (id) => rows.find((r) => r.id === id) ?? { id, name: mpName(id), provider: mpProvider(id) };
   let value = k.value ?? "", query = "", act = 0, items = [];
   const trigger = h("button", { type: "button", className: "mp-trigger" });
-  trigger.setAttribute("aria-haspopup", "listbox"); trigger.setAttribute("aria-expanded", "false"); trigger.setAttribute("aria-controls", `${uid}-list`);
+  trigger.dataset.f = k.label; trigger.setAttribute("aria-haspopup", "listbox"); trigger.setAttribute("aria-expanded", "false"); trigger.setAttribute("aria-controls", `${uid}-list`);
   const field = h("input", { type: "hidden", name: k.name ?? "" });
   const paint = () => {
     const cur = value ? info(value) : null, none = k.none ?? "Choose a model";
@@ -204,13 +204,15 @@ const modelPicker = (k) => {
     if (k.none && !q) items.push({ id: "", label: k.none, none: true });
     for (const g of groups) for (const r of g.rs) items.push({ ...r, group: g.title });
     if (k.custom && typed && !rows.some((r) => r.id === typed)) items.push({ id: typed, label: `Use "${typed}"`, custom: true });
-    act = q ? 0 : Math.max(0, items.findIndex((i) => i.id === value));
+    // The first match is active, unless what is typed is a listed model's id without its vendor ("gpt-6.2-sol" for "openai/gpt-6.2-sol"): then the typed id is.
+    const exact = items.findIndex((i) => i.custom && rows.some((r) => mpShort(r.id).split("/").pop() === typed));
+    act = q ? Math.max(0, exact) : Math.max(0, items.findIndex((i) => i.id === value));
     const kids = []; let last = null;
     items.forEach((it, i) => {
       if (it.group && it.group !== last) { kids.push(h("li", { className: "mp-head", role: "presentation", textContent: it.group })); last = it.group; }
       const on = !it.custom && it.id === value;
       const li = h("li", { className: "mp-opt", id: `${uid}-o${i}`, role: "option" }, h("span", { className: "mp-check" }, on ? h("span", { className: "mp-tick" }) : null),
-        ...(it.label ? [h("span", { className: it.none ? "mp-nm mp-none" : "mp-nm", textContent: it.label })]
+        ...(it.label ? [h("span", { className: it.none ? "mp-nm mp-none" : it.custom ? "mp-nm mp-use" : "mp-nm", textContent: it.label })]
           : [h("span", { className: "mp-nm", textContent: it.name }), it.id === k.suggested ? h("i", { className: "mp-sug", textContent: "Suggested" }) : null, h("span", { className: "mp-id", textContent: mpShort(it.id) }), it.meta ? h("span", { className: "mp-meta", textContent: it.meta }) : null]));
       li.setAttribute("aria-selected", String(on));
       li.addEventListener("pointermove", () => { if (act !== i) { act = i; mark(false); } });
@@ -237,7 +239,9 @@ const modelPicker = (k) => {
     mpOpen?.close(false); mpOpen = { close, has: (n) => panel.contains(n) || trigger.contains(n) }; query = ""; input.value = ""; build(); place();
     panel.showPopover(); trigger.setAttribute("aria-expanded", "true"); input.focus(); mark(true);
   };
-  const pick = (id) => { value = id; paint(); close(true); k.onChange?.(id); };
+  // A pick redraws the page, which may replace this trigger: the focus goes to its twin (same data-f).
+  const refocus = () => { if (!trigger.isConnected && document.activeElement === document.body) document.querySelector(`.mp-trigger[data-f="${CSS.escape(k.label)}"]`)?.focus(); };
+  const pick = (id) => { const same = id === value; value = id; paint(); close(true); if (same) return; k.onChange?.(id); refocus(); setTimeout(refocus, 0); };
   trigger.addEventListener("click", () => (isOpen() ? close(true) : open()));
   trigger.addEventListener("keydown", (e) => { if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (!isOpen()) open(); } });
   input.addEventListener("input", () => { query = input.value; build(); });
