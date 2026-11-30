@@ -39,30 +39,24 @@ export function productTarget(roles: readonly string[] | undefined, configured: 
  * goes nowhere else, and a mistyped repo is refused rather than forked.
  */
 /**
- * Whether text carries this fingerprint as the tool's own marker: a line that is exactly the fingerprint, or exactly
- * `Fingerprint: <fingerprint>` (the form `issueLink` writes), after trimming. Ordinary prose that mentions the slug never
- * counts, so a closing note naming it can't claim the key; and the exact line keeps `product-bug:telegram-typing` from
- * matching a `product-bug:telegram-typing-indicator` marker. Lines inside a fenced block don't count either: a report's
- * Evidence is fenced (reportBody), and a pasted log that quotes another defect's slug on its own line is not this issue's
- * marker, so it can't route a later report onto the wrong issue.
+ * Whether text carries this fingerprint as the tool's own marker: its last non-empty line, after trimming, is exactly the
+ * fingerprint or exactly `Fingerprint: <fingerprint>` (the form `issueLink` writes). Every marker the tool writes is appended
+ * last: `reportIssue`'s bare slug (a new issue, a dedupe comment and a `comments_on` comment), and `issueLink`'s
+ * `Fingerprint: <fingerprint>`. Matching only the last line is what makes a prose mention, or a pasted Evidence log quoting
+ * another defect's slug or a stray ```` ``` ```` marker, unable to claim the key; and the exact line keeps
+ * `product-bug:telegram-typing` from matching a `product-bug:telegram-typing-indicator` marker.
  */
 export function carriesFingerprint(text: unknown, fingerprint: string): boolean {
-  // A fence opens with a run of 3+ backticks and closes only with a run at least as long (CommonMark), which is why reportBody
-  // picks a run longer than any in the log: a log line that is just ``` stays inside the fence instead of closing it early.
-  let fence = 0;
-  return String(text ?? "")
-    .split("\n")
-    .some((line) => {
-      const run = line.trim().match(/^(`{3,})/)?.[1]!.length ?? 0;
-      if (run) {
-        if (!fence) fence = run;
-        else if (run >= fence) fence = 0;
-        return false;
-      }
-      if (fence) return false;
-      const t = line.trim();
-      return t === fingerprint || t === `Fingerprint: ${fingerprint}`;
-    });
+  const lines = String(text ?? "").split("\n");
+  let last = "";
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const t = lines[i]!.trim();
+    if (t) {
+      last = t;
+      break;
+    }
+  }
+  return last === fingerprint || last === `Fingerprint: ${fingerprint}`;
 }
 
 export function commentsOnTarget(owner: string, repo: string, raw: string): number {

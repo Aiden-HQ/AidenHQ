@@ -171,11 +171,14 @@ it("a comment's fingerprint matches whole, not as a prefix of a longer one", asy
   // The tool's own marker after a fenced block still counts.
   expect(carriesFingerprint(`report\n\n\`\`\`text\nboom\n\`\`\`\n\n${other}`, other)).toBe(true);
   expect(carriesFingerprint(`report\n\n\`\`\`text\nboom\n\`\`\`\n\nFingerprint: ${other}`, other)).toBe(true);
-  // The log itself may contain a line that is just ```: reportBody picks a longer fence, so it stays inside the block
-  // and the tool's marker after the closer still counts.
+  // The marker is only the last non-empty line: a slug earlier in the body never claims the key.
+  expect(carriesFingerprint(`${other}\n\nmore prose after it`, other)).toBe(false);
+  // A stray ``` inside the log, or an unclosed fence before the Evidence block, does not hide the real marker last.
   const longFence = "````";
   const logWithTicks = `report\n\n**Evidence**\n\n${longFence}text\n${other}\na log line\n\`\`\`\n${longFence}\n\n${other}`;
   expect(carriesFingerprint(logWithTicks, other)).toBe(true);
+  const unclosed = `report\n\n\`\`\`\ncode\n\n${longFence}text\nlog\n${longFence}\n\nFingerprint: ${other}`;
+  expect(carriesFingerprint(unclosed, other)).toBe(true);
 
   const { p, opened } = repo([{ number: 600, state: "open", comments: [{ id: 1, body: `longer report\n\nproduct-bug:telegram-typing-indicator` }] }]);
   const shorter = { fingerprint: "product-bug:telegram-typing", title: "typing", body: "typing shows early" };
