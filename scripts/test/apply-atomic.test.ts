@@ -142,7 +142,7 @@ const BINS = {
   // With ctrl/badrestore a module data restore (genRestore's container) fails.
   // `system df` reports one row (Images) whose size drops by ctrl/df-reclaim-bytes after each reclaim, so the before/after
   // read the reclaim records on the generation can be exercised; every other call is the no-op above.
-  docker: `#!/usr/bin/env bash\nprintf 'docker %s\\n' "$*" >> "$CALLS"\ncase "$*" in run*.restore-*) [ -f "$CTRL/badrestore" ] && exit 1 ;; esac\n[ "$1" = run ] && exec node "$(dirname "$0")/docker-run.mjs" "\${@:2}"\nif [ "$1" = system ] && [ "$2" = df ]; then\n  [ -f "$CTRL/df-fail" ] && exit 1\n  n=$(cat "$CTRL/df-reclaims" 2>/dev/null || echo 0)\n  step=$(cat "$CTRL/df-reclaim-bytes" 2>/dev/null || echo 0)\n  bytes=$(( 10000000000 - n * step ))\n  printf '{"Type":"Images","TotalCount":"3","Active":"1","Size":"%sGB","Reclaimable":"0B"}\\n' "$(awk -v b="$bytes" 'BEGIN{printf "%.1f", b / 1000000000}')"\n  if [ -f "$CTRL/df-count" ]; then echo $((n + 1)) > "$CTRL/df-reclaims"; else : > "$CTRL/df-count"; fi\n  exit 0\nfi\ncase "$*" in *"config -q"*) grep -q badcompose compose.modules.next.yaml && exit 1 ;; "compose build") [ -f "$CTRL/badbuild" ] && exit 1 ;; *"config --format json"*) printf '{"services":{"svc":{"image":"svc:local","build":{"context":"%s/svc","dockerfile":"Dockerfile"}}}}\\n' "$PWD" ;; esac\nexit 0\n`,
+  docker: `#!/usr/bin/env bash\nprintf 'docker %s\\n' "$*" >> "$CALLS"\ncase "$*" in run*.restore-*) [ -f "$CTRL/badrestore" ] && exit 1 ;; esac\n[ "$1" = run ] && exec node "$(dirname "$0")/docker-run.mjs" "\${@:2}"\nif [ "$1" = system ] && [ "$2" = df ]; then\n  [ -f "$CTRL/df-fail" ] && exit 1\n  # Every read of system df drops the reported size by ctrl/df-reclaim-bytes, so one reclaim's before/after (two reads) sees\n  # exactly one step gone. No step set (the default): every read equal, so a reclaim records 0.\n  n=$(cat "$CTRL/df-reclaims" 2>/dev/null || echo 0)\n  step=$(cat "$CTRL/df-reclaim-bytes" 2>/dev/null || echo 0)\n  echo $((n + 1)) > "$CTRL/df-reclaims"\n  bytes=$(( 10000000000 - n * step ))\n  printf '{"Type":"Images","TotalCount":"3","Active":"1","Size":"%sGB","Reclaimable":"0B"}\\n' "$(awk -v b="$bytes" 'BEGIN{printf "%.1f", b / 1000000000}')"\n  exit 0\nfi\ncase "$*" in *"config -q"*) grep -q badcompose compose.modules.next.yaml && exit 1 ;; "compose build") [ -f "$CTRL/badbuild" ] && exit 1 ;; *"config --format json"*) printf '{"services":{"svc":{"image":"svc:local","build":{"context":"%s/svc","dockerfile":"Dockerfile"}}}}\\n' "$PWD" ;; esac\nexit 0\n`,
   // docker run [--rm] [-i] [--network x] [-v host:ctr[:ro]]... [-e K=V]... image cmd...: cmd on the host, container paths mapped.
   "docker-run.mjs": `import { spawnSync } from "node:child_process";
 const a = process.argv.slice(2), vols = [], env = {};
@@ -337,6 +337,8 @@ test("a refused apply runs the reclaim (both builder prunes, the image prune and
   // The refusal ran the reclaim even though it never switched: the reclaim calls come after the refusal's reason in the log.
   assert.match(readFileSync(w.d("state/apply-2.log"), "utf8"), /reclaim: freed/);
   assert.equal(typeof g.reclaimed_bytes, "number", "the generation row carries a plain byte count");
+  // Exactly once: the reclaim is not also run at the end of a switch this apply never reached.
+  assert.equal((calls.match(/^docker builder prune -f --max-used-space \d+GB$/gm) ?? []).length, 1, "one reclaim per apply");
 });
 
 // The reclaimed_bytes field: docker system df is read before and after the reclaim, and the difference is what the

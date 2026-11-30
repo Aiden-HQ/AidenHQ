@@ -255,21 +255,23 @@ main() {
     # The instance's own images this generation runs, kept by the sweep with the last good generation's before it.
     keepLocalBuilds "$n"
     timeout -k 30s 5m bash ops/prune-computer-images.sh "$GEN_DIR/local-builds" || true
-    # End-of-apply reclaim, on this path too (switchOver no longer prunes on its own): the 48 h image retention and the
-    # bounded build-cache ceiling, then what it freed goes on the line. The generation is marked good first, so this one is
-    # the LKG the artifact retention's window is measured from.
+    # The one end-of-apply reclaim (switchOver does not prune on its own): the 48 h image retention and the bounded
+    # build-cache ceiling, then what it freed goes on the line. The generation is marked good first, so this one is the LKG
+    # the artifact retention's window is measured from.
     genMark "$n" good
     reclaimAfterApply "$n"
     genRecordReclaim "$n"
+    lap prune
     echo "apply timing: total $(apply_secs "$apply_t0")s"
     return 0
   else why="$HEALTH_WHY"; fi
   rm -f "$prev_config"
-  # 5. Auto-revert, once. The reclaim runs before the revert (the refused/failed generation's build cache and dangling
-  # layers go even though it never ran), and the revert's own child generation reclaims again on its way through switchOver.
+  # 5. Auto-revert, once. The reclaim runs before the revert (the failed generation's build cache and dangling layers go
+  # even though it never ran); the revert's own child generation reclaims once for its own line, in applyGeneration.
   genMark "$n" failed "$why" "$log"
   reclaimAfterApply "$n"
   genRecordReclaim "$n"
+  lap prune
   echo "generation $n failed: $why"
   echo "apply timing: total $(apply_secs "$apply_t0")s"
   revertTo "$n" "$why" "$log"
@@ -613,6 +615,10 @@ applyGeneration() {
   set -e
   apply_lap="$(apply_now)"
   [ ! -f config/module-data.json ] || genJs versions "$m" config/module-data.json || echo "generation $m: its data versions were not recorded (a rollback to it reads them as 0)"
+  # This re-apply's one reclaim (the normal apply's good/failed paths below own theirs): a re-applied or rollback generation
+  # reclaims once on its own line, then records what it freed, whatever the health verdict that follows.
+  reclaimAfterApply "$m"
+  genRecordReclaim "$m"
   local ok=0
   if [ "$rc" -ne 0 ]; then HEALTH_WHY="the switch failed (exit $rc)"; elif health "${AIDENHQ_HEALTH_BASELINE:-}" "$prev_config"; then ok=1; fi
   rm -f "$prev_config"
@@ -1288,11 +1294,6 @@ switchOver() {
   # start (ops/ci-runner-units.sh).
   ops/ci-runner-units.sh "${AIDENHQ_DATA_DIR:-$PWD/data}"
   lap units
-  # The reclaim every apply ends with (reclaimAfterApply below): the same steps the end of this switch ran before, now shared
-  # with the refused and failed/reverted paths, so a generation that never switched cannot leave cache, layers or logs behind.
-  # $n is the generation this switch is part of (a re-apply's own line in --generation mode); its own log is never pruned.
-  reclaimAfterApply "${n:-}"
-  lap prune
   echo "$product" > "$applied"
   echo "applied instance $(git -C "$inst" rev-parse --short HEAD) product $(git rev-parse --short HEAD)"
 }
