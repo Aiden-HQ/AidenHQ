@@ -60,11 +60,16 @@ async function host(t, { metered = false } = {}) {
   const staleStdinAlways = join(dir, "engines", "stale-stdin-always.mjs");
   writeFileSync(staleStdinAlways, `#!/usr/bin/env node\nconsole.error("codex_core::tools::router: error=write_stdin failed: Unknown process id 4242");\nprocess.exit(1);\n`);
   chmodSync(staleStdinAlways, 0o755);
+  // A resumed run that *read* one of these phrases (its JSON output quotes a file) and then failed for another reason: its own
+  // stdout is copied into the log, so the phrase there is text it read, not the engine refusing its session. It is a failure.
+  const staleEcho = join(dir, "engines", "stale-echo.mjs");
+  writeFileSync(staleEcho, `#!/usr/bin/env node\nimport { readFileSync } from "node:fs";\nimport { join } from "node:path";\nconst dir = process.argv[2];\nconst spec = JSON.parse(readFileSync(join(dir, "job.json"), "utf8"));\nif (spec.session) { console.log(JSON.stringify({ msg: "read stale-stdin.mjs: error=write_stdin failed: Unknown process id 4242" })); console.log(JSON.stringify({ msg: "read stale-record.mjs: failed to record rollout items: thread s-gone not found" })); console.error("Error: stream disconnected before completion: provider error"); process.exit(1); }\nconsole.log(JSON.stringify({ msg: "fresh" }));\n`);
+  chmodSync(staleEcho, 0o755);
   const engine = { module: "test", dir: join(dir, "engines"), bin, kind: "wait", box: true, state: "task" };
   const staleEngine = (kind, bin) => ({ module: "test", dir: join(dir, "engines"), bin, kind, box: true, state: "task" });
   // engine-claude's one-turn engine (no `gateway: true`: metered at admission), against the stand-in claude on PATH.
   const claude = { module: "engine-claude", tree: "product", dir: join(import.meta.dirname, "../../modules/engine-claude"), bin: join(import.meta.dirname, "../../modules/engine-claude/bin/engine"), kind: "claude", box: true, state: "task" };
-  const engines = { wait: engine, wait2: engine, code: { ...engine, kind: "code", tools: "code" }, stale: staleEngine("stale", stale), "stale-always": staleEngine("stale-always", staleAlways), "stale-record": staleEngine("stale-record", staleRecord), "stale-record-always": staleEngine("stale-record-always", staleRecordAlways), "stale-stdin": staleEngine("stale-stdin", staleStdin), "stale-stdin-always": staleEngine("stale-stdin-always", staleStdinAlways), ...(metered ? { claude } : {}) };
+  const engines = { wait: engine, wait2: engine, code: { ...engine, kind: "code", tools: "code" }, stale: staleEngine("stale", stale), "stale-always": staleEngine("stale-always", staleAlways), "stale-record": staleEngine("stale-record", staleRecord), "stale-record-always": staleEngine("stale-record-always", staleRecordAlways), "stale-stdin": staleEngine("stale-stdin", staleStdin), "stale-echo": staleEngine("stale-echo", staleEcho), "stale-stdin-always": staleEngine("stale-stdin-always", staleStdinAlways), ...(metered ? { claude } : {}) };
   writeFileSync(join(dir, "engines.json"), JSON.stringify(engines));
   const cfg = { workDir: join(dir, "work"), stateDir: join(dir, "state"), logsDir: join(dir, "state/logs"), secretsDir: join(dir, "secrets"), enginesFile: join(dir, "engines.json"), boxGatewayUrl: "http://10.231.2.1:8200", boxDir: join(dir, "boxes"), timeout_minutes: 2 };
   writeFileSync(join(dir, "config/handbooks/agent-1.md"), "# Acme crew handbook\n");
@@ -595,6 +600,26 @@ test("a fresh run that reports a rollout-recording or dead-shell error is not ru
     const outDir = JSON.parse(h.db.prepare("SELECT box FROM jobs WHERE id = ?").get(job.id).box).outDir;
     assert.equal(existsSync(join(outDir, "job-2")), false, `${engine}: a run that started fresh is never retried`);
   }
+});
+
+test("a resumed run that only read a stale-session phrase in its own output fails, rather than restarting", async (t) => {
+  const h = await host(t);
+  h.grants["agent-1"].engine = "stale-echo";
+  h.grants["agent-1"].engines = ["stale-echo"];
+  const first = await h.admit("task-1");
+  h.release();
+  await until("the first job's end", () => h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(first.id).state === "done");
+  h.db.prepare("UPDATE jobs SET session = 's-gone', offset = 900 WHERE id = ?").run(first.id);
+  const job = await h.admit("task-1", { full: "the whole conversation" });
+  await until("the job to end", () => ["done", "failed"].includes(h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id).state));
+  const v = h.db.prepare("SELECT state, exit, session, final FROM jobs WHERE id = ?").get(job.id);
+  assert.equal(v.state, "failed", "the run failed for its own reason");
+  assert.equal(v.exit, 1);
+  assert.equal(v.session, "s-gone", "the session it read about is kept: it is not cleared");
+  assert.match(v.final, /provider error/);
+  const outDir = JSON.parse(h.db.prepare("SELECT box FROM jobs WHERE id = ?").get(job.id).box).outDir;
+  assert.equal(existsSync(join(outDir, "job-2")), false, "the run's own output quoting the phrase is not a reason to run it again");
+  assert.equal(h.db.prepare("SELECT session FROM jobs WHERE id = ?").get(first.id).session, "s-gone", "the stored session is not cleared");
 });
 
 test("buildJob writes the job's connections, its models, and a standing box's own folders", async (t) => {
