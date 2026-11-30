@@ -351,7 +351,7 @@ export function createEvents(o: {
       const out: ReaderInfo[] = [];
       for (const r of declared()) {
         const cur = await row(r);
-        const seen = await store.call<number | undefined>("seen", { connection: r.sel.connection });
+        const seen = await store.call<number | undefined>("seen", { connections: r.grants.map((g) => g.connection) });
         const w = await store.call<{ n: number; oldest: number | null; scanned_to: number }>("waiting", pageArgs(r, cur.acked, undefined, WAITING_SCAN, 0, 0));
         out.push({
           reader: r.id, ...(r.module ? { module: r.module } : {}), ...(r.routine ? { routine: r.routine.key } : {}), connection: r.sel.connection, ...(seen ? { seen_at: iso(seen) } : {}),

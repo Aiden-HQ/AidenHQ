@@ -33,6 +33,8 @@ const db = new DatabaseSync(file);
 db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;
   CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, connection TEXT NOT NULL, resource TEXT NOT NULL, id TEXT NOT NULL, object TEXT NOT NULL, kind TEXT NOT NULL, author TEXT, bot INTEGER NOT NULL, held INTEGER NOT NULL, release TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE (connection, id, release));
   CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);
+  CREATE TABLE IF NOT EXISTS seen (connection TEXT PRIMARY KEY, at INTEGER NOT NULL);
+  INSERT OR IGNORE INTO seen SELECT connection, max(at) FROM events GROUP BY connection;
   CREATE TABLE IF NOT EXISTS readers (reader TEXT PRIMARY KEY, sel TEXT, acked INTEGER NOT NULL, at INTEGER NOT NULL, gap_at INTEGER, gap_why TEXT, skipped INTEGER NOT NULL DEFAULT 0);
   CREATE TABLE IF NOT EXISTS ranges (id TEXT PRIMARY KEY, reader TEXT NOT NULL, from_seq INTEGER NOT NULL, to_seq INTEGER NOT NULL, acked INTEGER NOT NULL, served INTEGER NOT NULL, task TEXT, tries INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, at INTEGER NOT NULL, why TEXT);
   CREATE UNIQUE INDEX IF NOT EXISTS ranges_live ON ranges (reader) WHERE state IN ('open', 'dispatching', 'fired');
@@ -52,12 +54,15 @@ const tx = <T>(f: () => T): T => {
 };
 
 const insert = db.prepare("INSERT INTO events (connection, resource, id, object, kind, author, bot, held, release, body, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+const touch = db.prepare("INSERT INTO seen (connection, at) VALUES (?, ?) ON CONFLICT (connection) DO UPDATE SET at = max(at, excluded.at)");
 const known = db.prepare("SELECT 1 FROM events WHERE connection = ? AND id = ? AND release = ?");
 // A duplicate is looked up first: a conflicting insert would still spend a seq.
 function append(rows: AppendRow[]): AppendResult[] {
   return tx(() => rows.map((r) => {
     if (known.get(r.connection, r.id, r.release)) return { duplicate: true as const };
-    return { seq: Number(insert.run(r.connection, r.resource, r.id, r.object, r.kind, r.author, r.bot ? 1 : 0, r.held ? 1 : 0, r.release, r.body, r.at).lastInsertRowid) };
+    const seq = Number(insert.run(r.connection, r.resource, r.id, r.object, r.kind, r.author, r.bot ? 1 : 0, r.held ? 1 : 0, r.release, r.body, r.at).lastInsertRowid);
+    touch.run(r.connection, r.at);
+    return { seq };
   }));
 }
 
@@ -129,8 +134,8 @@ const READER_FIELDS = ["sel", "acked", "at", "gap_at", "gap_why"], RANGE_FIELDS 
 const ops: Record<string, (a: any) => unknown> = {
   append: (a: { rows: AppendRow[] }) => append(a.rows),
   tail: () => ({ tail: tail(), pruned: pruned() }),
-  /** When the connection last delivered an event the log still holds (undefined: none, e.g. a source never linked). */
-  seen: (a: { connection: string }) => (db.prepare("SELECT at FROM events WHERE connection = ? ORDER BY seq DESC LIMIT 1").get(a.connection) as { at: number } | undefined)?.at,
+  /** When any of the connections last delivered an event, even one retention has since pruned (undefined: none ever, e.g. a source never linked). */
+  seen: (a: { connections: string[] }) => a.connections.length ? (db.prepare(`SELECT max(at) AS at FROM seen WHERE connection IN (${a.connections.map(() => "?").join(",")})`).get(...a.connections) as { at: number | null }).at ?? undefined : undefined,
   page,
   waiting,
   prune: () => prune(),
