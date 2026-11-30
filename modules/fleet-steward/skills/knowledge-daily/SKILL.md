@@ -13,5 +13,7 @@ weekly report under "Needs a tool". Without the notes tools, skip step 1.
    `meeting_note_correct` only when its own transcript or a second dated source settles it; record the rest for the weekly report.
 2. **People:** `src_meta.people_identities` with `status = 'proposed'`. Confirm (`person_identity_decide`, evidence as
    reason) when the same email is on every linked source user (display names often differ across tools, e.g. a GitHub login: not a
-   doubt). Doubtful (a shared or role mailbox, a second account, an email on two people) stays proposed with the reason; reject only on evidence (a bot, a shared mailbox).
+   doubt). The tool re-reads each source's current email and refuses a confirm when the source has changed it, or when the person
+   already has an approved account from that source (one account per source per person): reject the stale link, and leave the second
+   account proposed with the reason. Doubtful (a shared or role mailbox, a second account, an email on two people) stays proposed with the reason; reject only on evidence (a bot, a shared mailbox).
 3. Comment the findings on your run task; `task_finish` with counts.

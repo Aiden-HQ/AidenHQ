@@ -75,17 +75,33 @@ function write(d: WarehouseDeps, groups: Proposal[]) {
 /** Confirms or rejects one proposed link (and only a proposed one), recording who decided and why. The caller's role is checked in mcp.ts. */
 export async function decideIdentity(d: WarehouseDeps, by: string, a: { source: string; source_user_id: string; decision: "confirm" | "reject"; reason: string }) {
   const found = await d.pool.query(
-    "SELECT i.status, i.email, p.email AS person_email FROM src_meta.person_identity i JOIN src_meta.person p USING (person_id) WHERE i.source = $1 AND i.source_user_id = $2",
+    "SELECT i.status, i.email, i.person_id, p.email AS person_email FROM src_meta.person_identity i JOIN src_meta.person p USING (person_id) WHERE i.source = $1 AND i.source_user_id = $2",
     [a.source, a.source_user_id],
   );
   const row = found.rows[0];
   const status = row?.status;
   if (!status) throw new Error(`no identity link for ${a.source}/${a.source_user_id}`);
   if (status !== "proposed") throw new Error(`${a.source}/${a.source_user_id} is already ${status}; only a proposed link can be decided`);
-  // The gate is in code, not the agent's judgment: a confirm needs the link's email to be the person's email exactly.
+  // The gate is in code, not the agent's judgment. A confirm needs, at the moment of deciding: the link's email to equal
+  // the person's email; the source's user to still carry that email (a source can correct it after the proposal was
+  // written, and the stored copy would then be stale); and no other approved account from the same source on that
+  // person (one person, one account per source; a second account stays proposed).
   const same = (x: unknown) => String(x ?? "").trim().toLowerCase();
-  if (a.decision === "confirm" && (!same(row.email) || same(row.email) !== same(row.person_email)))
-    throw new Error(`${a.source}/${a.source_user_id}: its email doesn't match the person's email, so it can't be confirmed (reject it, or leave it proposed with the reason)`);
+  if (a.decision === "confirm") {
+    if (!same(row.email) || same(row.email) !== same(row.person_email))
+      throw new Error(`${a.source}/${a.source_user_id}: its email doesn't match the person's email, so it can't be confirmed (reject it, or leave it proposed with the reason)`);
+    const users = await d.pool.query(`SELECT email FROM src_${a.source}.users WHERE user_id = $1`, [a.source_user_id]);
+    const current = users.rows[0]?.email;
+    if (current === undefined) throw new Error(`${a.source}/${a.source_user_id}: no such user in src_${a.source}.users, so the link can't be confirmed`);
+    if (same(current) !== same(row.email))
+      throw new Error(`${a.source}/${a.source_user_id}: ${a.source} now shows email ${same(current) || "(none)"} for this user, not ${same(row.email)}; reject the stale link (or leave it proposed with the reason)`);
+    const other = await d.pool.query(
+      "SELECT source_user_id FROM src_meta.person_identity WHERE person_id = $1 AND source = $2 AND status = 'approved' AND source_user_id <> $3 LIMIT 1",
+      [row.person_id, a.source, a.source_user_id],
+    );
+    if (other.rows[0])
+      throw new Error(`${a.source}/${a.source_user_id}: this person already has ${a.source}/${other.rows[0].source_user_id} approved, so a second ${a.source} account can't be confirmed (leave it proposed with the reason)`);
+  }
   const next = a.decision === "confirm" ? "approved" : "rejected";
   await d.sql(
     `UPDATE src_meta.person_identity SET status = :'status', decided_at = now(), decided_by = :'by', decision_reason = :'reason'
