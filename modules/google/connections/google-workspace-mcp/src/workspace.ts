@@ -404,10 +404,12 @@ export class Workspace {
         body.end = when(e0, zone);
       }
     }
-    // A rule change on an existing series that carries only its zone (`{ recurrence, timezone }`): a PATCH with no start/end would
-    // leave the held start's dateTime in the calendar's default zone, so the zone is lost. Carry it on the held start and end,
-    // at the times Google already holds, without moving a time the caller didn't send.
-    if (e.timezone && !e.start && !e.end && held.recurrence?.length) {
+    // A zone with no start/end (`{ recurrence, timezone }`, or a series' zone change): a PATCH with no start/end would leave the
+    // held start's dateTime in the calendar's default zone, so the zone is lost. Carry it on the held start and end, at the times
+    // Google already holds, without moving a time the caller didn't send. An all-day event has no time for a zone: refuse rather
+    // than send an empty PATCH that changes nothing.
+    if (e.timezone && !e.start && !e.end && !body.start) {
+      if (!held.start?.dateTime) throw new Error("this is an all-day event: a timezone applies only to a timed one; pass start and end with their times");
       for (const side of ["start", "end"] as const) {
         const h = held[side];
         if (h?.dateTime) body[side] = when(h.dateTime, e.timezone);

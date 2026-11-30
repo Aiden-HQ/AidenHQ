@@ -175,6 +175,18 @@ describe("calendar writes: recurring series", () => {
     const patch = g.calls.find((c) => c.method === "PATCH")!;
     // The same instants, now labelled with the zone the rule is expanded from.
     expect(patch.body).toEqual({ recurrence: rule, start: { dateTime: "2026-12-01T06:00:00Z", timeZone: "Asia/Dubai" }, end: { dateTime: "2026-12-01T06:15:00Z", timeZone: "Asia/Dubai" } });
+
+    // The same rule for a timed single event (no rule on it): its zone is carried on its held times, so the PATCH is not empty.
+    const one = { id: "one", etag: '"o1"', summary: "Sync", start: { dateTime: "2026-12-01T06:00:00Z" }, end: { dateTime: "2026-12-01T06:30:00Z" } };
+    const single = google({ [`GET ${EV}/one`]: one, [`PATCH ${EV}/one`]: one });
+    await new MultiWorkspace(creds(), "primary", single.impl).updateEvent("one", { timezone: "Asia/Dubai" }, "none");
+    expect(single.calls.find((c) => c.method === "PATCH")!.body).toEqual({ start: { dateTime: "2026-12-01T06:00:00Z", timeZone: "Asia/Dubai" }, end: { dateTime: "2026-12-01T06:30:00Z", timeZone: "Asia/Dubai" } });
+
+    // An all-day event has no time for a zone: refused, before an empty PATCH could change nothing.
+    const allDay = { id: "day", etag: '"d1"', summary: "Trip", start: { date: "2026-12-01" }, end: { date: "2026-12-02" } };
+    const a = google({ [`GET ${EV}/day`]: allDay, [`PATCH ${EV}/day`]: allDay });
+    await expect(new MultiWorkspace(creds(), "primary", a.impl).updateEvent("day", { timezone: "Asia/Dubai" }, "none")).rejects.toThrow(/all-day event: a timezone applies only to a timed one/);
+    expect(a.calls.some((c) => c.method === "PATCH")).toBe(false);
   });
 
   it("clearing a series moves its master without checking the occurrences it no longer has", async () => {
