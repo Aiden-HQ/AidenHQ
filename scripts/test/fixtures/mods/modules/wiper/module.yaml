@@ -9,3 +9,6 @@ routines:
   sweep: { title: Sweep, agent: w, description: "Then close this task with one line." }
   hook: { title: Hook, agent: w, description: "Then close this task with one line.", webhook: true }
   hookfull: { title: Hook full, agent: w, description: "Then close this task with one line.", webhook: true }
+services:
+  run:
+    w-mcp: { image: "example.com/acme/x:1@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }

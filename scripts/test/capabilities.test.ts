@@ -102,3 +102,18 @@ test("a local module that requests a control-plane power fails compile with the 
 test("a module outside the product may not declare a role a product module declares", () => {
   assert.throws(() => compileTwin((d) => Object.assign(d, { roles: { declares: [{ id: "fx-role", description: "x" }] } })), /role fx-role is declared by the product's prodrole/);
 });
+
+test("a module's endpoints are its own services: never another module's, an address or localhost", () => {
+  const twin = (url: string, extra: object = {}) => (d: any) => Object.assign(d, {
+    isolation: "trusted", services: { run: { api: { image: DIGEST } } },
+    connections: { twin_c: { url, auth: "twin_service_key", tools: { read: ["get"], write: [] } } }, ...extra,
+  });
+  for (const ok of ["http://api:8080/mcp", "http://twin-api:8080/mcp"]) assert.ok(compileTwin(twin(ok), ["a"]), ok);
+  for (const bad of ["http://a-mcp:1/mcp", "http://127.0.0.1:3100/mcp", "http://localhost:3120/x", "https://api:8080/mcp"]) {
+    assert.throws(() => compileTwin(twin(bad), ["a"]), /connection twin_c: url must be one of twin's own services/, bad);
+  }
+  const jobcap = { jobcaps: [{ id: "twin-read", connection: "twin_c", tools: "read", read_url: "http://a-mcp:1/mcp", read_secret: "twin_mcp_token" }] };
+  assert.throws(() => compileTwin(twin("http://api:8080/mcp", jobcap), ["a"]), /jobcaps.twin-read.read_url must be one of twin's own services/);
+  // A service named like another module's: the kernel resolves the name by label, so it would take that module's traffic.
+  assert.throws(() => compileTwin((d) => Object.assign(d, { isolation: "trusted", services: { run: { "a-mcp": { image: DIGEST } } } }), ["a"]), /the service name a-mcp is already module a's/);
+});

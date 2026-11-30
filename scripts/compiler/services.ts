@@ -73,6 +73,18 @@ function interpolation(value: string, where: string, env?: { host: string[]; sec
   });
 }
 
+/**
+ * An endpoint a module declares (a connection's url, an executor, a hook's post, a sign-in's status): `http://<host>:<port>[/<path>]`
+ * whose host is one of the module's own services (services.run: its name or its `<module>-<name>` key, whatever its `when:`),
+ * or a root service its closed legacy list names. Never an IP, localhost or another module's service. Returns the URL.
+ */
+export function ownEndpoint(name: string, def: Dict, url: unknown, what: string, legacy: string[] = []): string {
+  const m = /^http:\/\/([a-z][a-z0-9-]*):(\d{1,5})(\/[\w/.-]*)?$/.exec(typeof url === "string" ? url : "");
+  const own = Object.keys(isMap(def.services) && isMap(def.services.run) ? def.services.run : {}).flatMap((svc) => [svc, svc.startsWith(`${name}-`) ? svc : `${name}-${svc}`]);
+  if (!m || m[1] === "localhost" || !(own.includes(m[1]!) || legacy.includes(m[1]!))) fail(`module ${name}: ${what} must be one of ${name}'s own services (http://<service>:<port>/<path>, a service in its services.run), got ${String(url).slice(0, 100)}`);
+  return url as string;
+}
+
 /** The module's own secrets: what it declares; a root secret only ever through its legacy list. */
 export function ownSecrets(def: Dict): string[] {
   const s = isMap(def.secrets) ? def.secrets : {};
