@@ -25,6 +25,8 @@ export async function fakeKernel(): Promise<{
   close: () => void;
   /** Drop the code exchange's socket (a transport failure, no HTTP), or answer it with a status (a kernel-side refusal). */
   refuseExchange: (on: boolean | number) => void;
+  /** Every connection is dropped at once (the kernel goes down in an apply), no HTTP: the restarting case for signed-in calls. */
+  down: (on: boolean) => void;
 }> {
   const codes = new Map<string, { account: FakeAccount; origin: string; state: string }>();
   const sessions = new Map<string, FakeAccount>();
@@ -36,7 +38,9 @@ export async function fakeKernel(): Promise<{
   const restarted: { services: string[] | null } = { services: null };
   const ops: Record<string, [number, unknown]> = {};
   let refuseExchange: boolean | number = false;
+  let down = false;
   const server: Server = createServer(async (req, res) => {
+    if (down) return void req.socket.destroy();
     let text = "";
     for await (const c of req) text += c;
     const body = text ? JSON.parse(text) : {};
@@ -133,5 +137,6 @@ export async function fakeKernel(): Promise<{
     restarted,
     close: () => server.close(),
     refuseExchange: (on) => void (refuseExchange = on),
+    down: (on) => void (down = on),
   };
 }

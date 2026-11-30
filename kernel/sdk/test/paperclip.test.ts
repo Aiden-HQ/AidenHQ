@@ -38,3 +38,24 @@ test("a GET rides out a Paperclip restart (503, then a refused connection) and a
   assert.equal(err.status, 503);
   assert.equal(calls, 1);
 });
+
+test("a retry's own timeout is bounded by what is left of the restart deadline, so a stall can't outlast it", async () => {
+  const real = AbortSignal.timeout;
+  const caps: number[] = [];
+  (AbortSignal as any).timeout = (ms: number) => (caps.push(ms), real.call(AbortSignal, ms));
+  let calls = 0;
+  const fetcher: any = async () => {
+    calls++;
+    if (calls === 1) return new Response('{"error":"restarting"}', { status: 503, headers: { "retry-after": "0" } });
+    return new Response('{"ok":true}');
+  };
+  try {
+    const c = paperclipClient({ url: "http://kernel:3130", token: "t", lane: "owner", fetcher, timeoutMs: 60_000 });
+    assert.deepEqual(await c.request("GET", "/api/agents"), { ok: true });
+  } finally {
+    (AbortSignal as any).timeout = real;
+  }
+  // The first attempt keeps the caller's 60 s; the retry is capped at the restart deadline, not given another 60 s.
+  assert.equal(caps[0], 60_000);
+  assert.ok(caps[1]! <= 20_000 && caps[1]! > 0, `retry cap ${caps[1]}`);
+});

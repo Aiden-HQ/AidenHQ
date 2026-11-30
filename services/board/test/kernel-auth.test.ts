@@ -120,6 +120,20 @@ describe("the board's sign-in through the kernel's handoff", () => {
     }
   });
 
+  it("a kernel restarting under a signed-in request answers 503 with one plain sentence, so the page retries it", async () => {
+    const token = kernel.session(ANN);
+    kernel.down(true);
+    try {
+      // Signed in and past the session check's few-second cache, then the kernel goes down mid-request (an apply).
+      const r = await get("/api/welcome", { cookie: `aidenhq-board=${token}` });
+      expect(r.status).toBe(503);
+      expect(r.json.error).toBe("AidenHQ is applying a change; give it a few seconds and try again.");
+      expect(r.json.error).not.toMatch(/fetch failed|\/v1\//);
+    } finally {
+      kernel.down(false);
+    }
+  });
+
   it("a code the kernel rejects still goes quietly back to the sign-in screen", async () => {
     const start = await get("/auth/start");
     const state = new URL(start.location).searchParams.get("state")!;

@@ -30,6 +30,29 @@ export class AccountError extends Error {
   }
 }
 
+type Cause = { code?: string; errors?: Cause[]; cause?: Cause };
+/** A connect failure on every address tried: the request never reached the kernel (Node's undici words it in `cause`). */
+const neverConnected = (c?: Cause): boolean => !!c && (c.errors?.length ? c.errors.every(neverConnected) : c.code === "ECONNREFUSED" || c.code === "ENOTFOUND" || c.code === "EAI_AGAIN" || c.code === "EHOSTUNREACH");
+const CONNECT_CODES = /^(ECONNREFUSED|ECONNRESET|EPIPE|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH)\b/;
+/** The kernel going down mid-request: a refused or dropped connection, never a timeout (that is its own answer). Node's undici
+ *  says "fetch failed" in the message and the code in `cause`; Bun puts the code at the start of the message. */
+const down = (e: unknown): boolean => e instanceof TypeError && (String((e as Error).message).startsWith("fetch failed") || CONNECT_CODES.test(String((e as Error).message)) || neverConnected((e as Cause).cause));
+/**
+ * The kernel went down while answering (an apply restarts it): a 503 "try again", so a page waits it out rather than reading it
+ * as a fault. Distinct from AccountError so sign-in's handoff still shows its "can't reach the kernel" page, not a refusal.
+ */
+export class KernelUnavailable extends AccountError {
+  constructor() {
+    super(503, "AidenHQ is applying a change; give it a few seconds and try again.");
+  }
+}
+/** A post to the kernel, its dropped connection read as the restart it is. */
+const answered = async <T>(r: Promise<T>): Promise<T> =>
+  r.catch((e: unknown) => {
+    if (down(e)) throw new KernelUnavailable();
+    throw e;
+  });
+
 const COOKIE = "aidenhq-board";
 const STATE = "aidenhq-board-state";
 const RETURN = "aidenhq-board-return";
@@ -103,7 +126,7 @@ export function createKernelAuth(o: KernelAuthOptions) {
       if (!token || !token.startsWith("ahqu_") || token.length > 200) return null;
       const hit = checked.get(token);
       if (hit && now() - hit.at < CHECK_MS) return hit.who;
-      const who = await post<{ account: AccountSession["account"]; session: AccountSession["session"] }>("/v1/auth/session", { token }).then(
+      const who = await answered(post<{ account: AccountSession["account"]; session: AccountSession["session"] }>("/v1/auth/session", { token })).then(
         (j) => ({ account: j.account, session: j.session, ready: true, token }),
         (e: AccountError) => { if (e.status === 401) return null; throw e; },
       );
@@ -146,6 +169,8 @@ export function createKernelAuth(o: KernelAuthOptions) {
               : "The AidenHQ kernel failed the sign-in exchange, so it didn't finish. Try again; if it keeps failing, check the kernel's log.";
           return refused(res, said, [clear]);
         }
+        // A kernel that just went down (an apply) is the unreachable page too, never a refusal.
+        if (e instanceof KernelUnavailable) return unreachable(res, [clear]);
         // A timeout is the kernel being slow, not the firewall dropping it; say which, so the operator checks the right thing.
         if ((e as Error)?.name === "TimeoutError") {
           o.log?.error({ err, kernel: o.kernel.url }, "sign-in: the kernel didn't answer the exchange in time");
@@ -169,7 +194,9 @@ export function createKernelAuth(o: KernelAuthOptions) {
     },
 
     /** An account admin call as the signed-in admin (the kernel checks the session again and acts as that admin). */
-    call: <T = unknown>(op: string, who: AccountSession, body: Record<string, unknown> = {}) => post<T>(`/v1/accounts/${op}`, { ...body, token: who.token }),
+    // The kernel restarts in every apply: a connection refused, or dropped mid-request, is "try again", not a board fault, so a
+    // page retries it as it retries the kernel's own 503. A timeout is its own answer and stays one.
+    call: <T = unknown>(op: string, who: AccountSession, body: Record<string, unknown> = {}) => answered(post<T>(`/v1/accounts/${op}`, { ...body, token: who.token })),
     /** Every account's id, name, email and whether it is the owner's (labels; no session needed). */
     names: () => post<{ accounts: { id: string; name: string; email: string; owner: boolean }[] }>("/v1/accounts/names", {}).then((j) => j.accounts),
     /** An MCP client's bearer, checked by the kernel for this resource: the account behind it, or null (expired, revoked, another audience, no longer a ready admin). */
