@@ -59,3 +59,34 @@ it("a kept Slack event is forwarded once, after owner routing, with its bot flag
     ["reaction_removed", "C1:1.7:reaction_removed:2.2", "https://slack.com/archives/C1/p17"],
   ]);
 });
+
+it("slack reconcile replays a gap pass from since with the run id", async () => {
+  const { reconcileSince } = await import("../src/sources.js");
+  const asked: Record<string, string>[] = [];
+  const messages: Record<string, { ts: string; user?: string; text: string; reply_count?: number; latest_reply?: string }[]> = {
+    C1: [{ ts: "300.1", user: "U2", text: "deploy is red", reply_count: 1, latest_reply: "300.5" }, { ts: "200.1", user: "U2", text: "before the gap" }],
+    D1: [{ ts: "310.1", user: "UOWNER", text: "pairing: 123456" }, { ts: "310.2", user: "UOWNER", text: "hi bot" }],
+  };
+  const api = async (method: string, p: Record<string, string>) => {
+    asked.push({ method, ...p });
+    if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", is_channel: true }, { id: "D1", is_im: true, user: "UBOT" }] };
+    if (method === "conversations.history") return { ok: true, messages: (messages[p.channel!] ?? []).filter((m) => Number(m.ts) > Number(p.oldest)) };
+    if (method === "conversations.replies") return { ok: true, messages: [{ ts: "300.1", user: "U2", text: "deploy is red" }, { ts: "300.5", user: "U3", thread_ts: "300.1", text: "looking" }] };
+    return { ok: true };
+  };
+  const forwarded: { id: string; replay?: string }[] = [];
+  const route = { receiver: { to: "*", entry: "slack:bot" }, bots: { UBOT: { to: "*", entry: "slack:bot" } }, peers: new Map<string, string>() };
+  const ws = { primary: "T1", bot: "T1", removed: [], workspaces: [{ team_id: "T1", domain: "acme" }] };
+  const r = await reconcileSince(() => api as never, ws, 250_000, "run-7", async (e) => void forwarded.push(e), { ownerId: "UOWNER", route });
+  // From `since` only: the old message, the pairing code and the DM addressed to our bot are not replayed; the thread reply is.
+  expect(forwarded).toEqual([
+    expect.objectContaining({ id: "C1:300.1", replay: "run-7" }),
+    expect.objectContaining({ id: "C1:300.5", replay: "run-7" }),
+  ]);
+  expect(r).toEqual({ posted: 2, complete: true });
+  expect(asked.find((a) => a.method === "conversations.history" && a.channel === "C1")?.oldest).toBe("250.000000");
+
+  // A workspace that cannot be read is a gap, not a failure of the others.
+  const broken = (async () => { throw new Error("slack users.conversations: ratelimited"); }) as never;
+  expect(await reconcileSince(() => broken, ws, 250_000, "run-8", async () => {}, { log: { warn() {} } })).toEqual({ posted: 0, complete: false });
+});
