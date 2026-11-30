@@ -5,11 +5,11 @@
     "": {
       "name": "dispatch-service",
       "dependencies": {
-        "@aidenhq/sdk": "/private/tmp/claude-501/-Users-mgupta-Development-Aiden/06da1fd6-dfc4-4a03-8b3a-6ea9c8e765f1/scratchpad/tarball/aidenhq-sdk-0.5.5.tgz",
+        "@aidenhq/sdk": "0.5.5",
       },
     },
   },
   "packages": {
-    "@aidenhq/sdk": ["@aidenhq/sdk@/private/tmp/claude-501/-Users-mgupta-Development-Aiden/06da1fd6-dfc4-4a03-8b3a-6ea9c8e765f1/scratchpad/tarball/aidenhq-sdk-0.5.5.tgz", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-GWJGz5aZQDkJnAqpPFt5ESszCb8Hzk19gbxqOo0huXCXNsij9wkuakD7oeoGPbjdrw1nLZ7XjmF8dExbzsXsIQ=="],
+    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.5", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-s1C1XAZTHQzjIZY8ul68V+vXgiCoYhkIdJuw5yGHcmu7ldOwpES+sAKeNqaVuOWAU7RSruDKNdmnK+qPFve6dQ=="],
   }
 }
