@@ -23,7 +23,7 @@ interface Review {
   needsHumanAttention?: { question?: string; files?: string[] }[];
 }
 interface Opts { mode?: string; from?: string; n?: string | number; tier?: string; why?: string; effort?: string; failure?: string; cause?: string; attempts?: string | number; lines?: string | number }
-interface Verdict { block: boolean; body: string; short?: boolean; partial?: boolean; quiet?: boolean }
+interface Verdict { block: boolean; body: string; short?: boolean; partial?: boolean; quiet?: boolean; reuse?: boolean }
 interface Comment { id: number; user?: { login?: string }; body?: string }
 
 // Everything posted goes through clip: the comment is public to the repo and GitHub masks secrets only in job logs, so
@@ -57,7 +57,7 @@ export function verdict(exitCode: number, stdout: string, sha = "", opts: Opts =
   const { mode, from, n, tier, why, effort } = opts;
   const at = sha ? ` on \`${sha.slice(0, 7)}\`` : "";
   const old = `\`${String(from).slice(0, 7)}\``;
-  if (mode === "reuse") return { block: false, quiet: true, body: `${MARKER}\n**Code review reused${at}** from ${old}: the PR's patch is the same as at that green review (a rebase), so it isn't reviewed again.` };
+  if (mode === "reuse") return { block: false, quiet: true, reuse: true, body: `${MARKER}\n**Code review reused${at}** from ${old}: the PR's patch is the same as at that green review (a rebase), so it isn't reviewed again.` };
   const v = judge(exitCode, stdout, sha, opts);
   const scope = v.short ? "" : mode === "delta" ? `_Reviewed only the changes since ${old}, this PR's last green review (delta ${n} of at most 3 before a full review)._`
     : mode === "full" ? "_Reviewed the whole PR._" : "";
@@ -118,7 +118,9 @@ function judge(exitCode: number, stdout: string, sha: string, { failure, cause, 
   return { block: blocking.length > 0, partial, body: parts.join("\n\n"), quiet };
 }
 
-async function upsertComment(body: string, { quiet }: { quiet?: boolean }) {
+/** Posts or updates the one findings comment. A reused verdict has nothing new to say (`reuse`: the patch is the same as at that green
+ * review), so the comment is left exactly as it was: the findings it published at that review, never replaced by the status-only line. */
+export async function upsertComment(body: string, { quiet, reuse }: { quiet?: boolean; reuse?: boolean }) {
   const { GITHUB_TOKEN: token, GITHUB_REPOSITORY: repo, PR_NUMBER: pr } = process.env;
   const api = process.env.GITHUB_API_URL || "https://api.github.com";
   const gh = async (method: string, path: string, payload?: unknown) => {
@@ -130,6 +132,7 @@ async function upsertComment(body: string, { quiet }: { quiet?: boolean }) {
     if (!r.ok) throw new Error(`GitHub ${method} ${path}: ${r.status} ${await r.text()}`);
     return r.json();
   };
+  if (reuse) return;
   let mine: Comment | undefined;
   for (let page = 1; !mine; page++) {
     const comments: Comment[] = await gh("GET", `/repos/${repo}/issues/${pr}/comments?per_page=100&page=${page}`);
@@ -137,7 +140,7 @@ async function upsertComment(body: string, { quiet }: { quiet?: boolean }) {
     if (comments.length < 100) break;
   }
   if (mine) await gh("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body });
-  else if (!quiet) await gh("POST", `/repos/${repo}/issues/${pr}/comments`, { body });
+  else await gh("POST", `/repos/${repo}/issues/${pr}/comments`, { body });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

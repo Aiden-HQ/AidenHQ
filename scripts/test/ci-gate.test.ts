@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { verdict } from "../../modules/ci/template/.github/codegenie-gate.ts";
+import { verdict, upsertComment } from "../../modules/ci/template/.github/codegenie-gate.ts";
 import { decide, STATE } from "../../modules/ci/template/.github/codegenie-prior.ts";
 import { changes, tierOf } from "../../modules/ci/template/.github/codegenie-tier.ts";
 
@@ -19,6 +19,52 @@ test("high or critical findings block; the rest are listed as not blocking", () 
   assert.equal(v.block, true);
   assert.match(v.body, /2 blocking findings on `abcdef1`/);
   assert.match(v.body, /\*\*Not blocking\*\*[\s\S]*Slow loop/);
+});
+
+test("a reuse verdict leaves the findings comment it published in place; a fresh review still updates it", async () => {
+  // The gate kept one comment with the PR's findings. A later push the workflow reuses (the patch is the same as at the green
+  // review) returns a status-only message: it must not replace that comment, or the published finding disappears.
+  const posted = `<!-- ci:code-review -->\n**Code review: no findings on \`abcdef1\`.**`;
+  const seen: { method: string; path: string; body?: unknown }[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    seen.push({ method: String(init?.method ?? "GET"), path: new URL(String(input)).pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
+    if (String(init?.method ?? "GET") === "GET") return json([{ id: 7, user: { login: "github-actions[bot]" }, body: posted }]);
+    return json({});
+  }) as typeof fetch;
+  Object.assign(process.env, { GITHUB_TOKEN: "t", GITHUB_REPOSITORY: "o/r", PR_NUMBER: "1" });
+  // What the gate does with a verdict: verdict() then upsertComment().
+  const run = async (stdout: string, env: Record<string, string> = {}) => {
+    seen.length = 0;
+    const v = verdict(0, stdout, "abcdef1234567890", { mode: env.REVIEW_MODE, from: env.REVIEW_FROM });
+    await upsertComment(v.body, v);
+    return seen;
+  };
+  try {
+    const reuse = await run("", { REVIEW_MODE: "reuse", REVIEW_FROM: "abcdef1234567890" });
+    assert.ok(!reuse.some((r) => r.method !== "GET"), "a reuse verdict writes nothing: the published finding stays");
+    // A fresh review with a finding still updates that comment in place (one comment per PR).
+    const fresh = await run(review([finding("medium", "Slow loop")]));
+    assert.deepEqual(fresh.filter((r) => r.method !== "GET").map((r) => [r.method, r.path]), [["PATCH", "/repos/o/r/issues/comments/7"]]);
+    assert.match(String(fresh.find((r) => r.method === "PATCH")!.body.body), /Slow loop/);
+    // A first review (no comment yet) posts one, but a reuse with nothing published yet writes nothing; and a review with no
+    // findings still replaces an older comment so a fixed finding disappears.
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      seen.push({ method: String(init?.method ?? "GET"), path: new URL(String(input)).pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      return new Response(JSON.stringify(String(init?.method ?? "GET") === "GET" ? [] : {}), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    assert.deepEqual((await run(review([finding("medium", "Slow loop")]))).filter((r) => r.method !== "GET").map((r) => [r.method, r.path]), [["POST", "/repos/o/r/issues/1/comments"]]);
+    assert.deepEqual((await run("", { REVIEW_MODE: "reuse", REVIEW_FROM: "abcdef1234567890" })).filter((r) => r.method !== "GET"), []);
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      seen.push({ method: String(init?.method ?? "GET"), path: new URL(String(input)).pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      const m = String(init?.method ?? "GET");
+      return new Response(JSON.stringify(m === "GET" ? [{ id: 7, user: { login: "github-actions[bot]" }, body: posted }] : {}), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const clean = await run(review([]));
+    assert.deepEqual(clean.filter((r) => r.method !== "GET").map((r) => [r.method, r.path]), [["PATCH", "/repos/o/r/issues/comments/7"]]);
+    assert.match(String(clean.find((r) => r.method === "PATCH")!.body.body), /no findings/);
+  } finally { globalThis.fetch = real; }
 });
 
 test("lockfile changes: a swapped source, a spoofed name or an unreadable format is summarised; a hoist is not; names are plain", async () => {
