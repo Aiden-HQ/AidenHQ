@@ -1,9 +1,8 @@
-// deepsec's records per repo, kept on this service's own storage (/data), never in the repo: they hold unfixed vulnerability
-// write-ups. Every deepsec check (a PR's or a repo review's) is handed the repo's records as an uploaded input and leaves the ones
-// it changed (recipe/deepsec.ts leave), which are laid over what is held here: a PR check that ran beside a repo review never
-// erases the review's progress. A tree run also names the records of files gone (with the fileHash it was handed), each dropped only
-// while it is still that record: a newer run's record of the same path stays. The box's file is data: only a gzipped
-// { records: { path: record }, removed: [[path, fileHash]] } whose paths are relative and whose records name their own path is taken.
+// deepsec's records per repo, kept on this service's own storage (/data), never in the repo: they hold unfixed vulnerability write-ups. Every deepsec
+// check (a PR's or a repo review's) is handed the repo's records as an uploaded input and leaves the ones it changed (recipe/deepsec.ts leave), laid over
+// what is held here, so a PR check beside a repo review never erases its progress. A tree run also names the records of files gone (with the fileHash it
+// was handed), each dropped only while it is still that record. The box's file is data: only a gzipped { records: { path: record }, removed: [[path, fileHash]] }
+// whose paths are relative and whose records name their own path is taken.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -12,7 +11,6 @@ import { gunzipSync, gzipSync } from "node:zlib";
 export const INPUT_MAX = 64 * 1024 * 1024;
 /** The most a records file unpacks to. */
 const UNPACKED_MAX = 512 << 20;
-/** A record's path as deepsec takes one (recipe/deepsec.ts recordPath). */
 const recordPath = (p: unknown): p is string => typeof p === "string" && p.length > 0 && p.length <= 1000 && !/[\\\0]/.test(p) && !p.startsWith("/") && p.split("/").every((x) => x && x !== "." && x !== "..");
 
 /** `held` (what the service holds, or none) with a run's left records laid over it: a new gzipped file. Throws on a file that isn't one. */
@@ -25,7 +23,6 @@ export function mergeRecords(held: Buffer | undefined, left: Buffer, tree: boole
   return gzipSync(JSON.stringify({ records }));
 }
 
-/** The records per repo under `dir` (one gzipped file each). */
 export function deepsecStore(dir: string) {
   const file = (repo: string) => join(dir, `${repo.toLowerCase().replace(/\//g, "__")}.json.gz`);
   return {

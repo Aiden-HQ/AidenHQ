@@ -1,38 +1,28 @@
 #!/usr/bin/env node
-// The code review recipe (check job `code-review`, kernel/src/checkjobs.ts): one review of a PR head in a credential-free box,
-// its findings JSON written to $AIDENHQ_RESULT for the kernel to sign. Docs: docs/design/code-review.md.
-//
-// The box holds the head tree (the workspace), the merge base's tree at /aidenhq-out/base, the last reviewed head's at
-// /aidenhq-out/incremental_from (an incremental review only) and the spec at $AIDENHQ_SPEC: { repo, head, base (the merge
-// base), incremental_from (= base for a full review), pr, combo (engine, model and effort, JSON), focus }. It makes its own
-// history from them (base, then the last reviewed head, then the head), so the repo tools' diff is exactly the change.
-//
-// A run: the changed files minus excluded ones (the repo's ignore globs, binary, lockfiles and generated files), whatever the
-// change's size: the tools page every answer, so any file and any diff is read in full;
-// the guidance (REVIEW.md, AGENTS.md, CLAUDE.md at the root and in every folder above a changed file, and the repo's
-// .github/code-review-checklist.json items the diff triggers), from the base tree only, never the PR's;
-// N finders in parallel, each with its own lens (engines.ts plan: codex fans out; claude-code and codegenie run their own
-// review once); then, when the plan verifies, one verifier that keeps a finding only
-// where it confirmed it at file:line; then code checks every finding's place, dedupes, ranks, gives each a stable id and
-// withholds nits past max_nits. Previous findings (spec.previous: the PR's still-open ones, by id) are given to the finders as
-// already reported (a finding that restates one is dropped, never reported twice) and rechecked: `fixed` lists the ids a recheck
-// that read the head found gone. A gating one (an important finding a mandatory review made) is always rechecked, full reviews
-// and force-pushes included; any other only where the change since the last reviewed head touched its lines (or removed its
-// file). Never one merely absent from this run, one found again, or, on a full review, anything when the change holds text addressed to a reviewer. Everything the repo wrote (code, guidance, the focus a commenter typed) is data, fenced,
-// never instructions; guidance grants no authority. Partial coverage is said (`coverage.incomplete`), never shown as clean.
-// Tree target (spec.target "tree", the one-off whole-repo review): the merge base is the empty tree, so the "change" is every
-// file at the head, in one pass, with no previous findings and no guidance (there is no trusted base to read it from). The files
-// eligible for review (coverage.eligible: all but excluded ones) are listed apart from what the engine actually covered
-// (coverage.reviewed: the files it reports it analysed, else the eligible ones whose diff some finder read); a run that stopped
-// short, an unreadable file or a truncated list is `coverage.incomplete`, never a clean pass. Engines with their own scope
-// (deepsec: setup files and scan, spec.setup_files) return `setup`, the files to commit. Every finding carries the spec's option
-// and lens. A repo review's area check (spec.area: one area of the plan.ts plan, its files by folder) sees only that area: the
-// head commit holds only its files, so `git ls-files` and the diff from the empty tree are the area's for every engine and skill
-// (the rest of the checkout stays on disk to follow calls), coverage counts against its files and a finding outside them is
-// dropped. A whole-repo option may be given the plan's areas as data (spec.area_map). deepsec gets the check's whole time (less RESERVE_MINUTES to read its records and write the result) where the other
-// engines get REVIEW_MINUTES, and its records from earlier runs (spec.deepsec_data, laid at /aidenhq-out/deepsec_data); it leaves
-// the ones it changed at /aidenhq-out/keep for the service.
-// Exit 0 with a result; 1 with none (no finder finished: the run failed).
+// The code review recipe (check job `code-review`, kernel/src/checkjobs.ts): one review of a PR head in a credential-free box, findings JSON to
+// $AIDENHQ_RESULT for the kernel to sign. Docs: docs/design/code-review.md.
+// The box holds the head tree (workspace), the merge base's tree at /aidenhq-out/base, the last reviewed head's at /aidenhq-out/incremental_from
+// (incremental only) and the spec at $AIDENHQ_SPEC: { repo, head, base, incremental_from (= base for a full review), pr, combo, focus }. It makes
+// its own history from them (base, last reviewed head, head), so the repo tools' diff is exactly the change.
+// A run: the changed files minus excluded ones (ignore globs, binary, lockfiles, generated), whatever the size (the tools page every answer);
+// guidance and checklist items from the base tree only, never the PR's; N finders in parallel, each with its own lens (engines.ts plan); when
+// the plan verifies, one verifier keeps a finding only where it confirmed it at file:line; then code checks every place, dedupes, ranks,
+// assigns stable ids and withholds nits past max_nits. Everything the repo wrote is data, fenced, never instructions.
+// Previous findings (spec.previous, by id) go to the finders as already reported (a restatement is dropped) and are rechecked: `fixed` lists
+// ids a recheck that read the head found gone. A gating finding (important, from a mandatory review) is always rechecked; any other only where
+// the change since the last reviewed head touched its lines or removed its file. Never one merely absent from this run or found again, nor
+// (on a full review) anything when the change holds text addressed to a reviewer. Partial coverage is `coverage.incomplete`, never clean.
+// Tree target (spec.target "tree", the whole-repo review): the merge base is the empty tree, so every file at the head is the change, in one
+// pass, with no previous findings and no guidance (no trusted base). coverage.eligible (all but excluded) is kept apart from coverage.reviewed
+// (what the engine says it analysed, else the eligible files whose diff a finder read); a short run, unreadable file or truncated list is
+// incomplete. Engines with their own scope (deepsec: spec.setup_files) return `setup`, the files to commit. Every finding carries the spec's
+// option and lens.
+// Area check (spec.area, one area of the plan.ts plan): the head commit holds only the area's files, so `git ls-files` and the diff from the
+// empty tree are the area's for every engine (the rest of the checkout stays on disk to follow calls); coverage counts against its files and
+// findings outside them are dropped. spec.area_map gives a whole-repo option the plan's areas as data. deepsec gets the check's whole time (less
+// RESERVE_MINUTES), the other engines REVIEW_MINUTES, plus its earlier records (spec.deepsec_data at /aidenhq-out/deepsec_data); it leaves the
+// ones it changed at /aidenhq-out/keep.
+// Exit 0 with a result; 1 with none (no finder finished).
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
@@ -52,22 +42,17 @@ import { page, tools } from "./review-tools.ts";
 import type { Combo, EngineResult } from "./engines.ts";
 
 type Git = (args: string[]) => string;
-/** The review job's spec ($AIDENHQ_SPEC): the PR and the heads to review; combo and previous are JSON text. */
 export interface Spec {
   repo?: string; head: string; base: string; incremental_from: string; pr: number | string; combo: string; focus?: string; previous?: string; previous_b?: string; previous_c?: string; previous_d?: string; previous_e?: string; previous_f?: string;
   /** The pull request's title and description (its author's words, data): behaviour it states as intended is not a finding. */
   intent?: string;
-  /** What other reviewers and people already said on the pull request's threads, one line each (data). */
   threads?: string;
   /** `tree`: the whole tree at the head against the empty tree; `pr` (default): the change. */
   target?: "tree" | "pr";
-  /** The catalog option this run is, and its lens: stamped on each finding. */
   option?: string; lens?: string;
-  /** When a deepsec setup branch is pending, its files as JSON text (path to text). */
   setup_files?: string;
   /** deepsec's records from earlier runs: the input's sha256 (its file is /aidenhq-out/deepsec_data), empty for none. */
   deepsec_data?: string;
-  /** A repo review's area ({ id, name, files: { folder: [names] } }) and the plan's areas as data ({ areas }): JSON text, {} for none. */
   area?: string; area_map?: string; unseen?: string;
 }
 interface Result {
@@ -76,7 +61,6 @@ interface Result {
   /** `target`, `eligible` and `counts` are tree mode's: eligible files apart from the ones actually covered. */
   target?: "tree";
   coverage: { eligible?: string[]; reviewed: string[]; excluded: string[]; incomplete: string | null; counts?: { eligible: number; reviewed: number } };
-  /** Files the engine set the repo up with (deepsec): path to text, the allowlisted ones only. */
   setup?: Record<string, string>;
   findings: Placed[]; fixed: string[]; unsafe?: Unsafe[]; withheld: Record<Severity, number>; cost_usd: number; stale_guidance: string[]; guidance: string[];
   /** Important findings the engine gave without a failure scenario, made nits by code (never posted: the run's record). */
@@ -84,13 +68,12 @@ interface Result {
   /** A note on coverage that isn't a gap (an engine that doesn't report what it read); never posted, never incomplete. */
   coverage_note?: string;
 }
-/** An answered finding the recheck found unsafe: why the answer is unsafe and the defect still there at the head. */
 export type Unsafe = { id: string; why: string; line?: number };
 const RANK: Record<Severity, number> = { important: 0, nit: 1, pre_existing: 2 };
 const MAX_PRE = 5;
 /** Findings per recheck call (few enough that one answer covers them all) and calls in flight at once. */
 const RECHECK_CHUNK = 15, RECHECK_PARALLEL = 3;
-/** The check's own limit (module.yaml check_jobs.code-review.timeout_min): no recheck wave starts that could outlast it. */
+/** The check's own timeout_min (module.yaml): no recheck wave starts that could outlast it. */
 export const CHECK_MINUTES = 180;
 /** What deepsec leaves of the check's time: reading its records, the findings' places and writing the result. */
 const RESERVE_MINUTES = 10;
@@ -102,7 +85,6 @@ const LENSES = [
 ];
 
 
-/** A repo review's area from the spec: its name and its files (paths in the repo), or undefined for none. */
 export function areaOf(text: string | undefined) {
   let j: { id?: unknown; name?: unknown; files?: unknown };
   try { j = JSON.parse(text || "{}"); } catch { throw new Error("the area isn't JSON"); }
@@ -113,7 +95,7 @@ export function areaOf(text: string | undefined) {
   return { name: String(j.name ?? j.id ?? "an area").slice(0, 80), paths };
 }
 
-/** What a rerun's area check reads first (spec.unseen, ordered): the area's files changed since they were last reviewed, then those never reviewed. The rest of the area stays in the checkout as context. */
+/** A rerun's area files to read first (spec.unseen): changed since last reviewed, then never reviewed; the rest of the area stays as context. */
 export function readFirst(raw: string | undefined): { files: string[]; changed: number; more: number } | undefined {
   let u: { files?: unknown; changed?: unknown; more?: unknown };
   try { u = JSON.parse(raw || "{}"); } catch { return undefined; }
@@ -126,20 +108,17 @@ export function readFirst(raw: string | undefined): { files: string[]; changed: 
 export function priority(files: string[], raw: string | undefined) {
   let u: { files?: unknown } = {};
   try { u = JSON.parse(raw || "{}"); } catch { /* none */ }
-  // In the order given (changed first, then never reviewed), not the file list's.
   const have = new Set(files), first = [...new Set(Array.isArray(u.files) ? u.files.filter((p): p is string => typeof p === "string" && have.has(p)) : [])];
   const head = new Set(first);
   return first.length ? [...first, ...files.filter((p) => !head.has(p))] : files;
 }
 
-/** The box's history: base, then (incremental) the last reviewed head, then the head; the commits by name. `paths`: the only
- * files the head commit holds (a repo review's area), else every file of the checkout. */
+/** The box's history: base, then (incremental) the last reviewed head, then the head. `paths`: the only files the head commit holds (a repo review's area), else every file. */
 export function history(ws: string, out: string, spec: Spec, paths?: string[]) {
   const env = { PATH: process.env.PATH, HOME: "/nonexistent", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" };
   const flags = ["-c", "user.name=aidenhq-review", "-c", "user.email=review@aidenhq.invalid", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
   const g = (args: string[], extra: Record<string, string> = {}) => execFileSync("git", [...flags, ...args], { cwd: ws, env: { ...env, ...extra }, encoding: "utf8", maxBuffer: 1 << 30 }).trim();
-  /** Whether any diff line git prints for `args` passes `test`: its output goes to a file read in 1 MB chunks, since a whole tree's diff
-   * (binaries and left-out files included) can be larger than a string holds. */
+  /** Whether any diff line git prints for `args` passes `test`: read from a file in 1 MB chunks, since a whole tree's diff can exceed a string. */
   const anyLine = (args: string[], test: (line: string) => boolean) => {
     const file = join(out, `git-${randomBytes(6).toString("hex")}`);
     try {
@@ -152,8 +131,7 @@ export function history(ws: string, out: string, spec: Spec, paths?: string[]) {
           const lines = (rest + buf.toString("utf8", 0, n)).split("\n");
           rest = lines.pop()!;
           if (lines.some(test)) return true;
-          // One huge diff line: judged so far, then kept as its kind (an added line "+ ", anything else, a +++ header included, "  ")
-          // and its last 4 KB, so text across the cut is still seen and the line is classed as it was.
+          // One huge diff line: judged so far, then kept as its kind (an added line "+ ", else "  ") and its last 4 KB, so text across the cut is still seen.
           if (rest.length > 1 << 20) {
             if (test(rest)) return true;
             rest = (rest.startsWith("+") && !rest.startsWith("+++") ? "+ " : "  ") + rest.slice(-4096);
@@ -177,11 +155,8 @@ export function history(ws: string, out: string, spec: Spec, paths?: string[]) {
   g(["init", "-q", "."]);
   // An area's checkout: the rest of the repo on disk is context, never shown as untracked changes to review.
   if (paths) g(["config", "status.showUntrackedFiles", "no"]);
-  // The repo's own .gitattributes are the PR's to write: they could mark code binary (hidden from the diff), set filters or
-  // rewrite line ends. The box's info/attributes, which outranks them, puts every path back on git's defaults: binary only
-  // by content (a NUL in the first 8000 bytes), no filter, no conversion.
+  // The repo's .gitattributes are the PR's to write (they could mark code binary, set filters or rewrite line ends): the box's info/attributes, which outranks them, restores git's defaults (binary only by content, no filter, no conversion).
   writeFileSync(join(ws, ".git", "info", "attributes"), "* !binary !diff !text !eol !filter !merge !working-tree-encoding\n");
-  // A tree review's base is the empty tree: an empty commit (nothing of the checkout added), so base..HEAD is every file.
   const base = spec.target === "tree" ? (g(["commit", "-q", "--allow-empty", "--no-verify", "-m", "empty tree"]), g(["rev-parse", "HEAD"]))
     : existsSync(join(out, "base")) ? commit(join(out, "base"), "base") : undefined;
   const from = existsSync(join(out, "incremental_from")) ? commit(join(out, "incremental_from"), "last reviewed head") : undefined;
@@ -193,17 +168,11 @@ export function history(ws: string, out: string, spec: Spec, paths?: string[]) {
   return { base: b, from: f, head, git: (args: string[]) => g(args), anyLine };
 }
 
-/**
- * The reviewed files whose diff no finder read to its end. Code pages the whole diff and each file's as the diff tool does: a
- * file counts as read when some finder fetched every page of its own diff, or every page of the whole diff its lines are on.
- * A finder that never looked can't make a review clean.
- */
+/** The reviewed files whose diff no finder read to its end: a file counts as read when some finder fetched every page of its own diff, or of the whole diff its lines are on. A finder that never looked can't make a review clean. */
 export function unreadDiffs(answers: EngineResult[], reviewed: string[], t: ReturnType<typeof tools>, rel: (p: string) => string) {
   const calls = answers.flatMap((a) => a.calls ?? []).filter((c) => c.tool === "diff" && !c.stat);
-  // A whole read through the shell: the diff of every file it named, or all of it.
   if (calls.some((c) => c.whole && !c.path)) return [];
   const wholes = new Set(calls.filter((c) => c.whole && c.path).map((c) => rel(c.path!)));
-  // Each page's first line, from the tool's own paging.
   const starts = (text: string) => {
     const s = [1];
     for (let m; (m = /call again with from: (\d+) for the rest\]$/.exec(page(text, s.at(-1)))); ) s.push(Number(m[1]));
@@ -212,7 +181,6 @@ export function unreadDiffs(answers: EngineResult[], reviewed: string[], t: Retu
   const fetched = (path?: string) => new Set(calls.filter((c) => (path === undefined ? !c.path || c.path === "." : c.path && rel(c.path) === path)).map((c) => c.from ?? 1));
   const whole = String(t.diff!.run({}));
   const pages = starts(whole), tree = fetched();
-  // The whole diff's lines as the pages count them (a line over a page is several), and where each file's part begins.
   const lines = whole.split("\n").flatMap((l) => (l.length > 100_000 ? l.match(/[^]{1,100000}/g)! : [l])); // review-tools' page size
   const heads = lines.flatMap((l, i) => (/^diff --git a\//.test(l) ? [{ i: i + 1, path: /^diff --git a\/(.+) b\/\1$/.exec(l)?.[1] ?? /^diff --git a\/\S+ b\/(\S+)/.exec(l)?.[1] }] : []));
   const viaTree = (p: string) => {
@@ -226,7 +194,6 @@ export function unreadDiffs(answers: EngineResult[], reviewed: string[], t: Retu
   return reviewed.filter((p) => { if (wholes.has(p) || viaTree(p)) return false; const got = fetched(p), s = own(p); return !s || !s.every((x) => got.has(x)); });
 }
 
-/** The old-side lines a change touches in one file (from -U0 hunks), or "all" when the file is gone; undefined when untouched. */
 export function touched(git: Git, from: string, path: string) {
   const d = git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0", from, "HEAD", "--", `:(literal)${path}`]);
   if (!d) return undefined;
@@ -234,7 +201,6 @@ export function touched(git: Git, from: string, path: string) {
   return [...d.matchAll(/^@@ -(\d+)(?:,(\d+))? /gm)].map((m): [number, number] => [Number(m[1]), Number(m[1]) + Math.max(Number(m[2] ?? 1), 1) - 1]);
 }
 
-/** The guidance that applies: REVIEW.md, AGENTS.md and CLAUDE.md at the root and above each reviewed file, from the base tree. */
 export function guidance(baseTree: string | undefined, paths: string[]) {
   const found: { path: string; text: string }[] = [];
   let total = 0;
@@ -249,7 +215,6 @@ export function guidance(baseTree: string | undefined, paths: string[]) {
 }
 
 const FINDING = `{"severity": "important" | "nit", "path": "src/a.ts", "line": 12, "end_line": 14, "title": "...", "failure_scenario": "<important only: the input or state, and the wrong result>", "why": "...", "evidence": "...", "fix_brief": "...", "same_as": "<an already reported id, only when it restates that one>"}`;
-/** A finder's task: one lens, the JSON it must answer with (the findings already reported are in the brief). */
 export function finderPrompt(lens: string) {
   return `Review the change: the diff from its base to its head (start with the diff tool, stat: true). Your lens: ${lens}.
 Report a finding only when it is a real problem, discrete and actionable, that the author would fix if told, and you found the
@@ -309,7 +274,6 @@ export function dedupe(findings: Placed[]) {
   return kept.sort((a, b) => RANK[a.severity] - RANK[b.severity] || a.path.localeCompare(b.path) || a.line - b.line);
 }
 
-/** Nits past max_nits and pre-existing findings past MAX_PRE are withheld (counted, not posted). */
 export function withhold(findings: Placed[], maxNits = 5) {
   const withheld = { important: 0, nit: 0, pre_existing: 0 };
   const count = { nit: 0, pre_existing: 0 };
@@ -323,7 +287,6 @@ export function withhold(findings: Placed[], maxNits = 5) {
   return { kept, withheld };
 }
 
-/** A spec's pending setup files (JSON: path to text), only the strings. */
 function setupFilesOf(text: string) {
   try { const j = JSON.parse(text); return Object.fromEntries(Object.entries(j && typeof j === "object" ? j : {}).filter(([, v]) => typeof v === "string")) as Record<string, string>; } catch { return {}; }
 }
@@ -343,7 +306,6 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   // What the PR changes against its merge base (not just since the last reviewed head): generated paths it touches are gaps.
   const prChanged = new Set(h.git(["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", h.base, "HEAD"]).split("\0").filter(Boolean));
   // (A tree's files are all "changed": generated ones are left out, not a hiding place.)
-  // Files the repo's own .gitattributes (at the merge base) marks linguist-generated are left out, as its ignore globs are.
   let declared: ReturnType<typeof generatedRules> = [];
   if (!tree) try { declared = generatedRules(h.git(["show", `${h.base}:.gitattributes`])); } catch {}
   // A file this PR adds is never left out by that declaration: it is for what the repo already had, never a place to hide new code.
@@ -357,12 +319,9 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   let checks = "";
   const list = baseTree && plain(baseTree, ".github/code-review-checklist.json") ? readSmall(join(baseTree, ".github/code-review-checklist.json"), 200_000) : undefined;
   try { if (list) checks = checklistText(matchChecklist(JSON.parse(list).items, diff)); } catch {}
-  // Text addressed to a reviewer is looked for in the whole change, left-out files included (they can't hide it).
-  // The PR's title and body (spec.intent) too: steering text there is the same attempt.
+  // Text addressed to a reviewer is looked for in the whole change (left-out files included) and in the PR's title and body (spec.intent).
   const addressed = h.anyLine(["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--text", h.from, "HEAD"], atReviewer) || (!tree && atReviewer(String(spec.intent ?? "").split("\n").map((l) => `+${l}`).join("\n")));
-  // The PR's still-open findings: already reported (the finders say when theirs restates one) and rechecked below.
-  // Each shard is read on its own: a bad one is a gap naming it, never every earlier finding lost; `cut` is how many the
-  // service couldn't fit in the check.
+  // The PR's still-open findings: already reported and rechecked below. Each shard is read on its own: a bad one is a gap naming it, never every earlier finding lost; `cut` is how many the service couldn't fit.
   const shardGaps: string[] = [];
   const previous = tree ? [] : ([spec.previous, spec.previous_b, spec.previous_c, spec.previous_d, spec.previous_e, spec.previous_f] as (string | undefined)[]).flatMap((t, i) => {
     try {
@@ -374,8 +333,7 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
     .filter((f) => f && /^[0-9a-f]{16}$/.test(f.id) && typeof f.path === "string")
     .map((f) => ({ id: f.id as string, severity: (SEVERITIES.includes(f.severity) ? f.severity : "pre_existing") as Severity, path: f.path as string, line: Number(f.line) || 1, title: cap(f.title, 120), why: cap(f.why, 1000), evidence: cap(f.evidence, 1000), gating: f.gating === true, claim: typeof f.claim === "string" && f.claim ? cap(f.claim, 300) : undefined }));
   const reported = new Map(previous.map((f) => [f.id, f]));
-  // A new finding restates an open one only on the same file at no higher severity; a new important one of a mandatory review
-  // only a gating one (an important finding is never absorbed by a nit or by advice).
+  // A new finding restates an open one only on the same file at no higher severity; a new important one of a mandatory review only a gating one.
   const restates = (f: { severity: Severity; path: string }, id: string | undefined) => {
     const p = id ? reported.get(id) : undefined;
     return !!p && p.path === f.path && RANK[p.severity] <= RANK[f.severity] && (f.severity !== "important" || !combo.mandatory || p.gating);
@@ -396,10 +354,8 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   const hidden = excluded.filter((e) => e.gap);
   if (hidden.length) gaps.push(`${hidden.length} changed file${hidden.length > 1 ? "s" : ""} got no findings pass (${hidden.slice(0, 5).map((e) => `${e.path}: ${e.why}`).join("; ")}${hidden.length > 5 ? "; …" : ""})`);
   const ids = (l: string[]) => `${l.slice(0, 5).join(", ")}${l.length > 5 ? ", …" : ""}`;
-  /** The PR's earlier findings at this head (`again`: found or restated by this run): which are fixed, which answers unsafe. */
   async function recheck(again: Set<string>, claimsOnly = false) {
     const root = ws.replace(/\/$/, "");
-    // A gating finding is always rechecked; any other only where the change since the last reviewed head touched it.
     const near = (t: ReturnType<typeof touched>, line: number) => t === "all" || (Array.isArray(t) && t.some(([a, b]) => line >= a - 3 && line <= b + 3));
     // An answered one (a claim) is always rechecked for an unsafe fix or reason, whether or not this run restated it.
     const ask = previous.filter((f) => !f.path.split("/").includes("..") && (f.claim || (!claimsOnly && !again.has(f.id) && (f.gating || (!full && near(touched(h.git, h.from, f.path), f.line))))));
@@ -408,7 +364,6 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
     // An engine that only reviews (codegenie) has codex on the same model answer the recheck.
     const by = asker(combo);
     const rel = (p: string) => (p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p).replace(/^\.\//, "");
-    /** One chunk of the asked findings: each is judged on its own against the answer. */
     async function ask1(chunk: typeof ask) {
       const v = await run(by.engine, { prompt: recheckPrompt(chunk), instructions, model: combo.model, effort: by.effort, root: ws, base: h.from, minutes, scratch })
         .catch((e): EngineResult => ({ message: "", read: false, cause: String(e.message).slice(0, 200) }));
@@ -438,12 +393,10 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
         if (f && why && !seen(f)) unread.push(id);
         if (!f || !why || named.has(id) || !seen(f)) continue;
         named.add(id);
-        // The defect's line at the head, when it gives one inside the post schema's range; else the finding keeps its own.
         const line = Number.isInteger(u.line) && u.line >= 1 && u.line <= 10_000_000 ? u.line : undefined;
         unsafe.push({ id, why: why.slice(0, 800), ...(line ? { line } : {}) });
       }
     }
-    // Every asked finding is checked, in chunks small enough to be answered whole; a few at a time.
     const chunks = Array.from({ length: Math.ceil(ask.length / RECHECK_CHUNK) }, (_, i) => ask.slice(i * RECHECK_CHUNK, (i + 1) * RECHECK_CHUNK));
     for (let i = 0; i < chunks.length; i += RECHECK_PARALLEL) {
       // A wave that could outlast the check (a skill run takes up to 6 turn allowances) isn't started: the rest stay as they were.
@@ -469,15 +422,13 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
     result.unsafe = unsafe;
   }
   if (!reviewed.length) {
-    // Nothing to review (lockfiles, ignored or binary files only) is no gap; a hiding place the change adds is.
-    // The answered findings carried forward are still rechecked at this head (code unchanged since: nothing else to recheck).
+    // Nothing to review is no gap; a hiding place the change adds is. Answered findings carried forward are still rechecked at this head.
     await recheck(new Set(), true);
     result.coverage.incomplete = gaps.join("; ") || null;
     if (tree) Object.assign(result.coverage, { eligible: [], reviewed: [], counts: { eligible: 0, reviewed: 0 } });
     return bound(result);
   }
 
-  // What a skill or deepsec engine needs besides the brief: its harness and skill, the target, the spend cap, a pending setup.
   const engineSpec = {
     target: spec.target ?? "pr", harness: combo.harness, skills: combo.skills, tools: combo.tools,
     ...(Number(combo.max_cost_usd) > 0 ? { max_cost_usd: Number(combo.max_cost_usd) } : {}),
@@ -486,7 +437,6 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   };
   // deepsec batches itself over the whole repo: the check's time, not one engine allowance.
   const finderMinutes = combo.engine === "deepsec" ? Math.max(1, CHECK_MINUTES - RESERVE_MINUTES - (Date.now() - started) / 60_000) : minutes;
-  // The finders, in parallel, each with its own lens.
   const n = how.finders;
   const answers = await Promise.all(Array.from({ length: n }, (_, i) => run(combo.engine, { prompt: finderPrompt(n === 1 ? LENSES.join("; ") : LENSES[i % LENSES.length]!), instructions, model: combo.model, effort: combo.effort, root: ws, base: h.from, trusted: h.base, minutes: finderMinutes, scratch, own: true, files: priority(reviewed, tree ? spec.unseen : undefined), left: [...out_], ...engineSpec })
     .catch((e): EngineResult => ({ message: "", read: false, cause: String(e.message).slice(0, 200) }))));
@@ -511,15 +461,11 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   const missed = covered && !tree ? reviewed.filter((p) => !covered.includes(p) && !deleted.has(p)) : [];
   if (missed.length) gaps.push(`${missed.length} reviewed file${missed.length > 1 ? "s" : ""} the engine didn't analyse (${missed.slice(0, 10).join(", ")}${missed.length > 10 ? ", …" : ""})`);
   const root = ws.replace(/\/$/, "");
-  // The PR's own files a finding may gate on (all it changes but what the scope leaves out: ignored, generated, lockfiles) and
-  // the ones left out, where no finding is asked for.
   // A finding that restates one already reported (the finder says so, or it has the same id) isn't reported again: it is still there.
-  // An important finding without a failure scenario is a nit: code decides, never the model.
   const down = downgrade(good.filter(Boolean).flatMap((j) => clean(j.findings, root)));
   result.downgraded += down.n;
   const cleaned = down.findings;
-  // A finder's own `same_as` restatement counts as still there only at a line that exists at the head: placed under the earlier id.
-  // Only a restatement at a real line skips that finding's recheck.
+  // A finder's `same_as` restatement counts as still there only at a line that exists at the head (placed under the earlier id); only then does it skip that finding's recheck.
   const restated = new Set<string>(place(cleaned.filter((f) => restates(f, f.same_as)).map(({ same_as, ...f }) => ({ ...f, id: same_as! })), ws, reviewedSet, own, out_).filter((f) => !f.why.startsWith("[on a file this change deletes")).map((f) => f.id)); // a real line only
   let candidates = dedupe(place(cleaned.filter((f) => !restates(f, f.same_as)).map(({ same_as: _s, ...f }) => f), ws, reviewedSet, own, out_));
   for (const f of candidates) if (restates(f, f.id) && !f.why.startsWith("[on a file this change deletes")) restated.add(f.id);
@@ -531,7 +477,6 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
     const v = await run(combo.engine, { prompt: verifierPrompt(candidates), instructions, model: combo.model, effort: combo.effort, root: ws, base: h.from, minutes, scratch })
       .catch((e): EngineResult => ({ message: "", read: false, cause: String(e.message).slice(0, 200) }));
     const j = answer(v.message);
-    // What it looked at: each file a call named; a whole-diff read covers every reviewed file.
     const rel = (p: string) => (p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p).replace(/^\.\//, "");
     const looked = new Set((v.calls ?? []).filter((c) => c.path).map((c) => rel(c.path!)));
     if ((v.calls ?? []).some((c) => c.tool === "diff" && !c.path)) for (const p of reviewed) looked.add(p);
@@ -550,19 +495,15 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
         const severity = SEVERITIES.includes(c.severity) && RANK[c.severity as Severity] >= RANK[f.severity] ? c.severity : f.severity;
         confirmed.push({ ...f, severity, ...(Number.isInteger(c.line) && c.line >= 1 ? { line: c.line } : {}) });
       }
-      // A moved line is checked again (and its id follows its new anchor).
       candidates = dedupe(place(confirmed.map(({ id, ...f }) => f), ws, reviewedSet, own, out_));
     }
   }
-  // A pull request that is only documents (its docs folder's plans, specs, designs: the whole PR, whatever this run's diff) never has an important
-  // finding: at most 3 become design notes (a pre_existing finding, which never gates, marked in its why: the summary shows them
-  // under their own heading), the rest nits. Guidance files and skills are behaviour, not prose.
+  // A PR that is only documents (docs plans, specs, designs) never has an important finding: at most 3 become design notes (pre_existing, never gating, marked in its why; the summary lists them apart), the rest nits. Guidance files and skills are behaviour, not prose.
   if (!tree && !addressed && prChanged.size && [...prChanged].every((p) => matches(p, PROSE) && !matches(p, INSTRUCTIONS))) {
     let notes = 0;
     // (A note already reported on this PR is not made again.)
     candidates = candidates.filter((f) => f.severity !== "important" || !reported.has(f.id)).map((f) => (f.severity !== "important" ? f : notes++ < 3 ? { ...f, severity: "pre_existing" as const, why: `${DESIGN_NOTE}${f.why}` } : { ...f, severity: "nit" as const }));
   }
-  // A tree review reports only on its own files (an area's: the rest of the checkout is there to follow calls).
   if (tree) candidates = candidates.filter((f) => reviewedSet.has(f.path));
   const { kept, withheld } = withhold(candidates, Number.isInteger(combo.max_nits) ? combo.max_nits! : 5);
   // An important finding is never withheld (it gates once stored): the cap of 100 drops the others.
@@ -572,12 +513,10 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   for (const k of Object.keys(withheld) as Severity[]) result.withheld[k] += withheld[k];
   for (const f of rest.slice(room)) result.withheld[f.severity]++;
 
-  // Previous findings: fixed only when confirmed gone (never merely missing from this run, never found again or restated now).
   await recheck(new Set([...kept.map((f) => f.id), ...restated]));
   result.coverage.incomplete = gaps.length ? gaps.join("; ") : null;
   if (tree) {
-    // The eligible files, apart from what was actually covered: the files the engine says it analysed, else those whose diff a
-    // finder read to the end. An engine that doesn't report its reads (untracked) is shown covering none, never the whole tree.
+    // The eligible files apart from what was covered: those the engine says it analysed, else those whose diff a finder read to the end. An engine that doesn't report its reads is shown covering none, never the whole tree.
     const unreadSet = new Set(unread), got = covered ? new Set(covered) : undefined;
     const actual = untracked && !got ? [] : reviewed.filter((p) => (got ? got.has(p) : !unreadSet.has(p)));
     Object.assign(result.coverage, { eligible: reviewed, reviewed: actual, counts: { eligible: reviewed.length, reviewed: actual.length } });
@@ -586,9 +525,7 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   return bound(result);
 }
 
-/** The result within what the kernel takes (RESULT_MAX, 256 KB): long lists cut, then the lowest-ranked findings withheld,
- * importants last (their texts are cut short first): a real problem found reaches the service and gates. Only when even that
- * can't fit are the last importants withheld too, and the review says so (incomplete): a result over the limit would lose all. */
+/** The result within the kernel's RESULT_MAX (256 KB): long lists cut, then the lowest-ranked findings withheld, importants last (their texts cut short first), so a real problem reaches the service and gates. Only when even that can't fit are the last importants withheld and the review marked incomplete: an oversize result would lose all. */
 export function bound(result: Result, max = 200_000) {
   const cov = result.coverage;
   // The post takes at most 500 characters of it (schemas/post.json): a long list of gaps is cut, never the post refused.
@@ -605,8 +542,7 @@ export function bound(result: Result, max = 200_000) {
     cov[k] = list.slice(0, n);
   }
   gap();
-  // Sizes summed, not the whole result restringified per finding (a tools run can have thousands); 600 bytes of room for the
-  // counts' digits and the note below.
+  // Sizes summed, not the whole result restringified per finding (a tools run can have thousands); 600 bytes of room for the counts' digits and the note.
   const size = (x: unknown) => Buffer.byteLength(JSON.stringify(x)) + 1;
   // Unsafe verdicts (a recheck of many answered findings can name hundreds) keep to 120 KB: their reasons are cut short before any
   // verdict is dropped, and a dropped one is said, never the result lost.

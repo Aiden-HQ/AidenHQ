@@ -1,11 +1,5 @@
-// Code review's posting (docs/design/code-review.md "Posting"), run for a kernel write record the AI reviewer approved: the
-// code-review module's executor calls `preview` (what the card shows) and `execute` (what is posted) through github-mcp's
-// /internal/review routes. Each write goes as the actor client.ts's actorFor picks for its op on the PR's base repo
-// (docs/design/github-identity.md): the instance's GitHub App where it is installed with the op's permissions, else the owner. Each text is signed with the AidenHQ footer. A review is only ever a COMMENT (no GitHub approval or change request: on
-// a gated repo the merge queue asks code review's verdict itself); the commit status `aidenhq/review` only mirrors that verdict.
-// A thread is Aiden's own when its first comment carries our finding marker and is by the owner or the App (its live login, read
-// from GitHub): model text can't
-// write a marker (review-render.ts escapes `<`). Every request goes through github.ts's `guard`.
+// Code review's posting (docs/design/code-review.md "Posting") for a write record the AI reviewer approved: the code-review executor calls `preview` (what the card shows) and `execute` (what is posted) through /internal/review routes. Each write goes as the actor client.ts's actorFor picks (docs/design/github-identity.md: the App where installed with the op's permissions, else the owner), signed with the AidenHQ footer. A review is only ever a COMMENT (on a gated repo the merge queue asks code review's verdict itself); the `aidenhq/review` commit status only mirrors that verdict.
+// A thread is Aiden's own when its first comment carries our finding marker and is by the owner or the App (live login): model text can't write a marker (review-render.ts escapes `<`). Every request goes through github.ts's `guard`.
 import type { z } from "zod";
 import { withFooter } from "@aidenhq/sdk/attribution";
 import type { GitHubAccess, Op } from "./client.js";
@@ -16,18 +10,15 @@ import {
   plain, renderReview, renderStatus, rightLines, type NoticeArgs, type Placed, type PostArgs, type ReplyArgs, type StatusArgs,
 } from "./review-render.js";
 
-/** The card's details are cut at this many characters by the kernel: a review that can't be shown whole is refused. */
+/** The kernel cuts the card's details at this many characters: a review that can't be shown whole is refused. */
 const CARD_MAX = 79_000;
 
-/** Who posts: the owner's login, or the App's bot (GitHub names it `<slug>[bot]` on REST and `<slug>` on GraphQL). */
+/** The owner's login or the App's bot (`<slug>[bot]` on REST, `<slug>` on GraphQL). */
 export type Who = { login: string; bot: boolean; identity: "owner" | "app" };
-/** One write attempt's client (bound to its actor) and who that is. */
 export type Writer = { gh: GitHub; who: Who };
-/** An author as GitHub names it: REST `user` (`type` User or Bot) or GraphQL `author` (`__typename`). */
 type Author = { login?: string; type?: string; __typename?: string } | null | undefined;
-/** Whether `a` is `who`: the same login and the same kind (a person can't pass for a bot of that name, or the reverse). */
+/** Same login and same kind: a person can't pass for a bot of that name, or the reverse. */
 const isWho = (who: Who, a: Author) => Boolean(a?.login) && norm(a!.login!) === norm(who.login) && ((a!.type ?? a!.__typename) === "Bot") === who.bot;
-/** The name the review's texts are signed with. */
 const AGENT = "Aiden";
 export interface Thread {
   id: string;
@@ -35,29 +26,21 @@ export interface Thread {
   outdated: boolean;
   path: string;
   line: number | null;
-  /** The finding id Aiden's marker names in the first comment, or null (a person's thread). */
   finding: string | null;
-  /** The first comment's id (what the code-review service records as its own thread). */
   comment: number;
-  /** The first comment carries a finding marker and is by the owner or AidenHQ's GitHub App: Aiden's own thread. */
+  /** First comment carries a finding marker and is by the owner or the App: Aiden's own thread. */
   ours: boolean;
   author: string;
-  /** The first comment's text, cut (data: a stranger's, or another reviewer's). */
+  /** Cut; untrusted (a stranger's or another reviewer's). */
   body: string;
-  /** The first comment's author is a bot (an App). */
   bot: boolean;
-  /** Whether the identity that read the threads may resolve this one. */
   can_resolve: boolean;
   url: string;
-  /** The run whose file comment this is (its run marker), or null. */
   run: string | null;
-  /** Replies, oldest first, as data (untrusted text). */
+  /** Oldest first; untrusted text. */
   replies: { id: number; author: string; body: string }[];
 }
-/**
- * What github_pr_threads returns: unresolved threads (all with `include_resolved`), each compact: where, who started it (and its opening text once it has replies), the last
- * comment, and the ids a reply or resolve names. Held to `budget` characters from `offset`; the rest is named, never cut.
- */
+/** github_pr_threads: unresolved threads (all with `include_resolved`), compact, held to `budget` characters from `offset`; the rest is named, never cut. */
 export function compactThreads(threads: Thread[], opts: { include_resolved?: boolean; offset?: number } = {}, budget = 8_000): Record<string, unknown> {
   const wanted = opts.include_resolved ? threads : threads.filter((t) => !t.resolved);
   const offset = opts.offset ?? 0;
@@ -81,25 +64,20 @@ export function compactThreads(threads: Thread[], opts: { include_resolved?: boo
     ...(left > 0 ? { more: `${left} more threads: call with offset: ${offset + shown.length}` } : {}),
   };
 }
-/** A review comment, with its 64-bit id in `fullDatabaseId` (a JSON string; `databaseId` is 32-bit and deprecated). */
+/** A review comment's 64-bit id is `fullDatabaseId` (a JSON string); `databaseId` is 32-bit and deprecated. */
 type RawComment = { fullDatabaseId?: string | null; url: string; body: string; author: { __typename: string; login: string } | null };
 type RawThread = { id: string; isResolved: boolean; isOutdated: boolean; viewerCanResolve: boolean; path: string; line: number | null; comments: { nodes: RawComment[] } };
 type GhPr = { state: string; merged?: boolean; draft?: boolean; head: { sha: string }; base: { sha: string } };
 type Kind = "post" | "notice" | "status" | "reply";
 
-/**
- * The AI reviewer's card for a post: the rendered review and every comment, at the largest text scale that fits CARD_MAX (every
- * finding and its thread stay; their texts shrink, at the least to titles). The post renders at the same scale, so what is posted
- * is what was approved.
- */
+/** The AI reviewer's card: the rendered review and every comment at the largest text scale that fits CARD_MAX (findings and threads stay, texts shrink to titles). The post renders at the same scale, so what is posted is what was approved. */
 function card(a: PostArgs): { details: string; comments: Placed[]; scale: number } {
   const r = a.review;
   let out = { details: "", comments: [] as Placed[], scale: 0 };
   for (const scale of SCALES) {
     const { summary, comments } = renderReview(r, a.run, { gated: a.gated, card: true, scale, tier: a.tier, tier_why: a.tier_why, first: a.first });
     const details = [
-      // The fixed command words are named, not shown (`card`): `aiden review` lines read like instructions to the reviewer, which
-      // then refused whole reviews as prompt injection (2 of 40 posts, 2026-11-21).
+      // Command words are named, not shown (`card`): `aiden review` lines read like instructions to the reviewer, which refused whole reviews as prompt injection.
       `Review summary (event COMMENT, at commit ${r.head}):`, "", summary, "",
       ...comments.flatMap((m) => [`--- inline comment on ${m.path}:${m.line} ---`, "", m.body, ""]),
       "(A comment whose line isn't on the diff goes on the nearest diff line of its file, or on the file, saying where it is.)",
@@ -126,7 +104,6 @@ const api = (r: Ref) => `/repos/${r.owner}/${r.repo}`;
 const sameWords = (a: string | undefined, b: string) => a !== undefined && a.replace(/<sub>[0-9a-f]{7,40}/, "<sub>") === b.replace(/<sub>[0-9a-f]{7,40}/, "<sub>");
 
 export class ReviewPoster {
-  /** Each pull request's acknowledgement writes, one after another. */
   private readonly ackTail = new Map<string, Promise<unknown>>();
   /** An acknowledgement the writer replaced (the owner's, before the App), by `<pr>:<old id>`: the new comment's id. */
   private readonly replaced = new Map<string, number>();
@@ -134,16 +111,13 @@ export class ReviewPoster {
     private readonly gh: GitHub,
     private readonly access: Pick<GitHubAccess, "identity" | "actorFor" | "connected">,
     private readonly onFailure?: (err: unknown) => void,
-    /** The instance's optional GitHub App (github-app.ts): who its bot is, for the threads it started. */
     private readonly app?: Pick<GitHubApp, "identity">,
   ) {}
 
-  /** The owner (a typed need when GitHub isn't connected). */
   private async owner(): Promise<Who> {
     return { login: (await this.access.identity()).login, bot: false, identity: "owner" };
   }
 
-  /** One write attempt on `repo` (the PR's base repo) for `op`: its actor (actorFor) bound to a client, and who that is. */
   private async attempt(repo: string, op: Op): Promise<Writer> {
     const actor = await this.access.actorFor({ repo }, op);
     const { login } = await actor.identity();
@@ -158,10 +132,7 @@ export class ReviewPoster {
     return [...(owner ? [owner] : []), ...(bot ? [{ login: norm(bot.login), bot: true, identity: "app" as const }] : [])];
   }
 
-  /**
-   * A pull request's review threads: ours (the first comment has a finding marker and is by the owner or the App) and anyone's,
-   * replies included. Read as the owner, or as `gh` (the writer: `can_resolve` is then its own).
-   */
+  /** A PR's review threads, ours (first comment has a finding marker, by the owner or App) and anyone's, replies included. Read as the owner, or as `gh` (the writer: `can_resolve` is then its own). */
   async threads(ref: Ref, gh: GitHub = this.gh): Promise<Thread[]> {
     const us = await this.ourIdentities();
     const out: Thread[] = [];
@@ -172,8 +143,7 @@ export class ReviewPoster {
       if (!t) throw new GitHubRefused(`couldn't read ${ref.owner}/${ref.repo}#${ref.number}'s review threads`);
       for (const n of t.nodes) {
         const [first, ...rest] = n.comments.nodes;
-        // A thread's first comment is what a reply names and what the service records as its own: without a usable id, skip it
-        // (and its replies, whose thread it can't identify) rather than fail the whole read.
+        // Without a usable first-comment id (what a reply names and the service records) skip the thread and its replies rather than fail the read.
         const comment = first ? reviewCommentId(first) : null;
         if (!first || comment === null) continue;
         const finding = FINDING_MARK.exec(first.body)?.[1] ?? null;
@@ -190,10 +160,7 @@ export class ReviewPoster {
     return out;
   }
 
-  /**
-   * Resolves the listed threads that are Aiden's own (`mine`: the service's record) and still open, as the writer; the others are
-   * reported, never touched. A thread the writer may not resolve (the App, on a thread the owner started) is skipped with that reason.
-   */
+  /** Resolves the listed threads that are Aiden's own (`mine`: the service's record) and still open, as the writer; others are reported, never touched; a thread the writer may not resolve (the App, on an owner-started one) is skipped with that reason. */
   async resolve(ref: Ref, wanted: { thread_ids?: string[]; finding_ids?: string[] }, mine: (t: Thread) => boolean, w: Writer): Promise<{ resolved: string[]; skipped: { thread: string; why: string }[] }> {
     const all = (await this.threads(ref, w.gh)).map((t) => ({ ...t, ours: mine(t) }));
     const open: string[] = [];
@@ -209,20 +176,16 @@ export class ReviewPoster {
       else if (!t.can_resolve) skipped.push({ thread: id, why: `GitHub doesn't let ${w.who.identity === "app" ? "AidenHQ's GitHub App" : "the owner"} resolve it` });
       else open.push(id);
     }
-    // One request for all of them; only the ones GitHub resolved are reported.
     const resolved = open.length ? await w.gh.resolveThreads(open.slice(0, RESOLVE_MAX)) : [];
     for (const id of open) if (!resolved.includes(id)) skipped.push({ thread: id, why: "GitHub didn't resolve it" });
     return { resolved, skipped };
   }
 
-  /** Where comments may land on the reviewed commit's diff (its merge base to it, whatever the PR's head is now): each changed
-   * file's right-side lines; a file with no patch (binary, too large) has none and takes a file comment. */
+  /** Right-side lines per changed file where comments may land on the reviewed commit's diff (merge base to it, whatever the PR's head is now); a file with no patch (binary, too large) has none and takes a file comment. */
   private async diffLines(ref: Ref, gh: GitHub, base: string, head: string, current: boolean): Promise<Map<string, Set<number>>> {
-    // The PR's own files (up to 3,000, paged) while it is still at the reviewed commit; after it moved, the compare of the reviewed
-    // commit (GitHub lists at most its first 300 files: a finding past them is listed in the summary, without a thread).
+    // The PR's own files (up to 3,000, paged) while it's still at the reviewed commit; after it moved, the compare of that commit (GitHub lists at most 300 files: findings past them go in the summary without a thread).
     const files: { filename: string; patch?: string }[] = [];
-    // The PR's files are read as the writer; the compare is a Contents read, which a review's writer needn't hold, so it goes as
-    // the client picks (the App where it may, else the owner).
+    // The PR's files are read as the writer; the compare is a Contents read a review's writer needn't hold, so it goes as the client picks (App where it may, else owner).
     if (current) {
       for (let page = 1; page <= 30; page++) {
         const fs = await gh.request<{ filename: string; patch?: string }[]>("GET", `${api(ref)}/pulls/${ref.number}/files`, { query: { per_page: 100, page } });
@@ -235,20 +198,14 @@ export class ReviewPoster {
 
   private async pull(ref: Ref, gh: GitHub = this.gh): Promise<GhPr> {
     const pr = await gh.request<GhPr>("GET", `${api(ref)}/pulls/${ref.number}`, {});
-    // A merged PR still takes its review (GitHub accepts one); a closed one doesn't.
+    // A merged PR still takes a review; a closed one doesn't.
     if (pr.state !== "open" && !pr.merged) throw new GitHubRefused(`${ref.owner}/${ref.repo}#${ref.number} isn't open or merged`);
     return pr;
   }
 
-  /**
-   * The acknowledgement comment: the one the code-review service recorded from an earlier outcome (`id`, its database), edited
-   * in place by its own author; with no id recorded (a create whose answer was lost) the pull request's comments are read for the
-   * one that is a notice of this writer's, so an uncertain create is reconciled with the comment it made instead of a second one
-   * being created; else (none yet, deleted, or the other identity's from before the App) a new one.
-   */
+  /** The acknowledgement comment: the one the service recorded (`id`), edited in place by its author; with no id (a create whose answer was lost) the PR's comments are searched for this writer's notice, so an uncertain create is reconciled rather than duplicated; else (none, deleted, or the other identity's) a new one. */
   private async ack(ref: Ref, text: string, w: Writer, recorded?: number): Promise<{ id: number; url: string; object: string }> {
-    // One at a time per pull request: two notices filed before the first new ack's id is recorded both carry the owner's old one,
-    // and the second must edit the comment the first made, not make another.
+    // One at a time per PR: two notices filed before the first new ack's id is recorded both carry the owner's old one, and the second must edit the first's comment.
     const k = objectRef(ref);
     const run = (this.ackTail.get(k) ?? Promise.resolve()).then(async () => {
       const id = recorded ? (this.replaced.get(`${k}:${recorded}`) ?? recorded) : undefined;
@@ -262,12 +219,9 @@ export class ReviewPoster {
 
   private async ackOnce(ref: Ref, text: string, w: Writer, id?: number): Promise<{ id: number; url: string; object: string }> {
     const signed = withFooter(text, AGENT);
-    // With no id recorded, the comment an uncertain create made is found by its notice header (see `ackComment`): one
-    // acknowledgement comment per pull request per writer, edited in place, never a second one.
     id ??= await this.ackComment(ref, w);
     if (id) {
-      // Read it first: a notice whose words are already there writes nothing, the head in its footer aside (a push that leaves the
-      // status as it was, e.g. past the push review cap, edits nothing).
+      // Read first: a notice whose words are already there writes nothing, the footer's head aside (a push leaving the status unchanged edits nothing).
       const have = await this.gh.request<{ html_url: string; body?: string; user?: Author }>("GET", `${api(ref)}/issues/comments/${id}`, {}).catch((e: Error) => { if (/\b404\b/.test(e.message)) return undefined; throw e; });
       if (have && isWho(w.who, have.user)) {
         const ok = sameWords(have.body, signed) ? have : await w.gh.request<{ html_url: string }>("PATCH", `${api(ref)}/issues/comments/${id}`, { body: { body: signed } }).catch((e: Error) => { if (/\b404\b/.test(e.message)) return undefined; throw e; });
@@ -278,11 +232,7 @@ export class ReviewPoster {
     return { id: made.id, url: made.html_url, object: `${objectRef(ref)}/comment/${made.id}` };
   }
 
-  /** The pull request's acknowledgement comment, for a notice whose comment id isn't known: a create whose answer was lost is
-   * found here rather than made again. Only a comment that *is* a notice counts — the generated header (`ACK_HEAD`: the marker
-   * and the bold status on its own first line, which `renderNotice` always writes) by this writer. The marker alone is not enough:
-   * a person using the same login can quote a notice's raw Markdown in an ordinary comment, and that comment must never be taken
-   * for one code review may edit. Undefined when there is none (or it can't be read). */
+  /** The PR's acknowledgement comment for a notice whose id isn't known (a lost create is found, not remade). Only a comment that is a notice counts: the generated `ACK_HEAD` (marker and bold status on its first line) by this writer; a person using the same login can quote a notice's Markdown in an ordinary comment, which must never be edited. Undefined when none or unreadable. */
   private async ackComment(ref: Ref, w: Writer): Promise<number | undefined> {
     let last: number | undefined;
     for (let page = 1; page <= 10; page++) {
@@ -351,7 +301,7 @@ export class ReviewPoster {
     };
   }
 
-  /** Posts what `preview` showed. Throws (a failed outcome) when the pull request is closed unmerged. */
+  /** Posts what `preview` showed; a PR closed unmerged is a failed outcome. */
   async execute(kind: Kind, args: unknown): Promise<{ ok: boolean; text: string; objects: string[] }> {
     if (kind === "status") return this.status(StatusArgsSchema.parse(args));
     if (kind === "reply") return this.reply(ReplyArgsSchema.parse(args));
@@ -376,7 +326,7 @@ export class ReviewPoster {
     return { ok: true, text: JSON.stringify({ identity: w.who.identity, login: w.who.login, ack: ack.url, ack_id: ack.id }), objects: [ack.object] };
   }
 
-  /** The commit status `aidenhq/review` on the head: code review's verdict mirrored (the service writes only on a change). */
+  /** Mirrors code review's verdict to the head's `aidenhq/review` status (the service writes only on a change). */
   private async status(a: StatusArgs): Promise<{ ok: boolean; text: string; objects: string[] }> {
     const ref = { ...split(a.repo), number: a.pr };
     const w = await this.attempt(a.repo, "status");
@@ -390,24 +340,14 @@ export class ReviewPoster {
     return { ok: true, text: JSON.stringify({ identity: w.who.identity, login: w.who.login, state: s.state }), objects: [] };
   }
 
-  /**
-   * The review of the commit it reviewed, even when the PR has moved on since (its comments then show as outdated where the
-   * lines changed). Every finding gets one thread: its lines, the nearest diff line of its file, or a file comment. Once posted,
-   * the summary is updated so each finding's row links to its thread. A retry finds what it posted by the run's and the
-   * findings' markers, so nothing is posted twice (markers only dedupe: the comment ids it reports, the service's record of its
-   * own threads, are only those GitHub answered this attempt with). Once the review exists, the rest is done as far as it goes:
-   * a file comment GitHub refuses leaves its finding in the summary, and the outcome still reports what was made. The
-   * acknowledgement is the service's notice, never this post.
-   */
+  /** The review of the commit it reviewed, even if the PR has moved on (comments then show outdated). Every finding gets one thread: its lines, the nearest diff line of its file, or a file comment; then the summary is updated so each row links its thread. A retry finds what it posted by the run's and findings' markers, so nothing is posted twice (markers only dedupe: the reported comment ids, the service's record of its own threads, are only those GitHub answered this attempt with). Once the review exists the rest is best-effort: a refused file comment leaves its finding in the summary and the outcome still reports what was made. The acknowledgement is the service's notice, never this post. */
   private async post(a: PostArgs): Promise<{ ok: boolean; text: string; objects: string[] }> {
     const r = a.review;
     const ref = { ...split(r.repo), number: r.pr };
     const w = await this.attempt(r.repo, "pr");
     const who = w.who;
     const pr = await this.pull(ref, w.gh);
-    // This run's review, looked up before anything else it needs: a create whose answer was lost (a timeout, a gateway that
-    // dropped the reply) may already have made it, and a retry that first read the threads and the diff could exhaust its attempts
-    // there and report "not posted" about a review readers can see. Its id settles that question straight away.
+    // Look up this run's review first: a create whose answer was lost may already exist, and a retry that first read threads and diff could exhaust its attempts there and report "not posted" for a visible review.
     let review: { id: number; html_url: string; body?: string } | undefined;
     for (let page = 1; page <= 10 && !review; page++) {
       const rs = await w.gh.request<{ id: number; html_url: string; body?: string; user?: Author }[]>("GET", `${api(ref)}/pulls/${ref.number}/reviews`, { query: { per_page: 100, page } });
@@ -417,8 +357,7 @@ export class ReviewPoster {
     }
     const problems: string[] = [];
     const tryTo = async <T>(what: string, f: () => Promise<T>) => f().catch((e: Error) => void (this.onFailure?.(e), problems.push(`${what}: ${String(e.message).slice(0, 150)}`)));
-    // A review that is already on the pull request makes what follows best-effort: its threads and diff are read for its remaining
-    // comments, and a read that fails leaves those in the summary instead of reporting the review as not posted.
+    // With a review already on the PR the rest is best-effort: a failed read of threads or diff leaves the remaining comments in the summary instead of reporting "not posted".
     let threads: Awaited<ReturnType<ReviewPoster["threads"]>> = [];
     if (review) threads = (await tryTo("reading the review's threads", () => this.threads(ref, w.gh))) ?? [];
     else threads = await this.threads(ref, w.gh);
@@ -433,9 +372,7 @@ export class ReviewPoster {
     const first = renderReview(r, a.run, { place, earlier, gated: a.gated, scale, tier: a.tier, tier_why: a.tier_why, first: a.first });
     const onLines = first.comments.filter((c) => !c.file);
     if (!review) {
-      // A create that failed may still have made the review (a timeout, a gateway that lost the reply): read the PR's reviews
-      // again before calling the post failed, so a review that is on the pull request is never reported as not posted and never
-      // posted twice. A read that fails too is left to the caller's retry, which finds the review by its run's marker.
+      // A failed create may still have made the review (timeout, lost reply): read the PR's reviews again before calling it failed, so it is neither reported not posted nor posted twice; a failing read is left to the caller's retry, which finds it by the run marker.
       review = await w.gh.request<{ id: number; html_url: string; body?: string }>("POST", `${api(ref)}/pulls/${ref.number}/reviews`, {
         body: { event: "COMMENT", commit_id: r.head, body: withFooter(first.summary, AGENT), ...(onLines.length ? { comments: onLines.map((c) => ({ path: c.path, line: c.line, side: "RIGHT", ...(c.start_line ? { start_line: c.start_line } : {}), body: c.body })) } : {}) },
       }).catch(async (e: Error) => {
@@ -448,17 +385,11 @@ export class ReviewPoster {
         throw e;
       });
     }
-    // The review is on the pull request from here on: a later step failing (reading its comments, its summary links, its
-    // threads) must not report the review as not posted, nor drop the comments it did make from AidenHQ's records. Each step is
-    // tried on its own and what it made is kept; the ones that didn't finish are named in the outcome.
+    // The review is on the PR from here on: a later failing step must not report it as not posted or drop the comments made. Each step is tried on its own, what it made is kept, unfinished ones are named in the outcome.
     const made: { id: number; url: string; finding?: string }[] = [];
-    // Its inline comments (each thread's first comment) by finding, for the links and AidenHQ's records. The review is on the
-    // pull request already: a read of its comments that fails is asked again here (the write is not repeated), because those ids
-    // are the only record of which threads are Aiden's own. A read that keeps failing falls back to the review's threads, which
-    // name the same comments by their run's marker: the ids are recorded either way, and no second review is ever made.
+    // Inline comments (each thread's first comment) by finding, for the links and records: a failing read is retried here (the write isn't repeated) because those ids are the only record of Aiden's own threads; if it keeps failing, fall back to the review's threads, which name the same comments by run marker.
     await tryTo("reading the review's comments", async () => {
-      // Every page read before a failure is kept (this attempt's, an earlier attempt's, or the fallback's): those ids are the
-      // only record of which threads are Aiden's own, and a page that did arrive must never be lost because a later one didn't.
+      // Every page read before a failure is kept: those ids are the only record of Aiden's own threads.
       const seen = new Map<number, { id: number; url: string; finding?: string }>();
       const keep = (c: { id: number; html_url?: string; url?: string; body?: string }, finding?: string | null) =>
         seen.set(c.id, { id: c.id, url: c.html_url ?? c.url ?? "", ...(finding ?? FINDING_MARK.exec(c.body ?? "")?.[1] ? { finding: finding ?? FINDING_MARK.exec(c.body ?? "")![1] } : {}) });
@@ -473,9 +404,7 @@ export class ReviewPoster {
           return;
         } catch (e) {
           if (attempt >= 3) {
-            // Its comments can't be listed by the review: its threads still name them (each first comment, its run's marker), so
-            // the ids are recovered from there, merged by id with every page that was read, rather than left for a caller's retry
-            // that would only find them the same way.
+            // The review can't list its comments: recover the ids from its threads (first comment, run marker), merged by id with every page read, rather than leave it to a retry that would find them the same way.
             const mine = (await this.threads(ref, w.gh).catch(() => [])).filter((t) => t.run === a.run && isWho(who, { login: t.author, type: t.bot ? "Bot" : "User" }));
             for (const t of mine) if (!seen.has(t.comment)) seen.set(t.comment, { id: t.comment, url: t.url, ...(t.finding ? { finding: t.finding } : {}) });
             if (!seen.size) throw e;
@@ -498,9 +427,7 @@ export class ReviewPoster {
     // The review's own body already says all there is when no finding got a thread link: the PUT is only for a body that changes.
     const linked = withFooter(renderReview(r, a.run, { place: placed, earlier, links, gated: a.gated, scale, tier: a.tier, tier_why: a.tier_why, first: a.first }).summary, AGENT);
     if (linked !== review.body) await tryTo("summary links", () => w.gh.request("PUT", `${api(ref)}/pulls/${ref.number}/reviews/${review!.id}`, { body: { body: linked } }));
-    // A missing finding isn't proof of a fix: the state service names the ids its recheck confirmed, and only the threads it
-    // recorded as its own posts (`own`, its database) for findings the review no longer reports are resolved, and only for the
-    // PR's current head (a review of an older one leaves them to the newer head's review).
+    // A missing finding isn't proof of a fix: only threads the state service recorded as its own posts (`own`) for findings the review no longer reports, and its recheck confirmed, are resolved, and only for the PR's current head (an older head's review leaves them to the newer review).
     const present = new Set(r.findings.map((f) => f.id));
     const done = pr.head.sha === r.head ? (await tryTo("resolving threads", () => this.resolve(ref, { finding_ids: a.resolve.filter((id) => !present.has(id)) }, (t) => own.has(t.comment), w))) ?? { resolved: [], skipped: [] } : { resolved: [], skipped: [] };
     return { ok: true, text: JSON.stringify({ identity: who.identity, login: who.login, review: review.html_url, comments: made.map((m) => m.id), inline: made.length, listed: first.listed.length + unthreaded.size, earlier: earlier.size, resolved: done.resolved.length, ...(done.skipped.length ? { unresolved: done.skipped.slice(0, 10) } : {}), ...(problems.length ? { problems: problems.slice(0, 5) } : {}) }), objects: made.map((m) => `${objectRef(ref)}/comment/${m.id}`) };

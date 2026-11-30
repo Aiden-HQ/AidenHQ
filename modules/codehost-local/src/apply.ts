@@ -1,12 +1,11 @@
-// The kernel's apply land on this server (kernel/src/apply.ts picks it for the org `local`): the instance repo is a bare repo on
-// this host, so the code host's two apply calls are plain git on it, with the codehost-github service's limits and rules.
-//   read(s)  what the kernel plans on: the files the commit changes against its merge base with main, the texts its rules read
-//            on both sides (each changed file and instance.yaml; absent where the file isn't) and the diff. From git only,
-//            never from the requester.
+// The kernel's apply land on this server (kernel/src/apply.ts picks it for the org `local`): the instance repo is a bare repo on this host, so the code host's
+// two apply calls are plain git on it, with the codehost-github service's limits and rules.
+//   read(s)  what the kernel plans on: the files the commit changes against its merge base with main, the texts its rules read on both sides (each changed
+//            file and instance.yaml; absent where the file isn't) and the diff. From git only, never from the requester.
 //   land(s)  the commit on main, as a compare-and-swap on main's ref (a commit main already has is a no-op), once.
-//   write(w) the owner's typed settings change (kernel/src/settings-change.ts) as a commit on main's head `base`, on `branch`:
-//            the texts the kernel computed, nothing else; it lands only through a kernel.apply, like any other.
-// The commit is in the bare repo (the release updater's branch), or comes in from the asking job's workspace (`ingest`, git.ts). Repo code never runs: every command carries SAFE_GIT_ARGS, literal pathspecs and no global config.
+//   write(w) the owner's typed settings change (kernel/src/settings-change.ts) as a commit on main's head `base`, on `branch`: the texts the kernel computed,
+//            nothing else; it lands only through a kernel.apply, like any other.
+// The commit is in the bare repo (the release updater's branch) or comes in from the asking job's workspace (`ingest`, git.ts).
 import { execFile, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +22,6 @@ const BRANCH = /^settings\/[a-z0-9][a-z0-9-]{0,80}$/;
 type Source = { repo: string; branch: string; sha: string; workspace?: string };
 type Pin = { repo: string; sha: string } | null;
 
-/** `bare`: the instance repo's bare git dir on this host; `instanceRepo`: its slug (local/<name>); `ingest`: a job's branch from its workspace. */
 export function localApply({ bare, instanceRepo, ingest }: { bare: string; instanceRepo: string; ingest?: (s: Source & { workspace: string }) => Promise<unknown> }) {
   const git = async (args: string[], maxBuffer = 64 * 1024 * 1024) => (await run("git", [...SAFE_GIT_ARGS, "--git-dir", bare, ...args], { env: ENV, maxBuffer })).stdout;
   const g = async (args: string[]) => (await git(args)).trim();
@@ -40,7 +38,6 @@ export function localApply({ bare, instanceRepo, ingest }: { bare: string; insta
     return { sha: s.sha, main, base };
   }
 
-  /** A file at a commit: undefined only when the path isn't there; anything but a small regular text file is refused. */
   async function fileAt(rev: string, p: string): Promise<string | undefined> {
     const entry = await g(["ls-tree", "-z", rev, "--", p]);
     if (!entry) return undefined;
@@ -82,7 +79,7 @@ export function localApply({ bare, instanceRepo, ingest }: { bare: string; insta
       if (c.base === c.sha) return { landed: c.main };
       if (c.base !== c.main) throw fail(409, "the instance's main moved on since this commit's base; merge main into it and ask for a new approval");
       if (JSON.stringify(s.official?.from ?? null) !== JSON.stringify(s.official?.to ?? null)) throw fail(422, "it moves the official modules' marketplace pin, which this server has no reviewer-eval gate for");
-      // The compare-and-swap: main moves to the commit only from the main read above.
+      // Compare-and-swap: main moves to the commit only from the main read above.
       await g(["update-ref", "-m", "aidenhq apply", "refs/heads/main", c.sha, c.main]);
       return { landed: c.sha };
     },

@@ -66,17 +66,13 @@ agents:
     reports_to: chief-of-staff
     skills: [ tasks.delegate-work ]
     department: security
-    # GLM: a lower refusal rate for offensive security work (owner, 2026-11-11). GLM Flash at high since 2026-11-13 (the
-    # owner's pick after a blind bake-off).
+    # GLM: a lower refusal rate for offensive security work.
     model: ~z-ai/glm-flash-latest
     reasoning_effort: high
     timeout_sec: 2400
-    # No computer in v1: it attacks through apps-mcp's existing paths (app_view, app_api), so it adds no new network
-    # exposure. A computer would need an explicit nft allowlist from the box to the apps (operator step). No source reads:
-    # github-mcp has no file tools and app repos are private; white-box review is App Auditor's.
+    # No computer: it attacks through apps-mcp's existing paths (app_view, app_api), adding no network exposure. No source reads: github-mcp has no file tools and app repos are private; white-box review is App Auditor's.
     connections:
-      # app_page_canary: one signed-in, page-level "Send feedback" submission as the test user (docs/design/access.md, Test-user
-      # sign-in), so an intake canary is observed through the page's own JS. Nothing else changes: it is a read of the app's page.
+      # app_page_canary: one signed-in, page-level "Send feedback" submission as the test user (docs/design/access.md, Test-user sign-in), so an intake canary is observed through the page's own JS; otherwise a read of the app's page.
       apps: [ app_list, app_status, app_view, app_page_canary, app_api, web_view, warehouse_query ]
       owner_channel: [ notify ]
       paperclip_tasks: [ task_current, task_get, task_comments, task_search, task_list, task_create, task_comment, task_block, task_cancel, task_finish, fleet_catalog ]

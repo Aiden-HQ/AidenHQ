@@ -1,14 +1,8 @@
-// Code review's gate on the merge queue (docs/design/code-review.md "Merge gate"): for a repo code review gates (settings
-// code_review: a mandatory combo, compiled into GITHUB_REVIEW_GATED), the queue asks the code-review service's verdict for the
-// PR head it is about to merge, with this module's own token (code review checks it with the kernel). Anything but pass waits,
-// code review unreachable (or answering 5xx) included, for as long as it lasts: no merge goes without its verdict. A repo not on
-// the list never calls it, so an install without code review merges as before.
+// Code review's gate on the merge queue (docs/design/code-review.md "Merge gate"): for a gated repo (code_review: a mandatory combo, compiled into GITHUB_REVIEW_GATED) the queue asks the code-review verdict for the head about to merge, with this module's own token. Anything but pass waits, an unreachable or 5xx code review included: no merge goes without its verdict. Ungated repos never call it.
 
 import { createHash } from "node:crypto";
 
-/** undefined: the repo isn't gated (the head may merge); pass: code review passed this head; wait: why not yet (code review's
- * reasons (and, apart, how they unblock), or that it can't be reached; `findings`: the reasons when the only thing left is open
- * important findings, none still running or queued: the author's to fix). */
+/** undefined: not gated (may merge); pass; wait: why not yet (or unreachable); `findings`: only open important findings remain, none running or queued: the author's to fix. */
 export type ReviewGate = (repo: string, number: number, head: string, live?: { base?: string; association?: string }) => Promise<undefined | { pass: true; /** the head's risk tier needs no review: it passed without one */ unreviewed?: true } | { wait: string; /** how each reason unblocks, for an agent or the merge card: ship never prints it */ unblock?: string; findings?: string; findingsKey?: string }>;
 
 export function createReviewGate(o: { gated: string[]; url: string; key: () => string; fetchFn?: typeof fetch }): ReviewGate {

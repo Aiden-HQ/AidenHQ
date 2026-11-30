@@ -1,6 +1,4 @@
-// GitHub as the owner, for what isn't github.ts's own: organization Projects (v2) boards (one fixed GraphQL query), the
-// src_github sync and product issues. Every call goes through the owner's client (client.ts),
-// so its rate limiter and typed needs apply; there is no other identity.
+// GitHub as the owner for what github.ts doesn't cover: org Projects (v2) boards (one fixed GraphQL query), the src_github sync and product issues. All calls go through the owner's client (client.ts) so its rate limiter and typed needs apply.
 import type { GitHubAccess } from "./client.js";
 import { withFooter } from "@aidenhq/sdk/attribution";
 import { scrubProblems, scrubText } from "./scrub.js";
@@ -8,7 +6,6 @@ import { scrubProblems, scrubText } from "./scrub.js";
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 /** A GraphQL error that refuses one item's content (an issue of an org the sign-in can't read); the client records that need. */
 export const isContentRefusal = (e: any): boolean => e?.type === "FORBIDDEN" && Array.isArray(e.path) && e.path.at(-1) === "content";
-/** The errors of a GraphQL answer that lose the read: all but a content refusal. */
 const fatalErrors = (errors: any): any[] => (Array.isArray(errors) ? errors : []).filter((e) => !isContentRefusal(e));
 
 const QUERY = `query($org:String!,$number:Int!,$first:Int!,$after:String){organization(login:$org){projectV2(number:$number){
@@ -25,23 +22,14 @@ const QUERY = `query($org:String!,$number:Int!,$first:Int!,$after:String){organi
       ... on ProjectV2ItemFieldNumberValue{number field{... on ProjectV2FieldCommon{name}}}}}}}}}}`;
 
 
-/**
- * Where product issues go: only the configured product repo (no tool input names a repo), and only for a caller holding the
- * product-issues role (the chief of staff, and the Maintainer), whatever its grant says.
- */
+/** Product issues go only to the configured product repo (no tool input names a repo), and only for a caller holding the product-issues role (chief of staff, Maintainer), whatever its grant says. */
 export function productTarget(roles: readonly string[] | undefined, configured: string): [string, string] {
   if (!roles?.includes("product-issues")) throw new Error("product issues need the product-issues role");
   return parseProductRepo(configured);
 }
 
-/**
- * The issue a `comments_on` input names: `#600` (the product repo) or `owner/name#600`, which must be the product repo: a report
- * goes nowhere else, and a mistyped repo is refused rather than forked.
- */
-/**
- * Whether text carries this fingerprint as a whole marker. The slug is `[a-z0-9-]`, so a bare `includes` would let
- * `product-bug:telegram-typing` match a `product-bug:telegram-typing-indicator` comment.
- */
+/** `#600` (product repo) or `owner/name#600`, which must be the product repo: a mistyped repo is refused, not forked. */
+/** The slug is `[a-z0-9-]`: a bare `includes` would match `product-bug:telegram-typing` against `…-indicator`. */
 export function carriesFingerprint(text: unknown, fingerprint: string): boolean {
   const escaped = fingerprint.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(?:^|[^A-Za-z0-9-])${escaped}(?![A-Za-z0-9-])`).test(String(text ?? ""));
@@ -54,7 +42,6 @@ export function commentsOnTarget(owner: string, repo: string, raw: string): numb
   return Number(m[2]);
 }
 
-/** The configured product repo (setting product_repo) as [owner, name]. */
 export function parseProductRepo(configured: string): [string, string] {
   const m = configured.trim().match(/^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})$/);
   if (!m) throw new Error("no product repo is configured (setting product_repo)");
@@ -63,22 +50,17 @@ export function parseProductRepo(configured: string): [string, string] {
 
 type Report = { fingerprint: string; title: string; body: string; evidence: { module: string; version: string; reproduction: string; log: string } };
 
-/** A report's body with its evidence (what both the filed issue and the owner's prefilled link carry). */
 function reportBody(a: Report): string {
   const e = a.evidence;
   const fence = "`".repeat(Math.max(3, ...[...e.log.matchAll(/`+/g)].map((m) => m[0].length + 1)));
   return `${a.body}\n\n**Module:** ${e.module}@${e.version}\n\n**Reproduction**\n\n${e.reproduction}\n\n**Evidence**\n\n${fence}text\n${e.log}\n${fence}`;
 }
 
-/** GitHub refuses a "new issue" URL much past 8 KB; this leaves headroom. */
+/** GitHub refuses a "new issue" URL much past 8 KB; leave headroom. */
 const MAX_LINK = 7000;
 const TRIM_NOTE = "\n\n[trimmed to fit a link]";
 
-/**
- * A report for an install where GitHub isn't connected: the owner's one-click "new issue" link on the product repo, title and body
- * prefilled. Owner data is rewritten out of it (scrub.ts scrubText) and the result checked again, as upstreamReport does, and
- * the body is cut (with a note) until the link fits GitHub's URL limit. Nothing is filed: the owner submits it.
- */
+/** For installs without GitHub connected: the owner's one-click "new issue" link on the product repo, prefilled. Scrubbed as upstreamReport does, body cut (with a note) to fit the URL limit; nothing is filed. */
 export function issueLink(repo: string, a: Report & { comments_on?: string }, terms: string[]): { url: string; trimmed: boolean } {
   // A link can only ever open a new issue: prefilling one for a comments_on report would fork the follow-up it names.
   if (a.comments_on) throw new Error("comments_on needs GitHub connected: a prefilled link can only open a new issue, never comment on an existing one; with GitHub connected, github_product_issue files it there");
@@ -98,10 +80,7 @@ export function issueLink(repo: string, a: Report & { comments_on?: string }, te
   return { url: link(cut(lo)), trimmed: true };
 }
 
-/**
- * A product-bug report ready to file upstream: the body with its evidence and where it came from as opaque ids (spec §6.9a,
- * scrub.ts originIds), the whole final text checked by the owner-data scrub. Throws with the matches; nothing is sent.
- */
+/** Body, evidence and opaque origin ids (spec §6.9a); the final text is scrubbed whole. Throws with the matches; nothing is sent. */
 export function upstreamReport(
   a: Report,
   origin: { instance: string; agent: string },
@@ -119,11 +98,7 @@ export class Projects {
   private accounts = new Map<string, { user: boolean; projects: boolean }>();
   constructor(private readonly access: Pick<GitHubAccess, "rest" | "graphql" | "actorFor">) {}
 
-  /**
-   * The repo's issues whose body or comments carry the fingerprint (GitHub search is fuzzy: each hit is checked, and one matched
-   * only through its comments is confirmed by reading them). A comments_on filing records its fingerprint in its comment, so a
-   * later report with that fingerprint lands here.
-   */
+  /** Issues whose body or comments carry the fingerprint (GitHub search is fuzzy: each hit is verified, comment-only hits by reading them). */
   private async byFingerprint(owner: string, repo: string, fingerprint: string, open: boolean) {
     const q = `repo:${owner}/${repo} is:issue${open ? " is:open" : ""} in:body,comments "${fingerprint}"`;
     const r = await this.access.rest("GET", `/search/issues?q=${encodeURIComponent(q)}&per_page=20`);
@@ -149,14 +124,7 @@ export class Projects {
     return out;
   }
 
-  /**
-   * A product-bug report as the owner, signed by the agent (the AidenHQ footer). With `commentsOn` (`#600` or
-   * `owner/name#600`, the product repo only) the body is a comment on that issue whatever its fingerprint, and the fingerprint
-   * ends that comment so a later report with it dedupes here. Otherwise deduped by its fingerprint: the issue that carries it
-   * (an open one first, else the latest closed one: a verification, or a recurrence after a fix) gets the body as a comment;
-   * only a fingerprint seen nowhere opens a new issue, the fingerprint on its last line. No label: the Maintainer triages it
-   * like any issue (an outside reporter may not be allowed to label).
-   */
+  /** A product-bug report as the owner, signed by the agent. `commentsOn` (product repo only) posts a comment on that issue whatever its fingerprint, ending it with the fingerprint so later reports dedupe here. Otherwise the issue carrying the fingerprint (open first, else latest closed: a verification or recurrence) gets a comment; only an unseen fingerprint opens an issue, fingerprint on its last line. No label: the Maintainer triages it (an outside reporter may not be allowed to label). */
   async reportIssue(owner: string, repo: string, input: { fingerprint: string; title: string; body: string; commentsOn?: string }, agent: string) {
     if (!NAME.test(owner) || !NAME.test(repo)) throw new Error("the repo isn't owner/repo");
     const signed = withFooter(input.body, agent);
@@ -182,7 +150,6 @@ export class Projects {
     return { deduplicated: Boolean(hit), number: hit?.number ?? (r.body.number as number), state: hit?.state ?? "open", url: r.body.html_url as string, ...(hit ? { comment: r.body.id as number } : {}) };
   }
 
-  /** Each fingerprint's issues with their state; a closed one names the commit that closed it (`fixed_in`), when a commit did. */
   async issueStatus(owner: string, repo: string, fingerprints: string[]) {
     if (!NAME.test(owner) || !NAME.test(repo)) throw new Error("the repo isn't owner/repo");
     const out = [];
@@ -199,7 +166,6 @@ export class Projects {
     return out;
   }
 
-  /** An org or user account, remembered: whether it is a user account, and whether it has Projects boards to read (an org). */
   async account(org: string): Promise<{ user: boolean; projects: boolean }> {
     if (!NAME.test(org)) throw new Error("invalid org");
     const hit = this.accounts.get(org.toLowerCase());
@@ -212,11 +178,7 @@ export class Projects {
     return out;
   }
 
-  /**
-   * A REST or GraphQL call for the src_github sync (src/sources.ts), as background work; throws on any failure.
-   * `deadline`: the latest this call may spend waiting out a rate limit before it refuses as a rate_limited need, which lets a
-   * time-bounded pass yield to the next one instead of sleeping to the hourly reset.
-   */
+  /** A REST or GraphQL call for the src_github sync, as background work; throws on any failure. `deadline`: the latest it may wait out a rate limit before refusing as a rate_limited need, so a time-bounded pass yields instead of sleeping to the hourly reset. */
   async request(org: string, method: string, path: string, body?: unknown, o: { deadline?: number } = {}): Promise<any> {
     if (!NAME.test(org)) throw new Error("invalid org");
     if (path === "/graphql") {
@@ -241,7 +203,6 @@ export class Projects {
       if (!p) throw new Error(`project ${a.number} not found in ${a.org} (or your account can't read it)`);
       return p;
     };
-    // GraphQL pages hold at most 100 items: fetch pages until `limit` items are in hand.
     const p = await gql(a.cursor ?? null);
     const nodes: any[] = [...p.items.nodes];
     let page = p;
@@ -266,7 +227,6 @@ export class Projects {
         assignees: c.assignees?.nodes.map((u: any) => u.login) ?? [], labels: c.labels?.nodes.map((l: any) => l.name) ?? [], fields: values,
       };
     });
-    // Filters what was fetched; follow `next_cursor` for the rest of the board.
     const q = a.query?.toLowerCase();
     if (q) items = items.filter((i: any) => `${i.title} ${Object.values(i.fields).map((v) => (typeof v === "object" ? JSON.stringify(v) : v)).join(" ")}`.toLowerCase().includes(q));
     return { project: { title: p.title, url: p.url, closed: p.closed, total_items: p.items.totalCount }, fields, items, next_cursor: page.items.pageInfo.hasNextPage ? page.items.pageInfo.endCursor : null };

@@ -1,11 +1,9 @@
-// The module's tools on its MCP connection: the Reviewer Manager's (role reviewer-manager), how it reads and
-// changes settings.code_review when the owner asks Aiden in words, plus a one-off review and the runs of a PR; and the Reviews
-// page's (a module view, docs/design/board-ui.md "Modules": code_review_overview, _run_detail, _report, _catalog, _available, _dismiss),
-// which the owner's own calls reach. As the owner (caller.kind), configure only proposes: the board files the change on his Save,
-// and a run or a repo review keeps full model choice. The config tool ("watch acme/payments, and add a Claude Code review when a PR opens"). A change
-// is one typed settings change the kernel writes to instance.yaml and files as a reviewed apply on the agent's own task
-// (POST /v1/settings/agent with the call's caller assertion: kernel/src/settings-change.ts asAgent), the same write the board's
-// Reviews page makes for the owner. The new value is checked whole here (config.ts) before it is filed: nothing half-valid lands.
+// The module's tools on its MCP connection: the Reviewer Manager's (role reviewer-manager: read and change settings.code_review when the owner asks Aiden in words,
+// start a one-off review, list a PR's runs) and the Reviews page's (a module view, docs/design/board-ui.md "Modules": code_review_overview, _run_detail, _report,
+// _catalog, _available, _dismiss), which the owner's own calls reach. As the owner (caller.kind), configure only proposes: the board files the change on his Save,
+// and a run or repo review keeps full model choice. A change is one typed settings change the kernel writes to instance.yaml and files as a reviewed apply on the
+// agent's own task (POST /v1/settings/agent with the call's caller assertion: kernel/src/settings-change.ts asAgent), the same write the Reviews page makes for
+// the owner. The new value is checked whole here (config.ts) before it is filed: nothing half-valid lands.
 import { combos, ENGINES, MOMENTS, PRESETS, readConfig, type Combo } from "./config.ts";
 import { CONDITIONS, DEFAULT_RULES, REPO_CLASSES, TIERS } from "./aidenhq-sdk/tiers.ts";
 
@@ -14,7 +12,6 @@ export interface Tool {
   name: string;
   description: string;
   inputSchema: object;
-  /** Roles of which the caller must hold one. */
   roles?: string[];
   run: (args: Dict, caller: { agent: string; roles: string[]; assertion?: string; task?: string; kind?: string }) => Promise<unknown>;
 }
@@ -22,17 +19,12 @@ export interface Tool {
 const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 
 export interface Change {
-  /** Repos to watch, or to change (their given fields replace those fields, by_tier per tier and field (null drops a tier's own
-   * fields); the rest keep their values or defaults). */
+  /** Repos to watch, or to change (given fields replace those fields; by_tier per tier and field, null drops a tier's own fields; the rest keep their values or defaults). */
   watch?: Dict[];
-  /** Repos to stop watching. */
   unwatch?: string[];
 }
 
-/**
- * The setting after a change, from the setting as it is (the raw value in instance.yaml, defaults not merged in). Throws with
- * the owner-readable reason when the result wouldn't validate.
- */
+/** The setting after a change, from the setting as it is (raw in instance.yaml, defaults not merged in). Throws the owner-readable reason when the result wouldn't validate. */
 export function applyChange(raw: Dict, ch: Change): { value: Dict; summary: string[] } {
   const value: Dict = { repos: [...((raw.repos as Dict[]) ?? [])] };
   let repos = value.repos as Dict[];
@@ -84,11 +76,6 @@ export function applyChange(raw: Dict, ch: Change): { value: Dict; summary: stri
   return { value, summary };
 }
 
-/**
- * The combos an agent may start a one-off with: an engine's offered model, or a combo a watched repo
- * already runs. Any other model is set in settings on
- * the board, whose one-off keeps full choice.
- */
 const watchedCombos = (repos: () => unknown) => ((repos() as { repos?: { tiers?: Record<string, { on_open?: unknown[]; on_push?: unknown[] }> }[] })?.repos ?? []).flatMap((r) => Object.values(r.tiers ?? {}).flatMap((t) => [...(t.on_open ?? []), ...(t.on_push ?? [])])) as Combo[];
 
 /** A repo review's model for an agent: one an engine offers or a watched repo's combos already run; any other is the owner's, from the board. */
@@ -151,12 +138,9 @@ const REPO_ENTRY = {
 };
 
 export function configTools(d: {
-  /** settings.code_review as instance.yaml holds it (the module's defaults not merged in). */
   raw: () => Dict;
-  /** The service's view: watched repos with today spend. */
   repos: () => unknown;
   needs: () => unknown[];
-  /** POST /v1/settings/agent as the calling job (its assertion goes along). */
   file: (changes: Dict[], assertion: string) => Promise<unknown>;
   /** The service's own one-off review of a PR and repo review, with the calling agent and its task (verified by the service) so a PR review's one summary reaches them; the owner's own call has none, so he hears it. */
   oneoff: (body: Dict, asker?: { requester: string; task?: string }) => Promise<unknown>;
@@ -168,11 +152,8 @@ export function configTools(d: {
   report: (batch: string) => string | undefined;
   catalog: (q: { repo: string; commit?: string }) => Promise<unknown>;
   available: (q: string) => Promise<unknown>;
-  /** The owner's dismissal of an open finding. */
   dismiss: (b: Dict) => unknown;
-  /** The engine's record of an agent's answer to a finding (no GitHub write). */
   resolve: (b: Dict) => unknown;
-  /** A PR's open gating findings with ids. */
   findings: (repo: string, number: number) => unknown;
   /** The active model provider (openrouter, chatgpt, claude): the reviews page's pickers rank a model it can run first. */
   provider: () => string;

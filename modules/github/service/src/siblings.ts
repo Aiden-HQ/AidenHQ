@@ -1,9 +1,4 @@
-// The task's other PRs already merged into a change's base, for the AI reviewer (reviewer@1 `siblings`, rendered by the kernel's
-// siblings.ts): the old runner's cardSiblingRows, read from what this module knows. Candidates are the PRs this code host opened
-// for the same task (pr-tasks.json, keyed by the task's identifier), less the change's own. A sibling counts only as GitHub's own
-// merge (`merged`, a merge commit) into exactly this base, with that commit on the base in the cache clone; its files and what the
-// base changed again since are read there by git. Anything unread stays undefined, so it renders "not read", never "unchanged".
-// It never fails the plan: a read that fails or runs past the deadline leaves that sibling (or the rest) out.
+// The task's other PRs already merged into a change's base, for the AI reviewer (reviewer@1 `siblings`, rendered by the kernel's siblings.ts). Candidates: the PRs this code host opened for the same task (pr-tasks.json), less the change's own. A sibling counts only as GitHub's own merge commit into exactly this base, present on the base in the cache clone; its files and later base changes are read there by git. Unread stays undefined ("not read", never "unchanged"); a failed or too-slow read leaves that sibling out, never failing the plan.
 
 /** The most candidates read for one change, and how long all the reads may take. */
 export const MAX_CANDIDATES = 10;
@@ -22,10 +17,7 @@ export function candidatesOf(prTasks: Record<string, { task?: string } | undefin
   return out.slice(-MAX_CANDIDATES);
 }
 
-/**
- * The siblings merged into each base: `bases` [{repo, base, dir, tip}] (a cache clone holding the base at `tip`), `pr(repo, n)`
- * GitHub's REST read of a PR, `git(dir, args)`. Rows: {repo, number, base, mergeCommit, files?, changed?}.
- */
+/** Siblings merged into each base: `bases` [{repo, base, dir, tip}] (a cache clone holding the base at `tip`), `pr(repo, n)` GitHub's PR read, `git(dir, args)`. */
 export async function readSiblings({ candidates, bases, pr, git, deadline = Date.now() + DEADLINE_MS }: {
   candidates: { repo: string; number: number }[];
   bases: { repo: string; base?: string; dir: string; tip?: string }[];
@@ -41,7 +33,6 @@ export async function readSiblings({ candidates, bases, pr, git, deadline = Date
     const p = await pr(c.repo, c.number).catch(() => undefined);
     const sha = typeof p?.merge_commit_sha === "string" ? p.merge_commit_sha : "";
     if (p?.merged !== true || !/^[0-9a-f]{40}$/.test(sha) || p.base?.ref !== b.base) continue;
-    // On this base: GitHub's merge commit is an ancestor of the base the change targets.
     if (!(await git(b.dir, ["merge-base", "--is-ancestor", sha, b.tip!]).then(() => true, () => false))) continue;
     const names = (from: string, to: string) => git(b.dir, ["diff", "--no-renames", "--name-only", from, to]).then((t: string) => t.split("\n").filter(Boolean), () => undefined);
     const files = await names(`${sha}^1`, sha);

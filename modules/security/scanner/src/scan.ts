@@ -1,19 +1,6 @@
 // src_security writer (shared sources): CVE findings for everything we run. No LLM.
-//
-// The inventory (SBOMs) is made on the host by ops/security-sbom.sh (a daily user timer running pinned syft over the host
-// packages, every running container image, the product and instance checkouts and each app's deployed source), because
-// that needs the Docker socket and the host's root filesystem, which this service never gets. This service only matches
-// those SBOMs against grype's vulnerability database and keeps one row per (target, package, version, vuln_id).
-//
-// A pass: refresh grype's DB (a failure fails the pass: transient), then each target oldest-scanned first, within a time
-// budget. One target that can't be matched (bad SBOM, grype error) is an error ingest_run row and is skipped; database
-// errors rethrow. A finding no longer matched in a target that scanned cleanly is marked present = false. A present
-// target missing from a fresh batch is not resolved: it is recorded as absent with its findings unverified. The
-// exception is an image target absent from a batch that listed every configured image as well as every running one (the
-// writer's images.complete marker): it is recorded as retired (src_meta.ingest_run.status) and its findings are settled,
-// against the single same-repository target scanned cleanly this pass or against the replacement RETIRED_TARGETS names,
-// or (nothing runs it and no configured image names it) claiming no replacement. A stale batch, or one without the
-// marker, resolves nothing.
+// The inventory (SBOMs) is made on the host by ops/security-sbom.sh, which needs the Docker socket and root filesystem this service never gets. This service only
+// matches those SBOMs against grype's database and keeps one row per (target, package, version, vuln_id). How a pass settles findings and retires images: modules/security/README.md.
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -27,7 +14,6 @@ export const FINDING: Table = {
     target: "text", package: "text", version: "text", vuln_id: "text", finding_id: "text", target_kind: "text", tool: "text",
     pkg_type: "text", purl: "text", locations: "text[]", severity: "text", cvss: "real", fixed_version: "text", fix_state: "text",
     aliases: "text[]", title: "text", description: "text", url: "text", present: "boolean", resolved_at: "timestamptz", resolved_reason: "text", last_seen: "timestamptz",
-    // grype's CISA KEV flag (true or null, never false: unlisted stays null) and EPSS (score, percentile).
     kev: "boolean", kev_added: "date", epss: "real", epss_percentile: "real",
   },
   tracked: ["severity", "fixed_version", "fix_state", "present", "kev"],
@@ -88,7 +74,6 @@ function mergeExploitation(a: Exploitation, b: Exploitation): Exploitation {
   return { kev: a.kev || b.kev, kev_added: dates[0] ?? null, epss: hi.epss, epss_percentile: hi.epss_percentile };
 }
 
-/** grype's JSON (`-o json`) as finding rows for one target, one per key (a package matched at several paths is one row). */
 export function parseGrype(target: string, out: any): Row[] {
   if (!Array.isArray(out?.matches)) throw new Error("grype output has no matches array");
   const rows = new Map<string, Row>();
@@ -121,10 +106,7 @@ export function parseGrype(target: string, out: any): Row[] {
   return [...rows.values()];
 }
 
-/**
- * Writes one clean scan of a target for one tool: its rows present, its earlier present rows that are gone marked
- * present = false, and last_seen bumped outside upsert (so a daily re-sighting doesn't re-deliver the row to source_new).
- */
+/** Writes one clean scan of a target for one tool: its rows present, earlier present rows now gone marked present = false, and last_seen bumped outside upsert (a daily re-sighting must not re-deliver the row to source_new). */
 export async function syncTarget(store: SourceStore, target: string, tool: string, rows: Row[], now = new Date()): Promise<number> {
   let written = 0;
   const seen = new Set<string>();
@@ -132,7 +114,7 @@ export async function syncTarget(store: SourceStore, target: string, tool: strin
     seen.add(`${r.package}|${r.version}|${r.vuln_id}`);
     if ((await store.upsert(FINDING, r, { baseline: false })) !== "same") written++;
   }
-  // EPSS moves daily: written outside upsert (like last_seen) so it doesn't re-deliver every row to source_new each day.
+  // EPSS moves daily: written outside upsert (like last_seen) so it doesn't re-deliver every row to source_new.
   const scored = rows; // null clears a score grype no longer supplies
   if (scored.length)
     await store.pool.query(
@@ -147,7 +129,6 @@ export async function syncTarget(store: SourceStore, target: string, tool: strin
   return written;
 }
 
-/** Marks a target's present rows of `tool` not in `keep` (package|version|vuln_id) as resolved. */
 async function resolveGone(store: SourceStore, target: string, tool: string, keep: Set<string>, now: Date): Promise<number> {
   const cur = await store.pool.query(`SELECT package, version, vuln_id FROM src_security.finding WHERE target = $1 AND tool = $2 AND present`, [target, tool]);
   let n = 0;
@@ -158,9 +139,7 @@ async function resolveGone(store: SourceStore, target: string, tool: string, kee
   return n;
 }
 
-/** Retired image targets and the live target that replaced them. The cross-repository renames (Slack, codehost, MCP) ship
- * as a mapping: nothing in a batch shows which repository took over another. A renamed tag in the same repository needs
- * no entry (an absent image target retires against the one clean target of its repository in the same pass). */
+/** Retired image targets and the live target that replaced them: cross-repository renames (Slack, codehost, MCP) only, since nothing in a batch shows which repository took over another. A tag renamed in the same repository needs no entry. */
 export const RETIRED_TARGETS: Readonly<Record<string, string>> = {
   "image:aidenhq/channel-slack-slack:local": "image:aidenhq/slack-live:local",
   "image:aidenhq/codehost-github-codehost-github:local": "image:aidenhq/github-github:local",
@@ -173,19 +152,15 @@ export const RETIRED_TARGETS: Readonly<Record<string, string>> = {
   "image:sha256:c0639aab7ed2094796afcfc54dbc44112078e713391a75bd4df0c4be19d2cdee": "image:aidenhq/github-github:local",
 };
 
-/** The host's SBOM batch (ops/security-sbom.sh): each target's SBOM file, or the reason the host couldn't make one. */
 export interface Batch {
   finishedAt: Date | null; // null: no batch yet
   targets: { target: string; file?: string; error?: string; commit?: string }[]; // commit: the checkout's git HEAD
-  // True only for a batch whose writer listed every configured image as well as every running one (the marker
-  // ops/security-sbom.sh writes when every image it surveyed has a row). Absence is proof an image retired only then:
-  // an older or short batch may simply not have listed it, so it must not settle findings.
+  // True only for a batch whose writer listed every configured image as well as every running one: absence proves an image retired only then.
   imagesComplete?: boolean;
-  // Its SBOM files' paths are only valid while this is open (readSbomBatch pins one generation); the pass closes it.
+  // Its SBOM files' paths are valid only while this is open (readSbomBatch pins one generation); the pass closes it.
   close?: () => void;
 }
 
-/** targets.tsv as written by ops/security-sbom.sh: (target, file, error, commit), one line per target. */
 export function parseTargets(text: string, dir: string, path = (f: string) => join(dir, f)): Batch["targets"] {
   return text.split("\n").filter(Boolean).map((line) => {
     const [target = "", f = "", error = "", commit = ""] = line.split("\t");
@@ -194,13 +169,10 @@ export function parseTargets(text: string, dir: string, path = (f: string) => jo
 }
 
 /**
- * One batch generation, read through a single handle on its directory: the index, the completeness marker and every SBOM
- * file come from the generation current/ named when this opened it. The writer swaps current/ between passes (it moves
- * the old one to prev/), so a pass that re-opened current/ per file could read one generation's target list beside
- * another's SBOMs, or the previous pass's files under this pass's names. The directory's own handle keeps the generation
- * alive after the swap: files of a replaced generation stay reachable here, and one the writer removed mid-read fails
- * the read instead of silently reading another generation. With no batch at all, targets are empty (the caller reports
- * the missing batch).
+ * One batch generation, read through a single handle on its directory: the index, the completeness marker and every SBOM file come from the generation
+ * current/ named when this opened it. The writer swaps current/ between passes (old one to prev/), so re-opening per file could read one generation's
+ * target list beside another's SBOMs. The handle keeps the generation reachable after the swap; a file the writer removed mid-read fails the read.
+ * With no batch at all, targets are empty (the caller reports the missing batch).
  */
 export function readSbomBatch(dir: string): Batch {
   let fd: number;
@@ -215,8 +187,6 @@ export function readSbomBatch(dir: string): Batch {
   try {
     index = readAt(fd, "targets.tsv");
     finishedAt = statAt(fd, "targets.tsv")?.mtime ?? null;
-    // The writer marks a batch that listed every configured image as well as every running one; only such a batch may
-    // retire an absent image target (a short one may simply not have listed the image).
     imagesComplete = existsAt(fd, "images.complete");
   } catch (err) {
     closeSync(fd);
@@ -226,13 +196,10 @@ export function readSbomBatch(dir: string): Batch {
     closeSync(fd);
     return { finishedAt: null, targets: [] };
   }
-  // The scan opens these while this handle is still open, so they name the generation the index came from; scanPass
-  // closes it once the pass is done. One descriptor per pass, and the generation it holds stays reachable wherever the
-  // writer moved it.
+  // Opened while the handle is open, so these name the generation the index came from; scanPass closes it once the pass is done.
   return { finishedAt, targets: parseTargets(index, dir, (f) => viaDir(fd, f)), imagesComplete, close: () => closeSync(fd) };
 }
 
-/** Release a batch's directory handle once its files were read (see readSbomBatch). */
 export function closeBatch(batch: Batch): void {
   try {
     batch.close?.();
@@ -241,7 +208,6 @@ export function closeBatch(batch: Batch): void {
   }
 }
 
-/** A file in an open directory generation (see readSbomBatch), joined onto the parent's /proc entry for that handle. */
 const viaDir = (fd: number, name: string) => `/proc/${process.pid}/fd/${fd}/${name}`;
 function readAt(fd: number, name: string): string | null {
   try {
@@ -283,17 +249,11 @@ export interface PassDeps {
   log?: (msg: string, extra: Record<string, unknown>) => void;
 }
 
-/** A target that can't be scanned this pass, for a reason a retry won't fix: recorded, skipped, never fails the pass. */
 export class Skip extends Error {}
 
-/** The reason a retired image with no replacement carries: its findings are settled because nothing runs or names it. */
 export const NO_REPLACEMENT_REASON = "retired: no container runs this image and no configured image names it";
 
-/**
- * The repository an `image:` target names: the reference with its platform suffix (`@linux/arm64/v8`, which the batch
- * adds for a non-native variant), digest and tag removed. Null for a bare image id, which names no repository and so can
- * never be another target's replacement.
- */
+/** The repository an `image:` target names: the reference with its platform suffix (`@linux/arm64/v8`), digest and tag removed. Null for a bare image id, which names no repository and can never be a replacement. */
 export function imageRepository(target: string): string | null {
   const m = /^image:(.+)$/.exec(target);
   if (!m) return null;
@@ -305,24 +265,14 @@ export function imageRepository(target: string): string | null {
   return ref || null;
 }
 
-/**
- * Whether the batch tried and failed to inventory an image that could be the absent target under another name. The writer
- * chooses a container's key from the names its image carries (a configured tag wins over the container's own tag), so a
- * failed row in any repository may be this image listed under the name the writer chose: absence is proof only when every
- * image row in the complete batch scanned cleanly. A failure leaves the absent image unverifiable, since its live build's
- * state is unknown.
- */
+/** Whether the batch tried and failed to inventory an image that could be the absent target under another name (the writer picks a container's key from the names its image carries): absence is proof only when every image row in the complete batch scanned cleanly. */
 function failedAt(batch: Batch, clean: Map<string, Row[]>): boolean {
   return batch.targets.some((t) => t.target.startsWith("image:") && !clean.has(t.target));
 }
 
-/** The locations either of two SBOMs of one target reported for the same finding, deduped and capped like one scan's. */
 const rowLocations = (r: Row): string[] => (Array.isArray(r.locations) ? (r.locations as string[]) : []);
 
-/**
- * One finding seen by two SBOMs of the same target (two planned units that share a key): the union of their locations and
- * the highest exploitation data, so neither scan's evidence is dropped when they are reconciled as one inventory.
- */
+/** One finding seen by two SBOMs of the same target: the union of their locations and the highest exploitation data, so neither scan's evidence is dropped. */
 function mergeRow(a: Row, b: Row): Row {
   return {
     ...a,
@@ -332,14 +282,10 @@ function mergeRow(a: Row, b: Row): Row {
 }
 
 /**
- * A retired target's present findings, settled against its replacement's rows from the same pass: the replacement's
- * own rows stay present; the retired target's rows become present = false, with the reason saying covered or gone. With
- * no replacement (null), every row is settled with NO_REPLACEMENT_REASON, claiming no other target for it.
- *
- * The settlements and the retired ingest_run row are one transaction, the row written after them: a target never reads
- * as retired (a success marker) with its findings still present, and its findings are never settled without the marker
- * that makes the retirement durable. A failure rolls both back and the next pass retries. The change log gets the
- * present -> false entry the shared upsert would have written.
+ * A retired target's present findings, settled against its replacement's rows from the same pass (the replacement's rows stay present; the retired target's become
+ * present = false). With no replacement (null), every row is settled with NO_REPLACEMENT_REASON. The settlements and the retired ingest_run row are one transaction,
+ * the row written after them, so a target never reads as retired with findings still present; a failure rolls both back and the next pass retries.
+ * The change log gets the present -> false entry the shared upsert would have written.
  */
 async function retireTarget(store: SourceStore, target: string, replacement: string | null, rows: Row[], now: Date): Promise<number> {
   const carried = new Set(rows.map((r) => `${r.package}|${r.version}|${r.vuln_id}`));
@@ -359,7 +305,6 @@ async function retireTarget(store: SourceStore, target: string, replacement: str
          WHERE target = $1 AND package = $2 AND version = $3 AND vuln_id = $6`,
         [target, r.package, r.version, now, reason, r.vuln_id],
       );
-      // The same change entry the shared upsert writes for a tracked "present" difference.
       await c.query(
         `INSERT INTO src_security.change (entity, entity_id, scope, field, old_value, new_value, url) VALUES ('finding', $1, $2, 'present', 'true', 'false', $3)`,
         [[target, r.package, r.version, r.vuln_id].join("/"), target, r.url],
@@ -389,7 +334,6 @@ export async function scanPass(store: SourceStore, d: PassDeps): Promise<number>
   }
 }
 
-/** The pass against one batch generation; scanPass pins and releases the generation around it. */
 async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () => number, start: number): Promise<number> {
   d.log?.("sbom batch", { finishedAt: batch.finishedAt?.toISOString() ?? null, targets: batch.targets.map((t) => ({ target: t.target, commit: t.commit ?? null })) });
   const staleMs = d.staleMs ?? 3 * 86_400_000;
@@ -401,10 +345,7 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
   const clean = new Map<string, Row[]>(); // targets scanned cleanly this pass, with the rows that scan wrote
   const synced = await store.scopesByPrefix("");
   const order = [...batch.targets].sort((a, b) => (synced.get(a.target)?.syncedAt ?? 0) - (synced.get(b.target)?.syncedAt ?? 0));
-  // The batch can list more than one SBOM for one target: two planned units share a key when two containers run one image
-  // index on one platform (different manifests, one key) or a configured tag names what a container runs. Those SBOMs are
-  // one inventory, so they are reconciled together; syncing each as a full scan would resolve the other's findings as
-  // gone, and a member that failed leaves the target unverified rather than reconciled from a partial inventory.
+  // A batch can list several SBOMs for one target (two containers on one image index, or a configured tag naming what a container runs): reconciled as one inventory, since syncing each as a full scan would resolve the other's findings as gone; a failed member leaves the target unverified.
   const groups = new Map<string, Batch["targets"]>();
   for (const t of order) groups.set(t.target, [...(groups.get(t.target) ?? []), t]);
   let written = 0;
@@ -437,35 +378,14 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
       if (!(err instanceof Skip)) throw err;
     }
   }
-  // A present target this batch did not enumerate was not scanned clean. The set of targets the batch covers is complete
-  // for `image:` (every running image plus every image config/computers.json names) but not for `host`, `repo:*` and
-  // `app:*`, so the two are settled differently:
-  //   image:  only in a batch that lists every configured image (imagesComplete) is absence proof its image is no
-  //           longer running and no configured image names it, so the target is retired rather than reported as a failing
-  //           one. In any other batch it keeps the absent/unverified row: an image it might have listed must not settle. It retires against the one `image:` target of its own repository that was scanned
-  //           cleanly in this pass (a tag renamed in place); with none, or with more than one to choose from, it claims no
-  //           replacement. Either way status is "retired", error is null, and its findings settle present = false.
-  //           One exception: when any `image:` row the batch listed did not scan cleanly, the image may be running under
-  //           another name whose scan failed (the writer chooses a container's key from a configured tag or its own tag,
-  //           and a bare `image:sha256:…` row names no repository), so absence is not proof it is gone: the target keeps
-  //           the absent/unverified row until a pass inventories every image it listed.
-  //           With no clean same-repository target and no such failure, the target retires claiming no replacement: the
-  //           writer keys every running container on the image it runs and every configured image on its tag, so a
-  //           complete batch that omits the reference proves nothing runs it and no configured image names it. That
-  //           covers a fleet computer image, a bare `image:sha256:…` id (which names no repository at all), and a tag
-  //           whose repository had no clean scan this pass (a stopped service, a replaced database digest).
-  //   other:  the batch does not enumerate these completely, so absence is not proof of retirement: the findings stay
-  //           present and unverified, and the absence is an ingest_run error row so readers can see it.
-  // A replacement from the shipped map (a cross-repository rename) is used when it was scanned cleanly in this pass;
-  // like every image retirement it needs a complete batch, since a short one may simply not have listed the replacement.
+  // A present target this batch did not enumerate was not scanned clean. Settled by kind (README "How a scan pass settles findings"): `image:` retires only in a batch that listed every configured image (imagesComplete) and with no failed image row that could be it; `host`, `repo:*` and `app:*` stay present and unverified with an ingest_run error row.
   if (fresh) {
     const listed = new Set(batch.targets.map((t) => t.target));
     const r = await store.pool.query(`SELECT DISTINCT target FROM src_security.finding WHERE tool = 'grype' AND present`);
     for (const { target } of r.rows as { target: string }[]) {
       if (listed.has(target)) continue;
       const mapped = RETIRED_TARGETS[target];
-      // A cross-repository rename that this batch lists but did not scan cleanly is not a replacement yet: its scan may
-      // have failed, and retiring against it would close findings nothing verified. Keep the absent row until it scans.
+      // A mapped cross-repository rename this batch lists but did not scan cleanly is not a replacement yet: retiring against it would close findings nothing verified.
       if (mapped && !clean.has(mapped)) {
         const attempted = batch.targets.some((t) => t.target === mapped);
         if (attempted || !target.startsWith("image:")) {
@@ -474,9 +394,7 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
         }
       }
       let replacement: string | null = mapped && clean.has(mapped) ? mapped : null;
-      // Every retirement of an image target needs a batch that proved it listed every image, the mapped renames included:
-      // the marker is about the batch, not about how the replacement was found, and a short batch also can't be trusted
-      // to have listed the mapped replacement it did not list as clean.
+      // Every image retirement, mapped renames included, needs a batch that proved it listed every image: a short batch can't be trusted to have listed the replacement.
       if (target.startsWith("image:") && batch.imagesComplete !== true) {
         await store.run("security", target, async () => { throw new Skip("absent from this pass's SBOM inventory: findings unverified"); }).catch(() => undefined);
         continue;
@@ -484,20 +402,12 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
       if (!replacement && target.startsWith("image:")) {
         const repo = imageRepository(target);
         const same = repo ? [...clean.keys()].filter((t) => t.startsWith("image:") && imageRepository(t) === repo) : [];
-        // An image row the batch attempted but did not scan clean may be this image under the name the writer chose for it
-        // (a configured tag wins over the container's own tag, and a bare `image:sha256:…` row names no repository at
-        // all), so its absence this pass does not prove it retired and a clean sibling of another name does not prove it
-        // either. Keep the absent row until a pass inventories every image it listed.
+        // An image row the batch attempted but did not scan clean may be this image under another name: keep the absent row until a pass inventories every image it listed.
         if (failedAt(batch, clean)) {
           await store.run("security", target, async () => { throw new Skip("absent from this pass's SBOM inventory: findings unverified"); }).catch(() => undefined);
           continue;
         }
-        // One cleanly-scanned target of the repository is the replacement. With none (or several, so none can be named),
-        // the target retires claiming no replacement. That is proof only because this is reached only for a batch that
-        // listed every planned image unit (the marker above) and in which no row that could be this image failed (the
-        // `failedAt` guard): nothing runs this reference and no configured image names it, whether it is one of the
-        // fleet's computer images, a bare image id, or a tag whose repository has no clean scan this pass (a stopped
-        // service's old tag, a replaced database digest).
+        // One cleanly-scanned target of the repository is the replacement; with none (or several), the target retires claiming no replacement. Proof only because the batch listed every planned image (marker above) and no row that could be this image failed (`failedAt`).
         if (same.length === 1) replacement = same[0]!;
       }
       // A failed retirement rolls back as a whole and is recorded as absent, so it stays visible and the next pass retries.

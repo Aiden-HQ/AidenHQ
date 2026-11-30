@@ -1,6 +1,5 @@
-// A repo review's report to Primer: a kernel write record of Primer's own kind `primer.publish` (POST /v1/writes, this module's
-// token), which that kind admits from code review (its `filed_by`). Primer's executor publishes it once the AI reviewer approves
-// (Tier 1): a new document private to the owner. Its outcome names the document.
+// A repo review's report to Primer: a kernel write record of Primer's own kind `primer.publish` (POST /v1/writes, this module's token; that kind admits
+// code review via its `filed_by`). Primer's executor publishes it once the AI reviewer approves (Tier 1): a new document private to the owner.
 import type { KernelClient } from "@aidenhq/sdk/kernel-client";
 import type { Publisher, ReportOut } from "./seams.ts";
 import { ROLE } from "./adapters.ts";
@@ -9,10 +8,7 @@ export const PUBLISH_KIND = "primer.publish";
 
 type Rec = { id: string; state: string; outcome?: { ok: boolean; text: string } | null };
 
-/**
- * A publish record's state: done with the document it made, refused, or pending. Primer's executor answers in words, not JSON:
- * "New version v<n> on Primer (document <id>, version <id>): <url>" (the report is the new private document's first version).
- */
+/** A publish record's state. Primer's executor answers in words, not JSON: "New version v<n> on Primer (document <id>, version <id>): <url>". */
 function settled(r: Rec): ReportOut {
   if (r.state === "done" && r.outcome?.ok) {
     const text = r.outcome.text;

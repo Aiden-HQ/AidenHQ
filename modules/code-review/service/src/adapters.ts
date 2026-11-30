@@ -1,13 +1,10 @@
 // The real seams (seams.ts), each with this module's own token:
-// - PRs and comments: github-mcp's internal read for this module (/internal/code-review/*, opened to the code-review module alone,
-//   as the Maintainer's issue read is), as the owner's GitHub sign-in github-mcp holds.
-// - Review runs: the kernel's credential-free check job `code-review` (POST /v1/checks; the recipe is lane E's), its Review read
-//   from the finished check.
-// - Posting: kernel write records (POST /v1/writes) of this module's kind code-review.post and .reply (Tier 0, the
-//   instance-details check refuses leaked hosts and addresses), code-review.notice and .status (Tier 0, fixed words), which this service executes (executor@1) through github-mcp's
-//   /internal/review routes.
-// - The code host through the kernel (/v1/codehost/:op, this module's `codehost:` grant): snapshots (a tree's paths and the commit
-//   it resolved; a pending deepsec setup branch's files) and the deepsec setup PR (`setup`: github files its own Tier 1 write).
+// - PRs and comments: github-mcp's internal read (/internal/code-review/*, opened to this module alone), as the owner's GitHub sign-in it holds.
+// - Review runs: the kernel's credential-free check job `code-review` (POST /v1/checks), its Review read from the finished check.
+// - Posting: kernel write records (POST /v1/writes) of this module's kinds code-review.post and .reply (Tier 0; the instance-details check refuses leaked
+//   hosts and addresses), .notice and .status (Tier 0, fixed words), executed by this service (executor@1) through github-mcp's /internal/review routes.
+// - The code host through the kernel (/v1/codehost/:op, this module's `codehost:` grant): snapshots (a tree's paths and resolved commit; a pending deepsec
+//   setup branch's files) and the deepsec setup PR (`setup`: github files its own Tier 1 write).
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -19,15 +16,12 @@ import { withoutInstanceDetails } from "@aidenhq/sdk/instance-details";
 import type { Executor } from "@aidenhq/sdk/executor";
 import type { CodeHost, Permission, Posted, Poster, PrComment, PrSource, PullRequest, Review, ReviewRunner, ReviewSpec, RunResult, Status, Thread } from "./seams.ts";
 
-/** This module's write kinds (module.yaml writes), executed by this service through github-mcp's review routes. */
 export const POST_KIND = "code-review.post";
 export const ACK_KIND = "code-review.notice";
 export const STATUS_KIND = "code-review.status";
 export const REPLY_KIND = "code-review.reply";
-/** The only files a deepsec setup PR may hold: what deepsec means to be committed (recipe/deepsec.ts setupPath; module.yaml
- * codehost.setup lists the same paths). */
+/** The only files a deepsec setup PR may hold: what deepsec means to be committed (recipe/deepsec.ts setupPath; module.yaml codehost.setup lists the same paths). */
 export const SETUP_PATH = /^\.deepsec\/(\.gitignore|deepsec\.config\.ts|generated-matchers\.ts|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|data\/[A-Za-z0-9_.-]+\/INFO\.md)$/;
-/** The role whose agent (the Reviewer Manager) holds each PR's task, where its posts' approvals land. */
 export const ROLE = "reviewer-manager";
 /** A dedupe key as a wake's `id`: the kernel takes `[\w.-]{1,80}` and keys the row by it, so a resend is the same wake. */
 const wakeId = (key: string) => createHash("sha256").update(key).digest("hex").slice(0, 40);
@@ -59,8 +53,7 @@ export function githubSource(base: string, token: () => string, fetcher: typeof 
   };
 }
 
-/** The previous findings ride in PREVIOUS_FIELDS json spec fields (the kernel holds 16 KB each): `previous`, `previous_b`, … The
- * budget leaves room for an entry that doesn't fit the end of a field. */
+/** The previous findings ride in PREVIOUS_FIELDS json spec fields (the kernel holds 16 KB each): `previous`, `previous_b`, … The budget leaves room for an entry that doesn't fit the end of a field. */
 export const PREVIOUS_FIELDS = 6, PREVIOUS_BUDGET = PREVIOUS_FIELDS * 13_500;
 const FIELD_MAX = 15_000;
 function shards(findings: unknown[]): Record<string, string> {
@@ -77,18 +70,7 @@ function shards(findings: unknown[]): Record<string, string> {
   return Object.fromEntries(out.map((l, i) => [i ? `previous_${"bcdef"[i - 1]}` : "previous", JSON.stringify(i ? { findings: l } : { findings: l, cut })]));
 }
 
-/**
- * The check job's spec, by profile (module.yaml check_jobs; every declared field always sent, each a string of its kind).
- * `code-review` (a combo, or one model option: combo.engine `skill:<id>` with the catalog's harness and skill, or an engine):
- * base is the merge base, and a full review's incremental_from is that base too; the repo's ignore globs and max_nits ride in the
- * combo; the previous findings are those the recipe rechecks (and the finders take as already reported), full reviews included.
- * A tree review has no merge base: base and incremental_from are its head (the recipe diffs against the empty tree), and pr is
- * empty. option and lens are the catalog option's (empty for a combo); setup_files a pending deepsec setup branch's files.
- * `code-review-tools` (the selected tool options, token-free): the base (a tree's: the commit itself) and the options (toolSpec).
- * `code-review-ui` (the ui.scan option's capture): the commit, the run, the option and its model; `code-review-ui-review` (its
- * review) the same and `ui`, the capture's bundle. `code-review-plan` (a repo review's area plan): the commit, the planner's model and the catalog's stack tags with their globs.
- * A repo review's area run carries its area ({ id, name, files }) and a map option the plan's areas; both {} otherwise.
- */
+/** The check job's spec by profile (module.yaml check_jobs; every declared field always sent, each a string of its kind). A tree review has no merge base: base and incremental_from are its head (the recipe diffs against the empty tree) and pr is empty. A repo review's area run carries its area ({ id, name, files }) and a map option the plan's areas; both {} otherwise. */
 export function checkSpec(s: ReviewSpec): Record<string, string> {
   const tree = s.target === "tree";
   const base = tree ? s.head : s.merge_base;
@@ -116,7 +98,7 @@ export function kernelRunner(kernel: KernelClient): ReviewRunner {
       return { check: String(v.id) };
     },
     async result(check): Promise<RunResult> {
-      // billed_usd: the kernel's own billing of the check job's model token (so far, while it runs); the box's Review says what it spent too, never trusted.
+      // billed_usd: the kernel's own billing of the check job's model token (so far, while running); the box's own Review spend is never trusted.
       const v = (await kernel.call("GET", `/v1/checks/${check}`)) as { state: string; receipt: { verdict: string; summary: string } | null; error: string | null; result?: Review; expired?: boolean; billed_usd?: number; waiting?: boolean; box_at?: string | null };
       const billed = { ...(typeof v.billed_usd === "number" ? { billed_usd: v.billed_usd } : {}), ...(v.box_at ? { box_at: v.box_at } : {}) };
       if (v.state === "running") return { state: "running", ...billed, ...(v.waiting ? { waiting: true } : {}) };
@@ -131,7 +113,6 @@ export function kernelRunner(kernel: KernelClient): ReviewRunner {
   };
 }
 
-/** A reason as the notice's fixed words name it (seams' `why` starts with its key): a skip's, or a refused post's. */
 export function reasonOf(why: string | undefined): "post_refused" | "draft" | "fork" | "superseded" | "stopped" | "push_cap" | undefined {
   const w = String(why ?? "");
   // A post the kernel refused after its review ran (refused, stale, rejected): the run row keeps the reason, the PR's notice
@@ -142,12 +123,7 @@ export function reasonOf(why: string | undefined): "post_refused" | "draft" | "f
   return ["draft", "fork", "superseded", "stopped"].includes(key) ? (key as "draft" | "fork" | "superseded" | "stopped") : undefined;
 }
 
-/**
- * Posting as kernel write records of this module's own kinds (module.yaml writes): `code-review.post` (Tier 0, filed on
- * the PR's task, one per PR for the Reviewer Manager) and `code-review.notice` (Tier 0, fixed words).
- * The target (repo, pr, head) is always the run's, never the review body's.
- */
-/** The need a refused post's outcome named, when github-mcp carried one (needs_owner: restricted, expired, sso, scope). */
+/** Posting as kernel write records of this module's own kinds: the target (repo, pr, head) is always the run's, never the review body's. */
 function needOf(text: string): Posted["need"] {
   const j = (() => { try { return JSON.parse(text); } catch { return undefined; } })() as { error?: unknown; need?: Record<string, unknown> } | undefined;
   if (!j || j.error !== "needs_owner" || !j.need || typeof j.need !== "object" || typeof j.need.cause !== "string") return undefined;
@@ -155,14 +131,12 @@ function needOf(text: string): Posted["need"] {
   return { cause: n.cause as string, ...(typeof n.org === "string" ? { org: n.org } : {}), ...(typeof n.url === "string" ? { url: n.url } : {}), ...(typeof n.scope === "string" ? { scope: n.scope } : {}) };
 }
 
-/** A write record's state as a post's: done with an ok outcome is posted; failed, rejected, stale or cancelled is refused. */
 function settled(r: { id: string; state: string; outcome?: { ok: boolean; text: string } | null }): Posted {
   if (r.state === "done") {
     if (r.outcome && !r.outcome.ok) {
       const need = needOf(r.outcome.text);
       return { state: "refused", why: `write ${r.id}: ${r.outcome.text.slice(0, 200)}`, retry: true, ...(need ? { need } : {}) };
     }
-    // The executor's outcome (github-mcp review-post.ts): the review's link, the threads it resolved, the identity it posted as.
     let o: { review?: unknown; resolved?: unknown; identity?: unknown; comments?: unknown; ack_id?: unknown } = {};
     try { o = JSON.parse(r.outcome?.text ?? "{}"); } catch {}
     return { state: "posted", ...(typeof o.review === "string" && /^https:\/\/github\.com\//.test(o.review) ? { url: o.review } : {}), ...(typeof o.resolved === "number" ? { resolved: o.resolved } : {}), ...(o.identity === "owner" || o.identity === "app" ? { identity: o.identity } : {}), ...(Number.isInteger(o.ack_id) && (o.ack_id as number) > 0 ? { ack: o.ack_id as number } : {}), ...(Array.isArray(o.comments) ? { comments: o.comments.filter((c): c is number => Number.isInteger(c) && (c as number) > 0).slice(0, 200) } : {}) };
@@ -176,27 +150,21 @@ function settled(r: { id: string; state: string; outcome?: { ok: boolean; text: 
   return { state: "pending" };
 }
 
-/** The review's fields `code-review.post` accepts (schemas/post.json `review`). */
 const REVIEW_FIELDS = ["version", "repo", "pr", "base", "head", "engine", "model", "effort", "incremental_from", "full", "coverage", "findings", "withheld", "cost_usd", "stale_guidance"] as const satisfies readonly (keyof Review)[];
 
 export function kernelPoster(kernel: KernelClient, log: (m: string, f?: Record<string, unknown>) => void = () => {}): Poster {
   const tasks = new Map<string, string>();
-  // One task per PR on a watched repo (closed with the PR); a one-off elsewhere gets its own (`run`), closed once its post settles.
   const taskOf = async (repo: string, n: number, run?: string) => {
     const key = `${repo}#${n}${run ? `:${run}` : ""}`;
     if (!tasks.has(key)) {
-      // Fixed text naming only the repo and number: the PR's own title and body are a stranger's words.
       // Quiet: it only holds the posts' approval records, so it wakes nobody; closed with the PR (close below).
       const t = await kernel.call("POST", "/v1/tasks", { title: `Code review: ${key}`, description: `${key}\n\nCode review's posts on this pull request are approved here; its reviews and findings are on the board's Reviews page.`, role: ROLE, source: `code-review:${key}`, quiet: true });
       tasks.set(key, String(t.id));
     }
     return tasks.get(key)!;
   };
-  // A GitHub thread is outside the instance, and a review quotes the PR's own text (a fixture's address, a CI path): the instance's
-  // hosts, home paths and addresses are removed from the comment text it files (not the repo or a finding's path, which anchors the comment), so a quoted one never blocks the post. The kernel's
-  // instance-details check refuses whatever this missed.
-  // The instance-details check's denial is deterministic: asking again files the same text, so it is final (no `retry`). Any other
-  // failure to file is retried as before.
+  // A GitHub thread is outside the instance, and a review quotes the PR's own text: the instance's hosts, home paths and addresses are removed from the comment text it files (not the repo or a finding's path, which anchors the comment), so a quoted one never blocks the post. The kernel's instance-details check refuses whatever this missed.
+  // The instance-details check's denial is deterministic (asking again files the same text), so it is final (no `retry`); any other failure to file is retried.
   const filed = async (file: () => Promise<{ id: string; state: string }>): Promise<Posted> => {
     try { const r = await file(); return { ...settled(r), write: r.id }; } catch (e) {
       if ((e as { status?: number }).status === 422 && /check \(instance-details\)/.test(String((e as Error).message))) return { state: "refused", why: String((e as Error).message).slice(0, 300) };
@@ -226,29 +194,21 @@ export function kernelPoster(kernel: KernelClient, log: (m: string, f?: Record<s
       return settled((await kernel.call("GET", `/v1/writes/${write}`)) as { id: string; state: string; outcome?: { ok: boolean; text: string } | null });
     },
     async ack(a) {
-      // The notice speaks only in its fixed words: a phase (with a reason), or a command's answer (help, always, focus).
       const why = reasonOf(a.why);
       // A reason goes only where its phase can carry it: a skip's on a skip, the refusal's on a failed post. A run that failed on
       // budget keeps the generic failed notice rather than being turned into a skip reason its phase refuses (and so lost).
       const reason = a.state === "skipped" ? (why && why !== "post_refused" ? why : undefined) : a.state === "failed" ? (why === "post_refused" ? why : undefined) : undefined;
       if (a.state === "skipped" && !reason) return undefined;
       const r = (await kernel.call("POST", "/v1/writes", { kind: ACK_KIND, args: { ...(a.ack ? { ack: a.ack } : {}), repo: a.repo, pr: a.number, head: a.head, phase: a.state, ...(a.tier ? { tier: a.tier.tier, ...(a.tier.why ? { tier_why: a.tier.why.replace(/[`\r\n]/g, " ").slice(0, 500) } : {}) } : {}), ...(a.state === "answered" ? { answer: a.answer ?? "help" } : {}), ...(reason ? { reason } : {}), ...(a.combo ? { engine: a.combo.engine, model: a.combo.model, effort: a.combo.effort } : {}), ...(a.run ? { run: a.run } : {}), ...(a.review ? { review: a.review } : {}), ...(a.counts ?? {}) } })) as { id: string; state: string; outcome?: { ok: boolean; text: string } | null };
-      // A notice is Tier 0 and runs inline, but the filing answers with the record as it was filed (`claimed`): the record read
-      // back is what says whether the kernel took it. A refused notice throws, so a refused post's delivery retries it rather
-      // than marking the pull request told; one still running comes back pending, with its id, for a later tick.
+      // A notice is Tier 0 and runs inline, but the filing answers with the record as filed (`claimed`): the record read back says whether the kernel took it. A refused notice throws, so a refused post's delivery retries it; one still running comes back pending with its id for a later tick.
       const rec = await kernel.call("GET", `/v1/writes/${r.id}`).catch(() => r) as typeof r;
       const o = settled(rec);
-      // A refusal that asking again cannot change (a schema or plan refusal is deterministic) carries a 4xx status: the delivery
-      // ends after a few tries instead of polling for it while the PR stays open. One that can (a stale or failed notice record,
-      // which the kernel files again) carries none, so it is retried as long as the pull request stands.
+      // A refusal that asking again cannot change (a schema or plan refusal) carries a 4xx status, so the delivery ends after a few tries; one that can change (a stale or failed notice record, which the kernel files again) carries none and is retried while the PR stands.
       if (o.state === "refused") throw Object.assign(new Error(`notice ${r.id} not posted: ${o.why ?? "refused"}`), o.retry ? {} : { status: 422 });
       return { ...o, write: r.id };
     },
     async notify(n) {
-      // A notice on the requester's own task wakes its agent (role kernel.wake); with no task, the one notify reaches the owner.
-      // Both carry the key: the owner alert dedupes by it, and the wake passes it as the wake notice's `id`, which the kernel reads
-      // back from the task's thread — so a summary sent again after a crash between the send and its `sent` stamp wakes the agent
-      // once, never twice.
+      // A notice on the requester's own task wakes its agent (role kernel.wake); with no task, the one notify reaches the owner. Both carry the key (the owner alert and the wake's `id` dedupe by it), so a summary resent after a crash before its `sent` stamp wakes the agent once.
       if (n.task) {
         // A task that is gone, done or cancelled hears nothing (a comment would reopen it): the summary goes to the owner instead.
         try {
@@ -263,7 +223,6 @@ export function kernelPoster(kernel: KernelClient, log: (m: string, f?: Record<s
       return "sent";
     },
     async close(repo, n, why, run) {
-      // The engine closes only a PR that had a post, so its task exists: filing the same source again finds it after a restart.
       const id = await taskOf(repo, n, run);
       await kernel.call("POST", `/v1/tasks/${id}/close`, { status: "done", body: why });
       tasks.delete(`${repo}#${n}${run ? `:${run}` : ""}`);
@@ -271,11 +230,7 @@ export function kernelPoster(kernel: KernelClient, log: (m: string, f?: Record<s
   };
 }
 
-/**
- * executor@1 for this module's kinds: plan and execute go to github-mcp's internal review routes (as this module). Plan refuses a
- * record that isn't this service's own (requested by the code-review module, naming a run whose repo, PR and head it repeats), so
- * no other requester can post a review through these kinds.
- */
+/** executor@1 for this module's kinds: plan and execute go to github-mcp's internal review routes. Plan refuses a record that isn't this service's own (requested by the code-review module, naming a run whose repo, PR and head it repeats), so no other requester can post a review through these kinds. */
 export function reviewExecutor(github: (op: "preview" | "execute", body: unknown) => Promise<any>, runOf: (id: string) => { repo: string; number: number; head: string } | undefined): Executor {
   const kindOf = (k: string) => (k === POST_KIND ? "post" : k === ACK_KIND ? "notice" : k === STATUS_KIND ? "status" : k === REPLY_KIND ? "reply" : undefined);
   return {
@@ -311,14 +266,9 @@ export function reviewExecutor(github: (op: "preview" | "execute", body: unknown
 
 const SETUP_BODY = "deepsec's own set-up files (`.deepsec/`), written by `deepsec init` during a code review of this repository: its config, the matchers it generated and its summary of the repo. Merging them lets later reviews scan with them instead of setting up again. Nothing outside `.deepsec/` changes.";
 
-/**
- * The code host through the kernel (POST /v1/codehost/:op, this module's `codehost:` grant). A snapshot's tarball is read as it
- * streams (never held whole): `tree` lists its paths, `setupBranch` takes only deepsec's allowlisted files from the setup branch
- * (absent: no such branch, or none with an open PR). `setup` asks for the deepsec setup PR; github files its own Tier 1 write for it.
- */
+/** The code host through the kernel (POST /v1/codehost/:op). A snapshot's tarball is read as it streams (never held whole): `tree` lists its paths, `setupBranch` takes only deepsec's allowlisted files from the setup branch (absent: no such branch, or none with an open PR). */
 export function kernelCodeHost(kernelUrl: string, token: () => string, kernel: KernelClient, fetcher: typeof fetch = fetch): CodeHost {
   const op = (name: string, body: unknown) => fetcher(`${kernelUrl.replace(/\/+$/, "")}/v1/codehost/${name}`, { method: "POST", headers: { authorization: `Bearer ${token()}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10 * 60_000) });
-  /** The snapshot of repo@ref through `tar args`; undefined when the code host has no such ref (404). */
   const snapshot = async <T>(repo: string, ref: string, args: string[], read: (out: string) => T, onCommit?: (sha: string) => void): Promise<{ sha: string; value: T } | undefined> => {
     const r = await op("snapshot", { repo, ref });
     if (r.status === 404) return undefined;
@@ -380,7 +330,6 @@ export function kernelCodeHost(kernelUrl: string, token: () => string, kernel: K
       } finally { rmSync(dir, { recursive: true, force: true }); }
     },
     async setup(b) {
-      // The setup's approval lands on a quiet task per repo (the kernel's setup op names one; the same source is the same task).
       const t = await kernel.call("POST", "/v1/tasks", { title: `Code review: deepsec setup for ${b.repo}`, description: `${b.repo}\n\nCode review's deepsec setup PR is approved here.`, role: ROLE, source: `code-review:setup:${b.repo}`, quiet: true });
       // The code host waits five minutes for the approval, then answers 202 { pending }: asking again finds the same open record.
       let r: Response, j: Record<string, unknown>;

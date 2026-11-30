@@ -1,16 +1,12 @@
-// Tool output to raw findings: one SARIF reader (govulncheck, ruff, …) and a small
-// adapter each for the tools with their own format (vulture, scc) and for plain `path:line:col: message` lines
-// (squawk). A raw finding is what review.ts `clean` takes; tools.ts places it, tags its option and lens and caps
-// it. Every adapter throws on output that isn't its format (that is a failed tool, never a clean one).
+// Tool output to raw findings (what review.ts `clean` takes; tools.ts places, tags and caps them): one SARIF reader plus an adapter each for
+// vulture, scc and `path:line:col: message` lines (squawk). Every adapter throws on output that isn't its format: a failed tool, never a clean one.
 import type { Option } from "./catalog.ts";
 
 export type Raw = { severity: "important" | "nit"; path: string; line: number; end_line?: number; title: string; why: string; evidence: string; fix_brief: string };
-/** The most findings kept from one option; the rest are counted (tools.ts). */
 export const MAX_PER_OPTION = 200;
 
 const first = (t: unknown) => String(t ?? "").trim().split("\n")[0]!.trim();
 const cut = (t: unknown, n: number) => String(t ?? "").slice(0, n);
-/** A path as the checkout names it: a file:// URL or an absolute path inside `root` made relative, `./` dropped. */
 export function relPath(p: unknown, root: string) {
   let s = String(p ?? "");
   if (s.startsWith("file://")) { try { s = decodeURIComponent(new URL(s).pathname); } catch { return ""; } }
@@ -22,8 +18,7 @@ export function relPath(p: unknown, root: string) {
 const some = (text: string, out: Raw[], what: string) => { if (!out.length && text.trim()) throw new Error(`no ${what} in it`); return out; };
 const num = (v: unknown, fallback = 1) => (Number.isInteger(v) && (v as number) >= 1 ? (v as number) : fallback);
 
-/** SARIF 2.1: each result becomes a finding; level error is important, warning and note are nits. `cap: "nit"` (a tool that marks
- * everything an error) makes them all nits. */
+/** SARIF 2.1: level error is important, warning and note are nits; `cap: "nit"` (a tool that marks everything an error) makes all nits. */
 export function readSarif(text: string, root: string, cap?: "nit"): Raw[] {
   const doc = JSON.parse(text);
   if (!doc || !Array.isArray(doc.runs)) throw new Error("not SARIF: no runs");
@@ -49,8 +44,7 @@ export function readSarif(text: string, root: string, cap?: "nit"): Raw[] {
   return out;
 }
 
-/** vulture's lines: `path:line: unused function 'name' (60% confidence)`, `, 4 lines` inside the brackets with sort_by_size.
- * Empty output is no findings; output with no such line isn't vulture's. */
+/** vulture's lines: `path:line: unused function 'name' (60% confidence)`, `, 4 lines` inside the brackets with sort_by_size. Output with no such line isn't vulture's. */
 export function readVulture(text: string): Raw[] {
   const out: Raw[] = [];
   for (const l of text.split("\n")) {
@@ -60,7 +54,7 @@ export function readVulture(text: string): Raw[] {
   return some(text, out, "vulture's lines");
 }
 
-/** scc --by-file -f json: [{ Name, Files: [{ Location, Lines, Code, Complexity }] }]. The most complex files, as nits at line 1. */
+/** scc --by-file -f json: the most complex files, as nits at line 1. */
 export const HOTSPOT_COMPLEXITY = 50;
 export const HOTSPOTS = 10;
 export function readScc(text: string): Raw[] {
@@ -73,9 +67,7 @@ export function readScc(text: string): Raw[] {
   }));
 }
 
-/** `path:line:col: message` lines (gcc style; squawk --reporter gcc). `warning:`, `note:` or
- * a trailing `[Warning/…]` makes a nit; anything else is important. Lines of other shapes beside them are ignored (a summary, a
- * message's own lines); empty output is no findings, output with none of these lines isn't the format. */
+/** `path:line:col: message` lines (gcc style; squawk --reporter gcc). `warning:`, `note:` or a trailing `[Warning/…]` makes a nit, anything else is important. Other lines beside them are ignored; output with none of these lines isn't the format. */
 export function readLines(text: string): Raw[] {
   const out: Raw[] = [];
   for (const l of text.split("\n")) {
@@ -88,7 +80,6 @@ export function readLines(text: string): Raw[] {
   return some(text, out, "path:line: lines");
 }
 
-/** A tool's stdout read as its option says. Throws when it isn't that format. */
 export function adapt(o: { output: Exclude<Option["output"], "findings">; severity?: "nit" }, text: string, root: string): Raw[] {
   const raw = o.output === "sarif" ? readSarif(text, root, o.severity) : o.output === "vulture" ? readVulture(text) : o.output === "scc" ? readScc(text) : readLines(text);
   return o.severity === "nit" ? raw.map((f) => ({ ...f, severity: "nit" as const })) : raw;

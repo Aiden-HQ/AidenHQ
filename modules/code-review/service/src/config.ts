@@ -1,16 +1,13 @@
-// settings.code_review (instance.yaml), as the module's service reads it (CODE_REVIEW_SETTINGS, the setting as JSON): the watched
-// repos, each with its class, its risk tier rules and the combos (engine, model, effort) each tier runs at each moment (a preset with
-// by_tier over it). Defaults live here and in module.yaml; a repo that doesn't validate is dropped loudly (its error is listed),
-// never half-used. The one parser: the compile (scripts/modules.ts) and the Fleet page's save call readConfig too.
+// settings.code_review (instance.yaml) as the service reads it (CODE_REVIEW_SETTINGS, the setting as JSON): the watched repos, each with its class, risk tier
+// rules and the combos each tier runs at each moment (a preset with by_tier over it). Defaults live here and in module.yaml; a repo that doesn't validate is
+// dropped loudly (its error is listed), never half-used. The one parser: the compile (scripts/modules.ts) and the Fleet page's save call readConfig too.
 import { createHash } from "node:crypto";
 import { DEFAULT_RULES, parseRules, REPO_CLASSES, selectable, TIERS, type RepoClass, type Rule, type Tier } from "./aidenhq-sdk/tiers.ts";
 
-// The recipe's values (recipe/engines.ts runs the review in its own box: no shared import across that image boundary).
-// `models`: the short list the board and the Reviewer Manager offer for each, the "Recommended" group of the board's picker.
-// `providers`: the model providers the engine can run on (deepsec, which has no entry here, is OpenRouter's too): a combo on any other
-// is invalid there (`combo` names it; `readConfig` swaps in the provider's default combo, `fit`).
-// `accepts`: which of OpenRouter's models the engine can run, which filters the picker's full list: `provider` one vendor's
-// models only, `tools` models that call tools. The gateway refuses an id OpenRouter doesn't list.
+// The recipe's values (recipe/engines.ts runs in its own box: no shared import across that image boundary). `models`: the short list the board and the
+// Reviewer Manager offer, the picker's "Recommended" group. `providers`: the model providers the engine can run on (deepsec, with no entry here, is OpenRouter's
+// too): a combo on any other is invalid there (`combo` names it; `readConfig` swaps in the provider's default, `fit`). `accepts`: which of OpenRouter's models the
+// engine can run, filtering the picker's full list: `provider` one vendor's models only, `tools` models that call tools. The gateway refuses an id OpenRouter doesn't list.
 export const ENGINES = {
   codex: { label: "Codex", providers: ["openrouter", "chatgpt", "claude"], accepts: { tools: true }, efforts: ["minimal", "low", "medium", "high", "xhigh"],
     models: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "~openai/gpt-sol-latest", "deepseek/deepseek-v4-pro", "z-ai/glm-5.3"] },
@@ -23,24 +20,17 @@ export const ENGINES = {
 } as const;
 export type Engine = keyof typeof ENGINES;
 
-/** One review run's reviewer: its engine, model and effort, and whether it is mandatory: a mandatory combo's review gates the repo's merges (the
- * merge queue merges a PR only when its mandatory combos reviewed its head and none of their important findings is open). */
+/** One review run's reviewer. A mandatory combo's review gates the repo's merges (the merge queue merges a PR only when its mandatory combos reviewed its head and none of their important findings is open). */
 export type Combo = { engine: Engine; model: string; effort: string; mandatory: boolean };
-/** The moments a PR is reviewed at. */
 export const MOMENTS = ["on_open", "on_push"] as const;
-/** What one tier runs: the combos when a PR opens (or its tier changes) and on each push, and how many pushes get one. */
 export type TierCfg = {
-  /** The combos run when a PR opens (or leaves draft, or enters this tier), and on each push (only the new changes); each posts its own review. []: none. */
   on_open: Combo[]; on_push: Combo[];
   /** How many pushes of a PR in this tier get an on_push review (a round: a pushed head whose on_push review completed); later heads
    * are gated like a tier with no mandatory on_push (engine.ts openOnlyPr). null: every push. */
   push_rounds: number | null;
 };
-/** A watched repo as the service runs it: its class and tier rules (the risk tiers, aidenhq-sdk/tiers.ts), what each tier runs (its
- * preset with by_tier over it), and the repo-level fields. */
 export type Entry = {
   repo: string; preset: Preset; repo_class: RepoClass;
-  /** The rules (the default ones unless the entry lists its own: `custom`). */
   rules: Rule[]; custom: boolean;
   tiers: Record<Tier, TierCfg>;
   drafts: boolean;
@@ -50,7 +40,6 @@ export type Entry = {
   /** A hash of what classifies a PR (class and rules): a stored tier computed under another is stale (pending). */
   hash: string;
 };
-/** One tier of an entry in the shape the engine reviews with (tierCfg). */
 export type Repo = TierCfg & Pick<Entry, "repo" | "drafts" | "forks" | "ignore" | "max_nits"> & { tier: Tier };
 /** `swaps`: the combos the active provider can't run, each replaced by its default (never written back: the saved setting keeps them, so switching back restores them). */
 export type Config = { repos: Entry[]; errors: string[]; swaps: Swap[] };
@@ -84,24 +73,18 @@ export const PRESETS = {
 export type Preset = keyof typeof PRESETS;
 export const REPO_DEFAULTS = { preset: "standard" as Preset, repo_class: "standard" as RepoClass, drafts: false, forks: "manual" as const, ignore: [] as string[], max_nits: 5 };
 
-/** One tier of an entry, as the engine reviews with it. */
 export const tierCfg = (e: Entry, tier: Tier): Repo => ({ repo: e.repo, drafts: e.drafts, forks: e.forks, ignore: e.ignore, max_nits: e.max_nits, tier, ...e.tiers[tier] });
-/** A tier gates merges when any of its combos is mandatory. */
 export const gated = (t: Pick<TierCfg, "on_open" | "on_push">) => [...t.on_open, ...t.on_push].some((c) => c.mandatory);
 /** A gated tier whose on_push has no mandatory combo: the PR's opening review stands for every later head (engine.ts gateRuns). */
 export const openOnly = (t: Pick<TierCfg, "on_open" | "on_push">) => t.on_open.some((c) => c.mandatory) && !t.on_push.some((c) => c.mandatory);
-/** Some tier the repo's rules can select gates: its PRs get the commit status and their answers are read. */
 export const gatesAny = (e: Entry) => selectable(e.rules).some((t) => gated(e.tiers[t]));
 /** Every tier a head can get gates: the AI reviewer may leave its agents' pushes to code review. Those the rules name (a rule for a
  * bot's PR, such as the default skip of a dependency bump, can't name one for the fleet's own pushes: its App is a member), and sensitive,
  * which a PR over GitHub's 3,000-file list gets whatever the rules say. */
 export const gatesAll = (e: Entry) => [...selectable(e.rules.filter((r) => r.when?.author !== "bot")), "sensitive" as Tier].every((t) => gated(e.tiers[t]));
-/** A head's review policy, a label of how it is reviewed (its tier's mandatory combos, the base branch and the ignore globs), never
- * a commit and never the tier's name: two tiers with the same mandatory reviewers share one (owner, 2026-11-25). The verdict carries
- * it for ship, which binds its approval to it; reviews never reset on it (engine.ts: a PR keeps its reviews across a change). */
+/** A head's review policy: a label of how it is reviewed (its tier's mandatory combos, the base branch and the ignore globs), never a commit or the tier's name: two tiers with the same mandatory reviewers share one. The verdict carries it for ship, which binds its approval to it; reviews never reset on it (engine.ts: a PR keeps its reviews across a change). */
 export const policyOf = (e: Entry, tier: Tier, base_ref: string) => createHash("sha256").update(JSON.stringify([
   MOMENTS.flatMap((k) => e.tiers[tier][k].filter((c) => c.mandatory).map((c) => [k, c.engine, c.model, c.effort])), base_ref, e.ignore])).digest("hex").slice(0, 16);
-/** The most combos one moment (or one ask) runs. */
 export const MAX_COMBOS = 4;
 
 const SLUG = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
@@ -109,7 +92,6 @@ const SLUG = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 const MODEL = /^(~?[\w.-]+\/[\w.:~-]+|role:(default|checker|advisor)|[\w.:-]{1,100})$/;
 const num = (v: unknown, d: number, min = 0, max = 100_000) => (typeof v === "number" && Number.isFinite(v) && v >= min && v <= max ? v : v === undefined ? d : NaN);
 
-/** A combo checked whole (engine, model and effort together): the combo, or why not. */
 export function combo(raw: unknown, provider?: string): Combo | { error: string } {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { error: "a combo is { engine, model, effort }" };
   const c = raw as Record<string, unknown>;
@@ -135,7 +117,6 @@ export function modelFits(model: string, provider: string): boolean {
   return provider === "openrouter" ? /\//.test(model) : !/[/~]/.test(model) && (OWN_IDS[provider] ?? /./).test(model);
 }
 
-/** Why a combo can't run on this provider (its engine, or an id from another provider's list), or undefined when it can. */
 export function misfit(c: Pick<Combo, "engine" | "model">, provider: string): string | undefined {
   const e = ENGINES[c.engine];
   if (!(e.providers as readonly string[]).includes(provider)) return `${c.engine} doesn't run on ${provider} (it runs on ${e.providers.join(" and ")})`;
@@ -175,10 +156,8 @@ export const fitted = (c: Combo, provider: string): Combo => {
   return { engine, model, effort: (ENGINES[engine].efforts as readonly string[]).includes(c.effort) ? c.effort : "medium", mandatory: c.mandatory };
 };
 
-/** One combo swapped for the provider's default: where it was (`repos[0] standard on_open[1]`), what it was and what runs now. */
 export type Swap = { at: string; from: string; to: string; why: string };
 
-/** A list of combos (a moment's, or a one-off's): the combos, or the first reason one isn't. */
 export function combos(raw: unknown, what: string): Combo[] | { error: string } {
   if (!Array.isArray(raw)) return { error: `${what} is a list of { engine, model, effort } (it was ${typeof raw === "string" ? `"${raw}"` : typeof raw}; named reviewers are gone)` };
   if (raw.length > MAX_COMBOS) return { error: `${what} holds at most ${MAX_COMBOS} combos` };
@@ -191,13 +170,11 @@ export function combos(raw: unknown, what: string): Combo[] | { error: string } 
   return out;
 }
 
-/** A combo's label (the board's and the posts'): engine, model, effort. */
 export const label = (c: Pick<Combo, "engine" | "model" | "effort">) => `${c.engine} · ${c.model} · ${c.effort}`;
 
 const OLD = "on_open, on_push and push_rounds are per tier now: by_tier.<tier>.… (see the Reviews page)";
 const ENTRY_FIELDS = ["repo", "preset", "repo_class", "rules", "by_tier", "drafts", "forks", "ignore", "max_nits"];
 
-/** One tier's own fields over its preset's: the tier, or why not. */
 function tier(name: Tier, base: TierCfg, raw: unknown): TierCfg | { error: string } {
   const at = `by_tier.${name}`;
   if (raw === undefined || raw === null) return base;
@@ -220,7 +197,6 @@ function tier(name: Tier, base: TierCfg, raw: unknown): TierCfg | { error: strin
   return out;
 }
 
-/** An entry's tiers with every combo the provider can't run swapped for its default (a repeat of one already in the moment dropped); the swaps. */
 function fit(e: Entry, provider: string): Swap[] {
   const swaps: Swap[] = [];
   for (const t of TIERS) for (const k of MOMENTS) {
@@ -268,7 +244,6 @@ function repo(raw: unknown): Entry | { error: string } {
   return { repo: r.repo.toLowerCase(), preset: o.preset, repo_class: o.repo_class, rules, custom: r.rules !== undefined, tiers, drafts: o.drafts, forks: o.forks, ignore: o.ignore, max_nits: o.max_nits, hash };
 }
 
-/** The setting as the service runs it. Bad JSON is the defaults with nothing watched. */
 export function readConfig(text: string | undefined, provider = "openrouter"): Config {
   const errors: string[] = [];
   let raw: Record<string, unknown> = {};
