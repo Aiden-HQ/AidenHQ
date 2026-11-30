@@ -251,7 +251,9 @@ function ReachItem({ gs, reload, onSignIn }: { gs: GetStartedView; reload: () =>
   useEffect(() => {
     if (!applying || gs.reach.set) return;
     const t = setInterval(() => void reload(), 3_000);
-    return () => clearInterval(t);
+    // A change that doesn't apply within a minute is a failure the owner can retry, not a wait without end.
+    const give = setTimeout(() => (setApplying(false), setError("That didn't apply. Try again, or look at the change on the Updates page.")), 60_000);
+    return () => (clearInterval(t), clearTimeout(give));
   }, [applying, gs.reach.set, reload]);
   const choose = (to: Reach) => (setPick(to), setChosen(true));
   const title = pick === "slack" ? "Slack" : "Telegram";
@@ -300,8 +302,9 @@ function ReachItem({ gs, reload, onSignIn }: { gs: GetStartedView; reload: () =>
 // ------------------------------------------------------------------------------------------------------ first look
 
 /** The teammate's first look runs in the background; until its results land on Home, this says where it stands. */
-export function FirstLook({ gs, reload }: { gs: GetStartedView; reload: () => Promise<unknown> }) {
+export function FirstLook({ gs, reload, onSignIn }: { gs: GetStartedView; reload: () => Promise<unknown>; onSignIn: () => void }) {
   const [retrying, setRetrying] = useState(false);
+  const [why, setWhy] = useState("");
   const t = gs.teammate;
   if (!t || !(t.wanted || (t.started && (t.look === "running" || t.look === "failed")))) return null;
   const n = t.row.name;
@@ -312,7 +315,8 @@ export function FirstLook({ gs, reload }: { gs: GetStartedView; reload: () => Pr
         <>
           <StatusDot tone="failed"><b>{n}'s first look didn't finish.</b></StatusDot>
           {" "}
-          <Button size="sm" disabled={retrying} onClick={() => { setRetrying(true); void api.teammateStart(t.row.ref, {}).then(reload, () => {}).finally(() => setRetrying(false)); }}>{retrying ? "Starting…" : "Try again"}</Button>
+          <Button size="sm" disabled={retrying} onClick={() => { setRetrying(true); setWhy(""); void api.teammateStart(t.row.ref, {}).then(reload, (e) => (e instanceof SignInRequired ? onSignIn() : setWhy((e as Error).message))).finally(() => setRetrying(false)); }}>{retrying ? "Starting…" : "Try again"}</Button>
+          {why && <span className="gs-error" role="alert"> {why}</span>}
           {" "}
           <a href={`#/team/${t.row.key}`}>Open {n}'s page</a>
         </>

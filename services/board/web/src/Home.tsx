@@ -276,7 +276,7 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
       )}
       {gs && <GetStartedCard gs={gs} reload={setup.reload} act={setup.act} onSignIn={onSignIn} />}
       {gs && gs.phase !== "hidden" && <HomeAsk secondary={gs.phase === "open"} onSignIn={onSignIn} />}
-      {gs && <FirstLook gs={gs} reload={setup.reload} />}
+      {gs && <FirstLook gs={gs} reload={setup.reload} onSignIn={onSignIn} />}
       {day && onDone && <YourDay day={day} onDone={onDone} />}
       {/* Two rows of two equal halves on one grid: Needs you | You're waiting on, then Today | Since you last looked. A lone card takes its row. */}
       {(needsShown || waitingCard) && (

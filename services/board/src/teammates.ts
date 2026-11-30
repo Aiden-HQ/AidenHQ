@@ -205,7 +205,11 @@ export function createTeammates(d: TeammatesDeps) {
         let t: Trial = { at: new Date(now()).toISOString(), attempt: 1, runs: {} };
         if (!d.store.claimMeta(mkey, JSON.stringify(t))) {
           const was = trialOf(row.ref)!;
-          if ((await stateOf(was, runnable.length)) !== "failed") return started({ resumed, trials: [] });
+          if ((await stateOf(was, runnable.length)) !== "failed") {
+            // A reservation whose launch never recorded its runs is still pending (or being retried): not started yet.
+            const launched = Object.keys(was.runs).length >= runnable.length;
+            return launched ? started({ resumed, trials: [] }) : { resumed, trials: [] };
+          }
           // Only routines whose run failed (or never recorded one) go again: a run that succeeded or still runs is kept, so the
           // owner's data is never read twice. A failed run means a new attempt (a new idempotency key); with none, the same
           // attempt again, so Paperclip's key dedupes any run it already accepted.
