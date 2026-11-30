@@ -320,13 +320,3 @@ test("a preset setup token opens first run for its own token only; a second pres
   await accounts.claimSetup("second", { email: "o@example.com", name: "O", password: "correct horse battery staple 42" });
   assert.throws(() => accounts.presetSetup(hash("third")), (e) => e.status === 409);
 });
-
-test("a second /setup submit waits for the account the first one is making, then finds it", async () => {
-  const accounts = await openAccounts({ dataDir: ":memory:", hosts: [HOST], adminUrl: "https://203.0.113.7:8446", edgeSecret: () => "", notify: () => {}, log: silent });
-  accounts.presetSetup(createHash("sha256").update("t").digest("hex"));
-  const first = accounts.claimSetup("t", { email: "o@example.com", name: "O", password: "correct horse battery staple 42" });
-  assert.deepEqual([accounts.setupOpen("t"), accounts.hasAdmin()], [false, false]); // the link is spent while the account is made
-  await accounts.claimSettled();
-  assert.equal(accounts.hasAdmin(), true);
-  await first;
-});

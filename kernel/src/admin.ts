@@ -366,14 +366,16 @@ export function createAdmin(d: Deps) {
           const fr = d.firstRun;
           const f = req.method === "POST" ? await body(req) : url.searchParams;
           const token = f.get("token") ?? "";
-          // A second submit of the form (a double-click), a refresh or the back button: once the account exists, the owner carries
-          // on where setup is (/auth/enrol sends them to sign-in, the authenticator or past it), never to an expired-link page.
-          await d.accounts.claimSettled();
-          if (d.accounts.hasAdmin()) {
-            log("setup link used again after the account exists", { method: req.method });
-            return redirect(res, "/auth/enrol");
+          if (!fr || !/^[\w-]{43}$/.test(token) || !d.accounts.setupOpen(token)) {
+            // A second submit of the form (a double-click), a refresh or the back button: once the account another request is
+            // making exists, the owner carries on where setup is (/auth/enrol: sign-in, the authenticator or past it).
+            await d.accounts.claimSettled();
+            if (d.accounts.hasAdmin()) {
+              log("setup link used again after the account exists", { method: req.method });
+              return redirect(res, "/auth/enrol");
+            }
+            throw new Refusal(410, "This setup link has expired. For a new one, run this on the server as the service user, in the AidenHQ checkout (~/aidenhq by default): sudo OWNER_EMAIL=<your email> ops/setup.sh --unattended --link");
           }
-          if (!fr || !/^[\w-]{43}$/.test(token) || !d.accounts.setupOpen(token)) throw new Refusal(410, "This setup link has expired. For a new one, run this on the server as the service user, in the AidenHQ checkout (~/aidenhq by default): sudo OWNER_EMAIL=<your email> ops/setup.sh --unattended --link");
           if (req.method === "GET") return send(res, 200, setupPage(token, fr));
           const email = (f.get("email") ?? "").trim(), name = (f.get("name") ?? "").trim(), password = f.get("password") ?? "";
           const bad =
