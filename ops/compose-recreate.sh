@@ -197,7 +197,11 @@ dump() {
     [ "$(cat "$AIDENHQ_PREDUMP.rc")" = 0 ] || { echo "refusing: the warehouse dump failed; nothing was recreated" >&2; return 1; }
     # A dump it skipped (no warehouse running when it began) is taken now if the warehouse runs by now.
     local done_file; done_file="$(sed -n 's/^compose: dumped the warehouse to //p' "$AIDENHQ_PREDUMP.log")"
-    if [ -n "$done_file" ]; then prune "$done_file"; return; fi
+    if [ -n "$done_file" ]; then
+      local final; final="$(dumpTo "$dump_base")" || { echo "refusing: no free dump name in $dump_dir" >&2; return 1; }
+      mv -f -- "$done_file" "$final" && prune "$final" && echo "compose: the dump is $final" && return 0
+      return 1
+    fi
   fi
   [ -d "$secrets/apps/warehouse" ] || { echo "compose: no warehouse on this host: nothing dumped"; return 0; }
   [ "$(docker inspect -f '{{.State.Running}}' "$warehouse_container" 2>/dev/null || true)" = "true" ] || {
@@ -207,7 +211,10 @@ dump() {
   local was file status=0
   was="$(umask)"; umask 077
   { mkdir -p -m 0700 "$dump_dir" && chmod 0700 "$dump_dir"; } || { umask "$was"; return 1; }
-  file="$(dumpTo "$dump_base")" || { umask "$was"; echo "refusing: no free dump name in $dump_dir" >&2; return 1; }
+  # The apply's speculative dump is a single staging file (never matched by retention); the compose step promotes it only if it
+  # recreates something, and the next speculative one replaces an unused one.
+  if [ -n "${DUMP_ONLY:-}" ]; then file="$dump_dir/$dump_base-pre.part"; rm -f -- "$file"; : > "$file" || { umask "$was"; return 1; }
+  else file="$(dumpTo "$dump_base")" || { umask "$was"; echo "refusing: no free dump name in $dump_dir" >&2; return 1; }; fi
   # The warehouse publishes 127.0.0.1:5433 (apps/warehouse/compose.yaml), so the host's own pinned client reaches it.
   docker run --rm -i --network host -e PGPASSWORD="$(cat "$secrets/apps/warehouse/POSTGRES_PASSWORD")" "$dump_image" \
       pg_dump -h 127.0.0.1 -p 5433 -U warehouse -d warehouse -Fc -Z 1 >"$file" || status=$?
