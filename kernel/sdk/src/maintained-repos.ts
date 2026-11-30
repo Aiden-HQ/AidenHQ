@@ -25,7 +25,7 @@ export const TRIAGE_CAP_PER_AUTHOR_DAY = 5;
 export const TRIAGE_ADMISSION_PER_AUTHOR_DAY = 20;
 export const RESOLVED_CLOSES_PER_RUN = 10;
 export const INACTIVE_GRACE_DAYS = 14;
-const KEYS = ["repo", "fixes", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "fix_label", "trusted", "protected_labels"];
+const KEYS = ["repo", "fixes", "security_prs", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "fix_label", "trusted", "protected_labels"];
 const SHAPE = `{ ${KEYS.join(", ")} }`;
 /** Keys an older entry may still carry, with what replaced each: named in the refusal. */
 const REMOVED: Record<string, string> = {
@@ -43,6 +43,9 @@ export interface MaintainedRepo {
   name: string;
   /** Validate `fix_label` issues, hand fixes over and see them through (default on). */
   fixes: boolean;
+  /** A verified security fix is built and opened as a PR here (default off: the security agent reports it to the owner privately).
+   * The kernel enforces it on every code-host push, PR and git token rooted in the security agent's work (kernel/src/security-prs.ts). */
+  security_prs: boolean;
   /** Whether unlabelled issues are triaged: no, each new one, or each new one and the backlog (default new). */
   triage: (typeof TRIAGE)[number];
   /** Triage feature requests, and build the ones carrying BUILD_LABEL (default off). */
@@ -118,7 +121,7 @@ export function parseRepos(raw: string): MaintainedRepo[] {
     const actions = Object.fromEntries(VERDICTS.map((v) => [v, one(`actions.${v}`, a[v], ACTIONS, "label")])) as MaintainedRepo["actions"];
     return {
       repo: `${m[1]}/${m[2]}`, owner: m[1]!, name: m[2]!,
-      fixes: bool("fixes", true), triage: one("triage", e.triage, TRIAGE, "new"), features: bool("features", false),
+      fixes: bool("fixes", true), security_prs: bool("security_prs", false), triage: one("triage", e.triage, TRIAGE, "new"), features: bool("features", false),
       actions,
       no_reply_days: days("no_reply_days"), inactive_issue_days: days("inactive_issue_days"),
       fix_label, trusted: [...new Set(trusted as string[])],

@@ -28,12 +28,13 @@ test("removing a repo changes only maintainer_repos: Ship and code review keep t
   assert.deepEqual(r._aidenhq.settings_change, [{ kind: "setting", key: "maintainer_repos", value: [{ repo: "c/d" }] }]);
 });
 
-test("maintainer_config answers each repo's own entry, what applies and the defaults, to the owner only", async () => {
+test("maintainer_config answers each repo's own entry, what applies and the defaults, to the owner and a granted agent", async () => {
   const t = tools('["a/b",{"repo":"c/d","features":true,"actions":{"invalid":"close"}}]').maintainer_config!;
   const r = (await t.run({}, owner)) as any;
   assert.deepEqual(r.repos[0].set, {});
   assert.deepEqual(r.repos[1].set, { features: true, actions: { invalid: "close" } });
   assert.deepEqual([r.repos[1].effective.triage, r.repos[1].effective.features, r.repos[1].effective.actions], ["new", true, { duplicate: "label", invalid: "close", fixed: "label" }]);
   assert.deepEqual([defaults().base.no_reply_days, "dependabot" in defaults().base, defaults().base.protected_labels], [null, false, ["roadmap", "wip", "blocked"]]);
-  await assert.rejects(t.run({}, { agent: "x", roles: ["maintainer"] }), /owner's/);
+  // A read the grants allow (Security Watch's: does this repo take security PRs): the same answer.
+  assert.deepEqual(await t.run({}, { agent: "x", roles: [] }), r);
 });

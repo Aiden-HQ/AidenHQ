@@ -84,7 +84,8 @@ routines:
     schedules:
       - { schedule: "0 8 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
 # The Fleet page's connection: the owner's reads and proposed changes to maintainer_repos (each repo's duties and rules)
-# (service/src/config-tool.ts). No agent holds it; the board's save files the change.
+# (service/src/config-tool.ts). The board's save files the change; Security Watch is granted the read (whether a repo takes
+# security PRs).
 connections:
   maintainer:
     setup: "Built in: nothing to connect."
