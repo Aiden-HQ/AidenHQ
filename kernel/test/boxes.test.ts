@@ -45,11 +45,26 @@ async function host(t, { metered = false } = {}) {
   const staleAlways = join(dir, "engines", "stale-always.mjs");
   writeFileSync(staleAlways, `#!/usr/bin/env node\nconsole.error("Error: thread/resume failed: no rollout found for thread id s-any");\nprocess.exit(1);\n`);
   chmodSync(staleAlways, 0o755);
+  // The other two ways a replaced box's stale session shows: Codex's session-recording error, and its own tool call into a dead
+  // shell. Each refuses only a session; a fresh turn (no session) runs and answers.
+  const staleRecord = join(dir, "engines", "stale-record.mjs");
+  writeFileSync(staleRecord, `#!/usr/bin/env node\nimport { appendFileSync, readFileSync } from "node:fs";\nimport { join } from "node:path";\nconst dir = process.argv[2];\nconst spec = JSON.parse(readFileSync(join(dir, "job.json"), "utf8"));\nconst emit = (ev) => appendFileSync(join(dir, "events.jsonl"), JSON.stringify(ev) + "\\n");\nif (spec.session) { console.error("codex_core::session: failed to record rollout items: thread " + spec.session + " not found"); process.exit(1); }\nemit({ t: "session", id: "s-new" });\nemit({ t: "final", text: "fresh: " + spec.prompt });\n`);
+  chmodSync(staleRecord, 0o755);
+  const staleStdin = join(dir, "engines", "stale-stdin.mjs");
+  writeFileSync(staleStdin, `#!/usr/bin/env node\nimport { appendFileSync, readFileSync } from "node:fs";\nimport { join } from "node:path";\nconst dir = process.argv[2];\nconst spec = JSON.parse(readFileSync(join(dir, "job.json"), "utf8"));\nconst emit = (ev) => appendFileSync(join(dir, "events.jsonl"), JSON.stringify(ev) + "\\n");\nif (spec.session) { console.error("codex_core::tools::router: error=write_stdin failed: Unknown process id 4242"); process.exit(1); }\nemit({ t: "session", id: "s-new" });\nemit({ t: "final", text: "fresh: " + spec.prompt });\n`);
+  chmodSync(staleStdin, 0o755);
+  // The same two errors from a run that never resumed: never a reason to run it again.
+  const staleRecordAlways = join(dir, "engines", "stale-record-always.mjs");
+  writeFileSync(staleRecordAlways, `#!/usr/bin/env node\nconsole.error("codex_core::session: failed to record rollout items: thread s-any not found");\nprocess.exit(1);\n`);
+  chmodSync(staleRecordAlways, 0o755);
+  const staleStdinAlways = join(dir, "engines", "stale-stdin-always.mjs");
+  writeFileSync(staleStdinAlways, `#!/usr/bin/env node\nconsole.error("codex_core::tools::router: error=write_stdin failed: Unknown process id 4242");\nprocess.exit(1);\n`);
+  chmodSync(staleStdinAlways, 0o755);
   const engine = { module: "test", dir: join(dir, "engines"), bin, kind: "wait", box: true, state: "task" };
   const staleEngine = (kind, bin) => ({ module: "test", dir: join(dir, "engines"), bin, kind, box: true, state: "task" });
   // engine-claude's one-turn engine (no `gateway: true`: metered at admission), against the stand-in claude on PATH.
   const claude = { module: "engine-claude", tree: "product", dir: join(import.meta.dirname, "../../modules/engine-claude"), bin: join(import.meta.dirname, "../../modules/engine-claude/bin/engine"), kind: "claude", box: true, state: "task" };
-  const engines = { wait: engine, wait2: engine, code: { ...engine, kind: "code", tools: "code" }, stale: staleEngine("stale", stale), "stale-always": staleEngine("stale-always", staleAlways), ...(metered ? { claude } : {}) };
+  const engines = { wait: engine, wait2: engine, code: { ...engine, kind: "code", tools: "code" }, stale: staleEngine("stale", stale), "stale-always": staleEngine("stale-always", staleAlways), "stale-record": staleEngine("stale-record", staleRecord), "stale-record-always": staleEngine("stale-record-always", staleRecordAlways), "stale-stdin": staleEngine("stale-stdin", staleStdin), "stale-stdin-always": staleEngine("stale-stdin-always", staleStdinAlways), ...(metered ? { claude } : {}) };
   writeFileSync(join(dir, "engines.json"), JSON.stringify(engines));
   const cfg = { workDir: join(dir, "work"), stateDir: join(dir, "state"), logsDir: join(dir, "state/logs"), secretsDir: join(dir, "secrets"), enginesFile: join(dir, "engines.json"), boxGatewayUrl: "http://10.231.2.1:8200", boxDir: join(dir, "boxes"), timeout_minutes: 2 };
   writeFileSync(join(dir, "config/handbooks/agent-1.md"), "# Acme crew handbook\n");
@@ -519,6 +534,68 @@ test("a job's .aidenhq/out files are attached to its task when it ends: regular 
  * The stale-session recovery: a turn that resumed a session its engine can no longer find (Codex's "no rollout found") is
  * cleared and re-run at once on a fresh one, with the full first-turn prompt — not reported failed, and never twice.
  */
+test("a resumed session Codex can't record a rollout for is cleared and the turn runs again fresh", async (t) => {
+  const h = await host(t);
+  h.grants["agent-1"].engine = "stale-record";
+  h.grants["agent-1"].engines = ["stale-record"];
+  // A finished run on this engine first, so the session's frozen handbook is in place and the next run resumes it.
+  const first = await h.admit("task-1");
+  h.release();
+  await until("the first job's end", () => h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(first.id).state === "done");
+  h.db.prepare("UPDATE jobs SET session = 's-gone', offset = 900 WHERE id = ?").run(first.id);
+  const job = await h.admit("task-1", { full: "the whole conversation" });
+  await until("the job to end", () => ["done", "failed"].includes(h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id).state));
+  const v = h.db.prepare("SELECT state, exit, session, final FROM jobs WHERE id = ?").get(job.id);
+  assert.deepEqual([v.state, v.exit], ["done", 0], "the stale resume is not the run's end: the fresh one is");
+  assert.equal(v.session, "s-new");
+  const outDir = JSON.parse(h.db.prepare("SELECT box FROM jobs WHERE id = ?").get(job.id).box).outDir;
+  const spec = (dir) => JSON.parse(readFileSync(join(outDir, dir, "job.json"), "utf8"));
+  assert.equal(spec("job").session, "s-gone");
+  assert.equal(spec("job-2").session, undefined, "the turn runs again on a fresh session");
+  assert.equal(spec("job-2").prompt, "the whole conversation", "with the full first-turn prompt");
+  assert.equal(h.db.prepare("SELECT session FROM jobs WHERE id = ?").get(first.id).session, null, "the stored session is cleared");
+  assert.equal(v.final, "fresh: the whole conversation");
+  assert.ok(!v.final.includes("failed to record rollout items"), "nothing told the task its run failed");
+});
+
+test("a resumed session whose write_stdin reached a dead shell is cleared and the turn runs again fresh", async (t) => {
+  const h = await host(t);
+  h.grants["agent-1"].engine = "stale-stdin";
+  h.grants["agent-1"].engines = ["stale-stdin"];
+  // A finished run on this engine first, so the session's frozen handbook is in place and the next run resumes it.
+  const first = await h.admit("task-1");
+  h.release();
+  await until("the first job's end", () => h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(first.id).state === "done");
+  h.db.prepare("UPDATE jobs SET session = 's-gone', offset = 900 WHERE id = ?").run(first.id);
+  const job = await h.admit("task-1", { full: "the whole conversation" });
+  await until("the job to end", () => ["done", "failed"].includes(h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id).state));
+  const v = h.db.prepare("SELECT state, exit, session, final FROM jobs WHERE id = ?").get(job.id);
+  assert.deepEqual([v.state, v.exit], ["done", 0], "the dead shell's tool error is not the run's end: the fresh one is");
+  assert.equal(v.session, "s-new");
+  const outDir = JSON.parse(h.db.prepare("SELECT box FROM jobs WHERE id = ?").get(job.id).box).outDir;
+  const spec = (dir) => JSON.parse(readFileSync(join(outDir, dir, "job.json"), "utf8"));
+  assert.equal(spec("job").session, "s-gone");
+  assert.equal(spec("job-2").session, undefined, "the turn runs again on a fresh session");
+  assert.equal(spec("job-2").prompt, "the whole conversation", "with the full first-turn prompt");
+  assert.equal(h.db.prepare("SELECT session FROM jobs WHERE id = ?").get(first.id).session, null, "the stored session is cleared");
+  assert.equal(v.final, "fresh: the whole conversation");
+  assert.ok(!v.final.includes("write_stdin failed"), "nothing told the task its run failed");
+});
+
+test("a fresh run that reports a rollout-recording or dead-shell error is not run again", async (t) => {
+  for (const [engine, error] of [["stale-record-always", /failed to record rollout items: thread/], ["stale-stdin-always", /write_stdin failed: Unknown process id/]]) {
+    const h = await host(t);
+    h.grants["agent-1"].engine = engine;
+    h.grants["agent-1"].engines = [engine];
+    const job = await h.admit("task-1", { full: "the whole conversation" });
+    await until("the job to end", () => ["done", "failed"].includes(h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id).state));
+    const v = h.db.prepare("SELECT state, exit, final FROM jobs WHERE id = ?").get(job.id);
+    assert.equal(v.state, "failed", engine);
+    assert.match(v.final, error);
+    const outDir = JSON.parse(h.db.prepare("SELECT box FROM jobs WHERE id = ?").get(job.id).box).outDir;
+    assert.equal(existsSync(join(outDir, "job-2")), false, `${engine}: a run that started fresh is never retried`);
+  }
+});
 
 test("buildJob writes the job's connections, its models, and a standing box's own folders", async (t) => {
   const h = await host(t);
