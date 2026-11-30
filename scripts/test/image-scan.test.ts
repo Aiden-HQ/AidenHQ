@@ -111,6 +111,10 @@ test("the image-scan reader passes grype digest-pinned references only, and refu
   // The final image is built on node (through the `build` alias); the other two only have files copied out of them.
   assert.deepEqual(bases(text).refs, [{ image: node, final: true }, { image: `ghcr.io/acme/tool:1.2${d}`, final: false }, { image: `docker.io/library/busybox:1${d}`, final: false }]);
   assert.deepEqual(bases("ARG BASE=acme/base\nFROM ${BASE}\n", new Set(["acme/base"])).refs, [{ local: "acme/base", final: true }]);
+  // A named build context is files, not an image: only COPY --from may name one, and only when declared --context.
+  assert.deepEqual(bases(`FROM ${node}\nCOPY --from=starter /app /app\n`, new Set(), new Set(["starter"])).refs, [{ image: node, final: true }]);
+  assert.throws(() => bases(`FROM ${node}\nCOPY --from=starter /app /app\n`), /pinned by digest/);
+  assert.throws(() => bases("FROM starter\n", new Set(), new Set(["starter"])), /pinned by digest/);
   assert.deepEqual(bases(`FROM ${node}\nRUN --mount=type=bind,FROM=ghcr.io/acme/x:1${d},target=/x true\n`).refs.map((r) => r.image), [node, `ghcr.io/acme/x:1${d}`]);
   for (const [bad, why] of [
     ["FROM node:24\n", /pinned by digest/], // a tag alone
