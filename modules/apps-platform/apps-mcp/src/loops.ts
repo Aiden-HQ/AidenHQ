@@ -204,6 +204,8 @@ export function startLoops(p: Platform, log: Log, beforeTick: () => Promise<void
   const tick = async () => {
     await beforeTick().catch((err) => log.warn({ err: String(err) }, "registry sync failed"));
     await reconcileTick(p, log).catch((err) => log.warn({ err: String(err) }, "reconcile loop failed"));
+    // After reconcile: a warehouse it just deployed (a first start) gets its sources in the same tick.
+    await p.provisionSources().catch((err) => log.warn({ err: String(err) }, "warehouse sources setup failed"));
     await healthTick(p, log).catch((err) => log.warn({ err: String(err) }, "health loop failed"));
   };
   let inflight: Promise<void> | undefined;

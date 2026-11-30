@@ -58,6 +58,9 @@ test("lockfile and bunfig shape", () => {
   assert.match(lockProblems("bun.lock", '{ "lockfileVersion": 1, "workspaces": { "": { "dependencies": { "x": "1.0.0" } } } }').join(), /no `packages` map/);
   assert.equal(bunfigProblem("bunfig.toml", "# why\n[install]\nexact = true\nminimumReleaseAge = 604800\n"), undefined);
   assert.equal(bunfigProblem("bunfig.toml", "[install]\nexact = true\nminimumReleaseAge = 604800\n[test]\npreload = [\"./setup.ts\"]\n"), undefined);
+  assert.equal(bunfigProblem("bunfig.toml", '[install]\nexact = true\nminimumReleaseAge = 604800\nminimumReleaseAgeExcludes = ["@aidenhq/sdk"]\n'), undefined);
+  assert.match(bunfigProblem("bunfig.toml", '[install]\nexact = true\nminimumReleaseAge = 604800\nminimumReleaseAgeExcludes = ["left-pad"]\n') ?? "", /must be exactly/);
+  assert.match(bunfigProblem("bunfig.toml", '[install]\nexact = true\nminimumReleaseAge = 604800\nminimumReleaseAgeExcludes = ["@aidenhq/sdk", "x"]\n') ?? "", /must be exactly/);
   assert.match(bunfigProblem("bunfig.toml", undefined), /missing/);
   assert.match(bunfigProblem("bunfig.toml", "[install]\nexact = true\nminimumReleaseAge = 604800\n[install.scopes]\nx = \"https://evil.example/\"\n"), /only \[install\] and \[test\]/);
   assert.match(bunfigProblem("bunfig.toml", '[install]\nexact = true\nminimumReleaseAge = 604800\nregistry = "https://evil.example/"\n'), /\[install\] must be exactly/);

@@ -2,7 +2,7 @@ name: sdk-publish
 # A merge to main that changes kernel/sdk's `version` publishes that version of @aidenhq/sdk by npm trusted publishing (GitHub OIDC,
 # no token). The version comes from kernel/sdk/package.json: a version already on npm is skipped, so any other merge is a no-op.
 # npmjs.com trusts this exact workflow filename. Every service imports the SDK from npm at an exact pin, so a pull request that
-# changes the SDK's source must bump its version (the guard below): the merge is what makes the change reachable. Pull requests
+# changes the SDK's source must bump its version (the `policy` job in ci.yml, which ci-required waits for): the merge is what makes the change reachable. Pull requests
 # that touch kernel/sdk dry-run the same steps. Bun installs and packs (its prepack builds dist/); npm only publishes that
 # tarball, since provenance needs npm's trusted publishing.
 on:
@@ -21,7 +21,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2 # the merge commit and its first parent, main's tip
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -29,20 +28,6 @@ jobs:
       - uses: ./.github/actions/bun
         with:
           cache: sdk
-      # Services install @aidenhq/sdk from npm at an exact pin, so a source change that is merged without a new version never
-      # reaches them. The first parent of the PR's merge commit is main's tip.
-      - name: A source change bumps the version
-        run: |
-          if git diff --quiet HEAD^1 HEAD -- kernel/sdk/src kernel/sdk/bin kernel/sdk/package.json kernel/sdk/tsconfig.json scripts/sdk-pack.ts; then exit 0; fi
-          now=$(jq -r .version kernel/sdk/package.json)
-          if [ "$now" = "$(git show HEAD^1:kernel/sdk/package.json | jq -r .version)" ]; then
-            echo "::error::kernel/sdk changed: bump its version so the merge publishes it"
-            exit 1
-          fi
-          if [ -n "$(npm view "@aidenhq/sdk@$now" version 2>/dev/null)" ]; then
-            echo "::error::kernel/sdk changed but @aidenhq/sdk@$now is already on npm: bump to an unpublished version"
-            exit 1
-          fi
       # Trusted publishing needs npm 11.5.1 or later; Node 24 bundles it.
       - name: npm supports trusted publishing
         run: node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); if (a<11||(a===11&&(b<5||(b===5&&c<1)))) { console.error("npm "+process.argv[1]+" is older than 11.5.1"); process.exit(1) }' "$(npm --version)"

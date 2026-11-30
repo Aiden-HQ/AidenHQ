@@ -12,6 +12,7 @@ contributes:
         secrets: [jira_url] }
   warehouse.sources:
     - schema: src_jira
+      writer: jira-mcp
       about: "src_jira.issues / sprints / confluence_pages (Confluence page metadata + a cheap summary: a pointer, never evidence; read the page live) / changes / users"
       identity: users
       views:
@@ -66,7 +67,6 @@ services:
       build: ./connections/jira-mcp
       tmp: 16m
       egress: true
-      links: [sources] # the warehouse (shared sources)
       state: /state
       env:
         JIRA_URL_FILE: ${secrets.jira_url}
@@ -78,8 +78,6 @@ services:
         MCP_TOKEN_FILE: ${secrets.jira_service_key}
         # The kernel's key to its sign-in endpoints (/auth/*: the board's Connect, through the kernel's /v1/signin).
         JIRA_AUTH_TOKEN_FILE: ${secrets.jira_auth_token}
-        # Shared sources (src_jira): its warehouse login.
-        WAREHOUSE_PASSWORD_FILE: ${secrets.warehouse_src_jira_password}
         # Confluence page summaries (src_jira.confluence_pages) through the model gateway with the source writers' key.
         OPENROUTER_KEY_FILE: ${secrets.gateway_source_key}
         OPENROUTER_BASE_URL: "${AIDENHQ_GATEWAY_URL:-http://10.231.0.1:8201}/api/v1"
@@ -87,5 +85,3 @@ services:
 generated_secrets:
   - jira_service_key
   - jira_auth_token
-  # src_jira's warehouse login (ops/warehouse-sources.sh gives the role this password).
-  - warehouse_src_jira_password

@@ -1,6 +1,6 @@
 // K4 kernel pages on the admin listener (127.0.0.1:3120; spec §2.3, §2.5; lean 3a): sign-in, the approval list and card
 // pages' old addresses (they redirect to the board, the one approvals UI), the owner's confirmation page and the owner message
-// frame. Server-rendered, no script.
+// frame. Server-rendered; its one script is the theme switch (THEME_JS).
 // - Every request names an allowed Host (DNS rebinding); every route but /healthz, sign-in, a model provider's callback and GitHub's
 //   App manifest return (each by a single-use state an admin's page made) needs a ready admin's session (TOTP enrolled), stamped `account:<id>` from the session, never from the request.
 // - The OAuth authorization server for the owner's MCP clients (Better Auth's oauthProvider, auth-rules.ts): its metadata,
@@ -21,7 +21,7 @@
 //   session. The random state in its path names a pending entry the owner's model page made (verifier, account), spent on first
 //   use and gone after 10 minutes. It answers with a page that moves on to /setup/model itself (a same-site navigation, so the
 //   cookie comes back) with the outcome.
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { SigninResult } from "./gateway/providers.ts";
 import type { ModelStep } from "./model-step.ts";
@@ -126,8 +126,7 @@ class Refusal extends Error {
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
 
-const CSS = `:root{color-scheme:light dark;--bg:#f9f9fb;--surface:#fff;--surface-2:#f0f0f3;--line:#d9d9e0;--text:#1c2024;--muted:#60646c;--accent:#3b3be8;--accent-hover:#2c2cd6;--on-accent:#fff;--link:#3b3be8;--danger:#ce2c31;--danger-soft:#feebec;--ok:#2a7e3b}
-@media(prefers-color-scheme:dark){:root{--bg:#111113;--surface:#18191b;--surface-2:#212225;--line:#2e3135;--text:#edeef0;--muted:#b0b4ba;--accent:#4f4ff0;--accent-hover:#6363f5;--link:#a9abff;--danger:#ff9592;--danger-soft:#3b1219;--ok:#70e086}}
+const CSS = `:root{color-scheme:light dark;--bg:light-dark(#f9f9fb,#111113);--surface:light-dark(#fff,#18191b);--surface-2:light-dark(#f0f0f3,#212225);--line:light-dark(#d9d9e0,#2e3135);--text:light-dark(#1c2024,#edeef0);--muted:light-dark(#60646c,#b0b4ba);--accent:light-dark(#3b3be8,#4f4ff0);--accent-hover:light-dark(#2c2cd6,#6363f5);--on-accent:#fff;--link:light-dark(#3b3be8,#a9abff);--danger:light-dark(#ce2c31,#ff9592);--danger-soft:light-dark(#feebec,#3b1219);--ok:light-dark(#2a7e3b,#70e086)}[data-theme=light]{color-scheme:light}[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box}body{font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;background:var(--bg);color:var(--text)}main{max-width:760px;margin:0 auto;padding:16px}
 h1{font-size:22px;line-height:1.25;margin:16px 0 12px}h2{font-size:16px;margin:24px 0 8px}a{color:var(--link)}
 header{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;padding:8px 16px;background:var(--surface);border-bottom:1px solid var(--line)}header b{margin-right:8px;color:var(--accent)}header a,header button{color:var(--text);background:none;border:0;font:inherit;cursor:pointer;text-decoration:none;padding:4px 0}header a:hover,header button:hover{color:var(--link)}
@@ -139,7 +138,22 @@ input[type=checkbox]{accent-color:var(--accent);margin-right:6px;vertical-align:
 a.b{display:inline-block;text-decoration:none}button.b,a.b{font:inherit;font-weight:500;padding:8px 14px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:var(--on-accent);cursor:pointer}button.b:hover,a.b:hover{background:var(--accent-hover)}button.r{background:transparent;color:var(--danger);border-color:var(--danger)}button.r:hover{background:var(--danger-soft)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}input:focus-visible,textarea:focus-visible{outline-offset:0;border-color:var(--accent)}
 .pick{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;align-items:start}.pick .card{margin:0}.pick h2{margin:0 0 4px}
+footer.theme{max-width:760px;margin:0 auto;padding:0 16px 24px;container-type:inline-size}.tb{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:13px}.tb .seg{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--line);border-radius:6px;background:var(--surface-2)}.tb .seg button{font:inherit;color:var(--muted);background:none;border:0;border-radius:4px;padding:3px 10px;cursor:pointer;white-space:nowrap}.tb .seg button[aria-pressed=true]{background:var(--surface);color:var(--text);font-weight:600}.tb select{display:none;width:auto}
+@container (max-width:340px){.tb .seg{display:none}.tb select{display:block}}
 @media(max-width:600px){button.b{min-height:44px}}`;
+
+// The theme choice is this browser's (localStorage "aidenhq.theme": light or dark; absent follows the device), the same key and
+// before-paint apply as the board's public/theme.js. The one inline script is allowed by its hash, so a page can run nothing else.
+const THEME_JS = `var K="aidenhq.theme",R=document.documentElement,cur,get=function(){if(cur)return cur;try{var t=localStorage.getItem(K);return t==="light"||t==="dark"?t:"system"}catch(e){return"system"}},put=function(t){cur=t;try{t==="system"?localStorage.removeItem(K):localStorage.setItem(K,t)}catch(e){}t==="system"?delete R.dataset.theme:R.dataset.theme=t;show()},show=function(){var t=get();document.querySelectorAll("[data-theme-set]").forEach(function(b){b.setAttribute("aria-pressed",String(b.dataset.themeSet===t))});document.querySelectorAll("select[data-theme-pick]").forEach(function(s){s.value=t})};
+get()!=="system"&&(R.dataset.theme=get());
+addEventListener("DOMContentLoaded",function(){show();document.querySelectorAll("[data-theme-set]").forEach(function(b){b.onclick=function(){put(b.dataset.themeSet)}});document.querySelectorAll("select[data-theme-pick]").forEach(function(s){s.onchange=function(){put(s.value)}})});`;
+const THEME_HASH = `'sha256-${createHash("sha256").update(THEME_JS).digest("base64")}'`;
+const THEME_HEAD = `<script>${THEME_JS}</script>`;
+const THEME_FOOT = `<footer class="theme"><div class="tb"><span>Theme</span><span class="seg" role="group" aria-label="Theme"><button type="button" data-theme-set="system">System</button><button type="button" data-theme-set="light">Light</button><button type="button" data-theme-set="dark">Dark</button></span><select data-theme-pick aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></footer>`;
+/** Whether the request is a frame's navigation (the board embeds /owner/message): that page follows the board instead. */
+const framed = (req: IncomingMessage) => req.headers["sec-fetch-dest"] === "iframe";
+/** A page with the theme script in its head and the switch below it. */
+const themed = (html: string) => html.replace("</head>", `${THEME_HEAD}</head>`).replace("</body>", `${THEME_FOOT}</body>`);
 
 /** The /updates page: the running release, the followed pin when it differs, the one available with what changed, the last install, and Update now. */
 function updatesPage(u: UpdateState, form: (inner: string) => string): string {
@@ -173,7 +187,7 @@ export function createAdmin(d: Deps) {
   const proto = (req: IncomingMessage) => (String(req.headers["x-forwarded-proto"] ?? "").split(",")[0]!.trim().toLowerCase() === "https" ? "https" : "http");
 
   const boardOrigin = () => { const u = d.boardUrl?.(); return u ? ` ${new URL(u).origin}` : ""; };
-  function send(res: ServerResponse, status: number, html: string, frame?: string[], extra: Record<string, string | string[]> = {}) {
+  function send(res: ServerResponse, status: number, html: string, frame?: string[], extra: Record<string, string | string[]> = {}, plain = false) {
     res.writeHead(status, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
@@ -183,9 +197,11 @@ export function createAdmin(d: Deps) {
       ...(frame ? {} : { "x-frame-options": "DENY" }),
       // A form that succeeds redirects to the board's welcome, or (sign-in from an app door) through /auth/handoff to that
       // door: browsers apply form-action to the whole redirect chain.
-      "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'${boardOrigin()}${d.doorSource?.() ? ` ${d.doorSource()}` : ""}; base-uri 'none'; frame-ancestors ${frame?.length ? frame.join(" ") : "'none'"}`,
+      "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; script-src ${THEME_HASH}; form-action 'self'${boardOrigin()}${d.doorSource?.() ? ` ${d.doorSource()}` : ""}; base-uri 'none'; frame-ancestors ${frame?.length ? frame.join(" ") : "'none'"}`,
       ...extra,
-    }).end(html);
+      // a page's own policy (the GitHub and consent redirects) allows the theme script too
+      ...(typeof extra["content-security-policy"] === "string" ? { "content-security-policy": extra["content-security-policy"].replace("default-src 'none';", `default-src 'none'; script-src ${THEME_HASH};`) } : {}),
+    }).end(plain ? html : themed(html));
   }
   const doc = (title: string, body: string, s?: AdminSession | null, head = "") =>
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${head}<title>${esc(title)} · AidenHQ</title><style>${CSS}</style></head><body>` +
@@ -546,11 +562,12 @@ export function createAdmin(d: Deps) {
         // old link or bookmark to this listener's approvals goes there.
         case "GET /": case "GET /approvals": return redirect(res, `${d.boardUrl?.() ?? ""}/#/`);
         case "GET /approvals/:id": return redirect(res, `${d.boardUrl?.() ?? ""}/#/approvals/${id}`);
-        case "GET /owner/message": return send(res, 200, doc("Message", form("/owner/message", `<label>Task (optional, e.g. WOR-12)<input name="task" maxlength="100" value="${esc(url.searchParams.get("task") ?? "")}"></label><label>Message<textarea name="text" rows="4" maxlength="8000" required></textarea></label><button class="b">Send</button>`, s)), d.frameOrigins());
+        // The board frames this page, so a framed one is left plain and follows the board; opened on its own it carries the switch.
+        case "GET /owner/message": return send(res, 200, doc("Message", form("/owner/message", `<label>Task (optional, e.g. WOR-12)<input name="task" maxlength="100" value="${esc(url.searchParams.get("task") ?? "")}"></label><label>Message<textarea name="text" rows="4" maxlength="8000" required></textarea></label><button class="b">Send</button>`, s)), d.frameOrigins(), {}, framed(req));
         case "POST /owner/message": {
           const r = await d.ownerMessage({ text: f.get("text") ?? "", task: f.get("task") || undefined });
           log("owner message from the web frame", { task: r.task.identifier, by });
-          return send(res, 200, doc("Sent", `<p class="ok">Sent to ${esc(r.task.identifier)}.</p><a href="/owner/message">Another</a>`), d.frameOrigins());
+          return send(res, 200, doc("Sent", `<p class="ok">Sent to ${esc(r.task.identifier)}.</p><a href="/owner/message">Another</a>`), d.frameOrigins(), {}, framed(req));
         }
         case "GET /owner/confirm": case "POST /owner/confirm": {
           const p = req.method === "POST" ? f : url.searchParams;

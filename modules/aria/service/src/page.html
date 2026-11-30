@@ -114,7 +114,7 @@
     return section(1, "Status", "What Aria knows and does for you.",
       h("div", { className: "facts" },
         fact("Calendar", "Through Google", "Aria uses the Google connection under Settings, Connections. If she says she needs Google, connect it there."),
-        fact("Your time zone", cfg.timezone, h("span", {}, "Set in ", boardLink("settings/profile", "You, Profile"), ". Hours below are on this clock.")),
+        fact("Your time zone", cfg.timezone, h("span", {}, "Set in ", boardLink("settings/general", "You, General"), ". Hours below are on this clock.")),
         fact("Nightly tidy-up", "At 2:00 AM, once resumed", "Off until you resume it. It runs on your clock."),
         fact("Reading your calendar", s ? "Suggestion ready" : "Not yet", s ? `Worked out from ${s.based_on.meetings} meetings.` : "Aria reads your last four weeks to propose your hours.")),
       ...offered.map((o) => h("div", { className: "banner" }, h("p", { textContent: o.text }), (() => { const b = h("button", { type: "button", className: "primary", textContent: "Use these" }); b.addEventListener("click", () => use(o)); return b; })())),

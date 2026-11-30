@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { REMOTE_MCP_IMAGE } from "./upstream.ts";
+import { sourceSecret } from "./warehouse.ts";
 
 type Dict = Record<string, unknown>;
 /**
@@ -104,9 +105,11 @@ export function ownSecrets(def: Dict): string[] {
  * services keyed `<module>-<svc>` (the old name stays a network alias), networks, secret files, additions to root services
  * (`roots`: environment, secrets and networks added to root services) and the data dirs to create.
  * ctx.local: the module comes from a local-path marketplace source (only those may build). ctx.rootServices, rootNetworks,
- * rootSecrets: the root compose's, which a module reaches only through ctx.legacy.
+ * rootSecrets: the root compose's, which a module reaches only through ctx.legacy. ctx.writes: the module's source writers
+ * (warehouse.sources, compiler/warehouse.ts), service to schema: each gets its login secret as WAREHOUSE_PASSWORD_FILE (that
+ * service alone) and the warehouse's `sources` network.
  */
-export function generateCompose(name: string, def: Dict, ctx: { root: string; local: boolean; remoteMcp?: string; rootServices?: string[]; rootNetworks?: string[]; rootSecrets?: string[]; legacy?: Legacy; workDir?: string; settings?: Dict }): Generated {
+export function generateCompose(name: string, def: Dict, ctx: { root: string; local: boolean; remoteMcp?: string; rootServices?: string[]; rootNetworks?: string[]; rootSecrets?: string[]; legacy?: Legacy; writes?: Record<string, string>; workDir?: string; settings?: Dict }): Generated {
   const out: Generated = { services: {}, networks: {}, secrets: {}, roots: {}, dataDirs: [], stateDirs: [], shares: [] };
   const svcs = def.services;
   const where = (f: string) => `${name}: ${f}`;
@@ -205,6 +208,14 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; lo
     for (const f of ["entrypoint", "command"]) if (s[f] != null) o[f] = strings(s[f], at(f)).map((v) => interpolation(v, at(f)));
     const mounts: string[] = [];
     const environment = envOf(s.env, at("env"), mounts);
+    const schema = ctx.writes?.[svc];
+    if (schema) {
+      if ("WAREHOUSE_PASSWORD_FILE" in environment) fail(`${at("env")}: WAREHOUSE_PASSWORD_FILE is compile's (the writer of ${schema})`);
+      const login = sourceSecret(schema);
+      out.secrets[login] = { file: `\${AIDENHQ_SECRETS_DIR}/${login}` };
+      environment.WAREHOUSE_PASSWORD_FILE = `/run/secrets/${login}`;
+      mounts.push(login);
+    }
     if (Object.keys(environment).length) o.environment = environment;
     for (const x of s.secrets == null ? [] : strings(s.secrets, at("secrets"))) { secretFile(x, at("secrets")); mounts.push(x); }
     if (mounts.length) o.secrets = [...new Set(mounts)];
@@ -283,6 +294,10 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; lo
         r.networks = [...new Set([...((r.networks as string[]) ?? []), k])];
       } else fail(`${at("links")}: ${l} is neither a root service nor a root network`);
     }
+    if (schema) {
+      if (!(ctx.rootNetworks ?? []).includes("sources")) fail(`${at("")}: writes ${schema}, but the root stack has no sources network`);
+      nets.push("sources");
+    }
     for (const j of s.join == null ? [] : strings(s.join, at("join"))) {
       if (!requires.includes(j) || j === name) fail(`${at("join")}: ${name} may join only the network of a module it requires (${j})`);
       nets.push(`mod-${j}`);
@@ -290,7 +305,7 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; lo
     if (s.egress === true || ops) o.dns = DNS;
     o.networks = Object.fromEntries([...new Set(nets)].map((n) => [n, key === svc ? {} : { aliases: [svc] }]));
     // Read by the kernel's resolver (net.ts) and the host's isolation check, which compares the running networks against them.
-    const links = s.links == null ? [] : (s.links as string[]), joins = s.join == null ? [] : (s.join as string[]);
+    const links = [...(s.links == null ? [] : (s.links as string[])), ...(schema ? ["sources"] : [])], joins = s.join == null ? [] : (s.join as string[]);
     o.labels = { "aidenhq.module": name, "aidenhq.service": svc, ...(s.upstream != null ? { "aidenhq.upstream": String(s.upstream) } : {}), ...(links.length ? { "aidenhq.links": links.join(",") } : {}), ...(joins.length ? { "aidenhq.join": joins.join(",") } : {}), ...(ops ? { "aidenhq.ops_network": ops } : {}) };
     if (key in out.services) fail(where(`two services are named ${key}`));
     out.services[key] = o;
