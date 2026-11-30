@@ -798,9 +798,10 @@ keepLocalBuilds() {
 # always say what the images on this host were built from, whichever product built them last. Nothing reads the default image
 # attestations (provenance, SBOM: the security module's SBOM comes from ops/security-sbom.sh), so the build skips them.
 buildImages() {
-  local stamps="$GEN_DIR/image-stamps" model svc image paths refs entry path rel sha ref dockerfile d grown=1
+  local stamps="$GEN_DIR/image-stamps" model svc image paths refs entry path rel sha ref dockerfile d id grown=1
   local -a order=() todo=()
   local -A hash=() img=() dep=() byimg=() want=()
+  rm -f "$GEN_DIR/steps/images" # the global stamp of the product before this one: an older apply would trust it over images built here
   if ! model="$(COMPOSE_FILE="$build_files" docker compose config --format json)"; then
     echo "images: compose config unreadable: building every service"; rm -rf "$stamps"
     env BUILDX_NO_DEFAULT_ATTESTATIONS=1 COMPOSE_FILE="$build_files" docker compose build; return
@@ -819,11 +820,13 @@ buildImages() {
     dep[$svc]="$refs"
   done < <(jq -r '.name as $p | .services // {} | to_entries[] | select(.value.build) | .value.build as $b
     | [.key, (.value.image // "\($p)-\(.key)"),
-       ([$b.context, ($b.dockerfile // empty | if startswith("/") then . else "\($b.context)/\(.)" end), ($b.additional_contexts // {} | .[])] | join(" ")),
+       ([$b.context, ($b.dockerfile // empty | if startswith("/") then . else "\($b.context)/\(.)" end), ($b.additional_contexts // {} | .[] | select(startswith("service:") or startswith("docker-image://") | not))] | join(" ")),
        ([($b.args // {} | .[] | strings), ($b.additional_contexts // {} | .[])] | map(gsub("[\\n\\r|]"; " ")) | join(" ")),
        ($b | tojson)] | join("|")' <<< "$model")
   for svc in "${order[@]}"; do
-    if [ "$(cat "$stamps/$svc" 2>/dev/null)" != "${hash[$svc]}" ] || ! docker image inspect "${img[$svc]}" >/dev/null 2>&1; then want[$svc]=1; fi
+    # The stamp binds the inputs to the image they produced: a tag since pointed at another image builds again.
+    id="$(docker image inspect -f '{{.Id}}' "${img[$svc]}" 2>/dev/null)" || id=""
+    if [ -z "$id" ] || [ "$(cat "$stamps/$svc" 2>/dev/null)" != "${hash[$svc]} $id" ]; then want[$svc]=1; fi
   done
   # A service built on one that rebuilds rebuilds too (until none is added).
   while [ "$grown" = 1 ]; do
@@ -842,11 +845,11 @@ buildImages() {
   echo "images: building ${#todo[@]} of ${#order[@]}: ${todo[*]}"
   mkdir -p "$stamps"; for svc in "${todo[@]}"; do rm -f "$stamps/$svc"; done
   env BUILDX_NO_DEFAULT_ATTESTATIONS=1 COMPOSE_FILE="$build_files" docker compose build "${todo[@]}" || return
-  for svc in "${todo[@]}"; do printf '%s\n' "${hash[$svc]}" > "$stamps/$svc"; done
+  for svc in "${todo[@]}"; do printf '%s %s\n' "${hash[$svc]}" "$(docker image inspect -f '{{.Id}}' "${img[$svc]}")" > "$stamps/$svc"; done
 }
 
-# An image reference without its digest or tag: how a build names the service it builds on.
-imageName() { local n="${1%%@*}"; case "${n##*/}" in *:*) n="${n%:*}";; esac; printf '%s' "$n"; }
+# An image reference without its digest, a missing tag being latest: how a build names the service it builds on.
+imageName() { local n="${1%%@*}"; case "${n##*/}" in *:*) ;; *) n="$n:latest";; esac; printf '%s' "$n"; }
 
 # Runs a step unless the inputs it last succeeded on are unchanged. The hash of its inputs (the output of the function
 # <inputs>) is kept per step in the state dir: dropped before the step runs and written after it succeeds, so a failed or
