@@ -777,6 +777,11 @@ validateChecks() {
 # from before it has neither file.
 localImages() {
   [ -f "$1" ] && [ -f kernel/src/local-images.ts ] || return 0
+  # A fresh install: the computer launcher waits for config/computers.json, which only the switch writes. With images to
+  # build, the staged one goes in first so the build box can start (no generation runs yet, so nothing live is changed).
+  if [ ! -f config/computers.json ] && [ -f "$(dirname "$1")/computers.json" ] && jq -e '.builds | length > 0' "$1" >/dev/null; then
+    cp "$(dirname "$1")/computers.json" config/computers.json
+  fi
   node kernel/src/local-images.ts ensure "$1" "$inst" "$(git -C "$inst" rev-parse HEAD)"
 }
 

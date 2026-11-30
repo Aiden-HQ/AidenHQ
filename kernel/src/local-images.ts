@@ -48,7 +48,7 @@ export type LocalImageDeps = {
 
 /** How long one build may take, and how long a build waits for a free computer (the launcher answers 503 while all are busy). */
 export const LOCAL_BUILD_TIMEOUT_MS = 30 * 60_000;
-const BUSY_WAIT_MS = 60 * 60_000, BUSY_RETRY_MS = 30_000;
+const BUSY_WAIT_MS = 60 * 60_000, BUSY_RETRY_MS = 30_000, LAUNCHER_WAIT_MS = 60_000, LAUNCHER_RETRY_MS = 5_000;
 const TAIL = 64 * 1024;
 
 const fail = (msg: string): never => { throw new Error(`local image: ${msg}`); };
@@ -143,13 +143,17 @@ async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
     if (hash !== b.hash) fail(`${b.service}: ${b.context} in the checkout differs from commit ${commit.slice(0, 12)} (an uncommitted or untracked file?)`);
     d.log?.(`local image: building ${b.tag} from ${b.context} at ${commit.slice(0, 12)}`);
     let box: { container: string } | undefined;
-    for (let waited = 0; !box; waited += BUSY_RETRY_MS) {
+    // A launcher that isn't answering yet (a fresh install's, starting once the apply seeded its computers.json) is waited for
+    // a minute; one whose computers are all busy (503), up to an hour.
+    for (let busy = 0, down = 0; !box;) {
       try {
         box = (await d.call("/build", { build: id, builder, tag: b.tag, timeoutMs: LOCAL_BUILD_TIMEOUT_MS })) as { container: string };
       } catch (e) {
         const status = (e as { status?: number }).status;
         if (status === 404) fail(`the computer launcher has no build route: apply a product that has it (this one's launcher starts at its switch) before enabling an instance service`);
-        if (status !== 503 || waited >= BUSY_WAIT_MS) fail(`${b.service}: no build box: ${(e as Error).message}`);
+        if (status === undefined && down < LAUNCHER_WAIT_MS) { down += LAUNCHER_RETRY_MS; await sleep(LAUNCHER_RETRY_MS); continue; }
+        if (status !== 503 || busy >= BUSY_WAIT_MS) fail(`${b.service}: no build box: ${(e as Error).message}`);
+        busy += BUSY_RETRY_MS;
         await sleep(BUSY_RETRY_MS);
       }
     }

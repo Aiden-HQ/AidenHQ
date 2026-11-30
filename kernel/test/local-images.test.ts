@@ -187,3 +187,14 @@ test("a local module's app: only its own folder at its pin is built, in a box, u
   assert.match(tag, /^aidenhq-local\/app-echo-ui-web:[0-9a-f]{16}$/);
   assert.deepEqual(h.calls.map((c) => c.route), ["/build", "/job/release"]);
 });
+
+test("a launcher not answering yet (a fresh install's, just starting) is waited for, then builds", async () => {
+  const f = fixture();
+  const work = join(f.root, "work"), h = host(work, goodBox);
+  let refused = 2;
+  const call = async (route: string, body: Record<string, unknown>) => { if (route === "/build" && refused-- > 0) throw new Error("connect ECONNREFUSED 10.231.0.1:8199"); return h.call(route, body); };
+  const slept: number[] = [];
+  const r = await ensureLocalImages({ builder: BUILDER_IMAGE, builds: f.compile().localBuilds }, { instanceDir: f.inst, commit: f.commit, workDir: work, store: join(f.root, "store"), call, docker: h.run, sleep: async (ms) => void slept.push(ms) });
+  assert.equal(r.built.length, 1);
+  assert.deepEqual(slept, [5000, 5000]);
+});
