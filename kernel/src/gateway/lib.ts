@@ -374,9 +374,10 @@ export function usageTap(sse: boolean): { feed(text: string): void; done(): Usag
         else if (j.delta && typeof j.delta === "object") { const d = j.delta as Record<string, unknown>; chars += str(d.text) + str(d.thinking) + str(d.partial_json); } // Anthropic
         for (const c of j.choices ?? []) {
           const d = c.delta;
-          // Reasoning details when a provider sends them in place of the legacy reasoning fields (never both counted).
+          // Reasoning details when a provider sends them in place of the legacy reasoning fields (never both counted); the legacy
+          // fields are each counted, so a provider sending both of them together loses neither.
           const details = Array.isArray(d?.reasoning_details) ? (d.reasoning_details as { text?: unknown; summary?: unknown }[]).reduce((n, x) => n + str(x?.text) + str(x?.summary), 0) : -1;
-          chars += str(d?.content) + str(d?.refusal) + Math.max(str(d?.reasoning), str(d?.reasoning_content), details) + str((d?.function_call as { arguments?: unknown } | undefined)?.arguments); // chat completions
+          chars += str(d?.content) + str(d?.refusal) + Math.max(str(d?.reasoning) + str(d?.reasoning_content), details) + str((d?.function_call as { arguments?: unknown } | undefined)?.arguments); // chat completions
           for (const t of (d?.tool_calls as { function?: { arguments?: unknown } }[] | undefined) ?? []) chars += str(t.function?.arguments);
         }
       } catch {}
