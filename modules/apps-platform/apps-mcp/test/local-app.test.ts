@@ -55,17 +55,29 @@ it("the kernel client sends the build and takes only a build-box tag back", asyn
 });
 
 it("a build the box fails is the commit's build_failed (counted by the auto-deploy limit); nothing starts", async () => {
-  const { e, calls } = engine(async () => { throw new Error("the build failed: RUN make"); });
+  const { e, calls } = engine(async () => { throw Object.assign(new Error("the build failed: RUN make"), { commit: true }); });
   expect(await e.deploy(app, { by: "t" })).toMatchObject({ sha: SHA, status: "build_failed" });
   expect(calls.some((c) => c.includes("up"))).toBe(false);
 });
 
 it("a build the box fails after a healthy deploy leaves that deploy running: no rollback, no stop", async () => {
   let broken = false;
-  const { e, calls } = engine(async () => { if (broken) throw new Error("the build failed: RUN make"); return "aidenhq-local/app-echo-ui-web:0123456789abcdef"; });
+  const { e, calls } = engine(async () => { if (broken) throw Object.assign(new Error("the build failed: RUN make"), { commit: true }); return "aidenhq-local/app-echo-ui-web:0123456789abcdef"; });
   expect((await e.deploy(app, { by: "t" })).status).toBe("healthy");
   broken = true;
   calls.length = 0;
   expect(await e.deploy(app, { by: "t" })).toMatchObject({ status: "build_failed" });
   expect(calls.some((c) => c.includes("up") || c.includes("down"))).toBe(false);
+});
+
+it("a host that can't build now (a dropped connection, a 503) is no attempt of the commit's: the deploy throws, nothing recorded", async () => {
+  const { e, calls } = engine(async () => { throw new Error("socket hang up"); });
+  await expect(e.deploy(app, { by: "t" })).rejects.toThrow(/socket hang up/);
+  expect(calls.some((c) => c.includes("up"))).toBe(false);
+  const { kernelBuilder } = await import("../src/local-build.js");
+  const busy = kernelBuilder("http://k", "key", async () => ({ status: 503, text: "another app build is running" }));
+  const why = await busy({ app: "echo-ui", service: "web", context: "modules/echo/ui", dockerfile: "Dockerfile", commit: SHA }).catch((e) => e);
+  expect([why instanceof Error, (why as { commit?: boolean }).commit]).toEqual([true, undefined]);
+  const failed = kernelBuilder("http://k", "key", async () => ({ status: 422, text: "the build failed" }));
+  expect(((await failed({ app: "echo-ui", service: "web", context: "modules/echo/ui", dockerfile: "Dockerfile", commit: SHA }).catch((e) => e)) as { commit?: boolean }).commit).toBe(true);
 });

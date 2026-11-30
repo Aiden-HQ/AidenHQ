@@ -852,16 +852,23 @@ const sharing = createSharing({
 // target's own staged compiler, before the train files a pin bump to it. Read-only; it answers the apply's own check.
 // A local module's app service image (apps-mcp's deploy of an app compiled `source: instance`): built in a build box from the
 // instance at that app's pin, never on the host. Only the app's own context at its own pin; one build at a time.
-let appBuilds: Promise<unknown> = Promise.resolve();
-const appBuild = (b: Record<string, unknown>) => {
+// One at a time, never queued: a second request while one builds is a 503 its deploy retries on its next tick, so no request
+// waits longer than one build (a busy box's hour, then its 30 minutes) and outlives apps-mcp's own deadline.
+let appBuilding = false;
+const appBuild = async (b: Record<string, unknown>) => {
   const apps = (YAML.parse(readFileSync(path.join(configDir, "apps.modules.yaml"), "utf8")) as { apps?: unknown } | null)?.apps;
   const a = appBuildOf(b, (Array.isArray(apps) ? apps : []) as never, (commit, pin) => { try { execFileSync("git", ["-C", instanceDir, "merge-base", "--is-ancestor", commit, pin], { stdio: "ignore" }); return true; } catch { return false; } });
-  const run = appBuilds.then(() => ensureContextImage({ module: a.module, service: a.service, context: a.context, builder: BUILDER_IMAGE }, {
-    instanceDir, commit: a.commit, workDir: sandbox.workDir, store: path.join(dataDir, "kernel", "local-images"),
-    call: launcherClient(launcherUrl, () => secret("launcher_kernel_key")), docker: dockerRun, log,
-  }));
-  appBuilds = run.catch(() => {});
-  return run.then((image) => ({ image }));
+  if (appBuilding) throw Object.assign(new Error("another app build is running; try again shortly"), { status: 503 });
+  appBuilding = true;
+  try {
+    const image = await ensureContextImage({ module: a.module, service: a.service, context: a.context, builder: BUILDER_IMAGE }, {
+      instanceDir, commit: a.commit, workDir: sandbox.workDir, store: path.join(dataDir, "kernel", "local-images"),
+      call: launcherClient(launcherUrl, () => secret("launcher_kernel_key")), docker: dockerRun, log,
+    }).catch((e: Error & { build?: boolean }) => { throw Object.assign(e, { status: e.build ? 422 : 503 }); });
+    return { image };
+  } finally {
+    appBuilding = false;
+  }
 };
 const compileCheck = createCompileCheck({
   repo, main: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir),

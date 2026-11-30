@@ -53,6 +53,8 @@ const BUSY_WAIT_MS = 60 * 60_000, BUSY_RETRY_MS = 30_000, LAUNCHER_WAIT_MS = 60_
 const TAIL = 64 * 1024;
 
 const fail = (msg: string): never => { throw new Error(`local image: ${msg}`); };
+/** A failure the commit itself causes (its context, its Dockerfile, its build): `build: true`, unlike a host or box problem. */
+const failBuild = (msg: string): never => { throw Object.assign(new Error(`local image: ${msg}`), { build: true }); };
 const recordFile = (store: string, tag: string) => join(store, `${tag.slice("aidenhq-local/".length).replace(":", "@")}.json`);
 
 /** The record of an image whose tag still names the digest it was built as, else null. */
@@ -123,12 +125,15 @@ export async function ensureContextImage(o: { module: string; service: string; c
   mkdirSync(dir, { recursive: true });
   let hash = "";
   try {
+    // A context the commit doesn't have is the commit's own (a build failure), unlike git or the disk failing while staging.
+    const present = await new Promise<boolean>((done) => spawn("git", ["-C", d.instanceDir, "cat-file", "-e", `${d.commit}:${o.context}`], { stdio: "ignore" }).on("close", (c) => done(c === 0)).on("error", () => done(true)));
+    if (!present) failBuild(`${o.service}: ${o.context} isn't a folder of commit ${d.commit.slice(0, 12)}`);
     await stage(d.instanceDir, d.commit, o.context, dir);
     try {
       hash = contextHash(dir);
       // As the compile checks a service's: every image its Dockerfile names is a stage or pinned by digest, so its tag names one image.
       dockerfilePins(o.service, o.context, readFileSync(join(dir, "Dockerfile"), "utf8"));
-    } catch (e) { fail(`${o.service}: ${o.context} at ${d.commit.slice(0, 12)}: ${(e as Error).message}`); }
+    } catch (e) { failBuild(`${o.service}: ${o.context} at ${d.commit.slice(0, 12)}: ${(e as Error).message}`); }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -150,7 +155,7 @@ async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
     const [repo, commit] = b.from ? [cacheRepo(b.from.url, { cacheDir: d.cacheDir ?? defaultCache() }), b.from.sha] : [d.instanceDir, d.commit];
     await stage(repo, commit, b.context, ctx);
     let hash = "";
-    try { hash = contextHash(ctx); } catch (e) { fail(`${b.service}: ${b.context} at ${commit.slice(0, 12)}: ${(e as Error).message}`); }
+    try { hash = contextHash(ctx); } catch (e) { failBuild(`${b.service}: ${b.context} at ${commit.slice(0, 12)}: ${(e as Error).message}`); }
     if (hash !== b.hash) fail(`${b.service}: ${b.context} in the checkout differs from commit ${commit.slice(0, 12)} (an uncommitted or untracked file?)`);
     d.log?.(`local image: building ${b.tag} from ${b.context} at ${commit.slice(0, 12)}`);
     let box: { container: string } | undefined;
@@ -169,17 +174,21 @@ async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
         await sleep(BUSY_RETRY_MS);
       }
     }
-    let exit = "", tail = "";
+    let exit = "", tail = "", waitFailed = "";
     try {
+      const started = Date.now();
       const w = await d.docker(["wait", box.container], { timeoutMs: LOCAL_BUILD_TIMEOUT_MS });
       exit = w.exitCode === 0 ? w.stdout.trim() : "";
+      // `docker wait` failing before the deadline (the daemon restarted, the box went) says nothing of the build: the host's.
+      if (w.exitCode !== 0 && Date.now() - started < LOCAL_BUILD_TIMEOUT_MS - 1000) waitFailed = w.stderr.trim().slice(-300) || "docker wait failed";
       const l = await d.docker(["logs", "--tail", "400", box.container], { timeoutMs: 60_000 });
       tail = `${l.stdout}${l.stderr}`.slice(-TAIL);
     } finally {
       await d.call("/job/release", { container: box.container, destroy: true }).catch(() => {});
     }
-    if (exit === "") fail(`${b.service}: the build didn't finish within ${LOCAL_BUILD_TIMEOUT_MS / 60_000} minutes`);
-    if (exit !== "0") fail(`${b.service}: the build failed: ${tail.trim().split("\n").slice(-20).join("\n")}${libc6Hint(tail, ctx)}`);
+    if (waitFailed) fail(`${b.service}: the build box was lost before it finished: ${waitFailed}`);
+    if (exit === "") failBuild(`${b.service}: the build didn't finish within ${LOCAL_BUILD_TIMEOUT_MS / 60_000} minutes`);
+    if (exit !== "0") failBuild(`${b.service}: the build failed: ${tail.trim().split("\n").slice(-20).join("\n")}${libc6Hint(tail, ctx)}`);
     const tar = join(out, "image.tar");
     checkArchive(tar, b.tag);
     const meta = metaDigests(join(out, "meta.json"));

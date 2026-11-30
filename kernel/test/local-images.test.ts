@@ -143,7 +143,7 @@ test("a tarball naming another image's tag is refused before load; a failed buil
   execFileSync("git", ["-C", f.inst, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qam", "upgrade"]);
   const failed = host(join(f.root, "work"), () => 137);
   const commit = execFileSync("git", ["-C", f.inst, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-  await assert.rejects(ensureLocalImages({ builder: BUILDER_IMAGE, builds: f.compile().localBuilds }, { ...deps(failed), commit }), /echo-svc: the build failed: .*the build stopped.*libc6/s);
+  await assert.rejects(ensureLocalImages({ builder: BUILDER_IMAGE, builds: f.compile().localBuilds }, { ...deps(failed), commit }), (e: Error & { build?: boolean }) => /echo-svc: the build failed: .*the build stopped.*libc6/s.test(e.message) && e.build === true);
   assert.deepEqual(failed.calls.map((c) => c.route), ["/build", "/job/release"]);
 });
 
@@ -218,4 +218,14 @@ test("a fresh install's first build makes the launcher's key, then puts the stag
   writeFileSync(join(next, "computers.json"), JSON.stringify({ work_dir: "/other" }));
   assert.equal(firstInstall(join(next, "local-builds.json"), config, secrets), false, "a live computers.json is never replaced before the switch");
   assert.deepEqual(JSON.parse(readFileSync(join(config, "computers.json"), "utf8")), { work_dir: "/w" });
+});
+
+test("a local app context the commit doesn't have is the commit's build failure; a lost box is the host's", async () => {
+  const { ensureContextImage } = await import("../src/local-images.ts");
+  const f = fixture();
+  const work = join(f.root, "work"), h = host(work, goodBox);
+  const deps = { instanceDir: f.inst, commit: f.commit, workDir: work, store: join(f.root, "store"), call: h.call, docker: h.run };
+  await assert.rejects(ensureContextImage({ module: "echo", service: "app-x-web", context: "modules/echo/nowhere", builder: BUILDER_IMAGE }, deps), (e: Error & { build?: boolean }) => e.build === true && /isn't a folder of commit/.test(e.message));
+  const lost = async (args: string[]) => (args[0] === "wait" ? { exitCode: 1, stdout: "", stderr: "Error response from daemon: No such container" } : h.run(args));
+  await assert.rejects(ensureContextImage({ module: "echo", service: "app-x-web", context: "modules/echo/service", builder: BUILDER_IMAGE }, { ...deps, docker: lost }), (e: Error & { build?: boolean }) => !e.build && /build box was lost/.test(e.message));
 });

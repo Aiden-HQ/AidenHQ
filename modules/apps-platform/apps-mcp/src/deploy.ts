@@ -149,9 +149,10 @@ export function createEngine(d: Deps) {
         if (app.host !== "local") throw new Error(`${app.name}: an instance app with a build runs on this host only (host: local)`);
         // The context as the instance tree names it: the kernel builds only this app's own folder, at its pin.
         if (!d.buildLocalImage) throw new Error(`${app.name}: ${n} builds from the instance repo, and this service has no build box to build it in`);
-        // A build that fails is the commit's failed build (build_failed, counted toward the auto-deploy retry limit), not a
-        // prepare error: nothing has started, and what runs keeps running.
-        svc.image = await d.buildLocalImage({ app: app.name, service: n, context: relative(co.dir, String(svc.build.context)), dockerfile: String(svc.build.dockerfile ?? "Dockerfile"), commit: co.sha }).catch((e: Error) => { throw new BuildFailed(co.sha, `${n}: ${String(e.message)}`); });
+        // A build the kernel says failed is the commit's (build_failed, counted toward the auto-deploy retry limit); a host
+        // that can't build now (a transport error, a 503) is a prepare error, tried again next tick without spending an attempt.
+        // Either way nothing has started, and what runs keeps running.
+        svc.image = await d.buildLocalImage({ app: app.name, service: n, context: relative(co.dir, String(svc.build.context)), dockerfile: String(svc.build.dockerfile ?? "Dockerfile"), commit: co.sha }).catch((e: Error & { commit?: boolean }) => { throw e.commit ? new BuildFailed(co.sha, `${n}: ${String(e.message)}`) : e; });
         svc.pull_policy = "never";
         delete svc.build;
       }

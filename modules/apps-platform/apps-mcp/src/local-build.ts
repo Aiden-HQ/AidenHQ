@@ -23,7 +23,9 @@ const post: Post = (url, key, body) => new Promise((done, failed) => {
 export function kernelBuilder(kernelUrl: string, key: string, send: Post = post) {
   return async (b: LocalAppBuild): Promise<string> => {
     const r = await send(`${kernelUrl}/v1/builds/app`, key, JSON.stringify(b));
-    if (r.status < 200 || r.status >= 300) throw new Error(`${b.app}: ${b.service} didn't build in the build box: ${r.text.slice(0, 300)}`);
+    // 400 and 422 are this commit's (not its app's build, or its build failed); anything else is the host's: tried again.
+    if (r.status === 400 || r.status === 422) throw Object.assign(new Error(`${b.app}: ${b.service} didn't build in the build box: ${r.text.slice(0, 300)}`), { commit: true });
+    if (r.status < 200 || r.status >= 300) throw new Error(`${b.app}: ${b.service} couldn't be built now (the kernel answered ${r.status}): ${r.text.slice(0, 300)}`);
     const image = (JSON.parse(r.text) as { image?: unknown }).image;
     if (typeof image !== "string" || !/^aidenhq-local\/[a-z0-9][a-z0-9-]*:[0-9a-f]{16}$/.test(image)) throw new Error(`${b.app}: the kernel answered no build-box image`);
     return image;

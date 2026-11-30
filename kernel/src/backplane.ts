@@ -849,7 +849,8 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
           if (!w.roles.includes("kernel.app-build")) throw fail(403, "forbidden", `${w.module} may not build app images (role kernel.app-build)`);
           if (!appBuild) throw fail(503, "unavailable", "local app builds are off");
           const b = await json(req);
-          try { return send(res, 200, await appBuild(b)); } catch (e) { const status = (e as { status?: number }).status; return send(res, status ?? 502, { error: { code: status ?? 502, type: status === 400 ? "bad_request" : "unavailable", message: String((e as Error).message).slice(0, 500) } }); }
+          // 400: not this app's build; 422: the commit's own build failed; 503 (anything else): the host can't build now.
+          try { return send(res, 200, await appBuild(b)); } catch (e) { const status = (e as { status?: number }).status ?? 503; return send(res, status, { error: { code: status, type: status === 400 ? "bad_request" : status === 422 ? "build_failed" : "unavailable", message: String((e as Error).message).slice(0, 500) } }); }
         }
         case "POST /v1/compile/check": {
           // A module with kernel.apply (the release train's code host) asks whether the instance as it stands compiles against

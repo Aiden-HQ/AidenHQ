@@ -324,7 +324,9 @@ This calls the running apps-mcp, so its per-app lock applies.
 
 A deploy records one of four outcomes: `healthy`, `rolled_back` (it ran but failed health or a check, and the previous good
 commit is running again), `failed`, and `build_failed` (its `compose up` itself failed: a build error or a broken host, so
-nothing of it ever ran). A `build_failed` deploy with no good deploy behind it reads as `failed` in `app_status`. The
+nothing of it ever ran; for a local module's app, also its build in the build box failing on the commit's own context,
+Dockerfile or build, before anything starts and with the running revision untouched. The kernel not answering, a lost box
+or a busy one records nothing and the next poll tries again without spending an attempt). A `build_failed` deploy with no good deploy behind it reads as `failed` in `app_status`. The
 auto-deploy loop treats a commit as done once any attempt at it ends in something other than `build_failed`, and retries
 a `build_failed` commit on each poll up to three attempts: an environment fault that is fixed lets the same commit deploy
 by `auto-deploy` a little later, while an app-side failure is still never retried.
