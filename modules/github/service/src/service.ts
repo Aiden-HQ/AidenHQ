@@ -1386,8 +1386,8 @@ export function createService(o: Options) {
      * new tip into `built` with the old tip as the merge base, so the head's changes and the push's own resolution stay and only
      * the delta's paths move. The base branch is read again from GitHub into this write's cache: the delta is the newest tip's.
      * Undefined when that merge conflicts (the delta and the head's own change disagree, which the push doesn't get to resolve),
-     * when a path the delta changed isn't its in the result, or when the base can't be fetched: the caller refuses to move, as
-     * before.
+     * when a path the delta changed doesn't hold the delta's own new entry (mode, type and blob) in the result, or when the base
+     * can't be fetched: the caller refuses to move, as before.
      */
     const mergeDelta = async (from: string, built: string): Promise<{ tree: string; to: string } | undefined> => {
       let to: string;
@@ -1398,24 +1398,31 @@ export function createService(o: Options) {
       } catch { return undefined; }
       if (to === from) return { tree: built, to };
       const clean = (args: string[]) => git(at.dir, ["merge-tree", "--write-tree", "--no-messages", ...args]).then((t) => t, (e: { code?: number }) => { if (e.code === 1) return ""; throw e; });
-      // Each path a tree (which is `from` plus changes) differs from `from` on, with its entry.
+      // Each path a tree (which is `from` plus changes) differs from `from` on, with the entry it lands on there: its new mode,
+      // type and blob (`000000` for a removal). The raw record is `:<old mode> <new mode> <old sha> <new sha>`: the new fields are
+      // what the result must hold, so a base's own new blob is what is compared, never the one it replaced.
       const entries = async (tree: string) => {
         const recs = NUL(await raw(["diff-tree", "-r", "-z", "--no-renames", from, await git(at.dir, ["rev-parse", `${tree}^{tree}`])]));
         const map = new Map<string, string>();
-        for (let i = 0; i + 1 < recs.length; i += 2) map.set(recs[i + 1]!, recs[i]!.replace(/^:/, "").split(" ").slice(0, 3).join(" "));
+        for (let i = 0; i + 1 < recs.length; i += 2) {
+          const parts = recs[i]!.replace(/^:/, "").split(" ");
+          map.set(recs[i + 1]!, `${parts[1]} ${parts[1] === "000000" ? "commit" : typeOf(parts[1]!)} ${parts[3]}`);
+        }
         return map;
       };
       const delta = await entries(to);
       const merged = await clean([`--merge-base=${from}`, built, to]);
       if (!merged) return undefined;
       const made = await entries(merged);
-      return [...delta.keys()].every((path) => made.get(path) === delta.get(path)) ? { tree: merged, to } : undefined;
+      return [...delta].every(([path, entry]) => made.get(path) === entry) ? { tree: merged, to } : undefined;
     };
-    // Each tree built and its commit (made and verified) ahead of the base's read, so a base that moved only re-writes the tree
-    // with the delta's paths (and the commit) and moves the branch, the build done once.
+    // Each tree built and its commit (made and verified) ahead of the base's read. A base that moved then re-writes the tree with
+    // only the delta's paths on top of the tree GitHub already made, so the build happens once per push: `from` is the tree the
+    // next write starts from (the head, then the built tree), so the loop's own diff is just the delta's paths.
+    let from = headTree;
     for (;;) {
       const treeNow = await git(at.dir, ["rev-parse", `${tree}^{tree}`]);
-      const recs = NUL(await raw(["diff-tree", "-r", "-z", "--no-renames", headTree, treeNow]));
+      const recs = NUL(await raw(["diff-tree", "-r", "-z", "--no-renames", from, treeNow]));
       // Removals first: a path that turns from a directory into a file is free before the file lands, in any batch.
       const removals: Entry[] = [], entries: Entry[] = [], pending: Entry[] = [];
       let total = 0, files = 0;
@@ -1432,11 +1439,11 @@ export function createService(o: Options) {
         if (++files > MAX_FILES) return { text: `ship-scope: more than ${MAX_FILES} changed files in one push (${at.url}): nothing was pushed.` };
         const bytes = await blobOf(at.dir, sha!);
         if ((total += bytes.length) > MAX_TOTAL) return { text: `ship-scope: more than ${MAX_TOTAL >> 20} MB of changed files in one push (${at.url}): nothing was pushed.` };
-        // Text goes inline in the tree; bytes that aren't UTF-8 go up as a blob first.
+        // Text goes inline in the tree; bytes that aren't UTF-8 go up as a blob first, its sha kept for the upload.
         const text = bytes.toString("utf8");
         if (Buffer.from(text, "utf8").equals(bytes)) entry.content = text;
         else if (uploaded.has(sha!)) entry.sha = sha!;
-        else pending.push(entry);
+        else { entry.sha = sha!; pending.push(entry); }
       }
       // A refused object write: GitHub not answering is an error asked again, its own refusal the reason; the branch is untouched.
       const refusal = async (r: { status: number; body: any }, what: string): Promise<{ text: string }> => {
@@ -1451,11 +1458,10 @@ export function createService(o: Options) {
         const b = await at.actor.rest("POST", `/repos/${at.into}/git/blobs`, { content: (await blobOf(at.dir, want)).toString("base64"), encoding: "base64" });
         if (b.status >= 300) return refusal(b, `the blob of \`${u.path}\``);
         if (b.body?.sha !== want) return { text: refusedPush(at, `GitHub's blob of \`${u.path}\` is \`${String(b.body?.sha).slice(0, 12)}\`, not git's \`${want.slice(0, 12)}\``) };
-        u.sha = want;
         uploaded.add(want);
       }
       const all = [...removals, ...entries];
-      let made = headTree;
+      let made = from;
       for (let i = 0; i < all.length; i += TREE_BATCH) {
         const t = await at.actor.rest("POST", `/repos/${at.into}/git/trees`, { base_tree: made, tree: all.slice(i, i + TREE_BATCH) });
         if (t.status >= 300) return refusal(t, "the merge's tree");
@@ -1488,7 +1494,8 @@ export function createService(o: Options) {
         // blobs the only new uploads, and the same commit and ref write follow on the new tip. A delta that conflicts with the
         // head's own changes, or a fourth read that still finds it moved, refuses as before (the caller says what to do next).
         const delta = moves < BASE_MOVES ? await mergeDelta(base, tree) : undefined;
-        if (!delta) return { baseMoved: tip };
+        if (!delta || delta.to === base) return { baseMoved: tip };
+        from = made;
         base = delta.to;
         tree = delta.tree;
         moves++;

@@ -417,6 +417,76 @@ test("a base delta that conflicts with the head's own change refuses as before, 
   assert.deepEqual(calls.filter((c) => c.method === "POST" && c.path === `/repos/${REPO}/git/commits`).map((c) => c.body.parents), [[c1, tip]]);
 });
 
+test("a signed merge that changes a binary file uploads it with its sha, and a base that moves while it is built lands on the new tip", async (t) => {
+  const { ws, origin, c1, pr, run, calls, onBaseCommit } = await setup(t, { appOps: ["pr", "push"] });
+  const { fixer } = conflictedMerge(ws, origin);
+  // The push's own commit replaces a binary file (not UTF-8, so it goes up as a blob): the tree entry must keep the blob's sha.
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe, 0x80]);
+  writeFileSync(join(fixer, "logo.bin"), png);
+  sh(fixer, "add", "logo.bin");
+  sh(fixer, "commit", "--quiet", "-m", "fix: the logo");
+  const done = sh(fixer, "rev-parse", "HEAD");
+  sh(fixer, "update-ref", `refs/aidenhq/publish/${done}`, done);
+  sh(fixer, "bundle", "create", "--quiet", join(dirname(ws), ".aidenhq", "bundles", `${done}.bundle`), `refs/aidenhq/publish/${done}`);
+  // main moves on an unrelated path right after the commit is made: the retry lands it on the new tip.
+  let newTip, before;
+  onBaseCommit(() => {
+    onBaseCommit(undefined);
+    before = calls.length;
+    newTip = moveMain(origin, ws, { "later.txt": "later\n" }, "main moves again");
+  });
+  const ok = await run("k-00000000000000bd", "github.push", { workspace: "TASK-1", only: [{ repo: REPO, branch: "contrib", sha: done }], pr: { repo: REPO, number: 7 }, expected: c1, generation: 2 });
+  assert.equal(ok.ok, true, ok.text);
+  assert.ok(newTip, "the base moved while the merge was built");
+  const head = sh(origin, "rev-parse", "refs/heads/contrib");
+  assert.equal(sh(origin, "rev-list", "--parents", "-n", "1", head), `${head} ${c1} ${newTip}`, "one merge of the head and the new tip");
+  const blob = sh(origin, "rev-parse", `${head}:logo.bin`);
+  assert.deepEqual(execFileSync("git", ["--git-dir", origin, "cat-file", "blob", blob]), png);
+  assert.equal(sh(origin, "show", `${head}:later.txt`), "later", "the base's own move is in the tree");
+  // The binary went up once, as its own blob, and its sha is the tree entry's (an undefined one fails the push).
+  assert.deepEqual(calls.slice(0, before!).filter((c) => c.method === "POST" && c.path === `/repos/${REPO}/git/blobs`).map((c) => c.body), [{ content: png.toString("base64"), encoding: "base64" }]);
+  assert.deepEqual(calls.slice(0, before!).filter((c) => c.method === "POST" && c.path === `/repos/${REPO}/git/trees`).flatMap((c) => c.body.tree).filter((e) => e.path === "logo.bin"), [{ path: "logo.bin", mode: "100644", type: "blob", sha: blob }]);
+  // The retry sends only the delta's path onto the tree GitHub already made, and no blob of its own.
+  const retry = calls.slice(before!);
+  assert.deepEqual(retry.filter((c) => c.method === "POST" && c.path === `/repos/${REPO}/git/blobs`), []);
+  assert.deepEqual(retry.filter((c) => c.method === "POST" && c.path === `/repos/${REPO}/git/trees`).flatMap((c) => c.body.tree), [{ path: "later.txt", mode: "100644", type: "blob", sha: sh(origin, "rev-parse", `${newTip}:later.txt`) }]);
+  assert.equal(sh(origin, "show", `${head}:b.txt`), "resolved: b and b from main", "the push's own resolution is kept");
+});
+
+test("a base delta whose new blob differs from git's combined result of the head's resolution refuses, and nothing is written", async (t) => {
+  const { ws, origin, c1, run, calls, onBaseCommit } = await setup(t, { appOps: ["pr", "push"] });
+  // main adds s.txt with three lines; the push merges it and resolves line 1; then main moves s.txt again on line 3 while the
+  // merge is built. git combines the push's line 1 with main's new line 3. The delta's own new blob holds main's line 1 alone, so
+  // it isn't the result: checking the delta's OLD blob would accept it and publish the push's line 1 over main's new file.
+  const mainMove = join(dirname(ws), "main-move");
+  sh(dirname(ws), "clone", "--quiet", "-b", "main", origin, mainMove);
+  writeFileSync(join(mainMove, "s.txt"), "one\ntwo\nthree\n");
+  sh(mainMove, "add", "s.txt");
+  sh(mainMove, "commit", "--quiet", "-m", "main adds s.txt");
+  sh(mainMove, "push", "--quiet", origin, "main");
+  const tip = sh(mainMove, "rev-parse", "HEAD");
+  const fixer = join(dirname(ws), "fixer");
+  sh(dirname(ws), "clone", "--quiet", "-b", "contrib", origin, fixer);
+  sh(fixer, "merge", "--quiet", "--no-edit", "origin/main");
+  writeFileSync(join(fixer, "s.txt"), "one, resolved\ntwo\nthree\n");
+  sh(fixer, "add", "s.txt");
+  sh(fixer, "commit", "--quiet", "-m", "resolve line 1");
+  const done = sh(fixer, "rev-parse", "HEAD");
+  mkdirSync(join(dirname(ws), ".aidenhq", "bundles"), { recursive: true });
+  sh(fixer, "update-ref", `refs/aidenhq/publish/${done}`, done);
+  sh(fixer, "bundle", "create", "--quiet", join(dirname(ws), ".aidenhq", "bundles", `${done}.bundle`), `refs/aidenhq/publish/${done}`);
+  let newTip;
+  onBaseCommit(() => { onBaseCommit(undefined); newTip = moveMain(origin, ws, { "s.txt": "one\ntwo\nthree (main)\n" }, "main edits line 3"); });
+  const r = await run("k-00000000000000be", "github.push", { workspace: "TASK-1", only: [{ repo: REPO, branch: "contrib", sha: done }], pr: { repo: REPO, number: 7 }, expected: c1, generation: 2 });
+  assert.equal(r.ok, false, JSON.stringify(r));
+  assert.match(r.text, /^ship-scope: `main` moved to/, r.text);
+  assert.equal(r.text.includes(`\`${newTip.slice(0, 12)}\``), true, "it names the new tip");
+  assert.equal(sh(origin, "rev-parse", "refs/heads/contrib"), c1, "the branch is unchanged");
+  assert.equal(calls.filter((c) => c.path === "/graphql" && String(c.body?.query).includes("updateRefs")).length, 0, "no ref write");
+  // Nothing was made on the new tip: the old tip's commit was made before the base was read again.
+  assert.deepEqual(calls.filter((c) => c.method === "POST" && c.path === `/repos/${REPO}/git/commits`).map((c) => c.body.parents), [[c1, tip]]);
+});
+
 test("a base merge whose commit GitHub didn't sign is still refused where the branch requires signed commits", async (t) => {
   const { ws, origin, c1, run, calls } = await setup(t, { signedBranches: () => true });
   const { done } = conflictedMerge(ws, origin);
