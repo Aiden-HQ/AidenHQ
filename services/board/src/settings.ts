@@ -19,7 +19,7 @@ export interface SettingDef {
   default?: unknown;
   values?: unknown[];
   required?: boolean;
-  /** `url`: the board offers a URL input, checked by services/shared/url-setting.ts (with `host`, when set). */
+  /** `url`: the board offers a URL input, checked by kernel/sdk/src/url-setting.ts (with `host`, when set). */
   type?: string;
   host?: string;
   title?: string;

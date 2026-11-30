@@ -151,7 +151,7 @@ let views = [
 ];
 // A module's Fleet page (board.pages): the example view (web/dev/example-view.html) with the shared kit inlined, as a module's
 // mcp.ts pageHtml serves its page.html, and its two tools, as the kernel would relay them.
-const kitFile = (f: string) => readFileSync(new URL(`../../../shared/${f}`, import.meta.url), "utf8");
+const kitFile = (f: string) => readFileSync(new URL(`../../../../kernel/sdk/assets/${f}`, import.meta.url), "utf8");
 const exampleView = () => readFileSync(new URL("./example-view.html", import.meta.url), "utf8").replace("/*kit:css*/", () => kitFile("page-kit.css")).replace("/*kit:js*/", () => kitFile("page-kit.js"));
 const PAGES = [{ id: "notes", title: "Notes", icon: "list", order: 10, module: "example" }, { id: "code-review", title: "Reviews", icon: "reviews", order: 5, module: "code-review" }];
 // The Notes page's last Save stays "applying" for 8 seconds, then lands (the Save-while-applying state).
@@ -953,8 +953,7 @@ createServer((req, res) => {
     return req.on("close", () => clearInterval(t));
   }
   if (url.pathname === "/api/pages/code-review/frame") {
-    const dir = new URL("../../../../modules/code-review/service/src/", import.meta.url), read = (f: string) => readFileSync(new URL(f, dir), "utf8");
-    return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": FRAME_CSP }).end(read("page.html").replace("/*kit:css*/", () => read("page-kit.css")).replace("/*kit:js*/", () => read("page-kit.js")));
+    return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": FRAME_CSP }).end(readFileSync(new URL("../../../../modules/code-review/service/src/page.html", import.meta.url), "utf8").replace("/*kit:css*/", () => kitFile("page-kit.css")).replace("/*kit:js*/", () => kitFile("page-kit.js")));
   }
   // A module-shipped teammate face (the board's GET /api/faces/<key>): one neutral fixture.
   if (url.pathname === "/api/faces/acme-bot") return res.writeHead(200, { "content-type": "image/svg+xml", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" }).end(readFileSync(new URL("./acme-bot.svg", import.meta.url)));

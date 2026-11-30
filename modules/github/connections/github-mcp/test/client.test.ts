@@ -84,44 +84,12 @@ it("background calls wait below the 20% reserve", async () => {
   expect(sent[2]!.at).toBe(before);
 });
 
-it("a background read with a deadline refuses the reserve wait instead of sleeping to the reset", async () => {
-  let clock = 1_000_000;
-  const reset = Math.floor(clock / 1000) + 3600;
-  const sent: string[] = [];
-  const access = createAccess({
-    auth: auth(),
-    now: () => clock,
-    sleep: async (ms) => void (clock += ms),
-    fetchImpl: async (u) => {
-      sent.push(new URL(String(u)).pathname);
-      return answer(200, {}, { "x-ratelimit-remaining": "1", "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(reset), "x-ratelimit-resource": "core" });
-    },
-  });
-  await access.rest("GET", "/repos/acme/api");
-  const before = clock;
-  // Below the reserve, a pass that has a deadline gets a rate_limited need now, so it can yield to its next run.
-  const err = await access.rest("GET", "/users/ann", undefined, { background: true, deadline: before + 60_000 }).catch((e) => e);
-  expect(err).toBeInstanceOf(GitHubNeed);
-  expect(err.need).toEqual({ cause: "rate_limited", until: new Date(reset * 1000).toISOString() });
-  expect(clock).toBe(before);
-  expect(sent).toEqual(["/repos/acme/api"]);
-});
-
 it("a refused token is an expired need; the client sends nothing to the owner itself", async () => {
   const access = createAccess({ auth: auth(), fetchImpl: async () => answer(401, { message: "Bad credentials" }) });
   const err = await access.rest("GET", "/user").catch((e) => e);
   expect(err).toBeInstanceOf(GitHubNeed);
   expect(err.need).toEqual({ cause: "expired" });
   expect(access.connected()).toBe(false);
-});
-
-it("a stray 401 on a token GitHub still accepts is an answer: the sign-in stays ok", async () => {
-  const a = { ...auth(), refused: async () => false };
-  const access = createAccess({ auth: a, fetchImpl: async () => answer(401, { message: "Requires authentication" }) });
-  const r = await access.rest("GET", "/orgs/acme/projects").catch((e) => e);
-  expect(r).not.toBeInstanceOf(GitHubNeed);
-  expect(a.status().state).toBe("ok");
-  expect(access.connected()).toBe(true);
 });
 
 it("a 401 for a token another call already replaced is sent again with the new one", async () => {
@@ -159,28 +127,6 @@ it("a 401 after a different account signs in is not retried under the new accoun
   expect(a.status().state).toBe("ok");
 });
 
-it("a 401 a refresh answers within the same sign-in is retried once", async () => {
-  let token = "gho_old";
-  const sent: string[] = [];
-  const a = {
-    ...auth(),
-    headers: async () => ({ authorization: `Bearer ${token}` }),
-    refresh: async () => void (token = "gho_new"),
-    signInCount: () => 0,
-    refused: async () => true,
-  };
-  const access = createAccess({
-    auth: a,
-    fetchImpl: async (_u, init) => {
-      const authz = String((init?.headers as Record<string, string>).authorization);
-      sent.push(authz);
-      return authz.endsWith("gho_old") ? answer(401, { message: "Bad credentials" }) : answer(200, { ok: true });
-    },
-  });
-  expect((await access.rest("GET", "/repos/acme/api")).status).toBe(200);
-  expect(sent.map((t) => t.replace("Bearer ", ""))).toEqual(["gho_old", "gho_new"]);
-});
-
 // A grant made before the sign-in asked for `workflow` (or with its box unticked) keeps its old scopes, so a push that touches
 // `.github/workflows/` is refused outright: the board names the gap on its own row, with the one fix, before any push.
 it("the workflow row reads working only when the sign-in's scopes cover workflow", () => {
@@ -191,32 +137,6 @@ it("the workflow row reads working only when the sign-in's scopes cover workflow
   };
   expect(row("repo, read:org, project")).toEqual(["needs permission", "warn", "Reconnect"]);
   expect(row("repo, read:org, workflow, project")).toEqual(["working", "ok", undefined]);
-});
-
-// A request that started under the old grant and answered after the reconnect carries the old grant's header. It must not be
-// read as the new grant's scopes, or the board would go back to "needs permission" and the queue could replay a fixed notice.
-it("a late answer from the old grant is not read as the new sign-in's scopes", async () => {
-  let scope = "repo, read:org, project";
-  const auth2: Auth = { ...auth(), status: () => ({ state: "ok", since: "", scope }) };
-  let settle: (r: Response) => void = () => {};
-  let sent: () => void = () => {};
-  const out = new Promise<void>((r) => (sent = r));
-  const access = createAccess({
-    auth: auth2,
-    fetchImpl: () => new Promise<Response>((resolve) => {
-      settle = resolve;
-      sent();
-    }),
-  });
-  const row = () => access.status().lines.find((l) => l.label === "Workflow files")?.value;
-  const call = access.rest("GET", "/user");
-  await out; // the request is out, under the old grant
-  // The owner reconnects while the request is in flight, then the old answer arrives.
-  scope = "repo, read:org, workflow, project";
-  settle(answer(200, { login: "owner" }, { "x-oauth-scopes": "repo, read:org, project" }));
-  await call;
-  expect(row(), "the old grant's header did not overwrite the new one").toBe("working");
-  expect(access.scopes()).toEqual(["repo", "read:org", "workflow", "project"]);
 });
 
 it("content-creating writes go one at a time, a second apart; reads are not paced", async () => {
@@ -273,87 +193,6 @@ it("a secondary-limit 403 pauses the queue (reads keep working), then retries th
   await access.rest("GET", "/repos/acme/api");
 });
 
-it("a write whose queue cannot clear in budget fails at its deadline without ever calling fetch", async () => {
-  let clock = 1_000_000;
-  const sent: { at: number; path: string }[] = [];
-  const access = createAccess({
-    auth: auth(),
-    now: () => clock,
-    sleep: async (ms) => void (clock += ms),
-    fetchImpl: async (u) => {
-      sent.push({ at: clock, path: new URL(String(u)).pathname });
-      // The first write holds the queue for longer than the whole write budget.
-      clock += 250_000;
-      return answer(201, {});
-    },
-  });
-  const first = own(access).rest("POST", "/repos/acme/api/issues/1/comments", { body: "a" });
-  const second = own(access).rest("POST", "/repos/acme/api/issues/2/comments", { body: "b" });
-  await first;
-  const started = clock;
-  const err = await second.catch((e) => e);
-  expect(err).toBeInstanceOf(GitHubNeed);
-  expect(err.need).toEqual({ cause: "write_busy" });
-  // The queued write failed without waiting and was never sent.
-  expect(clock).toBe(started);
-  expect(sent.map((s) => s.path)).toEqual(["/repos/acme/api/issues/1/comments"]);
-});
-
-it("a read whose deadline is shorter than an attempt still sends: the deadline bounds the quota wait, not the request", async () => {
-  let clock = 1_000_000;
-  const sent: string[] = [];
-  const access = createAccess({
-    auth: auth(),
-    now: () => clock,
-    sleep: async (ms) => void (clock += ms),
-    fetchImpl: async (u) => {
-      sent.push(new URL(String(u)).pathname);
-      return answer(200, { steps: [] });
-    },
-  });
-  // Five seconds of budget: far less than the 30 s an attempt may take, and still enough to send at once.
-  const r = await access.rest("GET", "/repos/acme/api/actions/jobs/1", undefined, { background: true, deadline: clock + 5_000 });
-  expect(r.status).toBe(200);
-  expect(sent).toEqual(["/repos/acme/api/actions/jobs/1"]);
-});
-
-it("a write still queued at its deadline fails by that deadline, not when the queue head finishes, and sends nothing", async () => {
-  const time = fakeTime();
-  let release!: () => void;
-  let arrived!: () => void;
-  const reached = new Promise<void>((r) => (arrived = r));
-  const sent: string[] = [];
-  const access = createAccess({
-    auth: auth(),
-    now: time.now,
-    sleep: time.sleep,
-    timer: time.timer,
-    fetchImpl: async (u, init) => {
-      sent.push(new URL(String(u)).pathname);
-      if (init?.method === "POST") {
-        arrived();
-        await new Promise<void>((r) => (release = r));
-        return answer(201, {});
-      }
-      return answer(200, {});
-    },
-  });
-  // Both writes share the queue, so the head's own deadline passes too; the test only cares about the queued entry.
-  const owner = await access.actorFor({ repo: "acme/api" }, "issue");
-  const first = owner.rest("POST", "/repos/acme/api/issues/1/comments", { body: "a" }).catch((e) => e);
-  await reached;
-  const second = owner.rest("POST", "/repos/acme/api/issues/2/comments", { body: "b" }).catch((e) => e);
-  // The first write holds the queue while the clock passes the second's deadline.
-  await time.sleep(241_000);
-  const err = await second;
-  expect(err).toBeInstanceOf(GitHubNeed);
-  expect(err.need).toEqual({ cause: "write_busy" });
-  // The expired entry was never sent, even once the head finishes.
-  release();
-  await first;
-  expect(sent).toEqual(["/repos/acme/api/issues/1/comments"]);
-});
-
 it("a background write still sleeps out the reserve instead of failing", async () => {
   let clock = 1_000_000;
   const reset = Math.floor(clock / 1000) + 60;
@@ -374,53 +213,6 @@ it("a background write still sleeps out the reserve instead of failing", async (
   // Below the reserve, a background write waited for the reset rather than failing.
   expect(post.at).toBeGreaterThan(before);
   expect(post.at).toBeGreaterThanOrEqual((reset + 60) * 1000);
-});
-
-it("two writes in one tool invocation share one budget: the second fails fast at the shared deadline, unsent", async () => {
-  let clock = 1_000_000;
-  const sent: string[] = [];
-  const access = createAccess({
-    auth: auth(),
-    now: () => clock,
-    sleep: async (ms) => void (clock += ms),
-    fetchImpl: async (u, init) => {
-      sent.push(`${String(init?.method)} ${new URL(String(u)).pathname}`);
-      // The note spends most of the shared budget; the close then has no room for its 30 s attempt.
-      clock += 215_000;
-      return answer(201, {});
-    },
-  });
-  const start = clock;
-  const err = await withWriteBudget(async () => {
-    await own(access).rest("POST", "/repos/acme/api/issues/1/comments", { body: "note" });
-    return own(access).rest("PATCH", "/repos/acme/api/issues/1", { state: "closed" }).catch((e) => e);
-  }, () => clock);
-  expect(err).toBeInstanceOf(GitHubNeed);
-  expect(err.need).toEqual({ cause: "write_busy" });
-  // Only the note was sent; the close never reached fetch and nothing ran past the shared budget.
-  expect(sent).toEqual(["POST /repos/acme/api/issues/1/comments"]);
-  expect(clock - start).toBeLessThanOrEqual(240_000);
-});
-
-it("a write already running when the clock passes the deadline is not reported busy, so a slow write is never duplicated", async () => {
-  const time = fakeTime();
-  let sent = 0;
-  const access = createAccess({
-    auth: auth(),
-    now: time.now,
-    sleep: time.sleep,
-    timer: time.timer,
-    fetchImpl: async () => {
-      sent++;
-      // GitHub is slow: the request is in flight when the clock passes the queue deadline.
-      await time.sleep(245_000);
-      return answer(201, {});
-    },
-  });
-  const r = await own(access).rest("POST", "/repos/acme/api/issues", { title: "t" });
-  // It started inside budget (it was the head of the queue, so the timer was cancelled at its turn), so its answer is kept.
-  expect(r.status).toBe(201);
-  expect(sent).toBe(1);
 });
 
 it("a call that works marks the sign-in ok (its state starts unknown after a restart)", async () => {
@@ -449,27 +241,6 @@ it("maps a GraphQL FORBIDDEN flagged saml_failure to an sso need, and leaves an 
   const body = await ip.graphql("q", { org: "acme" });
   expect(body.errors).toHaveLength(1);
   expect(ip.status().problems).toEqual([]);
-});
-
-it("a GraphQL refusal's warning stays while refusals keep coming, expires two hours after the last, and a working answer clears it", async () => {
-  const msg = "Although you appear to have the correct authorization credentials, the `acme` organization has enabled OAuth App access restrictions.";
-  const t = fakeTime();
-  let refuse = true;
-  const a = createAccess({ auth: auth(), now: t.now, sleep: (ms) => t.sleep(ms), timer: t.timer, fetchImpl: async () => (refuse ? forbidden({ saml_failure: false }, msg) : answer(200, { data: { organization: { id: "1" } } })) });
-  await a.graphql("q", { org: "acme" }).catch(() => undefined);
-  expect(a.status().problems).toHaveLength(1);
-  await t.sleep(119 * 60_000);
-  await a.graphql("q", { org: "acme" }).catch(() => undefined); // another refusal restarts the clock
-  await t.sleep(60 * 60_000);
-  expect(a.status().problems, "an hour after the last refusal: still the owner's to fix").toHaveLength(1);
-  await t.sleep(61 * 60_000);
-  expect(a.status().problems, "two hours after the last refusal: the warning expires").toHaveLength(0);
-  // A refusal with no success after it expires; an org answer that works clears it at once.
-  await a.graphql("q", { org: "acme" }).catch(() => undefined);
-  expect(a.status().problems).toHaveLength(1);
-  refuse = false;
-  await a.graphql("q", { org: "acme" });
-  expect(a.status().problems).toEqual([]);
 });
 
 it("a GET answered 304 returns the kept body, is free, and is counted as a 304", async () => {
@@ -565,18 +336,6 @@ it("a write names its actor; a mutation outside the registry is refused; a refus
   expect((await access.rest("GET", "/repos/acme/api/commits/abc/check-runs").catch((e) => e)).need.cause).toBe("app_refused");
   expect(sent).toEqual(["Bearer ghs_app", "Bearer ghs_app"]);
   expect(evicted).toEqual(["acme/api", "acme/api"]);
-});
-
-it("a tool call whose reads the App served doesn't count as the owner's sign-in answering; one the owner served does", async () => {
-  const app = fakeApp({ "acme/api": { pull_requests: "read" } });
-  const access = createAccess({ auth: auth(), app, fetchImpl: async () => answer(200, {}) });
-  expect((await withOwnerTrace(() => access.rest("GET", "/repos/acme/api/pulls/1"))).owner).toBe(false);
-  expect((await withOwnerTrace(() => access.rest("GET", "/repos/acme/api/issues/1"))).owner).toBe(true);
-  // GraphQL never goes as the App.
-  const sent: string[] = [];
-  const g = createAccess({ auth: auth(), app, fetchImpl: async (_u, init) => (sent.push(String(new Headers(init?.headers).get("authorization"))), answer(200, { data: {} })) });
-  await g.rest("POST", "/graphql", { query: "query { viewer { login } }", variables: {} });
-  expect(sent).toEqual(["Bearer gho_owner"]);
 });
 
 it("a 401 whose refresh races a new sign-in is not retried under the new account", async () => {

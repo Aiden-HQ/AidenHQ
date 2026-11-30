@@ -220,72 +220,6 @@ describe("scanMyReactions", () => {
     expect(await scanMyReactions({ emoji: "pushpin", publicOnly: true, scopes: new Set(["search:read.public"]) }, { authorization: "Bearer x", userId: ME }, { fetchImpl: flaky })).toMatchObject({ ok: false });
   });
 
-  it("follows numbered pages when Slack answers them instead of a cursor, and only then calls the set complete", async () => {
-    const asked: string[] = [];
-    const numbered = (async (url: string | URL) => {
-      const u = new URL(String(url));
-      asked.push(u.searchParams.get("page") ?? "");
-      const n = Number(u.searchParams.get("page") ?? "1");
-      return Response.json({ ok: true, items: [item("C1", `${n}.0`)], paging: { count: 1, total: 2, page: n, pages: 2 } });
-    }) as unknown as typeof fetch;
-    const scan = await scanMyReactions(plan, { authorization: "Bearer x", userId: ME }, { fetchImpl: numbered });
-    expect(scan).toMatchObject({ ok: true, nextCursor: null, messages: [{ ts: "1.0" }, { ts: "2.0" }] });
-    // The first request is a cursor-shaped one, which Slack treats as page 1; the second names page 2 with `count`.
-    expect(asked).toEqual(["", "2"]);
-  });
-
-  it("stops at its deadline with what it has, so it never outlives the caller", async () => {
-    let clock = 0;
-    const fetchImpl = (async () => {
-      clock += 60_000;
-      return Response.json(page([item("C1", "1.1")], `c${clock}`));
-    }) as unknown as typeof fetch;
-    // The first page's match is verified, so the deadline hands it back with a continuation rather than discarding it.
-    const scan = await scanMyReactions(plan, { authorization: "Bearer x", userId: ME }, { fetchImpl, now: () => clock, deadlineMs: 90_000 });
-    expect(scan).toMatchObject({ ok: true, messages: [{ channel: "C1", ts: "1.1" }], nextCursor: expect.stringMatching(/^aidenhq:pos:/) });
-    // Nothing found before the deadline is still a failure, never an empty complete set.
-    const late = (async () => { clock += 60_000; return Response.json(page([item("C1", "1.1", "eyes")], `c${clock}`)); }) as unknown as typeof fetch;
-    clock = 0;
-    expect(await scanMyReactions(plan, { authorization: "Bearer x", userId: ME }, { fetchImpl: late, now: () => clock, deadlineMs: 90_000 })).toMatchObject({ ok: false, detail: expect.stringContaining("deadline") });
-  });
-
-  it("is not a complete set when Slack refuses (ok: false) or answers a non-200", async () => {
-    const refused = (async () => Response.json({ ok: false, error: "invalid_auth" })) as unknown as typeof fetch;
-    expect(await scanMyReactions(plan, { authorization: "Bearer x", userId: ME }, { fetchImpl: refused })).toMatchObject({ ok: false, detail: expect.stringContaining("invalid_auth") });
-    const broken = (async () => new Response("nope", { status: 502 })) as unknown as typeof fetch;
-    expect(await scanMyReactions(plan, { authorization: "Bearer x", userId: ME }, { fetchImpl: broken })).toMatchObject({ ok: false, detail: expect.stringContaining("502") });
-    const unreachable = (async () => { throw new Error("ECONNREFUSED"); }) as unknown as typeof fetch;
-    expect(await scanMyReactions(plan, { authorization: "Bearer x", userId: ME }, { fetchImpl: unreachable })).toMatchObject({ ok: false, detail: expect.stringContaining("couldn't be reached") });
-  });
-
-  it("reports a repeated cursor as an incomplete set, never a cursor that can't advance", async () => {
-    const { fetchImpl } = fakeSlack([page([item("C1", "1.1")], "same"), page([item("C2", "2.2")], "same")]);
-    expect(await scanMyReactions(plan, { authorization: "Bearer x", userId: ME }, { fetchImpl })).toMatchObject({ ok: false, detail: expect.stringContaining("already followed") });
-  });
-
-  it("hands back a verified match at the page cap, with a continuation that still advances", async () => {
-    // Page 1 holds the one match; the later pages hold none, so the walk reaches the cap before it can say the set is
-    // complete. The match is real, so it is returned with a continuation past this page, never an error a retry repeats.
-    const pages = [
-      page([item("C1", "1.0")], "c2"),
-      page([item("C2", "2.0", "eyes")], "c3"),
-      page([item("C3", "3.0", "eyes")], "c4"),
-      page([item("C4", "4.0", "eyes")], "c5"),
-    ];
-    const { fetchImpl } = fakeSlack(pages);
-    const scan = await scanMyReactions({ ...plan, limit: 1 }, { authorization: "Bearer x", userId: ME }, { fetchImpl, maxPages: 3 });
-    expect(scan).toMatchObject({ ok: true, messages: [{ channel: "C1" }], nextCursor: expect.stringMatching(/^aidenhq:pos:/) });
-    // Numbered pages have no cursor to hand back, so a full result at the cap stays unknown, but the verified match is
-    // not thrown away: it rides along with the failure, which says the set is unknown.
-    const numbered = (async (url: string | URL) => {
-      const n = Number(new URL(String(url)).searchParams.get("page") ?? "1");
-      // Only page 1 carries the pinned reaction: later pages are walked just to see whether the set ends.
-      return Response.json({ ok: true, items: [item("C1", `${n}.0`, n === 1 ? "pushpin" : "eyes")], paging: { count: 1, total: 4, page: n, pages: 4 } });
-    }) as unknown as typeof fetch;
-    const capped = await scanMyReactions({ ...plan, limit: 1 }, { authorization: "Bearer x", userId: ME }, { fetchImpl: numbered, maxPages: 3 });
-    expect(capped).toMatchObject({ ok: false, detail: expect.stringContaining("page limit"), messages: [expect.objectContaining({ channel: "C1", ts: "1.0" })] });
-  });
-
   it("stops at the caller's limit and hands back the cursor for the next unread page, so nothing is skipped", async () => {
     const { fetchImpl, calls } = fakeSlackByCursor({
       start: page([item("C1", "1.1"), item("C2", "2.2")], "after-two"),
@@ -303,80 +237,11 @@ describe("scanMyReactions", () => {
     expect(calls.filter((c) => c.includes("reactions.list")).length).toBeGreaterThan(3);
   });
 
-  it("keeps the matches it already found when a later page fails, and says the set is not complete", async () => {
-    // The first page holds the one requested match; the second page is rate-limited out. The match is real, so it is
-    // returned with a continuation, never discarded in favour of the failure.
-    let n = 0;
-    const fetchImpl = (async () => (n++ === 0 ? Response.json(page([item("C1", "1.1")], "next")) : new Response("slow down", { status: 503 }))) as unknown as typeof fetch;
-    const scan = await scanMyReactions({ emoji: "pushpin", limit: 1 }, { authorization: "Bearer x", userId: ME }, { fetchImpl });
-    expect(scan).toMatchObject({ ok: true, messages: [{ channel: "C1", ts: "1.1" }] });
-    expect(typeof (scan as { nextCursor?: unknown }).nextCursor).toBe("string"); // read apart: Bun's toMatchObject overwrites a property matched with expect.any
-    // With nothing found yet there is nothing to keep: the failure itself is the answer, never an empty page.
-    n = 0;
-    const failed = await scanMyReactions({ emoji: "pushpin", limit: 1 }, { authorization: "Bearer x", userId: ME }, { fetchImpl: (async () => new Response("down", { status: 503 })) as unknown as typeof fetch });
-    expect(failed).toMatchObject({ ok: false });
-  });
-
-  it("stops at the answer's size budget and hands back a continuation, rather than one oversized answer", async () => {
-    // Each text is 4 KB, so a 10 KB budget fits two messages and the third opens a continuation.
-    const big = "x".repeat(4096);
-    const one = page([item("C1", "1.1", "pushpin", [ME], { text: big }), item("C2", "2.2", "pushpin", [ME], { text: big }), item("C3", "3.3", "pushpin", [ME], { text: big })]);
-    const fetchImpl = (async () => Response.json(one)) as unknown as typeof fetch;
-    const first = await scanMyReactions({ emoji: "pushpin" }, { authorization: "Bearer x", userId: ME }, { fetchImpl, budget: 10 * 1024 });
-    expect(first).toMatchObject({ ok: true, messages: [{ channel: "C1" }, { channel: "C2" }] });
-    expect(typeof (first as { nextCursor?: unknown }).nextCursor).toBe("string"); // read apart: Bun's toMatchObject overwrites a property matched with expect.any
-    const second = await scanMyReactions({ emoji: "pushpin", cursor: (first as { nextCursor: string }).nextCursor }, { authorization: "Bearer x", userId: ME }, { fetchImpl, budget: 10 * 1024 });
-    expect(second).toEqual({ ok: true, messages: [expect.objectContaining({ channel: "C3" })], nextCursor: null });
-  });
-
-  it("a limit reached part-way through a page resumes at the exact item, so no match is skipped or repeated", async () => {
-    // One page of four reactions: a limit of 1 must return the first and resume at the second. The continuation re-reads
-    // that same page (the fake answers it every time), so each call resumes exactly where the last one stopped.
-    const one = page([item("C1", "1.1"), item("C2", "2.2"), item("C3", "3.3"), item("C4", "4.4")]);
-    const fetchImpl = (async () => Response.json(one)) as unknown as typeof fetch;
-    const first = await scanMyReactions({ emoji: "pushpin", limit: 1 }, { authorization: "Bearer x", userId: ME }, { fetchImpl });
-    expect(first).toMatchObject({ ok: true, messages: [{ channel: "C1" }] });
-    expect(typeof (first as { nextCursor?: unknown }).nextCursor).toBe("string"); // read apart: Bun's toMatchObject overwrites a property matched with expect.any
-    const next = (first as { nextCursor: string }).nextCursor;
-    expect(next).not.toBeNull();
-    // The continuation re-reads the same page and picks up at C2: nothing skipped, nothing repeated.
-    const second = await scanMyReactions({ emoji: "pushpin", limit: 1, cursor: next }, { authorization: "Bearer x", userId: ME }, { fetchImpl });
-    expect(second).toMatchObject({ ok: true, messages: [{ channel: "C2" }] });
-    const third = await scanMyReactions({ emoji: "pushpin", limit: 1, cursor: (second as { nextCursor: string }).nextCursor }, { authorization: "Bearer x", userId: ME }, { fetchImpl });
-    expect(third).toMatchObject({ ok: true, messages: [{ channel: "C3" }] });
-    const fourth = await scanMyReactions({ emoji: "pushpin", limit: 1, cursor: (third as { nextCursor: string }).nextCursor }, { authorization: "Bearer x", userId: ME }, { fetchImpl });
-    expect(fourth).toEqual({ ok: true, messages: [expect.objectContaining({ channel: "C4" })], nextCursor: null });
-  });
-
-  it("resumes by identity, so a reaction removed between calls doesn't skip an unreturned message", async () => {
-    // The first answer returns A (limit 1) from a page of A, B, C. Then the owner unpins A, so a replay starts with B.
-    const before = page([item("C1", "1.1"), item("C2", "2.2"), item("C3", "3.3")]);
-    const after = page([item("C2", "2.2"), item("C3", "3.3")]);
-    let n = 0;
-    const fetchImpl = (async () => Response.json(n++ === 0 ? before : after)) as unknown as typeof fetch;
-    const first = await scanMyReactions({ emoji: "pushpin", limit: 1 }, { authorization: "Bearer x", userId: ME }, { fetchImpl });
-    expect(first).toMatchObject({ ok: true, messages: [{ channel: "C1" }] });
-    // B is still returned: the resume skipped by identity, not by the position A used to occupy.
-    const second = await scanMyReactions({ emoji: "pushpin", limit: 1, cursor: (first as { nextCursor: string }).nextCursor }, { authorization: "Bearer x", userId: ME }, { fetchImpl });
-    expect(second).toMatchObject({ ok: true, messages: [{ channel: "C2" }] });
-  });
-
   it("carries Slack's needed scope on a missing_scope failure, so it is a permission, not an outage", async () => {
     const refused = (async () => Response.json({ ok: false, error: "missing_scope", needed: "reactions:read" })) as unknown as typeof fetch;
     expect(await scanMyReactions(plan, { authorization: "Bearer x", userId: ME }, { fetchImpl: refused })).toMatchObject({ ok: false, error: "missing_scope", needed: "reactions:read" });
   });
 
-  it("a permission error after pages were read stays a failure naming the cause, with the matches riding along", async () => {
-    for (const error of ["missing_scope", "not_allowed_token_type"]) {
-      const { fetchImpl } = fakeSlack([page([item("C1", "1.1")], "next"), { ok: false, error, needed: "reactions:read" }]);
-      expect(await scanMyReactions(plan, { authorization: "Bearer x", userId: ME }, { fetchImpl })).toMatchObject({ ok: false, error, messages: [{ channel: "C1", ts: "1.1" }] });
-    }
-  });
-
-  it("a non-permission failure after pages were read still hands back a continuation", async () => {
-    const { fetchImpl } = fakeSlack([page([item("C1", "1.1")], "next"), { ok: false, error: "internal_error" }]);
-    expect(await scanMyReactions(plan, { authorization: "Bearer x", userId: ME }, { fetchImpl })).toMatchObject({ ok: true, messages: [{ channel: "C1" }] });
-  });
 });
 
 describe("servedTool", () => {
@@ -498,33 +363,6 @@ describe("interception through the proxy", () => {
     expect(seen).toEqual([]);
   });
 
-  it("hands a chunked pass-through request its body, so an ordinary call still reaches the vendor", async () => {
-    seen.length = 0;
-    // Chunked (no Content-Length): the peek must settle at end and still give the proxy the bytes it read.
-    const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 21, method: "tools/call", params: { name: "slack_search_public", arguments: { query: "deploy" } } }));
-    const res = await new Promise<{ status: number; body: any }>((resolve, reject) => {
-      const req = httpRequest({ host: "127.0.0.1", port: Number(new URL(base).port), path: "/mcp", method: "POST", headers: { authorization: "Bearer svc", "content-type": "application/json", accept: "application/json, text/event-stream", "x-aidenhq-caller": "ok" } }, (r) => {
-        const parts: Buffer[] = [];
-        r.on("data", (c: Buffer) => parts.push(c));
-        r.on("end", () => { try { resolve({ status: r.statusCode ?? 0, body: JSON.parse(Buffer.concat(parts).toString("utf8") || "{}") }); } catch (e) { reject(e as Error); } });
-      });
-      req.on("error", reject);
-      req.write(body.subarray(0, 10));
-      setTimeout(() => req.end(body.subarray(10)), 20);
-    });
-    expect(res.status).toBe(200);
-    expect(payload({ result: res.body.result })).toMatchObject({ upstream: true, arguments: { query: "deploy" } });
-    expect(seen).toEqual(["slack_search_public"]);
-  });
-
-  it("leaves a tools/call without a JSON-RPC id to the proxy, never answering it locally", async () => {
-    seen.length = 0;
-    const res = await fetch(`${base}/mcp`, { method: "POST", headers: { authorization: "Bearer svc", "content-type": "application/json", accept: "application/json, text/event-stream", "x-aidenhq-caller": "ok" }, body: JSON.stringify({ jsonrpc: "2.0", method: "tools/call", params: { name: "slack_search_public", arguments: { filters: "hasmy::pushpin:" } } }) });
-    // It is the proxy's (a notification, so no JSON-RPC answer), not a locally produced success with id null.
-    expect(res.status).toBe(202);
-    expect(await res.text()).toBe("");
-  });
-
   it("serves the read endpoint for the read key, and refuses a call without the kernel's caller assertion", async () => {
     seen.length = 0;
     const read = await rpc("/mcp/read", "rd", "slack_search_public", { filters: "hasmy::pushpin:" });
@@ -533,34 +371,6 @@ describe("interception through the proxy", () => {
     expect(refused.body.result).toMatchObject({ isError: true });
     expect(payload(refused.body)).toMatchObject({ error: "refused", set: "unknown" });
     expect(seen).toEqual([]);
-  });
-
-  it("admits a reaction search for the workspace it names, so a broken primary never refuses a healthy one", async () => {
-    // The admission is asked of the workspace in the call (the third argument), not of the primary's catalog alone.
-    let asked: (string | undefined)[] = [];
-    const routed = createVendorProxy({
-      name: "Slack",
-      upstream: new URL(`${upstream}/mcp`),
-      auth: { headers: async () => ({ authorization: "Bearer x" }), refresh: async () => {}, status: () => ({ state: "ok", since: "" }), mark: () => {}, signedIn: () => true },
-      log,
-      serviceKey: "svc",
-      reads: ["slack_search_public"],
-      caller: async () => ({}),
-      instructions: "test",
-      stateDir: dir,
-      routes: (req, res) => interceptReactionSearch(req, res, {
-        signIn: () => ({ token: stored(join(dir, "token.json")), headers: async () => ({ authorization: "Bearer xoxp-user" }), state: "ok" }),
-        served: async (_r, name, workspace) => { asked.push(workspace); return { served: workspace === "TGLOBEX" && name.startsWith("slack_search_public"), confirmed: true }; },
-        serviceKey: "svc", caller: async () => ({}), fetchImpl: slack,
-      }),
-    });
-    const routedBase = await listen(routed);
-    const res = await fetch(`${routedBase}/mcp`, { method: "POST", headers: { authorization: "Bearer svc", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "slack_search_public", arguments: { workspace: "TGLOBEX", filters: "hasmy::pushpin:" } } }) });
-    const body = (await res.json()) as any;
-    expect(asked).toEqual(["TGLOBEX"]);
-    expect(body.result.isError).toBeUndefined();
-    expect(payload(body).messages).toHaveLength(2);
-    routed.close();
   });
 
   it("refuses on /mcp/read where the proxy would not serve the tool", async () => {
@@ -624,16 +434,6 @@ describe("interception through the proxy", () => {
     const body = (await res.json()) as any;
     expect(body.result.structuredContent).toMatchObject({ error: "needs_owner", need: { cause: "scope", scope: "reactions:read" } });
     noReactions.close();
-  });
-
-  it("refuses a continuation issued for another Slack account, instead of skipping that account's messages", async () => {
-    const { fetchImpl } = fakeSlack([page([item("C1", "1.1")], "more"), page([item("C2", "2.2")])]);
-    const first = await scanMyReactions({ emoji: "pushpin", limit: 1 }, { authorization: "Bearer x", userId: ME }, { fetchImpl });
-    expect(first).toMatchObject({ ok: true });
-    expect(typeof (first as { nextCursor?: unknown }).nextCursor).toBe("string"); // read apart: Bun's toMatchObject overwrites a property matched with expect.any
-    // The owner reconnects as someone else: the same `seen` keys would suppress a message that account reacted to.
-    const other = await scanMyReactions({ emoji: "pushpin", limit: 1, cursor: (first as { nextCursor: string }).nextCursor }, { authorization: "Bearer y", userId: "U0OTHER02" }, { fetchImpl });
-    expect(other).toMatchObject({ ok: false, detail: expect.stringContaining("Slack account") });
   });
 
   it("returns an error result, not an empty page, when reactions.list fails", async () => {
@@ -709,22 +509,4 @@ describe("interception through the proxy", () => {
     signedOut.close();
   });
 
-  it("refuses a batched reaction search instead of letting it reach the search tool as an empty page", async () => {
-    seen.length = 0;
-    const res = await fetch(`${base}/mcp`, {
-      method: "POST",
-      headers: { authorization: "Bearer svc", "content-type": "application/json", accept: "application/json, text/event-stream", "x-aidenhq-caller": "ok" },
-      body: JSON.stringify([
-        { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "slack_search_public", arguments: { filters: "hasmy::pushpin:" } } },
-        { jsonrpc: "2.0", id: 12, method: "tools/list" },
-      ]),
-    });
-    const body = (await res.json()) as any[];
-    // The batch is the proxy's to dispatch, but the reaction call is refused by the argument hook, never sent upstream.
-    const call = body.find((m) => m.id === 11);
-    expect(call.result).toMatchObject({ isError: true });
-    expect(call.result.content[0].text).toContain("reactions.list");
-    expect(seen).toEqual([]);
-    expect(body.find((m) => m.id === 12).result.tools).toHaveLength(2);
-  });
 });

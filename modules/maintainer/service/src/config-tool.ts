@@ -4,7 +4,7 @@
 // The change is the owner's own call: it comes back as a typed settings change for the board to show and file on his Save
 // (structuredContent._aidenhq.settings_change), the same as ship's. Nothing is filed here.
 import { ACTIONS, addListed, INACTIVE_GRACE_DAYS, TRIAGE, TRUST_ROLES, parseRepos } from "@aidenhq/sdk/maintained-repos";
-import type { Tool } from "./mcp.ts";
+import type { Tool } from "@aidenhq/sdk/module-mcp";
 
 type Dict = Record<string, unknown>;
 /** The entry fields the page edits (everything but `repo`, which `add` sets); parseRepos checks each value. */

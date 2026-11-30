@@ -93,3 +93,49 @@ export const dateIn = (at: number, zone: string) => renderInZone(new Date(at).to
 
 /** The next calendar date after `date`. */
 export const nextDate = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+
+/**
+ * An ISO date-time as an instant: one carrying `Z` or an offset is taken as written; one without is read on `zone`'s
+ * wall clock. Google omits the offset when it sends the event's `timeZone`, and `Date.parse` would then read the string
+ * in the server's zone, shifting the instant. A wall time the zone skips (clocks going forward) is left as written.
+ */
+export function instantIn(iso: string, zone: string | undefined): string {
+  if (/[Zz]$|[+-]\d\d:?\d\d$/.test(iso)) return iso;
+  try {
+    return new Date(wallInstant(iso, zoneOrUtc(zone))).toISOString();
+  } catch {
+    return iso;
+  }
+}
+
+/**
+ * The first instant `date` (YYYY-MM-DD) exists on `zone`'s wall clock, in ms: its midnight, or the first minute after it
+ * when midnight is skipped (clocks going forward, as Santiago's do at 00:00). Undefined when the whole date is skipped.
+ */
+function dayStart(date: string, zone: string): number | undefined {
+  for (let m = 0; m < 24 * 60; m++) {
+    const t = wallOn(date, m, zone);
+    if (t !== undefined) return t;
+  }
+  return undefined;
+}
+
+/** `date` (YYYY-MM-DD) when it is a real calendar date, else a throw naming it: `2026-02-30` must not roll to March. */
+export function calendarDate(date: string): string {
+  const t = /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(`${date}T00:00:00Z`) : NaN;
+  if (Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== date) throw new Error(`day ${date} is not a calendar date`);
+  return date;
+}
+
+/**
+ * The instants `date` starts and the next date starts, on `zone`'s wall clock: the owner's own day. A date the zone skips
+ * whole is an empty window.
+ */
+export function dayBounds(date: string, zone: string): [string, string] {
+  calendarDate(date);
+  const next = nextDate(date);
+  const start = dayStart(date, zone);
+  const end = dayStart(next, zone);
+  if (start === undefined) return [new Date(end ?? Date.parse(`${next}T00:00:00Z`)).toISOString(), new Date(end ?? Date.parse(`${next}T00:00:00Z`)).toISOString()];
+  return [new Date(start).toISOString(), new Date(end ?? Date.parse(`${next}T00:00:00Z`)).toISOString()];
+}

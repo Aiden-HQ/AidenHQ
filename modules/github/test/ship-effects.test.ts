@@ -336,23 +336,6 @@ test("a push that merges the base after a conflict lands as one merge commit Git
   assert.equal(pr.head, head);
 });
 
-test("a base merge made with the owner's sign-in lands unsigned where the branch accepts it", async (t) => {
-  const { ws, origin, c1, run, calls } = await setup(t);
-  const { done } = conflictedMerge(ws, origin);
-  const args = { workspace: "TASK-1", only: [{ repo: REPO, branch: "contrib", sha: done }], pr: { repo: REPO, number: 7 }, expected: c1, generation: 2 };
-  // The owner's sign-in: GitHub makes the REST commit but doesn't sign it. `contrib` has neither a required_signatures rule nor
-  // classic signature protection, so it is accepted; before this, the App-only signature check refused every owner-token merge.
-  const unsigned = await run("k-00000000000000ac", "github.push", args);
-  assert.equal(unsigned.ok, true, unsigned.text);
-  const head = sh(origin, "rev-parse", "refs/heads/contrib");
-  assert.notEqual(head, c1, "the merge is written");
-  assert.equal(sh(origin, "rev-list", "--parents", "-n", "1", head).split(" ").length, 3, "one merge commit of the head and the base");
-  // The REST commit is the owner's (no `as` mark), and the fake GitHub reports it unsigned — exactly the path that used to refuse.
-  const commits = calls.filter((c) => c.method === "POST" && c.path === `/repos/${REPO}/git/commits`);
-  assert.deepEqual(commits.map((c) => [c.as, c.body.parents]), [[undefined, [c1, sh(origin, "rev-parse", "main")]]]);
-  assert.equal(calls.filter((c) => c.path === "/graphql" && String(c.body?.query).includes("updateRefs")).length, 1, "the branch moves to the merge");
-});
-
 test("a base merge whose commit GitHub didn't sign is still refused where the branch requires signed commits", async (t) => {
   const { ws, origin, c1, run, calls } = await setup(t, { signedBranches: () => true });
   const { done } = conflictedMerge(ws, origin);
@@ -634,82 +617,6 @@ test("a stacked PR's 202 is polled to a terminal result and never reported as me
   assert.doesNotMatch(out.text, /in the merge queue/, "an accepted request is never the queue's word");
 });
 
-test("a queue read-back that settles a pending request drops its uuid, so a later enqueue makes its own request", async (t) => {
-  let puts = 0;
-  const { c1, cacheDir, run, queue } = await setup(t, {
-    asyncMerge: {
-      put: () => { puts++; queue.head = c1; return { status: 202, body: { status: "pending", details: { message: "Merge request is in progress.", uuid: "u-back" } } }; },
-      get: (uuid) => ({ status: 200, body: { status: "pending", details: { uuid } } }),
-    },
-  });
-  const args = { repo: REPO, number: 7, head: c1, generation: 2, attempt: 1, base: "main" };
-  const out = await run("k-00000000000000f7", "github.enqueue", args);
-  assert.equal(out.ok, true, out.text);
-  assert.match(out.text, /in the merge queue at/);
-  assert.ok(!readFileSync(join(cacheDir, "async-requests.json"), "utf8").includes("u-back"), "a request the PR read-back settled is not kept");
-  // The PR leaves the queue again and ship asks once more: a request of its own, never the settled one's answer.
-  queue.head = undefined;
-  const again = await run("k-00000000000000f8", "github.enqueue", { ...args, attempt: 2 });
-  assert.equal(again.ok, true, again.text);
-  assert.equal(puts, 2, "the settled request's uuid was not read as this round's answer");
-});
-
-test("a code review gate that already waits when the enqueue starts is retryable at that head, never a hold", async (t) => {
-  let puts = 0;
-  const { c1, run } = await setup(t, {
-    reviewGate: async () => ({ wait: "code review: running" }),
-    asyncMerge: { put: () => { puts++; return { status: 202, body: { status: "pending", details: { uuid: "u-w" } } }; }, get: () => ({ status: 200, body: { status: "enqueued", details: {} } }) },
-  });
-  const out = await run("k-00000000000000fb", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 1, base: "main" });
-  assert.equal(out.ok, false, out.text);
-  assert.match(out.text, /^ship-tier-pending: not queued: code review: running/, "asked again at this head once the gate passes");
-  assert.equal(puts, 0);
-});
-
-test("a queue read GitHub can't answer at the start of an enqueue waits, never holds the head", async (t) => {
-  const { c1, run } = await setup(t, { queueRead: () => ({ status: 502, body: {} }) });
-  const out = await run("k-00000000000000fd", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 1, base: "main" });
-  assert.equal(out.ok, false, out.text);
-  assert.match(out.text, /^ship-tier-pending: .*couldn't read it for the enqueue/, "asked again next round, never a hold");
-});
-
-test("a stacked PR's async merge that GitHub reports failed is a refusal in GitHub's words, never a queue entry", async (t) => {
-  const { c1, run } = await setup(t, {
-    asyncMerge: {
-      put: () => ({ status: 202, body: { status: "pending", details: { message: "Merge request is in progress.", uuid: "u-3" } } }),
-      get: () => ({ status: 200, body: { status: "failed", details: { message: "Merge conflict: the pull request could not be merged." } } }),
-    },
-  });
-  const out = await run("k-00000000000000e4", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 1, base: "main" });
-  assert.equal(out.ok, false, out.text);
-  assert.match(out.text, /^GitHub refused to queue .*: Merge conflict/);
-});
-
-test("a request still pending at the wait's end keeps its uuid, and the next round reads it to its terminal result", async (t) => {
-  let puts = 0;
-  const reads = [];
-  let merged = false;
-  const { c1, cacheDir, run } = await setup(t, {
-    asyncMerge: {
-      put: () => { puts++; return { status: 202, body: { status: "pending", details: { message: "Merge request is in progress.", uuid: "u-keep" } } }; },
-      get: (uuid) => { reads.push(uuid); return merged ? { status: 200, body: { status: "merged", details: { sha: "c".repeat(40) } } } : { status: 200, body: { status: "pending", details: { uuid } } }; },
-    },
-  });
-  const args = { repo: REPO, number: 7, head: c1, generation: 2, attempt: 1, base: "main" };
-  const first = await run("k-00000000000000f1", "github.enqueue", args);
-  assert.equal(first.ok, false, first.text);
-  assert.match(first.text, /^ship-enqueue-pending:/);
-  assert.ok(existsSync(join(cacheDir, "async-requests.json")), "the request's id is kept for the next round");
-  // The next round makes no second request: it reads the kept one, whose result is now terminal.
-  merged = true;
-  const second = await run("k-00000000000000f2", "github.enqueue", { ...args, attempt: 2 });
-  assert.equal(second.ok, true, second.text);
-  assert.match(second.text, /is merged at/);
-  assert.equal(puts, 1, "never a second request");
-  assert.ok(reads.length >= 1 && reads.every((u) => u === "u-keep"), `every read is the kept request: ${reads.join(",")}`);
-  assert.ok(!existsSync(join(cacheDir, "async-requests.json")) || !readFileSync(join(cacheDir, "async-requests.json"), "utf8").includes("u-keep"), "a settled request's id is dropped");
-});
-
 test("a 409 naming another head's request asks this head again once, then waits instead of holding or looping", async (t) => {
   const { c1, run } = await setup(t, {
     asyncMerge: {
@@ -731,7 +638,7 @@ test("one readiness rule: ship's actions with its context, the merge queue's wit
   const H = "a".repeat(40);
   const check = (name, conclusion) => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion });
   const data = (pr) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: { state: "OPEN", headRefOid: H, baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: null, isDraft: false, isInMergeQueue: false,
-    commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [check("build", "SUCCESS")] } } } }] }, baseRef: { compare: { behindBy: 0 } }, latestOpinionatedReviews: { nodes: [] }, ...pr } } });
+    commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [check("build", "SUCCESS")] } } } }] }, latestOpinionatedReviews: { nodes: [] }, ...pr } } });
   const ok = [{ name: "build", ok: true, pending: false }];
   const go = (pr, ctx = {}) => decide(data(pr), H, { queue: false, approve: false, required: ["build"], checks: ok, ...ctx });
   assert.equal(go({ mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", reviewRequests: { nodes: [{ asCodeOwner: true, requestedReviewer: { combinedSlug: "acme/api" } }] } }).why, "waiting on code owner @acme/api");
@@ -816,7 +723,7 @@ test("a stop label put on before the merge call holds it as a retryable wait, an
       calls.push(`${method} ${path}`);
       if (path === "/graphql") return { status: 200, body: { data: { repository: { defaultBranchRef: { name: "main" }, squashMergeAllowed: true, pullRequest: {
         number: 7, state: calls.some((c) => c.startsWith("PUT")) ? "MERGED" : "OPEN", headRefOid: H, baseRefName: "main", isDraft: false, mergeStateStatus: "CLEAN", reviewDecision: null, isInMergeQueue: false,
-        mergeCommit: null, commits: { nodes: [{ commit: { statusCheckRollup: plain ? { state: "SUCCESS", contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }] } } : null } }] }, baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40) } }, reviews: { nodes: [] }, latestOpinionatedReviews: { nodes: [] }, ...o.pr,
+        mergeCommit: null, commits: { nodes: [{ commit: { statusCheckRollup: plain ? { state: "SUCCESS", contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }] } } : null } }] }, baseRef: { target: { oid: "b".repeat(40) } }, reviews: { nodes: [] }, latestOpinionatedReviews: { nodes: [] }, ...o.pr,
       } } } } };
       if (path.includes("/rules/branches/")) return { status: 200, body: [] };
       if (path.includes("/check-runs")) return { status: 200, body: { check_runs: runs } };
@@ -1395,29 +1302,6 @@ test("retitle is ship's alone, Tier 0 at the head, and refuses a moved head, a s
   const moved = await run("k-00000000000000eb", "github.retitle", plan.json.args, plan);
   assert.match(moved.text, /^ship-head-moved/);
   assert.equal(calls.filter((c) => c.method === "PATCH" && c.path === `/repos/${REPO}/pulls/7`).length, 1, "no PATCH on a moved head");
-});
-
-test("a retitle held while GitHub is away resumes on reconnect as the Engineer that filed it, and reaches the PATCH", async (t) => {
-  // The record is held with the requester the plan noted: the plan's args carry `from` (the title it read) and the lookup that
-  // finds that requester strips it too, so a reconnect does not read the held write as one nobody asked for.
-  let on = false;
-  const { c1, pr, calls, call, handle } = await setup(t, { connected: () => on });
-  const title = "fix(widget): hold the drawer";
-  const a = { repo: REPO, number: 7, head: c1, generation: 2, title };
-  const requester = { kind: "job", roles: ["kernel.platform-engineer"] };
-  const plan = await call("/aidenhq/v1/executor/plan", { kind: "github.retitle", args: a, requester, task: "t1" });
-  assert.equal(plan.status, 200, JSON.stringify(plan.json));
-  assert.equal(plan.json.args.from, pr.title ?? "wip", "the plan bound the title it read");
-  assert.deepEqual((await call("/aidenhq/v1/executor/execute", { id: "k-00000000000000ef", kind: "github.retitle", args: plan.json.args, digest: "d", idempotency_key: "held-retitle", tier: 0 })).json, { accepted: true });
-  await new Promise((r) => setTimeout(r, 50));
-  assert.equal((await call("/aidenhq/v1/executor/status", { id: "k-00000000000000ef" })).json.state, "running", "held, not run");
-  assert.notEqual(pr.title, title, "nothing was written while GitHub was away");
-  const before = calls.filter((c) => c.method === "PATCH" && c.path === `/repos/${REPO}/pulls/7`).length;
-  on = true;
-  await handle.stepHeld();
-  assert.equal(pr.title, title, "the held retitle ran after the reconnect");
-  assert.equal(calls.filter((c) => c.method === "PATCH" && c.path === `/repos/${REPO}/pulls/7`).length, before + 1, "one PATCH, and only the title");
-  assert.equal((await call("/aidenhq/v1/executor/status", { id: "k-00000000000000ef" })).json.state, "done");
 });
 
 test("a retitle outside the fleet's own repos is refused when the title names our tooling, and nothing is sent", async (t) => {

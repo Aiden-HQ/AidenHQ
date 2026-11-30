@@ -6,7 +6,7 @@ import { HttpStatusError, SignInRequired, api } from "./api";
 import { useFlows } from "./SetupButton";
 import { SkeletonLines } from "./Skeleton";
 import { titleOf } from "../../src/library";
-import { isRefusal, nextRuns, parseSchedule } from "../../src/schedule";
+import { isRefusal, nextRuns, parseSchedule } from "@aidenhq/sdk/schedule";
 import { clockFormat } from "./time-format";
 import { runTime } from "./util";
 import type { AuthorityLine, BrowseModule, LibraryNeed, LibraryPlan, LibrarySetting, LibraryTier } from "./types";
@@ -49,7 +49,7 @@ const unmet = (m: BrowseModule) => (m.needs ?? []).filter((n) => !n.optional && 
 const connectHref = (n: LibraryNeed, entry: string) => (n.installed === false ? `#/fleet/library?entry=${encodeURIComponent(n.entry ?? n.module)}` : `#/setup/${n.module}?return=library:${encodeURIComponent(entry)}`);
 const connectWord = (n: LibraryNeed) => (n.installed === false ? "Install" : "Connect");
 /** The recipe's schedule as the owner reads it. */
-/** The recipe's schedule as the shared parser reads it (services/shared/schedule.ts): its words, runs a day and first run. */
+/** The recipe's schedule as the shared parser reads it (kernel/sdk/src/schedule.ts): its words, runs a day and first run. */
 const whenOf = (m: BrowseModule): { words: string; perDay: number; first?: string } | undefined => {
   const p = m.schedule ? parseSchedule(m.schedule, clockFormat()) : undefined;
   if (!p || isRefusal(p)) return undefined;

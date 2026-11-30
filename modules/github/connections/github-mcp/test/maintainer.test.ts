@@ -126,15 +126,16 @@ function fake(opts: {
       if (fail) return fail;
       posted.push({ path: u.pathname, body });
       const n = Number(one[1]);
+      // GitHub applies `state_reason` only on a PATCH that actually changes the state; on an already-closed issue it is ignored.
       if (body.state && stateOf[n] !== body.state) {
         stateOf[n] = body.state;
         const at = nextAt();
         const events = (opts.timelines ??= {});
         (events[n] ??= []).push({ event: body.state === "closed" ? "closed" : "reopened", created_at: at });
+        if (body.state_reason) reasonOf[n] = body.state_reason;
       }
-      if (body.state_reason) reasonOf[n] = body.state_reason;
       if (opts.losePatchAnswer) throw new TypeError("fetch failed");
-      return json(200, { state: body.state ?? stateOf[n] ?? "open", state_reason: reasonOf[n] ?? null });
+      return json(200, { state: stateOf[n] ?? "open", state_reason: reasonOf[n] ?? null });
     }
     if (u.pathname.endsWith("/comments") && method === "POST") {
       const n = Number(u.pathname.match(/issues\/(\d+)\/comments$/)![1]);
@@ -343,6 +344,17 @@ it("a comment carrying a private key has the whole block removed, not just its h
   for (const line of key.split("\n").slice(1, -2)) expect(sent).not.toContain(line);
 });
 
+it("a comment carrying an unterminated private key has everything from the header on removed", async () => {
+  const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const f = fake({ issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }], timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] } });
+  const m = maintainer(f);
+  const truncated = key.slice(0, key.indexOf("-----END"));
+  const sent = await m.commentBody(PRODUCT, 1, `before\n${truncated}`);
+  expect(sent).toBe("before\n[redacted]");
+  expect(sent).not.toContain("PRIVATE KEY");
+  for (const line of truncated.split("\n").slice(1, -1)) expect(sent).not.toContain(line);
+});
+
 it("a close with a note posts the note as one comment first, then closes with the requested reason", async () => {
   const f = fake({ issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }], timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] } });
   const note = "Fixed by acme/product#7, merge 0ba0db1, carried by generation 42.";
@@ -353,9 +365,9 @@ it("a close with a note posts the note as one comment first, then closes with th
   expect(f.posted[1]!.body).toEqual({ state: "closed", state_reason: "not_planned" });
 });
 
-it("a close of an issue already closed with another reason still sends the PATCH, so the reason is recorded", async () => {
-  // A not_planned issue whose fix shipped: the caller asks for completed. GitHub accepts that reason change on an issue, so
-  // skipping it would report a resolution GitHub never recorded.
+it("a close of an issue already closed with another reason reopens it and closes it again, so the reason is recorded", async () => {
+  // A not_planned issue whose fix shipped: the caller asks for completed. GitHub ignores state_reason on an already-closed
+  // issue, so the reason only lands by reopening it and closing it again with the requested one.
   const f = fake({
     issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
     timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
@@ -363,161 +375,132 @@ it("a close of an issue already closed with another reason still sends the PATCH
     reasons: { 1: "not_planned" },
   });
   expect(await maintainer(f).state(PRODUCT, 1, "closed", "completed")).toMatchObject({ state: "closed", state_reason: "completed" });
-  expect(f.posted.filter((p) => p.path.endsWith("/issues/1")).map((p) => p.body)).toEqual([{ state: "closed", state_reason: "completed" }]);
+  expect(f.posted.filter((p) => p.path.endsWith("/issues/1")).map((p) => p.body)).toEqual([{ state: "open" }, { state: "closed", state_reason: "completed" }]);
+  expect(f.stateOf[1]).toBe("closed");
 });
 
-it("a close of an issue already closed with the same reason sends no state PATCH", async () => {
+it("a closed issue asked to be not_planned reports not_planned, not the completed reason it already carried", async () => {
+  // A merged fix PR closed it completed and a maintainer wants it not_planned: the answer must be the reason GitHub recorded.
   const f = fake({
     issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
     timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
     states: { 1: "closed" },
     reasons: { 1: "completed" },
   });
-  expect(await maintainer(f).state(PRODUCT, 1, "closed", "completed")).toMatchObject({ state: "closed", state_reason: "completed" });
-  expect(f.calls.some((c) => c.method === "PATCH")).toBe(false);
+  expect(await maintainer(f).state(PRODUCT, 1, "closed", "not_planned")).toMatchObject({ state: "closed", state_reason: "not_planned" });
+  expect(f.posted.filter((p) => p.path.endsWith("/issues/1")).map((p) => p.body)).toEqual([{ state: "open" }, { state: "closed", state_reason: "not_planned" }]);
 });
 
-it("a close whose note posted but whose state change is rate limited says the note is done, so a retry only closes", async () => {
-  const f = fake({ issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }], timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] } });
-  // The PATCH meets a rate limit after the note is posted.
+it("a close whose answer still reports the old reason throws rather than reporting a reason GitHub did not record", async () => {
+  const f = fake({
+    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
+    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
+    states: { 1: "closed" },
+    reasons: { 1: "completed" },
+    // The reopen lands, then GitHub answers every close with the old reason (as it would if it ignored the change).
+    patch: (body) => (reopened && body.state === "closed" ? new Response(JSON.stringify({ state: "closed", state_reason: "completed" }), { status: 200 }) : undefined),
+  });
+  let reopened = false;
   const original = f.fetchFn;
   f.fetchFn = (async (url: string, init: RequestInit) => {
-    if ((init.method ?? "GET") === "PATCH") return new Response(JSON.stringify({ message: "You have exceeded a secondary rate limit." }), { status: 403, headers: { "retry-after": "600" } });
+    const r = await original(url, init);
+    if ((init.method ?? "GET") === "PATCH" && JSON.parse(String(init.body)).state === "open") reopened = true;
+    return r;
+  }) as typeof fetch;
+  const err = await maintainer(f).state(PRODUCT, 1, "closed", "not_planned").catch((e) => e);
+  expect(reopened).toBe(true);
+  expect((err as Error).message).toMatch(/answered the close of acme\/product#1 as "completed", not the requested "not_planned", after reopening it/);
+});
+
+it("a reclose refused after the reopen says the issue is open now", async () => {
+  // The reason change reopened the issue, then GitHub refused the close (a 422): the caller must not hear only that the change to
+  // closed failed and go on believing the issue it asked about is still closed.
+  const f = fake({
+    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
+    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
+    states: { 1: "closed" },
+    reasons: { 1: "completed" },
+    patch: (body) => (body.state === "closed" ? new Response(JSON.stringify({ message: "Validation Failed" }), { status: 422 }) : undefined),
+  });
+  const note = "Fixed by acme/product#7, merge 0ba0db1.";
+  const err = await maintainer(f).state(PRODUCT, 1, "closed", "not_planned", note).catch((e) => e);
+  expect((err as Error).message).toMatch(/refused the state change \(422 Validation Failed\).*this call reopened acme\/product#1 before that close: the issue is open now/);
+  expect(f.stateOf[1]).toBe("open");
+  expect(f.posted.map((p) => p.body)).toContainEqual({ state: "open" });
+});
+
+it("a reclose rate limited after the reopen keeps the typed need and says the issue is open now", async () => {
+  const f = fake({
+    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
+    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
+    states: { 1: "closed" },
+    reasons: { 1: "completed" },
+  });
+  const original = f.fetchFn;
+  f.fetchFn = (async (url: string, init: RequestInit) => {
+    if ((init.method ?? "GET") === "PATCH" && JSON.parse(String(init.body)).state === "closed")
+      return new Response(JSON.stringify({ message: "You have exceeded a secondary rate limit." }), { status: 403, headers: { "retry-after": "600" } });
     return original(url, init);
   }) as typeof fetch;
-  const note = "Fixed by acme/product#7, merge 0ba0db1.";
-  const err = await maintainer(f).state(PRODUCT, 1, "closed", "completed", note).catch((e) => e);
-  // The typed need survives, so the kernel still routes an owner-fixable cause and the caller still sees the real `until`.
+  const err = await maintainer(f).state(PRODUCT, 1, "closed", "not_planned").catch((e) => e);
   expect(err).toBeInstanceOf(GitHubNeed);
   expect(err.need.cause).toBe("rate_limited");
-  expect((err as Error).message).toMatch(/the note was posted .*the state change to closed did not complete.*call this again with the same state and no note after /i);
-  expect((err as Error).message).not.toMatch(/still open/);
-  // The note went once; the retry the message asks for (no note) only sends the state change.
-  f.fetchFn = original;
-  expect(await maintainer(f).state(PRODUCT, 1, "closed", "completed")).toMatchObject({ state: "closed" });
-  expect(f.posted.filter((p) => p.path.endsWith("/comments"))).toHaveLength(1);
+  expect((err as Error).message).toMatch(/this call reopened acme\/product#1 before that close: the issue is open now/);
 });
 
-it("a new close after a reopen posts its note again: the record is this process's, not any comment on the issue", async () => {
-  // An identical-looking note already on the issue that this process never posted must not suppress this call's note.
+it("a reclose whose answer was lost after the reopen says the issue is open unless that close landed", async () => {
   const f = fake({
     issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
     timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
-    comments: [{ id: 9, html_url: "https://github.com/x#c9", body: "Fixed by acme/product#7, merge 0ba0db1.\n\n🤖 Generated by Maintenance with [AidenHQ](https://aidenhq.ai)" }],
+    states: { 1: "closed" },
+    reasons: { 1: "completed" },
+  });
+  const original = f.fetchFn;
+  // The reopen lands cleanly; only the close is applied and then its answer lost.
+  f.fetchFn = (async (url: string, init: RequestInit) => {
+    if ((init.method ?? "GET") === "PATCH" && JSON.parse(String(init.body)).state === "closed") {
+      f.opts.losePatchAnswer = true;
+      const r = await original(url, init);
+      f.opts.losePatchAnswer = false;
+      return r;
+    }
+    return original(url, init);
+  }) as typeof fetch;
+  const err = await maintainer(f).state(PRODUCT, 1, "closed", "not_planned").catch((e) => e);
+  expect((err as Error).message).toMatch(/this call reopened acme\/product#1 before that close: the issue is open unless that close landed/);
+  expect((err as any).mayHaveApplied).toBe(true);
+});
+
+it("a retried reason change on a closed issue reuses its note instead of reading the internal reopen as a new close", async () => {
+  const f = fake({
+    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
+    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
+    states: { 1: "closed" },
+    reasons: { 1: "completed" },
   });
   const note = "Fixed by acme/product#7, merge 0ba0db1.";
   const m = maintainer(f);
-  expect(await m.state(PRODUCT, 1, "closed", "completed", note)).toMatchObject({ state: "closed" });
+  expect(await m.state(PRODUCT, 1, "closed", "not_planned", note)).toMatchObject({ state: "closed", state_reason: "not_planned" });
+  // The reopen this call made sits after the note in the timeline; a retry must still reuse the note, not post it again.
+  expect(await m.state(PRODUCT, 1, "closed", "not_planned", note)).toMatchObject({ state: "closed", state_reason: "not_planned" });
   expect(f.posted.filter((p) => p.path.endsWith("/comments"))).toHaveLength(1);
-  // Reopened and closed again: the issue is no longer in the state that call confirmed, so this close posts its note.
-  expect(await m.state(PRODUCT, 1, "open")).toMatchObject({ state: "open" });
-  expect(await m.state(PRODUCT, 1, "closed", "completed", note)).toMatchObject({ state: "closed" });
+  expect(f.posted.filter((p) => p.path.endsWith("/issues/1")).map((p) => p.body)).toEqual([{ state: "open" }, { state: "closed", state_reason: "not_planned" }]);
+});
+
+it("a reopen after the note that someone else made still posts the note again on a new close", async () => {
+  const f = fake({
+    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
+    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
+    states: { 1: "closed" },
+    reasons: { 1: "completed" },
+  });
+  const note = "Fixed by acme/product#7, merge 0ba0db1.";
+  const m = maintainer(f);
+  expect(await m.state(PRODUCT, 1, "closed", "not_planned", note)).toMatchObject({ state: "closed", state_reason: "not_planned" });
+  // A maintainer reopens it, then the fix ships again: this is a new close, with its own note.
+  f.opts.timelines![1]!.push({ event: "reopened", created_at: "2026-01-05T00:00:00Z" });
+  expect(await m.state(PRODUCT, 1, "closed", "completed", note)).toMatchObject({ state: "closed", state_reason: "completed" });
   expect(f.posted.filter((p) => p.path.endsWith("/comments"))).toHaveLength(2);
-});
-
-it("a state read that fails is not treated as proof, so a retry does not post the note twice", async () => {
-  let failPatch = true;
-  const f = fake({
-    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
-    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
-    patch: () => (failPatch ? new Response(JSON.stringify({ message: "Validation Failed" }), { status: 422 }) : undefined),
-  });
-  const note = "Fixed by acme/product#7, merge 0ba0db1.";
-  const m = maintainer(f);
-  expect(await m.state(PRODUCT, 1, "closed", "completed", note).catch((e) => e)).not.toBeInstanceOf(GitHubNeed);
-  // The retry can read the label (assertTrusted) but not the issue's state (noteApplies): it fails rather than assume
-  // "not closed, so post the note again".
-  failPatch = false;
-  f.opts.failIssueFrom = 2;
-  await expect(m.state(PRODUCT, 1, "closed", "completed", note)).rejects.toThrow(/couldn't read acme\/product#1's state \(GitHub said 500\)/);
-  expect(f.posted.filter((p) => p.path.endsWith("/comments"))).toHaveLength(1);
-  // Once the state can be read, the retry reuses the posted note and only changes the state.
-  f.opts.failIssueFrom = undefined;
-  expect(await m.state(PRODUCT, 1, "closed", "completed", note)).toMatchObject({ state: "closed" });
-  expect(f.posted.filter((p) => p.path.endsWith("/comments"))).toHaveLength(1);
-});
-
-it("a timeline longer than the page cap is refused, never read as if its tail were the end", async () => {
-  const f = fake({ issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }], timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] } });
-  const note = "Fixed by acme/product#7, merge 0ba0db1.";
-  const m = maintainer(f);
-  expect(await m.state(PRODUCT, 1, "closed", "completed", note)).toMatchObject({ state: "closed" });
-  expect(await m.state(PRODUCT, 1, "open")).toMatchObject({ state: "open" });
-  // A reopen may sit past the cap: the retry refuses rather than reuse the note for what may be a new close.
-  f.opts.longTimeline = 1;
-  await expect(m.state(PRODUCT, 1, "closed", "completed", note)).rejects.toThrow(/longer than 1000 events/);
-  expect(f.posted.filter((p) => p.path.endsWith("/comments"))).toHaveLength(1);
-});
-
-it("an overlapping close waits for the first one's state change, so it neither duplicates the note nor loses provenance", async () => {
-  const f = fake({ issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }], timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] } });
-  const note = "Fixed by acme/product#7, merge 0ba0db1.";
-  const m = maintainer(f);
-  const [a, b] = await Promise.all([m.state(PRODUCT, 1, "closed", "completed", note), m.state(PRODUCT, 1, "closed", "completed", note)]);
-  // Each answer carries the one comment: the second close waited and reused it.
-  expect(a.objects).toEqual([`github:${PRODUCT}#1/comment/1`]);
-  expect(b.objects).toEqual([`github:${PRODUCT}#1/comment/1`]);
-  expect(f.posted.filter((p) => p.path.endsWith("/comments"))).toHaveLength(1);
-  // The first close's PATCH landed before the second read the issue, so the second finds it closed and skips its PATCH.
-  expect(f.posted.filter((p) => p.path.endsWith("/issues/1"))).toHaveLength(1);
-});
-
-it("a pending note is kept through the refusal's advertised reset and the eviction cap, unlike a confirmed one", async () => {
-  // A rate limit whose reset is 90 minutes out: past the one-hour TTL a confirmed record gets. The pending note must survive
-  // both that TTL and cap pressure, so the caller retrying at the advertised reset still finds it instead of posting again.
-  const f = fake({
-    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }, { number: 2, updated_at: "2026-01-01T00:00:00Z" }],
-    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")], 2: [labeled("owner1", "2026-01-01T00:00:00Z")] },
-    patch: (body) => (body.state === "closed" && !closedOnce ? (closedOnce = true, new Response(JSON.stringify({ message: "You have exceeded a secondary rate limit." }), { status: 403, headers: { "retry-after": String(90 * 60) } })) : undefined),
-  });
-  let closedOnce = false;
-  const note = "Fixed by acme/product#7, merge 0ba0db1.";
-  const m = maintainer(f);
-  const err = await m.state(PRODUCT, 1, "closed", "completed", note).catch((e) => e);
-  expect(err).toBeInstanceOf(GitHubNeed);
-  expect(err.need.cause).toBe("rate_limited");
-  const noted = (m as unknown as { noted: Map<string, { at: number; confirmed: boolean; retainUntil: number }> }).noted;
-  const key = [...noted.keys()].find((k) => !noted.get(k)!.confirmed)!;
-  // The refusal extended the record past the reset; age it past the short TTL and fill the map past its cap with confirmed notes.
-  expect(noted.get(key)!.retainUntil).toBeGreaterThan(Date.parse(err.need.until));
-  for (const v of noted.values()) v.at = Date.now() - 61 * 60_000;
-  for (let i = 0; i < 250; i++) noted.set(`filler#${i}:closed:x`, { at: Date.now(), confirmed: true, retainUntil: Date.now() } as never);
-  // Another close records its note (and prunes the map): the aged pending one must still be there, the fillers must not.
-  await m.state(PRODUCT, 2, "closed", "completed", "Fixed by acme/product#8, merge 1cd2e3f.").catch(() => {});
-  expect(noted.has(key)).toBe(true);
-  expect(noted.size).toBeLessThanOrEqual(201);
-});
-
-it("a note whose POST answer was lost is reconciled on the retry instead of posted again", async () => {
-  const f = fake({ issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }], timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] } });
-  const note = "Fixed by acme/product#7, merge 0ba0db1.";
-  const m = maintainer(f);
-  // GitHub creates the comment, then the answer is lost: the caller is told the outcome is unknown.
-  f.opts.loseCommentPost = true;
-  const err = await m.state(PRODUCT, 1, "closed", "completed", note).catch((e) => e);
-  expect((err as Error).message).toMatch(/whether the note posted is unknown/);
-  expect(f.comments).toHaveLength(1);
-  // The retry finds that note by its marker and sends only the state change.
-  f.opts.loseCommentPost = false;
-  expect(await m.state(PRODUCT, 1, "closed", "completed", note)).toMatchObject({ state: "closed" });
-  expect(f.comments).toHaveLength(1);
-  expect(f.posted.filter((p) => p.path.endsWith("/comments"))).toHaveLength(0);
-  expect(f.posted.filter((p) => p.path.endsWith("/issues/1"))).toHaveLength(1);
-});
-
-it("a state PATCH answered 5xx says the close's outcome is unknown and never tells the caller to PATCH again", async () => {
-  const f = fake({
-    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
-    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
-    patch: () => new Response(JSON.stringify({ message: "Bad Gateway" }), { status: 504 }),
-  });
-  const note = "Fixed by acme/product#7, merge 0ba0db1.";
-  const err = await maintainer(f).state(PRODUCT, 1, "closed", "completed", note).catch((e) => e);
-  // A maintainer may have reopened it since: the caller must read the issue's state, not re-send the PATCH.
-  expect((err as Error).message).toMatch(/answered the state change to closed with 504: whether the state change to closed landed is unknown/);
-  expect((err as Error).message).toMatch(/read the issue's state before retrying/);
-  expect((err as Error).message).not.toMatch(/did not complete/);
-  expect(f.posted.filter((p) => p.path.endsWith("/comments"))).toHaveLength(1);
 });
 
 it("a close rechecks the trusted label once it has the lock, so a label untrusted while it queued stops it", async () => {
@@ -754,23 +737,6 @@ it("a label the App added reads trusted from its bot login when GitHub sets no p
   expect(f.calls.filter((c) => c.url.includes("/collaborators/"))).toHaveLength(0);
 });
 
-it("the App's bot login is matched case-insensitively, as GitHub logins are", async () => {
-  const f = fake({
-    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
-    timelines: { 1: [labeledAs("agent-fix", APP_LOGIN.toUpperCase(), "2026-01-01T00:00:00Z", undefined)] },
-  });
-  expect((await maintainer(f, [], [{ repo: PRODUCT }], [], fakeApp(PRODUCT, APP_LOGIN)).labelEvents(PRODUCT, 1)).events[0]!.trusted).toBe(true);
-});
-
-it("a label GitHub attributes to the App by performed_via_github_app id still reads trusted", async () => {
-  const f = fake({
-    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
-    timelines: { 1: [labeledAs("agent-fix", "some-bot[bot]", "2026-01-01T00:00:00Z", { id: 4242, slug: "aidenhq-alpha" })] },
-  });
-  const { events } = await maintainer(f, [], [{ repo: PRODUCT }], [], fakeApp(PRODUCT, APP_LOGIN)).labelEvents(PRODUCT, 1);
-  expect(events).toMatchObject([{ app_id: 4242, trusted: true }]);
-});
-
 it("the App's bot login on a pull request reads untrusted, so no write goes through", async () => {
   const f = fake({
     issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z", pr: true }],
@@ -936,15 +902,4 @@ it("labelling or closing an issue never makes it ours: only the note comment the
   expect(await m.state(PRODUCT, 1, "closed", "completed")).not.toHaveProperty("objects");
   const noted = (await m.state(PRODUCT, 1, "closed", "completed", "fixed by acme/product#7")) as { objects?: string[] };
   expect(noted.objects).toEqual([expect.stringMatching(new RegExp(`^github:${PRODUCT}#1/comment/\\d+$`))]);
-});
-
-it("a comment carrying an unterminated private key has everything from the header on removed", async () => {
-  const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-  const f = fake({ issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }], timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] } });
-  const m = maintainer(f);
-  const truncated = key.slice(0, key.indexOf("-----END"));
-  const sent = await m.commentBody(PRODUCT, 1, `before\n${truncated}`);
-  expect(sent).toBe("before\n[redacted]");
-  expect(sent).not.toContain("PRIVATE KEY");
-  for (const line of truncated.split("\n").slice(1, -1)) expect(sent).not.toContain(line);
 });

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { type GoogleClient, GoogleApiError, GoogleAuthError } from "./google.js";
 import { blocksOf, conflictWith } from "./find-times.js";
 import { type DocsOp, docsWrite, type SheetsOp, SHEETS, sheetIdFrom, sheetsWrite, type SlidesOp, slidesWrite } from "./docs-writes.js";
-import { dateIn, renderInZone, wallInstant, zoneOrUtc } from "./zones.js";
+import { dateIn, instantIn, renderInZone, wallInstant, zoneOrUtc } from "./zones.js";
 
 export { renderInZone };
 import { SEND_HEADER } from "./inbox.js";
@@ -23,6 +23,7 @@ export interface GEvent {
   end?: { dateTime?: string; date?: string; timeZone?: string };
   attendees?: { email?: string; displayName?: string; self?: boolean; responseStatus?: string; resource?: boolean; comment?: string; optional?: boolean }[];
   location?: string;
+  description?: string;
   hangoutLink?: string;
   conferenceData?: { entryPoints?: { entryPointType?: string; uri?: string }[] };
   attachments?: { fileId?: string; title?: string; fileUrl?: string }[];
@@ -43,12 +44,17 @@ export interface NormalizedEvent {
   start: string;
   end: string;
   timezone?: string;
+  /** `start` and `end` converted into the owner's zone (OWNER_TIMEZONE): the value to quote to the owner. Absent on an all-day event, which is a date, not an instant. */
+  owner_start?: string;
+  owner_end?: string;
   all_day: boolean;
   status?: string;
   attendees: { name?: string; email?: string; self?: boolean; response_status?: string }[];
   /** Who created the event; `self` is set when it was the owner, so a meeting they organised is told from one someone else did. */
   organizer?: { email?: string; self?: boolean };
   location?: string;
+  /** The event's agenda or notes, exactly as Google holds them; `""` when it has none. calendar_update_event replaces it whole. */
+  description: string;
   meet_link?: string;
   attachments: { file_id?: string; title?: string; url?: string }[];
   html_link?: string;
@@ -60,13 +66,18 @@ export interface NormalizedEvent {
 
 /**
  * start and end rendered in the event's own zone, with that same zone labelled, so the offset and
- * the `timezone` never disagree. An all-day event is a date, not an instant, so it keeps the date
- * Google gave and is not converted.
+ * the `timezone` never disagree, and the same instants in the owner's zone (`owner_start`/`owner_end`),
+ * the value an agent quotes to the owner. An all-day event is a date, not an instant, so it keeps the
+ * date Google gave and is not converted.
  */
-function eventTimes(e: GEvent): { start: string; end: string; timezone?: string } {
+function eventTimes(e: GEvent): { start: string; end: string; timezone?: string; owner_start?: string; owner_end?: string } {
   if (!e.start?.dateTime) return { start: `${e.start?.date}T00:00:00Z`, end: `${e.end?.date}T00:00:00Z`, timezone: e.start?.timeZone };
   const zone = zoneOrUtc(e.start.timeZone ?? e.end?.timeZone);
-  return { start: renderInZone(e.start.dateTime, zone), end: renderInZone(e.end?.dateTime ?? e.start.dateTime, zone), timezone: zone };
+  const owner = zoneOrUtc(process.env.OWNER_TIMEZONE);
+  // Google may omit the offset when it sends `timeZone`; both times are resolved on the event's clock, never the server's.
+  const start = instantIn(e.start.dateTime, zone);
+  const end = instantIn(e.end?.dateTime ?? e.start.dateTime, e.end?.timeZone ?? zone);
+  return { start: renderInZone(start, zone), end: renderInZone(end, zone), timezone: zone, owner_start: renderInZone(start, owner), owner_end: renderInZone(end, owner) };
 }
 
 export function normalizeEvent(e: GEvent): NormalizedEvent {
@@ -80,6 +91,8 @@ export function normalizeEvent(e: GEvent): NormalizedEvent {
     start: times.start,
     end: times.end,
     timezone: times.timezone,
+    ...(times.owner_start ? { owner_start: times.owner_start } : {}),
+    ...(times.owner_end ? { owner_end: times.owner_end } : {}),
     all_day: allDay,
     status: e.status,
     attendees: (e.attendees ?? [])
@@ -87,6 +100,7 @@ export function normalizeEvent(e: GEvent): NormalizedEvent {
       .map((a) => ({ name: a.displayName, email: a.email, self: a.self, response_status: a.responseStatus })),
     organizer: e.organizer ? { email: e.organizer.email, self: e.organizer.self } : undefined,
     location: e.location,
+    description: e.description ?? "",
     meet_link: meet,
     attachments: (e.attachments ?? []).map((a) => ({ file_id: a.fileId, title: a.title, url: a.fileUrl })),
     html_link: e.htmlLink,
@@ -138,7 +152,7 @@ function eventFields(e: EventInput): Record<string, unknown> {
 }
 
 const EVENT_FIELDS =
-  "items(id,recurringEventId,recurrence,summary,status,start,end,attendees(email,displayName,self,responseStatus,resource),organizer(email,self),location,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attachments(fileId,title,fileUrl),htmlLink,etag),nextPageToken";
+  "items(id,recurringEventId,recurrence,summary,status,start,end,attendees(email,displayName,self,responseStatus,resource),organizer(email,self),location,description,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attachments(fileId,title,fileUrl),htmlLink,etag),nextPageToken";
 
 /** The new time is taken (see Workspace.assertFree): a plain failure the agent reports to the owner. */
 export class EventConflict extends Error {}

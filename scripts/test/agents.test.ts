@@ -153,6 +153,10 @@ test("event routines compile and the lints hold", () => {
   assert.equal(compiled(ev(slack, hourly)).routines["x-watch"].live, false);
   assert.equal(compiled(ev(slack, { ...hourly, wake: "live" })).routines["x-watch"].live, true);
   refuses(ev(slack, { schedules: [{ cron: "0 9 1 * *", label: "monthly" }] }), /would gap/);
+  // The gap is elapsed time in the routine's zone: 0 8 * * 1,3,5 reads 72h on the clock, but Fri 8am EDT -> Mon 8am EST is 73h.
+  const ny = { schedules: [{ cron: "0 8 * * 1,3,5", timezone: "America/New_York", label: "weekdays" }] };
+  refuses(ev(slack, ny), /gap 73 hours/);
+  assert.equal(compiled(ev(slack, { schedules: [{ cron: "0 8 * * 1,3,5", timezone: "UTC", label: "weekdays" }] })).routines["x-watch"].live, false, "72h in UTC still fits");
   refuses({ "x-r": { title: "R", agent: "x", description: "Go.", schedules: [{ cron: "0 9 * *", label: "x" }] } }, /didn't understand|isn't a valid cron line/);
   refuses({ "x-r": { title: "R", agent: "x", description: "Go.", schedules: [{ cron: "0 99 * * *", label: "x" }] } }, /didn't understand|isn't a valid cron line/);
   refuses({ "x-r": { title: "Repeats: DEMO-1", agent: "x", description: "Go.", schedules: [{ cron: "0 9 * * *", label: "x" }] } }, /"Repeats: " is the board's/);

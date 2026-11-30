@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
-import type { Caller } from "@aidenhq/sdk/caller";
+import type { Caller } from "./caller.ts";
 
 type Dict = Record<string, unknown>;
 export interface Tool {
@@ -16,10 +16,11 @@ const text = (v: unknown, isError = false, structured = false) => ({ content: [{
 /** The Fleet page: an MCP Apps view (text/html;profile=mcp-app) the module serves as a resource. */
 export interface View { uri: string; html: string }
 
-// A page.html with the shared kit (page-kit.css, page-kit.js: services/shared) inlined at its kit:css and kit:js markers.
+// A page.html (in `dir`) with the shared kit (assets/page-kit.css and .js, shipped in this package) inlined at its kit:css and kit:js markers.
 export function pageHtml(dir: URL): string {
-  const read = (f: string) => readFileSync(new URL(f, dir), "utf8");
-  return read("./page.html").replace("/*kit:css*/", () => read("./page-kit.css")).replace("/*kit:js*/", () => read("./page-kit.js"));
+  const read = (f: URL) => readFileSync(f, "utf8");
+  const kit = (f: string) => read(new URL(`../assets/${f}`, import.meta.url));
+  return read(new URL("./page.html", dir)).replace("/*kit:css*/", () => kit("page-kit.css")).replace("/*kit:js*/", () => kit("page-kit.js"));
 }
 
 export function createMcp(name: string, tools: Tool[], views: View[] = []) {

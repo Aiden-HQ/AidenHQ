@@ -38,7 +38,7 @@ export function imageTags(productDir: string, names: string[]) {
     if (tags[name]) return tags[name]!;
     if (!(name in COMPUTER_IMAGES)) throw new Error(`unknown image ${name} (known: ${Object.keys(COMPUTER_IMAGES).join(", ")})`);
     const base = COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES] ? add(COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES]!) : "";
-    const h = createHash("sha256").update(base).update(dirHash(join(productDir, "services/computer/images", name)));
+    const h = createHash("sha256").update(base).update(dirHash(join(productDir, "services/computer/images", name), name === "agent-base" ? ["node_modules"] : [])); // agent-base/.dockerignore leaves node_modules out of the build
     for (const [ctx, dir] of Object.entries(COMPUTER_CONTEXTS[name] ?? {})) h.update(`${ctx}\0${dirHash(join(productDir, dir), CONTEXT_SKIP)}\0`);
     const hash = h.digest("hex").slice(0, 12);
     return (tags[name] = `aidenhq/computer-${name}:${hash}`);

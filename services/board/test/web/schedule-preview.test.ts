@@ -3,7 +3,7 @@ import { expect, it } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { scheduleOf } from "../../src/recurring.js";
-import { DEFAULT_TIME } from "../../src/schedule.js";
+import { DEFAULT_TIME } from "@aidenhq/sdk/schedule";
 import { SchedulePreview } from "../../web/src/ScheduleField";
 
 it("previews 'every Monday' at the default time that Save applies, and says so", () => {

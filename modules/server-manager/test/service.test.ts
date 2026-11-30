@@ -7,7 +7,7 @@ import { generateKeyPairSync, sign, createHash } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createMcp, pageHtml } from "../service/src/mcp.ts";
+import { createMcp, pageHtml } from "../../../kernel/sdk/src/module-mcp.ts";
 import { configTools } from "../service/src/tools.ts";
 import { StatusStore } from "../service/src/status-store.ts";
 

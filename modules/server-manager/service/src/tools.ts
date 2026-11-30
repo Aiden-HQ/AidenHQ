@@ -2,7 +2,7 @@
 // with their defaults resolved, each machine's last readout as the status store keeps it, and — this slice — the live read pass
 // over SSH (`server_manager_check`). The check is a read: it files no record (§6), and it is the only tool here that opens a
 // connection. The writes arrive with the executor (slice 3); until then the three write names answer plainly.
-import type { Tool } from "./mcp.ts";
+import type { Tool } from "@aidenhq/sdk/module-mcp";
 import { readMachines, MACHINE_FIELDS, DEFAULTS, listProblems, savedList, type Machine, type Problem } from "./config.ts";
 import type { StatusStore } from "./status-store.ts";
 import { readKeys, TIMEOUTS, withConnection, type Keys, type SshMachine, type Transport } from "./ssh.ts";

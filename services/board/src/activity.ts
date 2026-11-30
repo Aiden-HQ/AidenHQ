@@ -4,7 +4,7 @@ import { agentPaused } from "@aidenhq/sdk/agent-paused";
 import type { Step } from "./codex-activity.js";
 import type { KernelActivity, LiveRun, PastRun } from "./runs.js";
 import { type Agent, type Issue, type Routine } from "./paperclip.js";
-import { faceKitProblem, type FaceKit } from "./face-kit.js";
+import { faceKitProblem, type FaceKit } from "@aidenhq/sdk/face-kit";
 
 const UUID = /^[0-9a-f-]{36}$/;
 const IDENT = /^[A-Z][A-Z0-9]{1,9}-\d{1,7}$/;

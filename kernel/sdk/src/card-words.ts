@@ -2,7 +2,7 @@
 // for what the kernel says on a card (kernel/src/card-context.ts, "why it reached you") and the board's Explain panel
 // (services/board/src/explain.ts).
 //
-// Canonical copy: services/shared/card-words.ts. Each consumer holds a byte-identical copy (scripts/sync-shared.ts).
+// Shared by the board and the kernel (the board imports @aidenhq/sdk/card-words).
 
 /** The kernel's own tier rules (kernel/src/tier.ts) in words; a module's own rule shows as its code and reason. */
 export const RULES: Record<string, string> = {
@@ -11,7 +11,7 @@ export const RULES: Record<string, string> = {
   "foreign-authority": "It brings new authority from a marketplace's module or a fork: the AI reviewer reads it, then you decide.",
 };
 
-/** The AI reviewer's reason codes (services/shared/reason-codes.ts REVIEW_CODES) in words. */
+/** The AI reviewer's reason codes (kernel/sdk/src/reason-codes.ts REVIEW_CODES) in words. */
 export const REVIEW_WORDS: Record<string, string> = {
   clean: "Nothing malicious: approved.",
   malicious: "The reviewer found it malicious.",

@@ -267,7 +267,7 @@ export function displayText(text: string | null | undefined): string {
 export const SOURCE_MARKERS = /<!-- (?:merged-)?source:[^>]*-->/g;
 /**
  * The task a delegation asked for, when Paperclip created it beside that task instead of under it
- * (services/shared/requested-parent.ts). It routes the task's delegator and notices, so an edit must keep it too.
+ * (kernel/sdk/src/requested-parent.ts). It routes the task's delegator and notices, so an edit must keep it too.
  */
 export const REQUESTED_PARENT_MARKER = /<!--\s*aidenhq:requested-parent:[A-Za-z0-9_-]{1,100}\s*-->/;
 

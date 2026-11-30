@@ -12,7 +12,7 @@ import { dataBlock as fence } from "@aidenhq/sdk/fence";
 import { createRoutines } from "./routines.ts";
 import { progressTracker } from "./progress.ts";
 import { agentMade, freshWords, moduleMade, ownRequest, redirectNote, speaker, spoke, stripHidden, threadEntries, threadSection, type Agent, type Comment, type Directory, type Issue } from "./thread.ts";
-import { requestedParentOf } from "./requested-parent.ts";
+import { requestedParentOf } from "@aidenhq/sdk/requested-parent";
 
 // What this module keeps is conversation state: per task, the newest comment its last job saw; comments a run took as live input;
 // tasks greeted; per parent, the batch of sub-task runs already summarized; per task, the blocked episode it last escalated. The
@@ -511,11 +511,20 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
   }
 
   return {
-    async tick() {
+    async tick(waitS = 0) {
+      // The claim is held for waitS while ended jobs are followed (their outcomes posted) as before; a claim that brought wakes
+      // follows once more first, so a job that ended during the hold has its outcome posted before a wake starts the next job.
+      // The claim is issued only after that follow: a follow that throws stops the tick before anything is claimed, so no wake
+      // is left leased for a tick that never handles it. A claim the kernel refuses gives its rows back on its own lease.
       await follow();
       await routines.sweep(async () => Object.keys(await kernel.directory()));
+      const claimed = await kernel.claim(20, waitS);
+      // A claim that brought wakes follows once more first (so a job that ended during the hold has its outcome posted before a
+      // wake starts the next job). That follow is best-effort: a failure there must not abandon the wakes just claimed — they
+      // are handled below, and the next tick follows again.
+      if (claimed.length) await follow().catch((e: Error) => log("follow after claim failed", { err: e.message }));
       const tick = { agents: new Map<string, Agent>(), redirected: new Set<string>() };
-      for (const w of await kernel.claim(20)) {
+      for (const w of claimed) {
         // A wake refused for a reason a recompile clears waits out its backoff: left alone, its lease runs out and it comes back.
         if (Math.max(refusals.get(w.key)?.next ?? 0, deferred.get(w.key)?.next ?? 0) > now()) continue;
         // A claim whose handling was lost (the answer never came) leaves the row claimed: its lease brings it back if no job came of
