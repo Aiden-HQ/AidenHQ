@@ -2,6 +2,11 @@
 // the board (its Connect sends the browser here and back to the board's callback, at its https address or on loopback), with the scopes the owner picks
 // there. The client is registered dynamically (RFC 7591) or is one the owner made in the vendor (HubSpot, Slack). Only this
 // service sees the tokens: the pair lives in /state/token.json (0600), refreshed here, rotated pairs written back atomically.
+// A saved token is bound to what it was issued for: the endpoint (`resource`), the extra headers that pick a tenant (`tenant`,
+// a hash) and its issuer. A changed address or tenant reads as signed out ("Connect again"), so a token never reaches an
+// endpoint it wasn't issued for; a token saved before binding is adopted once while its resource still matches. Discovery
+// takes only https endpoints (http on loopback), an issuer that names itself and a resource on the MCP server's origin, and
+// no request here follows a redirect.
 //
 // First-party modules hold byte-identical copies (scripts/sync-shared.ts: edit this one and run it); third-party modules import
 // @aidenhq/sdk/vendor/oauth.
@@ -162,6 +167,10 @@ export interface StoredToken {
   client_secret?: string;
   token_endpoint?: string;
   resource?: string;
+  /** The authorization server that issued it. */
+  issuer?: string;
+  /** sha256 of the extra headers it was issued under (Grafana Cloud's stack); absent without any. */
+  tenant?: string;
   [extra: string]: unknown;
 }
 
@@ -183,6 +192,9 @@ export function redirectAllowed(redirectUri: string, boardUrl = process.env.BOAR
   return /^\/[\w/-]*$/.test(redirectUri.slice(board.origin.length));
 }
 const strings = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : undefined);
+/** An endpoint discovery may hand a credential to: https, or http on loopback (a local test server). */
+const secure = (u: unknown): boolean => typeof u === "string" && URL.canParse(u) && (new URL(u).protocol === "https:" || (new URL(u).protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(new URL(u).hostname)));
+const sameIssuer = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
 
 /** The owner's OAuth sign-in to a vendor's MCP server. */
 export function oauth(o: OAuthOptions): Auth {
@@ -191,12 +203,30 @@ export function oauth(o: OAuthOptions): Auth {
   const clientPath = join(o.stateDir, "client.json");
   // The resource a token is for (RFC 8707): the MCP endpoint without its query (Atlassian's ?tools=all).
   const resourceOf = () => { if (o.resource === false) return undefined; const u = new URL(o.mcpUrl); return u.origin + u.pathname; };
+  // The tenant a token is for: the extra headers sent with it (Grafana Cloud's x-grafana-url), hashed; none without any.
+  const tenantOf = () => (o.headers && Object.keys(o.headers).length ? createHash("sha256").update(JSON.stringify(Object.entries(o.headers).map(([k, v]) => [k.toLowerCase(), v]).sort())).digest("hex") : undefined);
+  // The saved token while it is bound to this connection's resource and tenant; a token saved before binding (no `tenant`, or no
+  // `resource`) is adopted once, stamped with today's, since its resource still matches. Anything else isn't this connection's.
+  let unbound = false;
+  const current = (): StoredToken | undefined => {
+    const t = store.read();
+    if (!t) return (unbound = false), undefined;
+    const resource = resourceOf(), tenant = tenantOf();
+    if ((resource && t.resource !== undefined && t.resource !== resource) || (t.tenant !== undefined && t.tenant !== tenant)) return (unbound = true), undefined;
+    unbound = false;
+    if ((resource && t.resource === undefined) || (tenant && t.tenant === undefined)) {
+      try { store.write({ ...t, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}) }); } catch { return t; }
+      return store.read();
+    }
+    return t;
+  };
+  const changed = () => `${o.name}'s address changed since it was connected: Connect again`;
   const pending = new Map<string, { verifier: string; redirectUri: string; ep: Endpoints; client: { id: string; secret?: string }; expires: number }>();
   let refreshing: Promise<StoredToken> | undefined;
   // A stored token that nothing has refused is signed in: "unknown" after every restart read as "Needs setup" on the board.
   const usable = () => {
     try {
-      const t = store.read();
+      const t = current();
       return Boolean(t?.access_token) && (Boolean(t!.refresh_token) || !t!.expires_at || t!.expires_at > Date.now());
     } catch {
       return false;
@@ -207,8 +237,9 @@ export function oauth(o: OAuthOptions): Auth {
   let signedInCount = 0;
 
   // JSON asked for explicitly: GitHub's OAuth endpoints answer form-encoded otherwise.
+  // Never a redirect: a credential (a code, a refresh token, a client secret) must not follow one to another host.
   const json = async (url: string, init?: RequestInit) => {
-    const res = await fetchImpl(url, { ...init, headers: { accept: "application/json", ...(init?.headers as Record<string, string> | undefined) }, signal: AbortSignal.timeout(15_000) });
+    const res = await fetchImpl(url, { ...init, redirect: "error", headers: { accept: "application/json", ...(init?.headers as Record<string, string> | undefined) }, signal: AbortSignal.timeout(15_000) });
     return { ok: res.ok, status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, unknown> };
   };
 
@@ -253,14 +284,14 @@ export function oauth(o: OAuthOptions): Auth {
   }
 
   function load(): StoredToken {
-    const t = store.read();
-    if (!t) throw new AuthError(`${o.name} isn't connected yet (Connect on the board)`);
+    const t = current();
+    if (!t) throw new AuthError(unbound ? changed() : `${o.name} isn't connected yet (Connect on the board)`);
     return t;
   }
 
   const save = (t: StoredToken) => store.write(t);
   /** The token saved now (a new sign-in may have replaced the one a refresh started from). */
-  const token = () => store.read();
+  const token = () => current();
 
   async function doRefresh(): Promise<StoredToken> {
     const t = load();
@@ -276,7 +307,7 @@ export function oauth(o: OAuthOptions): Auth {
     const secret = t.client_secret ?? o.client?.()?.secret;
     if (secret) body.set("client_secret", secret);
     if (t.resource) body.set("resource", t.resource);
-    const res = await fetchImpl(endpoint, { method: "POST", body, headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+    const res = await fetchImpl(endpoint, { method: "POST", body, redirect: "error", headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
     const answer = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     // A reconnect saved a newer grant while this refresh was in flight: its answer, good or bad, is stale.
     if (token() !== t) return token()!;
@@ -309,17 +340,23 @@ export function oauth(o: OAuthOptions): Auth {
     const path = mcp.pathname.replace(/\/$/, "");
     const probe = await fetchImpl(o.mcpUrl, {
       method: "POST",
+      redirect: "error",
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...o.headers },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
       signal: AbortSignal.timeout(15_000),
     }).catch(() => undefined);
     const named = /resource_metadata="([^"]+)"/.exec(probe?.headers.get("www-authenticate") ?? "")?.[1];
+    if (named && !secure(named)) throw new SignInError(`${o.name}'s resource metadata isn't on https (${named.slice(0, 100)})`);
     let issuer = mcp.origin;
     let resourceScopes: string[] | undefined;
     for (const u of [...(named ? [named] : []), `${mcp.origin}/.well-known/oauth-protected-resource${path}`, `${mcp.origin}/.well-known/oauth-protected-resource`]) {
       const r = await json(u).catch(() => undefined);
       const servers = r?.ok ? strings(r.body.authorization_servers) : undefined;
       if (servers?.[0]) {
+        // The metadata is for this server: a resource on another origin would point its sign-in somewhere else.
+        const said = r!.body.resource;
+        if (o.resource !== false && typeof said === "string" && (!URL.canParse(said) || new URL(said).origin !== mcp.origin)) throw new SignInError(`${o.name}'s resource metadata names another resource (${said.slice(0, 100)})`);
+        if (!secure(servers[0])) throw new SignInError(`${o.name}'s sign-in server isn't on https (${servers[0].slice(0, 100)})`);
         issuer = servers[0].replace(/\/$/, "");
         resourceScopes = strings(r!.body.scopes_supported);
         break;
@@ -330,6 +367,9 @@ export function oauth(o: OAuthOptions): Auth {
     for (const u of [`${is.origin}/.well-known/oauth-authorization-server${isPath}`, `${is.origin}${isPath}/.well-known/openid-configuration`, `${is.origin}/.well-known/oauth-authorization-server`]) {
       const r = await json(u).catch(() => undefined);
       if (r?.ok && typeof r.body.authorization_endpoint === "string" && typeof r.body.token_endpoint === "string") {
+        // RFC 8414 §3.3: the metadata names the issuer it was asked for, and every endpoint takes the code or a token over https.
+        if (typeof r.body.issuer === "string" && !sameIssuer(r.body.issuer, issuer)) throw new SignInError(`${o.name}'s sign-in server names another issuer (${r.body.issuer.slice(0, 100)})`);
+        for (const e of [r.body.authorization_endpoint, r.body.token_endpoint, ...(r.body.registration_endpoint === undefined ? [] : [r.body.registration_endpoint])]) if (!secure(e)) throw new SignInError(`${o.name}'s sign-in endpoints must be https (got ${String(e).slice(0, 100)})`);
         const offered = strings(r.body.scopes_supported) ?? [];
         return {
           authorize: r.body.authorization_endpoint,
@@ -424,7 +464,8 @@ export function oauth(o: OAuthOptions): Auth {
       } catch (err) {
         throw new SignInError(`${o.name} refused the sign-in: ${String((err as Error).message).slice(0, 200)}`);
       }
-      save({ ...parsed, client_id: p.client.id, ...(p.client.secret ? { client_secret: p.client.secret } : {}), token_endpoint: p.ep.token, ...(resource ? { resource } : {}) });
+      const tenant = tenantOf();
+      save({ ...parsed, client_id: p.client.id, ...(p.client.secret ? { client_secret: p.client.secret } : {}), token_endpoint: p.ep.token, issuer: p.ep.issuer, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}) });
       signedInCount += 1;
       mark("ok");
     },
@@ -439,7 +480,9 @@ export function oauth(o: OAuthOptions): Auth {
     async start(onSignedIn) {
       const d = o.device!;
       if (!d.client_id) throw new SignInError(`${o.name}'s sign-in isn't configured yet: it has no client ID`);
-      const tokenUrl = o.endpoints?.token ?? (await discover()).token;
+      const ep = o.endpoints ? undefined : await discover();
+      const tokenUrl = o.endpoints?.token ?? ep!.token;
+      const issuer = ep?.issuer ?? new URL(o.endpoints!.authorize).origin;
       const body = new URLSearchParams({ client_id: d.client_id, ...(d.scopes?.length ? { scope: d.scopes.join(o.scopes?.separator ?? " ") } : {}) });
       const r = await json(d.endpoint, { method: "POST", body });
       const b = r.body;
@@ -468,7 +511,8 @@ export function oauth(o: OAuthOptions): Auth {
             if (err || !p.ok) throw new AuthError(vendorWords(p.body) || `${o.name} answered ${p.status}`);
             const parsed = parse(p.body);
             if (run !== me || me.state.state !== "pending") return; // cancelled while the answer was on its way: nothing saved
-            save({ ...parsed, client_id: d.client_id, token_endpoint: tokenUrl });
+            const resource = resourceOf(), tenant = tenantOf();
+            save({ ...parsed, client_id: d.client_id, token_endpoint: tokenUrl, issuer, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}) });
             signedInCount += 1;
             mark("ok");
             end({ state: "ok" });
@@ -504,13 +548,13 @@ export function oauth(o: OAuthOptions): Auth {
       await refresh();
     },
     status() {
-      if (!store.read()) return { state: "missing", since: status.since, ...(o.device && !o.device.client_id ? { detail: `${o.name}'s sign-in isn't configured yet: it has no client ID` } : {}) };
+      if (!current()) return { state: "missing", since: status.since, ...(unbound ? { detail: changed() } : o.device && !o.device.client_id ? { detail: `${o.name}'s sign-in isn't configured yet: it has no client ID` } : {}) };
       const scope = (() => { try { return load().scope; } catch { return undefined; } })();
       return { ...status, ...(scope ? { scope } : {}) };
     },
     mark,
     ...(o.accepts ? { refused } : {}),
-    signedIn: () => Boolean(store.read()),
+    signedIn: () => Boolean(current()),
     signIn,
     signInCount: () => signedInCount,
     ...(device ? { device } : {}),

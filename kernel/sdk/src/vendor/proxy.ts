@@ -160,7 +160,8 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
     if (!o.upstream) throw new AuthError(notConnected());
     const client = new Client({ name: `aidenhq-${o.name.toLowerCase()}-proxy`, version: "0.2.0" });
     try {
-      await client.connect(new StreamableHTTPClientTransport(o.upstream, { requestInit: { headers: await auth.headers() } }));
+      // No redirect: the owner's token (or the connection's key header) goes only to the upstream it was issued for.
+      await client.connect(new StreamableHTTPClientTransport(o.upstream, { requestInit: { headers: await auth.headers(), redirect: "error" } }));
       const tools: Tool[] = [];
       let cursor: string | undefined;
       do {
