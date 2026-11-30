@@ -11,7 +11,7 @@
 // Page text is untrusted: the summariser gets it fenced as data, with no tools. Deleted pages aren't detected (no signal).
 import { readFileSync } from "node:fs";
 import type { Logger } from "pino";
-import { ModelError, respond } from "./aidenhq-sdk/responses.js";
+import { ModelError, respond } from "@aidenhq/sdk/responses";
 import { BASELINE_DAYS, type CallJira, DAY, DDL, PAGE_T, textsOf, toolJson } from "./sources.js";
 import { capText, type Row, type SourceStore, USERS } from "@aidenhq/sdk/source-store";
 

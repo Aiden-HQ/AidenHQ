@@ -1446,9 +1446,14 @@ export function createBackplane({ summon, projects, idle, facts, whoami, asserte
       send(res, 404, { error: "no such route" });
     } catch (err) {
       const e = err as Error & { status?: number; type?: string };
-      const status = e.status ?? 500;
+      // Paperclip refusing or dropping the connection (it restarts during an apply) is "try again", not a kernel fault.
+      const restarting = e.status === undefined && e instanceof TypeError && e.message === "fetch failed" && path.startsWith("/v1/cp/");
+      const status = restarting ? 503 : e.status ?? 500;
       if (status >= 500) log("backplane error", { url: path, status, err: String(e.message).slice(0, 300) });
-      if (!res.headersSent) send(res, status, { error: { code: status, type: e.type ?? "error", message: e.message } });
+      if (!res.headersSent) {
+        if (restarting) res.setHeader("retry-after", "3");
+        send(res, status, { error: { code: status, type: restarting ? "unavailable" : e.type ?? "error", message: restarting ? "Paperclip is restarting; try again in a few seconds" : e.message } });
+      }
       else res.destroy();
     }
   };

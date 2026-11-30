@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import pino from "pino";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
-import { serveExecutor } from "./aidenhq-sdk/executor.js";
+import { serveExecutor } from "@aidenhq/sdk/executor";
 import { selected, startSync } from "./sources.js";
 import { SourceStore } from "@aidenhq/sdk/source-store";
 import { oauth } from "@aidenhq/sdk/vendor/oauth";
