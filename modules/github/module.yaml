@@ -48,6 +48,7 @@ settings:
     title: OAuth App client ID
     default: Ov23liJ0rnoi7nCmm4FZ
     pattern: '^[A-Za-z0-9._-]{8,40}$'
+  # GitHub's own MCP server; the sign-in's token is its bearer.
   github_mcp_url:
     title: GitHub MCP address
     default: https://api.githubcopilot.com/mcp/
