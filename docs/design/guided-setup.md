@@ -1,4 +1,4 @@
-# Guided setup: a light install, onboarding, then Home
+# Guided setup: a light install (account, authenticator), then Home with Get started
 
 The default module set ("the bundle" below) is the kernel's `modules/marketplace.json` `bundle`; a release pins one kernel sha plus image digests and lists no modules.
 
@@ -192,7 +192,7 @@ The board renders every flow with one component: instructions, then paste fields
   - The marketplace page, built in other work, opens it after install or enable; how and when is decided with that
     page.
   - Aiden links to it.
-  - Onboarding and hiring show the ones a teammate's modules need, inline (`SetupFlow inline`).
+  - Get started and hiring show the ones a teammate's modules need, inline (`SetupFlow inline`).
 
 **A plain sign-in is not a flow (owner, 2026-11-18).** A connection connects with one Connect from wherever it is listed
 (Settings, Connections; its module's page; its banner): the vendor's sign-in opens in a new tab. Where the vendor takes the board's own https address
