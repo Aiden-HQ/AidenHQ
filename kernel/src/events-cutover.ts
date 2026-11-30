@@ -59,15 +59,17 @@ export async function cutover(o: {
       }
     }
     // 2. Import.
-    // The routine's compiled key and its connection, from either grants shape (the old `connection` or the new selector's).
-    const sub = (routine: string) => o.grants().routine_events?.[routine] as { key?: string; connection?: string; selector?: { connection?: string } } | undefined;
+    // The routine's compiled key (both grants shapes carry it).
+    const sub = (routine: string) => o.grants().routine_events?.[routine] as { key?: string } | undefined;
     const rows = has("event_log") ? db.prepare("SELECT seq, connection, resource, id, kind, body, at FROM event_log ORDER BY seq").all() as { seq: number; connection: string; resource: string; id: string; kind: string; body: string; at: number }[] : [];
     const pruned = has("event_log_pruned") ? Number((db.prepare("SELECT max(through) AS m FROM event_log_pruned").get() as { m: number | null }).m ?? 0) : 0;
     const readers = has("event_readers") ? (db.prepare("SELECT module, connection, after FROM event_readers").all() as { module: string; connection: string; after: number }[]).map((r) => ({ reader: `module:${r.module}:${r.connection}`, acked: r.after })) : [];
-    const pending = db.prepare("SELECT id, routine FROM event_batches WHERE state IN ('open', 'sealed', 'firing') OR (state = 'fired' AND id IN (SELECT value FROM json_each(?)))").all(JSON.stringify([...ended])) as { id: string; routine: string }[];
+    const pending = db.prepare("SELECT id, routine, sub FROM event_batches WHERE state IN ('open', 'sealed', 'firing') OR (state = 'fired' AND id IN (SELECT value FROM json_each(?)))").all(JSON.stringify([...ended])) as { id: string; routine: string; sub: string }[];
     const byReader = new Map<string, { id: string; events: Record<string, unknown>[] }>();
     for (const b of pending) {
-      const s = sub(b.routine), k = s?.key, connection = s?.connection ?? s?.selector?.connection ?? "";
+      // The connection the batch was accepted under (its `sub`: [key, agent, connection, resource, filter]); the reader's current
+      // grants and selector decide whether it is still delivered.
+      const k = sub(b.routine)?.key, connection = String((JSON.parse(b.sub || "[]") as unknown[])[2] ?? "");
       const events = (db.prepare("SELECT body FROM event_queue WHERE batch = ? AND body IS NOT NULL ORDER BY seq").all(b.id) as { body: string }[]).map((q) => ({ connection, ...JSON.parse(q.body) }));
       if (!k) { log("events: cutover dropped a legacy batch: its routine is gone", { batch: b.id, count: events.length }); continue; }
       if (!events.length) continue;

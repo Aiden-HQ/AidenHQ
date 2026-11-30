@@ -10,6 +10,8 @@ import { openEventsDb } from "../src/events-db.ts";
 import { cutover, HUNG_MS } from "../src/events-cutover.ts";
 import { sendEvents } from "../sdk/src/event-send.ts";
 
+/** What a legacy batch was accepted under: [key, agent, connection, resource, filter]. */
+const SUB = JSON.stringify(["slack-triage", "a1", "slack", "*", {}]);
 /** A kernel.db as the legacy router left it (events.ts before the log). */
 function legacy(db: DatabaseSync, t: number) {
   db.exec(`CREATE TABLE event_queue (seq INTEGER PRIMARY KEY AUTOINCREMENT, routine TEXT NOT NULL, id TEXT NOT NULL, batch TEXT NOT NULL, body TEXT, at INTEGER NOT NULL, UNIQUE(routine, id));
@@ -19,9 +21,9 @@ function legacy(db: DatabaseSync, t: number) {
     CREATE TABLE event_readers (module TEXT NOT NULL, connection TEXT NOT NULL, after INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (module, connection));`);
   for (let i = 1; i <= 40; i++) db.prepare("INSERT INTO event_log (connection, resource, id, kind, body, at) VALUES ('github', 'acme/a', ?, 'push', ?, ?)").run(`p${i}`, JSON.stringify({ resource: "acme/a", id: `p${i}`, kind: "push" }), t);
   db.prepare("INSERT INTO event_readers VALUES ('code-review', 'github', 30, ?)").run(t);
-  db.prepare("INSERT INTO event_batches (id, routine, sub, count, state, opened_at) VALUES ('b-sealed', 'R1', '', 3, 'sealed', ?)").run(t);
+  db.prepare("INSERT INTO event_batches (id, routine, sub, count, state, opened_at) VALUES ('b-sealed', 'R1', ?, 3, 'sealed', ?)").run(SUB, t);
   for (const id of ["s1", "s2", "s3"]) db.prepare("INSERT INTO event_queue (routine, id, batch, body, at) VALUES ('R1', ?, 'b-sealed', ?, ?)").run(id, JSON.stringify({ resource: "C1", id, kind: "message", text: id }), t);
-  db.prepare("INSERT INTO event_batches (id, routine, sub, count, state, task, opened_at) VALUES ('b-fired', 'R1', '', 1, 'fired', 'T-legacy', ?)").run(t);
+  db.prepare("INSERT INTO event_batches (id, routine, sub, count, state, task, opened_at) VALUES ('b-fired', 'R1', ?, 1, 'fired', 'T-legacy', ?)").run(SUB, t);
   db.prepare("INSERT INTO event_queue (routine, id, batch, body, at) VALUES ('R1', 'f1', 'b-fired', ?, ?)").run(JSON.stringify({ resource: "C1", id: "f1", kind: "message" }), t);
 }
 
