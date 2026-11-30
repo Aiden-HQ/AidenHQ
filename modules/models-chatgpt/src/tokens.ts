@@ -3,6 +3,7 @@
 // reads or refreshes it. Refresh tokens rotate and are single-use (a second refresh with the old one revokes the login), so a
 // refresh runs under one lock: in this process (a promise) and across processes (an exclusive lock file beside the vault). The
 // rotated set is written in place (the vault writer truncates the file; a rename would leave a bind mount on the old one).
+import { randomUUID } from "node:crypto";
 import { closeSync, openSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -25,6 +26,11 @@ export type TokenSet = {
   email?: string;
   plan?: string;
   saved_at: string;
+  /** The login this set belongs to: a new value on each device sign-in, kept unchanged across a refresh (a refresh is the same
+   * login). Pauses are fenced by it, so one login's failure never pauses or resumes another's. A set saved before generations
+   * existed has none: its pauses are unfenced, as before, until the owner signs in again. */
+  generation?: string;
+  /** The login is unusable (revoked, or its refresh token expired): sign in again. */
   revoked?: boolean;
 };
 
@@ -69,6 +75,9 @@ export function tokenSet(j: Record<string, unknown>, now: number, prior?: TokenS
     account_id: account, user, ...(typeof email === "string" ? { email } : prior?.email ? { email: prior.email } : {}),
     ...(typeof plan === "string" ? { plan: plan.toLowerCase() } : prior?.plan ? { plan: prior.plan } : {}),
     saved_at: new Date(now).toISOString(),
+    // A refresh (prior) is the same login, and keeps its generation exactly (a set saved before generations existed stays without
+    // one: a refresh is not a new login); a fresh sign-in gets a new generation.
+    ...(prior ? (prior.generation ? { generation: prior.generation } : {}) : { generation: randomUUID() }),
   };
 }
 

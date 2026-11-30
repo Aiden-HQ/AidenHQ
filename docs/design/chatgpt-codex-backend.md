@@ -171,10 +171,12 @@ the model page's ChatGPT card reads "Reconnect ChatGPT". Nothing breaks silently
   the auth pause); only the contiguous leading system or developer prefix is hoisted into `instructions`; a string input
   becomes a user item; `previous_response_id` is refused (400 `unsupported`) rather than dropping history; JSON schema
   (`text`), images, flat tools and encrypted reasoning pass through unchanged.
+- Added since the review (issue #2329): a login generation on `TokenSet` (`generation`, string; kept across a refresh, new on a
+  sign-in) and `Adapter.credential()`, so a pause and its unpause are fenced by the login that set it; a usage-less plan stream
+  with no true-up settles as `estimated` at the reservation rather than a hold left `unsettled`.
 - Existing gateway behaviour, not changed here (each is the same for every plan adapter):
-  - Pause and unpause aren't fenced by credential generation.
   - Retries keep no account identity across gateway attempts (the adapter's 409 guard covers its own retry).
-  - There is no Codex true-up: a stream that ends without final usage settles at the reservation.
+  - There is no Codex true-up: a stream that ends without final usage settles at the reservation, now marked `estimated`.
   - The SDK stops reading at completion while the gateway reads to EOF or the idle cut.
 - More touchpoints, unchanged:
   - `unready()` and auth admission (above).
