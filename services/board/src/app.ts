@@ -46,7 +46,7 @@ import { ChangeRefused, ChangesSchema, InstallSchema, NAME_Q, SETTINGS_LABEL, ty
 import { createGrading, type Grading } from "./grading.js";
 import { costReport, modelCatalog, modelCatalogCached, modelCatalogProvider, spendSummary } from "./costs.js";
 import { ledgerRange, ledgerSummary, ledgerTop } from "./cost-ledger.js";
-import { descendants, featureCost, recentFeatures, runsOf } from "./feature-cost.js";
+import { descendants, FEATURE_DEPTH, featureCost, recentFeatures, runsOf } from "./feature-cost.js";
 import { MergeSchema, mergedDescription } from "./merge.js";
 import { deviceRoutes } from "./device-signin.js";
 import { McpAuthFailed, SIGNIN_LOOPBACK, asksValues, pastedCallback, refusalWords, type McpAuth, type McpAuthStatus } from "./mcpauth.js";
@@ -305,7 +305,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * Outside a session (the internal listener, timers, the board's own notices) nothing is recorded.
    */
   /** `req`: a signed-in browser request (routeApi), whose board session a settings change forwards to the kernel. */
-  const perRequest = new AsyncLocalStorage<{ session: BoardSession | null; via?: "mcp"; req?: IncomingMessage; credential?: SettingsCredential }>();
+  const perRequest = new AsyncLocalStorage<{ session: BoardSession | null; via?: "mcp"; req?: IncomingMessage; res?: ServerResponse; credential?: SettingsCredential }>();
   const pc = new Proxy(boardPc, {
     get(client, prop) {
       const value = Reflect.get(client, prop, client);
@@ -698,6 +698,20 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
 
   /** The account the page is signed in as: saved boards are its own. */
   const viewer = () => perRequest.getStore()?.session?.accountId ?? "operator";
+  /**
+   * The signed-in request's connection, as a signal: a tree read stops when the browser leaves (the kernel's /v1/cp/tasks aborts
+   * its remaining reads with it, so an abandoned traversal never holds the shared issue-list queue). Watches the response's
+   * connection, not the request's: a request's `close` fires once its body is read (`complete`), long before the answer. None
+   * off a request.
+   */
+  const goneSignal = (): AbortSignal | undefined => {
+    const res = perRequest.getStore()?.res;
+    if (!res) return undefined;
+    const c = new AbortController();
+    if (res.destroyed) c.abort();
+    else res.once("close", () => { if (!res.writableEnded) c.abort(); });
+    return c.signal;
+  };
   /** The big pages' last good responses (swr.ts), per account; anything the board or Paperclip changes makes the next read look again. */
   const swr = new Swr();
   store.events.listen((name) => {
@@ -835,17 +849,18 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
 
   async function issueView(ref: string) {
     const { ctx, issue, assigned } = await ownIssue(ref);
-    const [comments, busy, files, parent, kids, names, grades, facts] = await Promise.all([
+    const [comments, busy, files, parent, crewTree, names, grades, facts] = await Promise.all([
       pc.comments(issue.id),
       working(ctx),
       pc.attachments(issue.id).catch(() => []),
       issue.parentId ? pc.issueSummary(issue.parentId).catch(() => undefined) : undefined,
-      // The crew works in sub-tasks of the user's task.
-      issue.assigneeUserId === ctx.me ? pc.children(issue.id).catch(() => []) : Promise.resolve([] as Issue[]),
+      // The crew works in sub-tasks of the user's task: read with their latest words in one call.
+      issue.assigneeUserId === ctx.me ? pc.tree([issue.id], 1, 1, goneSignal()).catch(() => undefined) : undefined,
       bylines(),
       gradesOf([issue.id]),
       opts.flow?.task(issue.id).catch((err) => (log.warn({ err: String(err) }, "kernel facts unreachable; the task shows no milestones"), null)) ?? null,
     ]);
+    const kids = crewTree?.children.get(issue.id) ?? [];
     const kidStates = await statesOf(taskStates, [issue.id, ...kids.map((k) => k.id)]);
     const crew = crewOf(issue, kids, { assignees: ctx.assignees, working: busy.map, state: (id) => kidStates.get(id) });
     // Each crew member's latest word, when there's one issue to read it from (a fan-out shows its count instead):
@@ -855,7 +870,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         crew.map(async (m) => {
           const live = m.issues.length === 1 ? busy.map.get(m.issues[0]!.identifier) : undefined;
           if (live?.said && !live.queued) return [m.agent, { text: live.said, at: live.saidAt ?? new Date().toISOString() }];
-          const c = m.issues.length === 1 ? await pc.latestComment(m.issues[0]!.id).catch(() => undefined) : undefined;
+          const only = m.issues.length === 1 ? m.issues[0]!.id : undefined;
+          const c = only === issue.id ? comments.at(-1) : only ? crewTree?.comments.get(only)?.at(-1) : undefined;
           const view = c && commentView(c, ctx.me, ctx.agents);
           return [m.agent, view && view.author.kind !== "me" ? { text: summaryOf(c.body), at: c.createdAt } : null];
         }),
@@ -1117,10 +1133,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    */
   async function lineage(ref: string) {
     const { ctx, issue } = await ownIssue(ref);
-    const kids = (await pc.children(issue.id)).filter((k) => k.status !== "cancelled");
-    // Paperclip limits concurrent list requests per client: a few at a time.
-    const grand: Issue[][] = [];
-    for (let i = 0; i < kids.length; i += 4) grand.push(...(await Promise.all(kids.slice(i, i + 4).map((k) => pc.children(k.id).then((l) => l.filter((g) => g.status !== "cancelled")).catch(() => [] as Issue[])))));
+    // Two levels of sub-tasks with their latest words, in one read.
+    const { children, comments } = await pc.tree([issue.id], 2, 1, goneSignal());
+    const open = (id: string) => (children.get(id) ?? []).filter((k) => k.status !== "cancelled");
+    const kids = open(issue.id);
+    const grand = kids.map((k) => open(k.id));
     const all = [...kids, ...grand.flat()];
     const [states, busy, names, spent] = await Promise.all([
       stateRows(all.map((i) => i.id)),
@@ -1134,7 +1151,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const agentOf = (id: string | null | undefined) => ctx.agents.find((a) => a.id === id);
     const row = async (k: Issue, children: LineageRow[]): Promise<LineageRow & { approvals: ReturnType<typeof shownApproval>[] }> => {
       const w = busy.map.get(k.identifier);
-      const c = w?.said ? undefined : await pc.latestComment(k.id).catch(() => undefined);
+      const c = w?.said ? undefined : comments.get(k.id)?.at(-1);
       const u = usage.get(k.id) ?? usage.get(k.identifier);
       return {
         identifier: k.identifier,
@@ -2563,11 +2580,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/api\/issues\/([^/]+)\/feature-cost$/,
       handle: async (m) => {
         const { issue } = await ownIssue(dec(m[1]!));
-        const { tasks, truncated } = await descendants(issue, (id) => pc.children(id));
+        const tree = await pc.tree([issue.id], FEATURE_DEPTH, 0, goneSignal());
+        const { tasks, truncated } = await descendants(issue, async (id) => tree.children.get(id) ?? []);
         if (!tasks.length) return { cost: null };
         const ids = [issue, ...tasks].flatMap((i) => [i.id, i.identifier]);
         const [usage, approvals] = await Promise.all([runsOf(report, ids), records.list("recent", { limit: 1000 })]);
-        return { cost: featureCost(issue, tasks, usage.tasks, approvals, Date.now(), truncated) };
+        return { cost: featureCost(issue, tasks, usage.tasks, approvals, Date.now(), truncated || tree.truncated) };
       },
     },
     // Read-only module catalog (compiled config/modules.json), for Settings > Modules.
@@ -3305,7 +3323,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   /** Every board route, once the listener's gate has let the request in: `session` is recorded on what it writes (see `pc`). */
   async function routeApi(req: IncomingMessage, res: ServerResponse, url: URL, session: BoardSession | null) {
     const path = url.pathname;
-    return perRequest.run({ session, req }, async () => {
+    return perRequest.run({ session, req, res }, async () => {
       const file = req.method === "GET" ? /^\/api\/issues\/([^/]+)\/files\/([0-9a-f-]{36})$/.exec(path) : null;
       if (file) return download(res, dec(file[1]!), file[2]!);
       const frame = req.method === "GET" ? /^\/api\/pages\/([a-z][a-z0-9-]{0,30})\/frame$/.exec(path) : null;
