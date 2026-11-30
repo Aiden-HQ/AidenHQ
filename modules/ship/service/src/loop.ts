@@ -80,7 +80,7 @@ const writeJson = (f: string, v: Json) => { writeFileSync(`${f}.tmp`, JSON.strin
 export function startLoop(o: LoopOptions) {
   const log = o.log ?? (() => {});
   const gh = (method: string, path: string, body?: unknown) => o.gh(method, path, body, { background: true });
-  const stateFile = join(o.cacheDir, "loop.json");
+  const stateFile = join(o.cacheDir, "loop.json"), sweepFile = join(o.cacheDir, "sweep.json");
   async function kernel(method: string, path: string, body?: unknown): Promise<Json> {
     const r = await fetch(`${o.kernelUrl}${path}`, { method, headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
     const json = await r.json().catch(() => ({}));
@@ -208,13 +208,14 @@ export function startLoop(o: LoopOptions) {
     return (await scan(r.repo, r.duties, r.dependabot ?? "all", readJson(stateFile, {}))).next;
   }
   /**
-   * The daily branch sweep, once every 24 h across restarts (the last run is loop.json's `sweptAt`; every apply restarts ship): each
+   * The daily branch sweep, once every 24 h across restarts (the last run is sweep.json's `at`, its own file because a PR pass
+   * writes loop.json whole while a sweep runs; every apply restarts ship): each
    * repo ship works (`all`, not a Dependabot-only one), as ship's own request. Opting in is the repo's own "Automatically delete head
    * branches"; a repo without it costs one read. A failed repo is logged and waits for tomorrow.
    */
   let sweeping = false;
   async function sweepDaily(at: number) {
-    const last = readJson(stateFile, {}).sweptAt;
+    const last = readJson(sweepFile, {}).at;
     if (sweeping || (typeof last === "number" && at - last < DAY_MS)) return;
     sweeping = true;
     try { await sweepAll(at); } finally { sweeping = false; }
@@ -228,7 +229,7 @@ export function startLoop(o: LoopOptions) {
         if (r.deleted.length || r.kept.length) log("branches swept", { repo, deleted: r.deleted.length, kept: r.kept.map((k) => `${k.branch}: ${k.why}`).slice(0, 10) });
       } catch (e) { log("branch sweep failed", { repo, err: String((e as Error).message).slice(0, 300) }); }
     }
-    writeJson(stateFile, { ...readJson(stateFile, {}), sweptAt: at });
+    writeJson(sweepFile, { at });
   }
   return { tick, pass, sweepDaily, repos: o.repos.map((r) => r.repo) };
 }

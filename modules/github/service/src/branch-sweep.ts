@@ -39,15 +39,19 @@ export function sweepable(v: SweepView): { branch: string; tip: string; pr: numb
   });
 }
 
-type Rest = (method: string, path: string, body?: unknown, o?: { background?: boolean }) => Promise<{ status: number; body: any }>;
+type Rest = (method: string, path: string, body?: unknown, o?: { background?: boolean; deadline?: number }) => Promise<{ status: number; body: any }>;
 /** Reads the repo's branches and open PRs (every page: an incomplete list never reads as "no open PR"), then deletes each
  *  sweepable branch by compare-and-swap under its branch lock. A read error throws before anything is deleted. */
+/** Ship's request gives up at 300 s (ship main.ts): no delete starts after this, so a sweep never outlives the request it answers. */
+export const SWEEP_MS = 270_000;
 export async function sweep(repo: string, o: {
   graphql: (query: string, vars: Record<string, unknown>) => Promise<Json>;
   actor: { rest: Rest; mutate: (name: "UPDATE_REFS", vars: Record<string, unknown>) => Promise<{ status: number; body: any }> };
   log?: (msg: string, f?: Record<string, unknown>) => void;
+  now?: () => number;
 }): Promise<{ deleted: string[]; kept: { branch: string; why: string }[] }> {
   const [owner, name] = repo.split("/");
+  const now = o.now ?? Date.now, end = now() + SWEEP_MS;
   const view: SweepView = { deleteOnMerge: false, defaultBranch: "", branches: [], open: [] };
   let id = "", after: string | null = null, openAfter: string | null = null, more = true;
   for (let page = 0; more; page++) {
@@ -66,9 +70,10 @@ export async function sweep(repo: string, o: {
   const deleted: string[] = [], kept: { branch: string; why: string }[] = [];
   for (const { branch, tip, pr } of sweepable(view)) {
     const outcome = await withBranch(repo, branch, async (): Promise<string | undefined> => {
+      if (now() > end) return "timed out: the next day's sweep takes it";
       // A PR opened or reopened on the branch since the read: any hit, or a read that fails, keeps it.
       for (const q of [`head=${encodeURIComponent(`${owner}:${branch}`)}`, `base=${encodeURIComponent(branch)}`]) {
-        const u = await o.actor.rest("GET", `/repos/${repo}/pulls?state=open&${q}`, undefined, { background: true }).catch(() => undefined);
+        const u = await o.actor.rest("GET", `/repos/${repo}/pulls?state=open&${q}`, undefined, { background: true, deadline: end }).catch(() => undefined);
         if (!u || u.status >= 300 || !Array.isArray(u.body) || u.body.length > 0) return "in use"; // only a real empty list says unused
       }
       const m = await o.actor.mutate("UPDATE_REFS", { input: { repositoryId: id, refUpdates: [{ name: `refs/heads/${branch}`, beforeOid: tip, afterOid: "0".repeat(40) }] } });

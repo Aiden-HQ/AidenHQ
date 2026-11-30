@@ -1283,7 +1283,7 @@ test("the daily branch sweep runs once a day across restarts, for the repos ship
   paused = false;
   await mk().sweepDaily(t);
   assert.deepEqual(swept.splice(0), ["acme/app", "acme/lib"], "every repo ship works; a Dependabot-only repo is skipped; a failed repo doesn't stop the rest");
-  assert.equal(JSON.parse(readFileSync(join(cacheDir, "loop.json"), "utf8")).sweptAt, t, "the last run is persisted");
+  assert.equal(JSON.parse(readFileSync(join(cacheDir, "sweep.json"), "utf8")).at, t, "the last run is persisted");
   await mk().sweepDaily(t + 23 * 3_600_000); // a restarted ship: not due
   assert.deepEqual(swept, []);
   await mk().sweepDaily(t + 25 * 3_600_000);
