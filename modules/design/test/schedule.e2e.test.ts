@@ -58,6 +58,24 @@ test("triggers follow each app's schedule: a deploy or a default-branch push sta
   assert.equal(k.filed.length, 3, "the deploy that met a running pass is reviewed after it");
 });
 
+test("with no after-deploy app the feeds aren't read, and re-adding one takes the watermark then instead of replaying old deploys", async () => {
+  const { tick, k, settings } = setup([{ name: "acme", url: U, schedule: "after-deploy" }]);
+  await tick(); // an after-deploy app exists: the first read takes each feed's watermark
+  // The app leaves; a deploy of it lands while nothing is after-deploy, and the feed is no longer read.
+  settings({ apps: [{ name: "acme", url: U, schedule: "on-request" }] });
+  k.event("apps", "app.deployed", "acme");
+  await tick();
+  assert.equal(k.filed.length, 0, "nothing is after-deploy, so nothing starts");
+  // The app returns as after-deploy: the cursor resets, so its first read takes the watermark rather than replaying the deploy
+  // that landed while it was away.
+  settings({ apps: [{ name: "acme", url: U, schedule: "after-deploy" }] });
+  await tick();
+  assert.equal(k.filed.length, 0, "the deploy from while it was away is not replayed");
+  k.event("apps", "app.deployed", "acme");
+  await tick();
+  assert.deepEqual(k.filed.map((t) => t.source.split(":")[2]), ["acme"], "only the new deploy starts a pass");
+});
+
 test("always runs back to back until the cap, then waits for the next owner day; a pass spending past midnight counts on its day", async () => {
   const { tick, k, settings, finish, clock, today } = setup();
   settings({ apps: [{ name: "acme", url: U, schedule: "always" }] });
