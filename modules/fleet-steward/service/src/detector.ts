@@ -396,7 +396,7 @@ type StateRow = { task: string; identifier: string | null; since: string; reason
 const UNEXPLAINED = ["unpolled", "orphaned", "unknown", "history_expired"];
 type IdleItem = { task: string; identifier: string | null; reason: string; blocked_on?: string };
 
-/** Tasks waiting on a module over MERGE_WAIT_MS (a PR's checks, eval or merge queue: the queue or a red base holds them), and tasks blocked on each other in a cycle (a blocked row's `ref` is `task:<blocker id>`). */
+/** Tasks waiting on a module over MERGE_WAIT_MS (a PR's checks, eval or merge queue: the queue holds them), and tasks blocked on each other in a cycle (a blocked row's `ref` is `task:<blocker id>`). */
 export function mergeDeadlocks(rows: StateRow[], t: number): { key: string; reason: string }[] {
   const ident = new Map(rows.map((r) => [r.task, r.identifier ?? r.task]));
   const items: IdleItem[] = rows.map((r) => ({ task: r.task, identifier: r.identifier, reason: r.reason, ...(r.reason === "blocked" && r.ref ? { blocked_on: ident.get(r.ref.slice(5)) ?? r.ref.slice(5) } : {}) }));
@@ -876,7 +876,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       }
       return out;
     },
-    // Merge waits over 6 hours, and tasks blocked on each other: the queue or a red base holds them.
+    // Merge waits over 6 hours, and tasks blocked on each other: the queue holds them.
     async deadlock() {
       return mergeDeadlocks((await openStates()).filter((i) => !exempt({ identifier: i.identifier, originKind: i.origin })), now());
     },
