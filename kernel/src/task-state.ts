@@ -22,7 +22,7 @@
 import type { FactRow } from "./facts.ts";
 import { pair } from "./flow.ts";
 import type { Stage } from "./flow-stages.ts";
-import type { Attention, Kind, Lane, Reason, TaskState } from "../sdk/src/task-state-types.ts";
+import type { Attention, Lane, Reason, TaskState } from "../sdk/src/task-state-types.ts";
 
 export /** How long after a job ends its reply may still arrive (the kernel posts it a few seconds later). */
 const REPLY_GRACE_MS = 60_000;
