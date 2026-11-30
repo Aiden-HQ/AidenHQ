@@ -157,8 +157,8 @@ const linkBtn = (text, fn) => { const b = h("button", { type: "button", classNam
 //   suggested    the id that carries the "Suggested" tag
 //   none         words for "no model" (a first row that picks ""; the trigger says them while the value is blank)
 //   custom       a typed id that is not listed can be used as it is (a "Use ..." row)
-//   usable(id)   whether the active provider can run that id: a suggestion it can't run sorts after the ones it can, so the
-//                first match on Enter is a model the page will accept (the typed id is still the Use row)
+//   usable(id)   whether the active provider can run that id: the list and the typed "Use" row offer only ids it can run, so a click
+//                and Enter both pick a model the page will accept
 //   name         the name of the hidden input that carries the chosen id (for a page that submits a form)
 // onChange(id) runs on a pick.
 const MP_WORDS = { gpt: "GPT", glm: "GLM", deepseek: "DeepSeek", openai: "OpenAI", qwen: "Qwen", llm: "LLM", ai: "AI" };
@@ -214,21 +214,14 @@ const modelPicker = (k) => {
     if (li) { input.setAttribute("aria-activedescendant", li.id); if (scroll) reveal(li); } else input.removeAttribute("aria-activedescendant");
   };
   const build = () => {
-    const q = query.trim().toLowerCase(), typed = query.trim(), hit = rows.filter((r) => !q || `${r.name} ${r.id} ${r.provider}`.toLowerCase().includes(q));
+    const q = query.trim().toLowerCase(), typed = query.trim(), fits = (id) => !k.usable || k.usable(id), hit = rows.filter((r) => fits(r.id) && (!q || `${r.name} ${r.id} ${r.provider}`.toLowerCase().includes(q)));
     const groups = [{ title: "Recommended", rs: hit.filter((r) => rec.has(r.id)) }], by = new Map();
     for (const r of hit.filter((x) => !rec.has(x.id))) by.set(r.provider || "Other", [...(by.get(r.provider || "Other") ?? []), r]);
     for (const p of [...by.keys()].sort()) groups.push({ title: p, rs: by.get(p) });
     items = [];
     if (k.none && !q) items.push({ id: "", label: k.none, none: true });
     for (const g of groups) for (const r of g.rs) items.push({ ...r, group: g.title });
-    if (k.custom && typed && !rows.some((r) => r.id === typed)) items.push({ id: typed, label: `Use "${typed}"`, custom: true });
-    // Enter takes the first match. A listed suggestion the active provider can't run is moved behind the ones it can (and behind the
-    // "Use" row when the typed id itself fits), so the first match is a model the page accepts. A row keeps its own group, and a
-    // group whose rows were split gets its heading where it next meets one of its rows.
-    if (k.usable) {
-      const rank = (it) => (it.none ? 0 : k.usable(it.id) ? (it.custom ? 1.5 : 1) : 2);
-      items.sort((a, b) => rank(a) - rank(b));
-    }
+    if (k.custom && typed && fits(typed) && !rows.some((r) => r.id === typed)) items.push({ id: typed, label: `Use "${typed}"`, custom: true });
     act = q ? 0 : Math.max(0, items.findIndex((i) => i.id === value));
     const kids = []; let last = null;
     items.forEach((it, i) => {
@@ -292,9 +285,6 @@ const modelPicker = (k) => {
     else if (e.key === "Enter") {
       e.preventDefault();
       const it = items[act];
-      // A listed row the active provider can't run is never committed on Enter (the page would then post a model it rejects and
-      // the review falls back to a default): keep what is picked and close, exactly as choosing the current row would.
-      if (it && !it.custom && !it.none && k.usable && !k.usable(it.id)) return close(true);
       if (it) pick(it.id);
     }
     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }

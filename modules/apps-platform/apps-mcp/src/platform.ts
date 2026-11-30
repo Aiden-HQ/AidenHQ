@@ -376,13 +376,18 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     return { ...c, ...(await diffForDeploy(cfg.git, app, store.running(app.name) ?? store.goodDeploys(app.name)[0]?.sha, c.sha).catch(() => ({ diff: "", truncated: true }))) };
   };
 
-  /** What an app_run would run now: the healthy deployed commit, the service, and the script's command at that commit. */
+  /**
+   * What an app_run would run now: the running commit (its newest deploy record must be healthy and not disqualified: a revision
+   * the post-deploy watch failed stays running when its rollback couldn't be built, and an older healthy record of it must not
+   * speak for it), the service, and the script's command at that commit.
+   */
   async function runPlan(app: App, script: string, service?: string): Promise<{ sha: string; service: string; command: string }> {
-    const last = store.deployed(app.name);
-    if (!last || last.status !== "healthy") throw new Error(`${app.name} isn't running a healthy deploy (${last?.status ?? "not deployed"})`);
-    const command = scriptCommand(await show(cfg.git, app, last.sha, posix.join(app.path, "package.json")), script);
+    const sha = store.running(app.name);
+    const row = sha ? store.deploysOf(app.name, sha)[0] : undefined;
+    if (!row || row.status !== "healthy" || row.disqualified) throw new Error(`${app.name} isn't running a healthy deploy (${row ? (row.disqualified ? "failed its post-deploy checks" : row.status) : "not deployed"})`);
+    const command = scriptCommand(await show(cfg.git, app, row.sha, posix.join(app.path, "package.json")), script);
     const svc = pickService(engine.services(app), service);
-    return { sha: last.sha, service: svc, command };
+    return { sha: row.sha, service: svc, command };
   }
   /** app_api's transport: a one-shot container on the app's network (like the probe); the request, bearer included, goes on stdin, never argv. */
   /** status 0: the request got no answer (body: why). Throws only when the container couldn't run. */

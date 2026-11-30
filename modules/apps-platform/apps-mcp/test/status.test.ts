@@ -258,3 +258,23 @@ describe("app_page_canary registration", () => {
     expect(await names(other)).not.toContain("app_page_canary");
   });
 });
+
+describe("app_run plan", () => {
+  it("refuses the running revision a failed watch left disqualified, whatever older rows say", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "plan-"));
+    const registryPath = join(dir, "apps.yaml");
+    writeFileSync(registryPath, "apps:\n  - { name: notes, repo: example-org/notes, owner: a, description: d }\n");
+    const p = createPlatform(
+      { registryPath, modulesRegistryPath: join(dir, "apps.modules.yaml"), appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir } },
+      { warn: () => {}, info: () => {} },
+    );
+    const row = (sha: string, status: string, by = "auto-deploy") => p.store.addDeploy({ app: "notes", sha, images_json: "[]", by, at: 1, status, detail: "" });
+    row("a".repeat(40), "healthy");
+    const bad = row("b".repeat(40), "healthy");
+    p.store.setRunning("notes", "b".repeat(40));
+    // The watch's rollback could not be built: its record names the old commit, the failed revision still runs and is disqualified.
+    row("a".repeat(40), "build_failed", "watch-rollback");
+    p.store.disqualify(bad, "unhealthy on 4 probes");
+    await expect(p.runPlan(p.find("notes")!, "migrate")).rejects.toThrow(/failed its post-deploy checks/);
+  });
+});
