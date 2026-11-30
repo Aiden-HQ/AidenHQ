@@ -514,6 +514,7 @@ export async function syncReference(store: SourceStore, call: CallHubSpot, kinds
   // are, and the error is rethrown at the end so the run still fails loudly.
   let emailError: unknown;
   const emails = await ownerEmails(call).catch((err) => void (emailError = err));
+  if (emailError && Date.now() >= deadline) throw emailError;
   const from = (await store.scope("owners")).cursor || undefined;
   let next = from === undefined ? undefined : Number(from);
   scan: do {
