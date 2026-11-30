@@ -83,16 +83,18 @@ export async function decideIdentity(d: WarehouseDeps, by: string, a: { source: 
   if (!status) throw new Error(`no identity link for ${a.source}/${a.source_user_id}`);
   if (status !== "proposed") throw new Error(`${a.source}/${a.source_user_id} is already ${status}; only a proposed link can be decided`);
   // The gate is in code, not the agent's judgment. A confirm needs: the link's email to equal the person's email; every
-  // linked source user of that person (a rejected one is no longer a link) to still carry that email (a source can
-  // correct it after the proposal was written, and the stored copy would then be stale); and no other approved account from the same source on that person (one
-  // person, one account per source; a second account stays proposed). The write below re-applies the one-account rule as
-  // a condition of its own UPDATE, so two concurrent confirms cannot both pass the read checks and leave two approved.
+  // proposed link on that person (this one included) to still carry that email in its source (a source can correct it
+  // after the proposal was written, and the stored copy would then be stale); and no other approved account from the
+  // same source on that person (one person, one account per source; a second account stays proposed).
+  // Approved links are not re-read: they were confirmed when decided, and one can't be rejected, so a later drift there
+  // must not lock the person out of ever confirming another source (the librarian's lint flags that drift). The write
+  // below re-applies the one-account rule in its own transaction and UPDATE.
   const same = (x: unknown) => String(x ?? "").trim().toLowerCase();
   if (a.decision === "confirm") {
     if (!same(row.email) || same(row.email) !== same(row.person_email))
       throw new Error(`${a.source}/${a.source_user_id}: its email doesn't match the person's email, so it can't be confirmed (reject it, or leave it proposed with the reason)`);
     const personSources = await d.pool.query(
-      "SELECT source, source_user_id FROM src_meta.person_identity WHERE person_id = $1 AND status <> 'rejected' ORDER BY source, source_user_id",
+      "SELECT source, source_user_id FROM src_meta.person_identity WHERE person_id = $1 AND status = 'proposed' ORDER BY source, source_user_id",
       [row.person_id],
     );
     for (const u of personSources.rows) {

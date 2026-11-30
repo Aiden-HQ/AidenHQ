@@ -60,14 +60,24 @@ it("a confirm re-reads the source's email: a source that corrected it after the 
     .rejects.toThrow(/no longer in src_jira\.users/);
 });
 
-it("a rejected link stops blocking: the person's other proposed account can then be confirmed", async () => {
+it("a settled link stops blocking: rejected and approved identities are not re-read", async () => {
   const { pg, d, link, status } = await setup();
+  // A rejected link that has gone stale since.
   await link("slack", "U1", 1, "rejected", "ada@example.com");
   await link("jira", "J1", 1, "proposed", "ada@example.com");
-  await pg.query("UPDATE src_slack.users SET email = 'ada.new@example.com' WHERE user_id = 'U1'"); // the rejected one went stale
+  await pg.query("UPDATE src_slack.users SET email = 'ada.new@example.com' WHERE user_id = 'U1'");
   expect(await decideIdentity(d, "librarian", { source: "jira", source_user_id: "J1", decision: "confirm", reason: "same email" }))
     .toMatchObject({ status: "approved" });
   expect(await status("jira", "J1")).toBe("approved");
+  // An approved link that later drifted must not lock the person out of a new source: approved can't be rejected, so it
+  // is not re-read either.
+  await pg.query("INSERT INTO src_meta.person (person_id, email) VALUES (3, 'grace@example.com')");
+  await pg.query("INSERT INTO src_jira.users (user_id, email) VALUES ('J2', 'grace@example.com')");
+  await link("slack", "U2", 3, "approved", "grace@example.com");
+  await link("jira", "J2", 3, "proposed", "grace@example.com");
+  await pg.query("UPDATE src_slack.users SET email = 'bob@example.com' WHERE user_id = 'U2'");
+  expect(await decideIdentity(d, "librarian", { source: "jira", source_user_id: "J2", decision: "confirm", reason: "same email" }))
+    .toMatchObject({ status: "approved" });
 });
 
 it("one person keeps one approved account per source; a second account from that source stays proposed", async () => {
