@@ -148,7 +148,7 @@ outside `tokens.css`, and no class the kit replaced (`web/legacy-classes.json`, 
 
 ## Home
 
-`Home.tsx`, one read (`GET /api/home`), top to bottom: the greeting (Day-one Next up under it), Your day, then **two rows of two
+`Home.tsx`, one read (`GET /api/home`), top to bottom: the greeting, **Get started** while anything is left (with Ask Aiden under it, then the first-look line), Your day, then **two rows of two
 equal halves** (1fr / 1fr from 1100px, the same gutter on both so the middle edges line up; cards size to their content): **Needs
 you | You're waiting on**, then **Today | Since you last looked** (a lone card takes its row; stacked on a phone in that order).
 There is no "Your world" heading: Needs you is not part of anyone's world. Then Your team (teammates with news, and Hire a teammate).
@@ -191,7 +191,7 @@ You're waiting on's "View all N →" (shown past ten) opens Tasks (`#/tasks?show
 where each of those tasks is a row. Since is a glance; its "All N" expands in place under the card.
 **A block with no source or no data is left out**, never shown empty: Needs you too, and the greeting then says only "Good morning,
 <name>." (the greeting counts every row of Needs you, so it never claims "nothing"). A fresh install sees the greeting,
-Next up and the team row.
+Get started (Home works without a model), the Tips and the team row; "Nothing new" is said once, in the team row's header.
 
 - **Keyboard** (`needs.ts`): J/K move through Needs you, Enter opens the detail drawer, E does the row's main action (approve,
   the recommended option, Done), S is Later. Enter, E and S wait until a row is picked; every key is off while
@@ -268,13 +268,16 @@ teammates as "Name · Role" everywhere (`TeammateChip`), never a module name in 
   how it is set up (its `controls` modules' declared settings, changed by asking it) and the team behind it. One Advanced
   link goes to its first controlled module's page or settings. Pause pauses only the teammate, never its staff.
 - **Hiring** (`#/team/hire`) lists every catalog teammate, official and every installed marketplace's (a third-party
-  listing without a kit face gets a monogram), filtered by Available, On your team, marketplace and area. Hire, Home's
-  Next up and onboarding all run one setup sequence, `TeammateSetup` (module change with apply tracking, the setup flows
+  listing without a kit face gets a monogram) in two groups, **On your team** (its state, Open or Connect) and **Available to
+  add** (Add), filtered by marketplace and area; nobody on the team is filtered out. Add and Home's Get started run one setup sequence, `TeammateSetup` (module change with apply tracking, the setup flows
   it still needs inline, its routines resumed, its trial once, its name). "Describe who you need" is a chat with the
   agent holding the architect role; its answer form's `Install <id>` and `Extend <key>` options (checked against the
   page's own rows) take the short path, anything else continues in that chat.
-- **Onboarding** (`#/welcome`, Welcome.tsx): start with one teammate, where the team reaches you (with a real test
-  message), then Home on day one ([guided-setup.md](guided-setup.md) Part 3).
+- **Get started** (the card on Home, `GettingStarted.tsx`): connect a model, save the recovery key, start the recommended
+  teammate, where the team reaches you (with a real test message); Ask Aiden is a secondary button while it is open, then the
+  Tips ([guided-setup.md](guided-setup.md) Part 3). There is no onboarding page or gate.
+- **The model picker** (`ui/ModelPicker.tsx`, one everywhere: Settings › Model provider's three picks, agent settings, the task
+  drawer): the name leads each row, the id follows it, the provider's suggested model carries a "Suggested" tag.
 - **Every chat entry point reaches teammates only** (the composer's @-mentions, Ask Aiden, a teammate's page, the server's
   routing). A chat opened by id (`#/t/<ref>`) opens in the task drawer.
 
@@ -379,6 +382,6 @@ Change time (one English field) and Pause. The mock API's `?library=` flags (`we
 ## Working on the UI without an instance
 
 `node web/dev/mock-api.ts` answers the board's reads on :3120 (`PORT=` to move it) with neutral fixtures, and
-`bun run dev:web` serves the UI against it on :5173. `GET /__mock?welcome=1` shows the first-run wizard, `?empty=1` empties
+`bun run dev:web` serves the UI against it on :5173. `GET /__mock?gs=fresh|mid|wait|look|done|off` sets Home's Get started (`?welcome=1` a fresh team), `?empty=1` empties
 the lists (Home as a fresh install sees it), `?nocal=1` drops Home's calendar, `?slow=800` delays every answer (loading
 states). Check a change at 1512, 1920, 2560 and 390 wide, light and dark, Home first.

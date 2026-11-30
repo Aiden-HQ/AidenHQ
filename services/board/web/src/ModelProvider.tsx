@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { SignInRequired, admin, api, type Session } from "./api";
 import { Group, Page } from "./settings-ui";
 import { useModelCatalog } from "./useModelCatalog";
-import { Banner, Button, Card, LinkButton, ModelPicker, StatusDot, type StatusTone } from "./ui";
+import { Banner, Button, Card, Disclosure, LinkButton, ModelPicker, StatusDot, type StatusTone } from "./ui";
 import type { ModelProviderView } from "../../src/settings-provider";
 import "./model-provider.css";
 
@@ -60,8 +60,7 @@ export function ModelProviderPage({ session, onSignIn }: { session: Session | nu
     }
     setBusy(false);
   };
-  const suggested = Object.values(v?.suggested ?? {}).filter((x): x is string => Boolean(x));
-  const recommended = [...new Set([...suggested, ...Object.values(saved).filter(Boolean)])];
+  const recommendedFor = (role: Role) => [...new Set([v?.suggested?.[role], picks[role]].filter((x): x is string => Boolean(x)))];
   return (
     <Page title="Model provider" sub="Everything runs on one provider at a time: agents, Aiden's chat, reviewers and graders.">
       {err && <Banner tone="danger">{err}</Banner>}
@@ -83,16 +82,18 @@ export function ModelProviderPage({ session, onSignIn }: { session: Session | nu
               ) : v.others.length === 0 ? (
                 <p className="muted">No other provider is available on this install.</p>
               ) : (
-                <ul className="mp-list" aria-label="Switch provider">
-                  {v.others.map((o) => (
-                    <li key={o.id}>
-                      <span className="mp-name">{o.label}</span>
-                      <LinkButton size="sm" href={`${setup}&provider=${encodeURIComponent(o.id)}`}>Switch to {o.label}</LinkButton>
-                    </li>
-                  ))}
-                </ul>
+                <Disclosure summary="Change provider">
+                  <ul className="mp-list" aria-label="Switch provider">
+                    {v.others.map((o) => (
+                      <li key={o.id}>
+                        <span className="mp-name">{o.label}</span>
+                        <LinkButton size="sm" href={`${setup}&provider=${encodeURIComponent(o.id)}`}>Switch to {o.label}</LinkButton>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mp-note">Running work finishes first. Files, task and chat history, wakes and schedules stay; each agent's conversation starts fresh from its task.</p>
+                </Disclosure>
               )}
-              {v.others.length > 0 && owner && !switching && <p className="mp-note">Running work finishes first. Files, task and chat history, wakes and schedules stay; each agent's conversation starts fresh from its task.</p>}
             </>
           )}
         </Card>
@@ -104,7 +105,7 @@ export function ModelProviderPage({ session, onSignIn }: { session: Session | nu
               {ROLES.map((r) => (
                 <div key={r.key} className="ui-field">
                   <span className="ui-field-label">{r.label}</span>
-                  <ModelPicker label={r.label} value={picks[r.key]} catalog={catalog} recommended={recommended} suggested={suggested} disabled={!owner || switching || busy} onOpen={refreshCatalog} onChange={(m) => (setNote(""), setDraft({ ...picks, [r.key]: m }))} />
+                  <ModelPicker label={r.label} value={picks[r.key]} catalog={catalog} recommended={recommendedFor(r.key)} suggested={v?.suggested?.[r.key] ? [v.suggested[r.key]!] : []} disabled={!owner || switching || busy} onOpen={refreshCatalog} onChange={(m) => (setNote(""), setDraft({ ...picks, [r.key]: m }))} />
                   <span className="ui-field-help">{r.help}</span>
                 </div>
               ))}

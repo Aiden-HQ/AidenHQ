@@ -98,7 +98,7 @@ describe("teammates", () => {
     const routes = getStartedRoutes({ accounts, store: store2, marker: join(mkdtempSync(join(tmpdir(), "gs-")), "welcome-sent"), teammates: fresh, reach: () => reach });
     const get = routes.find((r) => r.method === "GET")!;
     const post = routes.find((r) => r.method === "POST")!;
-    const read = async (as = who("owner")) => (await get.handle([] as never, undefined, as, "")).getStarted;
+    const read = async (as = who("owner")) => ((await get.handle([] as never, undefined, as, "")) as { getStarted: any }).getStarted;
     const act = (body: unknown, as = who("owner")) => post.handle([] as never, body, as, "");
 
     // Fresh: no model, the key waits, the lowest-`first` teammate (hired or not) is the one offered, no channel chosen.

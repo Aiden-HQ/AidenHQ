@@ -27,17 +27,18 @@ no key, file or command they have to understand.
    - The install ends with one clickable link.
    - **Everything installs before the link, with visible progress.** No background stage: when the link arrives,
      everything works.
-2. **First browser screen = account, authenticator, model.** Nothing else blocks reaching Aiden.
-3. **Onboarding, in the board, at first sign-in** (Part 3), every step skippable:
+2. **First browser screen = account, authenticator.** Then Home: nothing else blocks reaching it, and Home works without a model.
+3. **Get started, on Home** (Part 3), one expanding item per thing left; everything but the model is skippable:
+   - connect a model (required; the kernel's `/setup/model`);
    - save the vault recovery key (when one is waiting);
-   - start with one teammate, set up on the owner's own data, with its first result shown;
-   - where the team reaches you (Telegram, Slack DM or only the board), with a real test message.
+   - start the recommended teammate, set up on the owner's own data, its first look run in the background;
+   - where the team reaches you (Telegram, Slack or only the board), with a real test message sent for you.
 
    Google is a teammate's setup flow when that teammate needs it. A **guided Google setup** (create your own OAuth
    client, then connect) is Google's setup flow.
-4. **It ends on Home** (Part 4): Next up under the greeting, then Needs you.
+4. **There is no separate end:** Get started is a card on Home (Part 3), with Ask Aiden under it, the Tips and then Needs you.
 5. **Every module that needs user setup has a setup flow,** one generic component opened at `/setup/<module>`.
-   Onboarding and hiring show the ones a teammate needs inline, and Modules' Turn on opens
+   Get started and hiring show the ones a teammate needs inline, and Modules' Turn on opens
    them after install or enable. Skipped ones stay reachable that way. Background work never pings the owner; his own request gets the one Connect link in that conversation.
 6. **No GitHub needed, apps included.** A new on-server code host (`codehost-local`) lets agents build, review, merge
    and deploy apps with git repos on the server. GitHub becomes an optional add-on for syncing off the server.
@@ -85,7 +86,7 @@ no key, file or command they have to understand.
 - A Mac or a server without a public IP stays `local`:
   - On a Mac, the link is `http://127.0.0.1:3121/...`, opened on the Mac itself.
   - On a server without a public IP, the tunnel stays, as the documented fallback.
-- The vault recovery key is shown once by the kernel, from onboarding's recovery-key screen (Part 3), never as a file for
+- The vault recovery key is shown once by the kernel, from Get started's recovery-key item (Part 3), never as a file for
   the person to fetch.
 
 **A short, visible wait.** Everything installs before the link: there is no background stage, and when the link arrives
@@ -124,25 +125,36 @@ One short page, in this order:
 The authenticator step explains itself in one line ("an app on your phone, like Google Authenticator, that shows a
 6-digit code"). It shows the QR code and the manual key.
 
-Every other module `setup:` field leaves this page and moves to setup flows. The recovery-key box moves to
-onboarding. On finish, the kernel signs them in and sends them to the board, which opens onboarding.
+Every other module `setup:` field leaves this page and moves to setup flows. The recovery-key box moves to Get started.
+On finish, the kernel signs them in and sends them to the board's Home.
 
-### Part 3: onboarding (board)
+### Part 3: Get started (board, on Home)
 
-**Where.** `#/welcome`, shown on the owner's first board load until onboarding is finished ("Finish setup later" on every
-screen finishes it). The recovery key and organisation screens come first, full screen, when either applies; then three
-screens in the board's shell (`Welcome.tsx`, built from the kit, a `Stepper` "Step n of 3" on each):
-1. **Start with one teammate.** The catalog's recommended teammate (the lowest `teammate.first`, else the first by job)
-   with its face, a rename, what it does and connects, and the first result to expect. **Set up** runs
-   `TeammateSetup`, the one setup sequence onboarding, hiring and Home's Next up share: the module change (apply
-   tracked), each setup flow its modules still need, inline, its routines resumed, its trial once (what it found is
-   listed), then its name. Below: "Everyone Aiden can bring in", each with Set up next / Later (stored per account).
-2. **Where should your team reach you?** Telegram, Slack DM (the `slack` flow's advanced part) or only this board, each
-   flow inline; **Send a test** sends one fixed message through the picked transport only and shows its answer (a
-   transport that takes messages but not approval cards, Slack, says so in that answer). Continue
-   puts the picked channel first (the owner's other channels stay after it), files `notify_transports` when it changed
-   and finishes.
-3. **Home on day one:** Next up (beside Needs you once something needs the owner), and "More your team can do" below.
+**Where.** The card at the top of Home (`GettingStarted.tsx`, `GET /api/get-started`), for the owner, while anything is left;
+there is no onboarding page, gate or step bar. Home renders without a model. What is left is **derived** from the instance's
+own state (a model connected, the recovery key acknowledged, the recommended teammate started, `notify_transports` set in
+instance.yaml); only the owner's choices are stored (`src/get-started.ts`: skips, the dismissal, the start, the tips). An
+install that finished the old onboarding (its marker file) shows no card and no tips. Four items, each opening in place with one
+primary; all but the first can be skipped and come back:
+1. **Connect a model** (required). A link to the kernel's `/setup/model`. Until one is connected a chat or Ask Aiden send is
+   answered "Connect a model first" with the link, before any task exists, and the draft stays; model-backed schedules stay
+   paused.
+2. **Save your recovery key.** The kernel's own page shows it once (new tab) and records saved or declined; the item is done when
+   the kernel no longer waits for it.
+3. **Set up the recommended teammate** (the lowest `teammate.first`, else the first listed by job): its sample result, what it
+   still needs to connect (each module's own Connect, in a new tab), and **Start**. Start is accepted at once and kept; the
+   shared `TeammateSetup` then turns its module on, runs its setup flows inline, resumes its routines and runs its trial once
+   (idempotent: `trial:<ref>` and Paperclip's keys), holding the start until a model is ready. The first look runs in the
+   background and shows on Home as a card ("is taking a first look"), never a screen to wait on. It continues while Home is
+   open or when the owner next opens it.
+4. **Choose where we reach you.** Telegram, Slack or the board only. A channel that is set up gets the fixed test message the
+   moment it is picked ("Sent ✓"); Use saves `notify_transports` with the pick first. Slack here is the bot app set up in
+   Settings (not inline).
+
+Under the card: **Ask Aiden**, a box with a suggested question prefilled (never sent for the owner; a secondary button while
+the card is open so the screen has one primary), then the first-look line, **Tips** (talk to Aiden, cc an agent, others reach your
+agents too, hire a teammate, decide from your phone, search; each dismissable, Hide tips, kept per owner), then the team.
+Once nothing is left the card is one line with Dismiss.
 
 **Through the owner MCP** (the install prompt finishes setup this way), each step is a tool on the same routes:
 `teammates` (the list and the one to start with), `change_settings` (turn its module on, rename it, `notify_transports`),
@@ -152,7 +164,7 @@ screens in the board's shell (`Welcome.tsx`, built from the kit, a `Stepper` "St
 Settings › General › **Connect your Claude** holds the MCP commands (Claude Code, Codex, claude.ai) for managing
 AidenHQ from the owner's own AI.
 
-**Steps are module setup flows.** A setup flow is the general way any module asks its user for setup. Onboarding
+**Steps are module setup flows.** A setup flow is the general way any module asks its user for setup. Get started
 shows the ones a teammate or a channel needs, inline. Only modules that can't work without the user's input (a token, a sign-in, a
 pairing) have one. Modules that work out of the box have none; their settings get a separate settings page, built in
 other work.
@@ -285,10 +297,10 @@ connect.
 white space). One flow per screen, the "why" in one sentence, and the action as the
 one primary button.
 
-### Part 4: after onboarding
+### Part 4: after Get started
 
-Finishing lands on Home. The board records it. Later modules and teammates are set up from
-the hiring page (`#/team/hire`) or from Home's Next up.
+Home is where the owner already is. Later modules and teammates are set up from the hiring page (`#/team/hire`: **On your team**,
+each with its state and Open or Connect, then **Available to add**; nobody on the team is left out) or by asking Aiden.
 
 ### Part 4b: on-server code host
 

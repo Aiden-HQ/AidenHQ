@@ -16,9 +16,8 @@
 #   - /setup takes the account only, then the TOTP enrolment, then /setup/model the model key (paste first on a plain-http
 #     loopback address, "Add credit" and Retry on a 402, then the board's welcome); the recovery key then shows once on
 #     /recovery-key; a second /setup is refused;
-#   - the board's session comes through the kernel's handoff; its welcome is unfinished; finishing it files one task for
-#     Aiden (source welcome, through the kernel's board tasks) and no chat, writes the welcome-sent marker, and a second
-#     finish files none.
+#   - the board's session comes through the kernel's handoff; Home's Get started is open (the model ready, the recovery key
+#     saved) and dismissing it twice is fine; the welcome chat is one task for Aiden (source welcome) and no chat.
 #   sudo bash ops/test/unattended-install.sh   (root, git, curl, node 24, kernel/, scripts/ and services/board installed (bun install); it adds a user and
 #                                               /opt/aidenhq, so it runs only where /.dockerenv exists or CI is set)
 # Not in CI: our runners' job containers set no-new-privileges, so sudo can't reach root there. Run it in a container,
@@ -251,18 +250,17 @@ want(rkDone.status === 303, "saving it redirects on");
 want(/No recovery key is waiting/.test((await call("GET", "/recovery-key")).text), "it is shown once");
 want((await call("GET", "/auth/password")).status === 200, "the owner is a signed-in admin with an authenticator");
 
-// The board's welcome (#/welcome, Welcome.tsx): its own session through the kernel's handoff, then finished at once.
+// Home's Get started (GettingStarted.tsx): the board's own session through the kernel's handoff, then the card is dismissed at once.
 const board = (method, path, json) => call(method, path, json, 3121).then((r) => ({ ...r, json: JSON.parse(r.text || "null") }));
 let hop = await call("GET", "/auth/start", undefined, 3121);
 for (let i = 0; i < 2 && hop.location?.startsWith("http://127.0.0.1:"); i++) { const l = new URL(hop.location); hop = await call("GET", l.pathname + l.search, undefined, Number(l.port)); }
 want(hop.status === 303 && hop.location === "/" && jar.has("aidenhq-board"), "the board's session comes through the kernel's handoff");
-const first = await board("GET", "/api/welcome");
-want(first.status === 200 && first.json.finished === false && first.json.modelReady === true && first.json.recoveryKeyWaiting === false, `the board's welcome is unfinished, the model ready and the recovery key saved (${first.text})`);
-want(!("wizard" in first.json), `it lists no wizard flows (${first.text})`);
-const fin2 = await board("POST", "/api/welcome/finish", {});
-want(fin2.status === 200 && fin2.json.ok === true, `finishing it answers ok (${fin2.text})`);
-want((await board("GET", "/api/welcome")).json.finished === true, "the welcome is finished");
-want((await board("POST", "/api/welcome/finish", {})).status === 200, "a second finish is a no-op");
+const first = (await board("GET", "/api/get-started")).json.getStarted;
+want(first && first.phase === "open" && first.model.ready === true && first.steps.find((s) => s.id === "key").state === "done", `Get started is open with the model ready and the recovery key saved (${JSON.stringify(first)})`);
+const fin2 = await board("POST", "/api/get-started", { action: "dismiss" });
+want(fin2.status === 200 && fin2.json.ok === true, `dismissing it answers ok (${fin2.text})`);
+want((await board("GET", "/api/get-started")).json.getStarted.phase === "hidden", "the card is hidden");
+want((await board("POST", "/api/get-started", { action: "dismiss" })).status === 200, "a second dismiss is a no-op");
 const writes = readFileSync(paperclipLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
 const made = writes.filter((w) => w.method === "POST" && /\/issues$/.test(w.url));
 want(made.length === 1 && made[0].body.assigneeAgentId === "agent-aiden", `one task, for Aiden (${made.length})`);
@@ -279,6 +277,4 @@ node "$work/http.mjs" "$URL" "$MODEL_KEY" "$H/aidenhq/config/points/board.json" 
 [ ! -e "$S/vault_recovery_key" ] && [ ! -e /root/aidenhq-vault-recovery.txt ] || fail "the recovery key is still on disk after it was shown"
 grep -qF -e "$MODEL_KEY" -e "${URL#*token=}" "$work/kernel.log" && fail "the kernel logged a secret"
 ok "the keys are in the vault (0600), the recovery key is gone, and the kernel's log holds no secret"
-[ -e "$H/aidenhq/data/board/welcome-sent" ] || fail "the welcome-sent marker (ops/setup.sh's \"welcome had\") isn't written"
-ok "the welcome-sent marker is written"
 echo "all passed"

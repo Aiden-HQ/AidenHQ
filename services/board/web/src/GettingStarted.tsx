@@ -209,7 +209,7 @@ type Test = { busy: boolean; sent?: boolean; reason?: string };
 /** Where the team reaches the owner: Telegram, Slack or the board alone. A channel that is set up gets a test message the moment it is picked. */
 function ReachItem({ gs, onSaved, reload, onSignIn }: { gs: GetStartedView; onSaved: () => void; reload: () => Promise<unknown>; onSignIn: () => void }) {
   const current = gs.reach.transports;
-  const [pick, setPick] = useState<Reach>(() => (gs.reach.set && current.length === 0 ? "board" : current[0] === "slack" ? "slack" : "channel-telegram"));
+  const [pick, setPick] = useState<Reach>(() => (!gs.reach.set ? "channel-telegram" : current.length === 0 ? "board" : current[0] === "slack" ? "slack" : "channel-telegram"));
   const [flows, setFlows] = useState<SetupFlowView[] | null>(null);
   const [tests, setTests] = useState<Partial<Record<Reach, Test>>>({});
   const [saving, setSaving] = useState(false);

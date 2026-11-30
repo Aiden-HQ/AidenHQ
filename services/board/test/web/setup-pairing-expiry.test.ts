@@ -46,10 +46,7 @@ describe("a pair code's expiry", () => {
     document.body.appendChild(el);
     root = createRoot(el);
     await act(async () => root!.render(createElement(Pairing, { flow, reload: async () => {}, fail: () => {} })));
-    await flush();
-    expect(el.textContent).toContain("Get a pairing code");
-
-    await act(async () => el.querySelector<HTMLButtonElement>("button.btn.primary")!.click());
+    // The code is minted as the step opens.
     await flush();
     expect(el.textContent).toContain("CODE-1");
     expect(el.textContent).toContain("It works once, for 15 minutes.");
@@ -97,8 +94,6 @@ describe("a pair code's expiry", () => {
     root = createRoot(el);
     await act(async () => root!.render(createElement(Pairing, { flow, reload, fail: () => {} })));
     await flush();
-    await act(async () => el.querySelector<HTMLButtonElement>("button.btn.primary")!.click());
-    await flush();
     expect(el.textContent).toContain("CODE-1");
     await advance(60_000);
     expect(el.textContent).toContain("That code expired. Get a new one.");
@@ -112,7 +107,6 @@ describe("a pair code's expiry", () => {
     expect(el.textContent).toContain("CODE-2");
     behaviour.stalls = false;
     await advance(60_000);
-    expect(el.textContent).toContain("Get a pairing code");
     expect(el.textContent).not.toContain("That code expired");
     expect(reload).toHaveBeenCalled();
   });
@@ -135,8 +129,6 @@ describe("a pair code's expiry", () => {
     document.body.appendChild(el);
     root = createRoot(el);
     await act(async () => root!.render(createElement(Pairing, { flow, reload, fail: () => {} })));
-    await flush();
-    await act(async () => el.querySelector<HTMLButtonElement>("button.btn.primary")!.click());
     await flush();
     expect(el.textContent).toContain("CODE-1");
     await advance(2000); // the first check goes out and hangs

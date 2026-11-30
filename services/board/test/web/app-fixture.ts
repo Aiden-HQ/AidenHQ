@@ -55,6 +55,7 @@ export async function mountApp(hash: string, routes: (path: string, method: stri
       if (path === "/api/board") return answer(board);
       if (path.startsWith("/api/home/")) return answer({ seen: body && (body as { as_of?: string }).as_of, until: "2026-11-27T08:00:00Z" });
       if (path.startsWith("/api/home")) return answer(home);
+      if (path === "/api/get-started") return answer({ getStarted: null });
       if (path === "/api/agents/roster") return answer({ roster });
       if (path === "/api/needs-you") return answer({ approvals: 0, items: [], counts: { needs_you: 0, failed: 0, unexplained_idle: 0 } });
       const chat = /^\/api\/chats\/([^/?]+)/.exec(path)?.[1];

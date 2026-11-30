@@ -5,6 +5,7 @@
 import { existsSync } from "node:fs";
 import { z } from "zod";
 import { AccountError, type AccountSession, type KernelAuth } from "./kernel-auth.js";
+import type { SetupRoute } from "./setup-flows.js";
 import type { Store } from "./store.js";
 import type { HireRow, TrialState } from "./teammates.js";
 
@@ -83,7 +84,7 @@ export interface GetStartedDeps {
 /** The old onboarding's finish, as a row in the board's store: an install that has it shows no card. */
 export const LEGACY_FINISHED = "welcome_finished";
 
-export function getStartedRoutes(d: GetStartedDeps) {
+export function getStartedRoutes(d: GetStartedDeps): SetupRoute[] {
   const read = (account: string): Saved => {
     try {
       const j = JSON.parse(d.store.meta(KEY(account)) ?? "null") as Partial<Saved> | null;
@@ -119,12 +120,12 @@ export function getStartedRoutes(d: GetStartedDeps) {
     {
       method: "GET",
       path: /^\/api\/get-started$/,
-      handle: async (_m: RegExpMatchArray, _b: unknown, who: AccountSession) => ({ getStarted: await state(who) }),
+      handle: async (_m, _b, who) => ({ getStarted: await state(who) }),
     },
     {
       method: "POST",
       path: /^\/api\/get-started$/,
-      handle: async (_m: RegExpMatchArray, body: unknown, who: AccountSession) => {
+      handle: async (_m, body, who) => {
         if (!who.account.owner) throw new AccountError(403, "only the owner sets up the instance");
         const a = Act.safeParse(body);
         if (!a.success) throw new AccountError(400, "send {action: skip | dismiss | start | tip | tips, …}");

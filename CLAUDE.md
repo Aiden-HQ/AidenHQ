@@ -117,7 +117,7 @@ One line per pair: when the left changes, update the right in the same PR (the r
   `modules/agent-builder/templates/README.md` and every template).
 - Routine fields (`trial`, `event`, schedules) or catalog/browse rows (`config/modules.json`) → `docs/configuration.md`,
   `modules/agent-anatomy.md`, `modules/teammates.md`, `fleet_catalog` (`modules/tasks/connections/tasks-mcp/src/tools.ts`).
-- The board's IA, onboarding (`Welcome.tsx`, `TeammateSetup.tsx`, `Hire.tsx`) or Home → `docs/design/board-ui.md`,
+- The board's IA, Get started (`GettingStarted.tsx`, `TeammateSetup.tsx`, `Hire.tsx`) or Home → `docs/design/board-ui.md`,
   `docs/design/guided-setup.md`, the distro repo's site pages (`site/workspace`, `site/start`, `site/install`), and an owner
   MCP tool for each onboarding step (the MCP finishes setup for the install prompt).
 - The owner MCP's tools (`services/board/src/mcp-tools.ts` `OWNER_TOOLS`, `mcp.ts`; onboarding's `teammates`,
