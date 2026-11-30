@@ -906,7 +906,6 @@
     const names = (ts) => ts.map((t) => TIER_NAME[t]).join(", ").replace(/, ([^,]*)$/, " and $1");
     return h("div", { className: "note2" },
       t("p", "", gated.length ? `Merges wait for code review on ${names(gated)} PRs.${open.length ? ` ${names(open)} PRs merge without one.` : ""}` : "No tier the rules can reach has a mandatory reviewer: reviews here are advice and never hold a merge."),
-      t("p", "soft", open.length ? `The AI reviewer still checks agents' pushes and PRs here, because ${names(open)} PRs get no mandatory review.` : "The AI reviewer leaves agents' pushes and PRs here to code review: every tier the rules can reach has a mandatory reviewer."),
       ...(TIERS.some(([t]) => !reach.includes(t)) ? [t("p", "soft", `No rule sends PRs to ${names(TIERS.map(([t]) => t).filter((t) => !reach.includes(t)))}.`)] : []));
   }
 

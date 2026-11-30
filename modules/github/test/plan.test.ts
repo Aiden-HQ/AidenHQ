@@ -18,6 +18,18 @@ describe("plan: local change requests", () => {
 
 });
 
+describe("plan: pushes and PR opens", () => {
+  it("are Tier 0 wherever code doesn't refuse them (owner, 2026-12-01); a push onto the default branch or a .github/ change stays the reviewer's", () => {
+    const b = (branch, files, extra = {}) => ({ repo: "acme-agents/app", branch, defaultBranch: "main", files, ...extra });
+    const raise = (action, x) => plan({ kind: `github.${action}`, args: {} }, { ...s, branches: [x] }, { diff: "" }).raise?.rule;
+    for (const action of ["push", "pr"]) for (const x of [b("feat", ["src/a.ts"]), b("main", ["a"], { empty: true })]) assert.equal(raise(action, x), undefined, `${action} ${x.branch}`);
+    assert.equal(raise("push", b("main", ["src/a.ts"])), "default-branch");
+    // Workflows run with the repo's secrets on the push itself, before any merge review: any branch, any repo.
+    for (const action of ["push", "pr"]) assert.equal(raise(action, b("feat", ["src/a.ts", ".github/workflows/ci.yml"])), "github-dir");
+    assert.equal(planParts("pr", { ...s, branches: [b("feat", ["src/a.ts", ".github/x y.yml", ".github/z.yml"])] })[0].find((p) => p.rule === "github-dir")?.reason, "it changes 2 file(s) under .github/");
+  });
+});
+
 describe("plan: the product repo", () => {
   const engineer = { ...s, workspace: "ACME-7", requester: { platform: false } };
   const branch = (files, name = "agent/ACME-7/fix", repo = s.productRepo) => ({ repo, branch: name, defaultBranch: "main", files });
@@ -27,15 +39,15 @@ describe("plan: the product repo", () => {
     assert.deepEqual(rules("pr", engineer, branch(["kernel/src/a.ts"], "fix/x")), [[2, "branch-namespace"]]);
     assert.deepEqual(rules("pr", engineer, branch(["kernel/src/a.ts"], "agent/ACME-8/fix")), [[2, "branch-namespace"]]);
     assert.deepEqual(rules("pr", engineer, branch(["src/a.ts"], "fix/x", "other/lib")), [[2, "branch-namespace"]]);
-    assert.deepEqual(rules("pr", engineer, branch(["src/a.ts"], "agent/ACME-7/fix", "other/lib")), [[1, "outside-pr"]]);
-    assert.deepEqual(rules("pr", { ...s, requester: { platform: true } }, branch(["kernel/src/a.ts"], "fix/x")), [[1, "product-pr"]]);
+    assert.deepEqual(rules("pr", engineer, branch(["src/a.ts"], "agent/ACME-7/fix", "other/lib")), [[0, "outside-pr"]]);
+    assert.deepEqual(rules("pr", { ...s, requester: { platform: true } }, branch(["kernel/src/a.ts"], "fix/x")), [[0, "product-pr"]]);
     // An explicit handoff: the branch of an open PR whose recorded owner task is no longer open (service.ts reads both facts).
-    // A successor finishes that PR by publishing to its head branch, at the reviewer's tier, never by a general branch widening.
-    assert.deepEqual(rules("pr", engineer, { ...branch(["kernel/src/a.ts"], "agent/ACME-8/fix"), handoff: true }), [[1, "handoff-pr"]]);
-    assert.deepEqual(rules("push", engineer, { ...branch(["kernel/src/a.ts"], "agent/ACME-8/fix"), handoff: true }), [[1, "handoff-push"]]);
+    // A successor finishes that PR by publishing to its head branch, never by a general branch widening.
+    assert.deepEqual(rules("pr", engineer, { ...branch(["kernel/src/a.ts"], "agent/ACME-8/fix"), handoff: true }), [[0, "handoff-pr"]]);
+    assert.deepEqual(rules("push", engineer, { ...branch(["kernel/src/a.ts"], "agent/ACME-8/fix"), handoff: true }), [[0, "handoff-push"]]);
     // A PR this task already took over (recorded to it) is its own however its branch is named: a successor republishes it.
-    assert.deepEqual(rules("pr", engineer, { ...branch(["kernel/src/a.ts"], "agent/ACME-8/fix"), adopted: true }), [[1, "adopted-pr"]]);
-    assert.deepEqual(rules("push", engineer, { ...branch(["kernel/src/a.ts"], "agent/ACME-8/fix"), adopted: true }), [[1, "adopted-push"]]);
+    assert.deepEqual(rules("pr", engineer, { ...branch(["kernel/src/a.ts"], "agent/ACME-8/fix"), adopted: true }), [[0, "adopted-pr"]]);
+    assert.deepEqual(rules("push", engineer, { ...branch(["kernel/src/a.ts"], "agent/ACME-8/fix"), adopted: true }), [[0, "adopted-push"]]);
     // Adoption never reaches the default-branch refusal: the product repo's own branch stays refused.
     assert.deepEqual(rules("pr", engineer, { ...branch(["kernel/src/a.ts"], "main"), adopted: true }), [[2, "product-default-branch"]]);
   });
@@ -53,13 +65,13 @@ describe("plan: the product repo", () => {
     const [part] = planParts("pr", { ...engineer, branches: [scratch] })[0];
     assert.deepEqual([part.tier, part.reject], [2, true], "a refusal, not a reviewer or owner part: no PR, no card");
     // The guard is not a general widening of `foreign`: an ordinary branch outside the namespace is unchanged.
-    assert.deepEqual(rules("pr", engineer, branch(["src/a.ts"], "agent/ACME-7/fix", "other/lib")), [[1, "outside-pr"]]);
+    assert.deepEqual(rules("pr", engineer, branch(["src/a.ts"], "agent/ACME-7/fix", "other/lib")), [[0, "outside-pr"]]);
     // The one path that may land on a `ship-pr-<n>` branch is a ship push that validates against its adoption: the branch is the
     // PR's own head (a PR opened before this guard), and `pushOnto` moves that PR rather than opening anything. Refusing it by
     // name would block the very command the refusal above recommends.
     const head = "a".repeat(40);
     const adoptedShip = { number: 9, generation: 1, expected: head, head, branch: "ship-pr-9", headRef: "ship-pr-9", current: 1 };
-    assert.deepEqual(rules("push", engineer, { ...branch(["src/a.ts"], "ship-pr-9"), ship: adoptedShip }), [[1, "product-push-branch"]]);
+    assert.deepEqual(rules("push", engineer, { ...branch(["src/a.ts"], "ship-pr-9"), ship: adoptedShip }), [[0, "product-push-branch"]]);
     // A ship push whose adoption no longer holds is still refused, and never by the name test into a publish part.
     assert.deepEqual(rules("push", engineer, { ...branch(["src/a.ts"], "ship-pr-9"), ship: { ...adoptedShip, current: null } }), [[2, "ship-generation"]]);
   });
@@ -121,9 +133,6 @@ describe("plan: listed repos (the Maintainer's and Ship's)", () => {
     const reason = product.map((p) => p.reason).join(" ");
     assert.ok(!reason.includes(hostile) && !reason.includes(".github/"), "no repo-controlled path on the card");
     assert.deepEqual(product.map((p) => p.tier), [1]);
-    // A push's branch card counts them too.
-    const push = planParts("pr", { ...s, prs: [], branches: [{ repo: "acme-agents/app", branch: "agent/ACME-7/x", defaultBranch: "main", files }] })[0];
-    assert.equal(push.find((p) => p.rule === "github-dir")?.reason, "it changes 2 file(s) under .github/");
   });
 
 });

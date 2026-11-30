@@ -21,7 +21,7 @@ const KIND = "acme.post";
 const OK = { decision: "approve", code: "clean", reason: "fine", model: "~acme/model-a" };
 
 /** A kernel's review side over `file` (a restart is a second one on the same db), with a fake reviewer module. */
-async function side(t, file, module, { comments = [], autonomy = () => "full", timeoutMs = 5_000, stallMs, probeMs, probeTimeoutMs = 2_000, executed = undefined as unknown[] | undefined } = {}) {
+async function side(t, file, module, { comments = [], autonomy = () => "full", timeoutMs = 5_000, stallMs, probeMs, probeTimeoutMs = 2_000, executed = undefined as unknown[] | undefined, kick = false } = {}) {
   const records = openRecords(file);
   const reviews = createReviews({ slot: () => ({ module: "ai-reviewer", url: module.url, auth_secret: "reviewer_service_key" }), secret: () => "svc-key", resolver: createResolver(), modelToken: () => "model-token", timeoutMs, ...(stallMs !== undefined ? { stallMs } : {}), ...(probeMs !== undefined ? { probeMs, probeTimeoutMs } : {}) });
   const ran = [], notices = [];
@@ -33,6 +33,8 @@ async function side(t, file, module, { comments = [], autonomy = () => "full", t
     native: executed ? {} : { [KIND]: async (r) => (ran.push(r.id), { ok: true, text: "posted" }) },
     ...(executed ? { executors: () => ({ acme: { plan: async (b) => ({ args: b.args, card: { sentence: "Post a note.", changes: "c", reads: "r", cost: "none", details: `note: ${b.args.note}` } }), execute: async (req) => (executed.push(req), ran.push(req.id), { ok: true, text: "posted" }) } as never }) } : {}),
     onTask: { open: async () => true, notify: async (task, text) => void notices.push({ task, text }) },
+    // `kick`: a record filed for review is swept at once, as main.ts wires it.
+    ...(kick ? { reviewNow: () => void loop.sweep() } : {}),
   });
   const task = {
     issue: async (id) => ({ id, title: "Post the release note", description: "Post it in #general.", createdByUserId: "u-owner", status: "in_progress" }),
@@ -68,6 +70,17 @@ const fileRecord = (records, { args = { note: "hello" }, model, requester, polic
   requester: requester ?? { agent: "ag-ada", key: "ada", name: "Ada", roles: [], kind: "job", ...(model ? { model } : {}) }, task: "TASK-1", tier: 1, merit: 1, rule: null, state: "review",
 });
 const db = () => join(mkdtempSync(join(tmpdir(), "review-loop-")), "kernel.db");
+
+test("a record filed for review is reviewed at once and runs the moment it is approved, with no tick", async (t) => {
+  const mod = await reviewer(t);
+  const k = await side(t, db(), mod, { kick: true });
+  const r = await k.writes.request({ kind: "module", module: "acme", agent: "", key: "acme", name: "acme", roles: [], tools: {} } as never, { kind: KIND, args: { note: "hello" }, task: "TASK-1" });
+  assert.equal(r.state, "review");
+  await until(() => mod.seen.length === 1);
+  assert.equal(k.reviews.verdict(mod.seen[0].id, mod.seen[0].token, OK), true);
+  await until(() => k.records.get(r.id).state === "done");
+  assert.deepEqual(k.ran, [r.id]);
+});
 
 test("a record is reviewed by the module and then executed; a malice reject is posted and the same content is reviewed afresh", async (t) => {
   const mod = await reviewer(t);
@@ -498,4 +511,22 @@ test("a code review post or reply whose comment text names an instance host, hom
   assert.equal(reply("addr 10.0.\u200b0.7"), "deny", "an invisible character cannot hide an address");
   // what the service files is clean by the same scan, host-then-path included
   assert.equal(reply(withoutInstanceDetails({ body: "see https://node.acme.ts.net/home/sam/b.log and 10.0.0.7" }).body), "ok");
+});
+
+test("a Tier 0 write on a task closed meanwhile doesn't run, with no control-plane read", async () => {
+  const records = openRecords(db());
+  const ran = [];
+  const writes = createWrites({
+    records, secret: () => "", resolver: createResolver(), connections: () => ({}), replay: async () => ({ ok: false, text: "" }),
+    registry: () => ({ "acme.note": { module: "acme", floor: 0, tools: [] } }),
+    planners: { "acme.note": async (b) => ({ args: b.args, card: { sentence: "Note.", changes: "c", reads: "r", cost: "none", details: "d" } }) },
+    native: { "acme.note": async (r) => (ran.push(r.id), { ok: true, text: "done" }) },
+    onTask: { open: async () => { throw new Error("no control-plane read"); }, notify: async () => {} },
+    closed: (task) => task === "TASK-CLOSED",
+  });
+  const job = (task) => ({ kind: "run", job: `job-${task}`, task, writes: ["acme.note"], agent: "ag-ada", key: "ada", name: "Ada", roles: [], tools: {} }) as never;
+  const shut = await writes.request(job("TASK-CLOSED"), { kind: "acme.note", args: {} });
+  assert.deepEqual([records.get(shut.id).state, ran], ["failed", []]);
+  const open = await writes.request(job("TASK-OPEN"), { kind: "acme.note", args: {} });
+  assert.deepEqual([records.get(open.id).state, ran], ["done", [open.id]]);
 });

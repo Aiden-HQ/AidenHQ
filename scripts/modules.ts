@@ -32,7 +32,7 @@ import { parseRepos } from "../kernel/sdk/src/maintained-repos.ts";
 import { KINDS as CHECK_KINDS } from "../kernel/src/checkjobs.ts";
 import { KERNEL_KINDS, KERNEL_ROLES, repoKey } from "../kernel/src/kinds.ts";
 import { teamProblems, weightsOf } from "../kernel/src/team-routing.ts";
-import { gatesAll, readConfig as readCodeReview } from "../modules/code-review/service/src/config.ts";
+import { readConfig as readCodeReview } from "../modules/code-review/service/src/config.ts";
 
 export type Obj = Record<string, any>;
 const PROFILES = ["trusted", "untrusted", "code-exec"];
@@ -894,9 +894,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // Derived (not settable): the orgs the src_github sync covers, github_orgs plus the fleet org.
   settings.agents_org = fleetOrg;
   settings.github_sync_orgs = [...new Set([...[settings.github_orgs ?? []].flat(), fleetOrg].filter(Boolean))].join(",");
-  // Derived: repos whose merges ask code review's verdict (github merge queue) and those where every selectable tier has a mandatory combo (kernel ai_review_code: unless_code_review_mandatory).
-  const reviewGated = enabled.includes("code-review") ? codeReviewGated(settings.code_review) : { watched: [], mandatory: [] };
-  settings.code_review_gated = reviewGated.watched.join(",");
+  // Derived: the repos whose merges ask code review's verdict, for the github module's merge queue.
+  settings.code_review_gated = enabled.includes("code-review") ? codeReviewGated(settings.code_review).join(",") : "";
   // Derived: whether the ship module is on, for the github module's adopted-PR writes (absent: every write naming an adoption is refused).
   settings.ship_enabled = enabled.includes("ship") ? "1" : "";
   // Derived: listed repos where fleet work may merge, close and push outside the agents org and product repo: the Maintainer's (maintainer_repos) and Ship's (ship.repos keys), each while its module is on. Code review's list isn't one: it never merges.
@@ -1521,7 +1520,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const signature = String(settings.summon_signature ?? "").trim();
   if (!signature || signature.length > 300) fail("settings.summon_signature: the signature replies carry, 1 to 300 characters ({agent} is the teammate's name)");
   const teammates = Object.entries<Obj>(paperclip.agents).filter(([, a]) => a.teammate).map(([key, a]) => ({ key, name: String(a.name ?? key) })).sort((x, y) => x.key.localeCompare(y.key));
-  const kernelModules = { owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, security_prs: securityPrs, review_code: String(settings.ai_review_code ?? "all"), code_review_mandatory: reviewGated.mandatory }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, paperclip), teammates, summon: { on: settings.summon !== "off", signature }, services, ...(reviewer ? { reviewer } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
+  const kernelModules = { owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, security_prs: securityPrs }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, paperclip), teammates, summon: { on: settings.summon !== "off", signature }, services, ...(reviewer ? { reviewer } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
   // Every agent is dispatched by the one enabled module with kernel.jobs; the kernel starts a job only for an agent its requester dispatches (kernel/src/jobs.ts).
   const dispatchers = Object.entries<Obj>(kernelModules.modules).filter(([, m]) => (m.roles ?? []).includes("kernel.jobs")).map(([n]) => n);
   if (dispatchers.length > 1) fail(`modules ${dispatchers.join(", ")} all request kernel.jobs: one job dispatcher at a time`);
@@ -1534,11 +1533,11 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, localBuilds: { builder: BUILDER_IMAGE, builds: localBuilds }, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
 }
 
-/** settings.code_review through code review's own parser (config.ts readConfig): watched repos and those where every selectable tier has a mandatory combo. An entry that doesn't parse fails the compile, never dropped. */
-export function codeReviewGated(cr: unknown): { watched: string[]; mandatory: string[] } {
+/** settings.code_review through code review's own parser (config.ts readConfig): the watched repos. An entry that doesn't parse fails the compile, never dropped. */
+export function codeReviewGated(cr: unknown): string[] {
   const c = readCodeReview(JSON.stringify(cr ?? {}));
   if (c.errors.length) fail(`settings.code_review: ${c.errors.join("; ")}`);
-  return { watched: c.repos.map((e) => e.repo), mandatory: c.repos.filter(gatesAll).map((e) => e.repo) };
+  return c.repos.map((e) => e.repo);
 }
 
 /** Modules' setup fields (spec §6.10): provided secrets with `setup: { label, pattern, help?, required? }` the owner gives in the board's setup flows; each is written to the vault once it matches its anchored pattern (`required` ones while the vault has none). Never a generated secret; each asked for by one module. */

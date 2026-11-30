@@ -289,6 +289,24 @@ export function createReviewLoop({ records, writes, task, reviews, log = () => {
     await task.notify(r.task, `${head}\n\n${fenced(v.reason)}\n\n${tail}\n\n${MARKER}`);
   }
 
+  function sweep(): Promise<void> {
+    const now = Date.now();
+    const due = records.list(["review"], null, { light: true }).filter((r) => !inFlight.has(r.id) && !((writes.retryAt(r.id) ?? 0) > now)).reverse().slice(0, 200);
+    if (!due.length) return Promise.resolve();
+    for (const r of due) inFlight.add(r.id);
+    return Promise.all(due.map(async (r) => {
+      try {
+        // The reviewer's input (context: the whole diff and files) is read whole, one record at a time.
+        const whole = records.get(r.id);
+        if (whole) await reviewOne(whole);
+      } catch (e) {
+        log("review failed", { record: r.id, err: String((e as Error).message ?? e).slice(0, 300) });
+      } finally {
+        inFlight.delete(r.id);
+      }
+    })).then(() => {});
+  }
+
   return {
     /**
      * A job's precheck (`aidenhq review`): the verdict its unfiled record (writes.preview) would get, read as a filed one's is
@@ -300,27 +318,16 @@ export function createReviewLoop({ records, writes, task, reviews, log = () => {
     },
     /**
      * One sweep: the oldest 200 records in review not already being reviewed nor waiting out a failed review's retry, so a
-     * burst never starves its first records. Resolves when they are done.
+     * burst never starves its first records. Run the moment a record is filed for review (writes.ts reviewNow) and by tick.
+     * Resolves when they are done.
      */
+    sweep,
+    /** The recovery pass (main.ts, every 30 s): the reviewer's health, then a sweep, for what a restart or a retry left. */
     tick(): Promise<void> {
       // A reviewer service recreated since a review went out (an apply) lost it: failed now, so the record is retried by its own
       // backoff once this sweep lets go of it. Asked alongside the sweep, never ahead of it.
       void reviews?.check().catch((e: Error) => log("reviewer health unread", { err: String(e.message ?? e).slice(0, 200) }));
-      const now = Date.now();
-      const due = records.list(["review"], null, { light: true }).filter((r) => !inFlight.has(r.id) && !((writes.retryAt(r.id) ?? 0) > now)).reverse().slice(0, 200);
-      if (!due.length) return Promise.resolve();
-      for (const r of due) inFlight.add(r.id);
-      return Promise.all(due.map(async (r) => {
-        try {
-          // The reviewer's input (context: the whole diff and files) is read whole, one record at a time.
-          const whole = records.get(r.id);
-          if (whole) await reviewOne(whole);
-        } catch (e) {
-          log("review failed", { record: r.id, err: String((e as Error).message ?? e).slice(0, 300) });
-        } finally {
-          inFlight.delete(r.id);
-        }
-      })).then(() => {});
+      return sweep();
     },
   };
 }

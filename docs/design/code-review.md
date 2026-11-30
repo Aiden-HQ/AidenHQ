@@ -165,12 +165,9 @@ code review's service and recipe, the engineer image and the CI template (`.gith
   advice-only), which passes unless an earlier mandatory finding is open; true and `wait` ("classifying") while pending. A repo
   code review doesn't watch has no tier and `requires_review: false`. The product repo's Tier 0 merge (`productMergeEligible`)
   needs a pass backed by a review, so a head no mandatory review covered never skips the AI reviewer.
-- **Gated lists.** The compile derives two lists from the same parser (`config.ts`, imported by `scripts/modules.ts`):
-  `GITHUB_REVIEW_GATED` is every watched repo (the merge queue asks the verdict, which says per head whether a review is
-  required), and the kernel's `code_review_mandatory` (`ai_review_code: unless_code_review_mandatory`) is the repos where every
-  tier a head can get has a mandatory combo (`gatesAll`: the tiers the rules name, bot rules aside, and `sensitive`). A repo whose
-  rules can reach `skip` keeps the AI reviewer on its agents' pushes. An entry in an old shape (`on_open`, `on_push` or
-  `push_rounds` at the top level) fails the compile.
+- **Gated list.** The compile derives `GITHUB_REVIEW_GATED` from the same parser (`config.ts`, imported by
+  `scripts/modules.ts`): every watched repo (the merge queue asks the verdict, which says per head whether a review is
+  required). An entry in an old shape (`on_open`, `on_push` or `push_rounds` at the top level) fails the compile.
 - **Readers.** Ship reads `tier`, `requires_review` and `policy`: its per-tier `by_tier.<tier>.approve` and `merge` (and
   `unwatched.merge`), waiting on `pending` and binding its approval to the policy (`modules/ship/README.md`). The CI template
   classifies the whole PR with the same file and the gateway's per-repo rules, and picks its review depth by tier

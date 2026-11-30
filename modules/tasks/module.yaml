@@ -15,7 +15,6 @@ journeys:
       - { name: triage, label: Triage, from: [ issue.opened ] }
       - { name: queued, label: Queued, from: [ issue.labeled, task.created ] }
       - { name: working, label: Working, from: [ job.started ] }
-      - { name: review, label: AI review, from: [ record.filed ], where: { kind: [ github.pr, github.push, codehost-local.pr, codehost-local.push ] } }
       - { name: open, label: PR open, from: [ pr.opened ] }
       - { name: ci, label: CI, from: [ pr.checks_started, pr.pushed ] }
       - { name: merge, label: Merge review, from: [ record.filed ], where: { kind: [ github.merge, codehost-local.merge ] } }

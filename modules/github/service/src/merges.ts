@@ -715,7 +715,10 @@ export function createMerges(d: {
     }
   }
 
-  let busy = false;
+  // `started`: the loop runs (start), so a new queue is polled at once (kick) instead of on the next interval; `again`: a kick
+  // that came while a poll was running, which polls once more when it ends.
+  let busy = false, started = false, again = false;
+  const kick = () => { if (!started) return; if (busy) again = true; else void step(); };
   /** One poll: every pending PR of every running queue, at most one merge per repository. */
   async function step() {
     if (busy) return;
@@ -801,6 +804,7 @@ export function createMerges(d: {
       for (const [id, q] of Object.entries(s.queues)) if (q.outcome && !q.reported && !delivering.has(id)) deliver(id, q);
       for (const [id, q] of Object.entries(s.queues)) if (q.outcome && q.reported && Date.now() - Date.parse(String(q.finishedAt ?? q.startedAt)) > KEEP_MS) delete s.queues[id];
       try { save(); } finally { busy = false; }
+      if (again) { again = false; void step(); }
     }
   }
 
@@ -861,6 +865,7 @@ export function createMerges(d: {
         s.queues[id] = { id, state: "running", startedAt: now().toISOString(), prs, said: [], waitSent: null, ...(args.generation !== undefined ? { ship: { generation: args.generation } } : {}), ...(byShip ? { byShip: true } : {}), ...(tier === 0 ? { tier0: true } : {}), ...(task ? { task } : {}), ...(identifier ? { taskIdentifier: identifier } : {}) };
         save();
         log("merges queued", { record: id, prs: prs.length });
+        kick();
       }
       // The record's task (a kernel restart carries it again): the linkage an already-merged PR must show to be evidence.
       else if ((task && had.task !== task) || (identifier && had.taskIdentifier !== identifier)) {
@@ -884,8 +889,9 @@ export function createMerges(d: {
       return q.outcome ? { state: q.outcome.ok ? "done" : "failed", text: q.outcome.text, ...(q.outcome.objects ? { objects: q.outcome.objects } : {}) } : { state: "running" };
     },
     step,
-    /** The loop: one poll now and every `everyMs` (30 s). */
+    /** The loop: one poll now, one when a queue is added, and every `everyMs` (30 s) for what waits. */
     start() {
+      started = true;
       const t = setInterval(() => void step(), d.everyMs ?? 30_000);
       t.unref?.();
       void step();

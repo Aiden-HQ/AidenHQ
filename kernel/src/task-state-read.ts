@@ -69,6 +69,11 @@ export function createTaskStateRead({ file, stages, agent, polled = () => true, 
 
   const known = new Map<string, { at: number; agent: Agent | undefined }>();
   return {
+    /** A task's status in the issue mirror (a confirmed deletion reads `cancelled`), or undefined when the mirror never saw it. */
+    status(id: string): string | undefined {
+      const r = db.prepare("SELECT NULLIF(status, '') AS status FROM task_facts_seen WHERE task = ? OR identifier = ? LIMIT 1").get(id, id) as { status?: string | null } | undefined;
+      return r?.status ?? undefined;
+    },
     /** The issue mirror's rows (wakes.ts) for `ids` (ids or identifiers, ≤ 200): no Paperclip read. A task confirmed deleted (its
      *  row cleared by the poll's two misses) or never read whole has no row: it is no ref. */
     issues(ids: string[]): { issues: IssueRow[] } {

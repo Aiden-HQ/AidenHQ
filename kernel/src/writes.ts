@@ -119,34 +119,23 @@ export const MARKER = "<!-- aidenhq-approval -->";
 export const WAKE_MARK = "<!-- aidenhq-wake -->";
 const MODEL = /^~?(?:[\w.-]+\/)?[\w.:-]+$/;
 
-/** The setting ai_review_code (the ai-reviewer module's) and the repos code review gates (a mandatory combo), as compiled. */
-export type ReviewCode = { mode?: string; mandatory?: string[] };
-/**
- * Whether code review owns a write instead of the AI reviewer (ai_review_code): only a code host's push or PR, and only when
- * every repo it names is skipped, `none` for every repo, `unless_code_review_mandatory` for those whose code review is
- * mandatory. Everything else (merges, closes, create_repo, sends, settings, deploys, tool calls) is always reviewed.
- */
-export function codeReviewOwns(r: Pick<Rec, "kind" | "targets">, { mode = "all", mandatory = [] }: ReviewCode) {
-  if (!/^(github|codehost-local)\.(push|pr)$/.test(r.kind) || mode === "all") return false;
-  const repos = Object.values(r.targets ?? {}).map((t) => String((t as { repo?: unknown })?.repo ?? "").toLowerCase());
-  return repos.length > 0 && repos.every((repo) => repo && (mode === "none" || (mode === "unless_code_review_mandatory" && mandatory.includes(repo))));
-}
-
 /** A plan's `paths` ([{repo, files: [{path}]}], code host plans) as `repo:path` strings, kept on the record for task search. */
 function planPaths(p: unknown): string[] | null {
   const out = (Array.isArray(p) ? p : []).flatMap((x: { repo?: unknown; files?: { path?: unknown }[] }) => (Array.isArray(x?.files) ? x.files : []).filter((f) => typeof f?.path === "string").map((f) => `${String(x.repo ?? "")}:${f.path}`));
   return out.length ? out.slice(0, 500) : null;
 }
 
-export function createWrites({ records, registry, connections, secret, resolver, reviews, autonomy = () => "full", repos = () => ({}), reviewCode = () => ({}), checks = () => ({}), filedChecks = {}, securityPrs, onTask, taskIdentifier, replay, native = {}, planners = {}, executors = () => ({}), resume = [], log = () => {} }: {
+export function createWrites({ records, registry, connections, secret, resolver, reviews, autonomy = () => "full", repos = () => ({}), reviewNow = () => {}, closed = () => false, checks = () => ({}), filedChecks = {}, securityPrs, onTask, taskIdentifier, replay, native = {}, planners = {}, executors = () => ({}), resume = [], log = () => {} }: {
   records: Records; registry: () => { [kind: string]: Kind }; connections: () => { [c: string]: Connection }; secret: (n: string) => string; resolver: Resolver;
   /** The bound reviewer module (reviews.ts): every record's review goes there. */
   reviews?: Reviews;
   autonomy?: () => Autonomy;
   /** The product and instance repositories (the filed checks' facts). */
   repos?: () => Repos;
-  /** ai_review_code and the mandatory code-review repos (codeReviewOwns), read on each review. */
-  reviewCode?: () => ReviewCode;
+  /** Starts a record's review the moment it is filed for one (main.ts: the review loop's sweep); the loop's timer is its recovery. */
+  reviewNow?: () => void;
+  /** Whether a task is done or cancelled, from a local mirror (no control-plane read): a Tier 0 write on one doesn't run. */
+  closed?: (task: string) => boolean;
   /** The checks registry (config/kernel/checks.json, the finish gate's too): its write.filed entries run on every filing of their kinds; one that won't load throws. */
   checks?: () => Record<string, FiledCheck>;
   /** The write.filed checks' code, by `<module>.<id>` (the platform check): run in process. */
@@ -352,11 +341,18 @@ export function createWrites({ records, registry, connections, secret, resolver,
     // (apply-tier.ts) hands it a fuller diff: the card's details with each summarised lockfile shown whole.
     const reviewDiff = kind === "kernel.apply" && typeof plan.review?.diff === "string" ? plan.review.diff : whole.details;
     const refused = codeRefusal({ kind, args: plan.args, card, context: { ...plan.review, diff: reviewDiff } as ReviewContext });
-    const t = computeTier({ floor: k.floor, raise: top, refusal: refused?.code, priorVeto: task ? records.vetoed(task, kind, { digest: digestOf(base) }) || (session && Boolean(ownerVeto(records, { kind, args: plan.args, task, digest: digestOf(base) }))) : false, autonomy: autonomyOf(requester), ownerSave, session });
+    const t = computeTier({ floor: k.floor, raise: top, refusal: refused?.code, priorVeto: task ? records.vetoed(task, kind, { digest: digestOf(base) }) || (records.ownerRejected(task) && Boolean(ownerVeto(records, { kind, args: plan.args, task, digest: digestOf(base) }))) : false, autonomy: autonomyOf(requester), ownerSave, session });
     if (t.state === "rejected") throw fail(422, "refused", refused!.reason, String(t.rule));
     // A reviewer reads a reviewed card's details whole (in parts when they are large): code's own copy rides in the record's
     // context while it is open (records.ts drops it once closed), and the card keeps what it shows.
     return { base, filed: { ...base, card: { ...card, reason: [top?.reason, t.cap && capText(t.cap)].filter(Boolean).join("; ").slice(0, 300) }, tier: t.tier, merit: t.merit, rule: t.rule ?? top?.rule ?? null, cap: t.cap ?? null, state: t.state, ...(t.tier > 0 ? { context: { ...plan.review, diff: reviewDiff } } : {}) } };
+  }
+
+  /** A record filed for the AI reviewer is reviewed now, not on the review loop's next sweep. */
+  function fileRecord(f: Parameters<Records["file"]>[0]): Rec {
+    const r = records.file(f);
+    if (r.state === "review") { try { reviewNow(); } catch (e) { log("review not started at filing", { record: r.id, err: String((e as Error).message ?? e).slice(0, 200) }); } }
+    return r;
   }
 
   /** Plan, tier, card and file. Tier 0 comes back claimed (the caller executes it); `satisfied` comes back done. */
@@ -382,7 +378,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
       return records.get(same.id)!;
     }
     if (same?.state === "review") records.close(same.id, "cancelled", "replaced by the same request at a stricter tier");
-    return records.file(t);
+    return fileRecord(t);
   }
 
   // Records this process is executing (a restart's reconcile never calls them unknown; a drain waits for them), and approved
@@ -406,6 +402,13 @@ export function createWrites({ records, registry, connections, secret, resolver,
     return records.setIdentifier(r.id, identifier) ? records.get(r.id)! : r;
   }
   async function execute(r: Rec, k: Kind | undefined): Promise<void> {
+    // A Tier 0 write never passes run()'s task check: a task closed meanwhile ends it here the same way (a module's write of its
+    // own kind runs regardless, as there).
+    if (r.tier === 0 && r.task && !(r.requester?.kind === "module" && r.requester.module === r.module)) {
+      let shut: boolean;
+      try { shut = closed(r.task); } catch (e) { return void outcomeOf(r.id, false, `not executed: its task's state could not be read (${String((e as Error).message ?? e).slice(0, 300)})`); }
+      if (shut) return void outcomeOf(r.id, false, "Not run: the task is closed, so a leftover request runs nothing.");
+    }
     executing.add(r.id);
     try {
       // The record is claimed by now, so a failed read has no later path back to it (retryApproved reads approved records only,
@@ -592,12 +595,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
   const reviewing = new Set<string>();
   const retries = new Map<string, { n: number; next: number }>();
 
-  /**
-   * The bound reviewer's verdict on one request; a review that couldn't finish is reviewer_failed. A push or PR the owner leaves
-   * to code review (ai_review_code, codeReviewOwns) is code's approval instead.
-   */
-  async function ask(r: Rec, request: Record<string, unknown>): Promise<Verdict> {
-    if (codeReviewOwns(r, reviewCode())) return { decision: "approve", code: "code_review_owns", reason: "Not reviewed by the AI reviewer: the owner's ai_review_code setting leaves pushes and PRs on this repo to code review.", model: "kernel/code" };
+  /** The bound reviewer's verdict on one request; a review that couldn't finish is reviewer_failed. */
+  async function ask(request: Record<string, unknown>): Promise<Verdict> {
     try {
       if (!reviews) throw new Error("reviews are off");
       return (await reviews.request(request)) as Verdict;
@@ -768,7 +767,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
         const prior = [...records.open(record, CONN_TOOL, digest), ...records.ran(record, CONN_TOOL, digest, new Date(Date.now() - 10 * 60_000).toISOString())].find((r) => r.tier >= t.tier && by(r.requester) === by(requester));
         if (prior) return prior;
       }
-      return records.file({ ...call, card: t.cap ? { ...card, reason: capText(t.cap) } : card, requester, task: record, ...(identifier ? { identifier } : {}), tier: t.tier, merit: t.merit, rule: t.rule ?? null, cap: t.cap ?? null, state: t.state });
+      return fileRecord({ ...call, card: t.cap ? { ...card, reason: capText(t.cap) } : card, requester, task: record, ...(identifier ? { identifier } : {}), tier: t.tier, merit: t.merit, rule: t.rule ?? null, cap: t.cap ?? null, state: t.state });
     },
     outcome: outcomeOf,
     waiting: waitOf,
@@ -810,7 +809,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
       if (reviewing.has(id)) throw fail(409, "conflict", "this record is being reviewed");
       reviewing.add(id);
       try {
-        let v = b.verdict ?? (await ask(r, b.request ?? {}));
+        let v = b.verdict ?? (await ask(b.request ?? {}));
         // A review that didn't finish: once more, then fail open.
         if (v.decision === "escalate" && v.code === "reviewer_failed") {
           if (!wait) {

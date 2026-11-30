@@ -286,8 +286,10 @@ const writes = createWrites({
   // from): the control plane's own read of the task (task-identifier.ts). None when the task answers without one; a failed
   // read refuses the filing (503, retryable) rather than store an identifier-less record the merge queue could never land.
   taskIdentifier: createTaskIdentifier((method, path) => ownerApi(method, path)),
-  // ai_review_code (the ai-reviewer module's setting) and the mandatory code-review repos, compiled into the modules file.
-  reviewCode: () => ({ mode: modulesFile().repos?.review_code, mandatory: modulesFile().repos?.code_review_mandatory }),
+  // A record filed for the AI reviewer is reviewed at once (the review loop, created below; filings start after it exists).
+  reviewNow: () => void reviewLoop.sweep(),
+  // A Tier 0 write's task, from the kernel's issue mirror (no Paperclip read): done or cancelled, it doesn't run.
+  closed: (task) => ["done", "cancelled"].includes(String(taskStates.status(task) ?? "")),
   // The write.filed checks' code, run in process: the platform check (a hard gate, gates.ts) on the code hosts' git writes.
   checks: checksRegistry, filedChecks: { "platform.product-gate": productGate, "code-review.instance-details": instanceDetailsCheck },
   autonomy: () => (["off", "tier0", "full"].includes(grantsTable().autonomy as string) ? grantsTable().autonomy : "off") as never,
@@ -449,7 +451,8 @@ const updates = createUpdates({
 const updatesTick = () => void updates.tick().catch((e: Error) => log("update pass failed", { err: e.message.slice(0, 300) }));
 every(updatesTick, 5 * 60_000);
 once(updatesTick, 60_000);
-// The kernel's review of every record waiting for the AI reviewer (review-loop.ts).
+// The kernel's review of every record waiting for the AI reviewer (review-loop.ts): each is reviewed the moment it is filed
+// (writes.ts reviewNow); this timer is the recovery for what a restart or a failed review's retry left.
 let ownerUser: string | undefined;
 const reviewLoop = createReviewLoop({
   records, writes, reviews, log,
