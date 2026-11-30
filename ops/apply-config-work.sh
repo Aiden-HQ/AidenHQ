@@ -1320,7 +1320,7 @@ kernelTimeoutWhy() {
 # reason).
 health() {
   local base="$1" prev="$2" deadline name regress newmod out rc=0 err why="" answer krc=0
-  local kurl="${AIDENHQ_KERNEL_HEALTH_URL:-http://10.231.0.1:3130/healthz}" every="${AIDENHQ_HEALTH_INTERVAL_S:-10}"
+  local kurl="${AIDENHQ_KERNEL_HEALTH_URL:-http://10.231.0.1:3130/healthz}" every="${AIDENHQ_HEALTH_INTERVAL_S:-2}"
   HEALTH_WHY=""
   deadline=$(( $(date +%s) + ${AIDENHQ_KERNEL_DEADLINE_S:-120} ))
   until { answer="$(curl -fsS --max-time 5 "$kurl" 2>/dev/null)"; krc=$?; [ "$krc" -eq 0 ] && grep -qx ok <<< "$answer"; }; do
