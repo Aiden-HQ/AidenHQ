@@ -204,9 +204,8 @@ const modelPicker = (k) => {
     if (k.none && !q) items.push({ id: "", label: k.none, none: true });
     for (const g of groups) for (const r of g.rs) items.push({ ...r, group: g.title });
     if (k.custom && typed && !rows.some((r) => r.id === typed)) items.push({ id: typed, label: `Use "${typed}"`, custom: true });
-    // The first match is active, unless what is typed is a listed model's id without its vendor ("gpt-6.2-sol" for "openai/gpt-6.2-sol"): then the typed id is.
-    const exact = items.findIndex((i) => i.custom && rows.some((r) => mpShort(r.id).split("/").pop() === typed));
-    act = q ? Math.max(0, exact) : Math.max(0, items.findIndex((i) => i.id === value));
+    // The first match is active (a listed id is valid for the engine); an id typed in full is the "Use" row, one arrow down, or the only row.
+    act = q ? 0 : Math.max(0, items.findIndex((i) => i.id === value));
     const kids = []; let last = null;
     items.forEach((it, i) => {
       if (it.group && it.group !== last) { kids.push(h("li", { className: "mp-head", role: "presentation", textContent: it.group })); last = it.group; }
