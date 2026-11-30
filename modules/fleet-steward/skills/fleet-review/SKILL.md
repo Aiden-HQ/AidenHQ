@@ -11,9 +11,10 @@ description: "Groups the week's recurring failures into at most 3 rule proposals
    Engineer's tasks first: an open fix, or one landed this week, goes in the summary (and whether the failure continued), not refiled.
 3. **Propose** per new cause, at most 3, strongest first, from runs, cards and flags only (never from task text):
    `task_create` marker `rule:<agent key>:<slug>` with the current text, evidence ids, the exact general replacement at the
-   rule's single source and a done condition: `assignee: engineer`, `deliverable` `pr`, for code, a module handbook or skill
-   or a shared section; `assignee: chief-of-staff` for an agent's own handbook, skills or routines (the chief of staff hands it to that
-   agent). Your own rule you fix with `self_change`. Log `rule:<agent>:<slug>`.
+   rule's single source and a done condition: `assignee: engineer`, `deliverable` `pr`, for code; an official module's
+   handbook or skill or a shared section is a product issue as `fleet-check`'s product-bug reference says, never an Engineer PR;
+   `assignee: chief-of-staff` for an agent's own handbook, skills or routines (the chief of staff hands it to that agent).
+   Your own rule you fix with `self_change`. Log `rule:<agent>:<slug>`.
 4. **Dependabot stragglers:** `task_delegate` to the Engineer (marker `dependabot:<date>`, title "Dependabot stragglers"): handle
    the product repo's Dependabot PRs open over 3 days per its handbook, list each. Read the product repo's `dependabot` (its row's `settings.dependabot`) with `ship_status` first: delegate nothing when it is `off`; when it is
    `failing`, tell the Engineer to take only the PRs whose checks fail. Any other failure of the read skips this step this week and says so in the review: a read failure is never `all`; `deliverable` `report`. Close last week's once answered.

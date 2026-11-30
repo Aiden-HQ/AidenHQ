@@ -117,8 +117,9 @@ routines:
     title: "Agent Coach: weekly prune"
     agent: fleet-steward
     description: |
-      Today is {{date}}. Follow your handbook-prune skill: one task for the Engineer listing dead handbook text
-      to delete, or a "nothing to prune" note. Then close this task with one line.
+      Today is {{date}}. Follow your handbook-prune skill: the deletions it files where it says (dead official text as a
+      product issue, an agent's own text to the chief of staff or the Engineer), or a "nothing to prune" note. Then close
+      this task with one line.
     concurrency: skip_if_active
     schedules:
       - { schedule: "0 10 * * 0", timezone: "${settings.timezone}", label: "Sunday morning" }

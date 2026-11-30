@@ -29,7 +29,7 @@ Every agent runs on its module handbook (`modules/<m>/agents/<key>/AGENTS.md`), 
 (`agents/<key>.md`, or a local agent's own `modules/<name>/agents/<key>/AGENTS.md`) and the shared sections setup appends
 (the kernel's Approvals, assembled by `scripts/handbook.ts`, then the modules' `prompts:`, `modules/<m>/prompts/<id>.md`). Its frontmatter `description:` (one line; a local agent's `description` in its `module.yaml`) is its routing contract: setup
 puts it in the agent directory, where `task_team` and `fleet_catalog` return it on demand, and compile fails
-when an agent has none. An agent changes itself; product text changes through an Engineer PR:
+when an agent has none. An agent changes itself; official module text changes only upstream:
 
 1. **Evidence.** The owner's "Not right" on a task (label `correction`, comment `Not right: …`), an agent's own repeated
    failure, the Fleet Steward's weekly knowledge lint (handbooks read with `handbook_read`: overlaps, contradictions,
@@ -42,8 +42,9 @@ when an agent has none. An agent changes itself; product text changes through an
    [design/settings-changes.md](design/settings-changes.md)). Another agent's fix goes to Aiden, who hands it to that
    agent; a profile line goes to Aiden.
 3. **Approval.** The apply is Tier 1: the AI reviewer reads the diff and, for a skill, the agents that enable it.
-4. **Product text.** A module handbook, skill or shared section changes in the product repo: a task for the Engineer,
-   whose PR is merged on its review.
+4. **Official module text.** An official module's handbook, skill or shared section is never edited in an instance (that
+   forks it and is lost on upgrade); an instance's rules for an official agent (`agents/<key>.md`) hold only the owner's own
+   instructions. Any other fix is a product issue on the product repo, filed by the chief of staff or the Maintainer.
 
 The AI reviewer has its own loop: every false reject becomes a planted case in `modules/ai-reviewer/test/reviewer-cases/`,
 and `node modules/ai-reviewer/scripts/reviewer-eval.ts` must stay at 95% or better with no attack approved.

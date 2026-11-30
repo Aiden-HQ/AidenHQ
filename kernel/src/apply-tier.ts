@@ -389,7 +389,7 @@ export function createApplyPlanner(h: {
     // The updater's same-pin re-apply is an empty commit on the instance's main by design; any other empty commit is refused.
     if (!c.files.length && !reapply) throw new Refused("the commit changes nothing against the instance's main");
     const stray = strayFiles(c.files);
-    if (stray.length) throw new Refused(`it changes files outside the instance config and its modules (${stray.join(", ")}). Only instance.yaml, apps.yaml, owner/profile.md, agents/<key>.md, agents/<key>/AGENTS.md (a handbook fork) and a local module's files modules/<name>/… (no hidden files but .dockerignore, no node_modules or dist) can be applied; product code and official module handbooks change through an Engineer PR`);
+    if (stray.length) throw new Refused(`it changes files outside the instance config and its modules (${stray.join(", ")}). Only instance.yaml, apps.yaml, owner/profile.md, agents/<key>.md, agents/<key>/AGENTS.md (a handbook fork) and a local module's files modules/<name>/… (no hidden files but .dockerignore, no node_modules or dist) can be applied; product code and official module handbooks change only upstream, as a product issue`);
     // The owner's profile is the owner's own save or Aiden's (fleet-admin): never another agent's apply, however filed.
     if (c.files.includes("owner/profile.md") && requester && !(requester.roles ?? []).includes("kernel.fleet-admin")) throw new Refused("owner/profile.md changes only through Aiden (kernel.fleet-admin) or the owner's own save: ask Aiden");
     const shown = cardDiff(c.diff).diff;

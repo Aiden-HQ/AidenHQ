@@ -298,7 +298,7 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       const name = String(c.name);
       const owners = Object.keys(compiled?.skills ?? {}).map((id) => id.split(".")).filter(([m, n]) => m !== "library" && n === name).map(([m]) => m!);
       const module = owners.sort()[0] ?? skillModule?.(name);
-      if (module) refuse(`skill ${name} is module ${module}'s: modules/${module}/skills/${name}/SKILL.md is a module skill, and module skills change through an Engineer PR on the product repo (a self_change writes library skills only)`);
+      if (module) refuse(`skill ${name} is module ${module}'s: modules/${module}/skills/${name}/SKILL.md is a module skill, and an official module's skill changes only upstream, as a product issue (a self_change writes library skills only)`);
       text(c.text, RULES_MAX);
       return;
     }
