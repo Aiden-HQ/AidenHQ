@@ -104,11 +104,22 @@ export function createFeed(o: FeedOptions) {
   const state = load();
   state.own ??= {};
   if (!existsSync(marker)) writeFileSync(marker, new Date(now()).toISOString());
-  const save = () => { writeFileSync(`${file}.tmp`, JSON.stringify(state)); renameSync(`${file}.tmp`, file); };
+  /** A pass between installing its snapshot and queueing its events: what is saved for that repo meanwhile is the state it started from. */
+  const pending = new Map<string, RepoState | undefined>();
+  /** The state as saved: a repo whose pass is committing keeps its old snapshot until that pass's events are in the outbox beside it. */
+  const save = () => {
+    const repos = { ...state.repos };
+    for (const [r, old] of pending) if (old) repos[r] = old; else delete repos[r];
+    writeFileSync(`${file}.tmp`, JSON.stringify({ ...state, repos }));
+    renameSync(`${file}.tmp`, file);
+  };
   const windows = new Map<string, Window>();
   const win = (repo: string) => { let w = windows.get(repo); if (!w) windows.set(repo, (w = { passes: 0, ok: 0, sent: 0 })); return w; };
   const loss = (repo: string, why: string) => { win(repo).loss ??= why; log("feed: loss", { repo, why }); };
   let watched: string[] = [];
+  /** The id an in-flight pass gave a head move it read (`<repo>#<n>:<sha>`): an own move of the same head is announced under it. */
+  const reading = new Map<string, string>();
+  const forget = (repo: string) => { for (const k of [...reading.keys()]) if (k.startsWith(`${repo}#`)) reading.delete(k); };
   /** Writes this process made, per repo (true: they unsettle its heads), kept until a pass's new state carries them. */
   const touched = new Map<string, boolean[]>();
   const applyTouch = (rs: RepoState, heads: boolean) => {
@@ -241,7 +252,11 @@ export function createFeed(o: FeedOptions) {
         rs.closed = rs.closed.filter((n) => n !== p.n);
         continue;
       }
-      if (before.head !== p.head) emit(synchronized(repo, p, before.head, state.own[`${repo}#${p.n}`]?.ids[p.head] ?? nextId(`${repo}#${p.n}:head`)));
+      if (before.head !== p.head) {
+        const id = state.own[`${repo}#${p.n}`]?.ids[p.head] ?? nextId(`${repo}#${p.n}:head`);
+        reading.set(`${repo}#${p.n}:${p.head}`, id);
+        emit(synchronized(repo, p, before.head, id));
+      }
       if (before.draft !== p.draft) emit({ ...base, id: nextId(`${repo}#${p.n}:draft`), kind: p.draft ? "pull_request.converted_to_draft" : "pull_request.ready_for_review", data: record(p) });
       if (before.title !== p.title || before.base_ref !== p.base_ref) emit({ ...base, id: nextId(`${repo}#${p.n}:${before.title !== p.title ? "title" : "base"}`), kind: "pull_request.edited", data: record(p) });
     }
@@ -370,25 +385,29 @@ export function createFeed(o: FeedOptions) {
     // The in-process consumers first, on the new snapshot (each is idempotent: Flow's fact ids, the sweep, a re-read), so a crash
     // before the save repeats this diff and its hooks, never loses them.
     rs.okAt = now();
-    state.repos[repo] = rs;
-    // An own move's record: an id is used once (the head this pass moved to); the record ends once the snapshot reaches the head it
-    // last announced (the rest are moot), its PR closed, or the pass saw a head none of its moves made (another writer's).
-    for (const [k, x] of Object.entries(state.own)) {
-      const [r, n] = k.split("#"), head = rs.prs[n!]?.head;
-      if (r !== repo) { if (t - x.at > KEEP_SENT_MS) delete state.own[k]; continue; }
-      const moved = head !== undefined && head !== was[n!]?.head;
-      if (!head || head === x.head || (moved && !x.ids[head])) delete state.own[k];
-      else if (moved) delete x.ids[head];
-    }
-    // Writes made while this pass ran touched the old state: applied again to the new one.
-    for (const heads of touched.get(repo) ?? []) applyTouch(rs, heads);
-    touched.delete(repo);
-    for (const { ev, ctx } of out) for (const h of o.hooks ?? []) {
-      try { await h(ev, ctx); } catch (e) { log("feed: a hook failed", { kind: ev.kind, id: ev.id, err: String((e as Error).message).slice(0, 200) }); }
-    }
-    for (const s of starts) o.started?.(repo, s.prs, s.sha, s.at);
-    state.outbox.push(...out.map(({ ev }) => ({ ...ev, at: t })));
-    save();
+    pending.set(repo, state.repos[repo]);
+    try {
+      state.repos[repo] = rs;
+      // Writes made while this pass ran touched the old state: applied again to the new one.
+      for (const heads of touched.get(repo) ?? []) applyTouch(rs, heads);
+      touched.delete(repo);
+      for (const { ev, ctx } of out) for (const h of o.hooks ?? []) {
+        try { await h(ev, ctx); } catch (e) { log("feed: a hook failed", { kind: ev.kind, id: ev.id, err: String((e as Error).message).slice(0, 200) }); }
+      }
+      for (const s of starts) o.started?.(repo, s.prs, s.sha, s.at);
+      state.outbox.push(...out.map(({ ev }) => ({ ...ev, at: t })));
+      // An own move's record: an id is used once (the head this pass moved to); the record ends once the snapshot reaches the head it
+      // last announced (the rest are moot), its PR closed, or the pass saw a head none of its moves made (another writer's).
+      for (const [k, x] of Object.entries(state.own)) {
+        const [r, n] = k.split("#"), head = rs.prs[n!]?.head;
+        if (r !== repo) { if (t - x.at > KEEP_SENT_MS) delete state.own[k]; continue; }
+        const moved = head !== undefined && head !== was[n!]?.head;
+        if (!head || head === x.head || (moved && !x.ids[head])) delete state.own[k];
+        else if (moved) delete x.ids[head];
+      }
+      pending.delete(repo);
+      save();
+    } finally { pending.delete(repo); forget(repo); }
     return out.map((x) => x.ev);
   }
   const emitAlways = (out: { ev: FeedEvent; ctx: FeedContext }[], ev: FeedEvent) => void out.push({ ev, ctx: {} });
@@ -478,6 +497,7 @@ export function createFeed(o: FeedOptions) {
       const until = need?.cause === "rate_limited" && need.until ? Date.parse(need.until) : 0;
       if (until) { pausedUntil = Math.max(pausedUntil, until); log("feed: paused for GitHub's rate limit", { until: need!.until }); }
       w.err = String((e as Error).message).slice(0, 300);
+      forget(repo);
       const rs = state.repos[repo];
       if (rs) rs.due = Math.max(now() + QUIET_MAX_MS, until);
       log("feed: pass failed", { repo, err: w.err });
@@ -568,7 +588,9 @@ export function createFeed(o: FeedOptions) {
       announce(Object.values(rs.prs).filter((p) => !p.fork && p.head_ref === branch).flatMap((p) => {
         const own = (state.own[`${key}#${p.n}`] ??= { head: p.head, ids: {}, at: now() }), before = own.head;
         if (before === sha) return [];
-        const id = nextId(`${key}#${p.n}:head`);
+        // A pass in flight that already read this head gave it an id: the same one, so its copy is the duplicate.
+        const read = `${key}#${p.n}:${sha}`, id = reading.get(read) ?? nextId(`${key}#${p.n}:head`);
+        reading.delete(read);
         Object.assign(own, { head: sha, at: now() }).ids[sha] = id;
         return [synchronized(key, { ...p, head: sha }, before, id)];
       }));
