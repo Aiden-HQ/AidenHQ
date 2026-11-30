@@ -13,7 +13,7 @@
 // appended again under a release key, once.
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { intersect, matches as selects, type Selector } from "../sdk/src/selector.ts";
+import { intersect, type Selector } from "../sdk/src/selector.ts";
 import type { EventsDb, Grant, PageOut, RangeRow, ReaderRow, Row } from "./events-db.ts";
 import type { Connection, Grant as AgentGrant } from "./identity.ts";
 
