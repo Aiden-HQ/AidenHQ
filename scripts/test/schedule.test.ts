@@ -53,6 +53,15 @@ test("the crons fire when the words say (a day of the month and a weekday both m
   assert.ok(fires(wk!, new Date("2026-12-01T08:00:00Z")) && !fires(wk!, new Date("2026-12-05T08:00:00Z")));
 });
 
+test("one monthly rule per schedule: a weekday and a date are two schedules", () => {
+  for (const bad of ["the first Monday of every month and the 20th of every month at 9", "the 20th of every month and the first Monday of every month at 9"]) {
+    const p = parseSchedule(bad);
+    assert.ok(isRefusal(p), `${bad} should be refused, not run as "0 9 20 * 1" (only a 20th that is a Monday)`);
+    assert.equal(p.examples.length, 2);
+    for (const e of p.examples) assert.ok(!isRefusal(parseSchedule(e)), `example "${e}" must parse`);
+  }
+});
+
 test("what it refuses names the reason and gives two working examples", () => {
   for (const bad of ["every Monday at 8 and every Friday at 9", "every 10 minutes", "every 90 minutes", "every other day", "the last day of the month", "at 8:00 and 8:05", "23:55 and 00:05", "every 3 days", "sometime soon", "* * * * *"]) {
     const p = parseSchedule(bad);

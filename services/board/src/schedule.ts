@@ -324,6 +324,9 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
   if (dayNo) {
     const d = Number(dayNo[1]);
     if (d < 1 || d > 28) return refuse(`day ${d} would skip short months; pick a day from the 1st to the 28th`);
+    // A weekday rule already set is "the first Monday"; a date is a different rule. One cron line holds one day-of-month, so the date
+    // would overwrite the range and keep the weekday filter ("0 9 20 * 1": only a 20th that is a Monday). Ask for two schedules.
+    if (monthlyDow !== null) return refuse("one schedule has one monthly rule; give the weekday and the date their own schedules ('the first Monday of every month at 9', then 'every month on the 20th at 9')", ["the first Monday of every month at 9", "every month on the 20th at 9"]);
     dom = String(d);
   }
 
