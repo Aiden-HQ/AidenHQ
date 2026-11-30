@@ -2806,6 +2806,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const send = async () => {
           const { ctx, issue } = await editableIssue(ref);
           const sentKey = sendId ? `sent:${issue.id}:${sendId}` : undefined;
+          // A chat's reply is model-backed like a new chat: refused before the message is stored or the chat reopened, so a message
+          // nothing can answer never exists. A retry of a send already stored skips the check: it finishes the first try's reopen.
+          if (isChat(issue, ctx) && !(sentKey && store.meta(sentKey))) await requireModel();
           // `message`: the id of the message this request created, which a caller waiting on its reply follows.
           const view = async (message?: string) => ({ ...(brief ? { identifier: issue.identifier } : await issueView(issue.id)), ...(message ? { message } : {}) });
           // @-mentions: the agents named, other than the one this chat is with, get the message on their part.
