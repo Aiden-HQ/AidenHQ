@@ -88,7 +88,7 @@ CREATE OR REPLACE VIEW src_jira.confluence_pages AS
     summary, summary_rev, summary_model, summary_prompt, summarized_at, ${common}, tsv
   FROM src_jira.confluence_page;
 COMMENT ON VIEW src_jira.confluence_pages IS 'Confluence pages on the configured site (pages modified in the last 30 days, then every change; Confluence is not in src_docs). Metadata, the link, a search excerpt, and a short summary by a cheap model (summary_model, summary_prompt) of version summary_rev, made once the page was quiet 3 hours: a pointer for finding pages, never evidence. Read the page live (getConfluenceContent, or Glean) before quoting, claiming or acting on it. space = space key. owner_id = the page creator''s account id (join src_jira.users). baseline = from the first sync. Changes (title, version = an edit, space = moved, owner_id): src_jira.changes, entity confluence_page, scope = space.';
-COMMENT ON TABLE src_jira.users IS 'Jira people by account id: display name, email (from the issue payloads, else getJiraUser; a hidden profile is retried weekly, a stored address refreshed monthly).';
+COMMENT ON TABLE src_jira.users IS 'Jira people by account id: display name, email (from the issue payloads, else getJiraUser; a hidden profile is retried weekly, a stored address refreshed monthly and cleared when Jira stops exposing it).';
 GRANT SELECT ON src_jira.confluence_pages, src_jira.issues, src_jira.sprints, src_jira.changes, src_jira.users, src_jira.boards, src_jira.board_sprints TO agents_open;`;
 
 /** The text blocks of a tool result. */
@@ -179,8 +179,9 @@ const EMAIL_BUDGET_MS = 60_000;
  * sign-in's read:account scope, returns it). A person without an address is asked at most weekly; one with a stored address
  * is asked again after a month, so an address that changed in Jira reaches the row. People without an address go first (they
  * are the ones the people matcher cannot link), bounded to EMAILS_PER_PASS lookups and EMAIL_BUDGET_MS a pass; a failed lookup
- * is skipped, never thrown. Its own ingest_run, run whether or not the issue search worked: Confluence page owners land in
- * this table too, and an owner who can read Confluence but not Jira issues still needs them linked.
+ * is skipped, never thrown; a profile that stops exposing an address has the stored one cleared. Its own ingest_run, run
+ * whether or not the issue search worked: Confluence page owners land in this table too, and an owner who can read Confluence
+ * but not Jira issues still needs them linked.
  */
 export async function syncUserEmails(store: SourceStore, call: CallJira, now = Date.now()): Promise<number> {
   await store.migrate(DDL);
@@ -195,8 +196,13 @@ export async function syncUserEmails(store: SourceStore, call: CallJira, now = D
     askedAt.set(user_id, now);
     n++;
     // A failed lookup (a deleted account, a rate limit) never fails the pass; the person is asked again after the retry window.
-    const email = await call("getJiraUser", { accountId: user_id }).then((r) => toolJson(r, "getJiraUser")?.emailAddress).catch(() => undefined);
-    if (typeof email === "string" && email.includes("@") && email !== known) {
+    const found = await call("getJiraUser", { accountId: user_id })
+      .then((r) => ({ ok: true as const, email: toolJson(r, "getJiraUser")?.emailAddress }))
+      .catch(() => ({ ok: false as const }));
+    if (!found.ok) continue;
+    // An answer without an address clears one the profile used to expose: it is no longer Jira's to give, so it is no longer ours to keep.
+    const email = typeof found.email === "string" && found.email.includes("@") ? found.email : null;
+    if (email !== known) {
       await store.upsert(USERS, { user_id, email }, { baseline: false });
       written++;
     }

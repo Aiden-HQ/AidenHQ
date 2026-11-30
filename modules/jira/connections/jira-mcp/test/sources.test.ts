@@ -82,6 +82,20 @@ it("src_jira emails: a stored address is refreshed monthly and a changed one wri
   await syncUserEmails(store, call, t0 + 31 * 86_400_000); // a month: r1's address is refreshed
   expect(asked).toEqual(["r2", "r1", "r2"]); // r2's weekly retry comes round too
   expect(writes).toEqual([{ table: "users", row: { user_id: "r1", email: "ann@new" }, baseline: false }]);
+
+  // A profile that stops exposing the address clears the stored one; a failed lookup (a deleted account) leaves it alone.
+  writes.length = 0;
+  asked.length = 0;
+  rows = [{ user_id: "r1", email: "ann@new" }, { user_id: "r2", email: "bo@x" }];
+  const hiding = async (tool: string, args: Record<string, any>) => {
+    expect(tool).toBe("getJiraUser");
+    asked.push(args.accountId);
+    if (args.accountId === "r1") return { content: [{ type: "text", text: JSON.stringify({ data: { accountId: "r1" } }) }] };
+    return { isError: true, content: [{ type: "text", text: "404 user not found" }] };
+  };
+  await syncUserEmails(store, hiding, t0 + 62 * 86_400_000); // both addresses are a month old
+  expect(asked).toEqual(["r1", "r2"]);
+  expect(writes).toEqual([{ table: "users", row: { user_id: "r1", email: null }, baseline: false }]);
 });
 
 it("src_jira boards: boards, their filter and project keys, and board sprints land as baseline; a tool error is thrown for the ingest run", async () => {
