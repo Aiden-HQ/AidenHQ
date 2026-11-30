@@ -248,7 +248,8 @@ export function createAuth(o: {
       }
       rmSync(`${o.dataDir}/tdlib`, { recursive: true, force: true });
       store.tx(() => {
-        // Everything per account: another account signing in next must inherit none of it. (kv keeps only settings-like keys.)
+        // Everything per account: another account signing in next must inherit none of it. (kv keeps only settings-like keys,
+        // and the edit-occurrence counter: ids may only grow, so an edit after a reconnect never reuses one the kernel let through.)
         for (const t of ["checkpoint", "backfill", "ingested", "message_edits", "msg_root", "agent_pending", "agent_sent", "outbox", "writes", "send_log", "summoned_chats"]) store.db.exec(`DELETE FROM ${t}`);
         store.db.prepare(`DELETE FROM kv WHERE k IN ('backfill_started', 'revoked', 'revoke_notified')`).run();
       });

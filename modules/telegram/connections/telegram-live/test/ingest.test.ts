@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type * as Td from "../src/tdlib-types.js";
+import type { FakeTd } from "./fake-td.js";
 import { READ_STATE_METHODS } from "../src/td.js";
 import { NOW_MS, chat, ingestOn, msg, newMessage, openStore, outbox, scriptedTd, tmpDb, fakeKernel, fakeWarehouse } from "./helpers.js";
 
@@ -105,6 +106,45 @@ describe("ingest", () => {
     await ingest.drain({ warehouse: undefined, kernel: kernel as any });
     expect(kernel.ids.filter((id) => id.includes(":edit:"))).toEqual(ids);
     ingest.stop();
+  });
+
+  it("an edit after a disconnect never reuses an id from before it", async () => {
+    const store = openStore(tmpDb());
+    const { td } = scriptedTd([chat(7, "dm")], {});
+    const ingest = ingestOn(store, td);
+    const edit = (t: FakeTd, text: string) => t.emit({ _: "updateMessageContent", chat_id: 7, message_id: 1, new_content: { _: "messageText", text: { _: "formattedText", text, entities: [] } } });
+    td.emit(newMessage(msg(7, 1, { text: "original" })));
+    await ingest.idle();
+    edit(td, "A");
+    edit(td, "B");
+    await ingest.idle();
+    const editIds = () => outbox(store, "kernel").filter((e) => e.id.includes(":edit:")).map((e) => e.id);
+    const before = editIds();
+    expect(before).toHaveLength(2);
+    expect(new Set(before).size).toBe(2);
+    ingest.stop();
+
+    // A disconnect clears every per-account table (auth.ts) before the next sign-in; the occurrence counter must outlive it.
+    for (const t of ["checkpoint", "backfill", "ingested", "message_edits", "msg_root", "agent_pending", "agent_sent", "outbox", "writes", "send_log", "summoned_chats"]) store.db.exec(`DELETE FROM ${t}`);
+    const td2 = scriptedTd([chat(7, "dm")], {}).td;
+    const again = ingestOn(store, td2);
+    td2.emit(newMessage(msg(7, 1, { text: "B" }))); // the start reconcile reads the message back
+    await again.idle();
+    edit(td2, "A"); // the same text as the first edit, a different occurrence
+    await again.idle();
+    // The disconnect cleared the outbox with the rest, so only the post-reconnect edit is queued now; the two before it had
+    // already reached the kernel, whose log is where an id must not repeat.
+    const after = editIds();
+    expect(after).toHaveLength(1);
+    expect(after[0]).not.toBe(before[0]); // the same text as the first edit...
+    expect(after[0].split(":")[4]).toBe(before[0].split(":")[4]); // ...and a later edit, so a new id
+    expect(new Set([...before, ...after]).size).toBe(3);
+
+    // A retry of the post-reconnect edit still reuses its id: one occurrence, one event.
+    edit(td2, "A");
+    await again.idle();
+    expect(new Set(editIds())).toEqual(new Set(after));
+    again.stop();
   });
 
   it("telegram: a warehouse write and its kernel enqueue commit together", async () => {
