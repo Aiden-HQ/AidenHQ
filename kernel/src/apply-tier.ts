@@ -373,11 +373,14 @@ export function createApplyPlanner(h: {
     // The module sides and the skill lines: whenever the change touches instance.yaml or any module folder. Skill lines come from
     // both sides compiled with the running product, so a product pin move (judged by the module authority diff) has none.
     const config = c.files.some((f) => f === "instance.yaml" || f === "apps.yaml" || f.startsWith("modules/") || f.startsWith("agents/"));
+    // Any file checkoutTree reads (owner/ too) can grow the tree past what the next apply can load: the size check below runs
+    // for those, while the module state and skill lines stay with a change to the compiled config.
+    const tree = config || c.files.some((f) => f.startsWith("owner/"));
     const st = { ...(config ? h.modules(baseI, headI) : {}) } as ReturnType<typeof moduleTierState> & { remote?: string };
     // The module side couldn't be read (a fetch or git read that failed): no answer yet, never a refusal, so the caller files again.
     if ("unread" in st && st.unread) throw new Unread(`couldn't read the module changes (${st.modulesError}); try again`);
     // Both sides compiled: a head that doesn't compile is refused here, before it could land on main.
-    const sides = config && !bump && h.skills ? await h.skills(c).catch((e: Error) => { throw new Refused(`it doesn't compile: ${String(e.message).split("\n")[0]!.slice(0, 300)}`); }) : undefined;
+    const sides = tree && !bump && h.skills ? await h.skills(c).catch((e: Error) => { throw new Refused(`it doesn't compile: ${String(e.message).split("\n")[0]!.slice(0, 300)}`); }) : undefined;
     const skills = sides ? skillLines(sides) : [];
     // The tree as this commit would leave it: an apply that grows the config past what the kernel reads refuses here rather than
     // landing a main the next apply can't load (settings-change.ts CONFIG_MAX_BYTES, checkoutTree's own bound).

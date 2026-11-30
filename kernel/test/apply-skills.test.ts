@@ -155,3 +155,31 @@ test("an apply that would push the instance's config over 2 MB is refused, so th
   });
   await assert.rejects(planner({ args: { repo: REPO, branch: "settings/wor-4", sha } }), /it leaves the instance's config over 2 MB \(\d+ bytes\)/);
 });
+
+test("the 2 MB check also covers an owner-profile-only commit, which the module state skips", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "apply-skills-owner-"));
+  const src = join(dir, "src");
+  const write = (p: string, t: string) => (mkdirSync(dirname(join(src, p)), { recursive: true }), writeFileSync(join(src, p), t));
+  const agent = (name: string, skills: string[]) => ({ name, description: `${name} for acme.`, reports_to: "chief-of-staff", model: "~deepseek/deepseek-flash-latest", skills });
+  write("instance.yaml", YAML.stringify({ product: "0".repeat(40), modules: BUNDLE, settings: { timezone: "UTC", owner_name: "Sam", owner_email: "o@example.com", product_repo: "acme/aidenhq" } }));
+  write("modules/acme/module.yaml", YAML.stringify({ name: "acme", description: "Acme's agents.", agents: { daily: agent("Daily", ["tasks.delegate-work"]) } }));
+  write("modules/acme/agents/daily/AGENTS.md", "# Daily\n\nYou write the daily note.\n");
+  write("owner/profile.md", "# Sam\n\nPrefers short answers.\n");
+  // Just under the bound; the commit below grows only owner/profile.md, which `config` doesn't cover.
+  write("modules/acme/bulk.txt", "x".repeat(2 * 1024 * 1024 - 30_000));
+  git(src, "init", "-q");
+  git(src, "add", "-A");
+  git(src, "commit", "-qm", "init");
+  git(src, "checkout", "-qb", "settings/wor-5");
+  write("owner/profile.md", "# Sam\n\n" + "Prefers short answers.\n".repeat(2_000));
+  git(src, "commit", "-qam", "profile");
+  const sha = git(src, "rev-parse", "HEAD");
+  const bare = join(dir, "inst.git");
+  git(dir, "clone", "-q", "--bare", src, bare);
+  const host = localApply({ bare, instanceRepo: REPO });
+  const planner = createApplyPlanner({
+    instanceRepo: () => REPO, read: (s) => host.read(s), product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" },
+    modules: () => ({}), verifyRelease: async () => null, skills: skillSides({ product, fetch: async () => {}, tree: checkoutTree(bare) }),
+  });
+  await assert.rejects(planner({ args: { repo: REPO, branch: "settings/wor-5", sha } }), /it leaves the instance's config over 2 MB \(\d+ bytes\)/);
+});
