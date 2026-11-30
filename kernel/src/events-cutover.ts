@@ -3,7 +3,8 @@
 // main.ts calls it every 10 s once the previous kernel has exited, until it answers "active"; meanwhile ingest answers 503 and
 // sources keep their items. Order:
 // 1. Quiesce: wait until every legacy batch fired into a task has that task ended (a definitive read). After HUNG_MS a run still
-//    going is cancelled through Paperclip and its batch is delivered again as its routine's next range (once, logged).
+//    going is cancelled through Paperclip. Each run still open when first seen has its batch delivered again as its routine's
+//    next range, once (after the restart it can't read its batch any more).
 // 2. Import, once, into events.db: the log's rows with their seqs, where it was pruned to, each module reader's cursor, and each
 //    routine's undelivered batches as its first range: appended after them under release `only:<reader>`, so no other reader
 //    sees them (and they are still served through the reader's current grants, scope and selector, page by page).
@@ -37,8 +38,10 @@ export async function cutover(o: {
       try { st = await o.issue(b.task); } catch { running.push(b); continue; }
       if (st && !["done", "cancelled"].includes(st.status)) running.push(b);
     }
-    // The batches of hung runs cancelled so far: kept in events.db, so a pass that fails part way still replays each one.
+    // Every legacy run still open when the cutover first saw it is delivered again once it ends: after the restart it can no
+    // longer read its batch (the batch route is gone), so it may have ended without it. Kept in events.db across passes.
     const ended = new Set<string>(JSON.parse(String(await store.call("meta.get", { k: "cutover_replay" }) ?? "[]")) as string[]);
+    if (running.some((b) => !ended.has(b.id))) { for (const b of running) ended.add(b.id); await store.call("meta.set", { k: "cutover_replay", v: JSON.stringify([...ended]) }); }
     if (running.length) {
       const since = Number(await store.call("meta.get", { k: "cutover_since" }) ?? 0) || now();
       await store.call("meta.set", { k: "cutover_since", v: since });
@@ -48,9 +51,6 @@ export async function cutover(o: {
       }
       // Past the wait: each hung run is cancelled and its batch becomes its routine's next range (delivered again, once).
       for (const b of running) {
-        // The obligation is kept before the cancel, so a cancel that lands while this pass fails still replays the batch.
-        ended.add(b.id);
-        await store.call("meta.set", { k: "cutover_replay", v: JSON.stringify([...ended]) });
         try { await o.cancel(b.task, "Cancelled by the kernel's move to the event log: this run's events are delivered again to the routine's next run."); } catch (e) {
           log("events: cutover couldn't cancel a hung legacy run; tried again", { task: b.task, err: String((e as Error).message).slice(0, 200) });
           return "waiting";

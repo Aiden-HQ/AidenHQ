@@ -270,14 +270,14 @@ const PER_SCAN = 50, OVERLAP_S = 120, LIST_MAX = 5000;
  * Every 60 s, per configured address: the account that may send as it, one Gmail search for new mail to or cc it (the owner's own
  * sent mail included), each message oldest first as an event handed to `post`. The cursor moves, and the message is remembered,
  * only after `post` returned, which is when the event is in the module's durable outbox (main.ts), so a failed post is retried on
- * the next scan. After each scan `scope` is told the resources (`<account>:<address>`) the poller covers.
+ * the next scan. It states no scope: the addresses the owner configured are the selection, and nothing else is posted.
  */
 export class Poller {
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
   constructor(private readonly o: {
     mail: () => Mailboxes | undefined; addresses: Address[]; state: ReachState; identities: Identities;
-    post: (e: ReachEvent) => Promise<void>; scope?: (resources: string[]) => Promise<void>; link: (thread: string, account: string) => string;
+    post: (e: ReachEvent) => Promise<void>; link: (thread: string, account: string) => string;
     log: { warn: (o: object, msg: string) => void; info: (o: object, msg: string) => void }; now?: () => number;
   }) {}
 
@@ -292,11 +292,9 @@ export class Poller {
     if (this.running) return;
     this.running = true;
     try {
-      const covered = new Set<string>();
       for (const a of this.o.addresses) {
-        try { const r = await this.one(a); if (r) covered.add(r); } catch (err) { this.o.log.warn({ address: a.address, err: String((err as Error).message).slice(0, 200) }, "agent address scan failed; retried next scan"); }
+        try { await this.one(a); } catch (err) { this.o.log.warn({ address: a.address, err: String((err as Error).message).slice(0, 200) }, "agent address scan failed; retried next scan"); }
       }
-      if (covered.size) await this.o.scope?.([...covered]);
     } finally { this.running = false; }
   }
 

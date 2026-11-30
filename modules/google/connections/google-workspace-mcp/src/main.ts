@@ -127,7 +127,7 @@ if (agentAddresses.length && !fixturesDir && moduleToken()) {
     if (!held.some((x) => x.id === e.id)) outbox.save([...held, e]);
     drain.kick();
   };
-  new Poller({ mail: () => multi, addresses: agentAddresses, state: reachState, identities, post, scope: (resources) => kernelLog.scope(resources), link: gmailLink, log }).start();
+  new Poller({ mail: () => multi, addresses: agentAddresses, state: reachState, identities, post, link: gmailLink, log }).start();
   log.info({ addresses: agentAddresses.map((a) => a.address) }, "agent address poller on");
 } else if (agentAddresses.length) log.warn("agent addresses are set but the poller is off (no module token, or fixture mode)");
 

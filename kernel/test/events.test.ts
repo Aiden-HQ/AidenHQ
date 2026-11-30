@@ -34,7 +34,7 @@ async function rig(o: { pending?: () => { events: number; bytes: number } } = {}
     store, db: kdb, grants: () => grants, subscriptions: () => subs,
     connections: () => ({ slack: { module: "slack", events: { reads: ["slack_read_channel"] } } as never, github: { module: "github", events: { reads: ["github_read"] } } as never }),
     run: async (routine, key) => { runs.push({ routine, key }); return answer(key); },
-    routine: async () => ({ status: "active", assignee: "a1" }),
+    routine: async (id) => ({ status: "active", assignee: id === R2 ? "a2" : "a1" }),
     issue: async (id) => (issues.has(id) ? { status: issues.get(id)! } : undefined),
     summon: { attests: () => true, claim: () => false, claimed: () => {} },
     now: () => t,

@@ -405,7 +405,7 @@ const retry = replayQueue(store);
 // setup page says.
 if (sources && relayKey)
   startGapSync(sources, (team) => relayApi(slackMcp, relayKey, team), () => workspaces(), log,
-    () => ({ ...(channelToken && bot ? { forward: (e) => forward(e) } : {}), ...(cfg.ownerId ? { ownerId: cfg.ownerId } : {}), route: route() }),
+    () => ({ ...(channelToken && bot ? { forward: (e) => forward(e), unverified: (e) => retry.keepUnverified(e) } : {}), ...(cfg.ownerId ? { ownerId: cfg.ownerId } : {}), route: route() }),
     async (team) => void (await notice("/internal/workspaces/purged", team)));
 else log.warn(sources ? "RELAY_KEY not set; src_slack gets the bot's live events only (the gap sync reads through slack-mcp)" : "warehouse not configured; src_slack is off");
 
@@ -442,7 +442,13 @@ const deliver = async (event: SourceEvent) => {
   outbox?.kick();
 };
 const kernelLog = channelToken ? kernelEvents(kernelUrl, channelToken, "slack") : undefined;
-const outbox = kernelLog && drainLoop(() => flushEvents({ load: retry.pending, save: (rest) => { const left = new Set(rest.map((e) => e.id)); for (const e of retry.pending()) if (!left.has(e.id)) retry.done(e.id); } }, kernelLog.post, (r) => log.warn({ id: r.id, why: r.why.slice(0, 200) }, "the kernel's log refused an event; dropped")), { log: (m, f) => log.warn(f ?? {}, m) });
+/**
+ * Events not attested yet (a gap replay whose attest failed, or what an older release queued) are attested into the outbox:
+ * only the attest, never `forward` again, so the seen mark and the bound channel's admission they already passed don't drop
+ * them. One whose attest fails again waits for the next pass.
+ */
+const verify = async () => { for (const e of retry.unverified()) { try { retry.keep(await attest(e, agentPosted)); retry.doneUnverified(e.id); } catch { /* next pass */ } } };
+const outbox = kernelLog && drainLoop(async () => (await verify(), flushEvents({ load: retry.pending, save: (rest) => { const left = new Set(rest.map((e) => e.id)); for (const e of retry.pending()) if (!left.has(e.id)) retry.done(e.id); } }, kernelLog.post, (r) => log.warn({ id: r.id, why: r.why.slice(0, 200) }, "the kernel's log refused an event; dropped"))), { log: (m, f) => log.warn(f ?? {}, m) });
 
 // Socket Mode starts only once the bot and app-level tokens are proven one app (a token from another running app would split its events).
 const listen = async () => {

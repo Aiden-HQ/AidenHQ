@@ -58,10 +58,9 @@ function setup(msgs: Msg[], o: { failSend?: number; addresses?: { agent: string;
   const ws = new MultiWorkspace(creds, "primary", g.impl, { claims: (account) => identities.assigned([ME], addresses.map((a) => a.address), account, (a) => state.start(a)), ledger });
   identities = new Identities((a) => ws.workspace(a));
   const events: ReachEvent[] = [];
-  const scopes: string[][] = [];
-  const poller = new Poller({ mail: () => ws, addresses, state, identities, post: async (e) => void events.push(e), scope: async (r) => void scopes.push(r), link: gmailLink, log: { warn: () => {}, info: () => {} }, now: () => NOW });
+  const poller = new Poller({ mail: () => ws, addresses, state, identities, post: async (e) => void events.push(e), link: gmailLink, log: { warn: () => {}, info: () => {} }, now: () => NOW });
   const calls = summon({ mail: () => ws, addresses: () => addresses, identities, ledger, link: gmailLink });
-  return { g, ws, state, events, scopes, poller, calls, ledger };
+  return { g, ws, state, events, poller, calls, ledger };
 }
 
 const mail = (id: string, thread: string, at: number, headers: Record<string, string>, labels?: string[], body?: string): Msg => ({ id, threadId: thread, at, labels, headers, body });
@@ -76,7 +75,6 @@ describe("agent address poller", () => {
     expect(t.events).toHaveLength(1);
     expect(t.events[0]).toMatchObject({ id: `${ME}:m2:${ARIA}`, resource: `${ME}:${ARIA}`, thread: "t2", to_agent: "aria", entry: `gmail:${ME}:${ARIA}`, from_owner: false, author: "dana@acme.com", author_name: "Dana", kind: "message" });
     expect(t.events[0]!.text).toBe("Subject: Lunch?\n\nCan we move lunch?");
-    expect(t.scopes.at(-1)).toEqual([`${ME}:${ARIA}`]); // the addresses it covers are its scope
   });
 
   it("the owner's sent mail cc'ing the address is from_owner; a group delivery with list headers is kept; one message is one event", async () => {

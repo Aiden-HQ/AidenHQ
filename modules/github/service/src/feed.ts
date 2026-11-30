@@ -64,7 +64,7 @@ export type FeedOptions = {
   /** The kernel with this module's token: GET /v1/events/sources. */
   kernel: { call(method: string, path: string, body?: unknown): Promise<any> };
   /** The kernel's event calls (the shared sender, aidenhq-sdk/event-send.ts): POST /v1/events and the watched repos as the scope. */
-  events: { post: EventPost; scope(resources: string[] | "*"): Promise<void> };
+  events: { post: EventPost; scope(resources: string[] | "*"): Promise<boolean> };
   /** The repos the code host manages (always watched); empty while GitHub isn't connected. */
   managed: () => Promise<string[]>;
   /** Who an author is (flow.ts kindOf). */
@@ -351,8 +351,10 @@ export function createFeed(o: FeedOptions) {
   const emitAlways = (out: { ev: FeedEvent; ctx: FeedContext }[], ev: FeedEvent) => void out.push({ ev, ctx: {} });
 
   /** The outbox to the kernel, oldest first, in batches: only what the kernel answered for leaves it (sent, or refused and reported); no answer, 429 or 5xx keeps the rest for the next send. */
+  let retryUntil = 0;
   async function send() {
-    if (!state.outbox.length) return;
+    // The kernel's Retry-After holds every send, whichever repo's pass calls it.
+    if (!state.outbox.length || now() < retryUntil) return;
     const held = state.outbox.map(({ at: _at, ...ev }) => ({ connection: "github", ...ev }));
     const r = await sendEvents(o.events.post, held);
     const byId = new Map(state.outbox.map((e) => [e.id, e]));
@@ -362,7 +364,7 @@ export function createFeed(o: FeedOptions) {
       log("feed: the kernel refused an event, dropped", { id: ev.id, kind: ev.kind, why: x.why.slice(0, 200) });
     }
     for (const id of r.sent) { const ev = byId.get(id); if (ev) win(ev.resource).sent++; }
-    if (r.retryAfterMs !== undefined) timers.send = now() + Math.max(QUICK_MS, r.retryAfterMs);
+    if (r.retryAfterMs !== undefined) { retryUntil = now() + r.retryAfterMs; timers.send = now() + Math.max(QUICK_MS, r.retryAfterMs); }
     const gone = new Set([...r.sent, ...r.refused.map((x) => x.id)]);
     if (gone.size) { state.outbox = state.outbox.filter((e) => !gone.has(e.id)); save(); }
   }
@@ -375,10 +377,12 @@ export function createFeed(o: FeedOptions) {
       managed = (await o.managed()).map((r) => r.toLowerCase());
       wanted = (await o.kernel.call("GET", "/v1/events/sources?connection=github")).resources ?? [];
     } catch (e) { log("feed: the watched set couldn't be read; kept", { err: String((e as Error).message).slice(0, 200) }); return; }
-    watched = [...new Set([...managed, ...wanted.filter((r) => r !== "*" && /^[\w.-]+\/[\w.-]+$/.test(r)).map((r) => r.toLowerCase())])];
+    const next = [...new Set([...managed, ...wanted.filter((r) => r !== "*" && /^[\w.-]+\/[\w.-]+$/.test(r)).map((r) => r.toLowerCase())])];
+    // What the feed covers is the scope the owner approved for this source. A new set is watched only once the kernel holds it:
+    // a new repo's first events (its resync) would otherwise be filtered out under the old scope. A failure keeps the old set.
+    if (!(await o.events.scope(next))) { log("feed: the watched set's scope wasn't stated; kept the old set", {}); return; }
+    watched = next;
     for (const r of Object.keys(state.repos)) if (!watched.includes(r)) delete state.repos[r];
-    // What the feed covers is the scope the owner approved for this source; stated again whenever it changes (a failure: next pass).
-    await o.events.scope(watched);
   }
 
   /** Each repo's window as one ingest_run: a loss fails it, else ok when any pass completed, else GitHub's last error. */

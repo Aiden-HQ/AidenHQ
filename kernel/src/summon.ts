@@ -186,7 +186,15 @@ export function createSummon(o: {
   const heldElsewhere = db.prepare("SELECT 1 FROM summons s, json_each(s.events) j WHERE s.id != ? AND s.connection = ? AND s.state IN ('claimed', 'filed') AND json_extract(j.value, '$.id') = ? LIMIT 1");
   const refuseRow = async (r: Pick<Row, "id" | "connection" | "agent" | "events">, why: string) => {
     // As a plain event: one that still names an entry point's agent (`to_agent`) would be held again, as `forward` hands it back.
-    for (const { to_agent: _to, ...ev } of JSON.parse(r.events) as SourceEvent[]) if (!heldElsewhere.get(r.id, r.connection, ev.id)) await o.route(ev);
+    // A line folded into the row while a hand-back was in flight is handed back too: the row is re-read until nothing new
+    // arrived, and marked refused with no await between that read and the mark.
+    const sent = new Set<string>();
+    for (let events = r.events; ;) {
+      const fresh = (JSON.parse(events) as SourceEvent[]).filter((e) => !sent.has(e.id));
+      if (!fresh.length) break;
+      for (const { to_agent: _to, ...ev } of fresh) { if (!heldElsewhere.get(r.id, r.connection, ev.id)) await o.route(ev); sent.add(ev.id); }
+      events = (db.prepare("SELECT events FROM summons WHERE id = ?").get(r.id) as { events: string } | undefined)?.events ?? "[]";
+    }
     db.prepare("UPDATE summons SET state = 'refused', closed_at = ? WHERE id = ?").run(now(), r.id);
     log("summon not filed: its messages went to triage", { connection: r.connection, agent: r.agent, why });
   };

@@ -119,7 +119,8 @@ export function drainLoop(flush: () => Promise<{ sent: number; left: number; ret
 /**
  * The kernel's two event calls with a module's own token: `post` (POST /v1/events, for `sendEvents`) and `scope` (PUT
  * /v1/events/scope: the resources the owner approved for `connection`, or "*"). `scope` sends only a change since the last
- * one the kernel accepted; any non-200 leaves it unsent, so the caller's next pass states it again.
+ * one the kernel accepted, and answers whether the kernel holds it; any non-200 leaves it unsent (false), so the caller holds back
+ * what the new scope covers and states it again on its next pass.
  */
 export function kernelEvents(url: string, token: string, connection: string, fetcher: typeof fetch = fetch) {
   const base = url.replace(/\/$/, "");
@@ -132,11 +133,13 @@ export function kernelEvents(url: string, token: string, connection: string, fet
       const wait = r.headers.get("retry-after");
       return { status: r.status, json: await r.json().catch(() => undefined), ...(wait !== null && Number.isFinite(Number(wait)) ? { retryAfterS: Number(wait) } : {}) };
     }) as EventPost,
-    async scope(resources: string[] | "*"): Promise<void> {
+    /** Whether the kernel holds this scope now: a caller sends nothing a new scope covers until it is true. */
+    async scope(resources: string[] | "*"): Promise<boolean> {
       const key = JSON.stringify(resources === "*" ? resources : [...resources].sort());
-      if (key === stated) return;
+      if (key === stated) return true;
       const r = await call("PUT", "/v1/events/scope", { connection, resources }).catch(() => undefined);
       if (r?.status === 200) stated = key;
+      return r?.status === 200;
     },
   };
 }

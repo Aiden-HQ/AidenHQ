@@ -46,7 +46,7 @@ function rig(extra: Record<string, unknown> = {}) {
       sent.push(...batch);
       return { status: 200, json: { results: batch.map((e) => ({ id: e.id, seq: sent.length })) } };
     },
-    scope: async (r: string[] | "*") => void scopes.push(r as string[]),
+    scope: async (r: string[] | "*") => (scopes.push(r as string[]), true),
   };
   const dir = mkdtempSync(join(tmpdir(), "feed-"));
   const seen: any[] = [];
@@ -101,6 +101,10 @@ test("baseline, changes as typed events, 304s when quiet, and an outbox that wai
   assert.equal(r.sent.length, 0);
   assert.equal(JSON.parse(readFileSync(join(r.dir, "feed.json"), "utf8")).outbox[0].kind, "pull_request.closed");
   r.kernel(true);
+  // The kernel asked for 5 s: a send before then sends nothing, one after it goes.
+  await r.feed.send();
+  assert.equal(r.sent.length, 0);
+  r.tick(5_000);
   await r.feed.send();
   assert.deepEqual(r.sent.map((e) => [e.kind, e.data.merged, e.data.merge_sha]), [["pull_request.closed", true, T]]);
   assert.equal(r.feed.tip(R)?.tip, T);

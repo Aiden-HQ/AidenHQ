@@ -396,16 +396,12 @@ every(() => void advisories.tick(), 10 * 60_000);
 // the log is active (ingest answers 503 meanwhile), then the sweep at once and every minute.
 afterPrevious(() => {
   const sweep = () => void events.sweep().catch((e: Error) => log("events sweep failed", { err: String(e.message).slice(0, 300) }));
-  const step = async () => {
-    const state = await cutover({
-      kernelDb: records.db, store: eventsStore, events, grants: grantsTable as never, issue: issueStatus, log,
-      cancel: async (task, body) => { const r = await ownerApi("PATCH", `/api/issues/${encodeURIComponent(task)}`, { status: "cancelled", comment: body }); if (r.status >= 300) throw new Error(`control plane PATCH issue → ${r.status}`); },
-    });
-    if (state !== "active") return void once(() => void step().catch((e: Error) => { log("events cutover failed; tried again", { err: String(e.message).slice(0, 300) }); once(() => void step(), 10_000); }), 10_000);
-    sweep();
-    every(sweep, SWEEP_MS);
-  };
-  void step().catch((e: Error) => { log("events cutover failed; tried again", { err: String(e.message).slice(0, 300) }); once(() => void step(), 10_000); });
+  const cancel = async (task: string, body: string) => { const r = await ownerApi("PATCH", `/api/issues/${encodeURIComponent(task)}`, { status: "cancelled", comment: body }); if (r.status >= 300) throw new Error(`control plane PATCH issue → ${r.status}`); };
+  // Every attempt, the first and each retry, goes through the same caught step.
+  const attempt = (): void => void cutover({ kernelDb: records.db, store: eventsStore, events, grants: grantsTable as never, issue: issueStatus, log, cancel })
+    .then((state) => { if (state !== "active") return void once(attempt, 10_000); sweep(); every(sweep, SWEEP_MS); })
+    .catch((e: Error) => { log("events cutover failed; tried again", { err: String(e.message).slice(0, 300) }); once(attempt, 10_000); });
+  attempt();
 });
 // The instance's products map (instance.yaml `projects:`): a repo moved into a product moves its project, at start and after an apply.
 every(() => void projects.sync().catch((e: Error) => log("project sync failed", { err: e.message })), 60_000);
