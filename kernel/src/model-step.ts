@@ -41,6 +41,8 @@ export function createModelStep(o: {
   const notices = new Map<string, { id: string; outcome: Outcome; at: number }>();
   // Device sign-ins, by the admin session that began each (only that session's page polls it), and the poll running for one.
   const devices = new Map<string, DeviceAttempt>();
+  // Each provider's suggestion from its last catalog read (Settings tags it in its pickers).
+  const suggestedPicks = new Map<string, Picks>();
   const polling = new WeakMap<DeviceAttempt, Promise<DevicePoll>>();
 
   /**
@@ -59,14 +61,13 @@ export function createModelStep(o: {
   /** The button under a privacy line is the consent: recorded before the sign-in's first request to the vendor. */
   const consent = (x: Signin) => { if (x.privacy) o.log?.("model privacy notice accepted", { provider: x.id }); };
 
-  /** The provider's tool-capable models (empty: its list couldn't be read). */
-  const models = async (a: Adapter) => (await a.catalog().catch(() => [] as Awaited<ReturnType<Adapter["catalog"]>>)).filter((m) => m.tools).map((m) => m.id);
 
   /** The picks a finished sign-in starts with: the owner's saved ones where the account still lists them, else the suggestion. */
   async function startingPicks(id: string): Promise<Picks> {
     const a = adapter(id)!;
     const list = await a.catalog().catch(() => [] as Awaited<ReturnType<Adapter["catalog"]>>);
     const ids = list.filter((m) => m.tools).map((m) => m.id), picks = a.suggest(list);
+    if (list.length) suggestedPicks.set(id, { ...picks });
     const saved = o.gw.provider().picks[id];
     for (const r of ROLES) if (saved?.[r]?.model && (!ids.length || ids.includes(saved[r].model))) picks[r] = saved[r];
     return picks;
@@ -127,6 +128,12 @@ export function createModelStep(o: {
       return { ready: ready(), model_state: p?.kind === "quota" || p?.kind === "auth" ? p.kind : "ready" };
     },
     billing: (id: string) => adapter(id)?.billing,
+    /** The provider's suggested picks from its last catalog read (Settings tags them); none read yet: one starts, for the next view. */
+    suggested(id: string): Picks | undefined {
+      const have = suggestedPicks.get(id), a = adapter(id);
+      if (!have && a) void a.catalog().then((l) => { if (l.length) suggestedPicks.set(id, a.suggest(l)); }, () => {});
+      return have;
+    },
     dayCap: () => o.dayCap?.(),
     /**
      * The owner's click on a provider: its way in. A device sign-in is kept for `session` (the page that began it polls it), and
@@ -201,7 +208,9 @@ export function createModelStep(o: {
       const id = o.gw.provider().provider, a = adapter(id), x = signin(id);
       if (!a) return fail("The active provider isn't installed.");
       const label = x?.label ?? id;
-      const list = await models(a);
+      const catalog = await a.catalog().catch(() => [] as Awaited<ReturnType<Adapter["catalog"]>>);
+      if (catalog.length) suggestedPicks.set(id, a.suggest(catalog));
+      const list = catalog.filter((m) => m.tools).map((m) => m.id);
       // A switch that started (or finished) while the list was read owns the provider state now.
       const again = o.switch?.status().state;
       if (again === "validating" || again === "draining" || o.gw.provider().provider !== id) return fail("A provider switch is running: change the models once it is done.");

@@ -716,7 +716,7 @@ const recipeSwaps = (to: string) => swapsFor(modulesFile().code_review, to);
 // providers a switch could go to; the switch itself is the model step's page (/setup/model?switch=1).
 const modelProvider = () => {
   const s = gw.provider(), sw = providerSwitch.status();
-  return { provider: s.provider, label: model.signin(s.provider)?.label ?? s.provider, account: s.account ?? null, picks: s.picks[s.provider] ?? null, state: sw.state === "draining" ? "switching" : model.status().model_state, switch: sw, others: model.signins(true).filter((x) => x.id !== s.provider).map((x) => ({ id: x.id, label: x.label })) };
+  return { provider: s.provider, label: model.signin(s.provider)?.label ?? s.provider, account: s.account ?? null, picks: s.picks[s.provider] ?? null, suggested: model.suggested(s.provider), state: sw.state === "draining" ? "switching" : model.status().model_state, switch: sw, others: model.signins(true).filter((x) => x.id !== s.provider).map((x) => ({ id: x.id, label: x.label })) };
 };
 const model = createModelStep({
   switch: providerSwitch, swaps: recipeSwaps,

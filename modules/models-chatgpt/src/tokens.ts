@@ -1,53 +1,78 @@
-// The ChatGPT sign-in's token set in the vault (`chatgpt_tokens`, one JSON file) and its one refresher. Only the kernel's
-// gateway reads or refreshes it. Refresh tokens rotate (a second refresh with the old one revokes the login), so a refresh
-// runs under one lock: in this process (a promise) and across processes (an exclusive lock file beside the vault). The
+// The ChatGPT login's token set in the vault (`chatgpt_tokens`, one JSON file) and its one refresher. The login is Codex CLI's
+// public OAuth client, as Hermes Agent and OpenClaw sign in (docs/design/chatgpt-codex-backend.md). Only the kernel's gateway
+// reads or refreshes it. Refresh tokens rotate and are single-use (a second refresh with the old one revokes the login), so a
+// refresh runs under one lock: in this process (a promise) and across processes (an exclusive lock file beside the vault). The
 // rotated set is written in place (the vault writer truncates the file; a rename would leave a bind mount on the old one).
 import { closeSync, openSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export const TOKENS = "chatgpt_tokens";
-export const HOST_ID = "chatgpt_host_id";
-export const AUTH = "https://auth.openai.com";
-export const TOKEN_URL = `${AUTH}/api/accounts/oauth/token`;
-export const RESOURCE = "https://api.openai.com/v1";
-export const DIRECT = "chatgpt.tokens.use.direct";
+export const ISSUER = "https://auth.openai.com";
+/** Codex CLI's public OAuth client (codex-rs login; Hermes auth_constants.CODEX_OAUTH_CLIENT_ID). */
+export const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
+export const TOKEN_URL = `${ISSUER}/oauth/token`;
+export const API = "https://chatgpt.com/backend-api/codex";
 
 export type TokenSet = {
   client_id: string;
-  ext_agent_host_id: string;
   access_token: string;
   refresh_token: string;
   id_token: string;
   expires_at: number; // ms
-  scopes: string[];
-  sub: string;
+  /** The ChatGPT account (workspace) the calls go to: the token's chatgpt_account_id. */
+  account_id: string;
   email?: string;
   plan?: string;
   saved_at: string;
-  /** The login is unusable (revoked, or its refresh token expired): sign in again. The client id stays for that. */
+  /** The login is unusable (revoked, or its refresh token expired): sign in again. */
   revoked?: boolean;
 };
 
 export type Store = { secret(n: string): string; saveSecret(n: string, v: string): void; env(n: string, fallback: string): string; log(m: string, f?: Record<string, unknown>): void; now(): number };
-export type Opts = { fetch?: typeof fetch; tokenUrl?: string; apiBase?: string };
+export type Opts = { fetch?: typeof fetch; issuer?: string; apiBase?: string };
 
 export const read = (s: Pick<Store, "secret">): TokenSet | undefined => {
   try { const j = JSON.parse(s.secret(TOKENS)) as TokenSet; return j && typeof j.client_id === "string" ? j : undefined; } catch { return undefined; }
 };
 export const write = (s: Pick<Store, "saveSecret">, t: TokenSet) => s.saveSecret(TOKENS, JSON.stringify(t));
-export const usable = (t: TokenSet | undefined): t is TokenSet => Boolean(t && !t.revoked && t.refresh_token && t.scopes.includes(DIRECT));
+/** A login of this client that hasn't ended. A login from the old "Sign in with ChatGPT" client is not: sign in again. */
+export const usable = (t: TokenSet | undefined): t is TokenSet => Boolean(t && !t.revoked && t.refresh_token && t.client_id === CLIENT_ID && t.account_id);
 
 /** The JWT's payload, unverified (it came straight from the token endpoint over TLS). */
 export function claims(jwt: string): Record<string, unknown> {
   try { return JSON.parse(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<string, unknown>; } catch { return {}; }
 }
-/** The ChatGPT plan type the ID token carries, when it does. */
-export const planOf = (idToken: string): string | undefined => {
-  const a = claims(idToken)["https://api.openai.com/auth"] as { chatgpt_plan_type?: unknown } | undefined;
-  return typeof a?.chatgpt_plan_type === "string" ? a.chatgpt_plan_type.toLowerCase() : undefined;
-};
+const auth = (jwt: string) => (claims(jwt)["https://api.openai.com/auth"] ?? {}) as { chatgpt_account_id?: unknown; chatgpt_plan_type?: unknown; chatgpt_data_residency?: unknown; chatgpt_compute_residency?: unknown };
+/** The workspace headers the Codex backend derives from the access token (Hermes codex_headers.codex_account_headers). */
+export function accountHeaders(access: string): Record<string, string> {
+  const a = auth(access), h: Record<string, string> = {};
+  if (typeof a.chatgpt_account_id === "string" && a.chatgpt_account_id) h["ChatGPT-Account-ID"] = a.chatgpt_account_id;
+  // A residency-enforced workspace answers 401 "Workspace is not authorized in this region" without it.
+  const r = a.chatgpt_data_residency ?? a.chatgpt_compute_residency;
+  if (typeof r === "string" && r.trim()) h["x-openai-internal-codex-residency"] = r.trim();
+  return h;
+}
 
-const TERMINAL = new Set(["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"]);
+/** A token endpoint's answer → the token set (`prior`: the refresh's, whose refresh and id tokens stay when none came back). */
+export function tokenSet(j: Record<string, unknown>, now: number, prior?: TokenSet): TokenSet | undefined {
+  if (typeof j.access_token !== "string" || !j.access_token) return undefined;
+  const refresh = typeof j.refresh_token === "string" && j.refresh_token ? j.refresh_token : prior?.refresh_token;
+  const id = typeof j.id_token === "string" && j.id_token ? j.id_token : prior?.id_token ?? "";
+  if (!refresh) return undefined;
+  const a = auth(j.access_token), ia = auth(id), exp = Number(claims(j.access_token).exp);
+  const account = String(a.chatgpt_account_id ?? ia.chatgpt_account_id ?? prior?.account_id ?? "");
+  if (!account) return undefined;
+  const email = claims(id).email, plan = ia.chatgpt_plan_type ?? a.chatgpt_plan_type;
+  return {
+    client_id: CLIENT_ID, access_token: j.access_token, refresh_token: refresh, id_token: id,
+    expires_at: Number.isFinite(exp) && exp > 0 ? exp * 1000 : now + (Number(j.expires_in) || 3600) * 1000,
+    account_id: account, ...(typeof email === "string" ? { email } : prior?.email ? { email: prior.email } : {}),
+    ...(typeof plan === "string" ? { plan: plan.toLowerCase() } : prior?.plan ? { plan: prior.plan } : {}),
+    saved_at: new Date(now).toISOString(),
+  };
+}
+
+const TERMINAL = new Set(["invalid_grant", "invalid_token", "invalid_request", "refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated"]);
 export class RefreshError extends Error {
   terminal: boolean;
   constructor(terminal: boolean, message: string) { super(message); this.terminal = terminal; }
@@ -73,34 +98,30 @@ export function refresh(s: Store, o: Opts, stale: string): Promise<TokenSet> {
         }
       }
       const t = read(s);
-      if (!t || t.revoked) throw new RefreshError(true, "not signed in");
+      if (!usable(t)) throw new RefreshError(true, "not signed in");
       if (t.access_token !== stale) return t; // replaced while this waited
-      const r = await (o.fetch ?? fetch)(o.tokenUrl ?? TOKEN_URL, {
-        method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ grant_type: "refresh_token", client_id: t.client_id, refresh_token: t.refresh_token, resource: RESOURCE }),
+      // Hermes refresh_codex_oauth_pure: form grant, the client id, no resource.
+      const r = await (o.fetch ?? fetch)(o.issuer ? `${o.issuer}/oauth/token` : TOKEN_URL, {
+        method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: CLIENT_ID }),
         signal: AbortSignal.timeout(30_000),
       }).catch((e: Error) => { throw new RefreshError(false, `OpenAI unreachable (${e.message})`); });
       const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
       // A sign-in completed while this ran replaced the login: its tokens stand, this answer (for the old one) is dropped.
       if (read(s)?.access_token !== t.access_token) return read(s) ?? t;
-      if (!r.ok || typeof j.access_token !== "string") {
-        const code = String(typeof j.error === "object" && j.error ? (j.error as { code?: unknown }).code : j.error ?? "");
-        if (TERMINAL.has(code) || r.status === 401) {
+      // A 429 is the token endpoint's rate limit: the refresh token is still good, try later.
+      if (r.status === 429) throw new RefreshError(false, "OpenAI is rate-limiting token refreshes");
+      const next = r.ok ? tokenSet(j, s.now(), t) : undefined;
+      if (!next) {
+        const e = j.error as unknown;
+        const code = String(typeof e === "object" && e ? ((e as { code?: unknown; type?: unknown }).code ?? (e as { type?: unknown }).type) : e ?? "");
+        if (TERMINAL.has(code) || r.status === 401 || r.status === 403) {
           write(s, { ...t, revoked: true, access_token: "", refresh_token: "" });
-          s.log("chatgpt login ended", { code });
+          s.log("chatgpt login ended", { code: code || r.status });
           throw new RefreshError(true, `the ChatGPT login ended (${code || r.status})`);
         }
         throw new RefreshError(false, `the token refresh answered ${r.status}`);
       }
-      const next: TokenSet = {
-        ...t,
-        access_token: j.access_token,
-        refresh_token: typeof j.refresh_token === "string" && j.refresh_token ? j.refresh_token : t.refresh_token,
-        id_token: typeof j.id_token === "string" && j.id_token ? j.id_token : t.id_token,
-        expires_at: s.now() + (Number(j.expires_in) || 3600) * 1000,
-        ...(typeof j.scope === "string" && j.scope ? { scopes: j.scope.split(/[\s+]+/).filter(Boolean) } : {}),
-        saved_at: new Date(s.now()).toISOString(),
-      };
       write(s, next); // before the lock goes: the next caller reads the rotated token
       return next;
     } finally {
