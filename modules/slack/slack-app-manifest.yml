@@ -9,9 +9,11 @@
 #
 # The scopes are the live app's audit (2026-11-19): what the code calls, nothing else.
 #   - basic, user token: Slack's MCP server reads for the person (search, history, names) plus the optional MCP reads
-#     (emoji, files, canvases, lists, profiles, user groups, reactions), and slack-live's src_slack gap sync through slack-mcp
-#     (users.list, users.conversations, conversations.history, .replies, .info). Acting as the person (chat:write, reactions:write, ...)
-#     is opt-in: add those User Token Scopes by hand only when you want it (the module page says how).
+#     (emoji, files, canvases, lists, profiles, user groups, reactions), slack-live's src_slack gap sync through slack-mcp
+#     (users.list, users.conversations, conversations.history, .replies, .info), and chat:write, which Slack requires before it
+#     lists the draft tool (slack_send_message_draft) to a user token. Declaring it is not granting it: Connect pre-selects the
+#     reads only, and the owner ticks chat:write there to save drafts as them (the module page says how). The other writes
+#     (reactions:write, ...) stay undeclared and are added by hand only when wanted.
 #   - advanced, bot: DMs and posts (chat:write, chat:write.public), a reply under an agent's name (chat:write.customize: the
 #     instance bot answers people as the agent they named) and the sender's name on it (users:read, which also lets a dedicated
 #     agent app's two tokens be checked as one app), emoji acknowledgements (reactions:write), mentions and the
@@ -20,8 +22,8 @@
 #     slack_channel_context), and the channel membership events channel binding uses (channels:read, groups:read: Slack
 #     requires them for member_joined_channel and channel_left; mpim:read too, which Slack marks required by the event
 #     subscriptions).
-#   - advanced, user token: summoning's reply and 👀 as the owner (chat:write, reactions:write; slack-live src/summon.ts). An
-#     app connected before needs Connect again to hold them.
+#   - advanced, user token: summoning's reply and 👀 as the owner (chat:write, also in basic above; reactions:write; slack-live
+#     src/summon.ts). An app connected before needs Connect again to hold them.
 #   - advanced, events: the bot's mentions, DMs and channel membership; the person's own messages, live, for src_slack and triage, and their reactions (reaction_added, reaction_removed: the task emoji, for triage).
 # Sign-in is PKCE with the board's loopback redirect (http://localhost:3121/slack/callback, the board's sign-in address:
 # Slack accepts a localhost redirect when PKCE is on). The code exchanges with the client id and the code_verifier alone, so
@@ -63,6 +65,7 @@ oauth_config:
       - canvases:read
       - lists:read
       - reactions:read
+      - chat:write
 
 settings:
   org_deploy_enabled: false
@@ -86,9 +89,9 @@ advanced:
       messages_tab_read_only_enabled: false
   oauth_config:
     scopes:
-      # Summoning acts as the owner: the reply (chat:write) and the 👀 acknowledgement (reactions:write), through slack-mcp's relay.
+      # Summoning acts as the owner: the reply (chat:write, declared in basic above) and the 👀 acknowledgement
+      # (reactions:write), through slack-mcp's relay.
       user:
-        - chat:write
         - reactions:write
       bot:
         - chat:write

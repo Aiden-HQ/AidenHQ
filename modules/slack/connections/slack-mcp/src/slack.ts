@@ -86,23 +86,5 @@ export function upstreamArgs(name: string, args: Record<string, unknown>): Recor
   return same ? args : next;
 }
 
-/**
- * The user scope that makes Slack's MCP server list each write or destructive tool (probed 2026-11-18). Slack only serves a tool
- * its token's scopes cover, so a tool this connection declares and the kernel grants can be absent upstream: that is the owner's
- * scope to add, not a tool Slack lacks (src/workspaces.ts answers it as a `scope` need).
- */
-export const TOOL_SCOPES: Record<string, string> = {
-  slack_send_message: "chat:write",
-  slack_schedule_message: "chat:write",
-  slack_send_message_draft: "chat:write",
-  slack_add_reaction: "reactions:write",
-  slack_create_canvas: "canvases:write",
-  slack_update_canvas: "canvases:write",
-  slack_create_list: "lists:write",
-  slack_update_list: "lists:write",
-  slack_add_list_record: "lists:write",
-  slack_update_list_record: "lists:write",
-  slack_create_conversation: "channels:write",
-  slack_get_file_upload_url: "files:write",
-  slack_complete_file_upload: "files:write",
-};
+/** The scope each write or destructive tool needs (src/scopes.ts, kept import-free for the manifest test). */
+export { TOOL_SCOPES } from "./scopes.js";
