@@ -1,7 +1,5 @@
 name: core
 description: Core
-roles:
-  declares: [ { id: fleet-admin, description: declared here, so another module may not grant it } ]
 settings:
   # The owner's timezone.
   timezone: { title: Timezone, required: true }
@@ -16,3 +14,6 @@ agents:
   boss: { connections: { tasks: [t] } }
 routines:
   daily: { title: Daily, agent: boss, description: "Today is {{date}}", schedules: [ { schedule: "0 9 * * *", timezone: "${settings.timezone}", label: m } ] }
+services:
+  run:
+    tasks-mcp: { image: "example.com/acme/x:1@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }

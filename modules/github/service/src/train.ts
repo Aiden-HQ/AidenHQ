@@ -215,7 +215,7 @@ export function createReleaseTrain(o: TrainOptions) {
         const source = `release:instance:${to}`;
         // Idempotent per source: a restart adopts the task an earlier process filed for this commit instead of opening a second.
         const task = await o.kernel("POST", "/v1/tasks", {
-          title: "Pin bump: this instance's product", role: "platform-engineer", source, quiet: true,
+          title: "Pin bump: this instance's product", role: "kernel.platform-engineer", source, quiet: true,
           description: trainDescription({ what: `Moves this instance's product pin (\`product:\` in ${o.instanceRepo}'s instance.yaml) to the newest green commit of ${o.productRepo}'s main, as one apply.`, carries, windowMinutes: o.windowMinutes, marker: source }),
         });
         s.filing = { to, base: compiled.base, task: task.id, identifier: task.identifier };

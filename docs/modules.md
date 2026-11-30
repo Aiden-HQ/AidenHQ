@@ -5,7 +5,11 @@ service calls and the rules the kernel applies to each; the wider `module.yaml` 
 [configuration.md](configuration.md#modules), and the kernel's own routes are listed in `kernel/src/backplane.ts`.
 
 Every call carries the module's own token. A route that names a role is refused with 403 unless the module's
-`module.yaml` `roles.requests` lists it; the compiler writes that list into the grants table.
+`module.yaml` `roles.requests` lists it; the compiler writes that list into the grants table. The kernel's roles are the
+closed map `KERNEL_ROLES` (`kernel/src/kinds.ts`): each is held by a module's token (`holder: module`, e.g. `kernel.tasks`)
+or by the module's agents that list it under `roles:` (`holder: agent`, e.g. `kernel.fleet-admin`); a `product` one only the
+pinned product's modules may request ([configuration.md](configuration.md#control-plane-capabilities)). A task's `role:`
+target names an agent-held role, such as `kernel.platform-engineer`.
 
 ### A refusal's shape
 
@@ -58,7 +62,7 @@ codehost:
 Grant: `kernel.tasks`.
 
 ```json
-{ "title": "...", "description": "...", "role": "platform-engineer", "source": "dependabot:acme/app/7", "parent": "<task id>" }
+{ "title": "...", "description": "...", "role": "kernel.platform-engineer", "source": "dependabot:acme/app/7", "parent": "<task id>" }
 ```
 
 Send `role` (an agent holding it is assigned) or `agent` (an agent by Paperclip id), never both. The kernel appends

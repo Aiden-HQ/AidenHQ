@@ -59,7 +59,7 @@ const toSteward = async (text: string, key = hashOf(text), at = new Date()) => {
   await kernel.call("POST", "/v1/tasks", {
     title: `Fleet Ops: check: ${text.split(/\.\s/)[0]!.slice(0, 100)}`,
     description: `${text}\n\nFollow your fleet-check skill: own it until it is resolved live and its cause is fixed at the source. Close this task with one line.`,
-    role: "fleet-audit",
+    role: "kernel.fleet-audit",
     source: `fleet-notice:${key.replace(/[^\w.:/@#-]/g, "-").slice(0, 120)}:${ownerDay(at.getTime(), ownerZone())}`,
   });
 };
@@ -69,7 +69,7 @@ const toSteward = async (text: string, key = hashOf(text), at = new Date()) => {
 async function fileCheck(body: { incidents: { key: string; critical?: boolean }[]; recovered: { key: string }[] }, at = new Date()): Promise<boolean> {
   const critical = body.incidents.filter((i) => i.critical).length;
   const description = `The fleet detector tripped or recovered: ${body.incidents.length} new incident${body.incidents.length === 1 ? "" : "s"}${critical ? ` (${critical} critical)` : ""} and ${body.recovered.length} recovered. Follow your fleet-check skill: \`fleet_detector\` lists what is open and what recovered. Close this task with one line.`;
-  await kernel.call("POST", "/v1/tasks", { title: "Fleet Ops: check", description, role: "fleet-audit", source: `${body.incidents.length ? "fleet-incident" : "fleet-check"}:${at.toISOString()}` });
+  await kernel.call("POST", "/v1/tasks", { title: "Fleet Ops: check", description, role: "kernel.fleet-audit", source: `${body.incidents.length ? "fleet-incident" : "fleet-check"}:${at.toISOString()}` });
   return true;
 }
 

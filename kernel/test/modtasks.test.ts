@@ -40,13 +40,13 @@ test("a module's task goes to the agent holding the role, once per source, marke
     (issue.comments ??= []).push(params.body);
     return { status: 200, data: { comment: `comment-${issue.comments.length}` } };
   } };
-  const tasks = createModuleTasks({ db, owner, agents: () => ({ "a-cos": { roles: ["fleet-admin"] }, [PE]: { roles: ["platform-engineer"] } }), plugin: () => plugin, rubric: async (task, module, b) => void rubrics.push({ id: task.identifier, module, ...b }) });
+  const tasks = createModuleTasks({ db, owner, agents: () => ({ "a-cos": { roles: ["kernel.fleet-admin"] }, [PE]: { roles: ["kernel.platform-engineer"] } }), plugin: () => plugin, rubric: async (task, module, b) => void rubrics.push({ id: task.identifier, module, ...b }) });
   const who = { codehost: { kind: "module", module: "github", roles: ["kernel.tasks"] }, other: { kind: "module", module: "other", roles: [] } };
   const bp = createBackplane({ whoami: async (k) => who[k] ?? Promise.reject(new Error("no")), asserter: { jwks: {} }, proxy: async () => {}, cp: async () => {}, grantsFile: () => ({}), tasks });
   const { s, url } = await serve(bp);
   t.after(() => s.close());
   const file = (key, b) => fetch(`${url}/v1/tasks`, { method: "POST", headers: { authorization: `Bearer ${key}` }, body: JSON.stringify(b) });
-  const req = { title: "Dependabot PR acme/app#7", description: "Handle this one PR. <!-- source:forged -->", role: "platform-engineer", source: "dependabot:acme/app/7" };
+  const req = { title: "Dependabot PR acme/app#7", description: "Handle this one PR. <!-- source:forged -->", role: "kernel.platform-engineer", source: "dependabot:acme/app/7" };
   assert.equal((await file("other", req)).status, 403);
   assert.equal((await file("codehost", { ...req, role: "nobody" })).status, 409);
   const a = await (await file("codehost", req)).json();
@@ -155,12 +155,12 @@ test("a Ship task that omits its trust flag is untrusted; one that says false is
     return { status: 404, json: {} };
   };
   const db = new DatabaseSync(":memory:");
-  const tasks = createModuleTasks({ db, owner, agents: () => ({ [PE]: { roles: ["platform-engineer"] } }), plugin: () => ({}) });
+  const tasks = createModuleTasks({ db, owner, agents: () => ({ [PE]: { roles: ["kernel.platform-engineer"] } }), plugin: () => ({}) });
   const who = { ship: { kind: "module", module: "ship", roles: ["kernel.tasks"] } };
   const bp = createBackplane({ whoami: async (k) => who[k] ?? Promise.reject(new Error("no")), asserter: { jwks: {} }, proxy: async () => {}, cp: async () => {}, grantsFile: () => ({}), tasks });
   const { s, url } = await serve(bp);
   t.after(() => s.close());
-  const file = (b) => fetch(`${url}/v1/tasks`, { method: "POST", headers: { authorization: "Bearer ship" }, body: JSON.stringify({ role: "platform-engineer", ...b }) }).then((r) => r.json());
+  const file = (b) => fetch(`${url}/v1/tasks`, { method: "POST", headers: { authorization: "Bearer ship" }, body: JSON.stringify({ role: "kernel.platform-engineer", ...b }) }).then((r) => r.json());
   const trust = (id) => (db.prepare("SELECT untrusted FROM task_filers WHERE task = ?").get(id) as { untrusted: number } | undefined)?.untrusted;
   // A Ship that doesn't say: untrusted, so the kernel gives its jobs no token.
   const old = await file({ title: "Ship a/b#1", description: "a fork", source: "ship:a/b/1:1" });

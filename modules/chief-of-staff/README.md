@@ -14,7 +14,7 @@ connected (each is an optional grant).
 
 ## What agents get
 
-- Aiden reads Google Calendar, Glean, HubSpot and more when connected, plus the task tools. The roles `fleet-admin` and
+- Aiden reads Google Calendar, Glean, HubSpot and more when connected, plus the task tools. The roles `kernel.fleet-admin` and
   `product-issues` are his.
 - Event wake-ups: the kernel's wake inbox (`kernel/src/wakes.ts`) wakes a heartbeat agent on its open task when what it
   waits on changes: a new comment, a kernel notice that a write, approval card or delegated sub-task finished, or a

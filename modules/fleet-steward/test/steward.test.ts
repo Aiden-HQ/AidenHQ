@@ -192,15 +192,15 @@ test("an alert's label text is fenced in its incident, its closing marker neutra
 test("the connection's tools check the caller's signed roles", async () => {
   const mcp = createMcp(fleetTools({ flow: async () => ({}), detector: () => ({ open: [] }), due: async () => ({ due: [] }), evidence: async () => ({}), generations: async () => ({ pin: "abc" }), followups: async () => ({ followups: [] }), snooze: (t, d) => ({ task: t, days: d }), routing: async (op, _a, assertion) => ({ op, assertion }) }));
   const call = (name, roles) => mcp({ id: 1, method: "tools/call", params: { name, arguments: {} } }, async () => ({ agent: "a", key: "k", name: "k", roles, tool: name, call: "c", kind: "run", assertion: "jwt" }));
-  assert.match((await call("coach_due", ["fleet-read"])).result.content[0].text, /Refused: coach_due is for an agent with the fleet-audit role/);
-  assert.deepEqual(JSON.parse((await call("coach_due", ["fleet-audit"])).result.content[0].text), { due: [] });
-  assert.deepEqual(JSON.parse((await call("fleet_detector", ["fleet-read"])).result.content[0].text), { open: [] });
+  assert.match((await call("coach_due", ["kernel.fleet-read"])).result.content[0].text, /Refused: coach_due is for an agent with the kernel.fleet-audit role/);
+  assert.deepEqual(JSON.parse((await call("coach_due", ["kernel.fleet-audit"])).result.content[0].text), { due: [] });
+  assert.deepEqual(JSON.parse((await call("fleet_detector", ["kernel.fleet-read"])).result.content[0].text), { open: [] });
   assert.equal(JSON.parse((await call("fleet_generation_status", [])).result.content[0].text).pin, "abc");
   assert.deepEqual(JSON.parse((await call("fleet_stale_followups", [])).result.content[0].text), { followups: [] });
-  assert.match((await call("fleet_followup_snooze", ["fleet-read"])).result.content[0].text, /Refused/);
+  assert.match((await call("fleet_followup_snooze", ["kernel.fleet-read"])).result.content[0].text, /Refused/);
   // The routing tools go to the kernel with the caller's own assertion, for routing-tuner only.
-  assert.match((await call("routing_tune", ["fleet-audit"])).result.content[0].text, /Refused: routing_tune is for an agent with the routing-tuner role/);
-  assert.deepEqual(JSON.parse((await call("routing_judge", ["routing-tuner"])).result.content[0].text), { op: "judge", assertion: "jwt" });
+  assert.match((await call("routing_tune", ["kernel.fleet-audit"])).result.content[0].text, /Refused: routing_tune is for an agent with the kernel.routing-tuner role/);
+  assert.deepEqual(JSON.parse((await call("routing_judge", ["kernel.routing-tuner"])).result.content[0].text), { op: "judge", assertion: "jwt" });
   const forged = await mcp({ id: 2, method: "tools/call", params: { name: "fleet_detector" } }, async () => { throw new Error("no caller assertion"); });
   assert.match(forged.result.content[0].text, /Refused: no caller assertion/);
 });
@@ -314,7 +314,7 @@ test("gate activity counts only the holder's or a fleet-audit agent's comment, n
   // The task t1 is held by "eng"; the Steward is the fleet-audit agent "audit"; "reviewer" just left a note.
   // The kernel's row holds the holder by its key ("eng"); Paperclip names comment authors by agent ID ("a-eng").
   const kernel = {
-    call: async (m, p) => (p.startsWith("/v1/tasks/state") ? { tasks: [{ task: "t1", identifier: "WOR-1", since: ago(5), reason: "module_wait", holder: "eng", attention: [], idle_wakes: 0, origin: null }] } : { agents: { "a-eng": { key: "eng" }, "a-audit": { roles: ["fleet-audit"] }, "a-reviewer": {} } }),
+    call: async (m, p) => (p.startsWith("/v1/tasks/state") ? { tasks: [{ task: "t1", identifier: "WOR-1", since: ago(5), reason: "module_wait", holder: "eng", attention: [], idle_wakes: 0, origin: null }] } : { agents: { "a-eng": { key: "eng" }, "a-audit": { roles: ["kernel.fleet-audit"] }, "a-reviewer": {} } }),
     read: async () => [
       { authorType: "agent", authorAgentId: "a-reviewer", body: "looks odd", createdAt: minsAgo(1) },
       { authorType: "agent", authorAgentId: "a-eng", body: "on it", createdAt: minsAgo(6) },
@@ -373,7 +373,7 @@ test("a run that started and ended between two ticks is activity the comment and
       ? { tasks: [{ task: "t1", identifier: "WOR-1", since: ago(5), reason: "module_wait", holder: "eng", attention: [], idle_wakes: 0, origin: null }] }
       : p.startsWith("/v1/work")
         ? { jobs: [{ id: "j1", agent: "a-eng", task: "t1", state: "done", started_at: minsAgo(40), ended_at: minsAgo(20) }] }
-        : { agents: { "a-eng": { key: "eng" }, "a-audit": { roles: ["fleet-audit"] } } },
+        : { agents: { "a-eng": { key: "eng" }, "a-audit": { roles: ["kernel.fleet-audit"] } } },
     read: async () => [],
   };
   assert.equal(await gateActivity({ kernel, now: () => NOW })("t1"), minsAgo(20), "the job's end, newer than its start and no comment");

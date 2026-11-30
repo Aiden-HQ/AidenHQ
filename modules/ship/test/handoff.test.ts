@@ -95,7 +95,7 @@ test("a fork waits for a member: then it is adopted and code review is asked onc
   await intake(down.deps, p);
   await intake(down.deps, p);
   assert.equal(down.of("ask").length, 1);
-  assert.deepEqual(w.of("POST /v1/tasks").map((c) => [(c.body as any).source, (c.body as any).role, (c.body as any).quiet]), [["ship:a/b/7:1:records", "platform-engineer", true]]);
+  assert.deepEqual(w.of("POST /v1/tasks").map((c) => [(c.body as any).source, (c.body as any).role, (c.body as any).quiet]), [["ship:a/b/7:1:records", "kernel.platform-engineer", true]]);
 });
 
 test("a hand-back is sticky with the label still on; re-adding it starts generation 2", async () => {

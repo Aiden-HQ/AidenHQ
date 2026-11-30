@@ -1,5 +1,5 @@
 // Test-user sessions (docs/design/access.md, Test-user sign-in): one non-owner account the kernel signs in for the open task of
-// an agent holding role app-tester, at exactly the apps the owner names in settings.edge.test_user, for at most 60 minutes, in
+// an agent holding role kernel.app-tester, at exactly the apps the owner names in settings.edge.test_user, for at most 60 minutes, in
 // one live-app mode the gate's test listener enforces on every request: `read` (GET/HEAD only) unless the caller is
 // app_page_canary's own submission (`test-write`). Nothing else is minted: a body never asks for a mode above `read`.
 //
@@ -20,7 +20,7 @@ export const TEST_SESSION_MAX_MINUTES = 60;
 /** How long a handoff code lives: single use, bound to its host and state. */
 export const TEST_HANDOFF_TTL_MS = 60_000;
 /** The role an agent must hold to sign in as the test user (its grants row, frozen in its job): never a setting. */
-export const TEST_SESSION_ROLE = "app-tester";
+export const TEST_SESSION_ROLE = "kernel.app-tester";
 /**
  * What a session may do at the test listener. `read`: GET and HEAD only, no WebSocket, no notify. `test-write`: the test
  * account changes its own data, except DELETE and the destructive paths below. There is no `any`: an AidenHQ app's session
@@ -137,7 +137,7 @@ export function createTestSessions(d: TestSessionsDeps) {
     isTestToken: (token: string | undefined) => Boolean(token && d.db.prepare("SELECT 1 FROM test_session WHERE token_hash = ?").get(sha(String(token).split(".")[0] ?? ""))),
 
     /**
-     * Mint: the open task of an agent holding role app-tester, for an app the owner named → a session of `minutes` (default
+     * Mint: the open task of an agent holding role kernel.app-tester, for an app the owner named → a session of `minutes` (default
      * 15, at most 60) in `mode` (default `read`) and a one-time, 60-second, host-and-state-bound handoff code. Everything the
      * request says is checked against the kernel's records. `agentKey` is the grants key (the audit's); `roles` are the job's
      * frozen roles; `agentId` is the control plane's agent id, which is what a task's assignee names. The caller (backplane.ts)

@@ -20,12 +20,12 @@ import type { EngineByProfile } from "./gateway/providers.ts";
 export const PROFILES = ["crew", "engineer", "check", "session"] as const;
 export type Profile = (typeof PROFILES)[number];
 /** The role the code host reads as the product line (requester.platform), and the roles whose filed tasks may carry it (the Architect, the Fleet Steward). */
-const PLATFORM = "platform-engineer";
-const PLATFORM_FILERS = ["architect", "fleet-audit"];
+const PLATFORM = "kernel.platform-engineer";
+const PLATFORM_FILERS = ["kernel.architect", "kernel.fleet-audit"];
 /** The computer image a profile's jobs run in when the agent names none (`image:` wins). */
 const IMAGE: Record<Profile, string> = { crew: "agent-base", engineer: "engineer", check: "engineer", session: "session" };
 /** The role that makes a session job's writes run at once (tier.ts `session`): it holds only on a profile-`session` authority. */
-export const SESSION_ROLE = "session";
+export const SESSION_ROLE = "kernel.session";
 /** Live agent jobs that take a computer from the pool (settings.computers_max): a session idles in the one standing box, bounded by its agent's max_parallel instead. */
 export const agentJobsLive = (db: DatabaseSync) => (db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state IN ('admitted', 'running') AND profile IS NOT 'session'").get() as { n: number }).n;
 
@@ -166,7 +166,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
   };
 
   /**
-   * Platform authority comes only from a known filer, never from a missing one: a job holds the platform-engineer role on a
+   * Platform authority comes only from a known filer, never from a missing one: a job holds the kernel.platform-engineer role on a
    * task the owner filed (on the board or with his own message: cp.ts, channels.ts), one the Architect or the Fleet Steward filed (the control plane's creator: the kernel's plugin creates a job's task as that job's
    * agent, and no write changes it), or a routine's run (an event routine never runs as a platform agent: compile). Anything
    * else (a Slack mention, a module's task, a task whose filer the kernel never saw) holds no platform authority.

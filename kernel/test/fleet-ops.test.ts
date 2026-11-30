@@ -8,7 +8,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const STEWARD = { agent: "a-steward", key: "fleet-steward", name: "Fleet Steward", roles: ["fleet-settle"], kind: "run" };
+const STEWARD = { agent: "a-steward", key: "fleet-steward", name: "Fleet Steward", roles: ["kernel.fleet-settle"], kind: "run" };
 const OTHER = { agent: "a-eng", key: "engineer", name: "Engineer", roles: [], kind: "run" };
 
 function world(db = new DatabaseSync(":memory:")) {
@@ -33,7 +33,7 @@ function world(db = new DatabaseSync(":memory:")) {
   const launched = [], recreated = [], stopped = [], live = new Set(["j1"]), busy = { v: false };
   const gens = [{ n: 7, product: "c".repeat(40), health: "failed" }, { n: 6, product: "b".repeat(40), health: "good" }, { n: 5, product: "a".repeat(40), health: "good" }];
   const ops = createFleetOps({
-    db, owner, roles: (id) => (id === "a-cos" ? ["fleet-admin"] : []),
+    db, owner, roles: (id) => (id === "a-cos" ? ["kernel.fleet-admin"] : []),
     services: () => ["apps-mcp", "board"],
     running: (task) => (task === "WOR-1" ? [...live] : []),
     stop: (job) => (stopped.push(job), live.delete(job), [{ id: job, agent: "a-eng", task: "WOR-1" }]),
@@ -132,16 +132,16 @@ test("through the write lifecycle: the tool files kernel.fleet_op for the AI rev
   });
   const who = (roles, tools) => ({ kind: "run", agent: "a-steward", key: "fleet-steward", name: "Fleet Steward", roles, task: "t-check", tools });
   const args = { op: "pause_routine", target: "r1", reason: "3 failures in a row" };
-  await assert.rejects(writes.request(who(["fleet-settle"], {}), { kind: "kernel.fleet_op", args }), { status: 403 }, "no tool grant");
+  await assert.rejects(writes.request(who(["kernel.fleet-settle"], {}), { kind: "kernel.fleet_op", args }), { status: 403 }, "no tool grant");
   await assert.rejects(writes.request(who([], { fleet_steward: ["fleet_operate"] }), { kind: "kernel.fleet_op", args }), { status: 403 }, "no role");
-  const r = await writes.request(who(["fleet-settle"], { fleet_steward: ["fleet_operate"] }), { kind: "kernel.fleet_op", args });
+  const r = await writes.request(who(["kernel.fleet-settle"], { fleet_steward: ["fleet_operate"] }), { kind: "kernel.fleet_op", args });
   assert.deepEqual([r.tier, r.state, r.card.sentence], [1, "review", "Pause routine Daily brief."]);
   assert.equal(w.routines.r1.status, "active", "nothing runs before the reviewer");
   await writes.review(r.id, { verdict: { decision: "approve", reason: "fine", model: "acme/reviewer" }, request: {} });
   for (let i = 0; i < 100 && records.get(r.id).state !== "done"; i++) await new Promise((ok) => setTimeout(ok, 5));
   assert.deepEqual([records.get(r.id).state, w.routines.r1.status], ["done", "paused"]);
   // A rollback approved after its run task closed never runs: the Steward keeps its task open until the result (fleet-check).
-  const rb = await writes.request(who(["fleet-settle"], { fleet_steward: ["fleet_operate"] }), { kind: "kernel.fleet_op", args: { op: "rollback", target: "last_good", reason: "bad apply" } });
+  const rb = await writes.request(who(["kernel.fleet-settle"], { fleet_steward: ["fleet_operate"] }), { kind: "kernel.fleet_op", args: { op: "rollback", target: "last_good", reason: "bad apply" } });
   open.yes = false;
   await writes.review(rb.id, { verdict: { decision: "approve", reason: "fine", model: "acme/reviewer" }, request: {} });
   for (let i = 0; i < 200 && records.get(rb.id).state === "approved"; i++) await new Promise((ok) => setTimeout(ok, 5));

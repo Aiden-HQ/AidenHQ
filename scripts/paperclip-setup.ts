@@ -324,7 +324,7 @@ async function ensureReportingLines(agents: Record<string, Obj>) {
 }
 
 async function ensureOpsKey(agent: Obj) {
-  // ops-mcp creates tasks as the agent holding the ops-key role (agent key, standard trust); a key of another agent (the role
+  // ops-mcp creates tasks as the agent holding the kernel.ops-key role (agent key, standard trust); a key of another agent (the role
   // moved) is replaced.
   const existing = readSecret(`paperclip_ops_key${companySuffix}`);
   if (existing) {
@@ -549,12 +549,12 @@ const agents = await ensureAgents(company.id, fleetIssues);
 lap("agents");
 // Setup's log tasks are held by their agents (every open task has a holder); Fleet issues by the fleet-audit agent.
 const holders = Object.fromEntries(Object.entries(agents).map(([k, a]) => [k, a.id]));
-const auditor = Object.keys(cfg.agents ?? {}).find((k) => !cfg.agents[k].member_of && cfg.agents[k].roles?.includes("fleet-audit") && agents[k]);
+const auditor = Object.keys(cfg.agents ?? {}).find((k) => !cfg.agents[k].member_of && cfg.agents[k].roles?.includes("kernel.fleet-audit") && agents[k]);
 await holdFleetIssues({ api, identifier: fleetIssues, holder: auditor ? agents[auditor]!.id : "", step });
 await dropOldSecrets(company.id);
 await ensureReportingLines(agents);
 // The Agent Coach's review log (one task per fleet-audit agent), found again by its setup marker, never by search at run time.
-const reviewLogs = await ensureReviewLogs({ api, companyId: company.id, step, holders, keys: Object.entries<Obj>(cfg.agents ?? {}).filter(([k, x]) => !x.member_of && x.roles?.includes("fleet-audit") && agents[k]).map(([k]) => k) });
+const reviewLogs = await ensureReviewLogs({ api, companyId: company.id, step, holders, keys: Object.entries<Obj>(cfg.agents ?? {}).filter(([k, x]) => !x.member_of && x.roles?.includes("kernel.fleet-audit") && agents[k]).map(([k]) => k) });
 // The fast chat lane's conversation: one chat task per agent with a `chat:` block (kernel/src/lane.ts writes each turn there).
 const chatTasks = isWork ? await ensureChatTasks({ api, companyId: company.id, step, holders, ownerName: cfg.owner_name, agents: Object.fromEntries(Object.entries<Obj>(cfg.agents ?? {}).filter(([k, x]) => x.chat && agents[k]).map(([k, x]) => [k, x.name])) }) : {};
 writeGrants(agents, reviewLogs, chatTasks);
@@ -563,9 +563,8 @@ lap("tasks");
 // grants table (config/grants, host state that survives an apply), so a post.js change without a version bump reinstalls.
 await ensureEventsPlugin({ api, step, pluginDir: join(repo, "services/paperclip-events"), stateFile: join(configDir, "grants", "paperclip-events-installed.json") }).catch((e) => fail(e.message));
 lap("plugins");
-// ops-mcp acts in Paperclip as the agent with the ops-key role.
-const opsAgents = Object.keys(cfg.agents ?? {}).filter((k) => !cfg.agents[k].member_of && cfg.agents[k].roles?.includes("ops-key"));
-if (opsAgents.length > 1) fail(`only one agent may hold the ops-key role (${opsAgents.join(", ")})`);
+// ops-mcp acts in Paperclip as the agent with the kernel.ops-key role (compile allows at most one: scripts/modules.ts).
+const opsAgents = Object.keys(cfg.agents ?? {}).filter((k) => !cfg.agents[k].member_of && cfg.agents[k].roles?.includes("kernel.ops-key"));
 const opsAgent = opsAgents.length ? agents[opsAgents[0]!] : undefined;
 const keyChanged = opsAgent ? await ensureOpsKey(opsAgent) : false;
 if (isWork) await ensureAgentKeys({ api, agents, secretsDir, baseUrl, step });

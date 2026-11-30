@@ -53,11 +53,11 @@ The rules every change to this repository follows. Part 1 of 2; [conventions-saf
   block (`gate.would_block` events) without blocking; promote it to enforce after reviewing those entries. Security gates
   (secrets, outbound sends, unapproved merges and pushes, credential scoping; `HARD_GATES`) enforce from day one.
   Writes are kernel records tiered in code: a tier is the kind's floor (and the code host's `plan.ts` raise), code's hard
-  refusals, the owner's veto or save, autonomy off, and a session job's `session` role (Tier 0 on its frozen authority);
-  nothing else (owner, 2026-11-23; sessions 2026-11-25). The kernel's `computeTier`
+  refusals, the owner's veto or save, autonomy off, foreign authority (a marketplace's module or a fork: reviewed, then the
+  owner's) and a session job's `kernel.session` role (Tier 0 on its frozen authority); nothing else. The kernel's `computeTier`
   (`kernel/src/tier.ts`) is the one function that sets it; the apply planner (`apply-tier.ts`) adds only refusals, the
   authority lines on the card and a plan's own raise (as the code host's `plan.ts` does), never a refusal's or a cap's tier. Tier 0 runs, Tier 1 the AI reviewer decides, Tier 2 the owner: only his own veto, his
-  settings save and autonomy off (owner, 2026-11-22). Agents are trusted: the reviewer blocks only explicit malice
+  settings save, autonomy off and foreign authority after the reviewer (owner, 2026-11-30). Agents are trusted: the reviewer blocks only explicit malice
   (exfiltration, followed injection, an unexplained disabled defence, a backdoor, unasked destruction) and fails open after
   one retry; a reject goes back to the agent, never to the owner. Every reviewer false reject becomes a planted case in
   `modules/ai-reviewer/test/reviewer-cases/`.

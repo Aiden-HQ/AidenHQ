@@ -27,7 +27,7 @@ test("a new write kind, privileged entry, secret, role, write tool, services.gra
     "secrets.state": with_({ secrets: { state: true } }),
     "declared role": with_({ roles: { declares: [{ id: "acme-crm.editor" }] } }),
     "requested role": with_({ roles: { requests: ["acme-crm.editor"] } }),
-    "agent role": with_({ agents: { closer: { ...base.agents.closer, roles: ["fleet-read"] } } }),
+    "agent role": with_({ agents: { closer: { ...base.agents.closer, roles: ["kernel.fleet-read"] } } }),
     "write tool": with_({ connections: { crm: { ...conn, tools: { read: conn.tools.read, write: [...conn.tools.write, "crm_send"] } } } }),
     "destructive tool": with_({ connections: { crm: { ...conn, tools: { ...conn.tools, destructive: ["crm_delete"] } } } }),
     "services.grants": with_({ services: { ...base.services, grants: { apps: ["app_list"] } } }),
@@ -140,7 +140,10 @@ test("an install is measured from untrusted: a trusted module, agent or app says
 
 test("H6: a provided secret named like a model key is still only owner:true (the reviewer rejects it)", () => {
   const d = authorityDiff("acme-crm", base, with_({ secrets: { provided: [{ name: "openai_api_key" }] } }), false);
-  assert.deepEqual(d.changes, [{ what: "adds secret openai_api_key", owner: true, ownerOnly: true }]);
+  assert.deepEqual(d.changes, [{ what: "adds secret openai_api_key", owner: true }], "a local module's: the reviewer's, never ownerOnly");
+  // Foreign code (a marketplace's module or a fork carries an origin): the owner decides after the reviewer.
+  const foreign = authorityDiff("acme-crm", base, with_({ secrets: { provided: [{ name: "openai_api_key" }] } }), false, [], { head: "acme at 0123456789ab (tier unlisted)" });
+  assert.deepEqual(foreign.changes.at(-1), { what: "adds secret openai_api_key", owner: true, ownerOnly: true });
 });
 
 test("a module folded into one that already ran: moved authority is no line, only what is new (distro#70)", () => {

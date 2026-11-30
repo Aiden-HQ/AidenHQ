@@ -1,4 +1,4 @@
 name: roley
-description: grants a role core declares and it doesn't request
+description: grants a kernel role it doesn't request
 agents:
-  r: { roles: [fleet-admin] }
+  r: { roles: [kernel.fleet-admin] }

@@ -191,7 +191,7 @@ export function memoryOp(memory: Memory, op: string, b: Record<string, unknown>,
   const target = b.key === undefined ? job.key : String(b.key);
   if (!keys.includes(target)) throw new MemoryError(400, `no agent ${target.slice(0, 60)}`);
   const own = target === job.key;
-  if (!own && !((op === "read" || op === "rewrite") && job.librarian)) throw new MemoryError(403, "an agent reads and changes only its own memory (the librarian role reads any, and only removes lines)");
+  if (!own && !((op === "read" || op === "rewrite") && job.librarian)) throw new MemoryError(403, "an agent reads and changes only its own memory (the kernel.librarian role reads any, and only removes lines)");
   if (op === "read") { const { doc, digest } = memory.read(target); return { key: target, view: view(doc), facts: doc.facts, digest, bytes: Buffer.byteLength(view(doc)), max: MEMORY_MAX }; }
   if (op === "note") return memory.note(target, { fact: String(b.fact ?? ""), source: b.source === undefined || b.source === "" ? job.task : String(b.source), job: job.job });
   if (op === "forget") return memory.forget(target, { match: String(b.match ?? ""), job: job.job });

@@ -53,7 +53,7 @@ test("the default bundle and every official module compile", () => {
     });
     assert.equal(r.paperclip.agents["open-loops"].teammate.first, 1);
     assert.deepEqual(["meeting-scan", "meeting-actions"].map((k) => r.paperclip.routines[k].agent), ["meetings", "meetings"]);
-    assert.deepEqual(Object.keys(r.paperclip.agents).filter((k) => r.paperclip.agents[k].roles?.includes("ops-key")), ["meetings"]);
+    assert.deepEqual(Object.keys(r.paperclip.agents).filter((k) => r.paperclip.agents[k].roles?.includes("kernel.ops-key")), ["meetings"]);
     assert.deepEqual(r.faces, {}, "no module ships a face file yet");
   }
 });

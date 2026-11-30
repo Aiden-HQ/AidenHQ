@@ -53,6 +53,29 @@ test("a library-only commit lists its enablers", async () => {
   assert.match(plan.card.details, /skill library\.nudge changed; enabled by agent chief-of-staff, review-chaser \(review\)/);
 });
 
+test("an apply that gives a local module a control-plane power is refused at filing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "apply-cap-"));
+  const src = join(dir, "src");
+  const write = (p: string, t: string) => (mkdirSync(dirname(join(src, p)), { recursive: true }), writeFileSync(join(src, p), t));
+  write("instance.yaml", YAML.stringify({ product: "0".repeat(40), modules: BUNDLE, settings: { timezone: "UTC", owner_name: "Sam", owner_email: "o@example.com", product_repo: "acme/aidenhq" } }));
+  write("modules/acme/module.yaml", YAML.stringify({ name: "acme", description: "Acme's agents." }));
+  git(src, "init", "-q");
+  git(src, "add", "-A");
+  git(src, "commit", "-qm", "init");
+  git(src, "checkout", "-qb", "settings/wor-2");
+  write("modules/acme/module.yaml", YAML.stringify({ name: "acme", description: "Acme's agents.", privileged: ["git-credential"] }));
+  git(src, "commit", "-qam", "power");
+  const sha = git(src, "rev-parse", "HEAD");
+  const bare = join(dir, "inst.git");
+  git(dir, "clone", "-q", "--bare", src, bare);
+  const host = localApply({ bare, instanceRepo: REPO });
+  const planner = createApplyPlanner({
+    instanceRepo: () => REPO, read: (s) => host.read(s), product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" },
+    modules: () => ({}), verifyRelease: async () => null, skills: skillSides({ product, fetch: async () => {}, tree: checkoutTree(bare) }),
+  });
+  await assert.rejects(planner({ args: { repo: REPO, branch: "settings/wor-2", sha } }), /it doesn't compile: .*module acme: privileged is the product's own/);
+});
+
 test("a skill folder with a script is flagged as code", () => {
   const files = ["modules/library/skills/fetch/SKILL.md", "modules/library/skills/fetch/run.sh", "instance.yaml"];
   assert.deepEqual(skillLines({ files, before: { a: ["tasks.delegate-work"], b: ["library.fetch"] }, after: { a: ["library.fetch", "tasks.delegate-work"], b: [] } }), [

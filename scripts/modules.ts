@@ -16,8 +16,9 @@ import { teammateNameProblem } from "../services/shared/teammate-name.ts";
 import { faceKitProblem, type FaceKit } from "../services/shared/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";
 import { OWNER_TOOLS } from "../services/board/src/mcp-tools.ts";
-import { generateCompose, ownSecrets, subnetFor } from "./compiler/services.ts";
+import { generateCompose, ownEndpoint, ownSecrets, subnetFor } from "./compiler/services.ts";
 import { capabilityProblems, conflictProblems, danglingBindings } from "./compiler/bindings.ts";
+import { checkCapabilities } from "./compiler/capabilities.ts";
 import { current, MANIFEST_KEYS, moduleName } from "./compiler/authority.ts";
 import type { Fetch } from "./compiler/sources.ts";
 import { browseMarketplaces, checkout, forkBase, forksOf, hostFetch, marketplaceEntries, marketplacesOf, OFFICIAL, onFork, pinsOf, remoteModules, THIRD_PARTY, withLibrary } from "./compiler/sources.ts";
@@ -100,7 +101,7 @@ function eventRoutine(key: string, r: Obj, paperclip: Obj) {
   const held = paperclip.agents[r.agent]?.enabled_tools?.[e.connection] ?? [];
   if (!ev.reads.some((t: string) => held.includes(t))) fail(`${at}: agent ${r.agent} holds none of ${e.connection}'s ${ev.reads.join(", ")} (it can only subscribe to what it may read)`);
   // A routine run holds platform authority (admission): one fired by outside text (Slack, GitHub) never does.
-  if ((paperclip.agents[r.agent]?.roles ?? []).includes("platform-engineer")) fail(`${at}: agent ${r.agent} holds platform-engineer; an event routine runs as an agent without it`);
+  if ((paperclip.agents[r.agent]?.roles ?? []).includes("kernel.platform-engineer")) fail(`${at}: agent ${r.agent} holds kernel.platform-engineer; an event routine runs as an agent without it`);
   if (!(paperclip.agents[r.agent]?.enabled_tools?.paperclip_tasks ?? []).includes("routine_events")) fail(`${at}: agent ${r.agent} doesn't hold paperclip_tasks.routine_events, the one way a run reads its batch`);
   r.concurrency = "always_enqueue";
   r.description = `${String(r.description ?? "").trimEnd()}\n\n${EVENT_SUFFIX}`;
@@ -164,6 +165,11 @@ export const LEGACY_HOST_ENV: Record<string, string[]> = {
   tasks: ["AIDENHQ_GATEWAY_URL"],
   slack: ["SLACK_CLIENT_ID"],
 };
+/**
+ * Root services a product module's endpoints may still name (its connection url, its executor), until the unit moves the
+ * service into the module (apps-mcp into apps-platform, 4c). Closed; may only shrink.
+ */
+export const LEGACY_ENDPOINTS: Record<string, { until: string; to: string[] }> = { "apps-platform": { until: "4c", to: ["apps-mcp"] } };
 /** Networks the ops shell makes (fixed bridge, subnet and host rule: ops/units/aidenhq-ci-net.service). */
 export const OPS_NETWORKS: Record<string, string> = { ci: "aidenhq-ci" };
 const legacyOf = (name: string) => ({ links: LEGACY_LINKS[name]?.to, secrets: LEGACY_SECRETS[name], hostEnv: LEGACY_HOST_ENV[name], opsNetwork: OPS_NETWORKS[name] });
@@ -356,7 +362,7 @@ export function jobcapEntries(name: string, def: Obj) {
     if (!Array.isArray(tools) || !tools.length || tools.some((t) => typeof t !== "string" || !t)) fail(`${where}: tools must list its tools (or be read)`);
     const writes = writeTools(def.connections?.[j.connection]).filter((t) => tools.includes(t));
     if (writes.length) fail(`${where}: a jobcap reads only; ${writes.join(", ")} ${writes.length === 1 ? "is a write" : "are writes"}`);
-    if (!/^http:\/\/[a-z][a-z0-9-]*:\d{2,5}\/[\w/.-]*$/.test(j.read_url ?? "")) fail(`${where}: read_url must be an http://<its service>:<port>/ endpoint`);
+    ownEndpoint(name, def, j.read_url, `jobcaps.${j.id}.read_url`);
     if (!/^[a-z0-9_]+_mcp(_read)?_token$/.test(j.read_secret ?? "")) fail(`${where}: read_secret must name a <service>_mcp_token or <service>_mcp_read_token`);
     if (j.tool_timeout_s != null && !(Number.isInteger(j.tool_timeout_s) && j.tool_timeout_s > 0 && j.tool_timeout_s <= 600)) fail(`${where}: tool_timeout_s is 1-600`);
     out[j.id] = { connection: j.connection, url: j.read_url, bearer_secret: j.read_secret, tools: [...tools], ...(j.tool_timeout_s ? { tool_timeout_s: j.tool_timeout_s } : {}), ...(j.prompt ? { prompt: String(j.prompt) } : {}) };
@@ -481,7 +487,7 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
     const def = readYaml(join(r, "module.yaml"));
     if (def.name !== k.target) fail(`${k.target}: its fork's module.yaml name is ${def.name}`);
     if (def.apps != null || Object.values(def.services?.run ?? {}).some((s: any) => s?.build != null)) fail(`${k.target}: apps and service builds from a fork aren't supported yet`);
-    out.set(k.target, { name: k.target, root: r, def, marketplace: OFFICIAL, tier: "unlisted", sha: at.sha, source: { url: at.url, path: at.path } });
+    out.set(k.target, { name: k.target, root: r, def, productDef: out.get(k.target)!.def, marketplace: OFFICIAL, tier: "unlisted", sha: at.sha, source: { url: at.url, path: at.path } });
   }
   for (const r of remoteModules(instance, { ...fetch, parse: (t: string) => YAML.parse(t) })) {
     const def = r.def as Obj;
@@ -497,7 +503,6 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) fail(`modules/${name}: a local module's folder name is lowercase letters, digits and -`);
     if (out.has(name)) fail(`local module ${name}: a module named ${name} is already installed from ${out.get(name)!.marketplace}`);
     const def = readYaml(file) ?? {};
-    for (const k of Object.keys(def)) if (!LOCAL_MODULE_KEYS.includes(k)) fail(`local module ${name}: ${k} isn't allowed`);
     if (def.name !== name) fail(`modules/${name}/module.yaml: name is ${def.name}, expected ${name}`);
     out.set(name, { name, root: join(local, name), def, marketplace: "local", tier: "local" });
   }
@@ -1105,14 +1110,24 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   for (const name of enabled) {
     const { root } = all.get(name)!;
     const def = substitute(all.get(name)!.def, settings);
+    // The one capability rule, on the manifest as compiled (settings substituted): the control-plane powers are the pinned
+    // product's modules' own. A fork of an official module is an ordinary module (tier unlisted), without them or the legacy wiring.
+    const product = all.get(name)!.tier === "official";
+    // What a module hands out (its agents' grants, roles, isolation and job capabilities, its isolation, whose agents its prompts
+    // and default grants reach, the networks its services join) is read from its manifest unsubstituted, by the authority diff
+    // and where prompts and grants attach: outside the product it is literal, so a settings-only apply can never change it unseen.
+    const raw0 = all.get(name)!.def;
+    const selectors = (l: unknown) => [l ?? []].flat().map((e: any) => [e?.when, e?.unless, e?.tools]);
+    if (!product && JSON.stringify([raw0.isolation, Object.values<Obj>(raw0.agents ?? {}).map((a) => [a?.connections, a?.roles, a?.isolation, a?.jobcaps]), selectors(raw0.prompts), selectors(raw0.default_grants), Object.values<Obj>(raw0.services?.run ?? {}).map((x) => x?.join)]).includes("${settings.")) fail(`module ${name}: what it hands out is literal outside the product, never \${settings.…}: its agents' connections, roles, isolation and jobcaps, its isolation, its prompts' and default grants' when, unless and tools, and its services' join`);
+    checkCapabilities(name, def, product);
+    const endpoints = product ? LEGACY_ENDPOINTS[name]?.to ?? [] : [];
+    if (all.get(name)!.tier === "local") for (const k of Object.keys(def)) if (!LOCAL_MODULE_KEYS.includes(k)) fail(`local module ${name}: ${k} isn't allowed`);
     const isolation = isolationOf(def.isolation, `module ${name}`);
     if (isolation === "untrusted" && (Object.keys(def.connections ?? {}).length || def.services || def.board_env)) fail(`untrusted module ${name} may not declare connections or services`);
     if (def.compose != null) fail(`module ${name}: compose fragments are gone; declare services: (kernel/schemas/services.json)`);
     for (const l of def.labels ?? []) { if (labelNames.has(l.name)) fail(`duplicate label: ${l.name}`); labelNames.add(l.name); paperclip.labels.push(l); }
     for (const [id, j] of Object.entries(jobcapEntries(name, def))) { if (jobcaps[id]) fail(`duplicate jobcap: ${id}`); jobcaps[id] = { ...j, module: name }; }
     for (const [kind, e] of Object.entries(engineEntries(name, def, root, productDir))) { if (engines[kind]) fail(`two modules declare engine kind ${kind}: ${engines[kind].module} and ${name}`); engines[kind] = e; }
-    // An adapter runs in the kernel's own process with its secrets: only an official module may provide one.
-    if (def.providers?.models && all.get(name)!.tier !== "official") fail(`module ${name}: only an official module may provide a model provider (providers.models runs in the kernel)`);
     for (const [id, p] of Object.entries(providerEntries(name, def, root, productDir))) { if (providers[id]) fail(`two modules declare model provider ${id}: ${providers[id].module} and ${name}`); providers[id] = p; }
     for (const [k, c] of Object.entries<Obj>(def.connections ?? {})) {
       // The launcher emits and routes only names ROUTABLE_CONNECTION accepts (services/computer/lib.ts emitsServer, a
@@ -1135,7 +1150,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
       const looks = [...c.tools.read, ...c.tools.write].filter((t) => DESTRUCTIVE_NAME.test(t));
       if (looks.length) fail(`connection ${k}: ${looks.join(", ")} look${looks.length === 1 ? "s" : ""} destructive (delete, trash, remove, purge): tag ${looks.length === 1 ? "it" : "them"} destructive, granted only by name`);
       // Agents reach it only through the kernel's proxy, which forwards with the service key `auth` names (compile creates it).
-      if (!/^https?:\/\/[\w.-]+:\d+\/[\w/.-]*$/.test(c.url ?? "")) fail(`connection ${k}: url must be its service's MCP endpoint (http://<service>:<port>/mcp)`);
+      ownEndpoint(name, def, c.url, `connection ${k}: url`, endpoints);
       if (!/^[a-z0-9_]+_service_key$/.test(c.auth ?? "")) fail(`connection ${k}: auth must name its service key secret (<name>_service_key)`);
       if (c.returns != null && !["trusted", "untrusted"].includes(c.returns)) fail(`connection ${k}: returns is trusted or untrusted`);
       if (c.model_as_caller != null && typeof c.model_as_caller !== "boolean") fail(`connection ${k}: model_as_caller is true or false`);
@@ -1155,7 +1170,8 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
       }
       put(paperclip.mcp_servers, k, { ...c, module: name }, "connection");
     }
-    Object.assign(writes, writeKinds(name, def, root, instance.writes ?? {}, writes, [...all.keys()]));
+    Object.assign(writes, writeKinds(name, def, root, instance.writes ?? {}, writes, [...all.keys()], endpoints));
+    for (const x of def.contributes?.["board.signins"] ?? []) ownEndpoint(name, def, x.status_url, "board.signins status_url");
     for (const [run, r] of Object.entries(checkJobs(name, def, root))) { if (checkJobTable[run]) fail(`two modules declare check job ${run}: ${checkJobTable[run].module} and ${name}`); checkJobTable[run] = r; }
     Object.assign(checks, checkEntries(name, def));
     // Every sign-in's service answers GET /auth/check (the board's Test button): built on the SDK's vendor proxy, which does, or
@@ -1233,7 +1249,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     }
     // Its compose services, generated from `services:` (no module compose); settings substituted as compose text (no $).
     const raw = all.get(name)!.def;
-    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, local: true, rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: legacyOf(name), workDir, settings });
+    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, local: true, rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, workDir, settings });
     serviceShares.push(...gen.shares);
     for (const [k, s] of Object.entries(gen.services) as [string, Obj][]) {
       if (k in (base.services ?? {})) fail(`module ${name}: its service ${k} has a root service's name`);
@@ -1297,6 +1313,13 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     }
   }
   for (const k of Object.keys(compose.services)) if (!serviceModule[k] && claimed[k]) fail(`module ${claimed[k]}: the service name ${k} is a root service's`);
+  // A service a module declares but doesn't run now (its `when:`) keeps its names too: its endpoints may name it (ownEndpoint),
+  // so no other module's service or a root service answers to them.
+  for (const name of enabled) for (const svc of Object.keys(all.get(name)!.def.services?.run ?? {})) for (const n of new Set([svc, svc.startsWith(`${name}-`) ? svc : `${name}-${svc}`])) {
+    const other = Object.hasOwn(claimed, n) && claimed[n] !== name ? claimed[n] : undefined;
+    if (other || Object.hasOwn(base.services ?? {}, n)) fail(`module ${name}: the service name ${n} is already ${other ? `module ${other}'s` : "a root service's"}`);
+    claimed[n] = name;
+  }
   // One host port, one owner: the product's compose, the modules', the gate, the kernel's sign-in listener and the apps.
   checkPorts([base, compose], [[GATE_PORT, "gate"], [AUTH_PORT, "the kernel's sign-in listener"], ...(edge?.gate?.test_listener ? [[TEST_LISTENER_PORT, "the gate's test listener"] as [number, string]] : []), ...[...instanceAppDefs, ...apps].filter((a) => Number.isInteger(a.port)).map((a): [number, string] => [a.port, `app ${a.name}`])]);
 
@@ -1328,11 +1351,15 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   const rolesOf = (m: string) => ({ declares: [all.get(m)?.def.roles?.declares ?? []].flat().map((d) => String(d?.id ?? d)), requests: [all.get(m)?.def.roles?.requests ?? []].flat().map((r) => String(r).replace(/\?$/, "")) });
   const roleOwner: Obj = {};
   for (const name of enabled) for (const r of rolesOf(name).declares) roleOwner[r] = roleOwner[r] ? fail(`role ${r}: declared by ${roleOwner[r]} and ${name}`) : name;
+  // A role a product module declares (enabled or not) is the product's: no other module declares it to stand in for that module.
+  // From the pinned product's manifests: a fork (an ordinary module) of a role-declaring product module may not keep its roles either.
+  const productRoles = new Map([...all.values()].flatMap((m) => (m.tier === "official" ? [m.def] : m.productDef ? [m.productDef] : []).flatMap((d) => [d.roles?.declares ?? []].flat().map((r: Obj) => [String(r?.id ?? r), m.name] as [string, string]))));
+  for (const name of enabled) if (all.get(name)!.tier !== "official") for (const r of rolesOf(name).declares) if (productRoles.has(r)) fail(`module ${name}: role ${r} is declared by the product's ${productRoles.get(r)}`);
   // Kernel roles are the kernel's: a module only requests a defined one, and declares none, nor a role named after a write kind
   // (a role of that name could pass for the grant to file the kind).
   for (const name of enabled) {
     for (const r of rolesOf(name).declares) if (r.startsWith("kernel.") || Object.hasOwn(writes, r) || Object.hasOwn(KERNEL_KINDS, r)) fail(`module ${name}: declares role ${r}, which is the kernel's namespace or a write kind's name`);
-    for (const r of rolesOf(name).requests) if (r.startsWith("kernel.") && !KERNEL_ROLES.includes(r)) fail(`module ${name}: requests role ${r}, which the kernel doesn't define (${KERNEL_ROLES.join(", ")})`);
+    for (const r of rolesOf(name).requests) if (r.startsWith("kernel.") && !Object.hasOwn(KERNEL_ROLES, r)) fail(`module ${name}: requests role ${r}, which the kernel doesn't define (${Object.keys(KERNEL_ROLES).join(", ")})`);
   }
   const defaultGrants = enabled.flatMap((name) => [all.get(name)!.def.default_grants ?? []].flat().map((g) => {
     if ((g.tools ?? []).some((t: string) => !Object.hasOwn(all.get(name)!.def.connections ?? {}, t.split(".")[0]!))) fail(`module ${name}: default_grants name only its own connections' tools (connection.tool)`);
@@ -1400,6 +1427,12 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     a.enabled_tools = tools;
     if (a.chat != null) a.chat = chatBlock(key, a.chat, tools);
     for (const r of a.roles) {
+      // A kernel role an agent holds: its module requests it; a module-held one (kernel.apply) is never an agent's.
+      if (Object.hasOwn(KERNEL_ROLES, r)) {
+        if (KERNEL_ROLES[r]!.holder !== "agent") fail(`${key}: ${r} is a module's role, never an agent's`);
+        if (!rolesOf(a.module).requests.includes(r)) fail(`${key}: module ${a.module} may not grant ${r} (list it under roles.requests)`);
+        continue;
+      }
       if (!roleOwner[r]) fail(`${key}: unknown role ${r} (declared: ${Object.keys(roleOwner).join(", ")})`);
       if (roleOwner[r] !== a.module && !rolesOf(a.module).requests.includes(r)) fail(`${key}: module ${a.module} may not grant ${r} (declare it, or list it under roles.requests)`);
     }
@@ -1510,7 +1543,10 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     if (a.graded != null && typeof a.graded !== "boolean") fail(`${key}: graded is true, false or absent`);
     if (a.profile != null && !JOB_PROFILES.includes(a.profile)) fail(`${key}: profile is ${JOB_PROFILES.join(", ")} (absent: crew)`);
     // The session role (Tier 0 writes on a long-lived job) belongs to the session profile alone; the kernel drops it from any other at admission.
-    if ((a.roles ?? []).includes("session") && a.profile !== "session") fail(`agent ${key}: the session role is for a profile-session agent`);
+    if ((a.roles ?? []).includes("kernel.session") && a.profile !== "session") fail(`agent ${key}: the kernel.session role is for a profile-session agent`);
+    // ops-mcp acts in Paperclip as one agent (paperclip-setup.ts): kernel.ops-key has at most one holder.
+    const other = (a.roles ?? []).includes("kernel.ops-key") && !a.member_of && Object.keys(paperclip.agents).find((k) => k !== key && !paperclip.agents[k].member_of && (paperclip.agents[k].roles ?? []).includes("kernel.ops-key"));
+    if (other) fail(`agent ${key}: only one agent may hold kernel.ops-key (${other} does)`);
     if (a.caps != null) fail(`${key}: caps ${SPEND_GONE}`);
   }
 
@@ -1881,7 +1917,7 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<s
   // A module's own token holds the roles it requests that the kernel or an enabled module defines (apps-platform's apps.read).
   const moduleRoles = new Set(Object.values(defs).flatMap((d) => [d.roles?.declares ?? []].flat().map((r) => String(r?.id ?? r))));
   for (const [name, def] of Object.entries(defs)) {
-    const roles = [def.roles?.requests ?? []].flat().map((r) => String(r).replace(/\?$/, "")).filter((r) => r.startsWith("kernel.") || moduleRoles.has(r));
+    const roles = [def.roles?.requests ?? []].flat().map((r) => String(r).replace(/\?$/, "")).filter((r) => KERNEL_ROLES[r]?.holder === "module" || moduleRoles.has(r));
     const privileged = [def.privileged ?? []].flat().map(String);
     // A module that absorbed another (`replaces`) keeps that one's token when it generates it, so the vault's value and the
     // kernel's knowledge of the module carry over (github keeps codehost-github's codehost_github_token: github_token is the owner's).
@@ -1895,7 +1931,7 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<s
       if (ch.silent != null && typeof ch.silent !== "boolean") fail(`module ${name}: providers.channel.silent is true or false`);
       // transport: where the owner's router (role kernel.notify) has the kernel send this channel's owner messages, with its own token.
       // A compose service only (never an address or localhost): the kernel sends the channel's token there.
-      if (ch.transport != null && (!/^http:\/\/[a-z][a-z0-9-]*:\d+\/[\w/.-]*$/.test(String(ch.transport)) || /^http:\/\/localhost:/.test(String(ch.transport)))) fail(`module ${name}: providers.channel.transport must be http://<service>:<port>/<path>, a compose service`);
+      if (ch.transport != null) ownEndpoint(name, def, ch.transport, "providers.channel.transport");
       if (ch.transport != null && !(def.generated_secrets ?? []).includes(token)) fail(`module ${name}: a channel transport needs the module's own token (generated_secrets: [${token}])`);
       if (!privileged.includes("speaks-as-owner")) fail(`module ${name}: a channel (providers.channel) needs privileged: [speaks-as-owner]`);
     }
@@ -1912,7 +1948,7 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<s
     const bd = def.providers?.board;
     if (bd != null) {
       if (typeof bd !== "object" || Array.isArray(bd) || Object.keys(bd).some((k) => !["url", "auth"].includes(k))) fail(`module ${name}: providers.board is { url, auth }`);
-      if (!/^http:\/\/[a-z][a-z0-9-]*:\d+$/.test(String(bd.url)) || /^http:\/\/localhost:/.test(String(bd.url))) fail(`module ${name}: providers.board.url must be http://<service>:<port>, a compose service`);
+      ownEndpoint(name, def, bd.url, "providers.board.url");
       if (!ownSecrets(def).includes(bd.auth)) fail(`module ${name}: providers.board.auth must name one of its own secrets`);
     }
     // providers.jobtools: { url: http://<service>:<port>/<path>, auth: one of its own secrets, ops: [names] }: the module's own job
@@ -1921,9 +1957,8 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<s
     const jt = def.providers?.jobtools;
     if (jt != null) {
       if (typeof jt !== "object" || Array.isArray(jt) || Object.keys(jt).some((k) => !["url", "auth", "ops"].includes(k))) fail(`module ${name}: providers.jobtools is { url, auth, ops }`);
-      if (!/^http:\/\/[a-z][a-z0-9-]*:\d+\/[\w/.-]*$/.test(String(jt.url)) || /^http:\/\/localhost:/.test(String(jt.url))) fail(`module ${name}: providers.jobtools.url must be http://<service>:<port>/<path>`);
-      // The kernel sends the module's key and its callers' data there: only to a service this module declares (as validate's post).
-      if (!Object.keys(def.services?.run ?? {}).includes(new URL(String(jt.url)).hostname)) fail(`module ${name}: providers.jobtools.url must be one of the module's own services (services.run)`);
+      // The kernel sends the module's key and its callers' data there: only to a service this module declares.
+      ownEndpoint(name, def, jt.url, "providers.jobtools.url");
       // The key the kernel sends on every box's call: one the module generates for itself, named for it, never a host credential.
       const prefix = `${name.replace(/-/g, "_")}_`;
       if (typeof jt.auth !== "string" || !jt.auth.startsWith(prefix) || !/^[a-z][a-z0-9_]*$/.test(jt.auth) || ![def.generated_secrets ?? [], def.secrets?.generated ?? []].flat().includes(jt.auth)) fail(`module ${name}: providers.jobtools.auth must name a secret the module generates, named ${prefix}…`);
@@ -1936,7 +1971,7 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<s
     if (sm != null) {
       if (typeof sm !== "object" || Array.isArray(sm) || Object.keys(sm).some((k) => !["connection", "url", "auth"].includes(k))) fail(`module ${name}: summon is { connection, url, auth }`);
       if (!Object.hasOwn(def.connections ?? {}, String(sm.connection))) fail(`module ${name}: summon.connection must be one of its own connections`);
-      if (!/^http:\/\/[a-z][a-z0-9-]*:\d+\/[\w/.-]*$/.test(String(sm.url)) || !Object.keys(def.services?.run ?? {}).includes(new URL(String(sm.url)).hostname)) fail(`module ${name}: summon.url must be http://<service>:<port>/<path>, one of the module's own services`);
+      ownEndpoint(name, def, sm.url, "summon.url");
       if (!ownSecrets(def).includes(sm.auth)) fail(`module ${name}: summon.auth must name one of its own secrets`);
       if (!roles.includes("kernel.attest-owner")) fail(`module ${name}: a summon contract needs roles.requests: [kernel.attest-owner]`);
     }
@@ -1974,7 +2009,8 @@ export function reviewerSlot(defs: Obj, binding: Obj = {}) {
   if (!name) return undefined;
   const def = defs[name];
   const p = def?.providers?.reviewer;
-  if (!p || typeof p !== "object" || !/^https?:\/\/[\w.-]+:\d+\/[\w/.-]*$/.test(p.url ?? "")) fail(`module ${name}: providers.reviewer.url must be http://<service>:<port>/<path>`);
+  if (!p || typeof p !== "object") fail(`module ${name}: providers.reviewer is { url, auth }`);
+  ownEndpoint(name, def, p.url, "providers.reviewer.url");
   if (!ownSecrets(def).includes(p.auth)) fail(`module ${name}: providers.reviewer.auth must name one of its own secrets`);
   if (![def.privileged ?? []].flat().includes("reviewer")) fail(`module ${name}: a reviewer (providers.reviewer) needs privileged: [reviewer]`);
   return { module: name, url: p.url, auth_secret: p.auth };
@@ -2002,7 +2038,7 @@ export function checkEntries(name: string, def: Obj) {
       out[`${name}.${c.id}`] = { module: name, at: c.at, kinds: c.kinds };
       continue;
     }
-    if (!/^https?:\/\/[\w.-]+:\d+\/[\w/.-]*$/.test(c.post ?? "")) fail(`${at}: post must be http://<service>:<port>/<path>`);
+    ownEndpoint(name, def, c.post, `checks.${c.id}.post`);
     if (!ownSecrets(def).includes(c.auth)) fail(`${at}: auth must name one of its own secrets`);
     out[`${name}.${c.id}`] = { module: name, at: c.at, url: c.post, auth_secret: c.auth };
   }
@@ -2011,10 +2047,9 @@ export function checkEntries(name: string, def: Obj) {
     const at = `module ${name}: validate`;
     if (!v || typeof v !== "object") fail(`${at} is { post, auth, mode? }`);
     for (const k of Object.keys(v)) if (!["post", "auth", "mode"].includes(k)) fail(`${at}: ${k} is not allowed`);
-    if (!/^https?:\/\/[\w.-]+:\d+\/[\w/.-]*$/.test(v.post ?? "")) fail(`${at}: post must be http://<service>:<port>/<path>`);
+    // It is sent pasted secret values: only to a service this module declares.
+    ownEndpoint(name, def, v.post, "validate.post");
     if (!ownSecrets(def).includes(v.auth)) fail(`${at}: auth must name one of its own secrets`);
-    // It is sent pasted secret values: only to a service this module declares (never an IP, localhost or another module's service).
-    if (!Object.keys(def.services?.run ?? {}).includes(new URL(v.post).hostname)) fail(`${at}: post must be one of the module's own services (services.run)`);
     let mode: string | undefined;
     try { mode = gateMode(`${name}.validate`, v.mode); } catch (e) { fail(`${at}: ${(e as Error).message}`); }
     out[`${name}.validate`] = { module: name, at: "validate", url: v.post, auth_secret: v.auth, ...(mode === "observe" ? { mode } : {}) };
@@ -2109,12 +2144,13 @@ function moduleRev(root: string) {
  * templates, the args schema, its executor (`providers.executor`) and the tools routed into it (`connection.tool`): write or
  * destructive tools of the module's own connections, each in at most one kind.
  */
-export function writeKinds(name: string, def: Obj, root: string, instanceWrites: Obj = {}, taken: Obj = {}, modules: string[] = []) {
+export function writeKinds(name: string, def: Obj, root: string, instanceWrites: Obj = {}, taken: Obj = {}, modules: string[] = [], endpoints: string[] = []) {
   const out: Obj = {};
   const entries = Object.entries<Obj>(def.writes ?? {});
   if (!entries.length) return out;
   const ex = def.providers?.executor;
-  if (!ex || typeof ex !== "object" || !/^https?:\/\/[\w.-]+:\d+\/[\w/.-]*$/.test(ex.url ?? "")) fail(`module ${name}: write kinds need providers.executor.url (http://<service>:<port>/<path>)`);
+  if (!ex || typeof ex !== "object") fail(`module ${name}: write kinds need providers.executor.url (http://<service>:<port>/<path>)`);
+  ownEndpoint(name, def, ex.url, "providers.executor.url", endpoints);
   if (!ownSecrets(def).includes(ex.auth)) fail(`module ${name}: providers.executor.auth must name one of its own secrets`);
   const rev = moduleRev(root); // one hash of the folder for all its kinds
   const used = new Set(Object.values<Obj>(taken).flatMap((k) => k.tools));

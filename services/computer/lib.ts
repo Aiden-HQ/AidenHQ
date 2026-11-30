@@ -182,7 +182,7 @@ export function compatKey(runArgs: string[]) {
 }
 
 /** Whether a box may use repo-checkout: by the roles its job's admission froze (the launcher's job record). */
-export const mayCheckout = (who?: { roles?: string[] }) => (who?.roles ?? []).includes("repo-checkout");
+export const mayCheckout = (who?: { roles?: string[] }) => (who?.roles ?? []).includes("kernel.repo-checkout");
 
 export const tokenHash = (token: unknown) => createHash("sha256").update(String(token)).digest("hex");
 

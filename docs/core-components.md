@@ -36,7 +36,7 @@ when an agent has none. An agent changes itself; product text changes through an
    ungranted tools, unreachable delegations, and the week's corrections), and its agent reviews' repeated-mistake findings.
 2. **The agent's own change.** `self_change` (shared section "Improving the rules"): its handbook (a local agent's
    `AGENTS.md`, a module agent's instance rules `agents/<key>.md`), a shared `library` skill, its skill list
-   (`overrides.agents.<key>.skills`), its own `library` routines and, for Aiden (fleet-admin) alone, `owner/profile.md`.
+   (`overrides.agents.<key>.skills`), its own `library` routines and, for Aiden (kernel.fleet-admin) alone, `owner/profile.md`.
    The kernel checks it against the instance at the main it fetched, compiles that tree before and after, writes the
    commit and files it as one `kernel.apply` with the agent as requester (`kernel/src/settings-change.ts`,
    [design/settings-changes.md](design/settings-changes.md)). Another agent's fix goes to Aiden, who hands it to that

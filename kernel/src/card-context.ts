@@ -28,7 +28,7 @@ export function whyOwner(r: Pick<Rec, "rule" | "review" | "review_code" | "reque
   const note = r.review ? oneLine(r.review, 200) : "";
   const reason =
     r.review_code === "owner_veto" ? REVIEW_WORDS.owner_veto!
-    : r.review_code === "shadow" ? `${REVIEW_WORDS.shadow} The reviewer's note: ${note}`
+    : r.review_code === "shadow" ? `${r.rule === "foreign-authority" ? RULES["foreign-authority"] : REVIEW_WORDS.shadow} The reviewer's note: ${note}`
     : r.review ? `The AI reviewer sent it to you: ${note}`
     : r.rule === "autonomy-off" ? RULES["autonomy-off"]!
     : REVIEW_WORDS.owner_veto!;

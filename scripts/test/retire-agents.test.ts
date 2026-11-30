@@ -36,7 +36,7 @@ function fakeBoard({ agents, issues = [], failPatch = new Set() }) {
 
 const agent = (id, key, extra = {}) => ({ id, name: key, status: "idle", metadata: { setupKey: `aidenhq:${key}`, ...extra } });
 const issue = (id, status, assigneeAgentId) => ({ id, identifier: id.toUpperCase(), title: `task ${id}`, status, assigneeAgentId, assigneeUserId: null });
-const cfg = { agents: { "chief-of-staff": { roles: ["fleet-admin"] }, "fleet-steward": { roles: ["fleet-audit"] } }, routines: {} };
+const cfg = { agents: { "chief-of-staff": { roles: ["kernel.fleet-admin"] }, "fleet-steward": { roles: ["kernel.fleet-audit"] } }, routines: {} };
 const run = (board) => retireUnconfigured({ api: board.api, companyId, cfg, step: () => {} });
 const filed = (board) => board.calls.filter((c) => c.method === "POST" && c.path === `/api/companies/${companyId}/issues`);
 

@@ -25,7 +25,7 @@ const agents: Agent[] = [
 const [COS, FLEET, RESEARCHER, SCOUT, IMPOSTOR, ARCHITECT, FLEET_OPS] = agents.map((a) => a.id) as [string, string, string, string, string, string, string];
 // The grants table setup writes: only the Chief of Staff holds fleet-admin.
 const grantsFile = join(mkdtempSync(join(tmpdir(), "grants-")), "grants.json");
-writeFileSync(grantsFile, JSON.stringify({ agents: { [COS]: { key: "chief-of-staff", roles: ["fleet-admin"] }, [SCOUT]: { key: "scout", roles: [] }, [ARCHITECT]: { key: "architect", roles: [] }, [IMPOSTOR]: { key: "impostor", roles: [] }, [FLEET_OPS]: { key: "fleet-ops", roles: ["fleet-read"] } } }));
+writeFileSync(grantsFile, JSON.stringify({ agents: { [COS]: { key: "chief-of-staff", roles: ["kernel.fleet-admin"] }, [SCOUT]: { key: "scout", roles: [] }, [ARCHITECT]: { key: "architect", roles: [] }, [IMPOSTOR]: { key: "impostor", roles: [] }, [FLEET_OPS]: { key: "fleet-ops", roles: ["kernel.fleet-read"] } } }));
 process.env.AIDENHQ_GRANTS_FILE = grantsFile;
 // The chief of staff and the Architect are teammates (compiled config): only teammates take the owner's chats.
 const tm = "teammate: { job: Work, sample: Ask me, staff: [], controls: [], face: null }";
@@ -242,7 +242,7 @@ describe("/internal/relay", () => {
   it("fleet tools need the fleet-admin role from the grants table; a forged setupKey doesn't count", async () => {
     const r = await relay({}, IMPOSTOR, "/internal/fleet/status");
     expect(r.status).toBe(403);
-    expect(r.json.error).toContain("fleet-admin");
+    expect(r.json.error).toContain("kernel.fleet-admin");
     // The Chief of Staff gets past the check (this stub has no fleet data, so it fails later, not with 403).
     expect((await relay({}, COS, "/internal/fleet/status")).status).not.toBe(403);
   });
@@ -251,7 +251,7 @@ describe("/internal/relay", () => {
     expect((await relay({}, FLEET_OPS, "/internal/fleet/status")).status).not.toBe(403);
     const control = await relay({ action: "pause_agent", target: "slack scout", quote: "pause the slack scout", task: chat.identifier }, FLEET_OPS, "/internal/fleet/control");
     expect(control.status).toBe(403);
-    expect(control.json.error).toContain("fleet-admin");
+    expect(control.json.error).toContain("kernel.fleet-admin");
     expect((await relay({}, FLEET_OPS, "/internal/fleet/costs")).status).toBe(403);
     const c = say(chat, "[telegram] apply");
     expect((await relay({ comment_id: c.id, target: eng.identifier }, FLEET_OPS)).status).toBe(403);

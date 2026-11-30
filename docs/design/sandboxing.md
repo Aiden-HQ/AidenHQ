@@ -40,7 +40,7 @@ host: a repo's checks are check jobs.
   (read-only) and the npm cache every job box shares (`npm_config_cache`: npm's content-addressed store, each package
   checked against its integrity hash on read; a job's own `node_modules` and build output stay in its task folder). The
   shared cache is writable by every job box, so one task's box could plant metadata another task's lockfile-less
-  `npm install` reads: the same trust as the agents themselves (own agents are trusted; the box is the boundary). `repo-checkout` is mounted only for a job whose roles include it. A check box gets only its snapshot (no
+  `npm install` reads: the same trust as the agents themselves (own agents are trusted; the box is the boundary). `repo-checkout` is mounted only for a job whose roles include `kernel.repo-checkout`. A check box gets only its snapshot (no
   `.git`, no credentials; read-only when the recipe says so) and its out folder.
 - **Tools and installs.** Each image names its shell tools in an `aidenhq.tools` label (its build fails if one is missing);
   the launcher returns it with the box and the kernel leads every job prompt with it (not a check job's). A job installs what

@@ -7,7 +7,7 @@ ongoing output is right (not just whether runs succeeded) and files the cheapest
   Routines `coach-review` (every 6 hours), `coach-digest`, `coach-prune` in `module.yaml`.
 - **Reads (code, `service/src/coach.ts`):** `coach_due` picks at most 3 agents per run (new agents often, others weekly,
   plus any with an open health flag or an owner correction); `coach_evidence` returns one bounded packet per agent;
-  `coach_record` keeps the review log `coach_due` reads. Role `fleet-audit`; the model judges, code never decides who is due.
+  `coach_record` keeps the review log `coach_due` reads. Role `kernel.fleet-audit`; the model judges, code never decides who is due.
 - **A review** checks purpose, output quality (precision), misses (recall), inputs, behaviour and cost, feedback, and
   instructions, then re-checks earlier fixes. No evidence means `inconclusive`, never a defect. Fixes carry a marker
   `coach:<agent>:<slug>`, at most 2 new ones per run.

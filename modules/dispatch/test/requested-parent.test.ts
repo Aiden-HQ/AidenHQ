@@ -36,7 +36,7 @@ function world({ adjusted }: { adjusted: boolean }) {
   };
   const clock = 1_000_000;
   const asker = createAsker(kernel as never);
-  return { tasks, seen, fullReads, asker, dir: { [ENGINEER]: { key: "engineer" }, [ARCHITECT]: { key: "architect" }, [CHIEF]: { key: "chief-of-staff", roles: ["fleet-admin"] } }, now: () => clock };
+  return { tasks, seen, fullReads, asker, dir: { [ENGINEER]: { key: "engineer" }, [ARCHITECT]: { key: "architect" }, [CHIEF]: { key: "chief-of-staff", roles: ["kernel.fleet-admin"] } }, now: () => clock };
 }
 
 test("what a blocked task needs reaches the task that asked for it, not the parent it was placed under", async () => {

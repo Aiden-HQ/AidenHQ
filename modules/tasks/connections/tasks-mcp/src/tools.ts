@@ -324,7 +324,7 @@ async function requireDelegated(issue: Json) {
   return i;
 }
 /** The role that settles stuck work on other agents' tasks (the Fleet Steward); the kernel enforces it (cp.ts SETTLE). */
-const SETTLE = "fleet-settle";
+const SETTLE = "kernel.fleet-settle";
 /**
  * A task the caller holds: assigned to it, or one it delegated; any task for a fleet settler, and any task the owner holds
  * (the evidence close: the kernel bounds which, cp.ts evidenceClose).
@@ -536,7 +536,7 @@ async function requireRole(role: string, what: string) {
   if (!grant().roles.includes(role)) throw new Error(`only an agent with the ${role} role can ${what}`);
 }
 /** Board changes are the Researcher's, on the user's word only (its grants plus this role). */
-const requireAssistant = () => requireRole("board-writer", "change the board");
+const requireAssistant = () => requireRole("kernel.board-writer", "change the board");
 
 /** The caller's direct and indirect reports (Paperclip's reportsTo tree), excluding itself. */
 async function reportsOf() {
@@ -841,7 +841,7 @@ const isRunner = (a: Json) => a.metadata?.runnerEngine === true;
  * The message id is the task's marker, so a retry finds the same task and the same repeat.
  */
 async function chatSchedule(recurring: Json, assignee: unknown) {
-  await requireRole("board-writer", "make a task recurring");
+  await requireRole("kernel.board-writer", "make a task recurring");
   if (assignee) throw new Error("a recurring chat request is the owner's own task: leave `assignee` out");
   const id = String(recurring?.owner_words ?? "").trim();
   if (!/^[A-Za-z0-9._-]{8,100}$/.test(id)) throw new Error("recurring.owner_words is the id of the owner's chat message");
@@ -1588,7 +1588,7 @@ const TOOLS: Record<string, Tool> = {
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async () => {
-      await requireRole("librarian", "list handbooks");
+      await requireRole("kernel.librarian", "list handbooks");
       const all = await api("GET", `/api/companies/${encodeURIComponent(COMPANY())}/agents`);
       return all.filter((a: Json) => a.status !== "terminated").map((a: Json) => ({ key: keyOf(a), name: a.name, title: a.title }));
     },
@@ -1599,7 +1599,7 @@ const TOOLS: Record<string, Tool> = {
     inputSchema: { type: "object", properties: { agent_key: { type: "string", description: "the agent's key, from handbook_list" } }, required: ["agent_key"], additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async ({ agent_key }: Args) => {
-      await requireRole("librarian", "read handbooks");
+      await requireRole("kernel.librarian", "read handbooks");
       const all = await api("GET", `/api/companies/${encodeURIComponent(COMPANY())}/agents`);
       const a = all.find((x: Json) => x.status !== "terminated" && keyOf(x) === String(agent_key).trim());
       if (!a) throw new Error(`no agent with key "${agent_key}" (see handbook_list)`);
@@ -2322,7 +2322,7 @@ Object.assign(TOOLS, {
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     run: async ({ agent_key, outcome, findings, filed = [], window_from, window_to, note }: Args) => {
-      await requireRole("fleet-audit", "record reviews");
+      await requireRole("kernel.fleet-audit", "record reviews");
       const g = grant();
       const log = dirAgents()[g.id]?.review_log;
       if (!log) throw new Error("no review log in the directory yet: it is made by the next fleet apply");

@@ -354,7 +354,7 @@ export function gateActivity(d: { kernel: KernelClient; now?: () => number }): (
     const r = (await d.kernel.call("GET", "/v1/agents")) as { agents?: Record<string, { key?: string; roles?: string[] }> };
     const agents = r.agents ?? {};
     const holders = new Map(Object.entries(agents).filter(([id, g]) => g?.key).map(([id, g]) => [g.key!, id]));
-    const auditors = new Set(Object.entries(agents).filter(([, g]) => (g?.roles ?? []).includes("fleet-audit")).map(([id]) => id));
+    const auditors = new Set(Object.entries(agents).filter(([, g]) => (g?.roles ?? []).includes("kernel.fleet-audit")).map(([id]) => id));
     return (directory = { at: t, holders, auditors });
   };
   return async (task) => {

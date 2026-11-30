@@ -8,9 +8,9 @@
 //   post.js), the only writer: Paperclip refuses an agent key's writes without a run. The kernel decides who writes where and
 //   signs a `scope`; the plugin re-checks what it can see. A job writes on its own task (assigned to it), a task it created,
 //   a child of a task assigned to it, and creates tasks as itself (under such a task, a part of its own under any task, or
-//   top-level). A fleet overseer (the chief of staff, role fleet-admin, or the Fleet Steward, role fleet-audit) comments on any
+//   top-level). A fleet overseer (the chief of staff, role kernel.fleet-admin, or the Fleet Steward, role kernel.fleet-audit) comments on any
 //   task of its company; an agent comments on the tasks the
-//   grants table names for it (review log, chat) and on the shared "Fleet issues" log task (grants `fleet_issues`). A fleet settler (role fleet-settle, the Fleet Steward) settles stuck work on any
+//   grants table names for it (review log, chat) and on the shared "Fleet issues" log task (grants `fleet_issues`). A fleet settler (role kernel.fleet-settle, the Fleet Steward) settles stuck work on any
 //   task of its company an agent made, a routine run with a holder agent, or an agent's part of an owner task the owner closed
 //   (scope `settle`): a comment, a status (done only on a task in review, through the finish gate, heard as the task's own
 //   close), and handing the task to any agent; never another task a person made (the owner's own task or chat), a routine run
@@ -69,7 +69,7 @@ type Issue = { id: string; identifier?: string; companyId?: string; projectId?: 
 /** A source marker an agent adds to an owner task it matched: `<!-- source:<marker> -->` (tasks-mcp's marker grammar). */
 const SOURCE_ADDED = /^(?:<!-- source:[A-Za-z0-9:._\/-]{3,200} -->\s*)+$/;
 /** The role that settles stuck work on another agent's task (the Fleet Steward): see `settle` above. */
-export const SETTLE = "fleet-settle";
+export const SETTLE = "kernel.fleet-settle";
 
 /** Every open task has a holder: an agent, or the owner's user. Whether a create (`cur` undefined) or a change to who holds a task would leave it open with neither. */
 export function leavesNoHolder(cur: { status?: string | null; assigneeAgentId?: string | null; assigneeUserId?: string | null } | undefined, b: Record<string, unknown>): boolean {
@@ -159,7 +159,7 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, agent
       if ([own.review_log, own.chat_task].includes(t.id)) return "listed";
       const fleet = fleetIssues();
       if (fleet && t.identifier === fleet) return "listed";
-      return roles.includes("fleet-admin") || roles.includes("fleet-audit") ? "admin" : undefined;
+      return roles.includes("kernel.fleet-admin") || roles.includes("kernel.fleet-audit") ? "admin" : undefined;
     };
     /** A routine run: a task a routine wakes on its own timetable, with no agent as its creator (wakes.ts, admission.ts). */
     const isRoutineRun = (t: Issue) => t.originKind === "routine_execution";

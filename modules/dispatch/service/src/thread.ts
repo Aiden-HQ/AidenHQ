@@ -42,7 +42,7 @@ export const moduleMade = (t: Issue) => !t.createdByAgentId && /<!-- aidenhq-mod
 /** A task an agent created: its asker is that agent, and its description is that agent's request. */
 export const agentMade = (t: Issue) => Boolean(t.createdByAgentId && !t.createdByUserId);
 /** Fleet overseers, by role: the chief of staff (fleet-admin) and the Fleet Steward (fleet-audit). */
-const isOverseer = (dir: Directory, id?: string | null) => Boolean(id) && (dir[id!]?.roles ?? []).some((r) => r === "fleet-admin" || r === "fleet-audit");
+const isOverseer = (dir: Directory, id?: string | null) => Boolean(id) && (dir[id!]?.roles ?? []).some((r) => r === "kernel.fleet-admin" || r === "kernel.fleet-audit");
 
 /** The request in a task the owner wrote himself: created with his key, by no agent, without a generated task's source marker. */
 export function ownRequest(t: Issue) {

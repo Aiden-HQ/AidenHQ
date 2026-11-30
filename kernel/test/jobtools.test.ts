@@ -74,7 +74,7 @@ test("a checkout snapshot of a head from outside the repo marks the task untrust
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, module TEXT, agent TEXT, task TEXT, state TEXT, authority TEXT)");
   db.exec("CREATE TABLE task_filers (task TEXT PRIMARY KEY, filer TEXT NOT NULL, source TEXT, untrusted INTEGER NOT NULL DEFAULT 0)");
-  const a = JSON.stringify({ profile: "engineer", roles: ["repo-checkout"] });
+  const a = JSON.stringify({ profile: "engineer", roles: ["kernel.repo-checkout"] });
   db.prepare("INSERT INTO jobs (id, module, agent, task, state, authority) VALUES ('j-a', 'dispatch', 'ag1', 'task-a', 'running', ?)").run(a);
   const tools = createJobTools({ db, secret: () => "s", engines: () => [], reach: () => true, orgs: () => ["acme"] });
   const whoami = async () => ({ kind: "run", job: "j-a", task: "task-a", agent: "ag1", roles: [] });

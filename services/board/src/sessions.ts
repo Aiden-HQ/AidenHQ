@@ -69,7 +69,7 @@ export function kernelSessions({ url, token }: { url: string; token: string }): 
 /** The Paperclip id of the Session agent: the grants table's agent with profile `session` (setup writes it; agents can't edit it). */
 export function sessionAgent(grants: () => { agents?: Record<string, { profile?: unknown; roles?: unknown }> }): string | null {
   try {
-    return Object.entries(grants().agents ?? {}).find(([, g]) => g.profile === "session" && Array.isArray(g.roles) && g.roles.includes("session"))?.[0] ?? null;
+    return Object.entries(grants().agents ?? {}).find(([, g]) => g.profile === "session" && Array.isArray(g.roles) && g.roles.includes("kernel.session"))?.[0] ?? null;
   } catch {
     return null;
   }

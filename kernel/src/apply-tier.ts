@@ -32,7 +32,7 @@ export const changedKeys = (a: any = {}, b: any = {}) => [...new Set([...Object.
  * module authority diff, authorityArgs). `s`: the commit's files and both sides' texts, the product pin's move, the module
  * state (moduleTierState), whether it is the routing loop's commit and whether the updater verified its release move.
  */
-export function applyParts(s: any): { refusals: string[]; authority: string[] } {
+export function applyParts(s: any): { refusals: string[]; authority: string[]; ownerOnly: boolean } {
   const refusals: string[] = [];
   for (const f of s.files ?? []) {
     let m: any;
@@ -42,7 +42,8 @@ export function applyParts(s: any): { refusals: string[]; authority: string[] } 
     else if ((m = /^agents\/([a-z0-9][a-z0-9-]*)\/AGENTS\.md$/.exec(f)) && s.base?.[f] === undefined && s.head?.[f] !== undefined && !forked(s, m[1])) refusals.push(`${f} is a module agent's handbook fork, without overrides.agents.${m[1]}.handbook_fork in instance.yaml`);
   }
   const release = standingRelease(parse(s.base?.["instance.yaml"]), parse(s.head?.["instance.yaml"]), s.releaseVerified === true, Boolean(s.pin?.back));
-  return { refusals, authority: authorityArgs(s, release).authority ?? [] };
+  const a = authorityArgs(s, release);
+  return { refusals, authority: a.authority ?? [], ownerOnly: a.ownerOnly === true };
 }
 
 /** Whether instance.yaml on either side forks this module agent's handbook (overrides.agents.<key>.handbook_fork). */
@@ -180,15 +181,17 @@ export function reviewerFacts(a: { authority?: string[]; release?: string }): st
  * The authority lines an apply's args carry (so its card lists them, the reviewer reads every one and its digest covers them),
  * owner changes first, each whole: never cut (a change too large to review is refused by the details cap instead). Each
  * module's `code changes` line folds into one. `release`: the release the owner's auto-updates take (standingRelease): when
- * every change is an official module's, it needs no owner tap.
+ * every change is an official module's, it needs no owner tap. `ownerOnly`: a line brings new authority from foreign code (a
+ * marketplace's module, a fork), which the owner decides after the reviewer.
  */
-export function authorityArgs(st: { modules?: Record<string, ModuleInput>; marketplaces?: ReturnType<typeof marketplaceChanges> }, release?: string): { authority?: string[] } {
+export function authorityArgs(st: { modules?: Record<string, ModuleInput>; marketplaces?: ReturnType<typeof marketplaceChanges> }, release?: string): { authority?: string[]; ownerOnly?: true } {
   const diffs = st.modules ? [...(st.marketplaces ?? []), ...diffAll(st.modules)] : [];
+  const ownerOnly = diffs.some((d) => d.changes.some((c) => c.ownerOnly));
   const code = diffs.filter((d) => d.changes.some((c) => c.what === "code changes" && !c.owner)).map((d) => d.module);
   const all = authorityLines(diffs.map((d) => ({ ...d, changes: d.changes.filter((c) => !(c.what === "code changes" && !c.owner)) })));
   const isOwner = (l: string) => l.endsWith("(owner)");
   const lines = [...all.filter(isOwner), ...all.filter((l) => !isOwner(l)), ...(code.length ? [`code changes in ${code.join(", ")} (review)`] : [])];
-  return lines.length ? { authority: lines } : {};
+  return { ...(lines.length ? { authority: lines } : {}), ...(ownerOnly ? { ownerOnly: true as const } : {}) };
 }
 
 /** The test user as one comparable value: the email trimmed and lower-cased, the apps sorted (compile's own normalisation). */
@@ -355,7 +358,7 @@ export function createApplyPlanner(h: {
     const stray = strayFiles(c.files);
     if (stray.length) throw new Refused(`it changes files outside the instance config (${stray.join(", ")}). Only instance.yaml, apps.yaml, owner/profile.md, agents/<key>.md, agents/<key>/AGENTS.md (a handbook fork) and a local module's modules/<name>/{module.yaml,agents/<key>/AGENTS.md,skills/<name>/SKILL.md} can be applied; product code and module handbooks change through an Engineer PR`);
     // The owner's profile is the owner's own save or Aiden's (fleet-admin): never another agent's apply, however filed.
-    if (c.files.includes("owner/profile.md") && requester && !(requester.roles ?? []).includes("fleet-admin")) throw new Refused("owner/profile.md changes only through Aiden (fleet-admin) or the owner's own save: ask Aiden");
+    if (c.files.includes("owner/profile.md") && requester && !(requester.roles ?? []).includes("kernel.fleet-admin")) throw new Refused("owner/profile.md changes only through Aiden (kernel.fleet-admin) or the owner's own save: ask Aiden");
     if (c.diff.length > DIFF_MAX) throw new Refused(`the diff is too large to review (${c.files.length} files, ${c.diff.length} characters): split the change into smaller ones`);
     const [baseI, headI] = [c.texts.base["instance.yaml"], c.texts.head["instance.yaml"]];
     const bump = await productBump(productPin(baseI), productPin(headI), h.product);
@@ -381,7 +384,7 @@ export function createApplyPlanner(h: {
     const notes = h.notes?.(a.sha, requester, task);
     // The routing learning loop's commit: only instance.yaml's teams may move (the rules refuse anything else).
     if (notes && (c.files.length !== 1 || c.files[0] !== "instance.yaml" || changedKeys(parse(baseI), parse(headI)).some((k) => k !== "teams"))) throw new Refused("a routing change moves only instance.yaml's teams");
-    const { refusals, authority: modules } = applyParts({ files: c.files, base: c.texts.base, head: c.texts.head, pin: bump ? { forward: bump.forward, back: bump.back } : null, routingTune: Boolean(notes), releaseVerified, ...st });
+    const { refusals, authority: modules, ownerOnly } = applyParts({ files: c.files, base: c.texts.base, head: c.texts.head, pin: bump ? { forward: bump.forward, back: bump.back } : null, routingTune: Boolean(notes), releaseVerified, ...st });
     if (refusals.length) throw new Refused(refusals.join("; "));
     const authority = [...modules, ...skills];
     const release = standingRelease(parse(baseI), parse(headI), releaseVerified, Boolean(bump && bump.back));
@@ -390,10 +393,13 @@ export function createApplyPlanner(h: {
     const details = [notes, c.diff, commits, reviewerFacts(full), st.remote, enabledText].filter(Boolean).join("\n\n");
     if (details.length > DETAILS_MAX) throw new Refused(`the change is too large to review (${details.length} characters with the commits and code it brings): split it into smaller ones`);
     const identity = testUserIdentity(baseI, headI);
+    // New authority from foreign code is the owner's after the reviewer (computeTier's owner raise); it joins the identity raise.
+    const foreign: Raise | undefined = ownerOnly ? { tier: 2, owner: true, rule: "foreign-authority", reason: "brings new authority from a marketplace's module or a fork" } : undefined;
+    const raise = foreign && identity.raise ? { ...foreign, reason: `${foreign.reason}; ${identity.raise.reason}` } : foreign ?? identity.raise;
     const card = applyCard(full, details, identity.line);
     return {
       args: full, targets: { diff: createHash("sha256").update(details).digest("hex"), content: readDigest(c) }, card: card as unknown as Record<string, string>,
-      ...(identity.raise ? { raise: identity.raise } : {}),
+      ...(raise ? { raise } : {}),
       // The reviewer reads the roll-up as its own field, never as part of the change (issue #1639).
       ...(commits ? { review: { productCommits: commits } } : {}),
     };

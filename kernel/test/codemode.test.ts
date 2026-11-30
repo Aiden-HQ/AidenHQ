@@ -42,7 +42,7 @@ test("a session's tools as code: granted wrappers only, a script calls a read an
   const granted = ["doc_read", "doc_write", ODD];
   const k = await kernel(t, {
     agents: { sess: { id: "ag-s" } }, secrets: { docs_service_key: "docs-key" },
-    grants: { "ag-s": { key: "sess", roles: ["session"], profile: "session", tools: { docs: granted } } },
+    grants: { "ag-s": { key: "sess", roles: ["kernel.session"], profile: "session", tools: { docs: granted } } },
     connections: { docs: { url: `${mod.url}/mcp`, auth_secret: "docs_service_key", module: "docs", returns: "untrusted", tools: { read: ["doc_read", "doc_admin", ODD], write: ["doc_write"], destructive: [] } } },
   });
   const token = k.token("sess");

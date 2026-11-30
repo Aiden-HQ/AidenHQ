@@ -26,8 +26,8 @@ export type Generated = { services: Record<string, Dict>; networks: Record<strin
  */
 export type Legacy = { links?: string[]; secrets?: string[]; hostEnv?: string[]; opsNetwork?: string };
 
-/** The closed privileged list (spec §5.6) plus host-metrics: read-only host /, /sys and /proc for collectors (ruling c). */
-export const PRIVILEGED = ["docker", "host-unit", "sandbox-provider", "paperclip-plugin", "speaks-as-owner", "git-credential", "reviewer", "host-metrics"];
+/** The closed privileged list (spec §5.6): each entry a product module uses; host-metrics is read-only host /, /sys and /proc for collectors. */
+export const PRIVILEGED = ["speaks-as-owner", "git-credential", "reviewer", "host-metrics"];
 
 export const SERVICE_FIELDS = ["image", "build", "command", "entrypoint", "env", "secrets", "port", "ui_port", "healthcheck", "cpus", "memory", "pids", "user", "read_only", "tmp", "data", "state", "points", "workspaces", "host_mounts", "egress", "links", "join", "on_demand", "when", "share"];
 /** The gate's public keys (scripts/identity.ts), which a shared service verifies people's identity with, as apps do. */
@@ -71,6 +71,18 @@ function interpolation(value: string, where: string, env?: { host: string[]; sec
     }
     return fail(`${where}: ${m} is not allowed (only $$, \${secrets.<name>} and the module's host variables in env)`);
   });
+}
+
+/**
+ * An endpoint a module declares (a connection's url, an executor, a hook's post, a sign-in's status): `http://<host>:<port>[/<path>]`
+ * whose host is one of the module's own services (services.run: its name or its `<module>-<name>` key, whatever its `when:`),
+ * or a root service its closed legacy list names. Never an IP, localhost or another module's service. Returns the URL.
+ */
+export function ownEndpoint(name: string, def: Dict, url: unknown, what: string, legacy: string[] = []): string {
+  const m = /^http:\/\/([a-z][a-z0-9-]*):(\d{1,5})(\/[\w/.-]*)?$/.exec(typeof url === "string" ? url : "");
+  const own = Object.keys(isMap(def.services) && isMap(def.services.run) ? def.services.run : {}).flatMap((svc) => [svc, svc.startsWith(`${name}-`) ? svc : `${name}-${svc}`]);
+  if (!m || m[1] === "localhost" || !(own.includes(m[1]!) || legacy.includes(m[1]!))) fail(`module ${name}: ${what} must be one of ${name}'s own services (http://<service>:<port>/<path>, a service in its services.run), got ${String(url).slice(0, 100)}`);
+  return url as string;
 }
 
 /** The module's own secrets: what it declares; a root secret only ever through its legacy list. */

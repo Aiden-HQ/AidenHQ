@@ -77,9 +77,9 @@ export interface Deps {
 
 const MIN = 60_000;
 /** The chief of staff's role: the one agent whose questions reach the owner wherever it asks. */
-const CHIEF = "fleet-admin";
+const CHIEF = "kernel.fleet-admin";
 /** The Fleet Steward's role: it settles every other agent's question for the owner (kernel escalate.ts). */
-const SETTLER = "fleet-settle";
+const SETTLER = "kernel.fleet-settle";
 /** Text fenced as data: a fence longer than any backtick run inside it. */
 export const fence = (t: string) => { const f = "`".repeat(Math.max(3, ...[...t.matchAll(/`+/g)].map((m) => m[0].length + 1))); return `${f}\n${t}\n${f}`; };
 const WINDOW = { alert: 60 * MIN, other: 10 * MIN };

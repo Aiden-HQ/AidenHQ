@@ -3,7 +3,7 @@
 ## What it does
 
 The fleet's operator. Every fleet issue is its own until it is resolved live: stuck, failing or looping runs, sources,
-apps and services down, questions agents ask that nobody nearer can answer (the kernel routes them to role `fleet-settle`).
+apps and services down, questions agents ask that nobody nearer can answer (the kernel routes them to role `kernel.fleet-settle`).
 It answers from your standing decisions ("Owner decisions" in your profile), settles stuck work, pauses or resumes looping
 work, stops runs, restarts a module's service or rolls the host back to its last good apply (each one a typed write the AI
 reviewer reads), then fixes why it happened and checks the fix live. It reviews other agents' outcomes and itself (the

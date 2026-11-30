@@ -34,7 +34,7 @@ teams:
         repos: [acme/web]
 `;
 const REPO = "local/acme-instance";
-const STEWARD = { agent: "id-steward", key: "fleet-steward", name: "fleet-steward", roles: ["routing-tuner"], kind: "run", task: "t-steward", run: "j-1", model: "~acme/deepseek" };
+const STEWARD = { agent: "id-steward", key: "fleet-steward", name: "fleet-steward", roles: ["kernel.routing-tuner"], kind: "run", task: "t-steward", run: "j-1", model: "~acme/deepseek" };
 const grants = {
   "id-team": { key: "engineer", team: { name: "engineering", members: ["kai", "mina"] } },
   "id-kai": { key: "kai", member_of: "engineer" }, "id-mina": { key: "mina", member_of: "engineer", repos: ["acme/web"] },
@@ -173,7 +173,7 @@ test("POST /v1/routing/<op>: only a kernel.routing module, serving a routing-tun
   k = await kernel(t, {
     routing,
     agents: { steward: { id: "a-steward" }, eve: { id: "a-eve" } },
-    grants: { "a-steward": { key: "fleet-steward", roles: ["routing-tuner"], tools: { fleet: ["go"], other: ["go"] } }, "a-eve": { key: "eve", tools: { fleet: ["go"] } } },
+    grants: { "a-steward": { key: "fleet-steward", roles: ["kernel.routing-tuner"], tools: { fleet: ["go"], other: ["go"] } }, "a-eve": { key: "eve", tools: { fleet: ["go"] } } },
     modules: { modules: { fleet: { roles: ["kernel.routing"] } } },
     secrets: { fleet_key: "fleet-key", other_key: "other-key" },
     connections: { fleet: conn("fleet", fleet.url), other: conn("other", other.url) },

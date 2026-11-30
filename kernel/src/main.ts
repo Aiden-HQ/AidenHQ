@@ -827,9 +827,10 @@ async function precheck(who: Parameters<typeof writes.preview>[0], b: { kind: st
     // A call that never reached a reviewer cost nothing: the precheck is the job's again (jobtools.ts decides which failures).
     return (await reviews.request(request).catch((e) => { refund(e); throw e; })) as Verdict;
   });
-  const hard = v.model === "kernel/code" && v.decision === "reject";
+  const hard = v.decision === "reject" && (v.model === "kernel/code" || (p.rec!.cap?.by === "foreign-authority" && grantsTable().autonomy === "full"));
   const said = v.decision === "approve" ? "would approve it" : v.decision === "reject" ? "would reject it" : v.code === "owner_veto" ? "would leave it to the owner (their veto on this task)" : shadow ? "couldn't finish (a filed write is tried once more, then goes to the owner, since autonomy is below full)" : "couldn't finish (a filed write is tried once more, then approved)";
-  const note = shadow && !hard && v.code !== "reviewer_failed" && v.code !== "owner_veto" ? " Autonomy is below full, so filed, its verdict would be a note and the owner decides." : "";
+  const why = p.rec!.cap?.by === "foreign-authority" ? "It brings authority from a marketplace or a fork" : "Autonomy is below full";
+  const note = shadow && !hard && v.code !== "reviewer_failed" && v.code !== "owner_veto" ? ` ${why}, so filed, its verdict would be a note and the owner decides.` : "";
   return { decision: v.decision, text: `${v.model === "kernel/code" ? "The kernel's own rules" : `The AI reviewer (${v.model})`} ${said}.${note} Nothing was filed.`, reason: v.reason };
 }
 // Sharing a local module (module-share.ts): the preview, and the owner's board save filed as his own github.publish_module.

@@ -104,6 +104,21 @@ test("new module authority, loosened autonomy or raised spend is the AI reviewer
   assert.deepEqual([computeTier({ floor: 1, raise: { tier: 2, rule: "release-pin" }, priorVeto: true, autonomy: "full" }).tier, computeTier({ floor: 1, raise: { tier: 2, rule: "release-pin" }, autonomy: "full" }).tier], [2, 1]);
 });
 
+test("new authority from a marketplace's module or a fork: the AI reviewer reads it, then the owner decides; a local module's stays the reviewer's", async () => {
+  const role = (origin) => ({ modules: { acme: { base: { name: "acme" }, head: { name: "acme", roles: { requests: ["kernel.work-read"] } }, codeChanged: false, ...(origin ? { origin: { head: origin } } : {}) } }, marketplaces: [] });
+  for (const [verdict, code, state] of [["approve", "clean", "owner"], ["reject", "malicious", "rejected"]]) {
+    const k = kernel({ modules: role("acme at 0123456789ab (tier unlisted)") });
+    const r = await k.writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });
+    assert.deepEqual([r.tier, r.merit, r.state, r.cap?.by], [1, 2, "review", "foreign-authority"]);
+    // The reviewer's yes is a note and the owner decides; its reject goes back to the agent, as anywhere.
+    const out = await k.writes.review(r.id, { verdict: { decision: verdict, code, reason: "read it", model: "~acme/model-a" }, request: {} });
+    assert.equal(out.record.state, state, verdict);
+    if (verdict === "approve") assert.match(String(out.record.review), /^Shadow \(foreign authority: the owner decides\)/);
+  }
+  const local = await kernel({ modules: role(undefined) }).writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });
+  assert.deepEqual([local.tier, local.state, local.cap ?? null], [1, "review", null]);
+});
+
 test("no apply runs twice: the same bump filed again is the same record, and runs and restarts launch it once", async () => {
   const k = kernel();
   const r = await k.writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });

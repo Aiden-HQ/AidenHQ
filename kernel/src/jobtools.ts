@@ -92,12 +92,12 @@ export function createJobTools({ db, secret, engines, orgs = () => [], reach = (
       return `The next turn runs on ${kind}${model ? ` (${model})` : ""}.`;
     },
     /**
-     * A job's `repo-checkout`: the code host snapshot to ask for, once this live job holds the `repo-checkout` role (frozen at
+     * A job's `repo-checkout`: the code host snapshot to ask for, once this live job holds the `kernel.repo-checkout` role (frozen at
      * its admission) and names a repo of an agents org at a full commit sha (none: the default branch).
      */
     checkout(token: string, b: { repo?: unknown; sha?: unknown }): { repo: string; ref: string } {
       const r = db.prepare("SELECT authority FROM jobs WHERE id = ?").get(jobOf(token)) as { authority: string | null } | undefined;
-      if (!(r?.authority ? JSON.parse(r.authority).roles ?? [] : []).includes("repo-checkout")) throw new JobToolError(403, "no-role", "repo-checkout needs the repo-checkout role");
+      if (!(r?.authority ? JSON.parse(r.authority).roles ?? [] : []).includes("kernel.repo-checkout")) throw new JobToolError(403, "no-role", "repo-checkout needs the kernel.repo-checkout role");
       const m = /^([\w.-]+)\/([\w.-]+)$/.exec(String(b?.repo ?? "").trim()), allowed = orgs();
       if (!m || /^\.+$/.test(m[1]!) || /^\.+$/.test(m[2]!)) throw new JobToolError(400, "bad-repo", "give the repository as org/name");
       if (!allowed.some((o) => o.toLowerCase() === m[1]!.toLowerCase())) throw new JobToolError(403, "not-allowed", `only repositories in the agents orgs (${allowed.join(", ") || "none configured"})`);

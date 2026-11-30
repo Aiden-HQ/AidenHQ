@@ -52,13 +52,13 @@ async function setup(t, { projects } = {}) {
     projects,
     settings: { fleet_issues: "WOR-4" },
     agents: { ada: { id: ADA, task: OWN }, cos: { id: COS, task: OWN }, steward: { id: STW, task: OWN }, settler: { id: SET, task: OWN }, lead: { id: LEAD, task: OWN }, eve: { id: EVE, task: OWN }, tess: { id: TESS, task: OWN } },
-    grants: { [ADA]: { key: "ada", tools: tool, delegate_to: ["bo"] }, [BO]: { key: "bo", chat_task: CHAT }, [COS]: { key: "cos", roles: ["fleet-admin"], tools: tool }, [STW]: { key: "fleet-audit", roles: ["fleet-audit"], tools: tool }, [SET]: { key: "fleet-steward", roles: ["fleet-audit", "fleet-settle"], tools: tool }, [EVE]: { key: "eve", tools: tool }, [TESS]: { key: "tess", tools: tool }, [LEAD]: { key: "lead", tools: tool }, [REP]: { key: "rep", reports_to: "lead" }, [ENG]: { key: "eng", profile: "engineer" } },
+    grants: { [ADA]: { key: "ada", tools: tool, delegate_to: ["bo"] }, [BO]: { key: "bo", chat_task: CHAT }, [COS]: { key: "cos", roles: ["kernel.fleet-admin"], tools: tool }, [STW]: { key: "fleet-audit", roles: ["kernel.fleet-audit"], tools: tool }, [SET]: { key: "fleet-steward", roles: ["kernel.fleet-audit", "kernel.fleet-settle"], tools: tool }, [EVE]: { key: "eve", tools: tool }, [TESS]: { key: "tess", tools: tool }, [LEAD]: { key: "lead", tools: tool }, [REP]: { key: "rep", reports_to: "lead" }, [ENG]: { key: "eng", profile: "engineer" } },
     secrets: { [`paperclip-agents/${TESS}`]: "key-tess", todo_service_key: "todo-key", [`paperclip-agents/${ADA}`]: "key-ada", [`paperclip-agents/${COS}`]: "key-cos", [`paperclip-agents/${STW}`]: "key-stw", [`paperclip-agents/${SET}`]: "key-set", [`paperclip-agents/${LEAD}`]: "key-lead", paperclip_post_key: "post-key" },
     connections: { todo: { url: `${todo.url}/mcp`, auth_secret: "todo_service_key", module: "todo", returns: "trusted", tools: { read: [], write: ["act"], destructive: [] } } },
     onControl: async (req, body, auth) => {
       const me = KEYS[auth];
       // Ada's Paperclip record claims the role and a chief-of-staff name; only the grants table's roles count.
-      if (req.url === "/api/agents/me") return me ? { body: { id: me, companyId: "co", name: me === ADA ? "chief-of-staff" : undefined, metadata: me === ADA ? { roles: ["fleet-admin"] } : undefined } } : { status: 401, body: {} };
+      if (req.url === "/api/agents/me") return me ? { body: { id: me, companyId: "co", name: me === ADA ? "chief-of-staff" : undefined, metadata: me === ADA ? { roles: ["kernel.fleet-admin"] } : undefined } } : { status: 401, body: {} };
       if (req.url === "/api/companies/co") return { body: { id: "co", defaultResponsibleUserId: "u-owner" } };
       if (req.url.startsWith("/api/companies/co/issues?")) { const parent = new URL(req.url, "http://x").searchParams.get("parentId"); return { body: Object.values(h.issues).filter((i) => i.parentId === parent) }; }
       const ref = /^\/api\/issues\/([^/?]+)$/.exec(req.url)?.[1];

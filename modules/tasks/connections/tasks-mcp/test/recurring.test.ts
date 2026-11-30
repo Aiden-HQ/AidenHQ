@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { bridge, parse } from "./helpers.ts";
 
-const agents = { me: { key: "assistant", roles: ["board-writer"] } };
+const agents = { me: { key: "assistant", roles: ["kernel.board-writer"] } };
 
 test("task_recurring sends the schedule as written, and a refusal carries its examples", async () => {
   const seen: { url: string; body: unknown }[] = [];
@@ -53,7 +53,7 @@ test("task_create with recurring.owner_words refuses before creating anything, a
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(req.url === "/internal/recurring/chat" ? { schedule: { words: "Mon–Fri at 8:00 AM" } } : { identifier: "WOR-7", schedule: { words: "Mon–Fri at 8:00 AM", nextRunAt: "2026-12-01T04:00:00Z" } }));
   };
   const ask = { title: "GitHub digest", description: "Summarise my open PRs.", marker: "ignored:marker", recurring: { owner_words: COMMENT } };
-  const { call } = bridge({ handler, board, agents: { me: { key: "chief-of-staff", roles: ["board-writer"] } } });
+  const { call } = bridge({ handler, board, agents: { me: { key: "chief-of-staff", roles: ["kernel.board-writer"] } } });
 
   refuse = true;
   assert.match(parse(await call("task_create", ask)).error ?? "", /no schedule in the owner's message/);

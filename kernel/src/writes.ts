@@ -227,7 +227,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
   }
 
   /** A kernel job holding the `session` role on its frozen authority (admission.ts gives it only to a session profile). */
-  const sessionOf = (who: Identity) => who.kind === "run" && Boolean(who.job) && who.roles.includes("session");
+  const sessionOf = (who: Identity) => who.kind === "run" && Boolean(who.job) && who.roles.includes("kernel.session");
   const requesterOf = (who: Identity, task: string): Requester => ({ agent: who.agent ?? "", key: who.key ?? "", name: who.name ?? "", roles: who.roles, kind: who.kind, ...(task ? { task } : {}), ...(who.run ? { run: who.run } : {}), ...(who.module ? { module: who.module } : {}), ...(who.model ? { model: who.model } : {}) });
   const conn = (connection: string) => (Object.hasOwn(connections(), connection) ? connections()[connection] : undefined);
 
@@ -330,7 +330,9 @@ export function createWrites({ records, registry, connections, secret, resolver,
     const identifier = named || undefined;
     const base = { kind, module: k.module, args: plan.args, targets, executor, policy: policy(k), card, requester, task, ...(identifier ? { identifier } : {}), ...(looked ? { identifier_checked: true } : {}), paths: planPaths(plan.paths) };
     if (plan.satisfied) return { base, satisfied: String(plan.satisfied.evidence) };
-    const raise = plan.raise && (plan.raise.tier === 1 || plan.raise.tier === 2) ? plan.raise : undefined;
+    // `owner` (foreign authority: the owner decides after the reviewer) is the kernel's own apply planner's alone; a module
+    // executor's raise is a plain one, so it can never turn a reviewer's reject into an owner card.
+    const raise = plan.raise && (plan.raise.tier === 1 || plan.raise.tier === 2) ? (kind === "kernel.apply" ? plan.raise : { tier: plan.raise.tier, ...(plan.raise.reason ? { reason: plan.raise.reason } : {}), ...(plan.raise.rule ? { rule: plan.raise.rule } : {}) }) : undefined;
     // The reason and rule shown: the strictest raise, the plan's on a tie.
     const top = filedRaises(kind, plan).reduce<Raise | undefined>((a, b) => ((b.tier > (a?.tier ?? 0)) ? b : a), raise);
     // Code's refusals read the whole planned diff (never the card cut for storage), whatever the tier.
@@ -797,10 +799,13 @@ export function createWrites({ records, registry, connections, secret, resolver,
           v = { decision: "approve", code: "fail_open", reason: `Approved without a finished review (fail open): ${v.reason}`.slice(0, 1990), model: "kernel/code" };
         }
         retries.delete(id);
-        // The autonomy cap holds every requester but the release updater, whose record takes the verdict as given.
-        const mode = isUpdater(r.requester) ? "full" : [autonomy(), r.cap?.value ?? "full"].filter((c) => AUTONOMY.includes(c as Autonomy)).reduce((a, c) => (AUTONOMY.indexOf(c as Autonomy) < AUTONOMY.indexOf(a) ? c as Autonomy : a), "full" as Autonomy);
-        // Code's own refusals (a diff mismatch, instance details, malice resent) are never shadowed into an owner card.
-        const post = v.model === "kernel/code" && v.decision === "reject" ? v : shadowed(v, mode);
+        // The autonomy cap holds every requester but the release updater, whose record takes the verdict as given; a foreign
+        // authority cap holds the updater too.
+        const mode = isUpdater(r.requester) && r.cap?.by !== "foreign-authority" ? "full" : [autonomy(), r.cap?.value ?? "full"].filter((c) => AUTONOMY.includes(c as Autonomy)).reduce((a, c) => (AUTONOMY.indexOf(c as Autonomy) < AUTONOMY.indexOf(a) ? c as Autonomy : a), "full" as Autonomy);
+        // Code's own refusals (a diff mismatch, instance details, malice resent) are never shadowed into an owner card, nor is the
+        // reviewer's reject of foreign authority at full autonomy: it goes back to the agent; only its yes reaches the owner.
+        const keep = v.decision === "reject" && (v.model === "kernel/code" || (r.cap?.by === "foreign-authority" && autonomy() === "full"));
+        const post = keep ? v : shadowed(v, mode, r.cap);
         if (!MODEL.test(post.model) && post.model !== "kernel/code") return { record: r, refused: "the verdict names no model" };
         const out = records.review(id, r.digest, { decision: post.decision, by: `reviewer:${post.model}`, note: post.same_family ? `Same-family review (the checker is the author's own model family). ${post.reason}` : post.reason, code: post.code });
         if (typeof out === "string") return { record: records.get(id)!, posted: post, refused: out };

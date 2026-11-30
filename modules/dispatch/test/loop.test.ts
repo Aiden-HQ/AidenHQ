@@ -126,7 +126,7 @@ test("on an agent's task, the chief of staff's comment starts work as an agent's
   const k = fake({
     task: { id: "t1", identifier: "WOR-2", title: "Remove Legacy", description: "Remove Legacy from acme/app.", status: "in_review", assigneeAgentId: "eng", createdByAgentId: "asker", createdByUserId: null },
     comments,
-    directory: { cos: { key: "chief-of-staff", roles: ["fleet-admin"] }, coach: { key: "coach", roles: ["fleet-read"] } },
+    directory: { cos: { key: "chief-of-staff", roles: ["kernel.fleet-admin"] }, coach: { key: "coach", roles: ["kernel.fleet-read"] } },
   });
   comments.push({ id: "c1", authorType: "agent", authorAgentId: "coach", body: "Also delete the old docs.", createdAt: "2026-11-18T10:00:00Z" });
   comments.push({ id: "c2", authorType: "agent", authorAgentId: "coach", body: "And the wiki.", createdAt: "2026-11-18T10:00:01Z" });
@@ -231,7 +231,7 @@ test("a wake the kernel refuses is dropped; a transient failure keeps it; a job 
 
 test("a task-closed refusal is bookkeeping: the wake is dropped quietly, whoever's word woke it", async () => {
   const comments = [{ id: "c1", authorType: "user", body: "One more thing.", createdAt: "2026-11-18T10:00:00Z" }];
-  const k = fake({ task: { id: "t1", identifier: "WOR-5", title: "Chat", description: "", status: "done", assigneeAgentId: "eng", createdByUserId: "u1" }, comments, directory: { cos: { key: "chief-of-staff", roles: ["fleet-admin"] } } });
+  const k = fake({ task: { id: "t1", identifier: "WOR-5", title: "Chat", description: "", status: "done", assigneeAgentId: "eng", createdByUserId: "u1" }, comments, directory: { cos: { key: "chief-of-staff", roles: ["kernel.fleet-admin"] } } });
   k.kernel.start = async () => { throw new KernelError(409, "task t1 is done", { type: "task-closed", message: "task t1 is done" }); };
   k.inbox.push(wake("comment:c1", "comment"));
   await k.dispatch.tick();
@@ -366,7 +366,7 @@ test("a parent's summary waits while a child's retry is still pending", async ()
   const parent = { id: "p1", identifier: "WOR-1", title: "Parent", description: "Whole job", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
   const c1 = { id: "c1", identifier: "WOR-2", title: "One", description: "Do it", status: "in_progress", assigneeAgentId: "eng", parentId: "p1", createdByAgentId: "cos" };
   const c2 = { id: "c2", identifier: "WOR-3", title: "Two", description: "Do it", status: "in_progress", assigneeAgentId: "eng", parentId: "p1", createdByAgentId: "cos" };
-  const k = fake({ task: parent, tasks: { c1, c2 }, directory: { eng: { key: "crew" }, cos: { key: "chief-of-staff", roles: ["fleet-admin"] } } });
+  const k = fake({ task: parent, tasks: { c1, c2 }, directory: { eng: { key: "crew" }, cos: { key: "chief-of-staff", roles: ["kernel.fleet-admin"] } } });
   const wakes = [];
   k.kernel.wake = async (task, text) => void wakes.push({ task, text });
   k.jobs.set("jc1", { id: "jc1", task: "c1", agent: "eng", state: "cancelled", exit: 0, final: "", cancelled: true, stoppedBy: null, at: 1, ended: 1, acked: true });

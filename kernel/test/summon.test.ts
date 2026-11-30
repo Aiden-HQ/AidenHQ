@@ -30,7 +30,7 @@ test("matchSummons: cc, cc:, @ and Name@AidenHQ, word-bounded; a plain mention o
 
 function rig(o: { on?: boolean; ctx?: string } = {}) {
   let t = Date.parse("2026-11-28T10:00:00Z");
-  const grants = { agents: { "ag-aria": { key: "aria" }, "ag-cos": { key: "chief-of-staff", roles: ["fleet-admin"] }, "ag-tri": { key: "triage", tools: { slack: ["read"] } } } as Record<string, any>,
+  const grants = { agents: { "ag-aria": { key: "aria" }, "ag-cos": { key: "chief-of-staff", roles: ["kernel.fleet-admin"] }, "ag-tri": { key: "triage", tools: { slack: ["read"] } } } as Record<string, any>,
     routine_events: { r1: { key: "slack-triage", agent: "ag-tri", connection: "slack", resource: "*", filter: { kind: ["message"] } } } as Record<string, any> };
   const modules = { modules: {
     slack: { roles: ["kernel.events", "kernel.attest-owner"], label: "Slack", summon: { connection: "slack", url: "http://slack-live:8089/summon", auth_secret: "k" } },
@@ -81,7 +81,7 @@ function rig(o: { on?: boolean; ctx?: string } = {}) {
   const moduleTasks = createModuleTasks({ db: records.db, owner: cp(false), agents: () => grants.agents, plugin: () => { throw new Error("unused"); } });
   const summon = createSummon({ db: records.db, modules: () => modules, agents: () => grants.agents, file: (b) => moduleTasks.file("kernel", b), owner: cp(false), ownerTyped: cp(true),
     route: (ev) => events.deliver(ev), first: (task) => void first.push(task), call: call as never, now: () => t, sleep: async () => {},
-    chief: () => Object.values(grants.agents).find((g) => g?.roles?.includes("fleet-admin"))?.key });
+    chief: () => Object.values(grants.agents).find((g) => g?.roles?.includes("kernel.fleet-admin"))?.key });
   const writes = createWrites({ records, registry: () => KERNEL_KINDS, connections: () => ({ conversation: { module: "tasks", url: "", auth_secret: "", returns: "untrusted", tools: { read: ["conversation_context"], write: ["conversation_reply"], destructive: [] } } }) as never,
     secret: () => "", resolver: {} as never, replay: async () => ({ ok: false, text: "" }), autonomy: () => "full",
     onTask: { open: async () => true, notify: async () => {} }, native: { [SUMMON_REPLY]: (r) => summon.execute(r) }, planners: { [SUMMON_REPLY]: (b) => summon.plan(b) } });

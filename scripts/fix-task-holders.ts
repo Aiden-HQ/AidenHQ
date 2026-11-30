@@ -28,7 +28,7 @@ const LOG_MARKER = /<!-- source:(review-log|chat-task):([\w-]+) -->/;
 export function holderPlan(tasks: Task[], agents: Agent[], owner: string) {
   const byId = new Map(agents.map((a): [string, Agent] => [a.id, a]));
   const byKey = new Map(agents.map((a): [string, Agent] => [a.key, a]));
-  const auditor = agents.find((a) => a.roles?.includes("fleet-audit"));
+  const auditor = agents.find((a) => a.roles?.includes("kernel.fleet-audit"));
   const name = (t: Task) => t.identifier ?? t.id;
   const moves: { task: Task; to: Agent; why: string }[] = [], setup: { task: Task; why: string }[] = [], undecided: { task: Task; why: string }[] = [];
   for (const t of tasks) {

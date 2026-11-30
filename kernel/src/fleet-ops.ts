@@ -1,6 +1,6 @@
 // The Fleet Steward's operations (owner, 2026-11-23: "the Steward owns all fleet operations"): one typed kernel write,
 // `kernel.fleet_op`, filed through its tool `fleet_steward.fleet_operate`, at floor 1 (the AI reviewer reads each one) and
-// recorded like every write. Only an agent holding role fleet-settle may file it: the role is the requester's, from the
+// recorded like every write. Only an agent holding role kernel.fleet-settle may file it: the role is the requester's, from the
 // kernel's identity, never the args. The ops:
 //   pause_routine / resume_routine <routine id>   a routine's status in the control plane (resume re-saves its schedules first,
 //                                                  so it starts at the next tick instead of catching up every missed one)
@@ -19,9 +19,9 @@ import { agentPaused } from "../sdk/src/agent-paused.ts";
 
 export const FLEET_OP = "kernel.fleet_op";
 /** The role that files it (cp.ts SETTLE). */
-const SETTLER = "fleet-settle";
+const SETTLER = "kernel.fleet-settle";
 /** Roles an agent pause never reaches: the chief of staff and the Steward itself. */
-const UNPAUSABLE = ["fleet-admin", SETTLER];
+const UNPAUSABLE = ["kernel.fleet-admin", SETTLER];
 const OPS = ["pause_routine", "resume_routine", "pause_agent", "resume_agent", "stop_run", "restart_service", "rollback"] as const;
 type Op = (typeof OPS)[number];
 const ARGS: Schema = {
@@ -146,7 +146,7 @@ export function createFleetOps({ db, owner, roles, services, running, stop, note
   }
 
   function requireSettler(requester: Requester) {
-    if (!(requester.roles ?? []).includes(SETTLER)) throw refuse("only the Fleet Steward (role fleet-settle) operates the fleet this way", 403);
+    if (!(requester.roles ?? []).includes(SETTLER)) throw refuse("only the Fleet Steward (role kernel.fleet-settle) operates the fleet this way", 403);
   }
 
   return {

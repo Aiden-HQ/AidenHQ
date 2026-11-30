@@ -16,7 +16,7 @@ type Item = { id?: string; agent: string; task?: string; text: string; source?: 
 /** What happens to one normal message. `conversing`: the owner is writing on its chat, so the reply goes straight back. */
 export function attend(who: { roles: string[] } | undefined, kind: Kind, o: { conversing: boolean; buttons: boolean }): Attend {
   if (!who || kind === "decision") return { do: "pass" };
-  return !who.roles.includes("fleet-admin") && !o.conversing && !o.buttons ? { do: "digest" } : { do: "pass" };
+  return !who.roles.includes("kernel.fleet-admin") && !o.conversing && !o.buttons ? { do: "digest" } : { do: "pass" };
 }
 
 export function queueDigest(store: Store, item: Item, now = Date.now()): void {

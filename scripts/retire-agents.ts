@@ -43,7 +43,7 @@ export async function busyRemovedMembers({ api, companyId, cfg }: { api: Api; co
 /**
  * Every open task held by an agent that is no longer live (terminated, or gone) moves to backlog, held by its successor: the
  * live agent with the gone agent's key (it came back), else the configured agent holding one of its roles (its metadata's,
- * written by setup), else the chief of staff (role fleet-admin). Backlog wakes nobody: each successor gets ONE todo task
+ * written by setup), else the chief of staff (role kernel.fleet-admin). Backlog wakes nobody: each successor gets ONE todo task
  * listing what it now holds, to close or re-delegate each. Idempotent: once nothing is held by a gone agent, a run moves
  * nothing and files nothing. A task whose move fails stays where it is, named in the output, and the next run tries it again.
  */
@@ -54,7 +54,7 @@ export async function rehomeStranded({ api, companyId, cfg, step }: { api: Api; 
   if (!stranded.length) return;
   const byKey = (key: string) => live.find((x: Row) => x.metadata?.setupKey === `aidenhq:${key}`);
   const leads = Object.entries(cfg.agents ?? {}).filter(([, a]) => !a.member_of);
-  const chief = leads.find(([, a]) => a.roles?.includes("fleet-admin"));
+  const chief = leads.find(([, a]) => a.roles?.includes("kernel.fleet-admin"));
   const successors = new Map<string, Row | undefined>();
   /** The successor of a holder missing from the agent list, or undefined when it isn't gone (its record isn't terminated or 404). */
   const successor = async (id: string) => {

@@ -86,7 +86,7 @@ that says you have no shell or no network.
   recorded wait is settled, and the task is woken when it ends.
 `;
 
-// With the repo-checkout role: a commit of an agents-org repo, placed in the box by the launcher (services/computer/launcher.ts).
+// With the kernel.repo-checkout role: a commit of an agents-org repo, placed in the box by the launcher (services/computer/launcher.ts).
 const CHECKOUT_LINE = `- Code: \`repo-checkout <org/name> [full commit sha]\` puts a snapshot of that commit (an agents-org repo, e.g. a PR's head;
   no SHA: its default branch) at /workspace/repos/<name>: files only, no .git and no credentials, so nothing there can be pushed. Changes go to an Engineer.
 `;
@@ -94,4 +94,4 @@ const CHECKOUT_LINE = `- Code: \`repo-checkout <org/name> [full commit sha]\` pu
 /** A crew agent with its own `image:` gets the computer section in its handbook (an Engineer's prompt comes with its job). */
 const crewComputer = (agent: ComputerAgent) => Boolean(agent.image) && agent.profile !== "engineer";
 
-export const computerSection = (agent: ComputerAgent) => (crewComputer(agent) ? COMPUTER_SECTION + ((agent.roles ?? []).includes("repo-checkout") ? CHECKOUT_LINE : "") : "");
+export const computerSection = (agent: ComputerAgent) => (crewComputer(agent) ? COMPUTER_SECTION + ((agent.roles ?? []).includes("kernel.repo-checkout") ? CHECKOUT_LINE : "") : "");

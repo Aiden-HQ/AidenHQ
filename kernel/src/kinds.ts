@@ -49,10 +49,23 @@ export function repoKey(v: unknown): string | undefined {
   return /^[\w.-]+\/[\w.-]+$/.test(s) && !/(^|\/)\.+($|\/)/.test(s) ? s : undefined;
 }
 /**
- * The kernel's roles a module may request (module.yaml roles.requests): each opens one backplane route or, for kernel.apply,
- * filing that kernel kind. No module declares a kernel.* role or a role named after a write kind (compile refuses both).
+ * The kernel's roles: each opens one backplane route, a kernel check or, for kernel.apply, filing that kernel kind. `holder`:
+ * a module's own token holds it (module.yaml roles.requests) or its agents do (the module requests it and an agent lists it
+ * under roles). `product`: only the pinned product's modules may request it (scripts/compiler/capabilities.ts). No module
+ * declares a kernel.* role or a role named after a write kind (compile refuses both).
  */
-export const KERNEL_ROLES = ["kernel.apply", "kernel.attest-owner", "kernel.checks", "kernel.cp-read", "kernel.events", "kernel.facts", "kernel.flow-read", "kernel.grader", "kernel.jobs", "kernel.lane", "kernel.memory", "kernel.notify", "kernel.owner-notice", "kernel.routing", "kernel.settings", "kernel.tasks", "kernel.test-session", "kernel.wake", "kernel.work-read"];
+export type KernelRole = { holder: "module" | "agent"; product?: true };
+const M = (product?: true): KernelRole => ({ holder: "module", ...(product ? { product } : {}) });
+const A = (product?: true): KernelRole => ({ holder: "agent", ...(product ? { product } : {}) });
+export const KERNEL_ROLES: Record<string, KernelRole> = {
+  "kernel.apply": M(true), "kernel.attest-owner": M(true), "kernel.checks": M(true), "kernel.cp-read": M(), "kernel.events": M(),
+  "kernel.facts": M(), "kernel.flow-read": M(), "kernel.grader": M(true), "kernel.jobs": M(true), "kernel.lane": M(true),
+  "kernel.memory": M(), "kernel.notify": M(true), "kernel.owner-notice": M(), "kernel.routing": M(true), "kernel.settings": M(),
+  "kernel.tasks": M(), "kernel.test-session": M(true), "kernel.wake": M(), "kernel.work-read": M(),
+  "kernel.session": A(true), "kernel.platform-engineer": A(true), "kernel.architect": A(true), "kernel.fleet-admin": A(true),
+  "kernel.fleet-audit": A(true), "kernel.fleet-settle": A(true), "kernel.routing-tuner": A(true), "kernel.librarian": A(true),
+  "kernel.repo-checkout": A(true), "kernel.app-tester": A(true), "kernel.board-writer": A(), "kernel.fleet-read": A(), "kernel.ops-key": A(),
+};
 
 /** The kernel's kinds, beside the modules' compiled ones (config/kernel/writes.json). */
 export const KERNEL_KINDS: Record<string, Kind> = {

@@ -13,7 +13,7 @@
 //   /c/<connection>/mcp       tool calls to a connection (X-Agent-Key = the job token), passed on to the kernel's proxy
 //                             (aidenhq-kernel) with that token as the bearer: the kernel checks the grants and holds the keys
 //   POST /repo {repo, sha}    the box's `repo-checkout`: the kernel's code host snapshot (no .git, no credentials) of an agents-org
-//                             repo at a commit, into /workspace/repos/<name>; the kernel checks the repo-checkout role
+//                             repo at a commit, into /workspace/repos/<name>; the kernel checks the kernel.repo-checkout role
 //   POST /v1/writes, GET /v1/writes/<id>, POST /v1/jobtools/<cmd>, POST /v1/jobtools/module/<module>/<op>  a kernel job box's
 //                             `aidenhq` commands and a module's job tools (bearer = its job token), on to the kernel as it
 //
@@ -468,7 +468,7 @@ const jobControl = {
 
 /**
  * `repo-checkout <org/name> [sha]` from a box: the kernel's code host snapshot (POST /v1/checkout with the box's own job token;
- * the kernel checks the repo-checkout role and the agents org), streamed into the calling box.
+ * the kernel checks the kernel.repo-checkout role and the agents org), streamed into the calling box.
  */
 async function checkout(who: { container: string }, token: string, raw: string) {
   let p;

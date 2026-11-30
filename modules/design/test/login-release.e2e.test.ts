@@ -44,7 +44,7 @@ async function setup() {
     return { status: r.status, text, json: JSON.parse(text) };
   };
   const caller = (o: { source: string | null; module?: string | null; roles?: string[] }): JobCaller =>
-    ({ agent: "ui-agent", roles: o.roles ?? ["repo-checkout", "ui-login"], task: "task-1", task_module: o.module === undefined ? "design" : o.module, task_source: o.source });
+    ({ agent: "ui-agent", roles: o.roles ?? ["kernel.repo-checkout", "ui-login"], task: "task-1", task_module: o.module === undefined ? "design" : o.module, task_source: o.source });
   return { store, call: as("owner", "owner"), agentCall: as("ui-agent"), jobtoolRaw, caller, filed, minted, kernel: (a: typeof kernelAnswer) => { kernelAnswer = a; }, close: () => server.close() };
 }
 
@@ -68,7 +68,7 @@ test("a supplied login reaches only the app's own pass", async () => {
     for (const c of [caller({ source: null, module: null }),                      // an on-request or PR task
                      caller({ source: `design:pass:other:${run}` }),              // another app's pass
                      caller({ source: src, module: "code-review" }),              // another module's task
-                     caller({ source: src, roles: ["repo-checkout"] })]) {       // no ui-login role
+                     caller({ source: src, roles: ["kernel.repo-checkout"] })]) {       // no ui-login role
       const r = await jobtoolRaw("login", { app: "acme" }, c);
       assert.equal(r.status, 403); assert.ok(!r.text.includes("hunter2"));
     }
@@ -101,7 +101,7 @@ test("an AidenHQ app's pass gets a read-only test-user session, never a supplied
     assert.deepEqual(s.json, { app: "roadmap", code: "c0de", state: "st4te", mode: "read", expires: "2026-11-26T12:00:00.000Z" });
     assert.deepEqual(minted, [{ assertion: "the-forwarded-assertion", app: "roadmap" }]);
     // Only the app's own running pass, with ui-login, for an AidenHQ app; a kernel refusal is passed on as 403 with its reason.
-    for (const c of [caller({ source: null, module: null }), caller({ source: src, roles: ["repo-checkout"] }), caller({ source: src, module: "code-review" })])
+    for (const c of [caller({ source: null, module: null }), caller({ source: src, roles: ["kernel.repo-checkout"] }), caller({ source: src, module: "code-review" })])
       assert.equal((await jobtoolRaw("app-session", { app: "roadmap" }, c)).status, 403);
     const { run: acme } = await call("design_pass_start", { app: "acme", depth: "signed-in" });
     assert.match((await jobtoolRaw("app-session", { app: "acme" }, caller({ source: `design:pass:acme:${acme}` }))).json.error, /isn't an AidenHQ app/);

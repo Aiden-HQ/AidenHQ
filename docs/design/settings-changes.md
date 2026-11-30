@@ -86,7 +86,7 @@ agent's key and roles from the live grants row, and treats the call as a self ch
 | `{ kind: skill, name, text }` | `modules/library/skills/<name>/SKILL.md` (id `library.<name>`; any agent; the first one also writes `modules/library/module.yaml`; text at most 20,000 characters) |
 | `{ kind: skills, agent, add?, remove? }` | `instance.yaml` `overrides.agents.<k>.skills { add, remove }` |
 | `{ kind: routine_def, key, routine? , delete? }` | `modules/library/module.yaml` `routines["<k>-<key>"]`, `agent` set to the filer |
-| `{ kind: profile, text }` | `owner/profile.md`, at most 20 KB; the live role `fleet-admin` only |
+| `{ kind: profile, text }` | `owner/profile.md`, at most 20 KB; the live role `kernel.fleet-admin` only |
 
 It is validated at the instance's main as the kernel fetched it (`base`), never on the live config: the config files at `base`
 (`instance.yaml`, `apps.yaml`, `owner/`, `agents/`, `modules/`, regular files, at most 2 MB) go into a scratch folder and compile
@@ -97,14 +97,14 @@ Refusals come before any branch: `<k> changes only itself` (a present `agent` na
 (or the same for `skills`) when `agent` is missing or empty, `text must be at most 20,000 characters, without control characters`
 (a module agent's rules or a skill's text) or `text must be at most 120,000 characters, without control characters` (a local
 agent's handbook and a `handbook`), `routine <key> belongs to <other>`, `routine key <key> is a product
-routine`, `only fleet-admin (Aiden) changes the owner profile: ask Aiden`, `a local handbook has no frontmatter`. The commit is
+routine`, `only kernel.fleet-admin (Aiden) changes the owner profile: ask Aiden`, `a local handbook has no frontmatter`. The commit is
 written on that same `base`, so a main that moved since is the code host's "main moved on … try again". The record is Tier 1:
 the AI reviewer reads it, with the agents each changed skill steers (apply-tier.ts).
 
 ## Routing tuning
 
 The learning loop (`kernel/src/routing-tune.ts`): the same writer has one agent-filed variant, `routing.tune`, for the Fleet
-Steward (role `routing-tuner`; the fleet-steward module requests the kernel role `kernel.routing`). Its routine
+Steward (role `kernel.routing-tuner`; the fleet-steward module requests the kernel role `kernel.routing`). Its routine
 `routing-review` runs daily at 00:15 UTC with `autonomy: full`, using four tools on its own connection, which the module
 forwards to `POST /v1/routing/<op>` with the Steward job's caller assertion; the kernel reads the job from its own token,
 never from the request.
