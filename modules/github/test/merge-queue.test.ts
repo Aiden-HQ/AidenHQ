@@ -1469,6 +1469,36 @@ test("a PR that only retires a service's Dockerfile merges on a skipped image sc
   assert.match(String(edited.outcomes[0]?.text), /changes an image but its image-scan check was skipped/);
 });
 
+test("a file page from a head other than the first read's is no answer: two heads' files are never one list", async (t) => {
+  // A push between the first read and the page request: the PR's metadata and checks describe the old head, the page the new
+  // one. Reading them as one list could hide a Dockerfile the new head added, so the poll waits and reads again.
+  const headMoved = { head: HEAD, checks: "SUCCESS", filePages: [Array.from({ length: 100 }, (_, i) => `src/f${i}.ts`), ["deploy/Dockerfile"]], headAt: "d".repeat(40) };
+  const one = await setup(t, { prs: { "acme-agents/widget": headMoved } });
+  await one.merge("k-00000000000000fc", [{ repo: "acme-agents/widget", number: 1, head: HEAD }]);
+  await one.handle.stepMerges();
+  assert.equal(one.outcomes.length, 0, "a list spanning two heads is retried, never merged");
+  // A base that advanced does the same: GitHub's file list is the diff against the merge base, so a page read after it is
+  // another diff than the one whose checks were read.
+  const baseMoved = { head: HEAD, checks: "SUCCESS", filePages: [Array.from({ length: 100 }, (_, i) => `src/f${i}.ts`), ["deploy/Dockerfile"]], baseAt: "e".repeat(40) };
+  const two = await setup(t, { prs: { "acme-agents/widget": baseMoved } });
+  await two.merge("k-00000000000000fd", [{ repo: "acme-agents/widget", number: 1, head: HEAD }]);
+  await two.handle.stepMerges();
+  assert.equal(two.outcomes.length, 0, "a list spanning two base tips is retried, never merged");
+});
+
+test("a file page that can't be read throws, so the gate never answers from the pages it happens to have", async (t) => {
+  const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS", filePages: [Array.from({ length: 100 }, (_, i) => `src/f${i}.ts`), ["deploy/Dockerfile"]] } };
+  const github = fakeGitHub(prs);
+  // The first read answers the cut page; the page read then fails.
+  const gh = async (method, path, body) => (String(body?.query ?? "").includes("after: $after")
+    ? { status: 502, body: {} }
+    : github.gh(method, path, body));
+  const merges = createMerges({ dir: mkdtempSync(join(tmpdir(), "codehost-files-")), gh, fleetOrg: "acme-agents", reviewGate: async () => ({ pass: true }), report: async () => {} });
+  void merges.enqueue("k-00000000000000fb", { prs: [{ repo: "acme-agents/widget", number: 1, head: HEAD }] });
+  await merges.step();
+  assert.deepEqual(github.merges(), [], "a partial file list is never a merge");
+});
+
 test("a planted record-id token in the PR body does not credit another writer's squash merge to the queue", async (t) => {
   // The exact attack: the record id is knowable, so a PR body can name it. GitHub's default squash message keeps the body, so a
   // third party's merge after our PUT times out has the record id in its commit message — and must still not be the queue's.

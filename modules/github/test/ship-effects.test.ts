@@ -1304,6 +1304,19 @@ test("retitle is ship's alone, Tier 0 at the head, and refuses a moved head, a s
   assert.equal(calls.filter((c) => c.method === "PATCH" && c.path === `/repos/${REPO}/pulls/7`).length, 1, "no PATCH on a moved head");
 });
 
+test("a retitle outside the fleet's own repos is refused when the title names our tooling, and nothing is sent", async (t) => {
+  // The same repo, not in the agents org and not listed: its PR's title is public text, read as a `.pr`'s is.
+  const { c1, calls, call } = await setup(t, { fleetOrg: "other-agents", listed: [] });
+  const args = { repo: REPO, number: 7, head: c1, generation: 2, title: "fix(widget): run it from the aidenhq worktree" };
+  const refused = await call("/aidenhq/v1/executor/plan", { kind: "github.retitle", args, requester: SHIP, task: "t1" });
+  assert.equal(refused.status >= 400, true, JSON.stringify(refused.json));
+  assert.match(String(refused.json?.error ?? refused.json?.message ?? ""), /mentions "aidenhq"|internal names/);
+  assert.equal(calls.filter((c) => c.method === "PATCH" && c.path === `/repos/${REPO}/pulls/7`).length, 0, "nothing is sent");
+  // The same title in the fleet's own repo is the fleet's to write.
+  const own = await setup(t);
+  assert.equal((await own.call("/aidenhq/v1/executor/plan", { kind: "github.retitle", args: { ...args, head: own.c1 }, requester: SHIP, task: "t1" })).status, 200);
+});
+
 test("where the App is installed with every permission each write goes as the App (a git push, a signed commit, a PR, a merge); ship's approve skips a PR the App opened", async (t) => {
   const tokens = [];
   const { ws, origin, H, c1, pr, run, calls } = await setup(t, { appOps: ["push", "pr", "merge", "issue", "dequeue"], appTokens: tokens, signedBranches: (_slug, branch) => branch === "signed" });

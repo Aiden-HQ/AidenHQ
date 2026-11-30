@@ -320,6 +320,17 @@ test("§6 a package writer holding the dpkg lock refuses the reboot instead of r
   assert.match(wakes[0]!.title, /waited on the package manager/);
 });
 
+test("§6 apt's own fcntl lock (invisible to flock) refuses the reboot", async () => {
+  const h = fakeHost({ aptLock: true });
+  const { d } = deps(h);
+  const ex = createExecutor(d);
+  const plan = await ex.plan({ kind: "server-manager.reboot", args: { machine: "vm-one" }, requester: module(), task: "" } as never);
+  const out = await ex.execute({ id: "k-0123456789abcdef", kind: "server-manager.reboot", args: { ...(plan.args as Record<string, unknown>), quiet_window: { start: "00:00", end: "00:00" } }, digest: "d", idempotency_key: "i", tier: 0 } as never);
+  assert.equal(out.ok, false);
+  assert.match(out.text, /package manager was writing/);
+  assert.ok(!h.read().some((c) => c.cmd.includes("systemctl reboot")), "nothing rebooted");
+});
+
 // §6, §11.12 — a reboot the scheduler filed for one window, and the owner approved after that window closed, is deferred *and*
 // re-armed: the "already filed for this pending id" mark is cleared, so the next window files it again instead of the approval
 // silently expiring unused. Without the re-arm `rebootDue` answers nothing for every later window.

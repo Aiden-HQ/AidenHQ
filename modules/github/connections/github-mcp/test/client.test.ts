@@ -100,6 +100,33 @@ it("a 401 for a token another call already replaced is sent again with the new o
   expect(a.status().state).toBe("ok");
 });
 
+it("a 401 after a different account signs in is not retried under the new account", async () => {
+  // A private read goes out on the old account's token; a new account signs in while it is in flight, and the old token's 401 comes
+  // back. Resending would return the new account's private data to the caller who asked under the old one.
+  let n = 0;
+  const a = {
+    ...auth(),
+    headers: async () => ({ authorization: `Bearer ${n === 0 ? "gho_old" : "gho_new"}` }),
+    signInCount: () => n,
+    refused: async () => false,
+  };
+  const sent: string[] = [];
+  const access = createAccess({
+    auth: a,
+    fetchImpl: async (_u, init) => {
+      const authz = String((init?.headers as Record<string, string>).authorization);
+      sent.push(authz);
+      if (authz.endsWith("gho_old")) { n = 1; return answer(401, { message: "Bad credentials" }); } // the new sign-in landed
+      return answer(200, { private: true });
+    },
+  });
+  const r = await access.rest("GET", "/repos/acme/private").catch((e) => e);
+  // It fails with the old token's answer and sends nothing under the new account; the saved sign-in is not marked expired.
+  expect(r.status).toBe(401);
+  expect(sent.filter((t) => t.endsWith("gho_new"))).toHaveLength(0);
+  expect(a.status().state).toBe("ok");
+});
+
 // A grant made before the sign-in asked for `workflow` (or with its box unticked) keeps its old scopes, so a push that touches
 // `.github/workflows/` is refused outright: the board names the gap on its own row, with the one fix, before any push.
 it("the workflow row reads working only when the sign-in's scopes cover workflow", () => {
@@ -309,4 +336,28 @@ it("a write names its actor; a mutation outside the registry is refused; a refus
   expect((await access.rest("GET", "/repos/acme/api/commits/abc/check-runs").catch((e) => e)).need.cause).toBe("app_refused");
   expect(sent).toEqual(["Bearer ghs_app", "Bearer ghs_app"]);
   expect(evicted).toEqual(["acme/api", "acme/api"]);
+});
+
+it("a 401 whose refresh races a new sign-in is not retried under the new account", async () => {
+  // The 401 starts a refresh; a different account signs in while it runs. The retry would carry the new account's token, and its
+  // answer (private data included) would reach the caller who asked under the old one, so the 401 stays the answer.
+  let n = 0;
+  const a = {
+    ...auth(),
+    headers: async () => ({ authorization: `Bearer ${n === 0 ? "gho_old" : "gho_new"}` }),
+    refresh: async () => void (n = 1),
+    signInCount: () => n,
+    refused: async () => true,
+  };
+  const sent: string[] = [];
+  const access = createAccess({
+    auth: a,
+    fetchImpl: async (_u, init) => {
+      sent.push(String((init?.headers as Record<string, string>).authorization));
+      return answer(401, { message: "Bad credentials" });
+    },
+  });
+  const r = await access.rest("GET", "/repos/acme/private").catch((e) => e);
+  expect(r.status).toBe(401);
+  expect(sent.filter((t) => t.endsWith("gho_new"))).toHaveLength(0);
 });

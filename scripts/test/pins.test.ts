@@ -219,6 +219,51 @@ test("pins: apt repositories and install rules are scoped to their own Docker st
   assert.equal(tried[0], "http://archive.ubuntu.com/ubuntu jammy-updates main");
 });
 
+test("pins: a sources.list.d file copied from another stage carries its repository into the destination", async () => {
+  const d = "@sha256:" + "f".repeat(64);
+  const copy = [
+    `FROM debian:bookworm${d} AS builder`,
+    "RUN echo 'deb https://vendor.example/apt bookworm main' | tee /etc/apt/sources.list.d/vendor.list",
+    `FROM debian:bookworm${d} AS final`,
+    "COPY --from=builder /etc/apt/sources.list.d/vendor.list /etc/apt/sources.list.d/",
+    "RUN apt-get install -y foo",
+  ].join("\n");
+  const copied = scanFile("Dockerfile", copy);
+  assert.equal(copied.problems.length, 1);
+  assert.match(copied.problems[0], /apt install foo/);
+  const [pin] = scanFile("Dockerfile", copy.replace("install -y foo", "install -y foo=1.2")).pins.filter((p) => p.kind === "apt");
+  const tried = [];
+  await dateApt(pin, async (_k, _n, { source }) => { tried.push(source); return { published: day(30), via: "test" }; });
+  assert.deepEqual(tried, ["https://vendor.example/apt bookworm main"]);
+  // A copy appended to what the destination already holds keeps both, and a copy of a file the source stage has not
+  // added, or from outside sources.list.d, changes nothing.
+  const appended = [
+    `FROM debian:bookworm${d} AS builder`,
+    "RUN echo 'deb https://vendor.example/apt bookworm main' | tee /etc/apt/sources.list.d/vendor.list",
+    `FROM debian:bookworm${d}`,
+    "RUN echo 'deb https://own.example/apt bookworm main' > /etc/apt/sources.list.d/own.list",
+    "COPY --from=builder /etc/apt/sources.list.d/vendor.list /etc/apt/sources.list.d/",
+    "RUN apt-get install -y foo=1.2",
+  ].join("\n");
+  assert.deepEqual(scanFile("Dockerfile", appended).pins.filter((p) => p.kind === "apt")[0].sources, ["https://own.example/apt bookworm main", "https://vendor.example/apt bookworm main"]);
+  const missing = [
+    `FROM debian:bookworm${d} AS builder`,
+    `FROM debian:bookworm${d}`,
+    "COPY --from=builder /etc/apt/sources.list.d/vendor.list /etc/apt/sources.list.d/",
+    "RUN apt-get install -y foo",
+  ].join("\n");
+  assert.deepEqual(scanFile("Dockerfile", missing).problems, []);
+  // A stage that extends the builder already has the file: a copy alongside does not count it twice.
+  const extended = [
+    `FROM debian:bookworm${d} AS builder`,
+    "RUN echo 'deb https://vendor.example/apt bookworm main' | tee /etc/apt/sources.list.d/vendor.list",
+    "FROM builder",
+    "COPY --from=builder /etc/apt/sources.list.d/vendor.list /etc/apt/sources.list.d/",
+    "RUN apt-get install -y foo=1.2",
+  ].join("\n");
+  assert.deepEqual(scanFile("Dockerfile", extended).pins.filter((p) => p.kind === "apt")[0].sources, ["https://vendor.example/apt bookworm main"]);
+});
+
 
 
 

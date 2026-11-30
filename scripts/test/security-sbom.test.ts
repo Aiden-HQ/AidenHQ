@@ -822,6 +822,73 @@ test("security-sbom: the batch marks a complete image inventory, and a batch sho
   assert.ok(existsSync(join(short.dir, "data/modules/security/sbom/current/images.complete")), "an error line is still a row");
 });
 
+test("security-sbom: without config/computers.json the previous batch stays, so an incomplete inventory never reads as a pass", { skip: NOT_LINUX }, async () => {
+  // The file names the fleet's computer images. Missing, the pass cannot know the image an idle engineer box would run,
+  // so publishing what it saw would carry those findings as unverified with nothing telling them apart from a real pass.
+  const sentinel = "host\t-\told pass\t\n";
+  const seed = (data: string) => {
+    const dir = join(data, "modules/security/sbom/current");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "targets.tsv"), sentinel);
+  };
+  const missing = await run({}, { computers: null, seed });
+  assert.equal(missing.status, 0, missing.out);
+  assert.match(missing.out, /config\/computers\.json is missing, unreadable or names an image that is not a tag/);
+  assert.equal(missing.batchRaw, sentinel, "the previous batch is left exactly as it was");
+  assert.ok(!missing.calls.some((c) => c.startsWith("run ") || c.startsWith("save ")), `nothing was scanned or saved:\n${missing.calls.join("\n")}`);
+
+  // A file that names no image, or names one entry that is not a tag, is the same incomplete inventory: the entries must
+  // not be silently skipped, since the image a skipped one names would then look retired.
+  // A value that is not a reference `docker image inspect` can resolve (whitespace, a shell metacharacter) is refused the
+  // same way, rather than becoming a target key nothing scans and every pass then retries.
+  for (const config of [
+    { images: {} },
+    { images: { browser: "aidenhq/computer-browser:h1", engineer: null } },
+    { images: { session: "" } },
+    { images: { browser: "aidenhq/computer-browser h1" } },
+    { images: { browser: "$(touch /tmp/x)" } },
+  ]) {
+    const bad = await run({}, { computers: config, seed });
+    assert.equal(bad.status, 0, bad.out);
+    assert.match(bad.out, /names no image|names an image that is not a tag/, bad.out);
+    assert.equal(bad.batchRaw, sentinel, `the previous batch is left exactly as it was:\n${JSON.stringify(config)}`);
+    assert.ok(!bad.calls.some((c) => c.startsWith("run ") || c.startsWith("save ")), `nothing was scanned or saved:\n${bad.calls.join("\n")}`);
+  }
+});
+
+test("security-sbom: a pre-1.48 daemon refuses an archive of another image than the one running", { skip: NOT_LINUX }, async () => {
+  // A single descriptor is not enough either: it has to be the platform manifest the container runs, or the pass would
+  // file another build's packages under this target.
+  const { status, out, targets } = await run({ FAKE_API: "1.47", FAKE_SAVE_SHAPE: "one", FAKE_SAVE_PIN: "sha256:9999" }, {
+    containers: [{ id: "c1", image: "sha256:1111", config: "aidenhq/board:local" }],
+    tags: { "aidenhq/board:local": "sha256:1111" },
+    manifests: { "aidenhq/board:local": "sha256:1111" },
+    held: [],
+    sizes: { "aidenhq/board:local": 1024 },
+  });
+  assert.equal(status, 0, out);
+  const line = targets.find((t) => t[0] === "image:aidenhq/board:local");
+  assert.ok(line, targets.map((t) => t.join("\t")).join("\n"));
+  assert.equal(line[1], "-", "another image's archive was scanned");
+  assert.match(line[2], /not the running image/, line[2]);
+});
+
+test("security-sbom: a pre-1.48 daemon scans a plain save whose archive holds one image", { skip: NOT_LINUX }, async () => {
+  // The same fallback, with an archive that proves one manifest: the running image is scanned instead of the pass
+  // publishing a line for every image on an older daemon.
+  const { status, out, targets, calls } = await run({ FAKE_API: "1.47", FAKE_SAVE_SHAPE: "one", FAKE_SAVE_PIN: "sha256:1111" }, {
+    containers: [{ id: "c1", image: "sha256:1111", config: "aidenhq/board:local" }],
+    tags: { "aidenhq/board:local": "sha256:1111" },
+    manifests: { "aidenhq/board:local": "sha256:1111" },
+    held: [],
+    sizes: { "aidenhq/board:local": 1024 },
+  });
+  assert.equal(status, 0, out);
+  const scanned = targets.find((t) => t[0] === "image:aidenhq/board:local");
+  assert.ok(scanned && scanned[1] !== "-", targets.map((t) => t.join("\t")).join("\n"));
+  assert.ok(calls.some((c) => c.startsWith("save ") && !c.includes("--platform")), calls.join("\n"));
+});
+
 
 test("security-sbom: an app checkout that is a symlink to another tree is a line naming where it resolved, and is not scanned", { skip: NOT_LINUX }, async () => {
   // Docker resolves symlinks in a bind source, so a link into the product tree scanned that tree while the rows still

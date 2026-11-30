@@ -305,6 +305,51 @@ test("an approved handoff is refused at execute once the PR's task is live again
   assert.match(outcomes[0].text, /isn't this task's branch/);
 });
 
+// A branch whose ownership is unreadable -- an open PR on it that nobody here recorded, or a listing that fails -- is refused at
+// plan time, not only under the lock: the reviewer must never be asked to read a card the push would then refuse. The branch name
+// alone proves nothing once ownership has moved, so a branch in this task's own namespace is no exception.
+test("a publish whose branch ownership is unreadable is refused when it is planned", async (t) => {
+  const branch = "agent/TASK-2/fix";
+  const head = "a".repeat(40);
+  const pr = { number: 41, html_url: "https://github.com/acme/aidenhq/pull/41", base: { ref: "main" }, head: { sha: head } };
+  const repo = (m, p) => (m === "GET" && p === "/repos/acme/aidenhq" ? { status: 200, body: { default_branch: "main" } } : undefined);
+  const unrecorded = await setup(t, {
+    routes: (m, p) => (m === "GET" && p === `/repos/acme/aidenhq/pulls?state=open&head=acme%3A${encodeURIComponent(branch)}` ? { status: 200, body: [pr] } : repo(m, p)),
+    taskStatus: () => "in_progress",
+  });
+  const ws = join(unrecorded.root, "tasks", "TASK-2", "aidenhq");
+  const origin = join(unrecorded.root, "github", "acme", "aidenhq.git");
+  mkdirSync(dirname(origin), { recursive: true });
+  sh(unrecorded.root, "init", "--quiet", "--bare", "-b", "main", origin);
+  const seed = join(unrecorded.root, "seed-own");
+  sh(unrecorded.root, "init", "--quiet", "-b", "main", seed); writeFileSync(join(seed, "README.md"), "product\n"); sh(seed, "add", "README.md"); sh(seed, "commit", "--quiet", "-m", "init"); sh(seed, "push", "--quiet", origin, "main");
+  sh(unrecorded.root, "clone", "--quiet", origin, ws); sh(ws, "checkout", "--quiet", "-b", branch);
+  writeFileSync(join(ws, "app.js"), "export const x = 41;\n"); sh(ws, "add", "app.js"); sh(ws, "commit", "--quiet", "-m", "Fix it");
+  const sha = boxBundle(ws, branch);
+  const args = { workspace: "TASK-2", only: [{ repo: "acme/aidenhq", branch, sha }] };
+  const plan = await unrecorded.call("/aidenhq/v1/executor/plan", { kind: "github.pr", args, requester: { kind: "job", roles: [] }, task: "t2" });
+  assert.ok(plan.status >= 400 && plan.status < 500, JSON.stringify(plan.json));
+  assert.match(plan.json.error, /isn't this task's branch/, "an open PR nobody recorded is not this task's to publish");
+
+  // A listing that fails is unknown ownership, never "free": the same refusal, from the same plan.
+  const blind = await setup(t, {
+    routes: (m, p) => (m === "GET" && p.startsWith(`/repos/acme/aidenhq/pulls?`) ? { status: 502, body: { message: "GitHub: unavailable" } } : repo(m, p)),
+    taskStatus: () => "in_progress",
+  });
+  const ws2 = join(blind.root, "tasks", "TASK-2", "aidenhq");
+  const origin2 = join(blind.root, "github", "acme", "aidenhq.git");
+  mkdirSync(dirname(origin2), { recursive: true });
+  sh(blind.root, "init", "--quiet", "--bare", "-b", "main", origin2);
+  const seed2 = join(blind.root, "seed-blind");
+  sh(blind.root, "init", "--quiet", "-b", "main", seed2); writeFileSync(join(seed2, "README.md"), "product\n"); sh(seed2, "add", "README.md"); sh(seed2, "commit", "--quiet", "-m", "init"); sh(seed2, "push", "--quiet", origin2, "main");
+  sh(blind.root, "clone", "--quiet", origin2, ws2); sh(ws2, "checkout", "--quiet", "-b", branch);
+  writeFileSync(join(ws2, "app.js"), "export const x = 42;\n"); sh(ws2, "add", "app.js"); sh(ws2, "commit", "--quiet", "-m", "Fix it");
+  const sha2 = boxBundle(ws2, branch);
+  const refused = await blind.call("/aidenhq/v1/executor/plan", { kind: "github.pr", args: { workspace: "TASK-2", only: [{ repo: "acme/aidenhq", branch, sha: sha2 }] }, requester: { kind: "job", roles: [] }, task: "t2" });
+  assert.ok(refused.status >= 400 && refused.status < 500, JSON.stringify(refused.json));
+  assert.match(refused.json.error, /isn't this task's branch/, "a failed ownership read is refused, not guessed");
+});
+
 // The plan binds the base it reviewed the change against, and the PR may be retargeted between the kernel's revalidation and the
 // branch lock. The push rewrites the branch under whichever PRs are open now, so a base that moved is refused before it lands:
 // the diff would go into a proposal nobody read it against.
@@ -566,6 +611,21 @@ test("held write resumes on reconnect", async (t) => {
   assert.equal(outcomes.length, 1, JSON.stringify(outcomes));
   assert.equal(outcomes[0].ok, true);
   assert.equal((await call("/aidenhq/v1/executor/status", { id: "k-00000000000000d1" })).json.state, "done");
+});
+
+test("a held write whose record was cancelled while held does not run", async (t) => {
+  let on = false;
+  const { origin, sha, outcomes, states, call, handle } = await setup(t, { connected: () => on });
+  const args = { workspace: "TASK-1", only: [{ repo: "acme-agents/widget", branch: "feature", sha }] };
+  assert.equal((await call("/aidenhq/v1/executor/plan", { kind: "github.push", args, requester: { kind: "job", roles: [] }, task: "t1" })).status, 200);
+  await call("/aidenhq/v1/executor/execute", { id: "k-00000000000000d3", kind: "github.push", args, digest: "d", idempotency_key: "h3" });
+  await new Promise((r) => setTimeout(r, 50));
+  states["k-00000000000000d3"] = "cancelled";
+  on = true;
+  await handle.stepHeld();
+  for (let i = 0; i < 300 && !outcomes.length; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.throws(() => sh(origin, "rev-parse", "--verify", "refs/heads/feature"), "a cancelled record is not pushed");
+  assert.equal(outcomes[0]?.ok, false, JSON.stringify(outcomes));
 });
 
 test("editing a comment is allowed only for one the kernel recorded as ours", async (t) => {
