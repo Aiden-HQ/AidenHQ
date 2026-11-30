@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileStore, flushEvents, sendEvents, type EventPost, type SourceEventLike } from "../src/event-send.ts";
+import { fileStore, flushEvents, sendEvents, SEND_BYTES, type EventPost, type SourceEventLike } from "../src/event-send.ts";
 
 const ev = (id: string): SourceEventLike => ({ connection: "c", resource: "r", id, kind: "message" });
 const dir = () => join(mkdtempSync(join(tmpdir(), "event-send-")), "out.json");
@@ -65,7 +65,7 @@ test("an event over the batch byte limit is refused on its own; the events behin
   const big: SourceEventLike = { ...ev("big"), text: "x".repeat(1_100_000) };
   store.save([big, ev("small")]);
   // The kernel refuses any batch over its byte limit, as kernel/src/events.ts does: a 422 for the whole body.
-  const post: EventPost = async (body) => (Buffer.byteLength(JSON.stringify(body.events)) > 999_900 ? { status: 422 } : k.post(body));
+  const post: EventPost = async (body) => (Buffer.byteLength(JSON.stringify(body.events)) > SEND_BYTES ? { status: 422 } : k.post(body));
 
   assert.deepEqual(await sendEvents(post, [big, ev("small")]), { sent: ["small"], refused: [{ id: "big", why: "too large" }] });
   assert.deepEqual(k.seen, ["small"]);
@@ -75,4 +75,13 @@ test("an event over the batch byte limit is refused on its own; the events behin
   assert.deepEqual({ sent: r.sent, left: r.left, reported }, { sent: 1, left: 0, reported: [{ id: "big", why: "too large" }] });
   assert.deepEqual(fileStore(path).load(), []);
   assert.deepEqual(k.seen, ["small"]);
+});
+
+test("an event too big to group but inside the kernel's limit is still sent, alone", async () => {
+  const k = fakeKernel();
+  // 999,900 bytes of text: over the batching cushion, under the kernel's 1,000,000-byte batch limit.
+  const alone: SourceEventLike = { ...ev("alone"), text: "x".repeat(999_850) };
+  const post: EventPost = async (body) => (Buffer.byteLength(JSON.stringify(body.events)) > SEND_BYTES ? { status: 422 } : k.post(body));
+  assert.deepEqual(await sendEvents(post, [alone, ev("small")]), { sent: ["alone", "small"], refused: [] });
+  assert.deepEqual(k.seen, ["alone", "small"]);
 });

@@ -14,16 +14,20 @@ export const SEND_EVENTS = 500, SEND_BYTES = 1_000_000;
 /** An event's serialized size in a batch: its JSON and the comma after it. */
 function size(e: SourceEventLike): number { return Buffer.byteLength(JSON.stringify(e)) + 1; }
 
+/** A batch's body as the kernel measures it: `JSON.stringify(events)`, with the `[` and `]` around them. */
+function body(events: SourceEventLike[]): number { return Buffer.byteLength(JSON.stringify(events)); }
+
 /**
- * `events` cut into the kernel's batch limits, in order. An event over the limit on its own is refused, never batched: no batch
- * can carry it, and the kernel refuses the whole batch it is in, so batching it would block every event behind it.
+ * `events` cut into the kernel's batch limits, in order. An event that cannot fit a batch on its own is refused, never batched:
+ * the kernel refuses the whole batch it is in, so batching it would block every event behind it. The test is against the
+ * kernel's own limit, not the batching cushion: an event too big to group is still sent alone, as before.
  */
 function chunks(events: SourceEventLike[]): { batches: SourceEventLike[][]; refused: { id: string; why: string }[] } {
   const batches: SourceEventLike[][] = [], refused: { id: string; why: string }[] = [];
   let cur: SourceEventLike[] = [], bytes = 0;
   for (const e of events) {
     const n = size(e);
-    if (n > SEND_BYTES - 100) { refused.push({ id: e.id, why: "too large" }); continue; }
+    if (body([e]) > SEND_BYTES) { refused.push({ id: e.id, why: "too large" }); continue; }
     if (cur.length && (cur.length >= SEND_EVENTS || bytes + n > SEND_BYTES - 100)) { batches.push(cur); cur = []; bytes = 0; }
     cur.push(e);
     bytes += n;
@@ -34,7 +38,7 @@ function chunks(events: SourceEventLike[]): { batches: SourceEventLike[][]; refu
 
 /**
  * Sends `events` oldest first. A 200 answers each event: a refusal (the kernel's schema refused it) is returned, every other
- * event is sent (logged, or a duplicate of one logged). An event over the batch byte limit on its own is refused up front as
+ * event is sent (logged, or a duplicate of one logged). An event that cannot fit a batch on its own is refused up front as
  * `too large` and never posted, so it cannot hold back the events after it. Any other answer (no answer, a whole-batch 4xx,
  * 429, 5xx) sends and refuses nothing from that batch on: the caller keeps them and tries again (after `retryAfterMs` when the
  * kernel said so).
