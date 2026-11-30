@@ -1,27 +1,17 @@
-// The changed files as the AI reviewer reads them (reviewer@1's `files`): the requester reads each changed file at the
-// reviewed commit and sends it whole, whatever its size; the reviewer shows what fits inline and reads the rest with its tools.
-//
-// Canonical copy: services/shared/review-files.ts. Byte-identical copies (scripts/sync-shared.ts): the reviewer module's
-// (modules/ai-reviewer/service/src/review-files.ts) and the code host's, whose plan reads the files (codehost-local's too).
+// The changed files as the AI reviewer reads them (reviewer@1 `files`): the requester reads each file at the reviewed commit and sends it whole; the reviewer shows what fits inline and reads the rest with tools.
+// Canonical copy: byte-identical copies (scripts/sync-shared.ts) live in the reviewer module (modules/ai-reviewer/service/src/review-files.ts) and the code host's (codehost-local's too).
 
-/** Inert media: named to the reviewer with type and size, never escalated for being unseen. Only a file that decodes as binary
- * (a NUL or invalid UTF-8) counts: plain text under a media name is shown like any other file. */
+/** Inert media: named to the reviewer with type and size, never escalated for being unseen; only a file that decodes as binary (NUL or invalid UTF-8) counts, plain text under a media name is shown normally. */
 const MEDIA = /\.(png|jpe?g|gif|webp|avif|bmp|ico|tiff?|heic|woff2?|ttf|otf|eot|mp3|wav|ogg|oga|flac|aac|m4a|mp4|m4v|mov|webm|avi|mkv|pdf)$/i;
 /** Executables and opaque containers: always escalated, whatever their content looks like. */
 const OPAQUE = /\.(so|dylib|dll|exe|bin|wasm|jar|war|class|node|o|a|pyc|zip|tar|gz|tgz|bz2|xz|zst|7z|rar|whl|deb|rpm|dmg|apk)$/i;
 /** An ELF or PE header (files arrive as UTF-8 text, so only headers that survive decoding are checked). */
 const EXECUTABLE = /^(\x7fELF|MZ)/;
 
-/** A changed file: text is undefined when deleted. */
 interface ChangedFile { name: string; text?: string }
-/** A changed file as the reviewer reads it: plain text whole, or code's note naming what it is and its size. */
 export interface FileEntry { name: string; text?: string; note?: string }
 
-/**
- * The changed files at the reviewed commit: [{ name, text }] in order → { list, leftOut }. Plain text goes whole; inert media
- * (images, fonts, audio, video, PDFs) is a note with type and size; an executable or opaque binary is a note and is named in
- * leftOut, which sends the card back to the agent (the reviewer can't read it). Deleted files (text undefined) are skipped.
- */
+/** The changed files at the reviewed commit -> { list, leftOut }. Plain text whole; inert media a note with type and size; an executable or opaque binary a note named in leftOut, which sends the card back to the agent. Deleted files are skipped. */
 export function fileContext(files: ChangedFile[]): { list: FileEntry[]; leftOut: string[] } {
   const list: FileEntry[] = [];
   const leftOut: string[] = [];
@@ -36,10 +26,7 @@ export function fileContext(files: ChangedFile[]): { list: FileEntry[]; leftOut:
   return { list, leftOut };
 }
 
-/**
- * The code host's own count of what a change touches (`git diff --numstat --text --no-renames`, run at filing beside the
- * diff): [{ path, add, del }]. The reviewer checks the diff it was sent against it (sameChanges) before any model reads it.
- */
+/** The code host's own count of what a change touches (`git diff --numstat --text --no-renames` at filing): [{ path, add, del }]; the reviewer checks the sent diff against it (sameChanges) before any model reads it. */
 export function numstat(text: string | null | undefined) {
   return String(text ?? "").split("\n").filter(Boolean).map((l) => {
     const [add, del, ...rest] = l.split("\t");
@@ -50,7 +37,6 @@ export function numstat(text: string | null | undefined) {
   });
 }
 
-/** A path as git quotes it (C escapes, octal bytes), read back. */
 function unquote(p: string): string {
   const bytes: number[] = [];
   const esc: Record<string, number> = { n: 10, t: 9, r: 13, b: 8, f: 12, a: 7, v: 11, "\\": 92, '"': 34 };
@@ -62,18 +48,14 @@ function unquote(p: string): string {
   return Buffer.from(bytes).toString("utf8");
 }
 
-/** The path a `diff --git` header line names (git's quoted form read back), or undefined for any other line. No renames, so both
- * sides name the same path (which may hold spaces). */
+/** The path a `diff --git` header names (git's quoted form read back), or undefined; no renames, so both sides name the same path (may hold spaces). */
 export function diffPath(l: string): string | undefined {
   const q = /^diff --git "a\/((?:[^"\\]|\\.)*)" "b\/(?:[^"\\]|\\.)*"$/.exec(l);
   if (q) return unquote(q[1]!);
   return (/^diff --git a\/(.+) b\/\1$/.exec(l) ?? /^diff --git a\/\S+ b\/(\S+)/.exec(l))?.[1];
 }
 
-/**
- * The files a diff changes, each with the lines it adds and removes, read from its own `diff --git` headers and hunks. `retype`:
- * the record adds a file whose path the record before it deleted (git's two records for a file-type change, symlink to file).
- */
+/** The files a diff changes with lines added and removed, read from its `diff --git` headers and hunks. `retype`: the record adds a file whose path the previous record deleted (git's two records for a file-type change). */
 export function diffFiles(diff: string | null | undefined) {
   const out: { path: string; add: number; del: number; removed: boolean; retype: boolean; oldN: number; newN: number; empty: boolean }[] = [];
   let hunk = false;
@@ -99,16 +81,12 @@ export function diffFiles(diff: string | null | undefined) {
   return out.map(({ path, add, del, retype, oldN, newN, empty }) => ({ path, add, del, retype, whole: add === newN && del === oldN && (add > 0 || del > 0 || empty) }));
 }
 
-/**
- * Where a diff differs from the code host's count of the change (`changed`, numstat): one line per file missing, extra or
- * with other line counts. Empty: the diff is the whole change.
- */
+/** Where a diff differs from the code host's count (`changed`): one line per file missing, extra or with other line counts; empty means the diff is the whole change. */
 export function sameChanges(changed: { path: string; add?: number; del?: number }[], diff: string) {
   const key = (f: { path: string; add?: number; del?: number }) => (f.add === undefined ? f.path : `${f.path} (+${f.add} -${f.del})`);
   const binary = new Set(changed.filter((f) => f.add === undefined).map((f) => f.path));
   const want = changed.map(key).sort();
-  // A file-type change is two records in the diff and one numstat line, whose counts are the content's difference (not the sum
-  // of the records'): a whole delete + whole add of a path numstat lists once is that line. Records of one path from separate diffs have two lines.
+  // A file-type change is two diff records and one numstat line whose counts are the content's difference: a whole delete + whole add of a path numstat lists once is that line; records of one path from separate diffs have two lines.
   const once = (p: string) => changed.filter((f) => f.path === p).length === 1;
   const records = diffFiles(diff);
   // The pair is checked against the patch itself (a whole delete of the old content, a whole add of the new), not numstat's counts.

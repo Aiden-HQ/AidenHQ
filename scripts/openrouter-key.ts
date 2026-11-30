@@ -1,11 +1,9 @@
 #!/usr/bin/env node
-// One OpenRouter key per person, with a monthly spend limit, made with OpenRouter's provisioning API.
-//   OPENROUTER_MANAGEMENT_KEY=... node scripts/openrouter-key.ts create <name> <limit USD>
-//   OPENROUTER_MANAGEMENT_KEY=... node scripts/openrouter-key.ts revoke          (offboarding)
-//   AIDENHQ_SECRETS_DIR=... node scripts/openrouter-key.ts check                 (does OpenRouter accept the key on file?)
-// Writes openrouter_key (the key) and openrouter_key_hash (its id, for revoking) into AIDENHQ_SECRETS_DIR. create does
-// nothing when openrouter_key is already set. The management key comes from the environment only and is never written.
-// Privacy (ZDR) is an account setting at OpenRouter: a new key follows the account it's made in.
+// One OpenRouter key per person with a monthly spend limit, via OpenRouter's provisioning API; writes openrouter_key and openrouter_key_hash (for revoking) into AIDENHQ_SECRETS_DIR. The management key comes from the environment only and is never written.
+//   OPENROUTER_MANAGEMENT_KEY=... node scripts/openrouter-key.ts create <name> <limit USD>   (no-op when openrouter_key is set)
+//   OPENROUTER_MANAGEMENT_KEY=... node scripts/openrouter-key.ts revoke
+//   AIDENHQ_SECRETS_DIR=... node scripts/openrouter-key.ts check   (does OpenRouter accept the key on file?)
+// Privacy (ZDR) is an OpenRouter account setting: a new key follows its account.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -25,7 +23,6 @@ async function call(fetchImpl: Fetch, managementKey: string, method: string, url
   return json;
 }
 
-/** A new key with a monthly limit in USD. */
 export async function createKey({ fetch: fetchImpl = fetch, managementKey, name, limitUsd }: { fetch?: Fetch; managementKey: string; name: string; limitUsd: number }) {
   const j = await call(fetchImpl, managementKey, "POST", API, { name, limit: limitUsd, limit_reset: "monthly" });
   if (!j.key || !j.data?.hash) throw new Error("OpenRouter's answer had no key");
@@ -36,7 +33,6 @@ export async function revokeKey({ fetch: fetchImpl = fetch, managementKey, hash 
   await call(fetchImpl, managementKey, "DELETE", `${API}/${encodeURIComponent(hash)}`);
 }
 
-/** Asks OpenRouter about a key: ok (label, remaining limit), rejected (401/403, with its message) or unreachable. */
 export async function checkKey({ fetch: fetchImpl = fetch, key }: { fetch?: Fetch; key: string }) {
   let res: Response;
   try {

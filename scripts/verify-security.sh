@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Automated checks for the security acceptance criteria that can be
-# verified mechanically. Run with the stack up.
+# Mechanical checks for the security acceptance criteria; run with the stack up.
 set -uo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,9 +10,7 @@ project="${COMPOSE_PROJECT_NAME:-aidenhq}"
 fails=0
 pass() { printf '  ok    %s\n' "$1"; }
 fail() { printf '  FAIL  %s\n' "$1"; fails=$((fails + 1)); }
-# A service's /mcp/read: its read token opens only /mcp/read, which lists no write tools, and the service's key (the kernel's,
-# for agents' calls) doesn't open it. Nothing in the kernel calls /mcp/read any more (jobs' reads go through the proxy as the job).
-# Module services publish no ports: the host reaches them at their container address (any network's works from the host).
+# A service's /mcp/read: only its read token opens it and it lists no write tools; the service's key doesn't. Module services publish no ports: reach them at their container address.
 cip() { docker inspect "$1" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' | awk '{print $1}'; }
 read_split() { # service container-address:port
   local rt mt list
@@ -37,10 +34,7 @@ containers="$(docker ps --filter "label=com.docker.compose.project=$project" --f
 [ -n "$containers" ] || { echo "no running containers for project $project"; exit 1; }
 
 echo "Containers: $(echo $containers)"
-# The compiled stack (compose.yaml + compose.modules.yaml; never the host's override, which would bless its own additions),
-# read once: each service's networks as they declare them ("service net net ...") and the names the stack contains. A name is
-# a service's compose key or the name a module's service declares (its aidenhq.service label, which the connection URL uses;
-# e.g. meetings compiles key meetings-ops-mcp with label ops-mcp). Only names leave node (the config holds resolved values).
+# Compiled stack (never the host's override), read once: each service's networks and the names it contains (compose key or its aidenhq.service label).
 compiled="$(docker compose -f compose.yaml -f compose.modules.yaml config --format json 2>/dev/null | node -e '
   let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
     const c = JSON.parse(s || "{}");
@@ -53,8 +47,7 @@ compiled="$(docker compose -f compose.yaml -f compose.modules.yaml config --form
     console.log("@services", [...names].join(" "));
   });' 2>/dev/null)"
 declared_nets="$(printf '%s\n' "$compiled" | sed -n 's/^@nets //p')"
-# A connection whose host is in none of these has no container in this install (a module's service runs only while its
-# `when:` holds), so the probe below skips it rather than reporting it unreachable.
+# A connection whose host matches none has no container in this install (module `when:` unmet): skip it, don't report it unreachable.
 compiled_services="$(printf '%s\n' "$compiled" | sed -n 's/^@services //p')"
 for c in $containers; do
   # One read per container: a one-job CI runner can exit between reads, and a container gone mid-check is not a finding.
@@ -67,8 +60,7 @@ for c in $containers; do
 {{index .Config.Labels "aidenhq.upstream"}}' 2>/dev/null)" || { echo "  skip  $c: exited during the check"; continue; }
   field() { printf '%s\n' "$info" | sed -n "$1p"; }
   mounts="$(field 6)"; service="$(field 4)"; upstream="$(field 7)"
-  # apps-mcp alone holds the Docker socket: it builds and runs the apps (modules/apps-platform/apps-mcp/src/policy.ts refuses an app's
-  # own socket mount). Matched by its compose service, never by name; any other container with it fails.
+  # apps-mcp alone holds the Docker socket (matched by compose service, never by name); any other container with it fails.
   if [ "$service" = "apps-mcp" ]; then
     pass "$c: Docker socket allowed (apps-mcp builds and runs the apps)"
     # It gets typed operations from the kernel's /v1/codehost/:op, never a token: the github service alone holds the owner's sign-in.
@@ -88,8 +80,7 @@ for c in $containers; do
   else
     [ "$(field 5)" != "host" ] && pass "$c: not host networking" || fail "$c uses host networking"
   fi
-  # An `upstream` connection's service (the product's remote-mcp image, labelled with its connection: Glean, Lightdash):
-  # nothing published, the jobs' read split, and only its secrets and its module's vault dir mounted.
+  # An upstream connection's service: nothing published, the jobs' read split, only its secrets and its module's vault dir mounted.
   if [ -n "$upstream" ]; then
     [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "$upstream-mcp: no published ports" || fail "$upstream-mcp publishes ports"
     read_split "$upstream" "$(cip "$c"):8080"
@@ -133,8 +124,7 @@ for c in $containers; do
         && pass "primer-mcp: only its own token directory and secrets mounted" || fail "primer-mcp has unexpected mounts: $mounts"
       ;;
     *-grading-1)
-      # Completion checks: nothing published; each caller's route needs that caller's key (the kernel's check, the board's) and a
-      # rubric filing needs the tasks module's caller assertion. No control-plane key.
+      # Completion checks: nothing published; each caller's route needs that caller's key; rubric filing needs the tasks caller assertion. No control-plane key.
       [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "grading: no published ports" || fail "grading publishes ports"
       g="http://$(cip "$c"):8096"
       [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$g/check/rubric" -d '{}')" = "403" ] \
@@ -150,11 +140,7 @@ for c in $containers; do
       [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "grafana-mcp: no published ports" || fail "grafana-mcp publishes ports"
       [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://$(cip "$c"):8087/mcp")" = "401" ] \
         && pass "grafana-mcp: its endpoint requires the token" || fail "grafana-mcp: its endpoint answers without the token"
-      # Exactly: its secrets, read-only (the kernel's sign-in key, the jobs' read token, the kernel's service key, and the
-      # Grafana Cloud address the board's Connect saves: aidenhq-modules ad67a18, #54), and its own token directory, the only
-      # writable mount. grafana_url is an optional secret (compile creates it empty), so the mount is there on every instance;
-      # only the owner saves it, and the kernel holds it to the module's anchored *.grafana.net pattern (checked below), the
-      # host rule the grafana_url setting had, so it can't point the sign-in elsewhere. No grants table: the kernel checks agents' grants.
+      # Exactly: its secrets read-only plus its own token directory (the only writable mount). grafana_url is an optional secret; the kernel holds it to the module's anchored *.grafana.net pattern (checked below). No grants table.
       [ "$(echo "$mounts" | tr ';' '\n' | grep . | cut -d'|' -f2- | LC_ALL=C sort | tr '\n' ' ')" = '/run/secrets/grafana_auth_token|false /run/secrets/grafana_mcp_token|false /run/secrets/grafana_service_key|false /run/secrets/grafana_url|false /state|true ' ] \
         && pass "grafana-mcp: only its secrets (read-only) and its own token directory mounted" || fail "grafana-mcp has unexpected mounts: $mounts"
       ;;
@@ -163,17 +149,12 @@ for c in $containers; do
       [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "clickhouse-mcp: no published ports" || fail "clickhouse-mcp publishes ports"
       [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://$(cip "$c"):8088/mcp")" = "401" ] \
         && pass "clickhouse-mcp: its endpoint requires the token" || fail "clickhouse-mcp: its endpoint answers without the token"
-      # Exactly: its secrets, read-only (the kernel's sign-in key, the jobs' read token and the kernel's service key), and its own
-      # token directory, the only writable mount. Its MCP address is the clickhouse_mcp_url setting (ClickHouse Cloud's fixed one
-      # by default), held to *.clickhouse.cloud by compile (checked below). No grants table: the kernel checks agents' grants.
+      # Exactly: its secrets read-only plus its own token directory (the only writable mount). Its MCP address is clickhouse_mcp_url, held to *.clickhouse.cloud by compile (checked below). No grants table.
       [ "$(echo "$mounts" | tr ';' '\n' | grep . | cut -d'|' -f2- | LC_ALL=C sort | tr '\n' ' ')" = '/run/secrets/clickhouse_auth_token|false /run/secrets/clickhouse_mcp_token|false /run/secrets/clickhouse_service_key|false /state|true ' ] \
         && pass "clickhouse-mcp: only its secrets (read-only) and its own token directory mounted" || fail "clickhouse-mcp has unexpected mounts: $mounts"
       ;;
     *mcp-grafana*|*prometheus*|*alertmanager*|*cadvisor*)
-      # The monitoring module's inner services: nothing published, and none on the backplane (their APIs take no auth:
-      # Alertmanager's silences, Prometheus, mcp-grafana). Only module networks the compiled config gives the service: its
-      # module's own, its links (the board's) and its joins (grafana's for mcp-grafana, fleet-steward's for Prometheus and
-      # Alertmanager, #685). A network that isn't a module's (the backplane, egress, sources) fails even if declared.
+      # Monitoring inner services (their APIs take no auth): nothing published, off the backplane; only module networks the compiled config gives (own, links, joins). Any other network fails.
       [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "$c: no published ports" || fail "$c publishes ports"
       nets="$(docker inspect "$c" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}')"
       want=" $(printf '%s\n' "$declared_nets" | awk -v s="$service" '$1 == s { $1 = ""; print }') "
@@ -197,8 +178,7 @@ for c in $containers; do
       [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:3131/api/search)" = "401" ] \
         && pass "grafana: no anonymous access" || fail "grafana answers without sign-in"
       ;;
-    # The token invariant: among services and modules only the github service holds the owner's sign-in; the host's apply
-    # fetches the instance repo with it through ops/git-credential-github.mjs (below: the file's mode and its only mounter).
+    # Token invariant: only the github service holds the owner's sign-in; the host's apply fetches the instance repo with it via ops/git-credential-github.mjs (checked below).
     *github-github*)
       [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "github: no published ports" || fail "github publishes ports"
       # Only its own secrets, its own state directory (the owner's token file), its cache clones and the job workspaces.
@@ -215,20 +195,17 @@ for c in $containers; do
       [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "apps-edge: no published ports" || fail "apps-edge publishes ports"
       ;;
     *board*)
-      # 3120 is the kernel's admin listener now (sign-in, lean-core 3a): the board never publishes it.
+      # 3120 is the kernel's admin listener: the board never publishes it.
       [ "$(docker inspect "$c" --format '{{json (index .HostConfig.PortBindings "3120/tcp")}}')" = "null" ] \
         && pass "board: 3120 not published (the kernel's admin listener)" || fail "board publishes 3120 (a compose.override.yaml port?): the kernel's admin listener needs it"
-      # Nothing of the kernel's data (lean 3g): not the accounts (only the kernel opens data/kernel/auth), kernel.db or the caller
-      # key, and not the gate's account map (the kernel writes it).
+      # No kernel data: not the accounts, kernel.db or the caller key, nor the gate's account map.
       ksrc="$(docker inspect "$c" --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' | grep -E '/kernel(/|$)|/gate(/|$)' | tr '\n' ' ')"
       [ -z "$ksrc" ] && pass "board: mounts nothing of the kernel's data or the gate's (accounts are the kernel's alone)" || fail "board mounts the kernel's or the gate's data: $ksrc"
       # Paperclip only through the kernel (/v1/cp/read, /v1/cp/owner): no Paperclip key, mounted or in its environment.
       { docker inspect "$c" --format '{{range .Mounts}}{{.Source}} {{end}}' | grep -q 'paperclip_board_key' \
         || docker exec "$c" sh -c 'ls /run/secrets; tr "\0" "\n" < /proc/1/environ' 2>/dev/null | grep -qE '^paperclip_board_key$|^BOARD_KEY_FILE=|^PAPERCLIP_URL='; } \
         && fail "board holds the Paperclip key (it reaches Paperclip only through the kernel)" || pass "board: no Paperclip key (Paperclip only through the kernel)"
-      # 3121, the browser listener, is loopback: the front door (tailscale serve, Caddy, the tunnel) reaches it there, and
-      # it trusts X-Forwarded-Proto from whoever does. The one exception is a LAN VM in local mode with no public firewall
-      # (AIDENHQ_PUBLIC_IF=none), whose phones use it over the LAN; it must still refuse a read without a session.
+      # 3121 (browser listener) is loopback and trusts X-Forwarded-Proto from whoever does; the exception is a LAN VM in local mode (AIDENHQ_PUBLIC_IF=none), which must still refuse a read without a session.
       lan_json="$(docker inspect "$c" --format '{{json (index .HostConfig.PortBindings "3121/tcp")}}')"
       lan_port="$(docker inspect "$c" --format '{{range (index .HostConfig.PortBindings "3121/tcp")}}{{.HostIp}}:{{.HostPort}}{{end}}')"
       lan_dev="$(ip -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')"
@@ -243,8 +220,7 @@ for c in $containers; do
       else
         pass "board: LAN listener published, but no LAN address to probe (${lan_port})"
       fi
-      # Every host process shares 3121's loopback (Engineer jobs, Tailscale serve): a write or a read without a signed-in admin's
-      # session is refused before it acts.
+      # Every host process shares 3121's loopback: a write or read without an admin session is refused.
       bh="$(sed -n 's/^BOARD_LAN_HOSTS=//p' .env 2>/dev/null | tail -1 | cut -d, -f1)"; bh="${bh:-aidenhq.local}"
       code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Host: $bh" -H 'content-type: application/json' -H 'Origin: http://evil.example' -H 'x-aidenhq-board: 1' http://127.0.0.1:3121/api/issues -d '{}')"
       [ "$code" = "403" ] && pass "board: refuses cross-origin writes" || fail "board accepted a cross-origin write ($code)"
@@ -255,7 +231,7 @@ for c in $containers; do
       # Sign-ins start at the board's https address (BOARD_LAN_URL) or on loopback, and only for a signed-in admin.
       code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: $bh" http://127.0.0.1:3121/google/connect)"
       [ "$code" = "403" ] && pass "board: Connect only for a signed-in admin" || fail "board started a sign-in without a session ($code)"
-      # 3129 is the kernel's sign-in listener now (lean 3g): the board never publishes it.
+      # 3129 is the kernel's sign-in listener: the board never publishes it.
       [ "$(docker inspect "$c" --format '{{json (index .HostConfig.PortBindings "3129/tcp")}}')" = "null" ] \
         && pass "board: 3129 not published (the kernel's sign-in listener)" || fail "board publishes 3129 (a compose.override.yaml port?): the kernel's sign-in listener needs it"
       # Its session is its own cookie, handed off by the kernel: the kernel's session cookie is no board session.
@@ -263,7 +239,7 @@ for c in $containers; do
       [ "$code" = "401" ] && pass "board: a kernel cookie or a made-up board cookie is no session" || fail "board answered a read for a forged session cookie ($code)"
       code="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example:3121' http://127.0.0.1:3121/api/board)"
       [ "$code" = "403" ] && pass "board: refuses unknown Host headers" || fail "board answered an unknown Host ($code)"
-      # 3122: internal API for the tasks bridge, loopback only, bearer token.
+      # 3122: tasks bridge internal API, loopback only, bearer token.
       internal_port="$(docker inspect "$c" --format '{{json (index .HostConfig.PortBindings "3122/tcp")}}')"
       if [ "$internal_port" = "null" ]; then
         pass "board: internal API not published"
@@ -272,8 +248,7 @@ for c in $containers; do
           && pass "board: internal API published on 127.0.0.1 only" || fail "board internal API is not loopback-only: $internal_port"
         code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST http://127.0.0.1:3122/internal/issues/X-1/schedule)"
         [ "$code" = "401" ] && pass "board: internal API refuses requests without the token" || fail "board internal API answered without the token ($code)"
-        # Agents can read the token in their shell: alone it must not claim, report outcomes, read the cards or change the
-        # board. Each route also wants the kernel's (channels decide only through it, 2f) or the calling agent's own credential.
+        # Agents can read this token in their shell: alone it must not claim, report outcomes, read cards or change the board; each route also wants the kernel's or the calling agent's own credential.
         bt="$(cat "${AIDENHQ_SECRETS_DIR:-/nonexistent}/board_internal_token" 2>/dev/null)"
         if [ -z "$bt" ]; then
           fail "board: can't read board_internal_token to check what the token alone opens"
@@ -297,17 +272,12 @@ PROBES
       fi
       ;;
     *gate*)
-      # The gate sees the kernel's account map and nothing else of data/ (never data/board or the accounts in data/kernel/auth:
-      # sessions, hashes, TOTP).
+      # The gate sees only the kernel's account map of data/ (never board data or data/kernel/auth).
       echo "$mounts" | tr ';' '\n' | grep -q '|/accounts/accounts.json|false' && ! echo "$mounts" | grep -qE '/board|/kernel' \
         && pass "gate: only accounts.json (read-only) and the tunnel socket from data/" || fail "gate: unexpected data mounts: $mounts"
       # PR previews (settings.edge.previews): apps-mcp's list of running previews, read-only.
       ! echo "$mounts" | grep -q '|/previews|true' && pass "gate: the previews list, if any, is read-only" || fail "gate: /previews is writable: $mounts"
-      # Host networking: its port is whatever it binds. Anything on the host's loopback reaches it, so the gate ignores
-      # CF-Connecting-IP there; only its unix socket (data/gate/socket, mounted by the gate and cloudflared alone) names the
-      # visitor's address to the sign-in listener. cloudflared's ingress targets that socket (edge.ts check).
-      # The kernel's backplane listener shares the port number on its own address (checked below): exactly that bind, by the
-      # kernel's own process, is not the gate's; every other bind on 3130 is, and must be loopback.
+      # Host networking: anything on loopback reaches it, so the gate ignores CF-Connecting-IP there; only its unix socket (data/gate/socket) names the visitor, and cloudflared targets that socket. The kernel's backplane listener shares the port number on its own address: exactly that bind is not the gate's; every other 3130 bind must be loopback.
       kpid="$(pgrep -n -P "$(systemctl --user show -p MainPID --value aidenhq-kernel 2>/dev/null)" 2>/dev/null)" # the kernel: ops/run-draining.sh's child
       binds="$(ss -Hltnp 'sport = :3130' 2>/dev/null | awk -v k="pid=${kpid:-none}," '!($4 == "10.231.0.1:3130" && index($0, k)) {print $4}' | sort -u | tr '\n' ' ')"
       [ -n "$binds" ] && ! echo "$binds" | tr ' ' '\n' | grep -v '^$' | grep -qv '^127\.0\.0\.1:3130$' \
@@ -325,10 +295,7 @@ PROBES
   esac
 done
 
-# Module isolation (spec §5.11; compose is generated from each module's `services:`, scripts/compiler/services.ts): a module's
-# container is on its module's own networks only, plus a module it joins and the root networks its legacy links name (both
-# labels compile writes from closed lists; a hand edit in compose.override.yaml shows here); it mounts no vault path but its
-# own secrets and its module's own vault dir; and none publishes beyond loopback. Every module container is checked.
+# Module isolation: a module's container is on its own networks only (plus joins and legacy links, both compile-written labels), mounts only its own secrets and vault dir, and publishes nothing beyond loopback.
 echo "Module isolation"
 mods=0
 for c in $containers; do
@@ -347,11 +314,9 @@ for c in $containers; do
   ! docker inspect "$c" --format '{{json .HostConfig.PortBindings}}' | grep -qE '"HostIp":"(0\.0\.0\.0)?"' && pass "$c ($m): published on loopback only, if at all" || fail "$c ($m) publishes beyond loopback"
 done
 [ "$mods" -gt 0 ] && pass "module isolation: $mods module containers checked" || fail "module isolation: no module container found (labels aidenhq.module missing?)"
-# The connections' old loopback read ports (3123-3127) are gone: the kernel reaches each service at its container address.
 [ "$(ss -ltnH 2>/dev/null | grep -cE '127\.0\.0\.1:312[3-7] ')" = 0 ] && pass "no loopback port 3123-3127 (module services publish nothing)" || fail "a loopback port 3123-3127 is published"
 
-# App identity (docs/design/app-identity.md): a shared app (or a door's app) answers nothing without a valid token, and the gate never
-# passes a client's own X-AidenHQ-Identity on (a request with a forged one and no sign-in is refused).
+# App identity: a shared app answers nothing without a valid token, and the gate never forwards a client's own X-AidenHQ-Identity.
 if [ -f config/gate.json ]; then
   echo "Shared apps"
   while read -r host port; do
@@ -364,8 +329,7 @@ if [ -f config/gate.json ]; then
   done < <(node -e 'const fs=require("fs"),g=JSON.parse(fs.readFileSync("config/gate.json","utf8"));for(const[h,s]of Object.entries(g.hosts??{}))console.log(h,s.port);if(g.doors){let d={};try{d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"))}catch{}for(const[a,p]of Object.entries(d))console.log(`${a}.${g.doors.base}`,p)}' "${AIDENHQ_DATA_DIR:-data}/previews/doors.json")
 fi
 
-# Monitoring (modules/monitoring): its token opens only the board's metrics and alert routes; the board's internal token
-# opens neither.
+# Monitoring: its token opens only the board's metrics and alert routes; the board's internal token opens neither.
 mon="$(cat "${AIDENHQ_SECRETS_DIR:-/nonexistent}/monitoring_token" 2>/dev/null)"
 if [ -n "$mon" ]; then
   bi="$(cat "${AIDENHQ_SECRETS_DIR:-/nonexistent}/board_internal_token" 2>/dev/null)"
@@ -379,8 +343,7 @@ dups="$(for c in $containers; do docker port "$c" 2>/dev/null | sed -E 's/.*:([0
 [ -z "$dups" ] && pass "no host port is published by two containers" || fail "host ports published twice: $(echo $dups)"
 
 echo "Exposure"
-# The public interface's open ports follow the exposure mode (ops/vm/public-fw.sh). Public opens 443 and 8446 only once a Caddy
-# front door is compiled; until then it is closed like local.
+# Public-interface ports follow the exposure mode (ops/vm/public-fw.sh): 443 and 8446 open only once a Caddy front door is compiled.
 fw="$mode"; [ "$mode" = public ] && ! grep -qx '  caddy:' compose.modules.yaml 2>/dev/null && fw=local
 label="$mode"; [ "$fw" = "$mode" ] || label="$mode, no Caddy yet"
 case "$fw" in public) want="tcp/22 tcp/443 tcp/8446"; [ "$(cat config/module-door 2>/dev/null)" != open ] || want+=" tcp/8447" ;; tailscale) want="tcp/22 udp/41641" ;; *) want="tcp/22" ;; esac
@@ -395,8 +358,7 @@ else
     || fail "public firewall: open ports are '$(echo $open)', exposure $label wants $want (sudo bash ops/vm/setup.sh)"
 fi
 if [ "$fw" = public ]; then
-  # The front door itself, as a browser on the Internet meets it: a publicly trusted certificate on both sites, and the
-  # board answers nothing without a session (exactly 401: a 502 would mean Caddy runs with the board down).
+  # The front door as an Internet browser meets it: a publicly trusted certificate on both sites, and exactly 401 without a session (502 would mean the board is down).
   pip="$(sed -n 's/^AIDENHQ_PUBLIC_IP=//p' .env 2>/dev/null | tail -1 || true)"
   if [ -z "$pip" ]; then fail "public: no AIDENHQ_PUBLIC_IP in .env (sudo ops/setup.sh sets it)"
   else
@@ -411,8 +373,7 @@ else
 fi
 
 echo "Tailnet"
-# The host's own tailnet name serves Paperclip and the board only: a browser sends that name's cookies (the board's
-# session) to every port of it, so agent-built apps live on their own node (compose.yaml apps-edge), never here.
+# The tailnet name serves Paperclip and the board only: browsers send its cookies to every port, so agent apps live on their own node.
 if bad="$(node scripts/host-serve.ts check)"; then
   case "$bad" in
     "") pass "tailscale: the host's own name serves only Paperclip, the board and Grafana" ;;
@@ -423,8 +384,7 @@ else
 fi
 
 echo "Repository"
-# The one public value allowed through (.gitleaks.toml says why): an organisation's Google Desktop client secret in the catalog.
-# The matches are captured first: `grep -q` closing the pipe early would fail the pipeline under pipefail and report a leak as clean.
+# One public value allowed (.gitleaks.toml): a Google Desktop client secret in the catalog. Capture matches first: grep -q's early exit fails the pipeline under pipefail.
 leaks="$(git ls-files -z --cached --others --exclude-standard -- . ':!scripts/verify-security.sh' | xargs -0 grep -hoE '(sk-[A-Za-z0-9]{20,}|pcp_[a-f0-9]{20,}|GOCSPX-[A-Za-z0-9_-]{20,}|refresh_token"\s*:\s*"1//|xox[bp]-[0-9]{6,})' 2>/dev/null | grep -vxF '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' || true)"
 if [ -n "$leaks" ]; then
   fail "possible secrets in tracked files"
@@ -437,9 +397,7 @@ git ls-files --cached --others --exclude-standard | grep -E '(^|/)(\.env|system\
 echo "Capabilities (by construction)"
 pass "ops-mcp exposes no delete/replace/arbitrary-write tools (see modules/meetings/connections/ops-mcp/src/mcp/tools.ts)"
 pass "google-workspace-mcp requests only *.readonly scopes and has GET-only client code"
-# Vendor connections pass the vendor's MCP server through whole (owner, 2026-11-18; kernel/sdk/src/vendor/proxy.ts):
-# the gate is the manifest's tags and the kernel. Every read tag is a reading verb or a reviewed exception (fail closed); the jobs' read endpoint serves only the manifest's read tags that the vendor also marks read-only (READ_TOOLS equals
-# the read tags); and Grafana's untrustworthy families are never read tags.
+# Vendor connections pass the vendor's MCP through whole: the gate is the manifest's tags and the kernel. Read tags are reading verbs or reviewed exceptions; the jobs' read endpoint serves only read tags the vendor marks read-only; Grafana's untrustworthy families are never read tags.
 vendor_tags="$(node --input-type=module -e '
   import { existsSync, readdirSync, readFileSync } from "node:fs";
   import YAML from "./scripts/node_modules/yaml/dist/index.js";
@@ -493,8 +451,7 @@ vendor_tags="$(node --input-type=module -e '
   console.log(bad.length ? `BAD ${bad.join("; ")}` : `ok ${seen.join(" ")}`);
 ' 2>&1)"
 case "$vendor_tags" in ok*) pass "vendor connections (${vendor_tags#ok }): every read tag is a reading verb or a reviewed exception; each read endpoint serves only its read tags";; *) fail "vendor connections: $vendor_tags";; esac
-# The upstream addresses decide where each sign-in and its tokens go: Grafana's (Connect asks for it) is held to *.grafana.net,
-# ClickHouse's is a setting with ClickHouse Cloud's address as its default, held to *.clickhouse.cloud by compile's host rule.
+# Upstream addresses decide where sign-ins go: Grafana's held to *.grafana.net, ClickHouse's (a setting) to *.clickhouse.cloud by compile.
 grep -qF "pattern: '^https://[a-z0-9-]+\.grafana\.net/?\$'" modules/grafana/module.yaml \
   && grep -qF 'host: "*.clickhouse.cloud"' modules/clickhouse/module.yaml \
   && grep -qF 'default: https://mcp.clickhouse.cloud/mcp' modules/clickhouse/module.yaml \
@@ -502,7 +459,7 @@ grep -qF "pattern: '^https://[a-z0-9-]+\.grafana\.net/?\$'" modules/grafana/modu
   || fail "grafana or clickhouse: the upstream address's pattern or host rule changed (modules/grafana, modules/clickhouse module.yaml)"
 for a in config/paperclip.yaml; do   # generated by scripts/compile.ts
   [ -f "$a" ] || { echo "  skip  $a not generated (run node scripts/compile.ts)"; continue; }
-  # Agents only (mcp_servers lists every connection's tools too). Follow-up Tracker drafts chases (it had the tool before step 2).
+  # Agents only (mcp_servers lists every connection's tools too).
   drafters="$(awk '/^[a-z_]+:/{on=($1=="agents:")} on && /^  "?[a-z0-9][a-z0-9-]*"?:$/{agent=$1; gsub(/"/, "", agent)} on && /slack_send_message_draft/{print agent}' "$a" | sort -u | tr '\n' ' ')"
   # Neither installed (no drafting agents) is fine; anyone else with the tool fails.
   bad_drafters="$(echo "$drafters" | tr ' ' '\n' | grep . | grep -Ev '^(assistant|open-loops|session):$' | tr '\n' ' ')"
@@ -512,9 +469,7 @@ done
 ch_tools="$(sed -n 's/^      read: \[ \(.*\) \]$/\1/p' modules/clickhouse/module.yaml | tr -d ' ' | tr ',' '\n')"
 bad_ch="$(echo "$ch_tools" | grep -Ev '^(get_organizations|get_services_list|get_service_details|list_databases|list_tables|run_select_query)$' || true)"
 [ -n "$ch_tools" ] && [ -z "$bad_ch" ] && pass "clickhouse exposes only service, schema and SELECT tools (modules/clickhouse/module.yaml)" || fail "clickhouse: unexpected tools tagged: $bad_ch"
-# A job never sees the user's own gh sign-in (~/.config/gh) or any host credential: its box's env file holds only the launcher's
-# allowlist (services/computer/lib.ts JOB_ENV_NAMES: no GitHub name), docker exec passes nothing else, and every running job
-# box mounts only its own folders: nothing at or above the home root, nothing under ~/.config, nothing from the secrets dir.
+# A job never sees the owner's gh sign-in or any host credential: its env file holds only JOB_ENV_NAMES (services/computer/lib.ts) and boxes mount only their own folders (nothing at or above home, under ~/.config, or the secrets dir).
 gh_env_ok="$(node --input-type=module -e 'import { JOB_ENV_NAMES } from "./services/computer/lib.ts"; console.log(JOB_ENV_NAMES.length > 0 && !JOB_ENV_NAMES.some((n) => /GH|GITHUB/i.test(n)) ? "yes" : "no")' 2>/dev/null)"
 box_bad=""; boxes=0
 for b in $(docker ps --filter label=aidenhq.job --format '{{.Names}}'); do
@@ -527,16 +482,13 @@ done
 [ "$gh_env_ok" = yes ] && [ -z "$box_bad" ] \
   && pass "kernel: job boxes get no gh sign-in or host credential (env allowlist has no GitHub name; $boxes running job box(es) mount no home root, ~/.config or secrets)" \
   || fail "kernel: a job box can reach the user's gh sign-in or a host credential (GitHub name in JOB_ENV_NAMES: $([ "$gh_env_ok" = yes ] && echo no || echo yes); mounts:${box_bad:- none})"
-# No process on the host runs repo code (one-way spec §4.2a): a repo's checks are check jobs in credential-free boxes, so the
-# host keeps no jail for them: no bwrap binary under /opt/aidenhq and no aidenhq-bwrap AppArmor profile loaded or on disk.
+# No host process runs repo code: checks are jobs in credential-free boxes, so no bwrap binary or aidenhq-bwrap AppArmor profile remains.
 if [ ! -e /opt/aidenhq/bwrap ] && [ ! -e /etc/apparmor.d/aidenhq-bwrap ] && ! grep -qs 'aidenhq-bwrap' /sys/kernel/security/apparmor/profiles 2>/dev/null; then
   pass "kernel: no process on the host runs repo code (no bwrap under /opt/aidenhq, no aidenhq-bwrap AppArmor profile)"
 else
   fail "kernel: host-side repo code isolation is left over (remove /opt/aidenhq/bwrap and the aidenhq-bwrap AppArmor profile)"
 fi
-# Live, jobs' tools go only through the kernel's tool proxy (kernel/src/proxy.ts, 10.231.0.1:3130) as a kernel job: the model
-# gateway (8201) has no tool route; a job token for no live job, an agent-kind token (the old runner jobs', its jobcaps and write
-# kinds no one's authority) and a connection's read token are no callers. Never a token for a live job: it carries real authority.
+# Jobs' tools go only through the kernel's tool proxy (10.231.0.1:3130) as a live kernel job; the gateway (8201) has no tool route, and tokens for no live job, agent-kind tokens and connection read tokens are no callers.
 if jc_probe="$(node --input-type=module -e '
     import { createHmac } from "node:crypto";
     import { readdirSync, readFileSync } from "node:fs";
@@ -563,15 +515,11 @@ if jc_probe="$(node --input-type=module -e '
 else
   fail "kernel: jobs' tool route: ${jc_probe:-the probe failed to run}"
 fi
-# Live, the kernel's tool proxy (aidenhq-kernel): its backplane listener is 10.231.0.1:3130 alone; /c/ without a credential is
-# 401; the paperclip container holds no connection token, internal token or grants table, and calling any module's MCP
-# endpoint directly without the service key gets 401 (from the host, at the container's address: paperclip shares no network
-# with most modules any more, so an unreachable endpoint fails here rather than passing).
+# Tool proxy live: backplane listener is 10.231.0.1:3130 alone; /c/ without a credential is 401; paperclip holds no connection/internal token or grants table; any module MCP endpoint without the service key is 401 (from the host at the container's address).
 kpid="$(pgrep -n -P "$(systemctl --user show -p MainPID --value aidenhq-kernel 2>/dev/null)" 2>/dev/null)" # the kernel: ops/run-draining.sh's child
 kbinds="$(ss -Hltnp 2>/dev/null | awk -v k="pid=${kpid:-none}," 'index($0, k) {print $4}' | grep -v ':8201$' | sort -u | tr '\n' ' ')"
 [ "$(echo $kbinds)" = "10.231.0.1:3130 127.0.0.1:3120 127.0.0.1:3129" ] && pass "kernel: the proxy listens on 10.231.0.1:3130, the admin pages on 127.0.0.1:3120 and the gate's sign-in listener on 127.0.0.1:3129 only" || fail "kernel: listens on ${kbinds:-nothing} (want 10.231.0.1:3130, 127.0.0.1:3120 and 127.0.0.1:3129 only, plus 8201)"
-# The sign-in listener (lean 3g, from the board): no page, no admin route; app access only with the gate's secret; a write
-# without its own Origin is refused; an unknown Host too.
+# Sign-in listener: no page, no admin route; app access only with the gate's secret; a write without its own Origin and an unknown Host are refused.
 ks="http://127.0.0.1:3129"
 code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' -H 'Host: 127.0.0.1:3129' "$ks/approvals")"
 [ "$code" = "404" ] && pass "kernel sign-in listener: serves no admin route" || fail "kernel sign-in listener: answered /approvals ($code)"
@@ -581,14 +529,10 @@ code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST -H 'Host: 127.0.0.1
 [ "$code" = "403" ] && pass "kernel sign-in listener: a sign-in without its Origin is refused" || fail "kernel sign-in listener: took a sign-in without an Origin ($code)"
 code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' -H 'Host: evil.example:3129' "$ks/.auth/api/get-session")"
 [ "$code" = "403" ] && pass "kernel sign-in listener: refuses unknown Host headers" || fail "kernel sign-in listener: answered an unknown Host ($code)"
-# The handoff to a module UI goes only to an installed module's origin (no open redirect), and only for a signed-in admin.
-# GETs name localhost: the admin listener moves a 127.0.0.1 page there (308) before anything else.
+# The module-UI handoff goes only to an installed module's origin and only for a signed-in admin; GETs name localhost (the admin listener 308s 127.0.0.1 there).
 code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' -H 'Host: localhost:3120' "http://127.0.0.1:3120/auth/handoff?to=https%3A%2F%2Fevil.example&state=0123456789abcdef0123")"
 [ "$code" = "303" ] && pass "kernel admin: the handoff sends a signed-out browser to sign in first" || fail "kernel admin: /auth/handoff answered $code without a session"
-# The admin listener (lean-core 3a): every page refuses a frame, a form from another origin and a decision without a session;
-# an unknown Host is refused. A client-named address without the front door's secret is ignored (and X-Forwarded-For,
-# CF-Connecting-IP always): attempts "from six addresses" are one unidentified peer's, which gets two free failures and then
-# a stepped hold (429 at once); believed addresses would each be checked.
+# Admin listener: every page refuses a frame, a cross-origin form and a decision without a session; unknown Host refused. Client-named addresses without the front door's secret are ignored (X-Forwarded-For, CF-Connecting-IP always): attempts from many addresses are one peer's, which gets two free failures then a stepped hold.
 ka="http://127.0.0.1:3120"
 curl -s -m 10 -D - -o /dev/null -H 'Host: localhost:3120' "$ka/auth/sign-in" | grep -qi "^content-security-policy:.*frame-ancestors 'none'" \
   && pass "kernel admin: pages refuse frames (frame-ancestors 'none')" || fail "kernel admin: /auth/sign-in can be framed"
@@ -611,9 +555,7 @@ done
 first_conn="$(node -e 'console.log(Object.keys(JSON.parse(require("fs").readFileSync("config/kernel/connections.json","utf8")))[0] ?? "")' 2>/dev/null)"
 [ -n "$first_conn" ] && [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST "http://10.231.0.1:3130/c/$first_conn/mcp" -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')" = 401 ] \
   && pass "kernel: /c/ without a credential is refused (401)" || fail "kernel: /c/$first_conn answers without a credential"
-# Channels (2f): the owner's cards, decisions and words go through the kernel, to a speaks-as-owner module's own token only;
-# the board's Paperclip routes (/v1/cp/owner) to the board's kernel key only; no module mounts the board key, and the old
-# decide keys are gone from the vault.
+# Channels: owner cards, decisions and words go through the kernel to a speaks-as-owner module's own token only; /v1/cp/owner takes the board's kernel key only; no module mounts the board key.
 chan="$(for p in "GET /v1/channel/cards" "POST /v1/channel/decide" "POST /v1/channel/owner-message" "GET /v1/cp/read/api/companies" "POST /v1/cp/owner/api/issues/x/comments"; do
   for tok in "" "$(cat "${AIDENHQ_SECRETS_DIR:-/nonexistent}/board_internal_token" 2>/dev/null)"; do
     data=""; [ "${p%% *}" = POST ] && data="{}"
@@ -624,7 +566,6 @@ chan="$(for p in "GET /v1/channel/cards" "POST /v1/channel/decide" "POST /v1/cha
 ! grep -q 'paperclip_board_key' compose.modules.yaml 2>/dev/null && pass "modules: no module mounts the Paperclip board key" || fail "modules: a module mounts paperclip_board_key (compose.modules.yaml)"
 [ ! -e "${AIDENHQ_SECRETS_DIR:-/nonexistent}/owner_decide_key" ] && [ ! -e "${AIDENHQ_SECRETS_DIR:-/nonexistent}/watcher_decide_key" ] \
   && pass "vault: no owner_decide_key or watcher_decide_key (channels decide by token)" || fail "vault: an old decide key is still there"
-# The runner is gone (the big switch): no unit, none of its secrets, and the kernel takes no runner key.
 sd="${AIDENHQ_SECRETS_DIR:-/nonexistent}"
 [ ! -e "$HOME/.config/systemd/user/aidenhq-runner.service" ] && ! systemctl --user is-active --quiet aidenhq-runner 2>/dev/null \
   && pass "runner: no aidenhq-runner unit" || fail "runner: the aidenhq-runner unit is still installed or running"
@@ -633,12 +574,10 @@ gone=""; for k in runner_writes_key computers_runner_key grading_runner_key gith
 probe=runner-writes-probe
 code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $probe" -H 'content-type: application/json' -d '{"kind":"kernel.apply","task":"X-1","args":{},"plan":{"tier":0}}' http://10.231.0.1:3130/v1/writes 2>/dev/null || true)"
 [ "$code" = 401 ] && pass "kernel: POST /v1/writes takes no runner key (401)" || fail "kernel: POST /v1/writes with a non-credential answered $code"
-# Only the dispatch module starts jobs (kernel.jobs); the engineering module requests none (lands with the dispatch move).
+# Only the dispatch module starts jobs (kernel.jobs); engineering requests none.
 ! awk '/^roles:/{on=1} on && /requests:/' modules/engineering/module.yaml | grep 'kernel\.jobs' >/dev/null \
   && pass "engineering: requests no kernel.jobs" || fail "engineering: still requests kernel.jobs (modules/engineering/module.yaml)"
-# The owner's GitHub sign-in: the token file is 0600, and among containers only the github service mounts its directory
-# (the host's git credential helper reads the file directly). Code review's
-# optional App keeps its key in that same directory (modules/github/github-app/), read by the github service alone.
+# The owner's GitHub sign-in: token file is 0600 and among containers only the github service mounts its directory (the host's git credential helper reads the file). Code review's optional App key lives there too, read by the github service alone.
 gh_tok="$sd/modules/github/token.json"
 { [ ! -e "$gh_tok" ] || [ "$(stat -c %a "$gh_tok" 2>/dev/null || stat -f %Lp "$gh_tok")" = 600 ]; } \
   && pass "github: the token file is mode 0600 (or GitHub is not connected)" || fail "github: $gh_tok is not mode 0600"
@@ -713,10 +652,7 @@ if docker network inspect aidenhq-ci >/dev/null 2>&1 && docker image inspect aid
 else
   pass "ci: no CI runner network or image on this host"
 fi
-# GitHub: the owner's token and the App's can push and delete; the guard allows fixed reads plus issue comments, new issues,
-# fixed GraphQL documents whose only mutations add an issue to a project, set its status and resolve a review thread, and
-# issue state/labels/assignees, pull request reviews (their text updated, file comments), code review's aidenhq/review commit status
-# and failed-job re-runs.
+# GitHub: the owner's token and the App's can push and delete, so the guard allows only fixed reads, issue comments, new issues, state/labels/assignees, PR reviews, review commit status, failed-job re-runs and fixed GraphQL documents (project add/status, resolve thread).
 gh_routes="$(sed -n '/^export const ROUTES/,/^\];/p' modules/github/connections/github-mcp/src/github.ts | grep '^  { method:')"
 bad_gh="$(echo "$gh_routes" | grep -v '{ method: "GET", path: ' | grep -vxF \
   -e '  { method: "POST", path: new RegExp(`^/repos/${NAME}/${NAME}/issues/${NUM}/comments$`) },' \
@@ -736,18 +672,12 @@ bad_gh="$(echo "$gh_routes" | grep -v '{ method: "GET", path: ' | grep -vxF \
   -e '  { method: "POST", path: new RegExp(`^/repos/${NAME}/${NAME}/actions/runs/${RUN}/rerun-failed-jobs$`) },' || true)"
 [ -n "$gh_routes" ] && [ -z "$bad_gh" ] \
   && pass "github-mcp: the guard's route allowlist: the only writes are issue comments, new issues, issue state/labels/assignees, reviews, the review comment edited in place, an agent's reply on a review thread, a review's text updated, file comments, the aidenhq/review commit status, failed-job re-runs and GraphQL (modules/github/connections/github-mcp/src/github.ts)" || fail "github-mcp: unexpected GitHub requests allowed: $bad_gh"
-# The GraphQL mutations any GitHub write may send are one registry (client.ts MUTATIONS; the client refuses any other): a signed
-# commit bound to its parent, a ref update bound to its current sha, leaving a merge queue, adding an issue to a project and
-# setting its status. github.ts's fixed documents only name those, never a mutation of their own; the resolve documents are
-# generated by resolveThreadsDoc (aliased resolveReviewThread mutations, 1..RESOLVE_MAX).
-# Every top-level field of every registered document (each takes `(input:` or `(id:`; no selection inside one does), counted.
+# GraphQL mutations are one registry (client.ts MUTATIONS; any other is refused): github.ts documents only name those, resolve documents come from resolveThreadsDoc. Counts every top-level field of every registered document.
 gh_mutations="$(sed -n '/^export const MUTATIONS/,/^} as const;/p' modules/github/connections/github-mcp/src/client.ts | grep -oE '[A-Za-z0-9]+\((input|id): ' | sed -E 's/\(.*//' | LC_ALL=C sort | tr '\n' ' ')"
 gh_inline="$(sed -n '/^export const GRAPHQL/,/^} as const;/p' modules/github/connections/github-mcp/src/github.ts | grep -c 'mutation' || true)"
-# The instance's optional App (github-app.ts): its only fetch is GitHub's API, for fixed paths: who it is (GET /app, its public bot
-# user), its installations (a repo's, an org's or user's, and the list the card reads) and installation tokens (cached, and `mint`'s
-# repo-narrowed one a session box's git credential gets, ops.ts app_token). Its tokens go only through client.ts actors.
+# The instance App (github-app.ts) fetches only GitHub's API at fixed paths; its tokens go only through client.ts actors.
 app_paths="$(grep -oE 'api\("(GET|POST)", (`[^`]*`|"[^"]*"|path)[,)]' modules/github/connections/github-mcp/src/github-app.ts | LC_ALL=C sort | tr '\n' ' ')"
-# Every `api(` in the file is one of those calls or its own definition: 7 calls and the function itself, nothing unmatched.
+# Every `api(` in the file is one of those calls or its definition (7 calls plus the function).
 app_calls="$(grep -oE '[^a-zA-Z_]api\(' modules/github/connections/github-mcp/src/github-app.ts | wc -l | tr -d ' ')"
 # `path` is one of the installation lookups' fixed lists, and nothing else.
 app_lookups="$(grep -oE 'lookup\(`[^`]*`, \[[^]]*\]' modules/github/connections/github-mcp/src/github-app.ts | sed -E 's/^lookup\(`[^`]*`, //' | LC_ALL=C sort | tr '\n' ' ')"
@@ -765,8 +695,7 @@ fi
 # Every Primer publish is a primer.publish record at floor 1, and a thread reply a primer.reply record at floor 1.
 [ "$(awk '/^writes:/{on=1} on && /^    (floor|tools):/' modules/primer/module.yaml | tr -s ' ')" = "$(printf ' floor: 1\n tools: [ primer_create_document, primer_add_version ]\n floor: 1\n tools: [ primer_reply_to_thread, primer_resolve_thread ]')" ] \
   && pass "primer: publishes and thread replies are writes at floor 1" || fail "primer: the publish or reply write kind changed (modules/primer/module.yaml)"
-# engine@1: the runner writes `web: false` into job.json for a job whose agent turns web search off; every engine module keeps such a job
-# off the web (by behaviour: each module's own builder, as its bin/engine runs it).
+# engine@1: job.json `web: false` (agent turns web search off) must keep a job off the web in every engine module's builder.
 if web_probe="$(node --input-type=module -e '
   const spec = { contract: "engine@1", prompt: "", mcp: [], env: [], web: false, limits: { timeout_s: 1 }, model: { base_url: "http://127.0.0.1:1/api/v1", token_env: "AIDENHQ_RUN_TOKEN", id: "m", effort: "" }, sandbox: { kind: "box", writable: [], network: true } };
   const bad = [];
@@ -779,9 +708,7 @@ if web_probe="$(node --input-type=module -e '
 else
   fail "engines: private-data jobs reach the web: ${web_probe:-the probe failed to run}"
 fi
-# C3-final (credential ledger): Paperclip runs nothing. The gateway takes no Paperclip run JWT (eyJ…) and no launcher run token
-# (ahqc_…), only kernel-minted job tokens; the launcher has no /whoami and no Paperclip-plugin routes; the hello-probe and plugin
-# secrets are gone; the Paperclip container mounts neither (paperclip_post_key stays: the kernel signs the events plugin's posts).
+# C3-final: Paperclip runs nothing: the gateway takes no Paperclip run JWT (eyJ…) or launcher run token (ahqc_…), only kernel-minted job tokens; no launcher /whoami or plugin routes; the Paperclip container mounts neither (paperclip_post_key stays for the events plugin).
 gw="http://10.231.0.1:8201/api/v1/chat/completions"
 jwt_probe='eyJhbGciOiJIUzI1NiJ9.e30.x'
 eyj="$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST "$gw" -H "authorization: Bearer $jwt_probe" -H 'content-type: application/json' -d '{}')"
@@ -802,9 +729,7 @@ if pc="$(docker ps -q --filter label=com.docker.compose.service=paperclip | head
   docker inspect "$pc" --format '{{range .Mounts}}{{.Source}} {{end}}' | grep -qE 'computer_launcher_token|gateway_harness_key|aidenhq-computer' \
     && fail "paperclip: still mounts a Paperclip-run secret or the computer plugin" || pass "paperclip: mounts no computer_launcher_token, gateway_harness_key or computer plugin"
 fi
-# Agent keys: the kernel acts as each agent with that agent's own Paperclip key (secrets paperclip-agents/<id>, setup's) and
-# hands it to nobody (kernel/src/cp.ts, outcomes.ts): the folder 0700, every key 0400, the kernel's user's, named by no compose
-# file, and mounted into no container (neither the folder nor the secrets dir above it).
+# Agent keys: the kernel acts as each agent with its own Paperclip key (paperclip-agents/<id>) and hands it to nobody: folder 0700, keys 0400, kernel's user's, in no compose file or container mount.
 sd="${AIDENHQ_SECRETS_DIR:-/nonexistent}"; pa="$sd/paperclip-agents"
 if [ -d "$pa" ]; then
   bad="$(find "$pa" -mindepth 1 \( -type f ! -perm 0400 -o ! -type f -o ! -user "$(id -un)" \) -print 2>/dev/null | head -3 | tr '\n' ' ')"

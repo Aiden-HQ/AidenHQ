@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# Restore a backup made by scripts/backup.sh. Refuses to run while any AidenHQ container or the kernel is running.
-# Existing state is moved aside, never deleted: each top-level entry the backup replaces goes to
-# <dir>/.pre-restore-<stamp>/ (in the data dir and in the runner's state dir). App volumes that already exist are left
-# alone (remove one with `docker volume rm` first to restore it). Files are written through a container, so their
-# owners come back as they were.
+# Restores a backup made by scripts/backup.sh; refuses to run while any AidenHQ container or the kernel runs. Existing state is moved aside to <dir>/.pre-restore-<stamp>/, never deleted; existing app volumes are left alone (`docker volume rm` one first to restore it). Files are written through a container so owners are preserved.
 #
-#   scripts/restore.sh backups/aidenhq-YYYYmmdd-HHMMSS   (the directory scripts/backup.sh wrote)
+#   scripts/restore.sh backups/aidenhq-YYYYmmdd-HHMMSS
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -46,8 +42,7 @@ if [ -n "$lost" ] && [ "${AIDENHQ_RESTORE_INCOMPLETE:-}" != "yes" ]; then
 fi
 stamp="$(date +%Y%m%d-%H%M%S)"
 
-# <name>.tar into dir: move aside what it replaces, extract, then put each online SQLite copy over its file copy (with
-# the file copy's owner) and drop the file copy's -wal/-shm, which belong to the torn copy.
+# <name>.tar into dir: move aside what it replaces, extract, then put each online SQLite copy over its file copy and drop the file copy's -wal/-shm (they belong to the torn copy).
 restore_tree() { # name dir
   local name="$1" dir="$2"
   local parts=("$work/$name".tar*) part
@@ -123,8 +118,7 @@ if grep -q '^paperclip_running=yes' "$work/MANIFEST"; then
   echo "      (see Paperclip docs: database backups), or use a backup taken with the stack stopped."
 fi
 if compgen -G "$work/primer.sql*" >/dev/null; then
-  # Primer's database directory is a bind mount: made here as this user (a missing one is created by Docker as root, and the
-  # database, running as this user, can't initialise in it).
+  # Primer's db directory is a bind mount: made here as this user (Docker would create it as root and the database can't initialise in it).
   mkdir -p "$data/modules/primer/db"
   echo "NOTE: Self-hosted Primer was running, so its database came as a dump, not a data directory. After the stack is up (an installer-driven"
   echo "      restore has already started Primer on an empty database, which this replaces), import it:"

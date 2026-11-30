@@ -1,14 +1,7 @@
 #!/usr/bin/env node
 // Per agent: how many tools it is granted and how big their schemas are (the model sees them every turn).
-//   node scripts/tool-budget.ts [--config config/paperclip.yaml] [--defs tools.json] [--save-defs tools.json]
-//                                [--assume 170] [--map apps-mcp=10.231.0.15,...] [--json]
-// Tool definitions come from each server's `tools/list` (HTTP, anonymous; stdio for the tasks bridge), or from a
-// --defs file saved earlier with --save-defs (run it on the host, where the connection hosts resolve; --map
-// rewrites a compose service name to an address when running outside the compose network).
-// A server that can't be listed (401: its bearer token is not in this shell) counts its tools at --assume N tokens each
-// and the row's `unknown` column says how many. Export the AIDENHQ_*_MCP_TOKEN vars on the host for exact numbers.
-// It also lists every tool whose description is over 600 characters (modules/AGENTS.md "Tools").
-// Tokens are bytes / 4 of the JSON {name, description, inputSchema}: an estimate, good for ranking and before/after.
+//   node scripts/tool-budget.ts [--config ...] [--defs tools.json] [--save-defs tools.json] [--assume 170] [--map apps-mcp=10.231.0.15,...] [--json]
+// Definitions come from each server's `tools/list` or a --defs file (run on the host, where connection hosts resolve; --map rewrites a compose service name to an address). A server that can't be listed (401) counts at --assume N tokens per tool, shown in `unknown`. Also lists tools whose description is over 600 chars. Tokens are bytes / 4 of the JSON {name, description, inputSchema}: ranking only.
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -78,10 +71,8 @@ export async function fetchDefs(servers: Record<string, ServerCfg>, map: Record<
 
 /** A tool description an agent reads every turn: longer than this, its detail belongs in the tool's reply or a skill. */
 export const DESCRIPTION_MAX = 600;
-/** Tools whose description is over DESCRIPTION_MAX, longest first: [server.tool, characters]. */
 export const longDescriptions = (defs: Defs) => Object.entries(defs).flatMap(([s, d]) => Object.values(d).map((t) => [`${s}.${t.name}`, (t.description ?? "").length] as [string, number])).filter(([, n]) => n > DESCRIPTION_MAX).sort((a, b) => b[1] - a[1]);
 
-/** Rows per agent from the compiled config and tool definitions (pure: tested). */
 export function budget(cfg: Cfg, defs: Defs, readText: (f: string) => string = () => "", assume = 0) {
   const rows = [];
   for (const [key, a] of Object.entries(cfg.agents ?? {})) {

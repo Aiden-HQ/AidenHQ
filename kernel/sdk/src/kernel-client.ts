@@ -1,8 +1,5 @@
-// The one client a module uses to call the kernel (and, through its /v1/cp/read route, the control plane): its own token as
-// a bearer, a timeout, JSON in and out. `call` returns the body and throws a KernelError (with the status) on a non-2xx;
-// `raw` returns {status, json} for a caller that reads the status itself; `bytes` returns a GET's raw body and `upload` POSTs
-// raw bytes (a JSON answer back). Copied into each
-// module that calls the kernel (scripts/sync-shared.ts).
+// The one client a module uses to call the kernel (and the control plane via /v1/cp/read): own token as bearer, a timeout, JSON in and out. `call` returns the body and throws KernelError (with status) on non-2xx; `raw` returns {status, json}; `bytes` returns a GET's raw body; `upload` POSTs raw bytes.
+// Copied into each module that calls the kernel (scripts/sync-shared.ts).
 /** The kernel's own error body (`error.type`, `error.message`), when it sent one (admission.ts names each refusal). */
 export type KernelRefusal = { type?: string; message?: string };
 export class KernelError extends Error {
@@ -28,7 +25,6 @@ export function kernelClient(url: string, token: string, { timeoutMs = 30_000, f
   };
   return {
     call, raw,
-    /** A read of the control plane (GET only), e.g. read("/api/issues/WOR-1"). */
     read: (path: string): Promise<any> => call("GET", `/v1/cp/read${path}`),
     bytes: async (path: string): Promise<Buffer> => {
       const r = await send("GET", path);
@@ -48,22 +44,14 @@ export type KernelClient = ReturnType<typeof kernelClient>;
 /** A fact a module sends the kernel (POST /v1/facts, docs/design/flow.md §2). The kernel sets the actor; never send one. */
 export type FactIn = { type: string; subject: string; version: string; at: string; task?: string | null; source?: "live" | "backfill"; data?: Record<string, unknown> };
 
-/**
- * A module's fact emitter: `emit` queues and returns at once; the queue is sent every `everyMs` (≤ 500 per call); a batch the
- * kernel refuses (4xx) is dropped and logged, and one it couldn't take (5xx, network) is kept on a
- * failure for the next flush, so emitting never fails or slows the module's own work. Deterministic ids make resends harmless.
- * `flush` sends now (tests, shutdown) and, when the send it joined or made failed, makes one bounded retry so a shutdown's flush
- * does not resolve with the batch still queued over a passing 5xx. `stop` clears the timer.
- */
+/** A module's fact emitter: `emit` queues and returns at once; the queue is sent every `everyMs` (≤ 500 per call); a refused batch (4xx) is dropped and logged, an untaken one (5xx, network) kept for the next flush, so emitting never fails or slows the module. Deterministic ids make resends harmless. `flush` sends now (tests, shutdown) and retries once if the send failed. `stop` clears the timer. */
 const FLUSH_ATTEMPTS = 2;
 const RETRY_AFTER_FAIL_MS = 250;
 export function factEmitter(client: KernelClient, log: (msg: string, f?: Record<string, unknown>) => void, { everyMs = 5_000, max = 10_000 } = {}) {
   let queue: FactIn[] = [];
   let inflight: Promise<void> | undefined;
   let failed = false;
-  // A flush while one runs joins it (its loop sends all that is queued), so a shutdown flush resolves only when the queue is sent.
-  // A joined send that failed leaves the batch queued (a 5xx, a reset): the flush waits its end and makes one more attempt, so a
-  // shutdown's flush does not resolve with the fact still unsent when the kernel was briefly unavailable.
+  // A flush while one runs joins it; if the joined send failed (5xx, reset) it waits and retries once, so a shutdown flush doesn't resolve with facts unsent.
   const flush = async () => {
     for (let attempt = 0; attempt < FLUSH_ATTEMPTS; attempt++) {
       // The wait sits before a retry, not after the last attempt: a brief outage is waited out, then tried once more.
@@ -81,7 +69,7 @@ export function factEmitter(client: KernelClient, log: (msg: string, f?: Record<
         try {
           await client.call("POST", "/v1/facts", { facts: batch });
         } catch (e) {
-          // The kernel refused the batch (a fact it won't take): resending can't help, so it is dropped, once, loudly.
+          // The kernel refused the batch: resending can't help, so drop it once, loudly.
           const status = (e as KernelError).status;
           if (!(status >= 400 && status < 500)) throw e;
           log("facts: the kernel refused a batch, dropped", { status, dropped: batch.length, error: String((e as Error).message).slice(0, 200) });

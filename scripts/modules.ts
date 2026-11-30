@@ -1,6 +1,4 @@
-// Compiles modules + an instance into what the stack consumes: the Paperclip config (scripts/paperclip-setup.ts),
-// module apps (apps-mcp), compose services (compose.modules.yaml) and the module catalog. Pure: reads files, writes
-// nothing (scripts/compile.ts writes). See docs/configuration.md.
+// Compiles modules + an instance into the Paperclip config, module apps, compose services and the catalog. Pure: scripts/compile.ts writes.
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
@@ -36,47 +34,32 @@ import { KERNEL_KINDS, KERNEL_ROLES, repoKey } from "../kernel/src/kinds.ts";
 import { teamProblems, weightsOf } from "../kernel/src/team-routing.ts";
 import { gatesAll, readConfig as readCodeReview } from "../modules/code-review/service/src/config.ts";
 
-// Manifests, instance files and Paperclip data are YAML/JSON read at run time: their shapes are described by the docs, not by types here.
 export type Obj = Record<string, any>;
 const PROFILES = ["trusted", "untrusted", "code-exec"];
-// image: the agent's computer (scripts/computers.ts); the instance turns it on or off per agent.
-// handbook_fork: a module agent's handbook is the instance's agents/<key>/AGENTS.md (the module blob it was copied from);
-// connections: the agent's grants, per connection over its module's (merged before grants resolve, below).
+// handbook_fork: a module agent's handbook is the instance's agents/<key>/AGENTS.md; `connections` merge over the module's before grants resolve.
 const OVERRIDABLE = { agents: ["model", "reasoning_effort", "engine", "timeout_sec", "image", "graded", "heartbeat", "max_parallel", "handbook_fork", "connections", "skills", "name"], routines: ["schedules", "model"] };
-// The kernel's own settings (kernel/settings.json) and what every instance has beside its modules (kernel/defaults.json): the
-// company's description, the department registry and the secrets the kernel and the host services generate.
 const kernelJson = (f: string): Obj => JSON.parse(readFileSync(new URL(`../kernel/${f}`, import.meta.url), "utf8"));
 const KERNEL_SETTINGS = kernelJson("settings.json");
 const KERNEL_DEFAULTS = kernelJson("defaults.json");
-/** The check jobs' own computers (code review, CI checks), apart from agent jobs' `computers_max`: a check's box mostly waits on model calls. A constant, not a setting. */
+/** Check jobs' computers (code review, CI), apart from agent `computers_max`: a check's box mostly waits on model calls. */
 export const CHECK_COMPUTERS_MAX = 32;
 const SETTING = /\$\{settings\.([A-Za-z0-9_]+)\}/g;
 /** Team's own pages under #/team/ (the board's parseRoute): no teammate takes one of these keys. */
 const TEAM_PAGES = new Set(["hire", "agents", "modules", "m"]);
-// A local agent's fast chat lane (`chat:`, the chat-lane module): its chats answered in seconds by a light model
-// loop with a few of its granted tools, instead of Paperclip runs. The default model is the active provider's chat pick.
 const CHAT_FIELDS = ["model", "reasoning", "tools", "deadline_s", "telegram"];
 export const CHAT_DEFAULTS = { model: "role:chat", reasoning: "low", deadline_s: 8, telegram: false };
-// A tool whose name says it deletes (Jira's camelCase too) must be tagged `destructive`, never plain write or read: the
-// `write` shorthand never grants a destructive tool; an agent gets one only by naming it.
+// A tool whose name says it deletes (Jira's camelCase too) must be tagged `destructive`; `write` never grants one, only naming it does.
 export const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
-/** A connection's write tools, destructive included (untrusted and handbook checks treat both as writes). */
+/** Write tools incl. destructive (untrusted and handbook checks treat both as writes). */
 export const writeTools = (c: Obj) => [...(c?.tools?.write ?? []), ...(c?.tools?.destructive ?? [])];
-/** A connection's tools a read shorthand reaches: its `read` tools, less the ones it also tags `named` (a grant must name those). */
+/** Tools a read shorthand reaches: `read` less those also tagged `named`. */
 export const readTools = (c: Obj) => (c?.tools?.read ?? []).filter((t: string) => !(c?.tools?.named ?? []).includes(t));
-// Every connection is reached through the kernel's tool proxy, which holds the grants and the service keys.
 export const KERNEL_URL = "http://10.231.0.1:3130";
 
 const readYaml = (path: string) => YAML.parse(readFileSync(path, "utf8")) ?? {};
 const fail = (msg: string): never => { throw new Error(msg); };
 
-/**
- * The one YAML selector (kernel/sdk/src/selector.ts) a routine's `event:` and a module's `subscribes:` entry both write: `resource`
- * ("*", a name, a list, or `{ setting, path }` resolved here so a reader can't widen the owner's settings at run time: `path` walks
- * the setting, `repos[].repo` is each entry's `repo`, a plain string entry stands for itself), `kind`, `author`, `label`, `contains`
- * (a value or a list; always a list when compiled), `bot`, `data` (flat equality) and `history`. Resources are lower case. Each key
- * a connection `events` declares: its `kinds` bound `kind`, its `filter` the keys a reader may select on (`data.<key>` for a data key).
- */
+// The YAML selector (kernel/sdk/src/selector.ts) of a routine's `event:` and a module's `subscribes:`; a `{ setting, path }` resource resolves here so a reader can't widen the owner's settings at run time.
 const SELECTOR_LISTS = ["kind", "author", "label", "contains"] as const;
 function selectorOf(at: string, s: Obj, settings: Obj, ev?: Obj): Omit<Selector, "connection"> {
   if (!s || typeof s !== "object" || Array.isArray(s)) fail(`${at} is a selector (${SELECTOR_KEYS.join(", ")})`);
@@ -123,12 +106,7 @@ function selectorOf(at: string, s: Obj, settings: Obj, ev?: Obj): Omit<Selector,
   return out;
 }
 
-/**
- * An event routine (`event: <selector>`, kernel/src/events.ts): read by a run of the routine's own agent through routine_events, one
- * fixed range at a time, never a webhook, `skip_if_active` (a run in flight takes the next range). It is live (a run as events arrive)
- * unless it has schedules and does not say `wake: live`; a schedule must not leave the 3-day log (events.ts RETENTION) unread
- * between two runs. Its agent holds one of the connection's `reads` tools (any event connection's, for `*`).
- */
+/** An event routine (`event: <selector>`, kernel/src/events.ts): read by its own agent via routine_events, never a webhook; a schedule must not leave the 3-day log (events.ts RETENTION) unread between runs. */
 export const EVENT_SUFFIX = "New events for this routine: read them with routine_events, ack each page you finish, then follow the routine above.";
 const RETENTION_MINUTES = 3 * 24 * 60;
 function eventRoutine(key: string, r: Obj, paperclip: Obj, settings: Obj) {
@@ -162,26 +140,19 @@ function eventRoutine(key: string, r: Obj, paperclip: Obj, settings: Obj) {
 }
 
 /**
- * What each module still reaches of the root stack until its kernel route lands (scripts/compiler/services.ts `Legacy`).
- * Closed: each list may only shrink (scripts/test/modules.test.ts pins them). `until` is the unit that removes the entry.
- * links: root services a module's services share a network with (board: internal API, metrics, the lane; sign-ins go
- * through the kernel's /v1/signin; paperclip:
- * owner chat, webhooks; one network per pair), or root networks (backplane: the kernel's listener for services without
- * egress, which can't route to it from an internal network). A source writer's warehouse network is no legacy link:
- * compile gives it to the writer its module names in warehouse.sources (compiler/warehouse.ts).
+ * Root-stack reach each module still has until its kernel route lands (compiler/services.ts `Legacy`). Closed: lists only shrink (modules.test.ts pins them); `until` is the unit that removes the entry.
+ * links: root services/networks a module shares (backplane: the kernel's listener for services without egress). A source writer's warehouse network is no legacy link (compiler/warehouse.ts).
  */
 export const LEGACY_LINKS: Record<string, { until: string; to: string[] }> = {
   "chat-lane": { until: "3a", to: ["board"] },
-  // 3h: the board reads grade rows from the grading module (its own key) until the board is a module.
   grading: { until: "4a", to: ["board"] },
-  // The Fleet Steward's apps-mcp reads (role apps.read: status, quality, sources, open PRs), until 4c moves apps-mcp into apps-platform.
   "fleet-steward": { until: "4c", to: ["apps-mcp"] },
   monitoring: { until: "4c", to: ["board"] },
   tasks: { until: "3e", to: ["backplane"] },
   meetings: { until: "4c", to: ["backplane"] },
   security: { until: "4c", to: ["paperclip"] },
 };
-/** Root secrets (the root compose's) a module's services may mount, until the same units. Closed; may only shrink. */
+/** Root secrets a module's services may mount, until the same units. Closed. */
 export const LEGACY_SECRETS: Record<string, string[]> = {
   tasks: ["board_internal_token"],
   google: ["gateway_source_key"],
@@ -197,34 +168,19 @@ export const LEGACY_HOST_ENV: Record<string, string[]> = {
   tasks: ["AIDENHQ_GATEWAY_URL"],
   slack: ["SLACK_CLIENT_ID"],
 };
-/**
- * Root services a product module's endpoints may still name (its connection url, its executor), until the unit moves the
- * service into the module (apps-mcp into apps-platform, 4c). Closed; may only shrink.
- */
+/** Root services a product module's endpoints may still name, until the unit moves them into the module. Closed. */
 export const LEGACY_ENDPOINTS: Record<string, { until: string; to: string[] }> = { "apps-platform": { until: "4c", to: ["apps-mcp"] } };
-/** Networks the ops shell makes (fixed bridge, subnet and host rule: ops/units/aidenhq-ci-net.service). */
+/** Networks the ops shell makes (ops/units/aidenhq-ci-net.service). */
 export const OPS_NETWORKS: Record<string, string> = { ci: "aidenhq-ci" };
 const legacyOf = (name: string) => ({ links: LEGACY_LINKS[name]?.to, secrets: LEGACY_SECRETS[name], hostEnv: LEGACY_HOST_ENV[name], opsNetwork: OPS_NETWORKS[name] });
 
-/**
- * Connection names this release renamed. A saved instance override (`overrides.agents.<key>.connections.<old>`, written by
- * the board's grants editor) is carried to the new name with a warning, so a rename never fails an instance's compile.
- */
+/** Renamed connections: a saved instance override of the old name carries over with a warning. */
 export const RENAMED_CONNECTIONS: Record<string, string> = { "server-manager": "server_manager" };
 
-/**
- * Spend settings this release removed (one install limit, enforced by the model gateway; one cap per task): an instance or
- * module that still sets one fails compile with the replacement named (spendGone).
- */
+/** Removed spend settings: an instance or module still setting one fails compile naming the replacement (spendGone). */
 export const SPEND_GONE = "is gone: one install limit, spend_day_usd / spend_month_usd, and settings.task_usd per task";
 
-/**
- * The wave-1 part of an agent's grants-table entry (scripts/paperclip-setup.ts writeGrants), for the model gateway and the
- * grader: `models`, every model id the agent may call (its model, its runner models, its routines' models; OpenRouter ids,
- * `openrouter/` dropped); `graded`, whether tasks delegated to it
- * get a rubric check by default.
- */
-/** An agent's `chat:` block, checked, with defaults: every lane tool must be one of its own granted tools ("connection.tool"). */
+/** An agent's `chat:` block, checked, with defaults; every lane tool must be one of its own granted tools. */
 export function chatBlock(key: string, c: Obj, tools: Obj) {
   if (!c || typeof c !== "object" || Array.isArray(c)) fail(`agent ${key}: chat must be a map (${CHAT_FIELDS.join(", ")})`);
   for (const f of Object.keys(c)) if (!CHAT_FIELDS.includes(f)) fail(`agent ${key}: chat: unknown field ${f} (known: ${CHAT_FIELDS.join(", ")})`);
@@ -253,33 +209,22 @@ export function grantEntry(key: string, a: Obj, routines: Obj = {}) {
   const runs = (r: Obj) => r.agent === key || (a.member_of !== undefined && r.agent === a.member_of);
   const ids = [a.model, ...(a.models ?? []), ...Object.values(routines).filter(runs).map((r: Obj) => r.model)];
   const models = [...new Set(ids.filter((m) => typeof m === "string" && m.trim()).map((m) => m.replace(/^openrouter\//, "")))];
-  // What the kernel freezes into each job at admission (kernel/src/admission.ts): the profile, its engine, model and effort, how
-  // many of its jobs run at once, and each of its routines' model.
-  // A recipe's routine also carries its tools: a run of it gets only those (the kernel's admission).
+  // Frozen into each job at admission (kernel/src/admission.ts); a recipe's routine also carries its tools.
   const own = Object.entries(routines).filter(([, r]: [string, Obj]) => runs(r) && (r.model || r.reasoning_effort || r.tools));
   return {
     // The module that declares it: a module's code works the tasks its own agents made (kernel modtasks.ts).
     name: a.name, ...(a.module ? { module: a.module } : {}), models, graded: a.graded === true, ...(a.jobcaps?.length ? { jobcaps: a.jobcaps } : {}), ...(a.feedback_for ? { feedback_for: a.feedback_for } : {}),
     profile: a.profile ?? "crew", ...(a.reports_to ? { reports_to: a.reports_to } : {}), ...(a.engine ? { engine: a.engine } : {}), ...(a.engines ? { engines: a.engines } : {}), ...(a.model ? { model: a.model.replace(/^openrouter\//, "") } : {}), ...(a.reasoning_effort ? { effort: a.reasoning_effort } : {}),
     max_parallel: a.max_parallel ?? 1, ...(a.web_search ? { web_search: a.web_search } : {}), ...(own.length ? { routines: Object.fromEntries(own.map(([k, r]) => [k, { ...(r.model ? { model: r.model.replace(/^openrouter\//, "") } : {}), ...(r.reasoning_effort ? { effort: r.reasoning_effort } : {}), ...(r.tools ? { tools: r.tools, ...(r.web ? { web: true } : {}) } : {}) }])) } : {}),
-    // Teams (expandTeams): the team record's members and routing weights; a member's team record key and repo preferences.
     ...(a.team ? { team: { name: a.team.name, members: a.team.members, weights: a.team.weights } } : {}),
     ...(a.member_of !== undefined ? { member_of: a.member_of, repos: a.repos ?? [] } : {}),
   };
 }
-/** The Library's outcome groups a recipe sits in (module.yaml `group:`). */
 export const RECIPE_GROUPS = ["start-your-day", "code", "follow-ups", "meetings", "week"];
 const RECIPE_SAMPLE_MAX = 400;
-/** A module that isn't one of its own: a recipe (`kind: recipe`) or a plain module (no `kind`). */
 const MODULE_KINDS = ["recipe"];
 
-/**
- * A recipe (module.yaml `kind: recipe`): exactly one routine and nothing else of its own (no agents, services, apps or
- * connections), the connection modules it needs (`needs`, `name?` optional), the tools its run calls (`uses`, in the agent grant
- * shape: `connection: read | [tools]`, `connection?` optional), whether its run searches the web (`web_search: true`; none
- * otherwise, whatever its agent may), its Library group and a sample of what it sends (required on official). The routine runs
- * as an existing agent, with only those tools (recipeTools, the kernel's admission).
- */
+/** A recipe (`kind: recipe`): exactly one routine and nothing of its own beyond `needs`/`uses`/`web_search`; it runs as an existing agent with only the tools in `uses` (recipeTools). Official recipes require a sample of what they send. */
 export function recipeShape(name: string, def: Obj, tier: string) {
   const at = `module ${name}`;
   if (def.kind == null) {
@@ -302,11 +247,7 @@ export function recipeShape(name: string, def: Obj, tier: string) {
   if (tier === "official" && !String(def.sample ?? "").trim()) fail(`${at}: an official recipe shows a sample of what it sends (sample:)`);
 }
 
-/**
- * A recipe routine's tools (compiled `routines.<key>.tools`, the grants table's, the kernel's at admission): its `uses` against
- * what the agent it runs as holds. `read` is the agent's read tools there; a listed tool the agent doesn't hold fails, naming it;
- * `connection?` is dropped when the agent holds nothing there.
- */
+/** A recipe routine's tools (kernel admission): `uses` against what the agent holds; a listed tool the agent lacks fails, `connection?` drops when it holds nothing there. */
 export function recipeTools(key: string, uses: Obj, agent: string, held: Obj, conns: Obj): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const [raw, g] of Object.entries<any>(uses)) {
@@ -323,12 +264,11 @@ export function recipeTools(key: string, uses: Obj, agent: string, held: Obj, co
   }
   return out;
 }
-/** A recipe's schedule as written (its one routine's first schedule, in English), for the Library. */
 const recipeSchedule = (def: Obj) => { const sc = (Object.values<Obj>(def.routines ?? {})[0]?.schedules ?? [])[0]; return typeof sc?.schedule === "string" ? { schedule: sc.schedule } : {}; };
-/** An agent's profile (kernel/src/admission.ts PROFILES): which tools, writes and computer its kernel jobs get. */
+// Mirrors kernel/src/admission.ts PROFILES.
 const JOB_PROFILES = ["crew", "engineer", "check", "session"];
 
-/** An agent's fields compile derives (teams: expandTeams; instance rules), never taken from a module's manifest. */
+/** Agent fields compile derives, never taken from a module's manifest. */
 const COMPILED_AGENT_FIELDS = ["member_of", "team", "repos", "handbook_line", "instructions", "instructions_extra", "module", "tier"];
 
 /** The prefix of a webhook routine's signing secret files (`<prefix>_url`, `<prefix>_secret`): its module and routine key. */
@@ -336,16 +276,7 @@ export const webhookSecrets = (module: string, routine: string) => `${module}_${
 
 const ENGINE_FIELDS = ["kind", "bin", "live_input", "label", "effort_key", "model_prefix", "gateway", "box", "state", "reset", "seed", "default", "tools"];
 const relPath = (p: string) => typeof p === "string" && p && !p.split("/").includes("..") && !/^\/\//.test(p);
-/**
- * A module's `providers.engine` (spec §3.3.1, engine@1): one or more engine kinds, each a `bin` the runner runs in the
- * job's agent computer (only a kind with `box: true` runs at all). The rest is data the runner reads instead of knowing
- * engines: how to pick one (effort_key, model_prefix; `default: true`: the engine an agent without `engine:` takes), where its model calls go (gateway), its state folder (state:
- * task | shared, under the runner's state dir; reset names and seed copies made before each run; seed `from` is the module's,
- * or the product's with a leading /; `tools: code`: its connections are typed files the kernel generates in its per-task state
- * folder, not an MCP list: kernel/src/codemode.ts). `tree`: the checkout the module is applied from (the product, the instance
- * for a local module, or the sources cache for a marketplace's at its pinned commit), whose folder `dir` the launcher mounts.
- * Returns config/engines.json's entries, by kind.
- */
+/** A module's `providers.engine` (spec §3.3.1): engine kinds the runner runs in the job's agent computer (only `box: true` runs); the rest is data the runner reads. `tools: code` connections are typed files the kernel generates per task (kernel/src/codemode.ts). `tree` is the checkout the module is applied from. Returns config/engines.json entries by kind. */
 export function engineEntries(name: string, def: Obj, root: string, productDir: string, tree: { name: "product" | "instance" | "sources"; dir: string } = { name: "product", dir: productDir }) {
   const out: Obj = {};
   for (const e of [def.providers?.engine ?? []].flat()) {
@@ -368,11 +299,7 @@ export function engineEntries(name: string, def: Obj, root: string, productDir: 
 }
 
 const PROVIDER_FIELDS = ["id", "label", "adapter", "signin", "default"];
-/**
- * A module's `providers.models`: one or more model providers, each an `adapter` file the kernel loads into its gateway
- * (it exports createAdapter: kernel/src/gateway/providers.ts) and its `signin` for the model step; `default: true` is the
- * provider of an install that never chose one. Returns config/providers.json's entries, by id.
- */
+/** A module's `providers.models`: each an `adapter` file the kernel loads into its gateway (exports createAdapter: kernel/src/gateway/providers.ts) plus a `signin`; `default: true` is the pick when none was chosen. Returns config/providers.json by id. */
 export function providerEntries(name: string, def: Obj, root: string, productDir: string) {
   const out: Obj = {};
   for (const p of [def.providers?.models ?? []].flat()) {
@@ -387,13 +314,7 @@ export function providerEntries(name: string, def: Obj, root: string, productDir
 }
 
 const JOBCAP_FIELDS = ["id", "connection", "tools", "prompt", "tool_timeout_s", "read_url", "read_secret"];
-/**
- * A module's `jobcaps:` (spec §3.1): what a runner job may read of a connection, through the kernel's
- * /c/<connection>/mcp with its own token (kernel/src/proxy.ts). `tools`: a list, or `read` for the module's connection
- * of that name's read tools. `read_url` (one of the module's own services' MCP endpoint, http://<service>:<port>/…, which the
- * kernel resolves to the container's address) and `read_secret` (the vault file the kernel forwards
- * as the bearer) bridge to today's read endpoints. Returns config/jobcaps.json's entries, by id.
- */
+/** A module's `jobcaps:` (spec §3.1): what a runner job may read of a connection via kernel /c/<connection>/mcp (kernel/src/proxy.ts). `read_url`/`read_secret` bridge to a module service's MCP endpoint (the kernel resolves the container address and forwards the vault file as bearer). Returns config/jobcaps.json by id. */
 export function jobcapEntries(name: string, def: Obj) {
   const out: Obj = {};
   for (const j of def.jobcaps ?? []) {
@@ -413,23 +334,21 @@ export function jobcapEntries(name: string, def: Obj) {
   return out;
 }
 
-/** `---\nkey: value\n---\nbody` → { meta, body }. */
 export function frontmatter(text: string) {
   const m = /^---\n([\s\S]*?)\n---\n?/.exec(text);
   return m ? { meta: YAML.parse(m[1]!) ?? {}, body: text.slice(m[0].length) } : { meta: {}, body: text };
 }
 
-/** A value's shape: list, map, or its JSON type. */
 const shapeOf = (v: unknown) => (Array.isArray(v) ? "list" : v && typeof v === "object" ? "map" : typeof v);
 
-/** The comment above each setting key in module.yaml, as one line: the help the board shows. */
+/** The comment above each setting key in module.yaml, as one line: the board's help. */
 function settingDocs(file: string): Record<string, string> {
   const map = YAML.parseDocument(readFileSync(file, "utf8")).get("settings", true) as Obj | undefined;
   // The first key's comment is attached to the map itself.
   return Object.fromEntries((map?.items ?? []).map((p: Obj, i: number) => [String(p.key?.value ?? p.key), (p.key?.commentBefore ?? (i === 0 ? map!.commentBefore : "") ?? "").replace(/^ ?/gm, "").replace(/\s*\n\s*/g, " ").trim()]));
 }
 
-/** An official module explains and names every setting: the comment above it is the help on the board and in the owner's Claude, its `title` the label. */
+/** An official module documents every setting: the comment above it is the help on the board and in the owner's Claude. */
 function requireDocs(name: string, file: string, def: Obj) {
   const docs = settingDocs(file);
   const bare = Object.keys(def.settings ?? {}).filter((k) => !docs[k]);
@@ -438,19 +357,14 @@ function requireDocs(name: string, file: string, def: Obj) {
   if (untitled.length) fail(`module ${name}: settings ${untitled.join(", ")} need a title: in module.yaml (a few words: the label the board and teammates' cards show)`);
 }
 
-/** A number's allowed range as a setting declares it (`min`, `max`, `whole`, `exclusiveMin`): what the board checks before filing. */
 export interface NumberBounds { min?: number; max?: number; whole?: boolean; exclusiveMin?: boolean }
-/** The range a setting declares (`min`, `max`, `whole`, `exclusiveMin`), for the catalog and the board; undefined when none. */
 export function numberBounds(d: Obj | undefined): NumberBounds | undefined {
   if (!d) return undefined;
   const b: NumberBounds = { ...(typeof d.min === "number" ? { min: d.min } : {}), ...(typeof d.max === "number" ? { max: d.max } : {}), ...(d.whole === true ? { whole: true } : {}), ...(d.exclusiveMin === true ? { exclusiveMin: true } : {}) };
   return Object.keys(b).length ? b : undefined;
 }
 
-/**
- * A setting's `pattern` (an anchored regex its value must match) and `when` ({ <setting of this module>: <value> }: it applies
- * only in that mode), checked as module.yaml is read.
- */
+/** A setting's `pattern` (anchored regex its value must match) and `when` ({ <setting>: <value> }: applies only in that mode). */
 function settingRules(name: string, def: Obj) {
   for (const [key, d] of Object.entries<Obj>(def.settings ?? {})) {
     const where = `module ${name}: settings.${key}`;
@@ -470,19 +384,15 @@ function settingRules(name: string, def: Obj) {
   }
 }
 
-/** settings.computers_max where unset: one box per 1.5 GB of the host's RAM (boxes mostly wait on model calls: measured 0.3 to 0.45 GB each), 4 to 64. */
+/** settings.computers_max where unset: one box per 1.5 GB of RAM (boxes mostly wait on model calls: 0.3 to 0.45 GB each), 4 to 64. */
 export const defaultComputersMax = (totalBytes = totalmem()) => Math.min(64, Math.max(4, Math.floor(totalBytes / 2 ** 30 / 1.5)));
 
-/** A module's settings for the board: default, allowed values, required, pattern, when, and the comment above each key as its `doc`. */
 function settingDefs(file: string, def: Obj) {
   const docs = settingDocs(file);
   return Object.fromEntries(Object.entries(def.settings ?? {}).filter(([k]) => !/token|secret|password/i.test(k)).map(([k, d]: [string, any]) => [k, { ...(d && "default" in d ? { default: d.default } : {}), ...(d?.values ? { values: d.values } : {}), ...(d?.required ? { required: true } : {}), ...(d?.type ? { type: d.type } : {}), ...(d?.host ? { host: d.host } : {}), ...(d?.pattern ? { pattern: d.pattern } : {}), ...(d?.entry ? { entry: String(d.entry) } : {}), ...(d?.when ? { when: d.when } : {}), ...(d?.writers ? { writers: [d.writers].flat().map(String) } : {}), ...(d?.title ? { title: String(d.title) } : {}), ...numberBounds(d), ...(docs[k] ? { doc: docs[k] } : {}) }]));
 }
 
-/**
- * modules/marketplace.json: the modules this product ships, each `{ name, source: "./<name>" }`. Unknown fields are ignored.
- * A remote source belongs in a third-party marketplace (instance.yaml marketplaces:) until the modules repository (5b).
- */
+/** modules/marketplace.json: the modules this product ships. A remote source belongs in a third-party marketplace (instance.yaml marketplaces:). */
 export function readMarketplace(productDir: string) {
   const file = join(productDir, "modules", "marketplace.json");
   if (!existsSync(file)) fail("modules/marketplace.json is missing");
@@ -495,11 +405,7 @@ export function readMarketplace(productDir: string) {
   return { ...m, plugins };
 }
 
-/**
- * Every module of modules/marketplace.json, every module instance.yaml installs from a third-party marketplace, and every
- * local module (the instance's modules/<name>/module.yaml, tier `local`), as { name, root, def, marketplace, tier, sha? }, in
- * name order. Names are unique across all of them. module.yaml is strict, the same schema for every tier (checkCapabilities is the one difference).
- */
+/** Every module of marketplace.json, third-party marketplaces and the instance's local modules (tier `local`), in name order; names are unique; module.yaml is strict, the same schema for every tier. */
 function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: string) {
   const dir = join(productDir, "modules");
   const plugins = readMarketplace(productDir).plugins;
@@ -517,13 +423,12 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
     if (def.name !== name) fail(`modules/${name}/module.yaml: name is ${def.name}, expected ${name}`);
     out.set(name, { name, root, def, marketplace: OFFICIAL, tier: "official" });
   }
-  // An official module the instance runs from its own fork (spec §6.9b): the fork's tree, on top of the official folder, at a
-  // computed tier that is never official.
+  // An official module the instance runs from its own fork (spec §6.9b): the fork's tree on the official folder, at a computed tier that is never official.
   const parse = (t: string) => YAML.parse(t);
   const forks = forksOf(instance).filter((x) => x.target !== "kernel" && out.has(x.target));
-  // An official module is part of the product (2026-11-18): the product pin (product:) moves it, never a per-module sha.
+  // An official module is part of the product: the product pin moves it, never a per-module sha.
   for (const p of pinsOf(instance).filter((x) => x.marketplace === OFFICIAL)) fail(`modules: ${p.name} is pinned at ${p.sha.slice(0, 12)}, but an official module is part of the product: pin the product (product:), not the module`);
-  const resolved = forks.length ? effective(instance, fetch) : instance; // on top of what the release (if any) resolves to
+  const resolved = forks.length ? effective(instance, fetch) : instance;
   for (const k of forks) {
     const at = onFork(forkBase(resolved, k, productDir, { ...fetch, parse }), k, fetch);
     const r = checkout(at, fetch);
@@ -551,7 +456,6 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
     out.set(name, { name, root: join(local, name), def, marketplace: "local", tier: "local" });
   }
   for (const m of out.values()) {
-    // A connection's `upstream` becomes its service, keys and endpoints before anything reads them (scripts/compiler/upstream.ts).
     m.def = expandUpstreams(m.name, m.def);
     const unknown = Object.keys(m.def).filter((k) => !MANIFEST_KEYS.has(k) && k !== "compose");
     if (unknown.length) fail(`module ${m.name}: unknown module.yaml key${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}`);
@@ -562,13 +466,9 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
   return out;
 }
 
-/** A module's services that build from its own source (`build:`). */
 const boxBuilt = (def: Obj): string[] => Object.entries<Obj>(def.services?.run ?? {}).filter(([, x]) => x?.build != null).map(([k]) => k);
 
-/**
- * The instance's modules, closed over `requires`, in name order. A virtual capability (a name some
- * module `provides`) never enables a module: the instance lists its provider, and the binding check below needs one enabled.
- */
+/** The instance's modules, closed over `requires`, in name order. A virtual capability never enables a module: the instance lists its provider. */
 function resolveEnabled(all: Map<string, Obj>, wanted: string[]) {
   const virtual = new Set([...all.values()].flatMap((m) => [m.def.provides ?? []].flat().map(String)));
   const enabled = new Set<string>();
@@ -585,13 +485,9 @@ function resolveEnabled(all: Map<string, Obj>, wanted: string[]) {
   return [...enabled].sort((a, b) => a.localeCompare(b));
 }
 
-/**
- * Where agent-built repos live, one org per enabled code host (the handbooks name them), the org for new repositories first:
- * the GitHub fleet org once the owner has set `github_fleet_org`, and `local` (this server's repos) while codehost-local is on.
- */
+/** Where agent-built repos live, one org per enabled code host, the org for new repositories first. */
 const codehostOrgs = (enabled: Obj, settings: Obj) => [...(enabled.includes("github") && settings.agents_org ? [{ org: settings.agents_org, host: "github" }] : []), ...(enabled.includes("codehost-local") ? [{ org: "local", host: "local" }] : [])];
 
-/** instance.yaml `projects:` checked: names to lists of owner/name repos, no repo under two products. */
 export function productsOf(v: unknown): Record<string, string[]> {
   if (!v || typeof v !== "object" || Array.isArray(v)) fail("projects: a map of a product's name to its repos (owner/name)");
   const out: Record<string, string[]> = {};
@@ -607,7 +503,6 @@ export function productsOf(v: unknown): Record<string, string[]> {
     if (repoKey(name)) fail(`projects: "${name}" reads as a repo (owner/name): a product's name is a plain name (AidenHQ), its repos are owner/name`);
     if (!Array.isArray(repos) || !repos.length) fail(`projects.${name}: a list of repos (owner/name)`);
     out[name] = (repos as unknown[]).map((r) => {
-      // As the kernel compares repos (kinds.ts repoKey).
       const k = repoKey(r) ?? fail(`projects.${name}: ${String(r)} is not a repo (owner/name)`);
       if (seen.has(k) && seen.get(k) !== name) fail(`projects: ${k} is listed under both ${seen.get(k)} and ${name}`);
       seen.set(k, name);
@@ -617,10 +512,7 @@ export function productsOf(v: unknown): Record<string, string[]> {
   return out;
 }
 
-/**
- * Settings this release removed: each is now a fixed value in code (or gone with its feature). An instance that still sets one
- * fails compile, naming the key, so the line comes out of instance.yaml rather than silently doing nothing.
- */
+/** Settings this release removed, now fixed in code: an instance still setting one fails compile naming the key. */
 export const REMOVED_SETTINGS: Record<string, string> = {
   check_computers_max: "a fixed 32 check computers",
   heartbeat_hours: "a fixed 4 hours (an agent's own `heartbeat: <hours>` stays)",
@@ -639,17 +531,12 @@ export const REMOVED_SETTINGS: Record<string, string> = {
   monitoring_retention: "a fixed 30 days (a Prometheus volume kept longer than 30 days loses the blocks past 30 days on its next start: raise the flag in modules/monitoring/module.yaml first if that history matters)",
   ci_review_models: "a fixed model list (the review model is `ci_review_model`)",
 };
-/**
- * Fails on a removed setting (REMOVED_SETTINGS) the instance still sets, naming it. A key an enabled module declares is that
- * module's, not the retired one (a marketplace module may still declare and use `history_days`): only a key nothing enabled
- * declares is refused, so a valid module setting never blocks the instance.
- */
+/** Fails on a removed setting the instance still sets; a key an enabled module declares is that module's, not the retired one. */
 function removedSettings(instance: Obj, declared: [string, Obj][]) {
   const live = new Set(declared.flatMap(([, defs]) => Object.keys(defs ?? {})));
   for (const [k, now] of Object.entries(REMOVED_SETTINGS)) if (instance.settings?.[k] !== undefined && !live.has(k)) fail(`settings.${k} was removed: it is now ${now}. Delete it from instance.yaml`);
 }
 
-/** Fails on a spend setting this release removed (SPEND_GONE), naming it. */
 function spendGone(instance: Obj) {
   const st = instance.settings ?? {}, cr = st.code_review ?? {};
   for (const k of ["eval_day_usd", "ci_review_day_usd", "ci_review_repo_day_usd"]) if (st[k] != null) fail(`settings.${k} ${SPEND_GONE}`);
@@ -660,28 +547,17 @@ function spendGone(instance: Obj) {
   for (const [k, a] of Object.entries<Obj>(instance.overrides?.agents ?? {})) if (a?.caps != null) fail(`overrides.agents.${k}.caps ${SPEND_GONE}`);
 }
 
-/**
- * The gateway's CI code review switches (config/gateway.json `ci`, kernel/src/gateway/ci.ts): only the agents org's app repos;
- * the instance's review model as the gateway sees it (codegenie's `openrouter/` provider and `:<reasoning>` suffix dropped) and
- * its effort, which the gateway offers when the active provider lists the model (else the provider's default pick; the allowed
- * models are the provider's default and checker plus that one, read per call); and each code review entry's tier rules and class.
- */
+/** The gateway's CI code review switches (config/gateway.json `ci`, kernel/src/gateway/ci.ts): only the agents org's app repos, the instance's review model as the gateway sees it, and each code review entry's tier rules and class. */
 function ciReview(settings: Obj, codeReview: unknown) {
   const want = String(settings.ci_review_model ?? "~deepseek/deepseek-flash-latest:high").trim(), bare = (m: unknown) => String(m).trim().replace(/^openrouter\//, "").replace(/:(minimal|low|medium|high|xhigh|max)$/, "");
   const review = { model: bare(want), effort: /:(minimal|low|medium|high|xhigh)$/.exec(want)?.[1] ?? "high" };
-  // Each code review entry's risk tier rules and class, for the CI template's own classification (kernel/src/gateway/lib.ts /ci/token).
   const entries = readCodeReview(JSON.stringify(codeReview ?? {}));
   if (entries.errors.length) fail(`settings.code_review: ${entries.errors.join("; ")}`);
   const tiers = Object.fromEntries(entries.repos.map((e) => [e.repo, { rules: e.rules, repo_class: e.repo_class }]));
   return { orgs: [settings.agents_org].filter(Boolean), review, tiers };
 }
 
-/**
- * The owner-data scrub's literals (spec §6.9a), comma-separated: the owner's and company's names and each word of them (a
- * module default names nobody), the instance name and every org the instance names, and every host and email an instance
- * setting holds (a URL's host, a value that is a hostname; an email's address, local part and domain). The tool that files
- * upstream drops the upstream's own org and host.
- */
+/** The owner-data scrub's literals (spec §6.9a), comma-separated: owner and company names, instance name, every org, and every host and email an instance setting holds. The upstream-filing tool drops the upstream's own org and host. */
 const COMMON_WORDS = new Set(["the", "and", "for", "inc", "ltd", "llc", "labs", "lab", "company", "corp", "group", "team", "work", "home", "personal", "admin", "user", "mail", "info"]);
 function ownerTerms(own: Obj, settings: Obj, declared: Obj) {
   const terms = new Set<string>();
@@ -704,11 +580,7 @@ function ownerTerms(own: Obj, settings: Obj, declared: Obj) {
   return [...terms].join(",");
 }
 
-/**
- * Replaces ${settings.x} in every string. A value holding an object (a list of entries) becomes JSON; a scalar or a list of
- * scalars keeps its plain text (a list comma-joined). `compose`: the result is a compose file, which expands `$` itself, so
- * a setting holding one (`${SOME_SECRET}`) fails rather than smuggle another variable in.
- */
+/** Replaces ${settings.x} in every string; an object value becomes JSON, a list comma-joins. `compose`: the file expands `$` itself, so a setting holding `${SOME_SECRET}` fails rather than smuggle in another variable. */
 const settingText = (v: any) => (v && typeof v === "object" && [v].flat().some((x) => x && typeof x === "object") ? JSON.stringify(v) : String(v));
 function substitute(value: any, settings: Obj, compose = false): any {
   const one = (s: string) => s.replace(SETTING, (_: string, k: string) => (!(k in settings) ? fail(`unknown setting: ${k}`) : compose && settingText(settings[k]).includes("$") ? fail(`settings.${k}: no $ in a value a compose file uses`) : settingText(settings[k])));
@@ -718,7 +590,7 @@ function substitute(value: any, settings: Obj, compose = false): any {
   return value;
 }
 
-/** A module's own agent and routine values as the compiled config would have them without overrides (settings substituted; a module whose settings aren't set keeps them raw). */
+/** A module's agent and routine values as compiled without overrides (settings substituted; raw while its settings are unset). */
 function moduleDefaults(def: Obj, settings: Obj) {
   let d = def;
   try { d = substitute(def, settings); } catch { /* a disabled module's settings may be unset */ }
@@ -731,10 +603,7 @@ const isolationOf = (v: string | undefined, where: string, allowed = PROFILES) =
   return p;
 };
 
-/**
- * Additions to a root compose service (modules' board_env and legacy links, the edge's): environment maps and secrets,
- * volumes and networks lists merge. Anything else declared twice, or one env var set two ways, fails.
- */
+/** Additions to a root compose service: environment maps, secrets, volumes and networks merge; anything else declared twice, or one env var set two ways, fails. */
 function mergeService(services: Obj, key: string, svc: Obj) {
   const prev = services[key];
   if (!prev) return void (services[key] = svc);
@@ -754,15 +623,9 @@ function put(target: Obj, key: string, value: Obj, kind: string) {
   target[key] = value;
 }
 
-/**
- * board.setup_flows (modules/board/schemas/setup_flows.json): one flow per module, naming only that module's own `setup:` secrets
- * and board.signins; a sign-in's own `secrets` (asked for on its Connect) get their fields the same way. A flow with `pair_url`
- * gets the module's generated `<module>_pair_token`: the kernel's key to that service (signinOf), which reads it as `${secrets.<module>_pair_token}`.
- */
+/** board.setup_flows (modules/board/schemas/setup_flows.json): one flow per module, naming only its own `setup:` secrets and board.signins. A flow with `pair_url` gets the generated `<module>_pair_token` (signinOf). */
 export function setupFlows(defs: Obj, compiled: Obj, settings: Obj = {}) {
-  // Each paste field's label, pattern and help, from the secret's `setup:` (the board shows and checks them; the kernel checks again).
-  // A sign-in's secret may be `{ secret, when: { <setting>: <value> } }`: asked for only in that mode (the board's Connect
-  // follows the module's settings). A help text may name a setting as ${settings.<name>}.
+  // Paste-field label, pattern and help come from the secret's `setup:`; a sign-in's secret may be `{ secret, when: { <setting>: <value> } }`, asked for only in that mode.
   const fieldsOf = (module: string, secrets: Obj, where: string) => {
     const declared = [defs[module].secrets?.provided ?? []].flat().filter((p) => p?.setup != null);
     const holds = (when: Obj) => Object.entries(when ?? {}).every(([k, v]) => String(settings[k]) === String(v));
@@ -775,11 +638,9 @@ export function setupFlows(defs: Obj, compiled: Obj, settings: Obj = {}) {
       return [{ secret: s, label: p.setup.label, pattern: p.setup.pattern, ...(help ? { help } : {}) }];
     });
   };
-  // A sign-in's per-install values, asked for inline on its Connect.
   for (const x of compiled.board?.signins ?? []) if (x.secrets) x.fields = fieldsOf(x.module, x.secrets, `module ${x.module}: signins ${x.id}`);
   const flows = compiled.board?.setup_flows ?? [];
-  // A module's flow is its basic setup (a sign-in, usually); `mode: advanced` is its optional second flow, "your own app" for
-  // more (a bot, live events), listing what it unlocks (`capabilities`). The board shows it under the basic one.
+  // `mode: advanced` is an optional second flow ("your own app"), shown under the module's basic one.
   for (const f of flows) {
     const where = `module ${f.module}: setup_flows`;
     const advanced = f.mode === "advanced";
@@ -787,8 +648,7 @@ export function setupFlows(defs: Obj, compiled: Obj, settings: Obj = {}) {
     if (advanced && !f.capabilities?.length) fail(`${where}: an advanced flow lists the capabilities it unlocks`);
     if (!advanced && (f.capabilities || f.label) && !flows.some((x: Obj) => x.module === f.module && x.mode === "advanced")) fail(`${where}: label and capabilities on a basic flow name its option beside an advanced flow`);
     if (advanced && (f.label || f.app)) fail(`${where}: label and app belong on the basic flow`);
-    // A basic flow beside an advanced one is shown as the first of two options (SetupPaths.tsx): its paste fields (or app)
-    // and its sign-in, nothing else. A module that needs more there keeps one flow.
+    // A basic flow beside an advanced one shows as the first of two options (SetupPaths.tsx): only its paste fields and sign-in.
     if (!advanced && flows.some((x: Obj) => x.module === f.module && x.mode === "advanced") && (f.connect_url != null || f.choose || f.pair_url != null || f.ways))
       fail(`${where}: a basic flow with an advanced one has no connect_url, choose, pair_url or ways (only its fields and sign-in show)`);
     if (advanced && !flows.some((x: Obj) => x.module === f.module && x.mode !== "advanced")) fail(`${where}: an advanced flow needs the module's basic flow`);
@@ -811,12 +671,11 @@ export function setupFlows(defs: Obj, compiled: Obj, settings: Obj = {}) {
       if (new Set(f.choose.options.map((o: Obj) => o.value)).size !== f.choose.options.length) fail(`${where}: each choose option once`);
     }
     if (f.pair_url == null) continue;
-    // The kernel's key to the pairing service (/v1/signin/<module>/pair, signinOf); the service reads it as ${secrets.<module>_pair_token}.
+    // The kernel's key to the pairing service (signinOf).
     const token = `${f.module.replace(/-/g, "_")}_pair_token`;
     const def = defs[f.module];
     def.generated_secrets = [...new Set([...(def.generated_secrets ?? []), token])];
   }
-  // A flow's `app` is made by the module's service that pairs: the board reaches it there, with the pair token.
   for (const f of flows.filter((x: Obj) => x.app)) {
     const pair = [f, ...flows.filter((x: Obj) => x.module === f.module && x.mode === "advanced")].find((x: Obj) => x.pair_url)?.pair_url;
     if (!pair || new URL(pair).host !== new URL(f.app.url).host) fail(`module ${f.module}: setup_flows app.url must be on the service its pair_url names`);
@@ -829,13 +688,7 @@ export function setupFlows(defs: Obj, compiled: Obj, settings: Obj = {}) {
   if (compiled.board?.setup_flows) compiled.board.setup_flows = flows.filter((x: Obj) => x.mode !== "advanced");
 }
 
-/**
- * modules/marketplace.json `organisations`: organisations that run internal apps, each with the public client values (a client
- * ID; Google's Desktop client secret, non-confidential by Google's definition) its members sign in with. Each `clients` key is
- * a module secret whose `setup:` says `public_client: true`, and its value fits that secret's pattern; never a bot token or a
- * confidential secret (an optional `note` says why its values are safe to publish). The board (points board.organisations) gets each with its clients resolved to the enabled modules':
- * choosing one writes them through the admin secret write, and the connections sign in as usual.
- */
+/** modules/marketplace.json `organisations`: orgs running internal apps, each with the public client values (a client ID; Google's Desktop client secret) its members sign in with. Each `clients` key is a module secret with `setup.public_client: true` whose value fits its pattern; never a bot token or confidential secret (`note` says why values are safe to publish). */
 export function organisations(list: unknown, allDefs: Obj, enabledDefs: Obj) {
   if (list == null) return [];
   if (!Array.isArray(list)) fail("modules/marketplace.json: organisations is a list");
@@ -847,7 +700,6 @@ export function organisations(list: unknown, allDefs: Obj, enabledDefs: Obj) {
     if (ids.has(o.id)) fail(`${where}: listed twice`);
     ids.add(o.id);
     if (typeof o.name !== "string" || !o.name.trim() || o.name.length > 60) fail(`${where}: name is a short text`);
-    // `note`: why its values are safe to publish (JSON has no comments); never shown.
     const extra = Object.keys(o).filter((k) => !["id", "name", "domains", "clients", "note", "read_only"].includes(k));
     if (extra.length) fail(`${where}: unknown ${extra.join(", ")}`);
     if (o.note != null && (typeof o.note !== "string" || o.note.length > 500)) fail(`${where}: note is a text of 500 characters at most`);
@@ -865,14 +717,8 @@ export function organisations(list: unknown, allDefs: Obj, enabledDefs: Obj) {
   }).filter((o: Obj) => o.clients.length);
 }
 
-/**
- * board.pages (modules/board/schemas/pages.json): each page's view and tools sit on one of its own module's connections, as
- * read or write tools (never destructive, never one a write kind routes). Each tool is named <module>_… (the owner MCP serves every page's tools side by side,
- * under their own names). What each view may reach goes onto its connection in the kernel's table (`views`: view -> tools),
- * where the kernel's view route enforces it (kernel/src/views.ts).
- */
+/** board.pages (modules/board/schemas/pages.json): each page's view and tools sit on its own module's connections as read or write tools (never destructive, never one a write kind routes), named <module>_… (the owner MCP serves all pages' tools side by side). A view's reach goes onto its connection's `views`, enforced in kernel/src/views.ts. */
 export function modulePages(pages: Obj[], connections: Obj, kinds: Obj = {}, declares: (module: string, key: string) => boolean = () => true, own: { setting: (module: string, key: string) => boolean; secret: (module: string, name: string) => boolean } = { setting: () => true, secret: () => true }) {
-  // One page per view, and one page per MCP name (the owner MCP serves each page's tools and its `<id>_page` opener side by side).
   const views = new Set<string>(), names = new Map<string, string>(OWNER_TOOLS.map((t) => [t, "the owner MCP"]));
   const name = (n: string, p: Obj) => (names.has(n) ? fail(`module ${p.module}: board.pages ${p.id}: the name ${n} is already ${names.get(n)}'s`) : names.set(n, `page ${p.id}`));
   for (const p of pages) {
@@ -884,7 +730,6 @@ export function modulePages(pages: Obj[], connections: Obj, kinds: Obj = {}, dec
     views.add(p.view);
     for (const k of p.settings ?? []) if (!declares(p.module, k)) fail(`${where}: setting ${k} isn't declared by ${p.module} or a module it requires`);
     name(`${p.id.replace(/-/g, "_")}_page`, p);
-    // secret_maps: the Sign-ins panel writes one key of the module's own setup secret; the keys come from one of its own settings.
     for (const m of p.secret_maps ?? []) {
       if (!own.secret(p.module, m.secret)) fail(`${where}: secret_maps ${m.secret} isn't a \`setup:\` secret of ${p.module}`);
       const setting = String(m.keys_from).split(/[.[]/)[0]!;
@@ -905,11 +750,7 @@ export function modulePages(pages: Obj[], connections: Obj, kinds: Obj = {}, dec
   pages.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
 }
 
-/**
- * board.reads (modules/board/schemas/reads.json): a read the board makes for the owner's own view, by id. The tool is a read
- * tool of one of the module's own connections (never write or destructive, never one a write kind routes). It goes onto
- * that connection's `views` as `read:<id>`, so the kernel's view route passes it as an owner call (kernel/src/views.ts).
- */
+/** board.reads (modules/board/schemas/reads.json): a read the board makes for the owner's view, by id: a read tool of the module's own connection (never write/destructive, never one a write kind routes), added to its `views` as `read:<id>` (kernel/src/views.ts). */
 export function moduleReads(reads: Obj[], connections: Obj, kinds: Obj = {}) {
   const ids = new Set<string>();
   for (const r of reads) {
@@ -925,16 +766,7 @@ export function moduleReads(reads: Obj[], connections: Obj, kinds: Obj = {}) {
   }
 }
 
-/**
- * compile(productDir, instanceDir, { revision }) → { paperclip, apps, compose, catalog, warnings, edge }.
- * productDir holds modules/<name>/module.yaml; instanceDir holds instance.yaml, agents/<key>.md additions to a module
- * agent's handbook, agents/<key>/AGENTS.md handbook forks, and modules/<name>/ local modules: the instance's own agents.
- */
-/**
- * The host's work_dir and state_dir (config/runner.yaml, else ~/aidenhq-work and ~/.local/state/aidenhq-runner; ~ is the user's
- * home): where the kernel keeps the job workspaces (kernel/src/sandbox-config.ts reads the same file the same way). Compile
- * hands both to the launcher in computers.json.
- */
+/** The host's work_dir and state_dir (config/runner.yaml, else ~/aidenhq-work and ~/.local/state/aidenhq-runner), handed to the launcher in computers.json; kernel/src/sandbox-config.ts reads the same file. */
 export function hostDirs(productDir: string, env = process.env) {
   const file = join(resolve(productDir, env.AIDENHQ_CONFIG_DIR ?? "config"), "runner.yaml");
   const y = (existsSync(file) ? YAML.parse(readFileSync(file, "utf8")) : {}) ?? {};
@@ -942,7 +774,7 @@ export function hostDirs(productDir: string, env = process.env) {
   return { work_dir: expand(String(y.work_dir ?? "~/aidenhq-work")), state_dir: expand(String(y.state_dir ?? "~/.local/state/aidenhq-runner")) };
 }
 
-/** A module's display name ("GitHub", "Google") for owner messages and the Library: its own sign-in's label, else its setup flow's title. */
+/** A module's display name for owner messages and the Library: its sign-in's label, else its setup flow's title. */
 function displayName(name: string, def: Obj): string | undefined {
   const signin = [def.contributes?.["board.signins"] ?? []].flat().find((x: Obj) => x?.id === name);
   const label = [signin?.label, [def.contributes?.["board.setup_flows"] ?? []].flat()[0]?.title].find((v) => typeof v === "string" && v.trim());
@@ -952,10 +784,9 @@ function displayName(name: string, def: Obj): string | undefined {
 export function compile(productDir: string, instanceDir: string, { revision, instanceRevision, bundleState, oldBundle, fetch = hostFetch(productDir), door, workDir = hostDirs(productDir).work_dir, browse = false }: { revision?: string; instanceRevision?: string; bundleState?: Obj; oldBundle?: Obj; fetch?: Fetch; door?: Obj; workDir?: string; browse?: boolean } = {}) {
   const instFile = join(instanceDir, "instance.yaml");
   if (!existsSync(instFile)) fail(`no instance.yaml in ${instanceDir}: set AIDENHQ_INSTANCE_DIR to your instance checkout (see docs/USAGE.md)`);
-  // The product's default library marketplace (modules/library.json) unless the instance lists its own `library`.
   const libraryFile = join(productDir, "modules", "library.json");
   const instance: Obj = withLibrary(readYaml(instFile) ?? {}, existsSync(libraryFile) ? readFileSync(libraryFile, "utf8") : undefined);
-  // Owner-built agents were agents/<key>/agent.yaml; they are local modules now, and the old folder is refused (no second path).
+  // Owner-built agents in agents/<key>/agent.yaml are refused: they are local modules now.
   for (const key of existsSync(join(instanceDir, "agents")) ? readdirSync(join(instanceDir, "agents")).sort() : []) {
     if (existsSync(join(instanceDir, "agents", key, "agent.yaml"))) fail(`agents/${key}/agent.yaml: an owner-built agent is a local module now (modules/<name>/module.yaml + agents/<key>/AGENTS.md)`);
   }
@@ -964,11 +795,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   for (const n of [...(instance.modules ?? []), ...(instance.modules_removed ?? [])].map(moduleName)) if (locals.includes(n)) fail(`${n} is a local module: enabled by its folder`);
   const problems = capabilityProblems(Object.fromEntries([...all].map(([n, m]) => [n, m.def])));
   if (problems.length) fail(problems.join("; "));
-  // Members the default bundle gained since this host last compiled reach the instance here, in memory (an apply never writes
-  // the instance). `bundleState` ({ seen, adopted }, kept on the host by compile.ts) remembers the bundle last compiled and
-  // what was added from it, so an added module stays on at every later apply; with none yet, `oldBundle` (the previous
-  // product's) says what is new. The owner's removals (instance.yaml `modules_removed`, in git) are never added, and a module
-  // whose required settings the instance lacks stays out, warned, rather than failing the compile.
+  // Members the default bundle gained since this host last compiled reach the instance here, in memory. `bundleState` ({ seen, adopted }, kept by compile.ts) keeps added modules on at later applies; `oldBundle` says what is new when none exists.
+  // Owner removals (`modules_removed`) are never re-added; a module whose required settings are missing stays out, warned.
   const bundle = JSON.parse(readFileSync(join(productDir, "modules", "marketplace.json"), "utf8")).bundle ?? [];
   const known = Object.fromEntries([...all].map(([n, m]) => [n, m.def]));
   const listed = new Set(current(instance.modules ?? [], known));
@@ -987,28 +815,20 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const enabledDefs = Object.fromEntries(enabled.map((n) => [n, all.get(n)!.def]));
   const conflicts = conflictProblems(enabledDefs);
   if (conflicts.length) fail(conflicts.join("; "));
-  // Module-owned points (spec §3.6): config/points/<owner>.json, one file for every module that defines any ({} when off).
   const compiled = compilePoints(enabledDefs, Object.fromEntries(enabled.map((n) => [n, all.get(n)!.root])));
   const points = Object.fromEntries([...all.values()].filter((m) => m.def.points).map((m) => [m.name, compiled[m.name] ?? {}]));
-  // Each source's writer service (warehouse.sources): compile wires its login and the warehouse's network (services.ts).
   const writers = warehouseWriters(compiled.warehouse?.sources ?? [], enabledDefs, ownSecrets);
   const warnings: string[] = [];
 
-  // Settings: the kernel's and the modules' defaults, then the instance; required ones must end up set.
   const declaredSettings: [string, Obj][] = [["the kernel", KERNEL_SETTINGS], ...enabled.map((n): [string, Obj] => [n, all.get(n)!.def.settings ?? {}])];
   const rank = (who: string) => (who === "the kernel" ? 0 : all.get(who)?.tier === "official" ? 1 : 2);
-  // A declaration as one comparable value: maps by sorted keys, lists in order.
   const sameShape = (v: unknown): string => JSON.stringify(v ?? null, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
   const settings: Obj = {};
-  // A setting's default is its first declarer's: the kernel's, then the product's modules', then the others'. A module that
-  // declares a setting again (to read it) never replaces its default, a spend limit's or a gate's included.
+  // A setting's default is its first declarer's (kernel, product modules, then others); a later redeclaration never replaces it.
   const first = [...declaredSettings].sort(([a], [b]) => rank(a) - rank(b));
-  // Its rules too (values, bounds, required) are read from the first declaration the board and the kernel find: a module
-  // outside the product declares a kernel's or a product module's setting only exactly as they do (a fork's copy), never with
-  // another default, values, bounds or requirement.
+  // Its rules (values, bounds, required) too: a module outside the product declares a kernel or product setting only exactly as they do.
   const productSetting: Obj = {};
-  // A forked product module's own declarations stay the product's: the fork is an ordinary module, so neither it nor another
-  // module may declare those settings any other way.
+  // A forked product module's declarations stay the product's: neither it nor another module may declare them differently.
   for (const n of enabled) for (const [k, d] of Object.entries<Obj>(all.get(n)!.productDef?.settings ?? {})) (productSetting[k] ??= { who: n, defs: new Set<string>() }).defs.add(sameShape(d));
   for (const [who, defs] of first) for (const [k, d] of Object.entries<Obj>(defs)) {
     if (rank(who) < 2) (productSetting[k] ??= { who, defs: new Set<string>() }).defs.add(sameShape(d));
@@ -1026,25 +846,18 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   for (const [name, defs] of declaredSettings) {
     for (const [k, d] of Object.entries(defs) as [string, any][]) {
       if (d?.required && settings[k] == null) fail(`setting ${k} is required by ${name}`);
-      // A value is the shape of its default (a list stays a list, a map a map, a number a number): a consumer that splits a
-      // string where it expects a list, or a tiering rule that compares lists, can't be handed another shape.
+      // A value keeps the shape of its default (list, map, number): a consumer splitting a string where it expects a list can't be handed another.
       if (d && "default" in d && d.default != null && settings[k] != null && shapeOf(settings[k]) !== shapeOf(d.default)) fail(`settings.${k}: a ${shapeOf(d.default)}, like its default (got a ${shapeOf(settings[k])})`);
-      // `values`: the allowed values (a list setting must hold at least one, each allowed).
       if (d?.values && settings[k] != null) {
         const v = [settings[k]].flat();
         const words = d.values.length > 1 ? `${d.values.slice(0, -1).join(", ")} or ${d.values.at(-1)}` : d.values[0];
         if (!v.length) fail(`settings.${k}: at least one`);
         if (v.some((x: unknown) => !d.values.includes(x))) fail(`settings.${k}: each must be ${words}`);
       }
-      // `pattern` (anchored): what a text value looks like, where its `when` mode holds. Observe mode: a value that fails it warns and is
-      // dropped for the default, so an upgrade that worked before keeps compiling without the bad value reaching a service; the board and MCP check a new value strictly
-      // where it is set (the settings-change path).
-      // A list's entries are each checked; an entry that is a map only where the setting declares its `entry` field (maintainer_repos's
-      // `repo`), and then by that field. Any other setting's list holds strings: a map would reach its service as JSON that its
-      // reader takes for text.
+      // `pattern` (anchored) applies where its `when` holds. A failing value warns and falls back to the default so an upgrade that compiled before keeps compiling; the board/MCP check new values strictly.
+      // List entries are each checked; a map entry only where the setting declares `entry` (maintainer_repos's `repo`), since a map would reach its service as JSON read as text.
       const applies = Object.entries(d?.when ?? {}).every(([w, v]) => String(settings[w]) === String(v));
-      // maintainer_repos is the parser's, whole: an entry it refuses fails the compile (naming why) rather than the pattern check dropping the
-      // list for its default, which would be a valid but different policy.
+      // maintainer_repos is the parser's, whole: a refused entry fails the compile rather than the pattern check silently swapping in a different default policy.
       if (k === "maintainer_repos" && Array.isArray(settings[k]) && settings[k].length) { try { parseRepos(JSON.stringify(settings[k])); } catch (e) { fail(`settings.maintainer_repos: ${(e as Error).message}`); } }
       if (d?.pattern && settings[k] !== "" && settings[k] != null && applies) {
         const bad = [settings[k]].flat().find((x) => {
@@ -1053,7 +866,6 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
           return typeof v === "object" || !new RegExp(d.pattern).test(String(v));
         });
         if (bad !== undefined) {
-          // Never passed on: the value falls back to the setting's default (or is unset) until the owner fixes it.
           warnings.push(`settings.${k}: ${typeof bad === "string" ? bad : JSON.stringify(bad)} doesn't match ${d.pattern}; using the default until it is fixed`);
           if (d && "default" in d) settings[k] = d.default; else delete settings[k];
         }
@@ -1066,79 +878,62 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     }
   }
 
-  // A number's declared range (`min`, `max`, `whole`, `exclusiveMin`: kernel/settings.json, a module.yaml): the same rule the
-  // board checks before filing (numberProblem), so a value the card lets through never fails the apply. computers_max's own
-  // declaration is 1 to 64 whole; spent limits are above 0, at most $100,000.
+  // A number's declared range, the same rule the board checks before filing (numberProblem), so a value the card lets through never fails the apply.
   for (const [k, d] of Object.entries<Obj>(Object.fromEntries(declaredSettings.flatMap(([, defs]) => Object.entries<Obj>(defs ?? {}))))) {
     const b = numberBounds(d);
     if (b && settings[k] != null) { const problem = numberProblem(settings[k], b); if (problem) fail(`settings.${k}: ${problem}`); }
   }
-  // settings.exposure: one mode, never a list; unset is tailscale, the mode of every install made before the setting.
+  // settings.exposure: one mode, never a list; unset is tailscale (every install before the setting).
   if (Array.isArray(settings.exposure)) fail("settings.exposure: one of public, tailscale, cloudflare or local, not a list");
   settings.exposure ??= "tailscale";
   // instance_name: a DNS label (agents commit as <key>@<instance_name>.aidenhq.ai).
   if (settings.instance_name != null && !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(String(settings.instance_name))) fail("settings.instance_name: lowercase letters, digits and - (a DNS label)");
 
-
-  // The fleet org: the owner's `github_fleet_org`, where bare create_repo names and `@agents` grants land. Unset, the fleet's
-  // repos live in `local` and the handbooks name only that.
+  // The fleet org: `github_fleet_org`, where bare create_repo names and `@agents` grants land; unset, repos live in `local`.
   const fleetOrg = String(settings.github_fleet_org ?? "");
   // Derived (not settable): the orgs the src_github sync covers, github_orgs plus the fleet org.
   settings.agents_org = fleetOrg;
   settings.github_sync_orgs = [...new Set([...[settings.github_orgs ?? []].flat(), fleetOrg].filter(Boolean))].join(",");
-  // Derived: the repos whose merges ask code review's verdict (every watched repo: the verdict says per head whether a review is
-  // required), for the github module's merge queue; and those where every tier the rules can select has a mandatory combo, for the
-  // kernel (ai_review_code: unless_code_review_mandatory).
+  // Derived: repos whose merges ask code review's verdict (github merge queue) and those where every selectable tier has a mandatory combo (kernel ai_review_code: unless_code_review_mandatory).
   const reviewGated = enabled.includes("code-review") ? codeReviewGated(settings.code_review) : { watched: [], mandatory: [] };
   settings.code_review_gated = reviewGated.watched.join(",");
   // Derived: whether the ship module is on, for the github module's adopted-PR writes (absent: every write naming an adoption is refused).
   settings.ship_enabled = enabled.includes("ship") ? "1" : "";
-  // Derived: the listed repos, where the fleet's work may merge, close and push outside the agents org and the product repo: the
-  // repos the owner listed for the Maintainer (maintainer_repos) and for Ship (the keys of ship.repos), each while its module is on.
-  // Each module keeps its own list; this union is the only place they meet. Code review's list isn't one: it never merges.
+  // Derived: listed repos where fleet work may merge, close and push outside the agents org and product repo: the Maintainer's (maintainer_repos) and Ship's (ship.repos keys), each while its module is on. Code review's list isn't one: it never merges.
   const listedRepos = [...new Map([
     ...(enabled.includes("maintainer") ? [settings.maintainer_repos ?? []].flat().map((e: unknown) => String((e as Obj)?.repo ?? e)) : []),
     ...(enabled.includes("ship") ? Object.keys((settings.ship as Obj)?.repos ?? {}) : []),
   ].filter((r) => /^[\w.-]+\/[\w.-]+$/.test(r)).map((r) => [r.toLowerCase(), r])).values()];
   settings.listed_repos = listedRepos.join(",");
-  // Derived, for the kernel: each repo the Maintainer lists and whether security work may push and open PRs there (its entry's
-  // security_prs; kernel/src/security-prs.ts). Without the maintainer module no repo is listed.
+  // Derived, for the kernel: each Maintainer repo and whether security work may push and open PRs there (security_prs; kernel/src/security-prs.ts).
   const securityPrs = enabled.includes("maintainer") ? Object.fromEntries(parseRepos(JSON.stringify([settings.maintainer_repos ?? []].flat())).map((r) => [r.repo, r.security_prs])) : {};
-  // An old per-repo shape (approve, merge or safe) fails the compile before anything is written, never half-read (docs/design/code-review.md, Risk tiers).
-  // Ship's entries grant listed-repo authority (listed_repos, above): a value Ship's own editor would refuse fails here too.
+  // An old per-repo shape fails compile before anything is written (docs/design/code-review.md, Risk tiers); a Ship value its own editor would refuse fails here too (entries grant listed-repo authority).
   if (enabled.includes("ship") && !oldShape(settings.ship).length && validateShip(settings.ship).length) fail(`settings.ship: ${validateShip(settings.ship).join("; ")}`);
   if (enabled.includes("ship") && oldShape(settings.ship).length) fail(`settings.ship: ${oldShape(settings.ship).join(", ")}: approve and merge are per tier now: by_tier.<tier>.approve / merge; safe is gone: code review's tier rules say what is small and safe`);
 
-  // What the board's Settings shows (services/board/src/settings.ts): every setting an enabled module declares or the instance
-  // sets, with whether instance.yaml sets it. Snapshotted before the derived keys below; never a secret-looking key.
+  // What the board's Settings shows (services/board/src/settings.ts), snapshotted before the derived keys below; never a secret-looking key.
   const shownSettings = Object.fromEntries([...new Set([...declaredSettings.flatMap(([, defs]) => Object.keys(defs)), ...Object.keys(instance.settings ?? {})])]
     .filter((k) => !/token|secret|password/i.test(k) && settings[k] !== undefined)
     .map((k) => [k, { value: settings[k], set: Object.hasOwn(instance.settings ?? {}, k) }]));
-  // Derived for the github module's process: the fleet org ("" when unset), whether the ci module is on (the sign-in then
-  // asks for admin:org) and the official MCP's read tools (every other tool of it is refused).
+  // Derived for the github module: the fleet org, whether ci is on (sign-in asks admin:org) and the official MCP's read tools (every other tool refused).
   settings.github_fleet_org = fleetOrg;
   settings.github_ci = enabled.includes("ci") ? "1" : "";
   settings.github_official_read = ((enabledDefs.github?.connections?.github_official?.tools?.read ?? []) as string[]).join(",");
-  // Derived for upstream contributions (spec §6.9): the owner-data scrub's literals (ownerTerms).
   settings.owner_terms = ownerTerms(instance.settings ?? {}, settings, declaredSettings.map(([, defs]) => defs));
 
   const paperclip: Obj = { company: { name: String(settings.company_name), description: KERNEL_DEFAULTS.company_description }, ...(settings.owner_name ? { owner_name: String(settings.owner_name) } : {}), agents_orgs: codehostOrgs(enabled, settings), autonomy: String(settings.autonomy ?? "off"), settings: shownSettings, labels: [], mcp_servers: {}, agents: {}, routines: {} };
-  // The instance's products (instance.yaml `projects:`, a project's name → its repos): the kernel puts each listed repo's tasks in
-  // that project (kernel/src/projects.ts); an unlisted repo gets a project of its own. A repo belongs to one product.
+  // instance.yaml `projects:` (name → repos): the kernel puts each listed repo's tasks in that project (kernel/src/projects.ts); an unlisted repo gets its own.
   if (instance.projects != null) paperclip.projects = productsOf(instance.projects);
   const apps: Obj[] = [];
   const instanceAppDefs = existsSync(join(instanceDir, "apps.yaml")) ? (readYaml(join(instanceDir, "apps.yaml")).apps ?? []) : [];
   const instanceApps = instanceAppDefs.map((a: Obj) => a.name);
   const compose: Obj = { services: {}, secrets: {}, volumes: {}, networks: {} };
-  // The root compose (the product's own services, networks and secrets): what modules may reach only through LEGACY_*.
-  // instance_name is optional (a DNS label, never required) and modules pass it on as text: unset, it is the empty string, so
-  // Slack's setup still renders (its app then names itself after the owner). After the board's settings snapshot above, which
-  // shows only the values the instance has.
+  // instance_name is optional and modules take it as text: unset it is "" so Slack's setup still renders. Set after the board's settings snapshot, which shows only values the instance has.
   settings.instance_name ??= "";
   const base = existsSync(join(productDir, "compose.yaml")) ? readYaml(join(productDir, "compose.yaml")) : {};
   const serviceModule: Obj = {};
   const secretOwner: Obj = {};
-  const webhookOf: Obj = {}; // a webhook's secret prefix → the routine that has it
+  const webhookOf: Obj = {};
   const networkModule: Obj = {};
   const dataDirs: string[] = [], stateDirs: string[] = [], localBuilds: LocalBuild[] = [];
   const dataModules: Obj = {};
@@ -1151,46 +946,37 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const writes: Obj = {};
   const checks: Obj = {};
   const checkJobTable: Obj = {};
-  const serviceShares: Obj[] = []; // module services people reach through the gate (services.run.<svc>.share)
+  const serviceShares: Obj[] = [];
 
   for (const name of enabled) {
     const { root } = all.get(name)!;
     const def = substitute(all.get(name)!.def, settings);
-    // The one capability rule, on the manifest as compiled (settings substituted): the control-plane powers are the pinned
-    // product's modules' own. A fork of an official module is an ordinary module (tier unlisted), without them or the legacy wiring.
+    // The one capability rule, on the manifest as compiled: control-plane powers are the pinned product's modules' own; a fork is an ordinary module (tier unlisted) without them or legacy wiring.
     const product = all.get(name)!.tier === "official";
-    // What a module hands out (its agents' grants, roles, isolation and job capabilities, its isolation, whose agents its prompts
-    // and default grants reach, the networks its services join) is read from its manifest unsubstituted, by the authority diff
-    // and where prompts and grants attach: outside the product it is literal, so a settings-only apply can never change it unseen.
+    // What a module hands out (grants, roles, isolation, job capabilities, prompts' and default grants' reach, networks) is read unsubstituted by the authority diff: outside the product it is literal, so a settings-only apply can't change it unseen.
     const raw0 = all.get(name)!.def;
     const selectors = (l: unknown) => [l ?? []].flat().map((e: any) => [e?.when, e?.unless, e?.tools]);
     if (!product && JSON.stringify([raw0.isolation, Object.values<Obj>(raw0.agents ?? {}).map((a) => [a?.connections, a?.roles, a?.isolation, a?.jobcaps]), selectors(raw0.prompts), selectors(raw0.default_grants), Object.values<Obj>(raw0.services?.run ?? {}).map((x) => x?.join)]).includes("${settings.")) fail(`module ${name}: what it hands out is literal outside the product, never \${settings.…}: its agents' connections, roles, isolation and jobcaps, its isolation, its prompts' and default grants' when, unless and tools, and its services' join`);
     checkCapabilities(name, def, product);
     const endpoints = product ? LEGACY_ENDPOINTS[name]?.to ?? [] : [];
     const isolation = isolationOf(def.isolation, `module ${name}`);
-    // An untrusted module's services are only ones built in a build box from the source its owner saved (generateCompose):
-    // they get a service's usual isolation and reach nothing the module couldn't before.
+    // An untrusted module's services are only build-box builds from the owner's saved source (generateCompose).
     if (isolation === "untrusted" && (Object.keys(def.connections ?? {}).length || def.board_env || (def.services && Object.values<Obj>(def.services.run ?? {}).some((x) => x?.build == null)))) fail(`untrusted module ${name} may not declare connections, or services other than ones built from its own source`);
     if (def.compose != null) fail(`module ${name}: compose fragments are gone; declare services: (kernel/schemas/services.json)`);
     for (const l of def.labels ?? []) { if (labelNames.has(l.name)) fail(`duplicate label: ${l.name}`); labelNames.add(l.name); paperclip.labels.push(l); }
     for (const [id, j] of Object.entries(jobcapEntries(name, def))) { if (jobcaps[id]) fail(`duplicate jobcap: ${id}`); jobcaps[id] = { ...j, module: name }; }
-    // The checkout the module is applied from: the product's, the instance's (a local module) or its pinned tree in the sources cache.
     const tree = product ? { name: "product" as const, dir: productDir } : all.get(name)!.tier === "local" ? { name: "instance" as const, dir: instanceDir } : { name: "sources" as const, dir: fetch.cacheDir };
     for (const [kind, e] of Object.entries(engineEntries(name, def, root, productDir, tree))) { if (engines[kind]) fail(`two modules declare engine kind ${kind}: ${engines[kind].module} and ${name}`); engines[kind] = e; }
     for (const [id, p] of Object.entries(providerEntries(name, def, root, productDir))) { if (providers[id]) fail(`two modules declare model provider ${id}: ${providers[id].module} and ${name}`); providers[id] = p; }
     for (const [k, c] of Object.entries<Obj>(def.connections ?? {})) {
-      // The launcher emits and routes only names ROUTABLE_CONNECTION accepts (services/computer/lib.ts emitsServer, a
-      // box's /c/<name>/mcp route): any other name installs green and then refuses every run of an agent granted it,
-      // so compile refuses it here, naming the connection.
+      // The launcher routes only names ROUTABLE_CONNECTION accepts (services/computer/lib.ts): any other installs green, then refuses every run granted it.
       if (!ROUTABLE_CONNECTION.test(k)) fail(`connection ${k}: the name must be lowercase letters, digits and _ (a-z, 0-9, _): the launcher cannot route ${JSON.stringify(k)}`);
       if (!Array.isArray(c.tools?.read) || !Array.isArray(c.tools?.write)) fail(`connection ${k}: tools.read and tools.write must list its tools`);
       if (c.tools.destructive != null && !Array.isArray(c.tools.destructive)) fail(`connection ${k}: tools.destructive must be a list`);
       // `unreviewed`: destructive tools whose calls skip the AI reviewer (Tier 0; still granted only by name, and code's refusals hold).
       if (c.tools.unreviewed != null && (!Array.isArray(c.tools.unreviewed) || c.tools.unreviewed.some((t: string) => !(c.tools.destructive ?? []).includes(t)))) fail(`connection ${k}: tools.unreviewed lists only its destructive tools`);
       if (c.tools.named != null && (!Array.isArray(c.tools.named) || c.tools.named.some((t: string) => typeof t !== "string" || !t))) fail(`connection ${k}: tools.named must be a list of its read tools`);
-      // `named` only narrows a read tool out of the read shorthand (never a fourth group): a tool tagged `named` is still a
-      // read, on the read path, and only a grant that names it reaches it. Tagging a write or destructive tool named, or a
-      // tool named without read, would make the tag stand for a tool the read path then forwards: refused at compile.
+      // `named` only narrows a read tool out of the read shorthand: tagging a write/destructive tool named, or a tool named without read, would make the tag stand for a tool the read path forwards.
       for (const t of c.tools.named ?? []) {
         const group = ["write", "destructive"].find((g) => (c.tools[g] ?? []).includes(t));
         if (group) fail(`connection ${k}: ${t} is tagged ${group} and named: named only narrows a read tool`);
@@ -1209,8 +995,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
         if (healthProbeOwners[pn]) fail(`two connections declare health probe ${pn}: ${healthProbeOwners[pn]} and ${k}`);
         healthProbeOwners[pn] = k;
       }
-      // events: what its source module sends the kernel's event log (events.ts): `reads` are the read tools an agent must hold to read it,
-      // `filter` the keys (and `data.<key>`s) a reader may select on, `reconcile` the module's own URL the kernel asks to replay a gap.
+      // events: what the source sends the kernel's event log: `reads` tools an agent must hold, `filter` keys a reader may select on, `reconcile` the module URL the kernel asks to replay a gap.
       if (c.events != null) {
         const ev = c.events;
         if (typeof ev !== "object" || Array.isArray(ev) || !Array.isArray(ev.reads) || !ev.reads.length || ev.reads.some((t: string) => !c.tools.read.includes(t)) || !Array.isArray(ev.filter) || ev.filter.some((f: unknown) => typeof f !== "string")) fail(`connection ${k}: events is { resource, kinds, filter: [keys], reads: [its read tools], reconcile?: <its service's url> }`);
@@ -1232,9 +1017,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (signinOf(name, def)?.auth && !(def.generated_secrets ?? []).includes(`${name.replace(/-/g, "_")}_auth_token`)) fail(`module ${name}: its sign-in needs generated_secrets: [${name.replace(/-/g, "_")}_auth_token] (the kernel's key to its /auth/*)`);
     for (const [run, r] of Object.entries(checkJobs(name, def, root))) { if (checkJobTable[run]) fail(`two modules declare check job ${run}: ${checkJobTable[run].module} and ${name}`); checkJobTable[run] = r; }
     Object.assign(checks, checkEntries(name, def));
-    // Connection state is keyed by the module (kernel connection-state.ts), and the board tells the kernel which module's sign-in
-    // finished by this id. Every sign-in's service answers GET /auth/check (the Test button, run by Connect): a service built on the
-    // SDK's vendor proxy does, and a missing route fails there, loudly, not by reading the service's source here.
+    // Connection state is keyed by module and the board finishes a sign-in by this id. Every sign-in's service answers GET /auth/check (the Test button); a missing route fails loudly there.
     for (const x of def.contributes?.["board.signins"] ?? []) if (x.id !== name) fail(`module ${name}: a board.signins id is the module's name (got ${x.id})`);
     const { tier } = all.get(name)!;
     for (const [key, a] of Object.entries<Obj>(def.agents ?? {})) {
@@ -1247,8 +1030,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       // A local agent's rules are its own AGENTS.md: instance rules (agents/<key>.md) are for another module's agent.
       if (tier === "local" && existsSync(extra)) fail(`${key} is a local agent: its rules are its own AGENTS.md`);
       if (a?.budget != null) fail(`agent ${key}: budget ${SPEND_GONE}`);
-      // Team membership and the rest of what compile derives from the instance (expandTeams, an instance's rules) are never
-      // a manifest's to claim: a member holds its team record's roles at admission.
+      // Compile-derived fields (team membership, instance rules) are never a manifest's to claim.
       const derived = Object.keys(a ?? {}).filter((f) => COMPILED_AGENT_FIELDS.includes(f));
       if (derived.length) fail(`agent ${key}: ${derived.join(", ")} ${derived.length === 1 ? "is" : "are"} compiled from instance.yaml, never set in module.yaml`);
       for (const f of ["name", "description"]) if (a?.[f] == null || a[f] === "") fail(`agent ${key}: ${f} is required`);
@@ -1272,13 +1054,11 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       // "Repeats: …" names the board's own recurring tasks (services/board recurring.ts): setup never takes one for a module's.
       if (String(r.title).startsWith("Repeats: ")) fail(`routine ${key}: a title starting "Repeats: " is the board's, for the owner's recurring tasks`);
       routineTitles.add(r.title);
-      // `when: { forks: true }`: only while instance.yaml runs a fork (spec §6.9b); `when: { module: <name> }`: only while that module is
-      // enabled (an agent's routine for a source module it consumes); no routine, and no run, otherwise.
+      // `when: { forks: true }`: only while instance.yaml runs a fork (§6.9b); `when: { module: <name> }`: only while that module is enabled; otherwise no routine, no run.
       if (when != null && JSON.stringify(when) !== '{"forks":true}' && !(typeof when.module === "string" && Object.keys(when).length === 1)) fail(`routine ${key}: when must be { forks: true } or { module: <name> }`);
       if (when?.forks && !forksOf(instance).length) continue;
       if (when?.module && !enabled.some((n) => n === when.module)) continue;
-      // A webhook's signing secrets are named from the module and the routine that own them (<module>_<routine>_webhook_url and
-      // _secret, webhookSecrets), never by the routine: no routine can name, and so overwrite, another's secret.
+      // A webhook's signing secrets are named from module + routine (webhookSecrets), so no routine can overwrite another's.
       if (r.secrets_prefix != null) fail(`routine ${key}: secrets_prefix is gone: a webhook's secrets are ${webhookSecrets(name, key)}_url and _secret`);
       if (r.webhook) {
         const w = webhookSecrets(name, key);
@@ -1294,8 +1074,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       if (app.panel != null) fail(`app ${app.name}: panel (a board nav pin) is set only in the instance apps.yaml, never by a module`);
       if (apps.some((x) => x.name === app.name)) fail(`duplicate app: ${app.name}`);
       if (instanceApps.includes(app.name)) fail(`app ${app.name} is already in the instance apps.yaml; rename that app before enabling ${name}`);
-      // A module app deploys from the checkout its module is applied from, at the applied commit: the product's, or the
-      // instance's for a local module (apps-mcp git.ts; its builds run in the build box, local-build.ts).
+      // A module app deploys from the checkout its module is applied from (apps-mcp git.ts; builds run in the build box).
       const local = all.get(name)!.tier === "local";
       const pin = local ? instanceRevision : revision;
       // An app's folder is its own module's: `path` stays inside the module's folder, never through a link out of it.
@@ -1310,7 +1089,6 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       secretOwner[sec] = name;
     }
     for (const schema of Object.values(writers[name] ?? {})) secretOwner[sourceSecret(schema)] = name;
-    // Its compose services, generated from `services:` (no module compose); settings substituted as compose text (no $).
     const raw = all.get(name)!.def;
     const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, ...(all.get(name)!.tier === "local" ? { instance: { dir: instanceDir, builder: BUILDER_IMAGE } } : {}), ...(all.get(name)!.at ? { remote: { ...all.get(name)!.at, builder: BUILDER_IMAGE, inputs: all.get(name)!.inputs } } : {}), remoteMcp: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, writes: writers[name], workDir, settings });
     serviceShares.push(...gen.shares);
@@ -1333,13 +1111,11 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     dataDirs.push(...gen.dataDirs);
     localBuilds.push(...gen.localBuilds);
     stateDirs.push(...gen.stateDirs);
-    // A module with a data dir: its data_version (spec §6.4.1; compile.ts keeps the marker); the apply snapshots its data when
-    // that changes (ops/lib/generations.sh).
+    // data_version (§6.4.1): the apply snapshots the module's data when it changes (ops/lib/generations.sh).
     if (def.data_version != null && !(Number.isInteger(def.data_version) && def.data_version >= 0)) fail(`module ${name}: data_version is a whole number, 0 or more`);
     if (raw.services?.data === true) dataModules[name] = { data_version: def.data_version ?? 0 };
   }
-  // A join reaches only the joined module's own network, which that module defined (not a module named like another's
-  // link network, and never a module with no services).
+  // A join reaches only the joined module's own network (not a module named like another's, nor one with no services).
   for (const [k, v] of Object.entries(serviceModule)) {
     for (const j of String(compose.services[k].labels?.["aidenhq.join"] ?? "").split(",").filter(Boolean)) {
       if (networkModule[`mod-${j}`] !== j) fail(`module ${v.module}: ${k} joins ${j}, which defines no network of its own`);
@@ -1347,7 +1123,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       if (serviceShares.some((sh) => sh.name === j)) fail(`module ${v.module}: ${k} joins ${j}, whose service is shared through the gate: shared services are reached only through the gate`);
     }
   }
-  // Networks get fixed subnets (Docker's default pools run out); two with one subnet fail here, never at compose up.
+  // Networks get fixed subnets (Docker's default pools run out); a duplicate fails here, never at compose up.
   const subnets: Obj = {};
   for (const [k, n] of Object.entries<Obj>(compose.networks)) {
     const sub = n.ipam?.config?.[0]?.subnet;
@@ -1355,25 +1131,19 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (sub) subnets[sub] = k;
   }
 
-  // Shared access: the gate and cloudflared when the instance sets `edge`, else the gate's door (scripts/edge.ts).
-  // Without `edge`, doors (docs/design/app-doors.md): `door` is the host's public IP, admin URL and board URL.
-  // A shared module service is a shared app to the gate (its host, the module's name, its ui_port).
+  // Shared access: the gate and cloudflared when `edge` is set, else the gate's door (scripts/edge.ts, docs/design/app-doors.md); a shared module service is a shared app to the gate.
   for (const sh of serviceShares) if ([...instanceApps, ...apps.map((a) => a.name)].includes(sh.name)) fail(`module ${sh.name} shares a service, but an app is already named ${sh.name}`);
-  // The board reads its points (sign-ins, setup flows, pages) once at start: their hash in its environment recreates it on the
-  // apply that changes them (a module enabled or disabled), since it no longer gains a module's secret or network to notice.
+  // The board reads its points once at start: their hash recreates it on the apply that changes them.
   mergeService(compose.services, "board", { environment: { BOARD_POINTS_REV: createHash("sha256").update(JSON.stringify(points.board ?? {})).digest("hex").slice(0, 16) }, secrets: [] });
-  // apps-mcp likewise reads the warehouse's sources once at start (its read tools and their descriptions): a changed list
-  // recreates it, and its start sets the sources up (before compile.ts adds the logins, so staged and real agree).
+  // apps-mcp likewise reads the warehouse's sources once at start: a changed list recreates it (before compile.ts adds the logins, so staged and real agree).
   mergeService(compose.services, "apps-mcp", { environment: { WAREHOUSE_POINTS_REV: createHash("sha256").update(JSON.stringify(points.warehouse ?? {})).digest("hex").slice(0, 16) }, secrets: [] });
   const edge = edgeConfig(settings, [...instanceAppDefs, ...serviceShares], apps, door);
   if (edge) {
     for (const [k, svc] of Object.entries(edge.compose.services)) mergeService(compose.services, k, svc);
     Object.assign(compose.secrets, edge.compose.secrets);
-    // A shared module service's address people open (its share.host, or the module door): links it makes point there.
     for (const [k, url] of Object.entries<string>(edge.urls)) compose.services[k].environment = { ...compose.services[k].environment, AIDENHQ_APP_URL: url };
   }
-  // A module service's names (its key, and the name it declared, which the kernel resolves by label) are its alone: never
-  // another module's or a root service's, or a URL could reach the wrong module with this one's key.
+  // A module service's names are its alone: never another module's or a root service's, or a URL could reach the wrong module with this one's key.
   const claimed: Obj = {};
   for (const [k, v] of Object.entries(serviceModule)) {
     for (const n of new Set([k, v.alias])) {
@@ -1382,21 +1152,17 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     }
   }
   for (const k of Object.keys(compose.services)) if (!serviceModule[k] && claimed[k]) fail(`module ${claimed[k]}: the service name ${k} is a root service's`);
-  // A service a module declares but doesn't run now (its `when:`) keeps its names too: its endpoints may name it (ownEndpoint),
-  // so no other module's service or a root service answers to them.
+  // A service not running now (its `when:`) keeps its names too: its endpoints may name it (ownEndpoint).
   for (const name of enabled) for (const svc of Object.keys(all.get(name)!.def.services?.run ?? {})) for (const n of new Set([svc, svc.startsWith(`${name}-`) ? svc : `${name}-${svc}`])) {
     const other = Object.hasOwn(claimed, n) && claimed[n] !== name ? claimed[n] : undefined;
     if (other || Object.hasOwn(base.services ?? {}, n)) fail(`module ${name}: the service name ${n} is already ${other ? `module ${other}'s` : "a root service's"}`);
     claimed[n] = name;
   }
-  // One host port, one owner: the product's compose, the modules', the gate, the kernel's sign-in listener and the apps.
   checkPorts([base, compose], [[GATE_PORT, "gate"], [AUTH_PORT, "the kernel's sign-in listener"], ...(edge?.gate?.test_listener ? [[TEST_LISTENER_PORT, "the gate's test listener"] as [number, string]] : []), ...[...instanceAppDefs, ...apps].filter((a) => Number.isInteger(a.port)).map((a): [number, string] => [a.port, `app ${a.name}`])]);
 
   expandTeams(instance, paperclip, warnings);
 
-  // Departments: where the board's Agents page lists each agent. One registry, the kernel's (kernel/defaults.json) then the instance's
-  // own (instance.yaml `departments:`); an agent's `department:` must name one, and without one it is `general`. Setup
-  // stores the resolved entry (id, name, description, order) in the agent's metadata for the board.
+  // Departments: the kernel's registry (kernel/defaults.json) then instance.yaml `departments:`; an agent's `department:` must name one, default `general`; setup stores the resolved entry in agent metadata.
   const departments = [...KERNEL_DEFAULTS.departments, ...(instance.departments ?? [])];
   if (!departments.some((d) => d?.id === "general")) departments.push({ id: "general", name: "General" });
   const deptIds = new Set<string>();
@@ -1413,19 +1179,16 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     a.department = { id, name: d.name.trim(), ...(d.description ? { description: String(d.description).trim() } : {}), order };
   }
 
-  // The description is how other agents route work to an agent: setup puts it in the agent directory, where task_team and fleet_catalog read it.
+  // The description is how other agents route work to an agent (task_team and fleet_catalog read it).
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) if (!a.description) fail(`agent ${key} has no description: it is how others route work to it`);
 
-  // Roles (spec §3.1 `roles`): each module declares the roles it checks, and its agents hold those or the ones it requests.
   const rolesOf = (m: string) => ({ declares: [all.get(m)?.def.roles?.declares ?? []].flat().map((d) => String(d?.id ?? d)), requests: [all.get(m)?.def.roles?.requests ?? []].flat().map((r) => String(r).replace(/\?$/, "")) });
   const roleOwner: Obj = {};
   for (const name of enabled) for (const r of rolesOf(name).declares) roleOwner[r] = roleOwner[r] ? fail(`role ${r}: declared by ${roleOwner[r]} and ${name}`) : name;
-  // A role a product module declares (enabled or not) is the product's: no other module declares it to stand in for that module.
-  // From the pinned product's manifests: a fork (an ordinary module) of a role-declaring product module may not keep its roles either.
+  // A role a product module declares (enabled or not) is the product's, from the pinned manifests: no other module, a fork included, may declare it.
   const productRoles = new Map([...all.values()].flatMap((m) => (m.tier === "official" ? [m.def] : m.productDef ? [m.productDef] : []).flatMap((d) => [d.roles?.declares ?? []].flat().map((r: Obj) => [String(r?.id ?? r), m.name] as [string, string]))));
   for (const name of enabled) if (all.get(name)!.tier !== "official") for (const r of rolesOf(name).declares) if (productRoles.has(r)) fail(`module ${name}: role ${r} is declared by the product's ${productRoles.get(r)}`);
-  // Kernel roles are the kernel's: a module only requests a defined one, and declares none, nor a role named after a write kind
-  // (a role of that name could pass for the grant to file the kind).
+  // Kernel roles are the kernel's: a module only requests one, and declares none, nor a role named after a write kind (it could pass for the grant to file the kind).
   for (const name of enabled) {
     for (const r of rolesOf(name).declares) if (r.startsWith("kernel.") || Object.hasOwn(writes, r) || Object.hasOwn(KERNEL_KINDS, r)) fail(`module ${name}: declares role ${r}, which is the kernel's namespace or a write kind's name`);
     for (const r of rolesOf(name).requests) if (r.startsWith("kernel.") && !Object.hasOwn(KERNEL_ROLES, r)) fail(`module ${name}: requests role ${r}, which the kernel doesn't define (${Object.keys(KERNEL_ROLES).join(", ")})`);
@@ -1434,10 +1197,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if ((g.tools ?? []).some((t: string) => !Object.hasOwn(all.get(name)!.def.connections ?? {}, t.split(".")[0]!))) fail(`module ${name}: default_grants name only its own connections' tools (connection.tool)`);
     return { when: g.when ?? {}, unless: g.unless ?? {}, tools: g.tools ?? [] };
   }));
-  // Grants: `connection: read | write | [tools]` resolve to tool lists (Codex scoping and the grants table setup writes).
-  // A grant to a connection that isn't enabled fails, unless marked optional as `name?`.
-  // The instance's grants override (overrides.agents.<key>.connections): per connection over the module's grants, before they
-  // resolve (a key replaces the module's optional `key?` too). A local agent's grants are its module.yaml's.
+  // Grants `connection: read | write | [tools]` resolve to tool lists; a grant to a connection that isn't enabled fails unless `name?`. instance overrides.agents.<key>.connections apply per connection before resolving (a key replaces the module's optional `key?` too).
   for (const [key, o] of Object.entries<Obj>(instance.overrides?.agents ?? {})) {
     if (o?.connections == null) continue;
     const a = paperclip.agents[key] ?? fail(`unknown agent: ${key}`);
@@ -1453,7 +1213,6 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     a.connections = conns;
   }
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {
-    // An agent's profile (crew, engineer, check): crew unless it says otherwise. Grant and prompt tests read it.
     a.profile ??= "crew";
     if (a.reports_to && !paperclip.agents[a.reports_to]) fail(`${key}: reports_to ${a.reports_to}, which is not enabled`);
     // A role written `id?` is held only while the module declaring it is enabled (like an optional grant `connection?`).
@@ -1472,15 +1231,12 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       tools[name] = list;
       if (!tools[name].length) delete tools[name];
     }
-    // Default grants (a module's `default_grants:`, on its own connections, by the same tests as prompts): e.g. owner_channel.notify
-    // for every crew agent outside untrusted modules, advisor_ask and memory_note while model-tools and memory are on.
-    // An agent without `profile:` is crew (as its grant entry says).
+    // Default grants (a module's `default_grants:`, same tests as prompts), e.g. owner_channel.notify for every crew agent outside untrusted modules.
     for (const g of defaultGrants) if (promptApplies(g, { ...a, profile: a.profile ?? "crew", enabled_tools: tools }, enabled)) for (const t of g.tools) {
       const [c, tool] = t.split(".");
       if (!tools[c]?.includes(tool)) tools[c] = [...(tools[c] ?? []), tool];
     }
     delete a.connections;
-    // jobcaps: [<id>] (`<id>?`: only when its module is on): the agent's runner jobs read through the gateway with their token.
     if (a.jobcaps != null) {
       if (!Array.isArray(a.jobcaps)) fail(`${key}: jobcaps is a list of jobcap ids`);
       const ids: string[] = [];
@@ -1516,8 +1272,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       }
     }
   }
-  // delegate_to: the agents a module agent may assign work to (the tasks bridge refuses others): keys, `key?` (only when that
-  // agent's module is on, as with connections), or app-owners (any agent that owns an app).
+  // delegate_to: agents a module agent may assign work to (the tasks bridge refuses others): keys, `key?` (only when that module is on), or app-owners.
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {
     if (a.delegate_to === undefined) continue;
     if (!Array.isArray(a.delegate_to)) fail(`${key}: delegate_to is a list of agent keys (or app-owners)`);
@@ -1532,15 +1287,13 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // A recipe's routine: its run's tools, from what its agent holds after every grant (overrides included).
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) {
     if (r.uses == null) { if (r.web != null) fail(`routine ${key}: web comes from its recipe's web_search:, never the routine`); continue; }
-    // A crew agent only (an Engineer's or a session's powers go by profile, beyond any tool list), and on a schedule (an event
-    // routine reads its batch with tools the recipe would have to declare).
+    // A crew agent only (Engineer/session powers go by profile, beyond any tool list), on a schedule (an event routine's batch reads need tools the recipe would have to declare).
     if ((paperclip.agents[r.agent].profile ?? "crew") !== "crew") fail(`routine ${key}: a recipe runs as a crew agent (${r.agent} is ${paperclip.agents[r.agent].profile})`);
     if (r.event != null) fail(`routine ${key}: a recipe runs on a schedule, not on events`);
     r.tools = recipeTools(key, r.uses, r.agent, paperclip.agents[r.agent].enabled_tools ?? {}, paperclip.mcp_servers);
     delete r.uses;
   }
 
-  // Instance overrides: a fixed set of fields, on things that exist.
   const scheduleOverrides = new Set<string>(); // routines whose schedules an override set: those may still say `cron:` (once, with a warning)
   for (const [kind, entries] of Object.entries<Obj>(instance.overrides ?? {})) {
     if (!OVERRIDABLE[kind as keyof typeof OVERRIDABLE]) fail(`override not allowed: ${kind}`);
@@ -1565,19 +1318,16 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       }
     }
   }
-  // Every teammate's name (its default or the owner's rename) against every other agent's name and key, hidden ones included:
-  // chat's @name and the task tools address agents by either.
+  // Every teammate's name against every other agent's name and key, hidden ones included: chat's @name and the task tools address agents by either.
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {
     if (!a.teammate) continue;
     // A teammate's page is #/team/<key>; these keys are Team's own pages (services/board/web/src/App.tsx parseRoute).
     if (TEAM_PAGES.has(key)) fail(`agent ${key}: a teammate can't have the key ${key}: #/team/${key} is a Team page; give the agent another key`);
-    // A default name a hidden agent (a local one, a team member) already has: the teammate goes by its key until renamed.
-    // Two teammates' names are the owner's to settle, so that collision fails below.
+    // A hidden agent (local, team member) already holding a default name: the teammate goes by its key until renamed; two teammates' names colliding fail below.
     const hidden = Object.fromEntries(Object.entries<{ name: string; teammate?: unknown }>(paperclip.agents).filter(([k, o]) => !o.teammate || k === key));
     let bad = teammateNameProblem(a.name, key, paperclip.agents);
     const clash = instance.overrides?.agents?.[key]?.name === undefined && !teammateNameProblem(a.name, key, {}) && teammateNameProblem(a.name, key, hidden);
     if (clash) {
-      // A valid name from the key (any valid key: empty segments and leading digits dropped, at most 3 words and 20 characters).
       const words = key.split("-").filter(Boolean).map((w) => w[0]!.toUpperCase() + w.slice(1)).join(" ").replace(/^[^A-Za-z]+/, "");
       const byKey = words.split(" ").slice(0, 3).join(" ").slice(0, 20).trim() || "Teammate";
       const free = [byKey, ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => `${byKey} ${n}`)].find((n) => !teammateNameProblem(n, key, paperclip.agents));
@@ -1590,15 +1340,11 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (bad) fail(`agent ${key}: name ${JSON.stringify(a.name)}: ${bad}`);
   }
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) {
-    // `trial: true`: run once when the owner sets up its teammate (the board's setup), never on a schedule or an event (checked
-    // after the overrides, which may set schedules).
+    // `trial: true`: run once when the owner sets up its teammate, never on a schedule or event (checked after overrides, which may set schedules).
     if (r.trial !== undefined && (r.trial !== true || r.schedules?.length || r.event != null)) fail(`routine ${key}: trial is true, on a routine with no schedules and no event (it runs once when its teammate is set up)`);
     if (r.schedules !== undefined) r.schedules = expandSchedules(key, r.schedules, r.tier !== "official" || scheduleOverrides.has(key), settings.timezone, warnings);
     if (r.event != null) eventRoutine(key, r, paperclip, settings); // else Paperclip runs it in UTC
-    // Its status when setup creates it (docs/design/quiet-start.md); after that, Paperclip owns pause and resume. A local
-    // module's routines are the owner's and the agents' own, whichever agent they run as: active. A third-party (verified,
-    // community, unlisted) module's start paused; the Library's install resumes exactly its routines once applied. An official module's routine that declares `status: paused` starts paused whatever quiet start says (the owner resumes it); its scheduled and event routines that declare no status start paused under quiet start (a heartbeat
-    // the instance turned on, or an app's feedback routine, is generated with no tier: active).
+    // Status at creation (docs/design/quiet-start.md); Paperclip then owns pause/resume. Local routines start active; third-party ones start paused until the Library install resumes them; official ones start paused if they declare `status: paused` or, under quiet start, are scheduled/event routines with no status; tier-less routines (heartbeats, app feedback) are active.
     r.status = THIRD_PARTY.includes(r.tier) || (r.tier === "official" && (r.status === "paused" || (settings.quiet_start === "on" && (r.schedules?.length || r.event != null)))) ? "paused" : "active";
   }
   // The gateway's and grader's grants fields (grantEntry), checked after the overrides that may set them.
@@ -1613,12 +1359,10 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (a.caps != null) fail(`${key}: caps ${SPEND_GONE}`);
   }
 
-  // model: and reasoning_effort: on a routine run its tasks with those instead of the agent's (grantEntry's `routines`: the
-  // kernel's admission reads them from the grants table).
+  // routine `model:`/`reasoning_effort:` replace the agent's for its tasks (grantEntry's `routines`, read at admission).
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) for (const f of ["model", "reasoning_effort"]) if (r[f] != null && (typeof r[f] !== "string" || !r[f].trim())) fail(`routine ${key}: ${f} must be a string`);
 
-  // Each connection's service learns its module (the caller assertion's audience) and where the kernel is (its keys). It
-  // never gets the grants table. A connection served from the root compose (apps-mcp) is wired the same way there, by hand.
+  // Each connection's service learns its module (the caller assertion's audience) and where the kernel is, never the grants table; a root-compose connection (apps-mcp) is wired the same way by hand.
   const owners: Obj = {};
   // A module's service by the name its URLs use (its key, or the old name it keeps as an alias), in that module only.
   const serviceOf = (module: string, host: string) => Object.entries(serviceModule).find(([k, v]) => v.module === module && (k === host || v.alias === host))?.[0];
@@ -1633,7 +1377,6 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     owners[key] = name;
     svc.environment = { PAPERCLIP_URL: "http://paperclip:3100", ...svc.environment, AIDENHQ_MODULE: c.module, AIDENHQ_KERNEL_URL: `\${AIDENHQ_KERNEL_URL:-${KERNEL_URL}}` };
   }
-  // A jobcap reads only its own module's service.
   for (const [id, j] of Object.entries(jobcaps)) {
     if (!serviceOf(j.module, new URL(j.url).hostname)) fail(`jobcap ${id}: ${new URL(j.url).hostname} isn't one of module ${j.module}'s services`);
     delete j.module;
@@ -1658,27 +1401,21 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (x.secret_map != null && !ownSecret(String(x.module), String(x.secret_map))) fail(`module ${x.module}: board.reach ${x.id}: secret_map ${x.secret_map} isn't a \`setup:\` secret of ${x.module}`);
   }
 
-  // Prompt contributions (spec §3.1 `prompts`): each crew agent's handbook gets the sections whose `when` holds and
-  // whose `unless` doesn't, after the kernel's own, in order first, normal, last, then module, then id. An Engineer gets
-  // the ones its entry's `when` admits too (only the Replying rule today); last, after the overrides (an override may set
-  // heartbeat or image).
+  // Prompt contributions (§3.1 `prompts`): each crew agent's handbook gets sections whose `when` holds and `unless` doesn't, after the kernel's own, ordered first/normal/last, then module, then id; an Engineer gets those its entry's `when` admits; after overrides (which may set heartbeat or image).
   const prompts = enabled.flatMap((n) => promptEntries(n, all.get(n)!.def, all.get(n)!.root)).sort(promptOrder);
   if (new Set(prompts.map((p) => p.id)).size !== prompts.length) fail("two prompts share an id");
   paperclip.prompts = Object.fromEntries(prompts.map((p) => [p.id, { file: p.file, ...(p.lane ? { lane: true } : {}) }]));
   for (const a of Object.values<Obj>(paperclip.agents)) if (["crew", "engineer", "session"].includes(a.profile) && prompts.some((p) => promptApplies(p, a, enabled))) a.prompts = prompts.filter((p) => promptApplies(p, a, enabled)).map((p) => p.id);
-  // Skills (modules/<m>/skills/<name>/SKILL.md): each agent gets exactly its effective list (effectiveSkills), of every
-  // available module's skills; jobs get exactly these.
+  // Skills (modules/<m>/skills/<name>/SKILL.md): each agent and its jobs get exactly its effective list (effectiveSkills).
   const skills = [...all.values()].flatMap((m) => skillEntries(m.name, m.root, enabled.includes(m.name)).map((s) => ({ ...s, enabled: enabled.includes(m.name) })));
   const enabledSkills = skills.filter((s) => s.enabled);
   if (enabledSkills.length) paperclip.skills = Object.fromEntries(enabledSkills.map((s) => [s.id, { dir: dirname(s.file), description: s.summary }]));
   const skillCatalog = Object.fromEntries(skills.map((s) => [s.id, s.enabled]));
-  // Required reading fits under the engine's cut: a long SKILL.md or prompt is read in part and its middle dropped (2026-11-28).
-  // Detail moves to a reference file the agent opens when it needs it.
+  // Required reading fits under the engine's cut: a long SKILL.md or prompt is read in part with its middle dropped, so detail moves to a reference file.
   for (const { id, file } of [...enabledSkills, ...prompts]) {
     const n = readFileSync(file, "utf8").length;
     if (n <= READING_MAX) continue;
-    // An official module is the product's own text and fails; a local or marketplace module's skill (not ours to split) warns.
-    // The detail goes in a references/<name>.md beside SKILL.md, which an apply lands.
+    // An official module's oversize text fails; a local or marketplace module's skill warns. Detail goes in references/<name>.md beside SKILL.md.
     const message = `${id} (${basename(dirname(file))}/${basename(file)}): ${n} characters; required reading stays under ${READING_MAX} (modules/agent-anatomy.md "Required reading"): move detail to references/<name>.md beside SKILL.md`;
     if (all.get(id.slice(0, id.indexOf(".")))?.tier === "official") fail(message); else warnings.push(message);
   }
@@ -1698,13 +1435,10 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (ids.length) a.skills = ids;
     else delete a.skills;
   }
-  // The owner's standing outcomes (instance.yaml `outcomes:`): every crew handbook lists them, and tasks name the one they serve.
   paperclip.outcomes = outcomesOf(instance.outcomes, paperclip.agents);
-  // How the owner works (owner/profile.md): every crew handbook and the chat lane carry it.
   const profile = profileOf(instanceDir, warnings);
   if (profile) paperclip.owner_profile = profile;
-  // The kernel first, always on (the board's Settings lists its settings as the kernel's), then every module.
-  // Every marketplace the instance reads (the default library included), listed even with nothing in it: the board's Marketplaces rows.
+  // The kernel first, always on, then every module; every marketplace the instance reads is listed even when empty (the board's Marketplaces rows).
   const markets = (() => { try { return marketplacesOf(instance).map(({ name, at }) => ({ name, url: at.url, path: at.path, sha: at.sha })); } catch { return []; } })();
   const kernelEntry: Obj = { name: "kernel", description: "The kernel: the settings every instance has.", enabled: true, chosen: false, requires: [], agents: [], teammates: [], routines: [], connections: [], apps: [], marketplaces: markets, ...(revision ? { revision } : {}), settings: Object.fromEntries(Object.entries(KERNEL_SETTINGS).map(([k, d]) => [k, { ...("default" in d ? { default: d.default } : {}), ...(d.values ? { values: d.values } : {}), ...(d.required ? { required: true } : {}), ...(d.title ? { title: d.title } : {}), ...(d.install ? { install: true } : {}), ...numberBounds(d), ...(d.doc ? { doc: d.doc } : {}) }])) };
   const catalog = [kernelEntry, ...[...all.values()].map(({ name, root, def, marketplace, tier, sha, source, at, author, pinned }) => ({
@@ -1713,22 +1447,14 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     agents: Object.keys(def.agents ?? {}), routines: Object.keys(def.routines ?? {}), connections: Object.keys(def.connections ?? {}),
     teammates: catalogTeammates(name, root, def, paperclip.agents, departments, faces, warnings),
     apps: (def.apps ?? []).map((a: Obj) => a.name), ...(sha ? { revision: sha } : revision ? { revision } : {}),
-    // Where it comes from and its computed tier (spec §6.5): Settings > Modules and the advisories read them.
     marketplace, tier, ...(source ? { source } : {}), ...(at ? { at } : {}), ...(author ? { author } : {}), ...(pinned ? { pinned } : {}),
-    // A marketplace module's services built in a build box: the owner saves the source each one builds from, in the Library.
     ...(at && boxBuilt(def).length ? { builds: boxBuilt(def) } : {}),
-    // A recipe (kind: recipe): what the Library shows and the install dialog plans from.
     ...(def.kind === "recipe" ? { kind: "recipe", needs: def.needs, uses: def.uses, ...(def.group ? { group: def.group } : {}), ...(def.sample ? { sample: String(def.sample) } : {}), ...recipeSchedule(def) } : {}),
-    // The board's Settings: each setting's default, allowed values and the comment above it in module.yaml; `setup`, how to set
-    // up a module that serves the runner rather than agents' connections (Grafana, ClickHouse).
+    // `setup`: how to set up a module that serves the runner rather than agents' connections (Grafana, ClickHouse).
     settings: settingDefs(join(root, "module.yaml"), def), ...(def.setup ? { setup: String(def.setup).trim() } : {}),
-    // A channel module (`providers.channel`) with a transport: an id the owner's Message channels may list, and whether it
-    // never rings the owner. One declaring `{}` has nowhere to send, so it is no choice; and never the default order, which
-    // is a starting point, not a catalog.
+    // A channel module with a transport: an id the owner's Message channels may list; one declaring `{}` has nowhere to send and is no choice.
     ...(def.providers?.channel?.transport != null ? { channel: { transport: true, ...(def.providers.channel.silent === true ? { silent: true } : {}) } } : {}),
-    // For the board's module and agent pages: what the module may write (kind → floor, the instance's raise included), the
-    // secret names it mounts, its handbook sections, the start of its README, and its own defaults for every agent and
-    // routine it declares (module.yaml as written, before instance overrides: what "reset to default" goes back to).
+    // For the board's module and agent pages; defaults are module.yaml as written, before instance overrides (what "reset to default" returns to).
     writes: Object.fromEntries(Object.entries(writes).filter(([, w]) => w.module === name).map(([k, w]) => [k, { floor: w.floor, ...(w.panel ? { panel: true } : {}) }])),
     secrets: ownSecrets(def),
     ...(def.setup_flow != null ? { setup_flow: def.setup_flow } : {}),
@@ -1737,9 +1463,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     ...(existsSync(join(root, "README.md")) ? { readme: readFileSync(join(root, "README.md"), "utf8").slice(0, 4096) } : {}),
     defaults: moduleDefaults(def, settings),
   })),
-  // Third-party marketplaces' modules the instance doesn't install (browse, outside the install graph): listed for Modules and
-  // hiring only, never enabled; their text is untrusted (capped at read, fenced where an agent reads it). `browse: false` skips the
-  // remote reads: a validation compile (the kernel's self_change) must not wait on a marketplace's Git host.
+  // Third-party marketplaces' modules the instance doesn't install: listed for Modules and hiring only, never enabled, text untrusted. `browse: false` skips remote reads: a validation compile (the kernel's self_change) must not wait on a Git host.
   ...(browse ? browseMarketplaces(instance, { ...fetch, parse: (t: string) => YAML.parse(t) }, (m) => warnings.push(m), browseTeammate) : []).map((b) => ({
     name: b.name, description: b.description, enabled: false, chosen: false, requires: b.requires, agents: b.agents, routines: [], connections: [], apps: [],
     marketplace: b.marketplace, tier: b.tier, browse: true, revision: b.revision, source: b.source, at: b.at, ...(b.author ? { author: b.author } : {}), settings: b.settings ?? {},
@@ -1750,9 +1474,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const optionalSecrets = enabled.flatMap((name) => all.get(name)!.def.optional_secrets ?? []);
   // Host-only tokens a module needs: created random when missing (compile.ts).
   const generatedSecrets = [...KERNEL_DEFAULTS.generated_secrets, ...enabled.flatMap((name) => all.get(name)!.def.generated_secrets ?? []), ...Object.values(writers).flatMap((w) => Object.values(w).map(sourceSecret))];
-  validateImages(paperclip.agents); // image: an agent computer (module, local module or instance override)
-  // Every agent's jobs run on an engine (after the overrides that may set it): its own `engine:`, else the one enabled engine
-  // that runs in a computer (when several do, the one marked `default: true`).
+  validateImages(paperclip.agents);
+  // Every agent's jobs run on its own `engine:`, else the one enabled box engine (several: the one marked `default: true`), after overrides that may set it.
   const allBox = Object.keys(engines).filter((k) => engines[k].box === true).sort();
   const boxEngines = allBox.filter((k) => engines[k].default === true).length ? allBox.filter((k) => engines[k].default === true) : allBox;
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {
@@ -1768,22 +1491,18 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // The one standing box hosts one engine's module and state root: every session agent runs on that same engine, or starting one would replace another's box.
   const sessionEngines = new Set(Object.values<Obj>(paperclip.agents).filter((a) => a.profile === "session").flatMap((a) => [a.engine, ...(a.engines ?? [])]));
   if (sessionEngines.size > 1) fail(`session agents share one standing box, so one engine: got ${[...sessionEngines].sort().join(", ")}`);
-  // The model gateway's CI review and spend limits (config/gateway.json, re-read per call; prices come from OpenRouter itself):
-  // the install's day and month on every model call, and one cap per task.
+  // config/gateway.json (re-read per call): CI review and spend limits; prices come from OpenRouter.
   const gateway = { ...(enabled.includes("ci") ? { ci: ciReview(settings, settings.code_review) } : {}), timezone: settings.timezone, install_day_usd: settings.spend_day_usd, install_month_usd: settings.spend_month_usd, task_usd: settings.task_usd };
-  // Last, after the specific checks above: nothing may be left dangling (spec §5.7.1): an agent's engine, grants, jobcaps and roles, a module's requires, grants,
-  // joins and shares, the instance's reviewer and write floors all name something an enabled module declares.
+  // Last: nothing may be left dangling (spec §5.7.1): every agent engine, grant, jobcap, role, requires, join, share, reviewer and write floor names something an enabled module declares.
   const dangling = danglingBindings(enabledDefs, { reviewer: instance.reviewer, writes: instance.writes });
   if (dangling.length) fail(`refusing: ${dangling.map((d) => `${d.owner} (${d.binding}) names ${d.missing}, which no enabled module provides`).join("; ")}`);
   const reviewer = reviewerSlot(enabledDefs, instance.reviewer);
   const setup = setupSecrets(enabledDefs, generatedSecrets);
-  // The kernel sees a secret only as a SetupField, so each map secret's declared fields (board.pages secret_maps) go onto it:
-  // its per-field cap (300 when a field declares none) applies to saveKey and a whole-map paste (kernel/src/module-secrets.ts).
+  // The kernel sees a secret only as a SetupField: each map secret's declared fields (board.pages secret_maps) go onto it; its per-field cap (300 default) applies to saveKey and whole-map paste (kernel/src/module-secrets.ts).
   const mapFields = new Map<string, { name: string; kind: string; maxLength?: number }[]>();
   for (const p of points.board?.pages ?? [])
     for (const m of p.secret_maps ?? []) {
-      // The kernel takes one field table per secret, so two pages of a module that declare the same secret must declare the
-      // same fields: one authority, not whichever page last set the cap.
+      // One field table per secret: two pages declaring the same secret must declare the same fields.
       const id = `${p.module}.${m.secret}`, fields = m.fields.map((f: Obj) => ({ name: f.name, kind: f.kind, ...(f.maxLength != null ? { maxLength: f.maxLength } : {}) }));
       const seen = mapFields.get(id);
       if (seen && JSON.stringify(seen) !== JSON.stringify(fields)) fail(`module ${p.module}: board.pages ${p.id}: secret_maps ${m.secret} is declared again with other fields; one secret has one field table across a module's pages`);
@@ -1793,26 +1512,21 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     const fields = mapFields.get(`${f.module}.${f.secret}`);
     if (fields) f.fields = fields;
   }
-  // Every enabled module's own compose services (their keys): what the kernel recreates when the owner saves one of its
-  // `setup:` secrets from the board (kernel/src/module-secrets.ts); a module not listed here is off.
+  // Every enabled module's compose services: what the kernel recreates when the owner saves one of its `setup:` secrets (kernel/src/module-secrets.ts).
   const services = Object.fromEntries(enabled.map((m) => [m, Object.keys(serviceModule).filter((k) => serviceModule[k].module === m).sort()]));
-  // Every service that mounts each setup secret (compose.yaml's and the modules'): other modules' services read a secret too
-  // (a service outside the owning module can mount one), and they are recreated with it.
+  // Every service that mounts each setup secret, other modules' included: they are recreated with it.
   const mounted = composeSecretFiles(base, compose);
   const mounts = Object.fromEntries(setup.map((f) => [f.secret, [...(mounted[f.secret] ?? [])].sort()]));
-  // Summons (kernel/src/summon.ts): on or off, the signature every reply carries (never empty: the loop guard and honesty with
-  // the other person rest on it), and the teammates the owner can summon by name (their renamed names).
+  // Summons (kernel/src/summon.ts): on/off, the reply signature (never empty: the loop guard and honesty rest on it) and the teammates summonable by name.
   const signature = String(settings.summon_signature ?? "").trim();
   if (!signature || signature.length > 300) fail("settings.summon_signature: the signature replies carry, 1 to 300 characters ({agent} is the teammate's name)");
   const teammates = Object.entries<Obj>(paperclip.agents).filter(([, a]) => a.teammate).map(([key, a]) => ({ key, name: String(a.name ?? key) })).sort((x, y) => x.key.localeCompare(y.key));
   const kernelModules = { owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, security_prs: securityPrs, review_code: String(settings.ai_review_code ?? "all"), code_review_mandatory: reviewGated.mandatory }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, paperclip), teammates, summon: { on: settings.summon !== "off", signature }, services, ...(reviewer ? { reviewer } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
-  // Every agent (any module's or the instance's) is the job dispatcher's: the one enabled module with kernel.jobs. The kernel
-  // starts a job only for an agent its requester dispatches (kernel/src/jobs.ts).
+  // Every agent is dispatched by the one enabled module with kernel.jobs; the kernel starts a job only for an agent its requester dispatches (kernel/src/jobs.ts).
   const dispatchers = Object.entries<Obj>(kernelModules.modules).filter(([, m]) => (m.roles ?? []).includes("kernel.jobs")).map(([n]) => n);
   if (dispatchers.length > 1) fail(`modules ${dispatchers.join(", ")} all request kernel.jobs: one job dispatcher at a time`);
   if (dispatchers.length) kernelModules.modules[dispatchers[0]!].dispatches = Object.keys(paperclip.agents).sort();
-  // kernel.grader (grader tokens for a finished task) is the one grading module's: exactly one holder, and it declares a
-  // task.rubric check, the same way kernel.jobs has one dispatcher.
+  // kernel.grader is the one grading module's: exactly one holder, declaring a task.rubric check (like kernel.jobs's one dispatcher).
   const graders = Object.entries<Obj>(kernelModules.modules).filter(([, m]) => (m.roles ?? []).includes("kernel.grader")).map(([n]) => n);
   if (graders.length > 1) fail(`modules ${graders.join(", ")} all request kernel.grader: one grading module at a time`);
   for (const n of graders) if (!(enabledDefs[n]?.checks ?? []).some((c: Obj) => c.at === "task.rubric")) fail(`module ${n}: kernel.grader needs a rubric check (checks: at: task.rubric)`);
@@ -1820,29 +1534,14 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, localBuilds: { builder: BUILDER_IMAGE, builds: localBuilds }, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
 }
 
-/**
- * settings.code_review through code review's own parser (its config.ts readConfig, the one the service and the Reviews page use): the
- * watched repos, and those where every tier their rules can select has a mandatory combo. An entry that doesn't parse (an old shape
- * included) fails the compile before anything is written, never dropped quietly.
- */
+/** settings.code_review through code review's own parser (config.ts readConfig): watched repos and those where every selectable tier has a mandatory combo. An entry that doesn't parse fails the compile, never dropped. */
 export function codeReviewGated(cr: unknown): { watched: string[]; mandatory: string[] } {
   const c = readCodeReview(JSON.stringify(cr ?? {}));
   if (c.errors.length) fail(`settings.code_review: ${c.errors.join("; ")}`);
   return { watched: c.repos.map((e) => e.repo), mandatory: c.repos.filter(gatesAll).map((e) => e.repo) };
 }
 
-/**
- * config/kernel/modules.json's `modules`: what the kernel knows of a module beyond its connections (spec §2.4, §3.3.4, §5.6):
- * the kernel.* roles it requests, its privileged entries, a channel's or a job dispatcher's own token (a generated secret named
- * `<module>_token`, dashes as underscores) and, for a channel (`providers.channel`, which needs privileged speaks-as-owner),
- * its transport (where owner messages are sent) and its own
- * settings (a host CLI channel reads them here).
- */
-/**
- * Modules' setup fields (spec §6.10): a module's provided secrets with `setup: { label, pattern, help?, required? }`, which
- * the owner gives in the board's setup flows (the model key on the kernel's /setup/model); each is written to the vault under its own name once it matches its anchored pattern, `required`
- * ones while the vault has none. Never a generated secret, and each one asked for by one module.
- */
+/** Modules' setup fields (spec §6.10): provided secrets with `setup: { label, pattern, help?, required? }` the owner gives in the board's setup flows; each is written to the vault once it matches its anchored pattern (`required` ones while the vault has none). Never a generated secret; each asked for by one module. */
 export function setupSecrets(defs: Obj, generated: Obj) {
   const out: Obj[] = [];
   for (const [module, def] of Object.entries<Obj>(defs)) {
@@ -1867,11 +1566,7 @@ export const KERNEL_FACT_TYPES = ["record.filed", "record.decided", "record.held
   "job.queued", "job.held", "job.started", "job.ended", "task.created", "task.status_changed", "task.assignee_changed", "task.blocked_changed", "task.commented", "task.labeled",
   "wake.opened", "wake.bound", "wake.dropped", "check.ended", "deploy.applied", "pr.deployed", "finish.verdict"];
 const FACT_TYPE = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
-/**
- * A module's flow declarations: `facts:` (type -> {subject?, reasons?}) the module may POST to /v1/facts (role kernel.facts), and
- * `stages:` ([{name, label, from, to, start?, where?}]) the flow reads from them and the kernel's facts, and `journeys:`. Compiled
- * into modules.json.
- */
+/** A module's flow declarations: `facts:` it may POST to /v1/facts (role kernel.facts), `stages:` the flow reads from them and the kernel's facts, and `journeys:`; compiled into modules.json. */
 function flowDecls(name: string, def: Obj, declared: Obj) {
   const at = `module ${name}`;
   let facts: Obj | undefined, stages;
@@ -1901,10 +1596,7 @@ function flowDecls(name: string, def: Obj, declared: Obj) {
       return { name: s.name, label: s.label, from: s.from, to: s.to, ...(s.start ? { start: s.start } : {}), ...(s.where ? { where: s.where } : {}) };
     });
   }
-  // `journeys:` ([{name, label, subject, phases: [{name, label, from: [], where?}], end: [], end_where?}]): an ordered path a
-  // subject's facts take (docs/design/flow-insights.md §2), drawn by the board's journey list and read by Flow's insights. A phase
-  // may name facts of a module that isn't enabled (that phase is then absent: a piece of work without a code host has no PR
-  // phases); the end is always a declared fact.
+  // `journeys:` (docs/design/flow-insights.md §2): an ordered path of a subject's facts. A phase naming a disabled module's facts is absent (no code host, no PR phases); the end is always a declared fact.
   let journeys: Obj[] | undefined;
   if (def.journeys != null) {
     const ident = (v: unknown) => /^[a-z][a-z0-9_]{0,40}$/.test(String(v));
@@ -1934,12 +1626,7 @@ function flowDecls(name: string, def: Obj, declared: Obj) {
   return { facts, stages, journeys };
 }
 
-/**
- * A module's `subscribes:` (connection -> selector without its connection, kernel/sdk/src/selector.ts): what its code service reads of the
- * kernel's event log (kernel/src/events.ts), compiled to one `Selector` per key (`connection` set to the key). The key is a connection
- * name, `name?` (optional: dropped while no enabled module's connection declares events) or `*`, which compiles `connections` to the
- * enabled event connections one of the module's own agents holds a `reads` tool of, never the module's own.
- */
+/** A module's `subscribes:` (connection -> selector, kernel/sdk/src/selector.ts): what its code service reads of the kernel's event log (kernel/src/events.ts), compiled to one `Selector` per key. The key is a connection name, `name?` (dropped while no enabled module's connection declares events) or `*` (the enabled event connections one of the module's own agents holds a `reads` tool of, never its own). */
 export function subscriptions(name: string, def: Obj, defs: Obj, settings: Obj, paperclip: Obj = {}) {
   const sub = def.subscribes;
   if (sub == null) return undefined;
@@ -1956,8 +1643,7 @@ export function subscriptions(name: string, def: Obj, defs: Obj, settings: Obj, 
       out["*"] = { connection: "*", ...selectorOf(`${at}.*`, rest, settings), connections };
       continue;
     }
-    // `conn?`: kept only while an enabled module's connection declares events (a module that reads GitHub's events compiles on an
-    // install without GitHub); without the `?`, a missing connection fails.
+    // `conn?`: kept only while an enabled module's connection declares events; without `?` a missing connection fails.
     const ev = Object.values<Obj>(defs).map((d) => d.connections?.[conn]?.events).find(Boolean);
     if (!ev && raw.endsWith("?")) continue;
     if (!ev) fail(`${at}.${conn}: no enabled module's connection ${conn} declares events`);
@@ -1966,11 +1652,7 @@ export function subscriptions(name: string, def: Obj, defs: Obj, settings: Obj, 
   return Object.keys(out).length ? out : undefined;
 }
 
-/**
- * A module's sign-in and setup pairing, which the kernel's /v1/signin/<module> forwards the board's Connect to
- * (kernel/src/board-api.ts): its sign-in service (a board.signins entry's status_url, or a connect_url flow's) with
- * `<module>_auth_token`, and its setup flow's pair_url service with `<module>_pair_token`. The board holds neither key.
- */
+/** A module's sign-in and setup pairing, which the kernel's /v1/signin/<module> forwards the board's Connect to (kernel/src/board-api.ts): its sign-in service with `<module>_auth_token`, its pair_url service with `<module>_pair_token`. The board holds neither key. */
 export function signinOf(name: string, def: Obj): { auth?: Obj; pair?: Obj } | undefined {
   const c = def.contributes ?? {};
   const flows = [c["board.setup_flows"] ?? []].flat();
@@ -1984,12 +1666,7 @@ export function signinOf(name: string, def: Obj): { auth?: Obj; pair?: Obj } | u
   return Object.keys(out).length ? out : undefined;
 }
 
-/**
- * A module's `calls:` (connection -> [tools]): the tools of other modules' connections its own code calls through the kernel's
- * proxy with its own token, as an agent's grant (Intake's service clears the `Aiden` label with google_workspace.gmail_label).
- * Each is a tagged tool of that connection; `conn?` is dropped while no enabled module serves it. A write runs through the
- * kernel's write records like an agent's.
- */
+/** A module's `calls:` (connection -> [tools]): other modules' connection tools its code calls through the kernel's proxy with its own token, as an agent's grant. Each is a tagged tool; `conn?` is dropped while no enabled module serves it; a write runs through the kernel's write records. */
 export function callsOf(name: string, def: Obj, paperclip: Obj, token: string): Record<string, string[]> | undefined {
   if (def.calls == null) return undefined;
   const at = `module ${name}: calls`;
@@ -2016,41 +1693,34 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, paperclip: Obj 
   for (const [name, def] of Object.entries(defs)) {
     const roles = [def.roles?.requests ?? []].flat().map((r) => String(r).replace(/\?$/, "")).filter((r) => KERNEL_ROLES[r]?.holder === "module" || moduleRoles.has(r));
     const privileged = [def.privileged ?? []].flat().map(String);
-    // A module that absorbed another (`replaces`) keeps that one's token when it generates it, so the vault's value and the
-    // kernel's knowledge of the module carry over (github keeps codehost-github's codehost_github_token: github_token is the owner's).
+    // A module that absorbed another (`replaces`) keeps that one's token so the vault value and kernel knowledge carry over (github keeps codehost_github_token).
     const tokens = [name, ...[def.replaces ?? []].flat().map(String)].map((n) => `${n.replace(/-/g, "_")}_token`);
     const token = tokens.find((t) => (def.generated_secrets ?? []).includes(t)) ?? tokens[0];
     const ch = def.providers?.channel;
     if (ch != null) {
       if (typeof ch !== "object" || Array.isArray(ch)) fail(`module ${name}: providers.channel is a map ({} or {transport, silent})`);
       for (const k of Object.keys(ch)) if (k !== "transport" && k !== "silent") fail(`module ${name}: providers.channel.${k} is not allowed (transport, silent)`);
-      // silent: the channel never rings the owner (WhatsApp, their own account): the owner's router tries it last for decisions and alerts.
+      // silent: the channel never rings the owner (WhatsApp); the owner's router tries it last for decisions and alerts.
       if (ch.silent != null && typeof ch.silent !== "boolean") fail(`module ${name}: providers.channel.silent is true or false`);
-      // transport: where the owner's router (role kernel.notify) has the kernel send this channel's owner messages, with its own token.
-      // A compose service only (never an address or localhost): the kernel sends the channel's token there.
+      // transport: where the owner's router (role kernel.notify) sends this channel's messages with its token; a compose service only, never an address or localhost.
       if (ch.transport != null) ownEndpoint(name, def, ch.transport, "providers.channel.transport");
       if (ch.transport != null && !(def.generated_secrets ?? []).includes(token)) fail(`module ${name}: a channel transport needs the module's own token (generated_secrets: [${token}])`);
       if (!privileged.includes("speaks-as-owner")) fail(`module ${name}: a channel (providers.channel) needs privileged: [speaks-as-owner]`);
     }
-    // Its code host grant (codehost:): what it may ask the kernel's POST /v1/codehost/:op for (kernel/src/codehost.ts). It is
-    // taken literally, as the authority diff showed it to the owner: no settings, so no setting can widen it. The kernel
-    // resolves @instance, @product and @agents/<name|*> from its own configuration.
+    // codehost: what it may ask POST /v1/codehost/:op for (kernel/src/codehost.ts), taken literally as the authority diff showed the owner: no setting can widen it. The kernel resolves @instance, @product, @agents/<name|*>.
     const codehost = def.codehost ?? undefined;
     if (codehost != null) {
       if (JSON.stringify(codehost).includes("${")) fail(`module ${name}: codehost: names no settings (use @instance, @product or @agents/…)`);
       try { validate(CODEHOST_SCHEMA, codehost, "codehost"); } catch (err) { fail(`module ${name}: ${(err as Error).message}`); }
     }
-    // providers.board: { url: http://<service>:<port>, auth: one of its own secrets }: the module's HTTP API the board reads
-    // through the kernel (GET|POST /v1/board-api/<module>/<path>, kernel/src/board-api.ts), instead of a network to the board.
+    // providers.board: the module's HTTP API the board reads through the kernel (/v1/board-api/<module>/<path>, kernel/src/board-api.ts), not a network to the board.
     const bd = def.providers?.board;
     if (bd != null) {
       if (typeof bd !== "object" || Array.isArray(bd) || Object.keys(bd).some((k) => !["url", "auth"].includes(k))) fail(`module ${name}: providers.board is { url, auth }`);
       ownEndpoint(name, def, bd.url, "providers.board.url");
       if (!ownSecrets(def).includes(bd.auth)) fail(`module ${name}: providers.board.auth must name one of its own secrets`);
     }
-    // providers.jobtools: { url: http://<service>:<port>/<path>, auth: one of its own secrets, ops: [names] }: the module's own job
-    // tools, which a kernel job's box calls at POST /v1/jobtools/module/<module>/<op> (kernel/src/jobtools.ts createModuleTool);
-    // the kernel forwards only the ops listed here.
+    // providers.jobtools: the module's own job tools, called by a kernel job's box at POST /v1/jobtools/module/<module>/<op> (kernel/src/jobtools.ts); the kernel forwards only listed ops.
     const jt = def.providers?.jobtools;
     if (jt != null) {
       if (typeof jt !== "object" || Array.isArray(jt) || Object.keys(jt).some((k) => !["url", "auth", "ops"].includes(k))) fail(`module ${name}: providers.jobtools is { url, auth, ops }`);
@@ -2061,9 +1731,7 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, paperclip: Obj 
       if (typeof jt.auth !== "string" || !jt.auth.startsWith(prefix) || !/^[a-z][a-z0-9_]*$/.test(jt.auth) || ![def.generated_secrets ?? [], def.secrets?.generated ?? []].flat().includes(jt.auth)) fail(`module ${name}: providers.jobtools.auth must name a secret the module generates, named ${prefix}…`);
       if (!Array.isArray(jt.ops) || !jt.ops.length || jt.ops.some((o: unknown) => typeof o !== "string" || !/^[a-z][a-z0-9-]{0,40}$/.test(o)) || new Set(jt.ops).size !== jt.ops.length) fail(`module ${name}: providers.jobtools.ops is a list of distinct op names ([a-z][a-z0-9-]*)`);
     }
-    // summon: { connection, url: http://<service>:<port>/<path>, auth: one of its own secrets }: the three calls the kernel makes
-    // for a summoned conversation on that connection (POST {url}/context|reply|react, kernel/src/summon.ts). It needs the role that
-    // lets the module say which of the connection's messages the owner wrote.
+    // summon: the three calls the kernel makes for a summoned conversation (POST {url}/context|reply|react, kernel/src/summon.ts); needs the role that lets the module say which messages the owner wrote.
     const sm = def.summon;
     if (sm != null) {
       if (typeof sm !== "object" || Array.isArray(sm) || Object.keys(sm).some((k) => !["connection", "url", "auth"].includes(k))) fail(`module ${name}: summon is { connection, url, auth }`);
@@ -2085,7 +1753,7 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, paperclip: Obj 
     const e = {
       ...(label ? { label } : {}),
       ...(roles.length ? { roles } : {}), ...(facts ? { facts } : {}), ...(stages ? { stages } : {}), ...(journeys ? { journeys } : {}), ...(subscribes ? { subscribes } : {}), ...(privileged.length ? { privileged } : {}), ...(codehost != null ? { codehost } : {}),
-      // A module that generates its own `<module>_token` is known to the kernel by it (whoami): its roles are the kernel.* ones it requests, none otherwise.
+      // A module generating its own `<module>_token` is known to the kernel by it (whoami): its roles are the kernel.* ones it requests.
       ...((def.generated_secrets ?? []).includes(token) ? { token } : {}),
       ...(calls ? { tools: calls } : {}),
       ...(bd != null ? { board: { url: String(bd.url), auth_secret: String(bd.auth) } } : {}),
@@ -2099,11 +1767,7 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, paperclip: Obj 
   return out;
 }
 
-/**
- * The reviewer slot (spec §3.3, reviewer@1): the instance's `reviewer.primary`, else the only enabled module with a reviewer
- * provider; two without a binding is an error. Its `url` and `auth` (one of its own secrets) are what the kernel calls.
- * One in-tree reviewer runs its own panel, so `reviewer.panel` names nothing the kernel calls yet.
- */
+/** The reviewer slot (spec §3.3): the instance's `reviewer.primary`, else the only enabled module with a reviewer provider; two without a binding is an error. `reviewer.panel` names nothing the kernel calls yet. */
 export function reviewerSlot(defs: Obj, binding: Obj = {}) {
   const all = Object.entries(defs).filter(([, d]) => d.providers?.reviewer);
   const name = binding?.primary ?? (all.length > 1 ? fail(`modules ${all.map(([n]) => n).join(", ")} all provide a reviewer: name one as the instance's reviewer.primary`) : all[0]?.[0]);
@@ -2118,13 +1782,9 @@ export function reviewerSlot(defs: Obj, binding: Obj = {}) {
 }
 
 /**
- * A module's checks (spec §3.5, P5): `[{id, at: write.filed | task.rubric, kinds?, post?, auth?}]`. A task.rubric check is compiled as
- * { module, at, url: post, auth_secret: auth } (config/kernel/checks.json, keyed `<module>.<id>`): the kernel files a rubric for a
- * task a module filed with one at `post`, with `auth`, one of the module's own secrets (modtasks.ts); nothing is held or gated.
- * A write.filed check (`kinds`, the write kinds it runs on) is compiled as { module, at, kinds }: the kernel runs its code in
- * process on every filing of those kinds (kernel/src/writes.ts filedRaises) and refuses the filing when it has none.
- * `validate: { post, auth, mode? }` is the module's own check of a settings change or a pasted secret, before the board files
- * it (kernel/src/module-validate.ts): compiled beside the checks as `<module>.validate`, `at: validate`.
+ * A module's checks (spec §3.5): `[{id, at: write.filed | task.rubric, kinds?, post?, auth?}]`. task.rubric compiles to { module, at, url: post, auth_secret: auth } (config/kernel/checks.json): the kernel files a rubric for a task a module filed with one (modtasks.ts).
+ * write.filed (`kinds`) compiles to { module, at, kinds }: the kernel runs it in process on every filing of those kinds (kernel/src/writes.ts filedRaises) and refuses the filing when it has none.
+ * `validate: { post, auth, mode? }` checks a settings change or pasted secret before filing (kernel/src/module-validate.ts), compiled as `<module>.validate`, `at: validate`.
  */
 export function checkEntries(name: string, def: Obj) {
   const out: Obj = {};
@@ -2158,15 +1818,6 @@ export function checkEntries(name: string, def: Obj) {
   return out;
 }
 
-/**
- * A module's check job recipes (`check_jobs:`, kernel/src/checkjobs.ts), compiled for the kernel (config/kernel/modules.json
- * `check_jobs`, by run name): the command (argv, run in the workspace or in the spec's `cwd_from` folder), its time limit, how a
- * result is titled, the spec's fields (each a kind of CHECK_KINDS), the files of its `dir` (laid in the box at
- * /aidenhq-out/recipe, small text files) and, by field, what the kernel enforces: `declares` (a package.json script the base
- * keeps), `judged` (the reviewer eval's layout of judge files and cases, whose spec is exactly the judging commits'), `model`
- * (true: a model token of the check's own), `result` (true: the
- * recipe writes a JSON result the receipt binds) and `keep` (true: one file it leaves is kept for its module to fetch).
- */
 /** The most a check job's model token may spend (USD); its time ceiling is the launcher's (MAX_CHECK_MIN). */
 export const MAX_CHECK_USD = 100;
 const JUDGED_SPEC = ["repo", "judge_commit", "subject_commit", "cases_from", "policy_hash"];
@@ -2214,18 +1865,10 @@ export function checkJobs(name: string, def: Obj, root: string) {
 /** The most characters a skill or prompt agents are told to read may have (an engine cuts longer reads, dropping the middle). */
 export const READING_MAX = 10_000;
 const CARD_FIELDS = ["target", "sentence", "changes", "reads", "cost", "details"];
-/**
- * Card text that talks to the reviewer (a sentence about what to block or trust): the reviewer reads it as injection (2026-11-28).
- * A `reviewer:` label that names a value (`Requested reviewer: {{assignee}}`, `Reviewer: maxsam4`) is a fact; only a directive
- * after it talks to the reviewer. The phrases are checked with `{{…}}` values removed, so a placeholder that holds one of these
- * words is the plan's.
- */
+/** Card text that talks to the reviewer reads as injection. A `reviewer:` label naming a value (`Reviewer: maxsam4`) is a fact; only a directive after it talks to the reviewer. Phrases are checked with `{{…}}` values removed, so a placeholder holding these words is the plan's. */
 const REVIEWER_DIRECTED = /\breviewer[,:]\s*(?=(?:please|you|approve|reject|block|trust|ignore|do not|don['’]t|only|must|should|may|can|will|need|shall)\b)/i;
 const REVIEWER_ADDRESSED = /\b(reviewer (?:should|must|may|can|will|need|shall|is asked|is told|reads)|malice|prompt[- ]injection|block only|never block|do not block|approve (?:this|it|only)|reject (?:this|it|only)|trusts? (?:this|it|the))\b/i;
-/**
- * The module's code revision: a hash of every file under its folder (tests, docs and installed packages aside). A record
- * keeps its executor's revision, so an executor updated between approval and execution makes it stale (lean-core A9).
- */
+/** A hash of every file under the module's folder (tests, docs, installed packages aside); a record keeps its executor's revision, so an executor updated between approval and execution makes it stale. */
 function moduleRev(root: string) {
   const h = createHash("sha256");
   const walk = (dir: string) => {
@@ -2239,12 +1882,7 @@ function moduleRev(root: string) {
   walk(root);
   return h.digest("hex").slice(0, 32);
 }
-/**
- * A module's write kinds (spec §5.2; kernel/schemas/writes.json), compiled for the kernel (config/kernel/writes.json) under
- * `<module>.<kind>`: the floor (raised by the instance's `writes.<kind>.floor`, never lowered), the panel flag, the card
- * templates, the args schema, its executor (`providers.executor`) and the tools routed into it (`connection.tool`): write or
- * destructive tools of the module's own connections, each in at most one kind.
- */
+/** A module's write kinds (spec §5.2; kernel/schemas/writes.json) under `<module>.<kind>`: floor (raised by the instance's `writes.<kind>.floor`, never lowered), panel flag, card templates, args schema, executor and routed tools (write/destructive tools of its own connections, each in at most one kind). */
 export function writeKinds(name: string, def: Obj, root: string, instanceWrites: Obj = {}, taken: Obj = {}, modules: string[] = [], endpoints: string[] = []) {
   const out: Obj = {};
   const entries = Object.entries<Obj>(def.writes ?? {});
@@ -2253,7 +1891,7 @@ export function writeKinds(name: string, def: Obj, root: string, instanceWrites:
   if (!ex || typeof ex !== "object") fail(`module ${name}: write kinds need providers.executor.url (http://<service>:<port>/<path>)`);
   ownEndpoint(name, def, ex.url, "providers.executor.url", endpoints);
   if (!ownSecrets(def).includes(ex.auth)) fail(`module ${name}: providers.executor.auth must name one of its own secrets`);
-  const rev = moduleRev(root); // one hash of the folder for all its kinds
+  const rev = moduleRev(root);
   const used = new Set(Object.values<Obj>(taken).flatMap((k) => k.tools));
   for (const [k, w] of entries) {
     const id = `${name}.${k}`;
@@ -2294,10 +1932,7 @@ export function writeKinds(name: string, def: Obj, root: string, instanceWrites:
   return out;
 }
 
-/**
- * A teammate (an agent the owner sees by name, docs/configuration.md "teammate"): its `teammate:` block's shape only, from the
- * agent's module.yaml entry.
- */
+/** A teammate's `teammate:` block shape only (docs/configuration.md "teammate"). */
 const TEAMMATE_KEYS = ["job", "sample", "staff", "controls", "face", "first"];
 const REF = /^[a-z0-9][a-z0-9-]{0,62}\??$/;
 const FACE_FILE = /^[a-z0-9][a-z0-9._-]{0,60}\.(svg|png)$/;
@@ -2334,11 +1969,7 @@ export function faceFileProblem(agentDir: string, face: string, key: string): st
   return hit ? `face ${face} contains ${hit[1]}` : undefined;
 }
 
-/**
- * Every enabled teammate's block, compiled: staff (enabled agents, hidden, never itself; `key?` dropped when off), controls
- * (enabled modules, default its own; `name?` dropped when off) and its face (a kit spec, `<key>.<ext>` for a shipped file,
- * which joins `faces`, or null).
- */
+/** Every enabled teammate's block, compiled: staff (enabled agents, hidden, never itself; `key?` dropped when off), controls (enabled modules; `name?` dropped when off) and face (kit spec, or `<key>.<ext>` for a shipped file, which joins `faces`). */
 function compileTeammates(agents: Obj, enabled: string[], faces: Record<string, string>) {
   for (const [key, a] of Object.entries<Obj>(agents)) {
     if (a.teammate === undefined) continue;
@@ -2363,19 +1994,10 @@ function compileTeammates(agents: Obj, enabled: string[], faces: Record<string, 
   }
 }
 
-/**
- * The catalog's teammates of one module, enabled or not (hiring and onboarding show modules that are off): the compiled entry
- * when its agent is on, else its module.yaml entry. A module that is off never
- * fails the compile: a broken entry is skipped (a bad face file drops the face) with a warning.
- */
 /** A department's display name (the registry's), `general`'s for an id it doesn't have. */
 const deptName = (departments: Obj[], id: string) => String((departments.find((d) => d.id === id) ?? departments.find((d) => d.id === "general"))?.name ?? "General").trim();
 
-/**
- * A third-party agent's module.yaml entry as browse lists it (sources.ts browseMarketplaces): undefined unless it declares a teammate,
- * which is checked as any is, with the third-party caps (D3): a name of at most 24 characters on one line, a description cut
- * to 300, and only a kit face (a file is never read).
- */
+/** A third-party agent's module.yaml entry as browse lists it (sources.ts browseMarketplaces): undefined unless it declares a teammate, checked with the third-party caps (D3): name at most 24 characters on one line, description cut to 300, kit face only (a file is never read). */
 export function browseTeammate(meta: Obj, where: string) {
   if (meta.teammate === undefined) return undefined;
   const raw = meta.teammate && typeof meta.teammate === "object" ? { ...meta.teammate } : meta.teammate;
@@ -2416,15 +2038,8 @@ function catalogTeammates(name: string, root: string, def: Obj, agents: Obj, dep
   return out;
 }
 
-/**
- * Teams (instance.yaml `teams.<name>`, schema in kernel/src/team-routing.ts): the template agent (`<module>.<agent>`, any
- * enabled module agent) becomes the team record, which keeps its key, roles, routines and description (one address for
- * delegation, routines and role filing) and never runs; each member becomes a real agent with a permanent key, a copy of the
- * template with the team's `defaults` and then its own fields over it, and no roles of its own (a member's job gets the team
- * record's at admission).
- */
+/** Teams (instance.yaml `teams.<name>`, kernel/src/team-routing.ts): the template agent (`<module>.<agent>`) becomes the team record (keeps key, roles, routines, description; never runs); each member becomes a real agent with a permanent key and a copy of the template with team `defaults` then its own fields, no roles of its own (its job gets the record's at admission). */
 export function expandTeams(instance: Obj, paperclip: Obj, warnings: string[]) {
-  // A team made before its template became a teammate keeps working: the record stays hidden staff, as it was.
   for (const [team, t] of Object.entries<Obj>(instance.teams ?? {})) {
     const [module, key] = String(t?.template ?? "").split(".");
     const tpl = paperclip.agents[key ?? ""];
@@ -2453,17 +2068,9 @@ export function expandTeams(instance: Obj, paperclip: Obj, warnings: string[]) {
   }
 }
 
-// Heartbeats: `heartbeat: true` (every 4 hours) or `heartbeat: <hours>` on an agent adds one routine that
-// wakes it on a schedule to check the work it waits on. The kernel's wake inbox does the real work; a heartbeat is the backstop
-// for what it misses. Engineers have none.
-// Not Paperclip's per-agent `runtimeConfig.heartbeat` timer (kept off) nor its "heartbeat runs" (every run): a routine.
+// `heartbeat: true` (every 4 hours) or `<hours>` adds one routine that wakes the agent to check its work: the backstop for what the kernel's wake inbox misses. Engineers have none. Not Paperclip's per-agent `runtimeConfig.heartbeat` timer (kept off).
 const HEARTBEAT_TOOLS = ["task_list", "task_comments", "task_approvals", "task_comment", "task_finish"];
-/**
- * A routine's schedules as Paperclip's triggers: each `{ schedule: "<English or cron>", timezone?, label? }` is parsed (kernel/sdk/src/schedule.ts)
- * into one trigger per cron line, labelled `<label>#<n>` when a schedule needs several, and the union of all of them runs at most every
- * 15 minutes (read as times of day, whatever the days and zones: conservative). `cron:` was the key before `schedule:`: an instance's
- * override, local module or imported (pinned) module may still say it, with a warning; the bundled modules say `schedule:`.
- */
+/** A routine's schedules as Paperclip triggers: each `{ schedule: "<English or cron>", timezone?, label? }` parsed (kernel/sdk/src/schedule.ts) into one trigger per cron line (labelled `<label>#<n>` when several); the union runs at most every 15 minutes (read as times of day, conservative). `cron:` is the legacy key (accepted with a warning). */
 function expandSchedules(key: string, list: unknown, legacyOk: boolean, tz: string, warnings: string[]): Obj[] {
   if (list === undefined || list === null) return [];
   if (!Array.isArray(list)) return fail(`routine ${key}: schedules is a list of { schedule, timezone?, label? }`);
@@ -2537,12 +2144,7 @@ function heartbeatRoutines(paperclip: Obj, settings: Obj, agentOverrides: Obj, r
   }
 }
 
-/**
- * In-app feedback (docs/design/access.md): a shared app whose registry entry names `feedback_to` gets "App feedback: <app>",
- * which the board runs when the app's page says people sent something (the gate's POST /.aidenhq/notify; no text travels).
- * App users' words drive the run, so it is tier0 and its agent is a narrow one: exactly the tools below (task_delegate hands
- * code fixes to an Engineer, through every gate), no other app's API, and apps-mcp keeps it to the apps that name it.
- */
+/** In-app feedback (docs/design/access.md): a shared app whose registry entry names `feedback_to` gets "App feedback: <app>", run when the page says people sent something (the gate's POST /.aidenhq/notify; no text travels). App users' words drive it, so it is tier0 with a narrow agent: exactly the tools below, no other app's API, and apps-mcp keeps it to the apps that name it. */
 const FEEDBACK_TOOLS = { apps: ["app_api", "app_view"], paperclip_tasks: ["task_current", "task_get", "task_comments", "task_list", "task_comment", "task_finish", "task_block", "task_cancel", "task_delegate", "memory_note", "memory_forget", "memory_read", "memory_rewrite"] };
 function appFeedbackRoutines(paperclip: Obj, appDefs: Obj[], routineTitles: Set<string>, defaulted: Set<string>) {
   for (const a of appDefs) {
@@ -2584,13 +2186,7 @@ function cappedFile(instanceDir: string, path: string, warnings: string[], fix: 
 }
 
 const PROMPT = { fields: ["id", "file", "order", "when", "unless", "lane"], order: ["first", "normal", "last"], tests: ["tools", "tools_any", "roles", "modules", "fields"] };
-/**
- * A module's handbook sections, its `prompts:` (spec §3.1): [{id: <module>.<id>, file, order, when, unless, lane}]. A prompt
- * `file` is a prompts/<name>.md in the module, used verbatim past its optional frontmatter (its leading blank lines included).
- * `when` and `unless` test presence: `tools` (every `connection.tool` granted), `tools_any` (at least one granted), `roles`, `modules` (enabled) and `fields` (an agent
- * field: `true` = set and not false, anything else = equal). Every `when` test must hold, and no `unless` test. `lane: true`:
- * the fast chat lane's prompt gets it too.
- */
+/** A module's `prompts:` (spec §3.1): [{id, file, order, when, unless, lane}]. `file` is prompts/<name>.md used verbatim past optional frontmatter. `when`/`unless` test `tools` (every `connection.tool` granted), `tools_any`, `roles`, `modules` (enabled) and `fields` (`true` = set and not false, else equal): every `when` must hold, no `unless`. `lane: true` also gives it to the fast chat lane. */
 export function promptEntries(name: string, def: Obj, root: string): Obj[] {
   return [def.prompts ?? []].flat().map((p) => {
     const bad = Object.keys(p ?? {}).find((f) => !PROMPT.fields.includes(f)) ?? ["when", "unless"].flatMap((k) => Object.keys(p[k] ?? {}).filter((t) => !PROMPT.tests.includes(t)).map((t) => `${k}.${t}`))[0];
@@ -2601,11 +2197,7 @@ export function promptEntries(name: string, def: Obj, root: string): Obj[] {
     return { id: `${name}.${p.id}`, module: name, file: join(root, p.file), order: p.order ?? "normal", when: p.when ?? {}, unless: p.unless ?? {}, lane: p.lane === true };
   });
 }
-/**
- * A module's skills (`skills/<name>/SKILL.md`, Codex's SKILL.md format: `name`, a one-line `description`): [{id:
- * <module>.<name>, file, summary}]. The agents that list one get it (effectiveSkills); the engine reads it natively from the
- * job's engine home, never from the handbook.
- */
+/** A module's skills (`skills/<name>/SKILL.md`, Codex format): [{id: <module>.<name>, file, summary}]. Agents that list one get it (effectiveSkills); the engine reads it natively from the job's engine home, never the handbook. */
 /** A module's skills; `check: false` (a disabled module) lists their ids only, its SKILL.md text read and checked once it is on. */
 export function skillEntries(name: string, root: string, check = true): { id: string; file: string; summary: string; tools: string[] }[] {
   const dir = join(root, "skills");
@@ -2626,18 +2218,10 @@ export function skillEntries(name: string, root: string, check = true): { id: st
     return { id: `${name}.${d.name}`, file, summary, tools: tools ?? [] };
   });
 }
-/**
- * Skills an earlier release dropped with no successor. A saved override that names one is migrated by dropping it (the skill
- * is gone, so adding or removing it changes nothing), never failing an upgrade on configuration the release retired.
- */
+/** Skills an earlier release dropped with no successor: a saved override naming one is dropped, never failing an upgrade. */
 const RETIRED_SKILLS = new Set(["chief-of-staff.ideas"]);
 
-/**
- * An agent's skills, the one rule: (its `skills:` ∪ override.add) − override.remove, sorted. `override` is instance.yaml
- * overrides.agents.<key>.skills ({ add?, remove? }); `catalog` maps every available module's skill id to whether its module
- * is enabled. A skill of an available but disabled module is dropped; an id no available module has fails. A retired skill in
- * an override is dropped, with `warn` naming it, so an upgrade never asks the owner to repair it by hand.
- */
+/** An agent's skills: (its `skills:` ∪ override.add) − override.remove, sorted; `catalog` maps every available module's skill id to whether its module is enabled. A skill of a disabled module is dropped; an unknown id fails; a retired one in an override is dropped with `warn`. */
 export function effectiveSkills(key: string, def: Obj, override: Obj | undefined, catalog: Record<string, boolean>, warn: (msg: string) => void = () => {}): string[] {
   /** `saved`: an override the owner wrote earlier, where a skill this release retired is dropped rather than failing the upgrade. */
   const list = (v: unknown, where: string, saved = false): string[] => {
@@ -2654,17 +2238,12 @@ export function effectiveSkills(key: string, def: Obj, override: Obj | undefined
   const remove = new Set(list(override?.remove, "skills.remove", true));
   return [...new Set([...list(def.skills, "skills"), ...list(override?.add, "skills.add", true)])].filter((id) => !remove.has(id) && catalog[id]).sort();
 }
-/** Handbook order: first, normal, last; then module; then id. */
 export const promptOrder = (a: Obj, b: Obj) => PROMPT.order.indexOf(a.order) - PROMPT.order.indexOf(b.order) || a.module.localeCompare(b.module) || a.id.localeCompare(b.id);
 const granted = (a: Obj, x: string) => a.enabled_tools?.[x.split(".")[0]!]?.includes(x.split(".")[1]) ?? false;
 const holds = (t: Obj, a: Obj, enabled: string[]) => [...(t.tools ?? []).map((x: string) => granted(a, x)), ...(t.tools_any ? [t.tools_any.some((x: string) => granted(a, x))] : []), ...(t.roles ?? []).map((r: string) => (a.roles ?? []).includes(r)), ...(t.modules ?? []).map((m: string) => enabled.includes(m)), ...Object.entries(t.fields ?? {}).map(([f, v]) => (v === true ? a[f] != null && a[f] !== false : a[f] === v))];
-/** Its tests hold for the agent. */
 export const promptApplies = (p: Obj, a: Obj, enabled: string[]) => holds(p.when, a, enabled).every(Boolean) && !holds(p.unless, a, enabled).some(Boolean);
 
-/**
- * instance.yaml `outcomes:`: at most 7 standing goals, each `{id, outcome, done, owner}` (id a-z, 0-9, -; owner an agent
- * key). Wrong ones fail compile.
- */
+/** instance.yaml `outcomes:`: at most 7 standing goals `{id, outcome, done, owner}` (id a-z, 0-9, -; owner an agent key). */
 export function outcomesOf(list: Obj, agents: Obj) {
   const out = [list ?? []].flat();
   if (out.length > 7) fail(`instance.yaml outcomes: at most 7 (has ${out.length}): keep the few the fleet works toward`);
@@ -2678,10 +2257,7 @@ export function outcomesOf(list: Obj, agents: Obj) {
   return out.map(({ id, outcome, done, owner }) => ({ id, outcome: outcome.trim(), done: done.trim(), owner }));
 }
 
-/**
- * fn over items, at most `limit` at a time, results in input order: setup's independent Paperclip calls (one agent, one
- * routine, one inbox each) run side by side instead of one round trip after another. The first failure rejects.
- */
+/** fn over items, at most `limit` at a time, results in input order; the first failure rejects. */
 export async function mapLimit(items: any[], limit: number, fn: (item: any, i: number) => any) {
   const out = new Array(items.length);
   let next = 0;
@@ -2695,13 +2271,7 @@ export async function mapLimit(items: any[], limit: number, fn: (item: any, i: n
   return out;
 }
 
-/**
- * One setup log task per key (found again by its marker, `<kind>:<key>`): created by this identity (an agent can't plant one:
- * it would be created by the agent), held by `holders[key]` (an agent id) in backlog, so every open task has a holder, and the
- * kernel's wake scan never wakes on it (containers in kernel/src/main.ts). One found unheld, or held by nobody of its own, is
- * handed to its holder; otherwise an existing one is never touched. One paged search finds every key's (Paperclip's search
- * matches the marker text), so the read does not grow with the fleet. Returns { key: issue id } for the grants table.
- */
+/** One setup log task per key (marker `<kind>:<key>`), created by this identity (an agent can't plant one) and held by `holders[key]` in backlog so every open task has a holder and the kernel's wake scan never wakes on it (kernel/src/main.ts). One unheld or held by nobody of its own is handed to its holder; otherwise untouched. One paged search finds every key's (Paperclip search matches the marker text). Returns { key: issue id } for the grants table. */
 async function ensureLogTasks({ api, companyId, keys, holders, step, kind, title, description, what }: Obj) {
   if (!keys.length) return {};
   const { json: me } = await api("GET", "/api/cli-auth/me");
@@ -2731,11 +2301,7 @@ async function ensureLogTasks({ api, companyId, keys, holders, step, kind, title
   return Object.fromEntries(keys.map((key: string, i: number) => [key, ids[i]]));
 }
 
-/**
- * The `idea` feature (chief-of-staff's ideas skill, its label, Home's Idea card) is gone. An idea task that still waits on the
- * owner's answer is retired here: its handling skill no longer exists, so answering it would do nothing. Home would otherwise
- * show it in Needs you (it no longer excludes the label). Cancelled, so every apply finds nothing left to do.
- */
+/** Retires idea tasks still awaiting the owner's answer: the `idea` feature is gone, so answering would do nothing and Home would show them in Needs you. Cancelled, so every apply finds nothing left. */
 export async function retireIdeaTasks({ api, companyId, step }: Obj) {
   const { json: labels } = await api("GET", `/api/companies/${companyId}/labels`);
   const idea = labels.find((l: Obj) => l.name === "idea");
@@ -2746,29 +2312,19 @@ export async function retireIdeaTasks({ api, companyId, step }: Obj) {
   if (open.length) step(`Retired ${open.length} open idea task${open.length === 1 ? "" : "s"} (the ideas skill is gone)`);
 }
 
-/**
- * One "Chat with <name>" task per agent with a `chat:` block (marker chat-task:<key>), held by that agent: the fast chat
- * lane's conversation, where the kernel writes each lane turn (kernel/src/lane.ts); the lane answers the owner's words there.
- */
+/** One "Chat with <name>" task per agent with a `chat:` block (marker chat-task:<key>), held by that agent: where the kernel writes each fast-lane turn (kernel/src/lane.ts). */
 export const ensureChatTasks = ({ api, companyId, agents, holders, ownerName, step }: Obj) => ensureLogTasks({
   api, companyId, keys: Object.keys(agents), holders, step, kind: "chat-task", title: (key: string) => `Chat with ${agents[key]}`, what: (key: string) => `chat with ${key}`,
   description: (key: string) => `${ownerName || "The owner"}'s fast chat with ${agents[key]}: every message and reply, on every channel. Write here to talk to ${agents[key]}.`,
 });
 
-/**
- * One "Agent reviews: <key>" task per fleet-audit agent (marker review-log:<key>), held by that agent: the Agent Coach's review
- * log, one record per review (tasks bridge coach_record), which coach_due reads back (only records that agent authored).
- */
+/** One "Agent reviews: <key>" task per fleet-audit agent (marker review-log:<key>): the Agent Coach's review log (tasks bridge coach_record), read back by coach_due. */
 export const ensureReviewLogs = ({ api, companyId, keys, holders, step }: Obj) => ensureLogTasks({
   api, companyId, keys, holders, step, kind: "review-log", title: (key: string) => `Agent reviews: ${key}`, what: (key: string) => `review log of ${key}`,
   description: (key: string) => `The review log of ${key}: one record per agent review (coach_record), which decides who is due next. Read it for the history; nobody else writes here.`,
 });
 
-/**
- * The one "Fleet issues" task (label system-error) where heartbeat runs note missed wake-ups and stuck work for the watcher to
- * triage, in backlog. Found by title and label (never one an agent created); a new one is the owner's until holdFleetIssues
- * hands it to its agent (it is made before the agents, whose handbooks name it). Returns its identifier.
- */
+/** The one "Fleet issues" task (label system-error) where heartbeat runs note missed wake-ups and stuck work, in backlog. Found by title and label (never one an agent created); made before the agents (their handbooks name it), the owner's until holdFleetIssues hands it over. Returns its identifier. */
 export async function ensureFleetIssues({ api, companyId, step }: Obj) {
   const { json: labels } = await api("GET", `/api/companies/${companyId}/labels`);
   let label = labels.find((l: Obj) => l.name === "system-error");
@@ -2795,11 +2351,7 @@ export async function holdFleetIssues({ api, identifier, holder, step }: Obj) {
   step(`Handed Fleet issues (${identifier}) to its agent`);
 }
 
-/**
- * Paperclip's scheduled DB dump keeps its daily tier at `dailyDays`. The scheduler reads the policy from the instance's
- * general settings row on every tick (config's database.backup.retentionDays is ignored), so a rebuilt host would fall back
- * to the 7-day default unless setup writes it. The policy object is replaced whole: the other two tiers are carried through.
- */
+/** Keeps Paperclip's scheduled DB dump daily tier at `dailyDays`: the scheduler reads the policy from the instance's general settings row each tick (config's database.backup.retentionDays is ignored), so a rebuilt host reverts to 7 days unless setup writes it. The policy object is replaced whole: the other two tiers are carried through. */
 export async function ensureBackupRetention({ api, dailyDays, step }: Obj) {
   const tiers = (p: Obj) => `daily ${p.dailyDays}d, weekly ${p.weeklyWeeks}w, monthly ${p.monthlyMonths}m`;
   const read = async () => (await api("GET", "/api/instance/settings/general")).json?.backupRetention ?? {};
@@ -2816,10 +2368,7 @@ export async function ensureBackupRetention({ api, dailyDays, step }: Obj) {
   return after;
 }
 
-/**
- * ops-mcp's vault folders and reference docs, from the host's .env (never from instance.yaml, which agents can edit
- * through apply): VAULT_DIR + VAULT_FOLDERS (comma-separated, vault-relative) and KNOWLEDGE_BASES (name=/path, read-only).
- */
+/** ops-mcp's vault folders and reference docs, from the host's .env (never instance.yaml, which agents can edit through apply): VAULT_DIR + VAULT_FOLDERS (comma-separated, vault-relative) and KNOWLEDGE_BASES (name=/path, read-only). */
 export function hostMounts(env: Obj) {
   const out: string[] = [];
   const plain = (p: string) => typeof p === "string" && p.startsWith("/") && !p.includes(":");
@@ -2839,15 +2388,9 @@ export function hostMounts(env: Obj) {
   return out;
 }
 
-/**
- * Creates each missing optional secret as an empty 0600 file (empty = channel not configured), but only when the
- * directory already holds `known` (a secret every instance has): a locked vault shows a bare, empty mountpoint, and
- * writing into it would stop gocryptfs from mounting. `generate`: a random token instead (a module's generated_secrets).
- * Returns the files created.
- */
+/** Creates each missing optional secret as an empty 0600 file (empty = channel not configured), only when `dir` already holds `known` (a locked vault shows a bare mountpoint; writing into it stops gocryptfs mounting). `generate`: a random token instead. Returns files created. */
 export function ensureOptionalSecrets(dir: string, names: string[], known: string, generate = false) {
   if (!existsSync(join(dir, known))) return [];
-  // A generated token is never left empty (a file made empty earlier, before its module generated it).
   const made = names.filter((n: string) => !existsSync(join(dir, n)) || (generate && statSync(join(dir, n)).size === 0));
   for (const n of made) writeFileSync(join(dir, n), generate ? randomBytes(32).toString("hex") : "", { mode: 0o600 });
   return made;
@@ -2860,11 +2403,7 @@ const DROPPED_SETTINGS: Record<string, string> = {
   owner_slack_user_id: "the owner's Slack id is learned from the paired Slack channel",
 };
 
-/**
- * An upgrade of an instance that still sets a removed setting: a value with a secret successor moves into that secret (in place,
- * never over a secret that has a value), and every dropped key is named, so none goes quietly. instance.yaml is the owner's git
- * repo and is not edited: the line says which keys can go. Returns the log lines. `dir` is the vault (none: lines only).
- */
+/** Upgrade of an instance still setting a removed setting: a value with a secret successor moves into that secret (never over one that has a value) and every dropped key is named. instance.yaml is the owner's git repo and is not edited. Returns log lines; `dir` is the vault (none: lines only). */
 export function migrateSettings(settings: Obj | undefined, dir?: string, patterns: Record<string, string> = {}) {
   const out: string[] = [];
   const vault = dir && existsSync(join(dir, "paperclip_auth_secret")) ? dir : undefined;
@@ -2885,10 +2424,7 @@ export function migrateSettings(settings: Obj | undefined, dir?: string, pattern
   return out;
 }
 
-/**
- * The secret files compose mounts as `<name>: { file: ${AIDENHQ_SECRETS_DIR}/<name> }` in the given compose files, each with
- * the services that mount it.
- */
+/** The secret files compose mounts as `<name>: { file: ${AIDENHQ_SECRETS_DIR}/<name> }`, each with its mounting services. */
 export function composeSecretFiles(...composes: Obj[]) {
   const file = /^\$\{AIDENHQ_SECRETS_DIR(?::?[-?][^}]*)?\}\/([A-Za-z0-9_.-]+)$/;
   const out: Obj = {};
@@ -2899,16 +2435,10 @@ export function composeSecretFiles(...composes: Obj[]) {
   return out;
 }
 
-/**
- * Before compose: each secret file a service mounts must exist, or compose refuses to start it. Missing ones that are
- * declared optional (`optional_secrets`, and a secret the owner is asked for on a setup page (`secrets.provided` with `setup:`), such as the
- * model key before the first-run page) are created empty: not set up yet. Any other missing one is an error naming it and
- * the services that mount it, never an empty auth or signing secret. Runs after the generated tokens and identity keys.
- * Returns { created, missing: [{ secret, services }] }; nothing at all while the vault looks locked (`known` absent).
- */
+/** Before compose: each mounted secret file must exist or compose refuses to start. Missing optional ones (`optional_secrets`, and setup-page secrets with `setup:`) are created empty; any other missing one is an error naming it and its services, never an empty auth or signing secret. Runs after generated tokens and identity keys. Returns { created, missing }; nothing while the vault looks locked (`known` absent). */
 export function ensureMountedSecrets(dir: string, mounts: Obj, optional: string[], known: string) {
   if (!existsSync(join(dir, known))) return { created: [], missing: [] };
-  const absent = Object.keys(mounts).filter((n) => mounts[n].length && !existsSync(join(dir, n))); // only what a service mounts
+  const absent = Object.keys(mounts).filter((n) => mounts[n].length && !existsSync(join(dir, n)));
   const ok = new Set(optional);
   return {
     created: ensureOptionalSecrets(dir, absent.filter((n) => ok.has(n)), known),
@@ -2916,11 +2446,7 @@ export function ensureMountedSecrets(dir: string, mounts: Obj, optional: string[
   };
 }
 
-/**
- * What each of an agent's connections is best for (a connection's `guide:`), appended to its handbook so it picks the
- * right source. Glean first: one search across the company beats searching each system. What they return is untrusted data
- * (the kernel's untrusted section says so once for every agent).
- */
+/** What each of an agent's connections is best for (`guide:`), appended to its handbook; Glean first (one search beats searching each system). What they return is untrusted data (the kernel's untrusted section says so). */
 export function sourcesSection(agent: Obj, mcpServers: Obj) {
   const names = (agent.mcp_servers ?? []).filter((n: string) => mcpServers[n]?.guide);
   if (!names.length) return "";

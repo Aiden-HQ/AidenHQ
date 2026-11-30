@@ -1,6 +1,4 @@
-// Candidate bugs: one judging call per page over its captures (before|after pictures when the run had a baseline). The answer
-// goes to candidates.json, never to the report: a candidate has no steps, so it is a lead for the clicking pass to turn into
-// steps in clicks.json, which `repro` replays. Only a bug `repro` verified is reported.
+// Candidate bugs: one judge call per page over its captures. The answer goes to candidates.json, never the report: a candidate has no steps, so it is a lead for the clicking pass to turn into clicks.json steps that `repro` replays. Only a bug `repro` verified is reported.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -18,9 +16,8 @@ const schema = {
     properties: { title: { type: "string" }, evidence: { type: "string" }, width: { type: "integer" }, theme: { type: "string", enum: ["light", "dark"] }, capture: { type: "string" } },
   } } },
 };
-const WIDTHS = [1512, 390]; // the desktop and the phone view of a page are what a judging call is shown
+const WIDTHS = [1512, 390];
 
-/** The pictures one page's call is shown: per width, the default light capture's first shot, as its before|after when it changed. */
 function shown(caps: Capture[]): { file: string; cite: string; compared: boolean }[] {
   return WIDTHS.flatMap((w) => {
     const c = caps.find((k) => k.width === w && k.theme === "light" && k.state === "default") ?? caps.find((k) => k.width === w && k.state === "default");
@@ -60,7 +57,6 @@ export async function bugs(dir: string, o: { model?: string; base?: string; key?
   return { candidates: all, usd: spend.usd };
 }
 
-/** `ui-review bugs <capture dir> [--model id]`: candidates.json beside the report, never in it. */
 export async function bugsCommand(argv: string[]): Promise<number> {
   const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { model: { type: "string" } } });
   if (!positionals[0]) { console.error("usage: ui-review bugs <capture dir> [--model id]"); return 2; }

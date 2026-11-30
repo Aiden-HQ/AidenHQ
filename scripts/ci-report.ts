@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// On-demand CI health report: node scripts/ci-report.ts [--hours 24] [--repo owner/name]
-// Reads ci.yml runs and their jobs with `gh api`; writes nothing.
+// On-demand CI health report from ci.yml runs via `gh api`; writes nothing: node scripts/ci-report.ts [--hours 24] [--repo owner/name]
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 const run = promisify(execFile);

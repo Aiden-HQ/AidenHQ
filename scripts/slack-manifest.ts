@@ -1,9 +1,6 @@
 #!/usr/bin/env node
-// The Slack module's one manifest source (modules/slack/slack-app-manifest.yml) as the JSON slack-live sends to Slack's
-// apps.manifest.create and apps.manifest.update (connections/slack-live/src/manifests.json; a test compares the two):
-// `basic`, the sign-in app, and `advanced`, the same app with the bot, Socket Mode and events.
-//   node scripts/slack-manifest.ts            prints the manifests as JSON
-//   node scripts/slack-manifest.ts --write    rewrites slack-live's manifests.json
+// The Slack module's manifest source (modules/slack/slack-app-manifest.yml) as the JSON slack-live sends to apps.manifest.create/update (connections/slack-live/src/manifests.json; a test compares): `basic` (sign-in app) and `advanced` (bot, Socket Mode, events).
+//   node scripts/slack-manifest.ts [--write]   prints the manifests, or rewrites manifests.json
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +17,6 @@ export function manifests(source = readFileSync(join(here, "slack-app-manifest.y
   return { basic, advanced: merge(basic, advanced) };
 }
 
-/** manifests.json's text. */
 export const manifestsJson = (m = manifests()) => `${JSON.stringify(m, null, 2)}\n`;
 
 if (import.meta.main) {

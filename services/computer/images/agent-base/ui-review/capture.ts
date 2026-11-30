@@ -1,8 +1,4 @@
-// One capture: a page at one width, theme and state. Opened afresh (from about:blank, so a hash route loads anew), waited on
-// with the one readiness wait (capped, never network idle), measured, then shot: viewport-sized steps through the app's main
-// scroller when it scrolls inside a container, else the page itself, at most 6 viewport heights. Every PNG is stamped (an
-// `aidenhq` text chunk: commit, url, width, mode, takenAt) for the grader. Rule checks and the motion pass come after the shots,
-// so their hovers and clicks never show in a picture.
+// One capture: a page at one width, theme and state, opened afresh (from about:blank so a hash route loads anew), readiness-waited (capped), measured, then shot in viewport steps (main scroller if it scrolls in a container, else the page; at most 6 viewport heights). Each PNG is stamped (`aidenhq` text chunk: commit, url, width, mode, takenAt) for the grader. Rule checks and the motion pass run after the shots so their hovers never show.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,28 +22,25 @@ const NOT_MEASURED: Measures = { fonts: [], colours: [], radii: [], shadows: [],
 
 export type CaptureOptions = {
   out: string; frozenAt: string; commit?: string; tree?: string;
-  slug: string;              // the page's file-name stem
-  waitText?: string;         // wait for this text before the shots
+  slug: string;             
+  waitText?: string;        
   widest?: boolean;          // the run's widest width: axe, page errors, failed loads
   first?: boolean;           // with widest, the first theme: "One system", "Copy", vitals
-  phone?: boolean;           // the narrowest width under 600px: the 44px count
-  motion?: boolean;          // measure motion (one width and theme per page)
-  baseline?: string;         // a baseline run's folder: diff each shot against its shot of the same name
+  phone?: boolean;           // narrowest width under 600px: the 44px count
+  motion?: boolean;         
+  baseline?: string;         // baseline run folder to diff against
   diffPage?: () => Promise<PwPage>;
-  blocked?: () => Blocked[]; // the guard's blocked requests so far: a fetch it refused on this page is no page error of the app's
+  blocked?: () => Blocked[];
 };
 
-/** The shot's file name: `<page>-<width>-<mode>.png`, then `-<state>` for a state other than default, `-s<n>` for later steps. */
 export const shotName = (slug: string, item: QueueItem, step: number) => `${slug}-${item.width}-${item.theme}${item.state === "default" ? "" : `-${item.state}`}${step ? `-s${step + 1}` : ""}.png`;
 
-/** The URL of a page: "/" is the app's URL itself; a page that takes ?palette= also gets the theme as ?mode=. */
 export function urlOf(base: string, path: string, theme: string): string {
   const u = new URL(path === "/" ? base : new URL(path, base).href);
   if (u.searchParams.has("palette")) u.searchParams.set("mode", theme);
   return u.href;
 }
 
-// The app's main scroller: the largest visible element that scrolls inside the page, at least a quarter of the viewport.
 const SCROLLER = () => {
   document.querySelectorAll("[data-ui-review-scroller]").forEach((e) => e.removeAttribute("data-ui-review-scroller"));
   let best: Element | null = null, area = 0;
@@ -62,7 +55,6 @@ const SCROLLER = () => {
 };
 const frames = (page: PwPage) => page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
 
-/** Same-origin JSON GETs answered for a state: `empty` lists, an `error` (500), or `loading` (held 10 s). */
 function stateRoute(item: QueueItem, origin: string) {
   const empty = (v: unknown): unknown => Array.isArray(v) ? [] : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, empty(x)])) : v;
   return async (route: Route) => {
@@ -79,14 +71,12 @@ function stateRoute(item: QueueItem, origin: string) {
 }
 
 const errorsOf = new WeakMap<PwPage, string[]>();
-/** The worker's page in this context (one per context, reused), collecting page errors and console errors. */
 export async function pageOf(ctx: BrowserContext): Promise<PwPage> {
   const page = ctx.pages()[0] ?? (await ctx.newPage());
   if (!errorsOf.has(page)) {
     const errs: string[] = [];
     errorsOf.set(page, errs);
     page.on("pageerror", (e) => errs.push(String(e.stack || e.message)));
-    // A load the live-app guard refused is listed under "Blocked requests", not as the app's error.
     page.on("console", (m) => { if (m.type() === "error" && !m.text().includes("ERR_BLOCKED_BY_CLIENT")) errs.push(`console: ${m.text()}`); });
   }
   return page;
@@ -141,7 +131,6 @@ export async function capture(ctx: BrowserContext, base: string, item: QueueItem
   }
   if (loading) notes.push({ rule: "loading-visible", blocking: false, text: `${where} ${width}px ${item.theme}: ${loading} loading indicators were showing when it was shot` });
 
-  // The app's own unhandled "Failed to fetch" for a request the guard refused on this page is the guard's doing.
   const refusedHere = (o.blocked?.() ?? []).slice(blocked0).some((b) => b.page === pageLabel(page.url()));
   const errors = refusedHere ? errs.filter((e) => !/Failed to fetch/.test(e)) : errs;
   const hits = await rules(page, { where, width, theme: item.theme, widest: !!o.widest && item.state === "default", first: !!o.first, phone: !!o.phone, errors });
@@ -151,7 +140,6 @@ export async function capture(ctx: BrowserContext, base: string, item: QueueItem
   return c;
 }
 
-/** A PNG with an `aidenhq` text chunk after IHDR: the capture's stamp (JSON, ASCII-escaped). */
 export function stampPng(buf: Buffer, stamp: object): Buffer {
   if (buf.length < 33 || buf.readUInt32BE(0) !== 0x89504e47) return buf;
   const json = JSON.stringify(stamp).replace(/[\u007f-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
@@ -162,14 +150,9 @@ export function stampPng(buf: Buffer, stamp: object): Buffer {
   return Buffer.concat([buf.subarray(0, 33), len, body, crc, buf.subarray(33)]);
 }
 
-/** The PNG without its stamp chunk: two shots with the same pixels encode alike. */
 const unstamped = (buf: Buffer) => buf.length > 48 && buf.toString("latin1", 37, 48) === "tEXtaidenhq" ? Buffer.concat([buf.subarray(0, 33), buf.subarray(33 + 12 + buf.readUInt32BE(33))]) : buf;
 
-/**
- * Each shot against the baseline's shot of the same name, in Chrome (a canvas: no image library): the share of pixels that
- * differ (a channel off by more than 24 of 255), and for a changed shot (CHANGED_PCT, CHANGED_PX) a diff picture (changes in red over a faded after)
- * and a before|after picture side by side (JPEG: a 2560px pair encodes several times faster than PNG).
- */
+/** Each shot against the baseline's same-named shot, in Chrome (a canvas, no image library): share of pixels differing (a channel off by >24/255); for a changed shot (CHANGED_PCT, CHANGED_PX) a red diff picture and a side-by-side before|after (JPEG: a 2560px pair encodes several times faster than PNG). */
 export async function diffShots(dp: PwPage, baseline: string, out: string, shots: string[]): Promise<ShotDiff[]> {
   const diffs: ShotDiff[] = [];
   for (const shot of shots) {
@@ -215,9 +198,7 @@ export async function diffShots(dp: PwPage, baseline: string, out: string, shots
   return diffs;
 }
 
-// ---- the `capture` command: the page list into the coverage queue, worked by --workers contexts on one Chrome ----
 
-/** What the shots show: --commit, else this folder's git HEAD and the tree of its working files (uncommitted changes in, the run's own `out` folder not). */
 function source(commit: string | undefined, out: string): { commit?: string; tree?: string } {
   if (commit) return { commit };
   try {
@@ -231,7 +212,6 @@ function source(commit: string | undefined, out: string): { commit?: string; tre
   } catch { return {}; }
 }
 
-/** File-name stems, one per page, unique ("/" is home). */
 function slugs(pages: Page[]): Map<string, string> {
   const m = new Map<string, string>(), used = new Set<string>();
   for (const p of pages) {
@@ -245,7 +225,6 @@ function slugs(pages: Page[]): Map<string, string> {
 
 const list = <T extends string | number>(v: string | undefined, d: T[], f: (s: string) => T): T[] => (v ? v.split(",").filter(Boolean).map(f) : d);
 const PAGE_MAX = 120, CAPTURE_TIMEOUT = 60_000;
-/** The default widths: phone, tablet, small laptop, the common 1280 laptop, the reference desktop, a large and a 4K-class screen. */
 export const WIDTHS = [390, 768, 1024, 1280, 1512, 1920, 2560];
 
 export async function captureCommand(argv: string[]): Promise<number> {
@@ -277,7 +256,6 @@ export async function captureCommand(argv: string[]): Promise<number> {
       pages = v.paths ? v.paths.split(",").map((path): Page => ({ path, source: "feature-map" })) : await pageList(base, { featureMap: v.map, pagesFile: v["pages-file"], crawl: true, session: session?.state, mode });
     } catch (e) { console.error(`ui-review: ${(e as Error).message}`); return 2; }
     const palettes = list(v.palettes, [] as string[], String);
-    // "/" is the URL given (a /catalog.html run keeps to the catalog), so its palette pages are that page's.
     if (palettes.length) pages = pages.flatMap((p) => palettes.map((pal) => { const u = new URL(p.path === "/" ? base : p.path, base); u.searchParams.set("palette", pal); return { ...p, path: u.pathname + u.search + u.hash }; }));
   }
   const frozenAt = (baseline && readReport(baseline)?.frozenAt) || prior?.frozenAt || new Date().toISOString();
@@ -287,8 +265,7 @@ export async function captureCommand(argv: string[]): Promise<number> {
   const widest = Math.max(...widths), narrowest = Math.min(...widths), motionWidth = widths.includes(1512) ? 1512 : widest;
   const b = await launch({ out, politeness: { origin: new URL(base).origin, rps: 4 }, mode, session: session?.state });
   const t0 = Date.now();
-  // The session check: a capture that lands on the sign-in page again is redone after one re-login (shared by the workers: the
-  // first to notice signs in again, the others take the new session); a capture still signed out after it ends the session.
+  // A capture that lands on the sign-in page is redone after one re-login (workers share it: the first to notice signs in, the rest take the new session); still signed out ends the session.
   let generation = 0, relogins = 0, relogging: Promise<boolean> | undefined, ended = false;
   const reloginOnce = (seen: number) => {
     if (seen < generation) return Promise.resolve(true);
@@ -320,7 +297,6 @@ export async function captureCommand(argv: string[]): Promise<number> {
           q.done(it, c);
         } catch (e) {
           q.failed(it, String((e as Error).message).split("\n")[0].slice(0, 200));
-          // A crashed or stuck page: this worker starts over with a fresh context; the run goes on.
           await fresh();
         } finally { clearTimeout(timer); }
       }
@@ -329,14 +305,13 @@ export async function captureCommand(argv: string[]): Promise<number> {
   } finally { await b.close(); }
   const secs = Math.round((Date.now() - t0) / 1000);
 
-  // A state that looks just like the default is not reachable this way: its pictures are dropped.
   let caps = q.captures();
   const notes: string[] = [];
   const shotOf = new Map(caps.filter((c) => c.state === "default").map((c) => [keyOf(c).replace(/\|default$/, ""), c.shots[0]]));
   caps = caps.filter((c) => {
     if (c.state === "default") return true;
     const d = shotOf.get(keyOf(c).replace(/\|[a-z]+$/, ""));
-    const dropped = !!c.shots[0] && !existsSync(join(out, c.shots[0])); // dropped by an earlier pass of this run (before a --resume)
+    const dropped = !!c.shots[0] && !existsSync(join(out, c.shots[0]));
     if (!dropped && (!d || !c.shots[0] || !unstamped(readFileSync(join(out, d))).equals(unstamped(readFileSync(join(out, c.shots[0])))))) return true;
     for (const s of c.shots) rmSync(join(out, s), { force: true });
     notes.push(`${c.page} ${c.width}px ${c.theme}: the ${c.state} state is not reachable (it looks just like the default)`);

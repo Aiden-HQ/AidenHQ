@@ -1,26 +1,16 @@
-// The one event selector and matcher (docs/superpowers/specs/2026-11-30-intake-events-design.md §1): what a reader of the kernel's
-// event log (a module's code service, `subscribes:`, or a routine, `event:`) wants from it. The kernel pages the log through
-// matches(); compile checks a declaration's keys against SELECTOR_KEYS. No imports: copies stay byte-identical.
+// The one event selector and matcher (docs/superpowers/specs/2026-11-30-intake-events-design.md §1) for readers of the kernel's event log (a module's `subscribes:`, a routine's `event:`). No imports: copies stay byte-identical.
 
-/** The flat `data` values a selector may compare (equality). */
 export type SelectorValue = string | number | boolean | null;
 
-/**
- * `connection`: a connection name, or "*" (every connection the reader is granted). `resource`: "*" or a list (compared without
- * case: GitHub slugs arrive lower-cased). Every other key that is set must hold: a list is any of its values, `contains` is a
- * substring of the text in any case, `data` is equality on flat data keys (a missing key is no match). `history`: a new reader
- * starts at the oldest retained event instead of the live tail. `connections`: what compile resolved `*` to for a module.
- */
+/** `connection`: a name or "*" (every granted connection). `resource`: "*" or a list (case-insensitive: GitHub slugs arrive lower-cased). Every other set key must hold: a list is any of its values, `contains` a case-insensitive substring, `data` equality on flat keys (missing = no match). `history`: start at the oldest retained event, not the live tail. `connections`: what compile resolved `*` to. */
 export type Selector = {
   connection: string; resource: string[] | "*";
   kind?: string[]; author?: string[]; label?: string[]; contains?: string[]; bot?: boolean;
   data?: Record<string, SelectorValue>; history?: true; connections?: string[];
 };
 
-/** The keys a module.yaml selector may carry (`connection` and `resource` included). */
 export const SELECTOR_KEYS = ["connection", "resource", "kind", "author", "label", "contains", "bot", "data", "history"] as const;
 
-/** The parts of a logged event a selector reads. */
 export type SelectedEvent = {
   connection: string; resource: string; kind: string; author?: string; labels?: string[]; text?: string; bot?: boolean;
   data?: Record<string, unknown>;
@@ -28,7 +18,6 @@ export type SelectedEvent = {
 
 const lower = (s: string) => s.toLowerCase();
 
-/** Whether `e` is one `s` selects. */
 export function matches(s: Selector, e: SelectedEvent): boolean {
   if (s.connection !== "*" && s.connection !== e.connection) return false;
   if (s.resource !== "*" && !s.resource.some((r) => lower(r) === lower(e.resource))) return false;
@@ -47,7 +36,6 @@ export function matches(s: Selector, e: SelectedEvent): boolean {
   return true;
 }
 
-/** The resources two lists both allow ("*" allows every one), compared without case. */
 export function intersect(a: string[] | "*", b: string[] | "*"): string[] | "*" {
   if (a === "*") return b;
   if (b === "*") return a;

@@ -1,8 +1,4 @@
-// A module's compose services, generated from its validated `services:` declaration (spec §5.11). Modules ship no compose:
-// any field outside kernel/schemas/services.json is a compile error, so a manifest can't express a bind mount, a socket, a
-// capability, a host namespace, a DNS override or another module's network. Every service gets the hardened settings, its
-// module's own network (aidenhq-mod-<module>, internal), its own egress network if it declares egress, its own secrets
-// and, if declared, its module's data dir and own vault dir. Pure: scripts/modules.ts calls it and writes nothing here.
+// A module's compose services generated from its validated `services:` (spec §5.11). Modules ship no compose: a field outside kernel/schemas/services.json is a compile error, so a manifest can't express a bind mount, socket, capability, host namespace, DNS override or another module's network. Every service gets hardened settings, its module's internal network (aidenhq-mod-<module>), its own egress network if declared, its secrets, and if declared the module's data dir and own vault dir.
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
@@ -11,30 +7,17 @@ import { REMOTE_MCP_IMAGE } from "./upstream.ts";
 import { sourceSecret } from "./warehouse.ts";
 
 type Dict = Record<string, unknown>;
-/**
- * A service people reach through the gate (`share`): the gate's host for the module's app name, to its ui_port; with no host,
- * the install's module door (scripts/edge.ts). `service` is its compose key (the gate gives it AIDENHQ_APP_URL there).
- */
 /** json-file has no rotation by default; every generated service (and the front door) gets this. */
 export const LOG_ROTATION = { driver: "json-file", options: { "max-size": "20m", "max-file": "3" } };
 
 export type Share = { name: string; service: string; port: number; share: { host: string; aud?: string; default_role?: string } };
 export type Generated = { services: Record<string, Dict>; networks: Record<string, Dict>; secrets: Record<string, Dict>; roots: Record<string, Dict>; dataDirs: string[]; stateDirs: string[]; shares: Share[]; localBuilds: LocalBuild[] };
 
-/**
- * A service image built in a build box (config/local-builds.json; kernel/src/local-images.ts builds it from an exact commit):
- * an instance-repo module's, from the instance commit the apply lands, or (`from`) a marketplace module's, from its pinned
- * commit of its own repository. `context` is relative to that repository (`modules/<m>/<dir>`), `hash` its contextHash,
- * `input` the cache key (builder, context hash) and `tag` the image compose runs, named by it. A marketplace module's
- * `hash` is the one its owner saved (instance.yaml `modules: - { inputs }`): any build of exactly that source runs.
- */
+/** A service image built in a build box (config/local-builds.json; kernel/src/local-images.ts builds it from an exact commit): an instance-repo module's from the instance commit the apply lands, or (`from`) a marketplace module's from its pinned commit. `context` is relative to that repository, `hash` its contextHash, `input` the cache key and `tag` the image compose runs. A marketplace module's `hash` is the one its owner saved (instance.yaml `modules: - { inputs }`): any build of exactly that source runs. */
 export type LocalBuild = { service: string; module: string; context: string; hash: string; input: string; tag: string; from?: { url: string; sha: string } };
 export type LocalBuilds = { builder: string; builds: LocalBuild[] };
 
-/**
- * A build context's content hash, as git stores it: each file's path, whether it is executable and its bytes, in a stable
- * order. Anything but a regular file or a directory (a symlink, a socket) is refused: git archive could not reproduce it.
- */
+/** A build context's content hash as git stores it (path, executable bit, bytes, stable order). Anything but a regular file or directory (symlink, socket) is refused: git archive couldn't reproduce it. */
 export function contextHash(dir: string): string {
   const h = createHash("sha256");
   const walk = (d: string) => {
@@ -49,9 +32,7 @@ export function contextHash(dir: string): string {
   return h.digest("hex");
 }
 
-/** The cache key of an instance image: the builder and the context's bytes and modes, nothing else. */
 export const localInput = (builder: string, hash: string) => createHash("sha256").update(`${builder}\0${hash}`).digest("hex");
-/** The tag compose runs an instance image by: `aidenhq-local/<service>:` and the input hash's first 16 hex. */
 export const localTag = (service: string, input: string) => `aidenhq-local/${service}:${input.slice(0, 16)}`;
 
 /** A saved build input: a build folder's content hash (instance.yaml `modules: - { inputs: { <service>: … } }`). */
@@ -64,11 +45,7 @@ export function dockerfilePins(at: string, context: string, dockerfile: string):
   if (problems.length) fail(`${at}: every image its Dockerfile names must be pinned by digest: ${problems.join("; ")}`);
 }
 
-/**
- * A `build:` service's box build: its folder in the module (`.` or `./…`, holding a Dockerfile whose every image is pinned by
- * digest), its content hash, cache key and tag. `repoDir`: the folder `context` is relative to (the instance checkout, or the
- * marketplace module's tree, whose own path in its repository the caller prefixes).
- */
+/** A `build:` service's box build: its folder in the module (`.` or `./…`, with a Dockerfile whose images are all pinned by digest), content hash, cache key and tag. `repoDir`: the folder `context` is relative to. */
 export function boxBuild(module: string, svc: string, build: unknown, root: string, repoDir: string, builder: string): Omit<LocalBuild, "from"> {
   const at = `${module}: services.run.${svc}.build`;
   const b = typeof build === "string" && /^\.(\/[\w./-]+)?$/.test(build) && noDots(build.slice(1)) ? resolve(root, build) : fail(`${at} must be the module's folder or a folder in it (. or ./…)`);
@@ -81,21 +58,14 @@ export function boxBuild(module: string, svc: string, build: unknown, root: stri
   return { service: key, module, context, hash, input, tag: localTag(key, input) };
 }
 
-/**
- * A marketplace module's `build:` service as built in a box from its own repository: `at` is where the module's tree is (its
- * repository, its folder in it, the commit), `root` that tree checked out.
- */
+/** A marketplace module's `build:` service built in a box from its own repository: `at` is its tree's location (repository, folder, commit), `root` that tree checked out. */
 export function remoteBuild(module: string, svc: string, build: unknown, root: string, at: { url: string; path: string; sha: string }, builder: string): LocalBuild {
   const b = boxBuild(module, svc, build, root, root, builder);
   return { ...b, context: [at.path, b.context.split(sep).join("/")].filter(Boolean).join("/"), from: { url: at.url, sha: at.sha } };
 }
 
-/**
- * What scanFile doesn't see in an instance Dockerfile: an image named through a variable (`FROM ${BASE}`), and a
- * `COPY --from=` or `RUN --mount=…,from=` source that is neither one of its own stages nor pinned by digest.
- */
+/** What scanFile doesn't see in an instance Dockerfile: an image named through a variable (`FROM ${BASE}`), and a `COPY --from=` or `RUN --mount=…,from=` source that is neither its own stage nor digest-pinned. */
 function unpinnedSources(dockerfile: string): string[] {
-  // Logical lines (continuations joined), comments dropped; then each instruction's own image operands.
   const lines = dockerfile.replace(/\\\r?\n/g, " ").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
   const words = (l: string) => l.split(/\s+/);
   const stages = lines.map(words).filter((w) => /^FROM$/i.test(w[0]!) && /^AS$/i.test(w.at(-2) ?? "")).map((w) => w.at(-1)!.toLowerCase());
@@ -112,12 +82,7 @@ function unpinnedSources(dockerfile: string): string[] {
   return bad;
 }
 
-/**
- * What the caller (the compiler) still lets this module reach of the root stack before its kernel routes exist, from its
- * closed, shrink-only legacy lists: `links`, root compose services (one network per pair, shared only by the linking
- * services and that root service) or root compose networks; `secrets`, root secrets it may mount; `hostEnv`, host
- * variables its env may read; `opsNetwork`, the network the ops shell creates for it (fixed bridge, subnet and firewall rule), which its services join alone.
- */
+/** What the compiler still lets this module reach of the root stack before its kernel routes exist (closed, shrink-only legacy lists): `links`: root compose services (one network per pair) or networks; `secrets`: root secrets; `hostEnv`: host variables its env may read; `opsNetwork`: the ops shell's network (fixed bridge, subnet, firewall rule), which its services join alone. */
 export type Legacy = { links?: string[]; secrets?: string[]; hostEnv?: string[]; opsNetwork?: string };
 
 /** The closed privileged list (spec §5.6): each entry a product module uses; host-metrics is read-only host /, /sys and /proc for collectors. */
@@ -126,9 +91,7 @@ export const PRIVILEGED = ["speaks-as-owner", "git-credential", "reviewer", "hos
 export const SERVICE_FIELDS = ["upstream", "image", "build", "command", "entrypoint", "env", "secrets", "port", "ui_port", "healthcheck", "cpus", "memory", "pids", "user", "read_only", "tmp", "data", "state", "points", "workspaces", "host_mounts", "egress", "links", "join", "on_demand", "when", "share"];
 /** The gate's public keys (scripts/identity.ts), which a shared service verifies people's identity with, as apps do. */
 export const IDENTITY_KEYS_SECRET = "aidenhq_identity_keys";
-/**
- * The code host's (privileged: [git-credential]): the job workspaces (the kernel's work_dir/tasks) read-only, and the host variables that name the product and instance repositories.
- */
+/** Code host (privileged: [git-credential]): job workspaces (kernel work_dir/tasks) read-only, plus host variables naming the product and instance repos. */
 const GIT_CREDENTIAL_HOST_ENV = ["AIDENHQ_PRODUCT_REPO", "AIDENHQ_INSTANCE_REPO"];
 const SERVICES_FIELDS = ["run", "data"];
 const HEALTH_FIELDS = ["test", "interval", "timeout", "retries", "start_period"];
@@ -150,10 +113,7 @@ export function subnetFor(name: string): string {
   return `10.${240 + (n >> 10)}.${(n >> 2) & 255}.${(n & 3) * 64}/26`;
 }
 
-/**
- * What compose would expand: `$$` passes (a literal $), as does a `$` compose leaves alone (`($|/)`); `${secrets.x}` and the
- * module's host variables only where `env` allows them; any other `${…}` or `$NAME` fails.
- */
+/** What compose would expand: `$$` passes (literal $), as does a `$` compose leaves alone (`($|/)`); `${secrets.x}` and the module's host variables only where `env` allows; any other `${…}` or `$NAME` fails. */
 function interpolation(value: string, where: string, env?: { host: string[]; secret: (n: string) => void }): string {
   return value.replace(/\$\$|\$\{([^}]*)\}|\$(?=[A-Za-z_{])/g, (m, inner: string | undefined) => {
     if (m === "$$") return m;
@@ -170,11 +130,7 @@ function interpolation(value: string, where: string, env?: { host: string[]; sec
 /** A module service's compose key: its declared name, prefixed with the module's unless it already is (the old name stays an alias). */
 export const composeKey = (module: string, svc: string) => (svc.startsWith(`${module}-`) ? svc : `${module}-${svc}`);
 
-/**
- * An endpoint a module declares (a connection's url, an executor, a hook's post, a sign-in's status): `http://<host>:<port>[/<path>]`
- * whose host is one of the module's own services (services.run: its name or its `<module>-<name>` key, whatever its `when:`),
- * or a root service its closed legacy list names. Never an IP, localhost or another module's service. Returns the URL.
- */
+/** An endpoint a module declares (connection url, executor, hook post, sign-in status): `http://<host>:<port>[/<path>]` whose host is one of the module's own services (name or `<module>-<name>` key, whatever its `when:`) or a root service its closed legacy list names; never an IP, localhost or another module's service. */
 export function ownEndpoint(name: string, def: Dict, url: unknown, what: string, legacy: string[] = []): string {
   const m = /^http:\/\/([a-z][a-z0-9-]*):(\d{1,5})(\/[\w/.-]*)?$/.exec(typeof url === "string" ? url : "");
   const own = Object.keys(isMap(def.services) && isMap(def.services.run) ? def.services.run : {}).flatMap((svc) => [svc, composeKey(name, svc)]);
@@ -193,15 +149,8 @@ export function ownSecrets(def: Dict): string[] {
 }
 
 /**
- * Validates a module's `services:` (and `board_env`, `secrets.state`, `privileged`) and returns its compose contributions:
- * services keyed `<module>-<svc>` (the old name stays a network alias), networks, secret files, additions to root services
- * (`roots`: environment, secrets and networks added to root services) and the data dirs to create.
- * Builds: an official module's on the host (its own folder in the product); an instance module's (ctx.instance) and a
- * marketplace module's (ctx.remote: its repository, commit and folder, and the build inputs the owner saved) in a build
- * box, never on the host. ctx.rootServices, rootNetworks,
- * rootSecrets: the root compose's, which a module reaches only through ctx.legacy. ctx.writes: the module's source writers
- * (warehouse.sources, compiler/warehouse.ts), service to schema: each gets its login secret as WAREHOUSE_PASSWORD_FILE (that
- * service alone) and the warehouse's `sources` network.
+ * Validates a module's `services:` (and `board_env`, `secrets.state`, `privileged`) and returns its compose contributions: services keyed `<module>-<svc>` (old name stays a network alias), networks, secret files, additions to root services (`roots`) and data dirs to create.
+ * Builds: an official module's on the host; an instance module's (ctx.instance) and a marketplace module's (ctx.remote) in a build box, never on the host. ctx.rootServices/rootNetworks/rootSecrets are the root compose's, reached only through ctx.legacy. ctx.writes: source writers (compiler/warehouse.ts), service to schema: each gets its login as WAREHOUSE_PASSWORD_FILE and the warehouse's `sources` network.
  */
 export function generateCompose(name: string, def: Dict, ctx: { root: string; instance?: { dir: string; builder: string }; remote?: { url: string; path: string; sha: string; builder: string; inputs: Record<string, string> }; remoteMcp?: string; rootServices?: string[]; rootNetworks?: string[]; rootSecrets?: string[]; legacy?: Legacy; writes?: Record<string, string>; workDir?: string; settings?: Dict }): Generated {
   const out: Generated = { services: {}, networks: {}, secrets: {}, roots: {}, dataDirs: [], stateDirs: [], shares: [], localBuilds: [] };
@@ -222,9 +171,7 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; in
     if (!own.has(s) || rootSecrets.has(s)) fail(`${what}: secret ${s} isn't one of ${name}'s own (declare it under secrets, generated_secrets or optional_secrets)`);
     out.secrets[s] = { file: `\${AIDENHQ_SECRETS_DIR}/${s}` };
   };
-  // A module whose sign-in returns to the board (board.signins) or whose setup flow links back to it (board.setup_flows) may
-  // read the board's https address (BOARD_LAN_URL): the one redirect besides loopback its sign-in accepts, and where a link
-  // to an in-app route points from a chat that cannot open a bare `#/` route.
+  // A module whose sign-in or setup flow returns to the board may read its https address (BOARD_LAN_URL): the one redirect besides loopback its sign-in accepts, and where in-app links from chat point.
   const contributed = isMap(def.contributes) ? def.contributes : {};
   const signIns = contributed["board.signins"];
   const setupFlows = contributed["board.setup_flows"];
@@ -267,24 +214,19 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; in
     if (!isMap(raw)) fail(at("") + " must be a map");
     const s = raw as Dict;
     for (const f of Object.keys(s)) if (!SERVICE_FIELDS.includes(f)) fail(`${at(f)} is not allowed`);
-    // `when: { <setting>: <value> }`: the service runs only while every named setting has that value (primer_mode: self-host);
-    // `true` means any non-empty value (platform: no container until forks is set).
+    // `when: { <setting>: <value> }`: the service runs only while every named setting has that value; `true` means any non-empty value.
     if (s.when != null) {
       if (!isMap(s.when) || !Object.keys(s.when).length || Object.values(s.when).some((v) => typeof v !== "string" && v !== true)) fail(`${at("when")} maps settings to the values the service runs with (or true: set)`);
       if (!Object.entries(s.when as Dict).every(([k, v]) => (v === true ? String(ctx.settings?.[k] ?? "") !== "" : String(ctx.settings?.[k] ?? "") === v))) continue;
     }
     const key = composeKey(name, svc);
     const o: Dict = {};
-    // Image: the product's remote-mcp for an upstream connection (scripts/compiler/upstream.ts), by digest, or built from a
-    // folder inside the module.
     if (s.upstream != null) {
       if (s.build != null || s.image != null || !ctx.remoteMcp) fail(`${at("upstream")}: generated from a connection's upstream only`);
       Object.assign(o, { build: ctx.remoteMcp, image: REMOTE_MCP_IMAGE });
     } else if (s.build != null) {
       if (s.image != null) fail(`${at("image")}: a built service names no image (it is aidenhq/${key}:local)`);
-      // Code that isn't the product's never builds on the host: a build box builds it from its exact commit
-      // (kernel/src/local-images.ts), and compose runs the tag its content names, never pulled. A marketplace module's runs
-      // only from the source its owner saved (its build folder's content hash): any build of exactly that source, by any builder.
+      // Code that isn't the product's never builds on the host: a build box builds it from its exact commit (kernel/src/local-images.ts) and compose runs the tag its content names, never pulled; a marketplace module's runs only from the source its owner saved.
       if (ctx.remote || ctx.instance) {
         const b = ctx.remote ? remoteBuild(name, svc, s.build, ctx.root, ctx.remote, ctx.remote.builder) : boxBuild(name, svc, s.build, ctx.root, ctx.instance!.dir, ctx.instance!.builder);
         if (ctx.remote && ctx.remote.inputs[svc] !== b.hash) fail(`${at("build")}: a marketplace module's service runs only the source you saved, and ${ctx.remote.inputs[svc] ? "this one changed since" : "none is saved"}: install ${name}, or update it, from the Library`);
@@ -322,7 +264,6 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; in
     if (Object.keys(environment).length) o.environment = environment;
     for (const x of s.secrets == null ? [] : strings(s.secrets, at("secrets"))) { secretFile(x, at("secrets")); mounts.push(x); }
     if (mounts.length) o.secrets = [...new Set(mounts)];
-    // Mounts: the module's data dir and own vault dir, read-only host paths for host-metrics; nothing else exists.
     const volumes: string[] = [];
     for (const d of s.data == null ? [] : strings(s.data, at("data"))) {
       const m = /^([a-z0-9][a-z0-9_-]*):(\/[^:]+?)(:ro)?$/.exec(d);
@@ -339,7 +280,6 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; in
       out.stateDirs.push(`modules/${name}`);
     }
     const mountAt = (f: string) => (typeof s[f] === "string" && PATH.test(s[f] as string) && noDots(s[f] as string) ? (s[f] as string) : fail(`${at(f)} is a container path (/points.json)`));
-    // Its own points' contributions (config/points/<module>.json), read-only.
     if (s.points != null) {
       if (!isMap(def.points)) fail(`${at("points")}: the module defines no points`);
       volumes.push(`\${AIDENHQ_CONFIG_DIR:-./config}/points/${name}.json:${mountAt("points")}:ro`);
@@ -360,10 +300,7 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; in
       if (!(Number.isInteger(s.ui_port) && (s.ui_port as number) >= 1024 && (s.ui_port as number) < 65536) || s.port == null) fail(`${at("ui_port")} is a host port (1024-65535) for its port`);
       o.ports = [`127.0.0.1:${s.ui_port}:${s.port}`];
     }
-    // `share: { host, aud?, default_role? }`: people reach the service through the gate at https://<host> as app `<module>`,
-    // like a shared app (scripts/edge.ts); host comes from a setting only the instance sets, empty: the install's module door
-    // (the board's host on the door port, AidenHQ admins only; docs/design/app-doors.md). The service
-    // gets the gate's public keys at /run/secrets/AIDENHQ_IDENTITY_KEYS and AIDENHQ_APP, to verify X-AidenHQ-Identity.
+    // `share: { host, aud?, default_role? }`: people reach the service through the gate at https://<host> as app `<module>`, like a shared app (scripts/edge.ts); host comes from an instance-only setting, empty: the module door (docs/design/app-doors.md). The service gets the gate's public keys at /run/secrets/AIDENHQ_IDENTITY_KEYS and AIDENHQ_APP to verify X-AidenHQ-Identity.
     if (s.share != null) {
       const sh = isMap(s.share) ? s.share : fail(`${at("share")} must be a map`);
       for (const f of Object.keys(sh)) if (!["host", "aud", "default_role"].includes(f)) fail(`${at(`share.${f}`)} is not allowed`);
@@ -382,7 +319,6 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; in
     if (s.cpus != null) o.cpus = typeof s.cpus === "number" && s.cpus > 0 && s.cpus <= 64 ? s.cpus : fail(`${at("cpus")} is 0-64`);
     if (s.memory != null) o.mem_limit = typeof s.memory === "string" && SIZE.test(s.memory) ? s.memory : fail(`${at("memory")} is a size (2g)`);
     if (s.pids != null) o.pids_limit = Number.isInteger(s.pids) && (s.pids as number) > 0 ? s.pids : fail(`${at("pids")} is a number`);
-    // Networks: its module's own; its own egress; legacy root links; networks of modules it requires.
     if (s.egress != null && typeof s.egress !== "boolean") fail(`${at("egress")} is true or false`);
     const nets: string[] = [own_net];
     if (s.egress === true && !ops) { net(`${own_net}-egress`, `aidenhq-mod-${name}-egress`, false); nets.push(`${own_net}-egress`); }

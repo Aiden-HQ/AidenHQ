@@ -1,10 +1,4 @@
-// Recordings of the clicking pass's flows (an app's `recording: true`): every page of the run's Chrome is screencast over CDP
-// (Page.startScreencast) and its frames fed, at a steady FPS, to ffmpeg as VP8 webm at 256 kbps. A clip is one flow: it starts
-// at a page's first frame and ends when the clicking agent marks the next flow (`ui-review browser flow "<title>"`, a file the
-// recorder watches), at a top-level document load, at 2 minutes or at the 4 MB file cap, whichever comes first: every clip fits
-// one design_evidence_put on its own. Each clip also carries the layout shifts and long animation frames of its flow (Motion's
-// `shifts` and `longFrames`). recordings.json lists the clips; a second browser recording into the same folder (a thorough
-// pass's second clicking pass) adds its own, under names of its own.
+// Recordings of the clicking pass's flows (an app's `recording: true`): every page of the run's Chrome is screencast over CDP into ffmpeg (VP8 webm, 256 kbps). A clip is one flow: it starts at a page's first frame and ends at the next flow mark (`ui-review browser flow "<title>"`), a top-level load, 2 minutes or the 4 MB cap, so each fits one design_evidence_put. Clips carry the flow's layout shifts and long animation frames. recordings.json lists them; a second browser into the same folder adds its own under its own names.
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,18 +9,15 @@ import { runStep } from "./repro.ts";
 import type { Motion, Step } from "./types.ts";
 
 export const CLIP_SECONDS = 120;
-/** The file cap: ffmpeg's -fs stops a little past its limit, so the limit sits under 4 MB. */
 export const CLIP_BYTES = 4_000_000;
 const FS_LIMIT = 3_800_000;
 const FPS = 5;
-/** At most this many clips per browser: a long clicking pass keeps its first flows. */
 const MAX_CLIPS = 12;
 const MIN_SECONDS = 1;
 const SIZE = { w: 1280, h: 800 };
 
 export type Recording = { file: string; page: string; flow?: string; seconds: number; bytes: number; motion: Pick<Motion, "shifts" | "longFrames"> };
 
-/** What a flow's document reports: its layout shifts and long animation frames since the last read (read once a second). */
 const FLOW_MOTION = `(() => { if (window.__uiReviewFlow) return; const f = (window.__uiReviewFlow = { shifts: [], longFrames: [] });
   try { new PerformanceObserver((l) => { for (const e of l.getEntries()) if (!e.hadRecentInput) f.shifts.push(Math.round(e.value * 10000) / 10000); }).observe({ type: "layout-shift" }); } catch {}
   try { new PerformanceObserver((l) => { for (const e of l.getEntries()) f.longFrames.push(Math.round(e.duration)); }).observe({ type: "long-animation-frame" }); } catch {}
@@ -44,10 +35,9 @@ class Clip {
       "-vf", `scale=${SIZE.w}:${SIZE.h}:force_original_aspect_ratio=decrease,pad=${SIZE.w}:${SIZE.h}:(ow-iw)/2:(oh-ih)/2`,
       "-c:v", "libvpx", "-b:v", "256k", "-deadline", "realtime", "-cpu-used", "8", "-auto-alt-ref", "0",
       "-t", String(CLIP_SECONDS), "-fs", String(FS_LIMIT), "-an", "-y", file], { stdio: ["pipe", "ignore", "inherit"] });
-    this.ff.stdin!.on("error", () => { this.dead = true; }); // ffmpeg stopped at -t or -fs: the clip is done
+    this.ff.stdin!.on("error", () => { this.dead = true; });
     this.ended = new Promise((ok) => this.ff.once("close", () => { this.dead = true; ok(); }));
   }
-  /** One tick's frame; false once the clip is full (time or size). */
   write(jpeg: Buffer): boolean {
     if (this.dead || this.frames >= CLIP_SECONDS * FPS) return false;
     this.frames++;
@@ -57,11 +47,7 @@ class Clip {
   async close(): Promise<void> { if (!this.ff.stdin!.destroyed) this.ff.stdin!.end(); await this.ended; }
 }
 
-/**
- * Records every page of the Chrome at `cdp` into `dir` until stop(), which ends the open clips (waiting for ffmpeg) and adds them
- * to <dir>/recordings.json. A clip under a second, or one whose design_evidence_put request would pass 8 MB, is dropped. `marks`:
- * the file whose every change starts a new flow (its text is the flow's title).
- */
+/** Records every page of the Chrome at `cdp` into `dir` until stop() (ends open clips, waits for ffmpeg, writes <dir>/recordings.json). Clips under a second or whose evidence request would pass 8 MB are dropped. `marks`: the file whose changes start a new flow (text = title). */
 export async function recordPages(cdp: string, dir: string, o: { marks?: string } = {}): Promise<{ stop: () => Promise<Recording[]> }> {
   mkdirSync(dir, { recursive: true });
   const ws = new WebSocket(cdp);
@@ -74,17 +60,13 @@ export async function recordPages(cdp: string, dir: string, o: { marks?: string 
   });
   type Tab = { session: string; target: string; url: string; frame?: Buffer; clip?: Clip; full: boolean };
   const tabs = new Map<string, Tab>(), done: Recording[] = [], closing: Promise<void>[] = [];
-  // Clip names of their own: a second recorder into the same folder never replaces the first one's.
-  // A mark left by an earlier browser of the same folder is not this one's flow.
+  // Own clip names, so a second recorder in the folder never replaces the first's; a mark left by an earlier browser is not this one's flow.
   let n = 0, flow: string | undefined, markAt = 0;
   try { if (o.marks) markAt = statSync(o.marks).mtimeMs; } catch { /* none yet */ }
-  // The acknowledgement `browser flow` waits for: the mark time the recorder has applied.
   const ack = (at: number) => { if (o.marks) try { writeFileSync(`${o.marks}.ack`, String(at)); } catch { /* the mark still applies */ } };
   ack(markAt);
   const stamp = Date.now().toString(36);
-  // The flow's motion samples read into its clip. The request goes out at once, ahead of anything a later poll sends, so a sample
-  // taken before the cut lands in the closing clip and none leaks into the next one.
-  // Bounded: a Chrome that went away never answers, and the clips are still saved.
+  // The flow's motion samples are read into its clip. The request goes out at once so a sample taken before the cut lands in the closing clip; bounded so a vanished Chrome never blocks saving.
   const drain = (session: string, c: Clip) => Promise.race([send("Runtime.evaluate", { expression: DRAIN, returnByValue: true }, session), new Promise<Msg>((ok) => setTimeout(() => ok({}), 2000).unref())]).then((r) => {
     const v = r.result?.result?.value as { shifts?: number[]; longFrames?: number[] } | undefined;
     if (v) { c.motion.shifts.push(...(v.shifts ?? [])); c.motion.longFrames.push(...(v.longFrames ?? [])); }
@@ -119,21 +101,18 @@ export async function recordPages(cdp: string, dir: string, o: { marks?: string 
       const t = tabs.get(m.sessionId);
       if (t) t.frame = Buffer.from(p.data, "base64");
     } else if (m.method === "Page.frameNavigated" && m.sessionId && !p.frame.parentId) {
-      // A new document: the flow before it ends; the next frame starts the next clip.
       const t = tabs.get(m.sessionId);
       if (t) { finish(t); t.url = p.frame.url + (p.frame.urlFragment ?? ""); t.frame = undefined; t.full = false; }
     } else if (m.method === "Page.navigatedWithinDocument" && m.sessionId) {
-      const t = tabs.get(m.sessionId); if (t && p.frameId === t.target) t.url = p.url; // a client-side route: the next clip's page (an open clip keeps its own)
+      const t = tabs.get(m.sessionId); if (t && p.frameId === t.target) t.url = p.url;
     } else if (m.method === "Target.detachedFromTarget") {
       const t = tabs.get(p.sessionId); if (t) { finish(t); tabs.delete(p.sessionId); }
     }
   };
-  // Reports every page, the ones already open included (targetCreated for each).
   await send("Target.setDiscoverTargets", { discover: true });
   let ticks = 0;
   const timer = setInterval(() => {
     ticks++;
-    // A new flow marked: every open clip ends, and each page's next frame starts the flow's clip.
     if (o.marks) {
       let at = 0;
       try { at = statSync(o.marks).mtimeMs; } catch { /* not marked yet */ }
@@ -163,7 +142,7 @@ export async function recordPages(cdp: string, dir: string, o: { marks?: string 
       for (const t of tabs.values()) finish(t);
       await Promise.all(closing);
       try { ws.close(); } catch { /* gone */ }
-      if (o.marks) rmSync(`${o.marks}.ack`, { force: true }); // no recorder now: a later `browser flow` waits for none
+      if (o.marks) rmSync(`${o.marks}.ack`, { force: true });
       done.sort((a, b) => a.file.localeCompare(b.file));
       const list = join(dir, "recordings.json");
       let before: Recording[] = [];
@@ -174,10 +153,7 @@ export async function recordPages(cdp: string, dir: string, o: { marks?: string 
   };
 }
 
-/**
- * One flow, recorded: a guarded Chrome (mode as capture reads it, signed in with `session` when given), the page at `url`, the
- * steps run as repro runs them. Returns the flow's clip (undefined when it was too short to keep).
- */
+/** One flow, recorded: a guarded Chrome (mode as capture reads it, signed in with `session`), the page at `url`, steps run as repro runs them. Returns the clip (undefined if too short). */
 export async function recordFlow(url: string, steps: Step[], o: { out: string; mode?: Mode; width?: number }): Promise<Recording | undefined> {
   const l = await launch({ mode: o.mode ?? "any" });
   try {
@@ -188,7 +164,7 @@ export async function recordFlow(url: string, steps: Step[], o: { out: string; m
     const page = await ctx.newPage();
     await runStep(page, url, { open: url });
     for (const s of steps) await runStep(page, url, s);
-    await new Promise((ok) => setTimeout(ok, 400)); // the last step's result on screen
+    await new Promise((ok) => setTimeout(ok, 400));
     const [clip] = await rec.stop();
     await ctx.close().catch(() => {});
     return clip && { ...clip, file: join(o.out, clip.file) };

@@ -1,15 +1,9 @@
 // A connection that is a vendor's remote MCP server, declared in YAML (docs/configuration.md "upstream"):
-//
 //   connections.<conn>.upstream: { url, auth: oauth | { header, secret }, instructions?, deny?, lead?, timeout_s? }
-//
-// expandUpstreams writes what a module would otherwise hand-wire: one service running the product's remote-mcp image
-// (services/remote-mcp) with its own keys and the module's vault dir for its sign-in state, the connection's url and key, its
-// jobcaps' read endpoint, and its board.signins entry's status_url (the entry names `connection: <conn>`). In `url` and
-// `auth.secret` a value may be `${settings.<own setting>}` or `${secrets.<own secret>}` (read as a file at runtime). Pure.
+// expandUpstreams writes what a module would otherwise hand-wire: a remote-mcp service (services/remote-mcp), the connection's url and key, its jobcaps read endpoint and its board.signins status_url. In `url` and `auth.secret` a value may be `${settings.<own setting>}` or `${secrets.<own secret>}`.
 type Obj = Record<string, any>;
 
 export const REMOTE_MCP_PORT = 8080;
-/** The product image every upstream connection runs (scripts/release-images.ts builds and releases it as `remote-mcp`). */
 export const REMOTE_MCP_IMAGE = "aidenhq/remote-mcp:local";
 const FIELDS = ["url", "auth", "instructions", "deny", "lead", "timeout_s"];
 const SETTING = /^\$\{settings\.([a-z][a-z0-9_]*)\}$/;
@@ -18,7 +12,6 @@ const SECRET = /^\$\{secrets\.([a-z][a-z0-9_]*)\}$/;
 const fail = (msg: string): never => { throw new Error(msg); };
 const isMap = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v);
 
-/** The service an upstream connection runs as (its declared name; the compose key adds the module's prefix). */
 export const upstreamService = (conn: string) => `${conn.replaceAll("_", "-")}-mcp`;
 
 export function expandUpstreams(module: string, def: Obj): Obj {
@@ -35,7 +28,6 @@ export function expandUpstreams(module: string, def: Obj): Obj {
   for (const f of ["url", "auth"]) if (c[f] != null) fail(`${where}: its ${f} is generated (drop connections.${conn}.${f})`);
   const settings = Object.keys(isMap(def.settings) ? def.settings : {});
   const secrets = [def.generated_secrets, def.optional_secrets, [isMap(def.secrets) ? def.secrets.provided : []].flat().map((p: unknown) => (isMap(p) ? p.name : p))].flat().filter((x): x is string => typeof x === "string");
-  // A value: a literal, or a reference to the module's own setting (substituted at compile) or secret (a file read at start).
   const value = (v: unknown, what: string, literal: RegExp) => {
     const s = typeof v === "string" ? v : fail(`${where}.${what} is a string`);
     const set = SETTING.exec(s)?.[1], sec = SECRET.exec(s)?.[1];
@@ -57,7 +49,6 @@ export function expandUpstreams(module: string, def: Obj): Obj {
   for (const [s, v] of Object.entries(run)) if (isMap(v) && v.state != null) fail(`${where}: services.run.${s} mounts the module's vault dir, which the upstream's sign-in state holds`);
   const base = `http://${svc}:${REMOTE_MCP_PORT}`;
   const key = conn, authKey = `${module.replace(/-/g, "_")}_auth_token`;
-  // Its sign-in: the module's board.signins entry that names it (an OAuth upstream must have one, a header one has none).
   const contributes: Obj = isMap(def.contributes) ? { ...def.contributes } : {};
   const signins = [contributes["board.signins"] ?? []].flat().map((x: Obj) => {
     if (!isMap(x) || x.connection == null) return x;
@@ -93,7 +84,6 @@ export function expandUpstreams(module: string, def: Obj): Obj {
       ...(typeof url === "string" ? { REMOTE_MCP_URL: url } : { REMOTE_MCP_URL_FILE: url.file }),
       MCP_SERVICE_TOKEN_FILE: `\${secrets.${key}_service_key}`,
       MCP_READ_TOKEN_FILE: `\${secrets.${key}_mcp_read_token}`,
-      // The read endpoint serves only the connection's read tags.
       READ_TOOLS: [c.tools?.read ?? []].flat().join(","),
       ...(oauth ? { MCP_AUTH_TOKEN_FILE: `\${secrets.${authKey}}`, BOARD_URL: "${BOARD_LAN_URL:-}" } : {}),
     },
@@ -106,8 +96,7 @@ export function expandUpstreams(module: string, def: Obj): Obj {
   return {
     ...def,
     contributes,
-    // A declared timeout longer than the kernel's default (300 s) raises the kernel's limit on the call too, with room for a cold
-    // connect; a shorter one keeps the default.
+    // A declared timeout over the kernel's default (300 s) raises the kernel's limit on the call too, with room for a cold connect.
     connections: { ...def.connections, [conn]: { ...c, url: `${base}/mcp`, auth: `${key}_service_key`, ...(u.timeout_s && u.timeout_s + 30 > 300 ? { tool_timeout_sec: u.timeout_s + 30 } : {}) } },
     ...(def.jobcaps != null ? { jobcaps } : {}),
     secrets: { ...(isMap(def.secrets) ? def.secrets : {}), state: true },

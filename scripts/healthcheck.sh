@@ -7,8 +7,7 @@ cd "$repo" || exit 1
 env_file="${AIDENHQ_ENV_FILE:-.env}"
 [ -f "$env_file" ] && { set -a; . "$env_file"; set +a; }
 dc() { docker compose --env-file "$env_file" "$@"; }
-# A module service's base URL from the host: its container address (module services publish no ports; any network's address
-# works from the host), found by the name it declares (label aidenhq.service).
+# A module service's base URL: its container address (no ports published), found by its aidenhq.service label.
 svc() {
   local id ip
   id="$(docker ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-aidenhq}" --filter "label=aidenhq.service=$1" | head -1)"
@@ -37,9 +36,7 @@ unconfigured() { # body
   printf '%s' "$1" | grep -q '"state":"missing"' || printf '%s' "$1" | grep -q "isn't set up" || printf '%s' "$1" | grep -q "not connected"
 }
 
-# What this install has configured decides which checks are hard. A module that is installed (config/modules.json, written
-# by every apply), an engine that is configured, stays a hard failure; anything else is skipped and listed at the end.
-# A missing config file never skips a check: absent means "can't tell", so it is checked.
+# Installed modules (config/modules.json) and configured engines are hard failures; anything else is skipped and listed at the end. A missing config file never skips a check.
 skipped=()
 skip() { printf '  skip  %s\n' "$1"; skipped+=("$1"); }
 module_on() { # name: installed unless modules.json says it isn't
@@ -47,9 +44,7 @@ module_on() { # name: installed unless modules.json says it isn't
   node -e 'const m=JSON.parse(require("fs").readFileSync("config/modules.json","utf8")).find(x=>x.name===process.argv[1]); process.exit(m&&!m.enabled?1:0)' "$1"
 }
 secrets="${AIDENHQ_SECRETS_DIR:-/nonexistent}"
-# The modules' read probes (a connection's `health_probes` in module.yaml: gmail, calendar, github; POST /v1/health/probe, the host's health_probe_key, sent as a header
-# from stdin so it never shows in argv). Prints nothing on success, the reason on failure; 0 ok, 1 failed, 3 when no agent holds
-# the probe's tool (skipped).
+# A connection's `health_probes` (module.yaml) via POST /v1/health/probe with the host's health_probe_key sent from stdin (never in argv). Prints nothing on success; exit 0 ok, 1 failed, 3 skipped (no agent holds the tool).
 probe() { # name
   local out code
   out="$(printf 'x-health-key: %s\n' "$(cat "$secrets/health_probe_key" 2>/dev/null)" \
@@ -71,12 +66,7 @@ probe_check() { # check name, probe name
   esac
 }
 
-# Every module's service answers /healthz (WOR-14006). The checks below name the services they know by hand; a module
-# whose only probe would have been one of those had none, and so landed "container up, nobody knows if it answers". This
-# reads the containers the compiled compose actually runs instead: every service carrying `aidenhq.module`
-# (scripts/compiler/services.ts writes it) and no `profiles` (an `on_demand` service starts by `docker compose run`, never
-# by an apply). Its verdict is Docker's own HEALTHCHECK (every module image that serves /healthz declares one): a service
-# whose image declares none cannot be judged here, so it is listed and never failed rather than given a contract it lacks.
+# Every module service answers /healthz: reads the compiled compose's services carrying `aidenhq.module` and no `profiles` (on_demand ones start by `compose run`). The verdict is Docker's HEALTHCHECK; a service whose image declares none is listed, never failed.
 module_services() { # one "<module> <service>" line per module service the compiled compose runs
   dc config --format json 2>/dev/null | node -e '
 let d = "";
@@ -90,12 +80,10 @@ process.stdin.on("data", (c) => (d += c)).on("end", () => {
   }
 });'
 }
-# The container's own state: running or not, and Docker's health (`healthy`, `unhealthy`, `starting`, or `none` when the
-# image declares no HEALTHCHECK). Chosen by the labels the compose file writes, never by a guessed container name.
+# The container's state and Docker health (`none` without a HEALTHCHECK), chosen by compose labels, never a guessed name.
 module_service_state() { # module, service -> "<running> <health>"; "absent none" without a container
   local id
-  # Running first (the one a recreate replaced may still be listed), then any: a stopped container is a failure the probe
-  # has to report, and never a `compose run` one-off, which is not the service the host keeps up.
+  # Running first (a recreated one may still be listed), then any; never a `compose run` one-off.
   id="$(docker ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-aidenhq}" \
     --filter "label=com.docker.compose.oneoff=False" --filter "label=aidenhq.module=$1" --filter "label=aidenhq.service=$2" | head -1)"
   [ -n "$id" ] || id="$(docker ps -aq --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-aidenhq}" \
@@ -113,9 +101,7 @@ module_services_check() {
   while read -r mod svc; do
     [ -n "$mod" ] || continue
     state="$(module_service_state "$mod" "$svc")"
-    # The check's name is `<module>/<service>`, never the service alone: two modules can each declare a service named
-    # `api`, and a baseline line for one must not excuse the other (WOR-14006 review). What changed is the detail after it,
-    # the same way `check` prints its own failures.
+    # Named `<module>/<service>`: two modules can each declare `api`, and a baseline line for one must not excuse the other.
     case "$state" in
       "running healthy") printf '  ok    module service %s/%s\n' "$mod" "$svc" ;;
       "running none") skip "module service $mod/$svc (its image declares no health check)" ;;
@@ -135,9 +121,7 @@ if module_on meetings; then
   for k in sqlite_writable transcripts_readable paperclip_api; do
     check "ops-mcp $k" health_has_ok "$ops_health" "$k"
   done
-  # An unmounted vault (VAULT_FOLDERS blank) is not set up yet, not a failure: its checks are skipped the way an
-  # unconfigured connection is. An upgrade from the image whose own /vault always read as available would otherwise fail
-  # a check that passed in the baseline and roll back, before the live agent check that accepts state "missing".
+  # An unmounted vault (VAULT_FOLDERS blank) is not set up yet, not a failure: skipped like an unconfigured connection, else an upgrade would fail a baseline-passing check and roll back.
   if unconfigured "$ops_health"; then
     for k in vault_available vault_writable; do skip "ops-mcp $k (vault not configured)"; done
   else
@@ -147,10 +131,8 @@ else
   skip "ops-mcp (meetings module not installed)"
 fi
 
-# The kernel: every agent tool call crosses its proxy (aidenhq-kernel, backplane address).
 check "kernel (10.231.0.1:3130)" sh -c 'curl -fsS --max-time 5 http://10.231.0.1:3130/healthz | grep -qx ok'
-# The newest apply generation (ops/lib/generations.sh): `failed` means it failed its health check and its revert did not
-# take over (an apply in flight is `pending`, a revert that worked is the newest line, `good`).
+# The newest apply generation (ops/lib/generations.sh): `failed` = failed its health check and its revert didn't take over.
 gen_file="${AIDENHQ_STATE_DIR:-$HOME/.local/state/aidenhq}/generations.jsonl"
 if [ -s "$gen_file" ]; then
   check "last apply generation" node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8").trim().split("\n").at(-1)); if (r.health === "failed") { console.log(`generation ${r.n} failed: ${r.reason ?? "see its apply log"}`); process.exit(1); }' "$gen_file"
@@ -160,7 +142,6 @@ g_health="$(curl -s -m 10 "$(svc google-workspace-mcp 8081)/healthz" 2>&1)"
 if echo "$g_health" | grep -q '"ok":true'; then
   probe_check "gmail read (1 message)" gmail
   probe_check "google calendar read" calendar
-  # Every connected account, not just the one the reads above happened to use.
   atoken="$(cat "${AIDENHQ_SECRETS_DIR:-/nonexistent}/google_auth_token" 2>/dev/null)"
   if [ -n "$atoken" ]; then
     accounts="$(curl -s -m 10 -H "Authorization: Bearer $atoken" "$(svc google-workspace-mcp 8081)/auth/status" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{for(const a of JSON.parse(d).accounts)console.log(a.email+' '+a.state)}catch(e){console.log('? '+e.message)}})" 2>/dev/null)"
@@ -192,10 +173,7 @@ else
   printf '  skip  primer (not connected: %s)\n' "$(echo "$p_health" | cut -c1-80)"
 fi
 
-# Each `upstream` connection's service (the remote-mcp image, labelled aidenhq.upstream=<connection>; Glean, Lightdash): its
-# read tools with its jobs' token (at least one listed: an empty list is a failed discovery; listing signs in without running a
-# query), else its sign-in's detail, else a skip
-# while it is off or its address isn't set.
+# Each `upstream` connection's service (aidenhq.upstream label): read tools via its jobs' token (at least one; listing signs in without a query), else its sign-in detail, else skip while off or unaddressed.
 for id in $(docker ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-aidenhq}" --filter label=aidenhq.upstream); do
   conn="$(docker inspect "$id" --format '{{index .Config.Labels "aidenhq.upstream"}}')"
   ip="$(docker inspect "$id" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' | awk '{print $1}')"
@@ -207,32 +185,29 @@ for id in $(docker ps -q --filter "label=com.docker.compose.project=${COMPOSE_PR
     want='"name"'; docker inspect "$id" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -qx 'READ_TOOLS=' && want='"tools"'
     check "$conn (read tools)" sh -c "curl -fsS -m 30 -X POST '$at/mcp/read' -H 'Authorization: Bearer $uptoken' -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | grep -qF '$want'"
   elif echo "$up_health" | grep -q '"ok":false' && ! unconfigured "$up_health"; then
-    # Set up but not signed in, or the vendor stopped accepting the sign-in.
     check "$conn sign-in" sign_in_detail "$up_health" "$conn"
   else
     printf '  skip  %s (off, or its address is not set: its setup on the board)\n' "$conn"
   fi
 done
 
-# Grafana for the runner's Engineer jobs (through the kernel); listing tools signs in without running a query.
+# Grafana via the kernel; listing tools signs in without running a query.
 gf_health="$(curl -s -m 10 "$(svc grafana-mcp 8087)/healthz" 2>/dev/null)"
 if echo "$gf_health" | grep -q '"ok":true'; then
   gftoken="$(cat "${AIDENHQ_SECRETS_DIR:-/nonexistent}/grafana_mcp_token" 2>/dev/null)"
   check "grafana (read tools)" sh -c "curl -fsS -m 30 -X POST '$(svc grafana-mcp 8087)/mcp/read' -H 'Authorization: Bearer $gftoken' -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | grep -q query_prometheus"
 elif echo "$gf_health" | grep -q '"ok":false' && ! unconfigured "$gf_health"; then
-  # Set up but not signed in, or Grafana stopped accepting the sign-in.
   check "grafana sign-in" sign_in_detail "$gf_health" grafana
 else
   printf '  skip  grafana (off, or its address is not set: its setup on the board)\n'
 fi
 
-# ClickHouse for the runner's Engineer jobs (through the kernel); listing tools signs in without running a query.
+# ClickHouse via the kernel; listing tools signs in without running a query.
 ch_health="$(curl -s -m 10 "$(svc clickhouse-mcp 8088)/healthz" 2>/dev/null)"
 if echo "$ch_health" | grep -q '"ok":true'; then
   chtoken="$(cat "${AIDENHQ_SECRETS_DIR:-/nonexistent}/clickhouse_mcp_token" 2>/dev/null)"
   check "clickhouse (read tools)" sh -c "curl -fsS -m 30 -X POST '$(svc clickhouse-mcp 8088)/mcp/read' -H 'Authorization: Bearer $chtoken' -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | grep -q run_select_query"
 elif echo "$ch_health" | grep -q '"ok":false' && ! unconfigured "$ch_health"; then
-  # Set up but not signed in, or ClickHouse stopped accepting the sign-in.
   check "clickhouse sign-in" sign_in_detail "$ch_health" clickhouse
 else
   printf '  skip  clickhouse (off, or its address is not set: its setup on the board)\n'
@@ -246,11 +221,9 @@ else
 fi
 
 check "board (127.0.0.1:3121)" sh -c 'curl -fsS --max-time 5 http://127.0.0.1:3121/healthz | grep -q ok' # reads need a sign-in
-# The kernel's admin listener (sign-in and approvals): signed out, a page sends you to sign in.
 check "kernel admin (127.0.0.1:3120)" sh -c 'curl -fsS --max-time 5 http://127.0.0.1:3120/healthz | grep -q ok && curl -fsS --max-time 10 -H "Host: 127.0.0.1:3120" http://127.0.0.1:3120/auth/sign-in | grep -q "Sign in"'
 
-# The gate (shared apps; config/gate.json exists only with settings.edge) signs people in and reaches app access through the
-# kernel's sign-in listener on 127.0.0.1:3129 (lean 3g): it answers /healthz.
+# The gate (config/gate.json exists only with settings.edge) reaches the kernel's sign-in listener on 127.0.0.1:3129 and answers /healthz.
 if [ -f config/gate.json ]; then
   check "kernel sign-in listener for the gate (127.0.0.1:3129)" sh -c 'curl -fsS --max-time 5 http://127.0.0.1:3129/healthz | grep -q ok || { echo "nothing answers on 127.0.0.1:3129: the gate cannot sign anyone in; check the kernel (systemctl --user status aidenhq-kernel)"; exit 1; }'
 fi
@@ -273,10 +246,7 @@ if [ -e "$HOME/.config/systemd/user/aidenhq-backup.timer" ]; then
 else
   printf '  skip  off-host backup (backup_repository not set)\n'
 fi
-# A user timer's unit must run the applied checkout's script, not the one ~/.config/aidenhq-checkout.env recorded at install
-# time: the apply writes the unit's last EnvironmentFile= on every apply, and systemd reads it after that file. `service` is
-# the unit, `name` its script's stem (ops/<name>.sh), and `env` (default: the same stem) the stem of that per-apply
-# environment file -- a unit that runs more than one script (prune-docker) has one file for the unit, not one per script.
+# A user timer's unit must run the applied checkout's script, not the one recorded at install: apply writes the unit's last EnvironmentFile= and systemd reads it last. `env` (default: same stem as `name`) is the per-apply env file stem; a multi-script unit has one.
 split_argv() { # a systemd-printed argv[] string -> argv, on unquoted whitespace; a quote only groups
   local s="$1" word="" q="" c i=0
   while [ "$i" -lt "${#s}" ]; do
@@ -293,8 +263,7 @@ split_argv() { # a systemd-printed argv[] string -> argv, on unquoted whitespace
   done
   [ -z "$word" ] || argv+=("$word")
 }
-# A duration GNU timeout accepts: `5m`, `.5m`, `5.m`, `0.5`, `3e2s`, `1e-2h`. Both branches of the timeout parsing below
-# use it, so a duration after `--` is validated exactly like one without.
+# A duration GNU timeout accepts (`5m`, `.5m`, `0.5`, `3e2s`, `1e-2h`).
 DURATION_RE='^([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?[smhd]?$'
 
 unit_runs_applied() { # service, name [env]
@@ -302,18 +271,13 @@ unit_runs_applied() { # service, name [env]
   local -a argv
   line="$(systemctl --user show "$service" -p ExecStart --value 2>/dev/null)" \
     || { echo "could not read $service's ExecStart"; return 1; }
-  # A unit with several ExecStart= lines (prune-docker) prints them one per line: the check reads the one that runs this
-  # script, whichever position it has, matched on the printed argument rather than on a path split by a space. A unit with
-  # one line is unchanged.
+  # A unit with several ExecStart= lines prints them one per line: read the one running this script, matched on the printed argument.
   if [ "$(printf '%s\n' "$line" | grep -c 'argv\[\]=')" -gt 1 ]; then
-    # The script may be followed by arguments (the step wrapper takes the command to run), so match a path boundary, not
-    # only end of line or a closing quote.
+    # The script may be followed by arguments: match a path boundary, not only end of line.
     line="$(printf '%s\n' "$line" | grep "argv\[\]=.*ops/$name\.sh\\(\"\| \|;\|$\\)\|argv\[\]=.*ops/$name\.sh\$" | head -1)"
     [ -n "$line" ] || { echo "$service runs no ops/$name.sh"; return 1; }
   fi
-  # systemd prints the executable it starts and its argv. Check that argv[0] is that executable, not only a name in
-  # front of arguments that look right; then follow env to the program it runs and take a shell's first script
-  # argument rather than any later path that happens to end in ops/<name>.sh. A command string is refused.
+  # systemd prints the executable and its argv: check argv[0] is that executable, then follow env to its program and take a shell's first script argument, not a later path ending in ops/<name>.sh. A command string is refused.
   path="$(sed -n 's/.*path=\([^ ;]*\).*/\1/p' <<< "$line")"
   argv_text="$(sed -n 's/.*argv\[\]=\([^;]*\).*/\1/p' <<< "$line")"
   # systemd shows ${AIDENHQ_DIR} unexpanded: resolve it as the unit does (its default, then its environment files in order).
@@ -322,13 +286,10 @@ unit_runs_applied() { # service, name [env]
     v="$(sed -n 's/^AIDENHQ_DIR=//p' "$f" 2>/dev/null | tail -1)"
     [ -z "$v" ] || dir="$v"
   done
-  # Split the way systemd does, on unquoted whitespace, so a checkout whose path has a space ("/home/me/aiden hq") stays
-  # one argument. A quote only groups; nothing here is ever evaluated. The checkout is substituted AFTER the split: doing
-  # it before would let a space in it split the one argument systemd printed as a quoted word.
+  # Split on unquoted whitespace like systemd so a checkout path with a space stays one argument; substitute the checkout AFTER the split. Nothing is evaluated.
   argv=()
   split_argv "$argv_text"
-  # The replacement is quoted: since bash 5.2 an unquoted `&` in it means "the matched text" (patsub_replacement), so a
-  # checkout at /home/me/A&B would resolve to /home/me/A${AIDENHQ_DIR}B and the check would fail a unit systemd runs fine.
+  # Quote the replacement: since bash 5.2 an unquoted `&` means the matched text (patsub_replacement), breaking checkouts like /home/me/A&B.
   for i in "${!argv[@]}"; do argv[i]="${argv[i]//\$\{AIDENHQ_DIR\}/"$dir"}"; done
   [ -n "$path" ] && [ "${#argv[@]}" -gt 0 ] || { echo "the unit's ExecStart has no executable or argv: $line"; return 1; }
   executable="$(realpath "$path" 2>/dev/null || printf '%s' "$path")"
@@ -337,21 +298,15 @@ unit_runs_applied() { # service, name [env]
     || { echo "the unit starts $executable, but its argv names $program: $line"; return 1; }
   program="$executable"
   i=1
-  # `timeout`, when the unit bounds a step: it runs the command that follows its own options. Unwrap it first, so the
-  # `env`/shell handling below sees the command it runs (`timeout 5m /usr/bin/env bash .../ops/x.sh` -> ops/x.sh).
-  # Skip its options: `-s/--signal`, `-k/--kill-after`, `--foreground`, `-v/--verbose`, `--preserve-status`, the duration
-  # (the first operand), and a leading `--`.
+  # Unwrap `timeout` first (skip its options, the duration, a leading `--`) so the env/shell handling sees the command it runs.
   if [ "$(basename "$program")" = timeout ]; then
-    # GNU timeout is `timeout [OPTION]... DURATION COMMAND [ARG]...`: options end at the duration, so a `--` before it only
-    # ends option parsing, while a `--` after it is the command (`timeout 5m -- cmd` runs a program named `--`, which never
-    # runs the prune). The duration must be one GNU timeout accepts.
+    # GNU timeout is `timeout [OPTION]... DURATION COMMAND...`: a `--` before the duration only ends options, one after it is the command.
     duration=""
     options_done=""
     while [ "$i" -lt "${#argv[@]}" ]; do
       arg="${argv[i]}"
       if [ -n "$options_done" ]; then
-        # After `--` nothing is an option any more: the very next token is the duration, so `timeout -- --verbose 5m cmd`
-        # is rejected here exactly as GNU timeout rejects it (`--verbose` as a duration) instead of skipping it.
+        # After `--` the next token is the duration, so `timeout -- --verbose 5m cmd` is rejected as GNU does.
         printf '%s' "$arg" | grep -Eq "$DURATION_RE" \
           || { echo "the unit's timeout duration is not one timeout accepts ($arg): $line"; return 1; }
         duration="$arg"; i=$((i + 1)); break
@@ -368,7 +323,6 @@ unit_runs_applied() { # service, name [env]
       esac
     done
     [ -n "$duration" ] || { echo "the unit's ExecStart names no duration after timeout: $line"; return 1; }
-    # Whatever follows the duration is the command; `--` there is not one.
     program="${argv[i]:-}"
     [ -n "$program" ] && [ "$program" != "--" ] || { echo "the unit's ExecStart names no command after timeout: $line"; return 1; }
     i=$((i + 1))
@@ -414,14 +368,11 @@ unit_runs_applied() { # service, name [env]
   [ "$script" = "$applied" ] || { echo "the unit runs $script, not $applied"; return 1; }
 }
 
-# The Docker prune runs the unit's scripts from the checkout the last apply applied (its last EnvironmentFile= names it),
-# not the one ~/.config/aidenhq-checkout.env recorded at install time.
+# The Docker prune runs the unit's scripts from the checkout the last apply applied, not the install-time one.
 if [ -e "$HOME/.config/systemd/user/prune-docker.timer" ]; then
   check "docker prune timer runs the applied checkout's container step" unit_runs_applied prune-docker.service prune-docker-containers prune-docker
   check "docker prune timer runs the applied checkout's verification" unit_runs_applied prune-docker.service prune-docker-verify prune-docker
-  # The image and container steps are `-`-prefixed, so their failures reach the verification through the status they record
-  # (ops/prune-docker-step.sh for the image step, ops/prune-docker-containers.sh itself for the container step). The wrapper
-  # is a script too, and a stale checkout's copy writes its records where the applied verification does not read them.
+  # The image and container steps are `-`-prefixed, so failures reach verification through the status they record; the wrapper is a script too, and a stale checkout's copy writes records the applied verification doesn't read.
   check "docker prune timer runs the applied checkout's step wrapper" unit_runs_applied prune-docker.service prune-docker-step prune-docker
 else
   printf '  skip  docker prune (timer not installed)\n'

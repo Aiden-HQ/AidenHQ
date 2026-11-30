@@ -1,5 +1,4 @@
-// A directory's content hash: every file, by its path under the root and its bytes, in a stable order. Computed from the
-// files themselves, so it also covers a change no manifest version names (the kernel's Paperclip plugin's post.js).
+// A directory's content hash over every file's path and bytes in stable order, so it covers changes no manifest version names (the Paperclip plugin's post.js).
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";

@@ -1,15 +1,6 @@
 #!/usr/bin/env node
-// One-time fix (2026-11-20): every open task has a holder, an agent or the owner (kernel cp.ts leavesNoHolder). Before that
-// rule, agents and setup left open tasks with no assignee, and Security Watch's fix tasks landed on the owner (issue #815).
-//   node scripts/fix-task-holders.ts            prints what it would do (nothing changes)
-//   node scripts/fix-task-holders.ts --apply    does it, and prints what it did
-// What it decides, per open task (backlog, todo, in_progress, in_review, blocked):
-// - Held by the owner: stays, except Security Watch's fix tasks (created by the agent keyed security-watch), which go to the
-//   fleet-audit agent that routes fixes.
-// - Held by nobody: setup's log tasks (review log, chat task, Fleet issues) are left to the next apply, whose setup
-//   hands each to its agent; any other goes to the agent that created it while that agent is live, or to the owner when a person
-//   made it (the board's settings changes, the install cap's card); one whose creating agent is gone is listed, undecided.
-// A todo or in_progress task handed to an agent starts a job of that agent (its `assigned` wake); the count is printed.
+// One-time fix: every open task has a holder, an agent or the owner (kernel cp.ts leavesNoHolder). Prints the plan; --apply does it.
+// Per open task: held by the owner stays, except Security Watch's fix tasks (they go to the fleet-audit agent that routes fixes); held by nobody: setup's log tasks are left to the next apply, any other goes to its creating agent while live, or the owner when a person made it; one whose creating agent is gone is listed, undecided. A todo/in_progress task handed to an agent starts its job (`assigned` wake).
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -21,10 +12,7 @@ interface Agent { id: string; key: string; roles?: string[]; owner?: boolean }
 
 const LOG_MARKER = /<!-- source:(review-log|chat-task):([\w-]+) -->/;
 
-/**
- * The plan for a company's open tasks. `agents`: its live agents ({id, key, roles}); `owner`: its owner's user id. Returns
- * `moves` ({task, to: an agent, or {owner: true}}, why), `setup` (log tasks the next apply hands to their agents) and `undecided`.
- */
+/** The plan for a company's open tasks: `moves` ({task, to, why}), `setup` (log tasks the next apply hands to agents) and `undecided`. */
 export function holderPlan(tasks: Task[], agents: Agent[], owner: string) {
   const byId = new Map(agents.map((a): [string, Agent] => [a.id, a]));
   const byKey = new Map(agents.map((a): [string, Agent] => [a.key, a]));

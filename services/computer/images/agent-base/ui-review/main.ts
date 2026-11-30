@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// ui-review: the UI review engine. It captures, measures and asks the model with the prompts it ships; it decides nothing about
-// taste. The contract is types.ts.
+// ui-review: the UI review engine. Captures, measures and asks the model with the prompts it ships; decides nothing about taste. Contract: types.ts.
 
 const COMMANDS: Record<string, string> = {
   capture: "capture <url> --out <dir> [--map f | --pages-file f | --paths /,/x] [--widths ..] [--themes ..] [--states ..] [--resume] [--baseline <dir>] [--commit sha] [--workers 4] [--palettes a,b] [--wait-text t] [--mode read|test-write|any] [--session state.json]",
@@ -19,7 +18,6 @@ const COMMANDS: Record<string, string> = {
   get: "get --run <id> --out <dir> <name>...   (a design run's files: design_image)",
 };
 
-// Each subcommand is its module's `<name>Command(args)`, returning the exit code (loaded only when run).
 const BUILT: Record<string, () => Promise<(args: string[]) => Promise<number>>> = {
   capture: async () => (await import("./capture.ts")).captureCommand,
   pages: async () => (await import("./pages.ts")).pagesCommand,
@@ -46,7 +44,7 @@ if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
   process.stdout.write(help());
 } else if (cmd in BUILT) {
   process.exitCode = await (await BUILT[cmd]())(rest);
-  // Done (browser start returns only once stopped): a call still in flight (a sibling of a failed model call, a page's open socket) never keeps the command alive.
+  // Done: a call still in flight (a failed model call's sibling, a page's open socket) must never keep the command alive.
   setTimeout(() => process.exit(), 1000).unref();
 } else {
   process.stderr.write(`ui-review: unknown command "${cmd}"\n\n${help()}`);

@@ -1,8 +1,5 @@
 #!/usr/bin/env node
-// Lean-core counters (spec §9): kernel and SDK lines, the trusted base, vendor and module names in the kernel and
-// in today's core, kernel settings and kill switches. Counts tracked files only, so the Mac, CI and the host agree.
-// Optional helper, run by hand: shows where the counters stand. Nothing in CI reads it.
-//   node scripts/lean/count.ts [--json]
+// Lean-core counters (spec §9): kernel and SDK lines, trusted base, vendor and module names in the kernel, settings and kill switches. Tracked files only, so Mac, CI and host agree. Optional hand-run helper; nothing in CI reads it. `node scripts/lean/count.ts [--json]`
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,7 +17,6 @@ const LEGACY_TRUSTED = ["modules/apps-platform/apps-mcp/src/", "modules/apps-pla
 const under = (f: string, paths: string[]) => paths.some((p) => (p.endsWith("/") ? f.startsWith(p) : f === p));
 const isSource = (f: string) => CODE.test(f) && !SKIP.test(f);
 
-/** Non-blank, non-comment lines. */
 function lines(text: string, file: string) {
   let n = 0;
   for (const raw of text.split("\n")) {

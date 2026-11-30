@@ -1,7 +1,4 @@
-// The product files a script runs: itself and every file it imports by a relative path, transitively, one repo-relative
-// path per line. The apply hashes these (with the data the script reads) to skip a step whose inputs did not change
-// (ops/apply-config-work.sh setupInputs). An import it cannot resolve fails loudly, so the step runs rather than skips.
-//   node scripts/imports.ts <script>
+// The product files a script runs: itself and every relative import, transitively, one repo-relative path per line. The apply hashes these to skip a step whose inputs didn't change (ops/apply-config-work.sh setupInputs); an unresolvable import fails loudly so the step runs. `node scripts/imports.ts <script>`
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

@@ -1,7 +1,4 @@
-// The clicking pass's coverage driver: from a capture folder (its pages and what they show, the main buttons measured on each
-// page, the route check's controls and links when `routes/checks.json` is there) it writes flows.md: per page, flows of at most
-// MAX_STEPS steps, each with the persona who does it and what should happen. The agent works this list and nothing else; the
-// engine decides what is covered, the agent decides what is wrong.
+// The clicking pass's coverage driver: from a capture folder (pages, measured buttons, the route check's controls and links) it writes flows.md: per page, flows of at most MAX_STEPS steps with a persona and the expected outcome. The agent works this list only; the engine decides what is covered, the agent what is wrong.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -11,7 +8,6 @@ import type { Page, PageKind } from "./types.ts";
 export const MAX_STEPS = 6;
 const BRIEF = readFileSync(new URL("./prompts/flows.md", import.meta.url), "utf8").trim();
 
-/** Who uses a page of each kind, when no --personas file names others (a line each: `Name: what they want`). */
 const PERSONAS: Record<PageKind, string> = {
   dashboard: "The regular user: opens the app each morning and wants to see what needs them",
   list: "The regular user: looks for one item among many and wants to open or change it",
@@ -25,7 +21,6 @@ const PERSONAS: Record<PageKind, string> = {
 
 type Check = { page: string; what: string; to?: string };
 
-/** Flows per page: the page opened, then its controls in chunks that keep each flow at MAX_STEPS steps. */
 export function flowsFor(page: Page, controls: string[], persona: string): string[] {
   const chunks: string[][] = [];
   for (let i = 0; i < controls.length; i += MAX_STEPS - 1) chunks.push(controls.slice(i, i + MAX_STEPS - 1));
@@ -38,7 +33,6 @@ export function flowsFor(page: Page, controls: string[], persona: string): strin
   ].join("\n"));
 }
 
-/** flows.md for the capture folder `dir`. */
 export function flows(dir: string, o: { personas?: string[] } = {}): string {
   const run = readRun(dir), report = readReport(dir);
   const pages: Page[] = run?.pages ?? [...new Set((report?.captures ?? []).map((c) => c.page))].map((p) => ({ path: p, source: "links" as const }));
@@ -46,7 +40,6 @@ export function flows(dir: string, o: { personas?: string[] } = {}): string {
   const checks: Check[] = existsSync(checksFile) ? (JSON.parse(readFileSync(checksFile, "utf8")) as Check[]) : [];
   const out: string[] = [BRIEF, "", `# Flows of ${report?.target ?? run?.base ?? dir}`, ""];
   for (const [i, p] of pages.entries()) {
-    // The page's controls: the main buttons measured on it, then what the route check clicked (brand, links, controls), once each.
     const measured = (report?.captures ?? []).filter((c) => c.page === p.path).flatMap((c) => c.measures.ctas.map((x) => x.label));
     const controls = [...new Set([...measured, ...checks.filter((c) => c.page === p.path).map((c) => c.what)].map((x) => x.trim()).filter(Boolean))];
     const persona = o.personas?.length ? o.personas[i % o.personas.length] : PERSONAS[p.kind ?? "other"];
@@ -55,7 +48,6 @@ export function flows(dir: string, o: { personas?: string[] } = {}): string {
   return out.join("\n");
 }
 
-/** `ui-review flows <capture dir> --out flows.md [--personas <file>]` */
 export async function flowsCommand(argv: string[]): Promise<number> {
   const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { out: { type: "string" }, personas: { type: "string" } } });
   if (!positionals[0] || !v.out) { console.error("usage: ui-review flows <capture dir> --out flows.md [--personas <file>]"); return 2; }

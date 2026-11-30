@@ -1,6 +1,4 @@
-// One vendor's remote MCP server, passed through whole (src/vendor/proxy.ts): the kernel decides which tools each agent reaches,
-// from the module's tags and its grants. OAuth signs in from the board (through the kernel's /v1/signin/<module>); a header
-// connection sends its key from the vault. The module adds only a deny list and lead lines, declared in its module.yaml.
+// One vendor's remote MCP server, passed through whole (src/vendor/proxy.ts): the kernel decides which tools each agent reaches. OAuth signs in from the board (kernel's /v1/signin/<module>) or a header connection sends its key from the vault; the module adds only a deny list and lead lines from its module.yaml.
 import type { IncomingMessage } from "node:http";
 import type { Logger } from "pino";
 import { oauth, staticAuth } from "@aidenhq/sdk/vendor/oauth";

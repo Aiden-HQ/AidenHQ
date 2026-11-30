@@ -1,8 +1,5 @@
 // Runs locally what CI would run for your diff: node scripts/ci-local.ts [--base <ref>] [--list]
-// The selection is CI's own (.github/ci/select.ts over .github/ci/areas.json) and each suite's command is its `run` there,
-// the same one ci.yml executes; the slow suites (`main: true`) run only on main, as in CI. It first syncs the shared copies
-// (scripts/sync-shared.ts). The diff is the merge-base with the base (default origin/main) plus uncommitted and untracked
-// files. The supply-chain checks run on every change, as in CI. --list prints the selection only.
+// The selection and each suite's command are CI's own (.github/ci/select.ts, areas.json, `run`); slow suites (`main: true`) run only on main. The diff is the merge-base with the base (default origin/main) plus uncommitted and untracked files. Supply-chain checks always run. --list prints the selection only.
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,16 +15,13 @@ const base = args.includes("--base") ? args[args.indexOf("--base") + 1]! : "orig
 const git = (...a: string[]) => execFileSync("git", a, { cwd: root, encoding: "utf8", maxBuffer: 64 << 20 }).trim();
 const lines = (s: string) => s.split("\n").filter(Boolean);
 
-/** The changed files, as CI's selector gets them, plus the working tree. */
 export function changedFiles(mergeBase: string) {
   return [...new Set([...lines(git("diff", "--name-only", mergeBase)), ...lines(git("ls-files", "--others", "--exclude-standard"))])];
 }
 
-/** The suites to run for these files, from CI's selector and map. */
 export function select(files: string[]) {
   const map: AreaMap = JSON.parse(readFileSync(join(root, ".github/ci/areas.json"), "utf8"));
   const sel = suitesFor(map, files);
-  // As on a pull request: the slow suites (`main: true`) run only on a push to main.
   return { ...sel, suites: map.suites.filter((s: Suite) => sel.names.includes(s.name) && !s.main) };
 }
 
@@ -41,21 +35,19 @@ async function main() {
   console.log("  supply-chain (always): npm-age.ts, pins.ts");
   if (list) return;
 
-  // Shared code copied into the services (scripts/sync-shared.ts) is mechanical: synced here, so drift never reaches CI.
+  // Shared code copied into the services is synced here so drift never reaches CI.
   const before = new Set(lines(git("diff", "--name-only")));
   execFileSync("node", ["scripts/sync-shared.ts"], { cwd: root, stdio: "ignore" });
   const synced = lines(git("diff", "--name-only")).filter((f: string) => !before.has(f));
   if (synced.length) console.log(`sync-shared updated ${synced.length} copied file(s): commit them\n  ${synced.join("\n  ")}`);
 
-  // `bun install` once per package (a suite's own install is a no-op below): suites share kernel/. It is quick when
-  // nothing changed, so it always runs.
+  // `bun install` once per package (suites share kernel/); quick when nothing changed.
   const installs = new Set(sel.suites.length ? ["scripts"] : []);
   for (const s of sel.suites) {
     const dir = s.dir ?? s.name;
     for (const [, cd] of (s.run ?? "").matchAll(/cd (\S+) && bun install/g)) installs.add(join(dir, cd!));
     if (/^bun install|\) && bun install/.test(s.run ?? "")) installs.add(dir);
     if (s.job === "modules") installs.add("kernel"); // module suites read the kernel's code, as CI's modules job installs it
-    // the packages CI's packages job installs once for these suites (their runs don't)
     if (["scripts", "kernel", "kernel/sdk"].includes(dir)) installs.add("kernel");
     if (["kernel/sdk", "fixtures/twin"].includes(dir)) installs.add("kernel/sdk");
   }

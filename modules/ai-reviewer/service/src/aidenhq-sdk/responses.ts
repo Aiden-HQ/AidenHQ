@@ -1,15 +1,9 @@
-// The one model reader every first-party caller uses: the Responses format, streamed, through the model gateway (or, for the
-// evals only, OpenRouter's own /api/v1/responses). Each call sends the full history (`store: false`, never a
-// previous_response_id), so it works on every provider; reasoning items come back as they were and go up again unchanged.
-// respondLoop runs function tools until the model answers without one. Errors are typed by kind (errorKind below):
-// a plan limit (`quota`) is never retried here. Only types come from provider.ts, so every package's build takes it.
+// The one model reader every first-party caller uses: Responses format, streamed, through the model gateway (evals: OpenRouter's /api/v1/responses). Each call sends the full history (`store: false`, never previous_response_id) so it works on every provider; reasoning items come back unchanged and go up again.
+// respondLoop runs function tools until the model answers without one. Errors are typed by kind (errorKind): a plan limit (`quota`) is never retried here. Only types come from provider.ts, so every package's build takes it.
 import type { ErrorKind, Usage } from "./provider.ts";
 
 const ERROR_KINDS: readonly ErrorKind[] = ["quota", "auth", "ineligible", "unsupported", "unavailable"];
-/**
- * A vendor's error code (or the gateway's own `type`, which is the kind itself) → its kind; undefined for any other code.
- * The one table: adapters classify with it, the Responses reader types errors with it.
- */
+/** A vendor's error code (or the gateway's `type`, which is the kind itself) -> its kind; the one table adapters and the reader both use. */
 export function errorKind(code: string): ErrorKind | undefined {
   if ((ERROR_KINDS as string[]).includes(code)) return code as ErrorKind;
   return VENDOR_CODES[code];
@@ -20,11 +14,9 @@ const VENDOR_CODES: Record<string, ErrorKind> = {
   usage_not_included: "ineligible",
 };
 
-/** An input or output item, as the Responses format has it (reasoning items kept as they came). */
 export type Item = Record<string, unknown>;
 export type FnTool = { name: string; description: string; parameters: object; run(a: Record<string, unknown>): string | Promise<string> };
 export type RespondOpts = {
-  /** The API base (`…/api/v1`): the call goes to `<url>/responses`. */
   url: string; headers: Record<string, string>; model: string; effort?: string; instructions?: string;
   input: Item[]; tools?: FnTool[]; schema?: { name: string; schema: object }; images?: string[]; maxOutputTokens?: number;
   signal?: AbortSignal; timeoutMs?: number; fetchFn?: typeof fetch;
@@ -51,11 +43,9 @@ export class ModelError extends Error {
 
 const RETRY_MS = [1000, 3000, 9000];
 
-/** A gateway or vendor error body (`{error: {type, code, message}}`), or an SSE error event → its ModelError. */
 function errorOf(status: number, j: unknown, fallback: string): ModelError {
   const e = (j && typeof j === "object" ? ((j as { error?: unknown; response?: { error?: unknown } }).error ?? (j as { response?: { error?: unknown } }).response?.error ?? j) : {}) as { type?: unknown; code?: unknown; message?: unknown; param?: unknown };
-  // A streamed failure arrives on an HTTP 200: its own error code (or type) names an overload, rate limit or vendor fault,
-  // which is `unavailable`, so `retry` tries it like a 5xx. A definite answer (a refusal, a bad request) stays `other`.
+  // A streamed failure arrives on HTTP 200: an overload, rate-limit or vendor-fault code is `unavailable` so `retry` tries it like a 5xx; a definite answer stays `other`.
   const TRANSIENT = new Set(["server_error", "api_error", "overloaded_error", "rate_limit_error", "rate_limit_exceeded", "timeout"]);
   const codes = [e.type, e.code].map((c) => String(c ?? ""));
   if (status < 400 && codes.some((c) => TRANSIENT.has(c))) return new ModelError("unavailable", status, String(e.message ?? fallback).slice(0, 500));
@@ -99,8 +89,7 @@ async function once(o: RespondOpts): Promise<RespondResult> {
     if (j.type === "response.completed" || j.type === "response.incomplete") {
       const r = (j.response ?? {}) as { model?: unknown; output?: unknown; usage?: Record<string, unknown>; status?: unknown; incomplete_details?: { reason?: unknown } };
       if (typeof r.model === "string") model = r.model;
-      // `response.incomplete` (or a `completed` event whose response says `status: "incomplete"`): the provider stopped short of
-      // an answer (an output limit, a filter). The text is partial, so callers must label or retry it, never report it as the answer.
+      // `response.incomplete` (or a `completed` event with status incomplete): the text is partial, so callers label or retry it, never report it as the answer.
       if (j.type === "response.incomplete" || r.status === "incomplete") {
         const why = r.incomplete_details?.reason;
         incomplete = typeof why === "string" && why ? why : "the answer was cut off";
@@ -115,7 +104,6 @@ async function once(o: RespondOpts): Promise<RespondResult> {
   };
   const dec = new TextDecoder();
   const reader = res.body.getReader();
-  // Read to the response's terminal event (a stream left open after it is not waited on), then let go of the body.
   try {
     for (;;) {
       const r = await reader.read();
@@ -132,13 +120,11 @@ async function once(o: RespondOpts): Promise<RespondResult> {
   return { text, calls, output, usage, model, ...(incomplete ? { incomplete } : {}) };
 }
 
-/** One model call: streamed, `store: false`, the whole history in `input`. */
 export async function respond(o: RespondOpts): Promise<RespondResult> {
   for (let n = 0; ; n++) {
     try {
       return await once(o);
     } catch (e) {
-      // A ModelError is the model's answer; anything else is the transport's (a reset, a timeout).
       const passing = e instanceof ModelError ? e.kind === "unavailable" || e.status >= 500 || (e.kind === "other" && e.status === 429) : true;
       const again = o.retry && passing && n < RETRY_MS.length && !o.signal?.aborted;
       if (!again) throw e;
@@ -147,7 +133,6 @@ export async function respond(o: RespondOpts): Promise<RespondResult> {
   }
 }
 
-/** Calls the model, runs the function tools it asks for, and calls it again with their results, until it answers without one. */
 export async function respondLoop(o: RespondOpts & { maxTurns: number }): Promise<RespondResult & { turns: number }> {
   let input = [...o.input];
   const total: Usage = { input: 0, cached: 0, output: 0, model: o.model };

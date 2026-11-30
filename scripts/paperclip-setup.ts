@@ -1,14 +1,5 @@
 #!/usr/bin/env node
-// Idempotently provision Paperclip for AidenHQ from config/paperclip.yaml:
-// board login/claim, board API key, company, labels, agents, the ops-mcp agent key,
-// tool connections, routines and the transcript-watcher webhook.
-//
-//   node scripts/paperclip-setup.ts            (prompts for your Paperclip login once)
-//
-// Env overrides: PAPERCLIP_URL, PAPERCLIP_EMAIL, PAPERCLIP_PASSWORD, PAPERCLIP_NAME,
-// AIDENHQ_ENV_FILE, AIDENHQ_SKIP_RESTART=1, AIDENHQ_PAPERCLIP_CONFIG (config file to apply,
-// default config/paperclip.yaml; use it to provision a second company).
-// Secrets are written to AIDENHQ_SECRETS_DIR (0600) and never printed.
+// Idempotently provisions Paperclip from config/paperclip.yaml. Env: PAPERCLIP_URL/EMAIL/PASSWORD/NAME, AIDENHQ_ENV_FILE, AIDENHQ_SKIP_RESTART=1, AIDENHQ_PAPERCLIP_CONFIG. Secrets go to AIDENHQ_SECRETS_DIR (0600), never printed.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -24,7 +15,6 @@ import { ensureAgentKeys, ensureEventsPlugin } from "./paperclip-events.ts";
 import { agentSkills, forRun, handbookParts, laneHandbook, publishHandbooks, readInstructions as readHandbook } from "./handbook.ts";
 import { recoverStalePid } from "./paperclip-recover.ts";
 
-/** Paperclip rows, the compiled config and the module catalog: JSON read at run time, used field by field. */
 type Obj = Record<string, any>;
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -37,7 +27,6 @@ try {
   process.exit(1);
 }
 
-// ------------------------------------------------------------------ env & files
 
 function loadEnv(path: string) {
   const env: Record<string, string> = {};
@@ -65,8 +54,7 @@ const customCfg = process.env.AIDENHQ_PAPERCLIP_CONFIG;
 const cfgPath = customCfg ? resolve(repo, customCfg) : join(configDir, "paperclip.yaml");
 if (!existsSync(cfgPath)) { console.error(`${cfgPath} is missing: run \`node scripts/compile.ts\` first.`); process.exit(1); }
 const cfg: Obj = YAML.parse(readFileSync(cfgPath, "utf8"));
-// Only the work company feeds config/system.yaml and keeps the upstream secret file names;
-// any other company's per-company secrets get a suffix so they never overwrite work's.
+// Only the work company keeps the upstream secret file names; other companies' secrets get a suffix.
 const isWork = !customCfg || cfg.company.name === "work";
 const companySuffix = isWork ? "" : `_${cfg.company.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
 
@@ -84,7 +72,6 @@ function fail(msg: string): never {
 const step = (msg: string) => console.log(`• ${msg}`);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// ------------------------------------------------------------------ HTTP
 
 let boardKey = "";
 let sessionCookie = "";
@@ -106,7 +93,6 @@ async function api(method: string, path: string, body?: unknown, { auth = "board
   return { status: res.status, json, headers: res.headers };
 }
 
-// ------------------------------------------------------------------ prompts
 
 // Never waits on a terminal that isn't there (an unattended install, ops/apply-config.sh from a script): it stops, saying what is missing.
 function ask(question: string, { hidden = false }: { hidden?: boolean } = {}): Promise<string> {
@@ -126,11 +112,8 @@ function ask(question: string, { hidden = false }: { hidden?: boolean } = {}): P
   });
 }
 
-// ------------------------------------------------------------------ steps
 
-// The whole wait is bounded by elapsed time, not by a probe count: each probe carries api()'s 30 s deadline for ordinary
-// calls, so a server that accepts connections but stops answering /api/health must not stretch the wait to 30 s per probe.
-// A minute of silence tries the one known cause once (an unclean Postgres shutdown); three minutes is the wait either way.
+// The wait is bounded by elapsed time, not probe count (a server that accepts but never answers must not stretch it); a minute of silence tries the one known cause once (unclean Postgres shutdown).
 const HEALTH_TIMEOUT_MS = Number(process.env.AIDENHQ_HEALTH_TIMEOUT_MS || 180_000), HEALTH_RECOVER_AFTER_MS = Math.min(60_000, HEALTH_TIMEOUT_MS);
 async function waitForHealth() {
   step(`Waiting for Paperclip at ${baseUrl}`);
@@ -141,8 +124,7 @@ async function waitForHealth() {
       recovered = true;
       try { recoverStalePid({ repo, dataDir: resolve(repo, env("AIDENHQ_DATA_DIR", "./data")), env: { ...process.env, ...dotenv } }); } catch { /* fail loudly below */ }
     }
-    // A probe never outlives what is left of the wait (nor runs past a short per-probe cap), so a server that accepts but
-    // never answers costs one bound, not a fixed deadline across a long loop.
+    // A probe never outlives the remaining wait.
     const left = HEALTH_TIMEOUT_MS - (Date.now() - start);
     try {
       const { json } = await api("GET", "/api/health", undefined, { auth: "none", timeoutMs: Math.max(1, Math.min(12_000, left)) });
@@ -216,17 +198,11 @@ async function ensureLabels(companyId: string) {
   }
 }
 
-// The engine kinds the enabled engine modules provide (config/engines.json, written by compile).
 const ENGINES = (() => { try { return JSON.parse(readFileSync(join(configDir, "engines.json"), "utf8")); } catch { return {}; } })();
 const instanceDir = env("AIDENHQ_INSTANCE_DIR", "");
-// An agent's own handbook (scripts/handbook.ts); a bad path fails setup.
 const readInstructions = (a: Obj) => { try { return readHandbook(cfg, a, { repo, instanceDir }); } catch (e) { fail((e as Error).message); } };
 
-/**
- * An agent's Paperclip record. Paperclip tracks and schedules (tasks are assigned to it, its routines file tasks for it); it runs
- * nothing: no env or secrets (record-agent.ts), and Paperclip never wakes it. The kernel runs its jobs (grants.json). The
- * metadata is the board's and the tools' view of it (setupKey is its identity).
- */
+/** An agent's Paperclip record: it tracks and schedules only (no env or secrets); the kernel runs its jobs. setupKey is its identity. */
 function agentBody(key: string, a: Obj) {
   const models = a.models ?? [];
   if (!Array.isArray(models) || models.some((m: unknown) => typeof m !== "string")) fail(`agent ${key}: models must be a list of model ids`);
@@ -242,8 +218,7 @@ function agentBody(key: string, a: Obj) {
     // Paperclip's own budget stop stays off (0 = no limit): spend limits are the model gateway's.
     budgetMonthlyCents: 0,
     defaultEnvironmentId: null,
-    // An Engineer (runnerEngine): the board's picker and the tasks tools' engineer list. `brief: true`: its handbook is the
-    // brief its delegators read. maxParallel: its parallel jobs (`max_parallel`).
+    // An Engineer (runnerEngine): `brief: true` makes its handbook the brief delegators read.
     metadata: {
       setupKey: `aidenhq:${key}`, module: a.module, tier: a.tier, isolation: a.isolation, profile: a.profile, engine: a.engine, ...(a.model ? { model: a.model } : {}),
       ...(engineer ? { runnerEngine: true, ...(a.image ? { box: true } : {}), ...(a.max_parallel ? { maxParallel: a.max_parallel } : {}), ...(models.length ? { models } : {}), ...(a.brief ? { brief: readInstructions(a)!.trim() } : {}) } : {}),
@@ -255,20 +230,16 @@ function agentBody(key: string, a: Obj) {
 }
 
 const display = (key: string, a: Obj) => {
-  // teammate: an agent the owner sees by name (its job, sample line, staff, the modules it controls and its face), compiled by
-  // scripts/modules.ts; the board's roster reads it from the metadata.
   if (a.teammate !== undefined && (typeof a.teammate?.job !== "string" || !Array.isArray(a.teammate.staff) || !Array.isArray(a.teammate.controls))) fail(`agent ${key}: teammate must be compiled (job, sample, staff, controls, face): run scripts/compile.ts`);
-  // department: where the board's Agents page lists it, resolved from the registry by compile (scripts/modules.ts).
   if (a.department !== undefined && (typeof a.department?.id !== "string" || typeof a.department.name !== "string" || !Number.isInteger(a.department.order))) fail(`agent ${key}: department must be compiled (id, name, order): run scripts/compile.ts`);
-  // A team (compile's teams): the team record lists its members ({key, name}); a member names its team record's key. The
-  // board's Agents page draws the org from these.
+  // team: lists its members ({key, name}); a member names its team record's key.
   const team = a.team ? { team: { name: a.team.name, members: a.team.members.map((k: string) => ({ key: k, name: cfg.agents[k].name })) } } : {};
-  // roles: what the agent does, kept on its record so a successor can be found by role once it is retired (retire-agents.ts).
+  // roles stay on the record so a successor can be found by role after retirement (retire-agents.ts).
   const teammate = a.teammate ? { teammate: { job: a.teammate.job, sample: a.teammate.sample, staff: a.teammate.staff, controls: a.teammate.controls, face: a.teammate.face, ...(a.teammate.first ? { first: a.teammate.first } : {}) } } : {};
   return { ...teammate, ...(a.department ? { department: a.department } : {}), ...(!a.member_of && a.roles?.length ? { roles: a.roles } : {}), ...team, ...(a.member_of ? { memberOf: a.member_of, ...(a.repos?.length ? { repos: a.repos } : {}) } : {}) };
 };
 
-// Paperclip secrets only Paperclip-run agents used: deleted once no agent refers to them (after ensureAgents).
+// Paperclip secrets only Paperclip-run agents used: deleted once no agent refers to them.
 const OLD_SECRETS = ["openrouter-key", "unused-openai-key", "gateway-harness-key"];
 async function dropOldSecrets(companyId: string) {
   const { json } = await api("GET", `/api/companies/${companyId}/secrets`);
@@ -295,23 +266,18 @@ async function ensureAgents(companyId: string, fleetIssues: string) {
     const agent = agents.find((x: Obj) => x.metadata?.setupKey === `aidenhq:${key}` && x.status !== "terminated") ?? (a.member_of ? undefined : agents.find((x: Obj) => x.name === a.name && x.status !== "terminated"));
     const body = agentBody(key, a);
     revInputs[key] = instructions; // the rev's text (revOf)
-    // The lane gets the agent's own handbook, the untrusted-text rule and the prompts marked for it (memory), not the shared
-    // run sections (task flow, notify replies).
+    // The lane gets the agent's handbook, the untrusted-text rule and its marked prompts, not the shared run sections.
     handbooks[key] = lane;
     return { key, a, agent, body, instructions };
   });
-  // Only the agents whose record or handbook differ from Paperclip's are written (scripts/paperclip-diff.ts).
-  // Paperclip's copy is what people read (handbook_read, the board's "What it reads"): its `{{memory}}` names what fills it.
+  // Paperclip's copy is what people read; its `{{memory}}` names what fills it.
   const shown = (t: string) => t.replaceAll("{{memory}}", "_(This agent's memory, filled in when each run starts; the board's Memory tab shows it.)_");
   const live = await syncAgents({ api, companyId, rows: agents, plans: plans.map((p) => ({ key: p.key, name: p.a.name, agent: p.agent, body: p.body, instructions: shown(forRun(p.instructions)) })), step });
-  // The kernel's copy: a kernel job's engine home gets it as its instructions file (kernel/src/boxes.ts), one file per kind of
-  // run, under each agent's Paperclip id. Compile already wrote these for the agents the running grants table knew before the
-  // switch, so a job admitted in the upgrade window reads the current handbook (scripts/handbook.ts publishHandbooks).
+  // The kernel's copy: an engine home's instructions file per kind of run, under each agent's Paperclip id (kernel/src/boxes.ts); compile already wrote it for known agents so a job admitted mid-upgrade reads the current handbook.
   publishHandbooks(cfg, { configDir, by: (key) => live[key]!.id, repo, instanceDir, fleetIssues });
   return live;
 }
 
-/** reports_to: <agent key> sets Paperclip's reportsTo once every agent exists. */
 async function ensureReportingLines(agents: Record<string, Obj>) {
   for (const [key, a] of Object.entries<Obj>(cfg.agents ?? {})) {
     if (!a.reports_to) continue;
@@ -324,8 +290,7 @@ async function ensureReportingLines(agents: Record<string, Obj>) {
 }
 
 async function ensureOpsKey(agent: Obj) {
-  // ops-mcp creates tasks as the agent holding the kernel.ops-key role (agent key, standard trust); a key of another agent (the role
-  // moved) is replaced.
+  // ops-mcp creates tasks as the agent holding the kernel.ops-key role; another agent's key (role moved) is replaced.
   const existing = readSecret(`paperclip_ops_key${companySuffix}`);
   if (existing) {
     const res = await fetch(new URL("/api/agents/me", baseUrl), { headers: { authorization: `Bearer ${existing}` }, signal: AbortSignal.timeout(30_000) });
@@ -340,12 +305,7 @@ async function ensureOpsKey(agent: Obj) {
   return true;
 }
 
-/**
- * The fast chat lane's config (secret `lane_config`, read by the chat-lane module): per agent with a `chat:` block, its id, name,
- * its chat task, its chat settings, handbook, lane tools (connection and tool: called through the kernel's proxy as that agent,
- * kernel/src/identity.ts laneCaller), and its own Telegram bot token (`chat_<agent>_telegram_bot_token`)
- * when chat.telegram is on. Rewritten in place only when it changes (the lane re-reads it; no restart).
- */
+/** Fast chat lane config (secret `lane_config`): per `chat:` agent its id, chat settings, handbook, lane tools (called via the kernel proxy as that agent) and Telegram bot token. Rewritten in place only on change (the lane re-reads it). */
 async function ensureLaneConfig(agents: Record<string, Obj>, chatTasks: Record<string, string>) {
   const out: Obj = {};
   for (const [key, a] of Object.entries<Obj>(cfg.agents ?? {})) {
@@ -376,10 +336,7 @@ function updateSystemYaml(companyId: string) {
   return true;
 }
 
-/**
- * Each configured routine, its schedules and its webhook, by identity (paperclip-diff.ts syncRoutines: the compiled key,
- * recorded in the grants table and in a marker in the routine itself), written only where Paperclip's differs.
- */
+/** Each routine, its schedules and webhook, by compiled key (in the grants table and a marker in the routine), written only where Paperclip differs. */
 async function ensureRoutines(companyId: string, agents: Record<string, Obj>) {
   const plans = Object.entries<Obj>(cfg.routines ?? {}).map(([key, r]) => {
     const agent = agents[r.agent] ?? fail(`routine ${key}: unknown agent ${r.agent}`);
@@ -405,10 +362,7 @@ async function ensureRoutines(companyId: string, agents: Record<string, Obj>) {
   setKeys(synced);
 }
 
-/**
- * The static half of fleet_catalog (read by paperclip-tasks-mcp from /paperclip): every agent with its routing text, reporting line,
- * roles, tools and routines, and which agents use each MCP server. Live apps are merged in by the tool.
- */
+/** The static half of fleet_catalog (read by paperclip-tasks-mcp): every agent's routing text, reporting line, roles, tools and routines; live apps are merged in by the tool. */
 function writeCatalog() {
   if (!isWork) return;
   const agentsOut = Object.entries<Obj>(cfg.agents ?? {}).map(([key, a]) => ({
@@ -421,36 +375,27 @@ function writeCatalog() {
     mcp_servers: a.mcp_servers ?? [],
     tools: a.enabled_tools ?? {},
     routines: Object.values<Obj>(cfg.routines ?? {}).filter((r) => r.agent === key).map((r) => r.title),
-    // A teammate's job and the hidden agents and modules it speaks for (its face is the board's alone).
     ...(a.teammate ? { teammate: { job: a.teammate.job, sample: a.teammate.sample, staff: a.teammate.staff, controls: a.teammate.controls } } : {}),
     // A member does its team's work with the team's roles (the router picks it): say so, or a reader takes `roles: []` for no right.
     ...(a.team ? { team: a.team.members } : {}), ...(a.member_of ? { member_of: a.member_of, team_roles: cfg.agents?.[a.member_of]?.roles ?? [] } : {}),
   }));
   const mcp = Object.fromEntries(Object.keys(cfg.mcp_servers ?? {}).map((n) => [n, agentsOut.filter((a) => a.mcp_servers.includes(n)).map((a) => a.key)]));
-  // The tasks module's fleet_catalog reads it (its data dir's catalog folder, mounted read-only).
   const path = join(resolve(repo, env("AIDENHQ_DATA_DIR", "./data")), "modules", "tasks", "catalog", "catalog.static.json");
   mkdirSync(dirname(path), { recursive: true });
-  // Every module found, enabled or not (scripts/compile.ts): what can be installed, and what each one brings.
   const modulesFile = join(repo, "config/modules.json");
-  // What a module is and who it brings, nothing the board's pages alone read (settings, readme, defaults, writes, secrets,
-  // prompts): agents' fleet_catalog stays small. `browse`: a third-party listing the instance doesn't install.
+  // Only what the agents' fleet_catalog needs (it stays small); `browse` is a third-party listing the instance doesn't install.
   const modules = existsSync(modulesFile) ? JSON.parse(readFileSync(modulesFile, "utf8")).map((m: Obj) => ({ name: m.name, description: m.description, marketplace: m.marketplace, tier: m.tier, enabled: m.enabled, ...(m.browse ? { browse: true } : {}), requires: m.requires ?? [], teammates: m.teammates ?? [] })) : [];
   writeFileSync(path, JSON.stringify({ agents: agentsOut, mcp_servers: mcp, modules }, null, 1));
   step("Wrote the capabilities catalog");
 }
 
-/**
- * An agent's rev: the first 12 hex of sha256(its final handbook + adapter config + its grants entry, models
- * included). A run is stamped with it (the model gateway stamps usage rows from the grants table; the run page falls back
- * to revs.jsonl), so a behaviour change can be tied to the apply that caused it.
- */
+/** An agent's rev: first 12 hex of sha256(final handbook + adapter config + grants entry). Runs are stamped with it so a behaviour change ties to its apply. */
 function revOf(key: string) {
   const a = cfg.agents[key];
   const entry = { roles: a.roles ?? [], tools: a.enabled_tools ?? {}, ...grantEntry(key, a, cfg.routines), model: a.model ?? null, effort: a.reasoning_effort ?? null };
   return createHash("sha256").update(revInputs[key] ?? "").update(JSON.stringify(entry)).digest("hex").slice(0, 12);
 }
 
-/** Appends {at, agent, agentId, rev, product_sha, instance_sha} to config/grants/revs.jsonl (the board's mount) when an agent's rev or either sha changed. */
 function appendRevs(table: Obj) {
   const gitSha = (dir: string) => { try { return execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return null; } };
   const product_sha = gitSha(repo);
@@ -463,18 +408,9 @@ function appendRevs(table: Obj) {
   if (lines.length) appendFileSync(file, lines.join(""));
 }
 
-/**
- * The grants table the kernel's tool proxy checks every caller against (kernel/src/identity.ts): Paperclip agent id →
- * {key, roles, tools, models, graded} (the last two: grantEntry in scripts/modules.ts). Keyed by id because
- * Paperclip lets agents edit their own metadata (setupKey, roles). Written in place, never renamed: the board bind-mounts
- * its directory read-only.
- */
-/**
- * The grants table's log tasks, as the kernel reads them (task-scope.ts logTasks): each agent's review_log and chat_task, and
- * the shared `fleet_issues`. They name the tasks nobody but setup may change, so the retired-agent sweep skips them.
- */
+/** The grants table the kernel's tool proxy checks every caller against: Paperclip agent id -> {key, roles, tools, models, graded}. Keyed by id because agents can edit their own metadata. Written in place, never renamed (the board bind-mounts its directory). */
+/** The grants table's log tasks (task-scope.ts logTasks): only setup may change them, so the retired-agent sweep skips them. */
 type LogGrants = { agents?: Record<string, { review_log?: string; chat_task?: string } | undefined>; fleet_issues?: string; retired_logs?: { chat_task?: string[]; review_log?: string[] } };
-/** The table as written last (see lastGrants), or {} on a first run: its agents' log tasks. */
 const readGrantsTable = (): LogGrants & { routine_keys?: Record<string, string>; routine_events?: Record<string, Obj> } => {
   try {
     return JSON.parse(readFileSync(join(configDir, "grants", "grants.json"), "utf8"));
@@ -482,12 +418,9 @@ const readGrantsTable = (): LogGrants & { routine_keys?: Record<string, string>;
     return {};
   }
 };
-/** The last grants table: the first write of an apply keeps its routine keys until ensureRoutines adds each routine's. */
+/** The first write of an apply keeps the last table's routine keys until ensureRoutines adds each routine's. */
 const lastGrants = readGrantsTable();
-/**
- * Every log task this apply must leave alone (retire-agents.ts rehomeStranded): the table's before and after writeGrants, since
- * the write drops a retired agent's entry (its chat task and review log are then named only by the table from the start).
- */
+/** Log tasks this apply must leave alone: the table before and after writeGrants (the write drops a retired agent's entry). */
 const logGrants = (): LogGrants => {
   const now = readGrantsTable();
   return {
@@ -496,37 +429,25 @@ const logGrants = (): LogGrants => {
     retired_logs: { chat_task: [...new Set([...(lastGrants.retired_logs?.chat_task ?? []), ...(now.retired_logs?.chat_task ?? [])])], review_log: [...new Set([...(lastGrants.retired_logs?.review_log ?? []), ...(now.retired_logs?.review_log ?? [])])] },
   };
 };
-/** Each routine's compiled key by Paperclip routine id: a routine run's wake names it (`routine:<key>`), so its own model applies. */
+/** Each routine's compiled key by id: a run's wake names it so its own model applies. */
 const routineKeys = { ...lastGrants.routine_keys };
-/** Whether this pass has written the routines (ensureRoutines): only then are their event subscriptions published. */
 let routinesReady = false;
 
 function writeGrants(agents: Record<string, Obj>, reviewLogs: Record<string, string> = {}, chatTasks: Record<string, string> = {}) {
   if (!isWork) return;
-  // autonomy: the board and the runner read the tiered-approvals switch here, fresh on every use.
   // A member's roles are its team record's, given at admission: the record alone holds them, so role lookups find the team.
   const table: Obj = { autonomy: cfg.autonomy ?? "off", agents: Object.fromEntries(Object.entries(agents).map(([key, a]) => [a.id, { key, roles: cfg.agents[key].member_of ? [] : cfg.agents[key].roles ?? [], tools: cfg.agents[key].enabled_tools ?? {}, ...grantEntry(key, cfg.agents[key], cfg.routines), rev: revOf(key), description: cfg.agents[key].description, ...(cfg.agents[key].delegate_to ? { delegate_to: cfg.agents[key].delegate_to } : {}), ...(cfg.agents[key].image ? { image: cfg.agents[key].image } : {}), ...(cfg.agents[key].isolation === "untrusted" ? { isolation: "untrusted" } : {}) }])) };
-  // The shared "Fleet issues" log task (ensureFleetIssues, its identifier): any agent may comment there (kernel cp.ts).
   if (fleetIssues) table.fleet_issues = fleetIssues;
-  // The instance's products (instance.yaml `projects:`): the kernel's repo → project map reads them here (kernel/src/projects.ts).
   if (cfg.projects) table.projects = cfg.projects;
-  // Only routines this config still has: a removed recipe's key leaves in the same write as its scoped grant, so a run of it
-  // queued meanwhile is unresolved at admission (no tools), never its agent's full grants. Sync still reads the whole map.
+  // Only routines this config still has: a removed recipe's key leaves with its scoped grant, so a run queued meanwhile has no tools at admission.
   table.routine_keys = Object.fromEntries(Object.entries<string>(routineKeys).filter(([, key]) => cfg.routines?.[key] != null));
-  // Each event routine's subscription (kernel events.ts), by its Paperclip id: the key it was compiled under and its assignee.
-  // Until this pass's routines are written (their description told to read its events), the last published subscriptions
-  // stand: a new or changed one is published only once Paperclip has the routine as compiled.
+  // Event routine subscriptions are published only once Paperclip has the routine as compiled; until then the last ones stand.
   const events = !routinesReady ? Object.entries<Obj>(lastGrants.routine_events ?? {}) : Object.entries<string>(routineKeys).flatMap(([id, key]) => { const r = cfg.routines?.[key]; return r?.event && agents[r.agent] ? [[id, { key, agent: agents[r.agent]!.id, selector: r.event, live: r.live === true }]] : []; });
   if (events.length) table.routine_events = Object.fromEntries(events);
-  // Each fleet-audit agent's review log issue id (ensureReviewLogs): the tasks bridge's coach_record writes there, coach_due reads it.
   for (const [key, a] of Object.entries(agents)) if (reviewLogs[key]) table.agents[a.id].review_log = reviewLogs[key];
-  // Each lane agent's chat task (ensureChatTasks): the kernel writes the fast lane's turns there, and only there; and its lane
-  // tools (chat.tools), all the lane may call as it (kernel identity.ts laneCaller).
   for (const [key, a] of Object.entries(agents)) if (chatTasks[key]) Object.assign(table.agents[a.id], { chat_task: chatTasks[key], chat_tools: cfg.agents[key].chat?.tools ?? [] });
-  // Each agent's skills (compile resolved them): the runner copies exactly these into its jobs' engine home.
   for (const [key, a] of Object.entries(agents)) if (agentSkills(cfg, key).length) table.agents[a.id].skills = agentSkills(cfg, key);
-  // A retired agent's log tasks stay named in `retired_logs`, so the next setup's sweep still skips them (and retries a chat
-  // cancellation) after its grants entry is gone. The kernel reads log tasks from `agents`; this field is setup's memory.
+  // retired_logs keeps a retired agent's log tasks named so the next sweep skips them (and retries a chat cancellation).
   const retired = carryRetiredLogs(lastGrants, new Set(Object.values(agents).map((a) => a.id)));
   if (retired.chat_task?.length || retired.review_log?.length) table.retired_logs = retired;
   const file = join(configDir, "grants", "grants.json");
@@ -549,9 +470,7 @@ function restartOpsMcp() {
 }
 
 
-// ------------------------------------------------------------------ main
 
-// Wall time per section, printed as one line at the end so a slow apply shows where setup spent it.
 const laps: string[] = [];
 let lapAt = Date.now();
 const lap = (name: string) => { const now = Date.now(); laps.push(`${name} ${((now - lapAt) / 1000).toFixed(1)}s`); lapAt = now; };
@@ -566,7 +485,6 @@ await retireIdeaTasks({ api, companyId: company.id, step });
 const busy = await busyRemovedMembers({ api, companyId: company.id, cfg });
 if (busy.length) fail(`team members removed while they still have open tasks: ${busy.map((m) => `${m.name} (${m.tasks.join(", ")})`).join("; ")}. Finish or hand off their tasks first, or keep them in teams: until then.`);
 lap("login");
-// Heartbeat runs note missed wake-ups on one "Fleet issues" task; its identifier goes into their handbook section.
 const fleetIssues = Object.values<Obj>(cfg.agents ?? {}).some((a: Obj) => a.heartbeat != null && a.heartbeat !== false) ? await ensureFleetIssues({ api, companyId: company.id, step }) : "";
 const agents = await ensureAgents(company.id, fleetIssues);
 lap("agents");
@@ -576,14 +494,11 @@ const auditor = Object.keys(cfg.agents ?? {}).find((k) => !cfg.agents[k].member_
 await holdFleetIssues({ api, identifier: fleetIssues, holder: auditor ? agents[auditor]!.id : "", step });
 await dropOldSecrets(company.id);
 await ensureReportingLines(agents);
-// The Agent Coach's review log (one task per fleet-audit agent), found again by its setup marker, never by search at run time.
 const reviewLogs = await ensureReviewLogs({ api, companyId: company.id, step, holders, keys: Object.entries<Obj>(cfg.agents ?? {}).filter(([k, x]) => !x.member_of && x.roles?.includes("kernel.fleet-audit") && agents[k]).map(([k]) => k) });
-// The fast chat lane's conversation: one chat task per agent with a `chat:` block (kernel/src/lane.ts writes each turn there).
 const chatTasks = isWork ? await ensureChatTasks({ api, companyId: company.id, step, holders, ownerName: cfg.owner_name, agents: Object.fromEntries(Object.entries<Obj>(cfg.agents ?? {}).filter(([k, x]) => x.chat && agents[k]).map(([k, x]) => [k, x.name])) }) : {};
 writeGrants(agents, reviewLogs, chatTasks);
 lap("tasks");
-// The installed content is Paperclip's to serve, not its to report: the directory hash setup last installed is kept beside the
-// grants table (config/grants, host state that survives an apply), so a post.js change without a version bump reinstalls.
+// The directory hash setup last installed lives beside the grants table, so a post.js change without a version bump reinstalls.
 await ensureEventsPlugin({ api, step, pluginDir: join(repo, "services/paperclip-events"), stateFile: join(configDir, "grants", "paperclip-events-installed.json") }).catch((e) => fail(e.message));
 lap("plugins");
 // ops-mcp acts in Paperclip as the agent with the kernel.ops-key role (compile allows at most one: scripts/modules.ts).

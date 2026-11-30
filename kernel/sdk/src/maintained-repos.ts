@@ -1,26 +1,19 @@
-// `maintainer_repos`, the Maintainer's own list of repos (issues only: pull requests are Ship's): the setting as compiled, parsed
-// once here for github-mcp (the Maintainer's tools and watcher read) and the Maintainer's page. Each entry's duties are opt-in.
+// `maintainer_repos`, the Maintainer's own repo list (issues only; PRs are Ship's): the compiled setting parsed once for github-mcp and the Maintainer page. Each entry's duties are opt-in.
 export const AGENT_FIX = "agent-fix";
-// The labels of the feature flow, fixed names (not per-repo settings): a feature request awaiting the owner's word, and the
-// owner's word that it may be built. Trust is a collaborator's role (maintainer.ts); the owner's login is an admin.
+// Fixed feature-flow labels (not per-repo): a feature request awaiting the owner's word, and the owner's word that it may be built. Trust is a collaborator's role (maintainer.ts); the owner's login is an admin.
 export const FEATURE_LABEL = "feature-request";
 export const BUILD_LABEL = "agent-build";
-// The roles a repo may trust to vouch for a label: a fixed set in code, never wider than write. A repo's `trusted` picks
-// from it (default admin and maintain); triage, read and custom roles never count.
+// Roles that may vouch for a label: fixed in code, never wider than write; a repo's `trusted` picks from it (default admin, maintain).
 export const TRUST_ROLES = ["admin", "maintain", "write"] as const;
 const DEFAULT_TRUSTED = ["admin", "maintain"];
 export const TRIAGE = ["off", "new", "new+backlog"] as const;
-/** What happens to an issue triage (or the resolved-check) finds a duplicate, not a bug or request, or already fixed: always a comment
- * saying why; `label` adds the verdict's label (its name, below) and leaves the issue open; `close` closes it. */
+/** What happens to an issue triage finds a duplicate, not a bug or request, or already fixed: always a comment saying why; `label` adds the verdict's label and leaves it open; `close` closes it. */
 export const ACTIONS = ["comment", "label", "close"] as const;
 export const VERDICTS = ["duplicate", "invalid", "fixed"] as const;
-/** The label each verdict adds under `label`: GitHub's own names, the same on every repo. */
 export const VERDICT_LABELS: Record<(typeof VERDICTS)[number], string> = { duplicate: "duplicate", invalid: "invalid", fixed: "fixed" };
 /** Labels every automatic close skips, unless the entry names its own list. */
 export const PROTECTED_LABELS = ["roadmap", "wip", "blocked"];
-/** Product constants, not settings: triage runs a day per outside author on rejected issues, the ceiling on all its unanswered runs
- * (pending or rejected: without it a stranger's spam, which takes no verdict, runs up the model bill), closes per resolved-check run, and
- * the days between an inactive issue's notice and its close. */
+/** Product constants: triage runs per day per outside author on rejected issues, the ceiling on all unanswered runs (pending or rejected: a stranger's spam takes no verdict and runs up the bill), closes per resolved-check run, and days between an inactive issue's notice and close. */
 export const TRIAGE_CAP_PER_AUTHOR_DAY = 5;
 export const TRIAGE_ADMISSION_PER_AUTHOR_DAY = 20;
 export const RESOLVED_CLOSES_PER_RUN = 10;
@@ -41,10 +34,8 @@ export interface MaintainedRepo {
   repo: string;
   owner: string;
   name: string;
-  /** Validate `fix_label` issues, hand fixes over and see them through (default on). */
   fixes: boolean;
-  /** A verified security fix is built and opened as a PR here (default off: the security agent reports it to the owner privately).
-   * The kernel enforces it on every code-host push, PR and git token rooted in the security agent's work (kernel/src/security-prs.ts). */
+  /** A verified security fix is built and opened as a PR here (default off: the security agent reports it privately). Enforced in kernel/src/security-prs.ts on every code-host push, PR and git token rooted in the security agent's work. */
   security_prs: boolean;
   /** Whether unlabelled issues are triaged: no, each new one, or each new one and the backlog (default new). */
   triage: (typeof TRIAGE)[number];
@@ -56,10 +47,8 @@ export interface MaintainedRepo {
   no_reply_days: number | null;
   /** Give an issue quiet this many days one notice, close it INACTIVE_GRACE_DAYS later; null leaves it open (default). */
   inactive_issue_days: number | null;
-  /** The label that asks for a fix. */
   fix_label: string;
   trusted: string[];
-  /** Labels every automatic close skips. */
   protected_labels: string[];
 }
 
@@ -69,11 +58,7 @@ const labelList = (where: string, k: string, v: unknown): string[] => {
   return [...new Set(v as string[])];
 };
 
-/**
- * `maintainer_repos` as compiled from the setting: JSON when an entry is `{ repo, ... }`, or comma-joined when every entry
- * is a bare "owner/name" (an entry with every default). Anything malformed throws, naming the entry, so the caller refuses
- * every tool rather than act on a list it misread.
- */
+/** `maintainer_repos` as compiled: JSON when an entry is `{ repo, ... }`, comma-joined when every entry is a bare "owner/name". Anything malformed throws naming the entry, so callers refuse every tool rather than act on a misread list. */
 export function parseRepos(raw: string): MaintainedRepo[] {
   if (!raw.trim()) return [];
   let list: unknown;
@@ -130,18 +115,13 @@ export function parseRepos(raw: string): MaintainedRepo[] {
   });
 }
 
-/**
- * The one way a repo joins maintainer_repos (the Maintainer page's add; Ship keeps its own list): the list with `repo`
- * appended as an entry carrying `fields` (none = every default). Throws with the owner-readable reason for a malformed or already
- * listed repo; the caller still runs parseRepos over the result.
- */
+/** The one way a repo joins maintainer_repos: the list with `repo` appended carrying `fields` (none = defaults). Throws an owner-readable reason for a malformed or already listed repo; the caller still runs parseRepos over the result. */
 export function addListed(list: unknown[], repo: string, fields: Record<string, unknown> = {}): unknown[] {
   if (!/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(repo)) throw new Error(`${repo.slice(0, 100)} isn't owner/name, for example acme/api`);
   if (list.some((e) => String(typeof e === "string" ? e : (e as { repo?: unknown })?.repo).toLowerCase() === repo.toLowerCase())) throw new Error(`${repo} is already listed`);
   return [...list, { repo, ...fields }];
 }
 
-/** Whether `slug` (owner/name, any case) is one of the listed repos. */
 export const inMaintained = (repos: MaintainedRepo[], slug: string): boolean => repos.some((r) => r.repo.toLowerCase() === slug.toLowerCase());
 
 /** One line per repo, for tool descriptions: what the Maintainer may act on there. */

@@ -1,12 +1,8 @@
-// Quality per approval tier: how often an agent change that landed was later reverted or tied to an incident, by who approved
-// it (ran at once, the AI reviewer alone, the reviewer panel, the owner). Pure: records and GitHub text in, a report out, so the
-// board's fleet summary, the report CLI (scripts/quality.ts) and the kernel's flow DORA (flow.ts) share it.
-// A revert or incident is linked to its original only by a PR number or a commit sha it names: exactly one agent change named
-// links it; several, a bare number that names no repository, or no reference at all is `unknown`, never a guess.
+// Quality per approval tier: how often a landed agent change was later reverted or tied to an incident, by who approved it. Pure (records and GitHub text in, a report out) so the board's fleet summary, scripts/quality.ts and flow.ts's DORA share it.
+// A revert or incident links to its original only by a PR number or commit sha it names: exactly one agent change named links it; several, a bare number naming no repository, or no reference is `unknown`, never a guess.
 
 export const TIERS = ["ran", "reviewer", "panel", "owner"] as const;
 export type Tier = (typeof TIERS)[number];
-/** An approval record, as little as this needs (the kernel's row or the board's approval, mapped). `at`: when it ran. */
 export type Row = { id: string; kind: string; args: unknown; tier: number; panel: boolean; by: string | null; state: string; at: string; outcome?: string | null; identifier?: string | null };
 /** A revert PR or an incident as text: `repo` and `number` are its own (a bare #n in it names this repo; its own number is skipped). */
 export type Text = { id: string; title: string; body?: string; url?: string; repo?: string; number?: number };
@@ -16,7 +12,6 @@ export type Change = { id: string; tier: Tier; at: string; keys: string[]; link:
 const action = (kind: string) => kind.replace(/^(runner|kernel|github|codehost-local)\./, "");
 const repoKey = (s: string) => s.toLowerCase().replace(/\.git$/, "");
 
-/** Who approved it: the reviewer (alone or with the panel's second), the owner, or nobody (it ran at once); undefined when no one did. */
 export function tierOf(r: Pick<Row, "tier" | "panel" | "by">): Tier | undefined {
   const by = r.by ?? "";
   if (by.startsWith("reviewer:")) return r.panel || by.includes("+") ? "panel" : "reviewer";
@@ -30,7 +25,6 @@ const PR_URL = /(?:github\.com\/([\w.-]+\/[\w.-]+)\/pull|codehost:([\w.-]+\/[\w.
 const prLink = (pr: string) => (pr.startsWith("record:") || pr.startsWith("local/") ? "" : `https://github.com/${pr.replace("#", "/pull/")}`);
 const SHA = /\b[0-9a-f]{7,40}\b/g;
 
-/** Agent changes that landed (merge, a PR that merges, an apply), one per PR or apply commit however many records carried it. */
 export function changesFrom(rows: Row[]): Change[] {
   const out = new Map<string, Change>();
   for (const r of [...rows].sort((a, b) => a.at.localeCompare(b.at))) {
@@ -63,7 +57,6 @@ function refs(t: Text) {
   return { prs: [...prs], shas, loose: bare || (!prs.size && !shas.length) };
 }
 
-/** The one change a text names, or why not: `unknown` (ambiguous or no usable reference) or `none` (names no agent change). */
 export function link(t: Text, changes: Change[]): { change: Change } | "unknown" | "none" {
   const r = refs(t);
   const hit = changes.filter((c) => r.prs.some((p) => c.keys.includes(p)) || r.shas.some((s) => c.keys.some((k) => /^[0-9a-f]{7,40}$/.test(k) && k.startsWith(s))));
@@ -74,13 +67,11 @@ export function link(t: Text, changes: Change[]): { change: Change } | "unknown"
 /** A revert is titled Revert… (a revert of a revert puts the original back and is not one). */
 export const isRevert = (t: Text) => /^revert\b/i.test(t.title.trim()) && !/^revert\s+"?revert\b/i.test(t.title.trim());
 
-/** The PRs the fleet opened itself (their title and body are in the record): a revert among them is found without GitHub. */
 export const revertsFrom = (rows: Row[]): Text[] => rows
   .filter((r) => r.state === "done" && action(r.kind) === "pr")
   .map((r) => { const a = (r.args ?? {}) as { text?: { title?: string; body?: string }; only?: { repo: string }[] }; return { id: r.id, title: a.text?.title ?? "", body: a.text?.body, repo: a.only?.[0]?.repo }; })
   .filter((t) => t.title);
 
-/** Failed or rolled-back app deploys as incident text: the deployed commit and what the executor said. */
 export const deployIncidents = (rows: Row[]): Text[] => rows
   .filter((r) => /(^|\.)deploy(_app)?$/.test(r.kind) && (r.state === "failed" || /rolled back/i.test(r.outcome ?? "")))
   .map((r) => ({ id: r.id, title: `deploy ${(r.args as { name?: string } | null)?.name ?? ""} failed`, body: `${(r.args as { sha?: string } | null)?.sha ?? ""} ${r.outcome ?? ""}` }));
@@ -88,9 +79,7 @@ export const deployIncidents = (rows: Row[]): Text[] => rows
 export type Count = { changes: number; reverted: number; incidents: number };
 export type Report = {
   windows: { days: number; tiers: Record<Tier, Count> }[];
-  /** The reverted changes of the longest window, with the revert that names them. */
   reverted: { change: string; tier: Tier; link: string; revert: string }[];
-  /** Reverts that could not be tied to one change (ambiguous or no reference), by their ids. */
   unknown: string[];
 };
 
@@ -126,7 +115,6 @@ export function report(rows: Row[], { reverts = [], incidents = [] }: { reverts?
 }
 
 const pct = (c: Count) => (c.changes ? `${Math.round((100 * c.reverted) / c.changes)}%` : "-");
-/** The table: per tier and window, changes, reverted (count and %), incidents; then the reverted ones and the unknown. */
 export function render(r: Report): string {
   const lines = ["tier       " + r.windows.map((w) => `${`${w.days}d`.padEnd(24)}`).join(""), "           " + r.windows.map(() => "changes  reverted  incid.  ").join("")];
   for (const t of TIERS) lines.push(t.padEnd(11) + r.windows.map((w) => `${String(w.tiers[t].changes).padEnd(9)}${`${w.tiers[t].reverted} (${pct(w.tiers[t])})`.padEnd(10)}${String(w.tiers[t].incidents).padEnd(8)}`).join(""));
@@ -135,7 +123,6 @@ export function render(r: Report): string {
   return lines.join("\n");
 }
 
-/** One line for the owner's weekly digest: the revert rate by approver over the first window. */
 export function oneLine(r: Report): string {
   const w = r.windows[0]!;
   const parts = TIERS.filter((t) => w.tiers[t].changes).map((t) => `${t} ${w.tiers[t].reverted}/${w.tiers[t].changes} (${pct(w.tiers[t])})`);

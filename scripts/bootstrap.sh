@@ -47,13 +47,13 @@ placeholder() { # name content
 }
 gen_secret paperclip_auth_secret
 gen_secret paperclip_agent_jwt_secret
-gen_secret slack_mcp_read_token    # jobs' reads, /mcp/read on 127.0.0.1:3125
-gen_secret primer_mcp_read_token   # jobs' reads, /mcp/read on 127.0.0.1:3123
-gen_secret grafana_mcp_token     # jobs' reads, on 127.0.0.1:3124
-gen_secret clickhouse_mcp_token  # jobs' reads, on 127.0.0.1:3127
-gen_secret board_internal_token   # the board's internal API
+gen_secret slack_mcp_read_token
+gen_secret primer_mcp_read_token
+gen_secret grafana_mcp_token
+gen_secret clickhouse_mcp_token
+gen_secret board_internal_token
 gen_secret apps_internal_token   # apps-mcp POST /internal/deploy: the board and apps-mcp only
-gen_secret paperclip_master_key  # Paperclip's secret-store key (PAPERCLIP_SECRETS_MASTER_KEY_FILE)
+gen_secret paperclip_master_key
 gen_secret computer_progress_token  # the board → the launcher's /progress only (live view)
 gen_secret computer_session_key  # the board → the launcher's /session/<lease>/… only (a session's terminal and web view)
 placeholder paperclip_ops_key ""
@@ -68,7 +68,6 @@ placeholder apps_platform_app_incident_webhook_secret ""
 placeholder apps_platform_app_request_webhook_url ""     # the app-request routine's webhook (the board fires it); empty = no wake
 placeholder apps_platform_app_request_webhook_secret ""
 find "$AIDENHQ_SECRETS_DIR" -maxdepth 1 -type f -exec chmod 0600 {} + # files only: a folder without x (apps/, identity/) can no longer be opened
-# Modules' own vault dirs (secrets.state: read-write at the service's /state): sign-ins and rotating tokens.
 for m in slack primer glean grafana clickhouse jira; do mkdir -p "$AIDENHQ_SECRETS_DIR/modules/$m" && chmod 0700 "$AIDENHQ_SECRETS_DIR/modules/$m"; done
 mkdir -p "$AIDENHQ_SECRETS_DIR/apps" && chmod 0700 "$AIDENHQ_SECRETS_DIR/apps"   # <app>.env files for apps-mcp
 

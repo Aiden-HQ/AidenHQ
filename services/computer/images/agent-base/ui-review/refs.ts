@@ -1,8 +1,4 @@
-// Category references: public pages of well-known polished products, captured at run time (1512 and 390, light) under the
-// politeness caps and measured for tokens (type scale, row height, radius, content width). The product ships URLs and numbers,
-// never screenshots. A refusing site (403, 429, a bot wall) is skipped with the reason; a kind whose URLs all fail falls back to
-// the app starter's own page for it (refs/fallback.json, served by the caller), and the notes say so.
-//   third-party origins: at most 4 requests/s in total (sub-requests included), at most 2 pages per site, never a form submit.
+// Category references: public pages of polished products, captured at run time (1512 and 390, light) under the politeness caps and measured for tokens (type scale, row height, radius, content width). The product ships URLs and numbers, never screenshots. A refusing site (403, 429, bot wall) is skipped with the reason; a kind whose URLs all fail falls back to the app starter's own page (refs/fallback.json) and the notes say so.
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -16,9 +12,7 @@ export type RefEntry = { kind: PageKind; url: string; product?: string; tokens?:
 export type RefResult = { kind: PageKind; url: string; product?: string; shots: string[]; tokens: RefTokens; source: "live" | "fallback" };
 export type RefsOptions = {
   out?: string;
-  /** Where the app starter is served (a URL, or a function that starts it); used only for a kind whose URLs all failed. */
   fallbackBase?: string | (() => Promise<string>);
-  /** Minimum gap between two loads on the same origin (default 5000). */
   gapMs?: number;
 };
 
@@ -56,25 +50,25 @@ export async function refs(list: RefEntry[], opts: RefsOptions = {}): Promise<{ 
   const results: RefResult[] = [];
   const browser = await chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH, headless: true, args: ["--disable-dev-shm-usage"] });
   const ctx = await browser.newContext({ viewport: { width: 1512, height: 900 }, colorScheme: "light", deviceScaleFactor: 1, serviceWorkers: "block" });
-  // Every third-party request, sub-requests included, goes through one gate: 4 per second in total. Video and audio are not fetched.
-  let next = 0, throttled = true; // the app starter's fallback page is ours: not throttled
+  // Every third-party request, sub-requests included, goes through one gate (4/s total); media is not fetched.
+  let next = 0, throttled = true;
   await ctx.route("**/*", async (route) => {
     const req = route.request();
     if (!throttled) return route.continue();
-    if (req.resourceType() === "media" || !["GET", "HEAD", "OPTIONS"].includes(req.method())) return route.abort(); // read-only: a page-initiated POST never goes out
+    if (req.resourceType() === "media" || !["GET", "HEAD", "OPTIONS"].includes(req.method())) return route.abort(); // read-only
     const at = Math.max(Date.now(), next);
     next = at + SPACING_MS;
     await sleep(at - Date.now());
     return route.continue().catch(() => {});
   });
-  await ctx.routeWebSocket(/.*/, (ws) => void ws.close()); // no socket traffic: a reference is read, never written to
+  await ctx.routeWebSocket(/.*/, (ws) => void ws.close());
   const loadedAt = new Map<string, number>(), pages = new Map<string, number>();
   let n = 0;
   const capture = async (e: RefEntry, source: "live" | "fallback", url: string): Promise<RefResult | string> => {
     const origin = new URL(url).origin;
     if (source === "live") {
       if ((pages.get(origin) ?? 0) >= MAX_PAGES_PER_SITE) return `skipped, already ${MAX_PAGES_PER_SITE} pages from ${origin}`;
-      pages.set(origin, (pages.get(origin) ?? 0) + 1); // a refused page counts too
+      pages.set(origin, (pages.get(origin) ?? 0) + 1);
       await sleep(Math.max(0, (loadedAt.get(origin) ?? 0) + gapMs - Date.now()));
       loadedAt.set(origin, Date.now());
     }
@@ -95,7 +89,7 @@ export async function refs(list: RefEntry[], opts: RefsOptions = {}): Promise<{ 
       for (const [w, h] of [[1512, 900], [390, 844]] as const) {
         await page.setViewportSize({ width: w, height: h });
         await page.waitForTimeout(500);
-        const name = `ref-${id}-${w}.png`; // relative to <out>, where refs.json is written: review reads it from there
+        const name = `ref-${id}-${w}.png`;
         await page.screenshot({ path: join(out, name) });
         shots.push(name);
       }
@@ -105,7 +99,7 @@ export async function refs(list: RefEntry[], opts: RefsOptions = {}): Promise<{ 
     } finally { await page.close().catch(() => {}); }
   };
   try {
-    const seen = new Map<string, RefResult | string>(); // a URL listed under two kinds is loaded once
+    const seen = new Map<string, RefResult | string>();
     for (const e of list) {
       const before = seen.get(e.url);
       const r = before ?? (await capture(e, "live", e.url));
@@ -126,10 +120,8 @@ export async function refs(list: RefEntry[], opts: RefsOptions = {}): Promise<{ 
   return { refs: results, notes };
 }
 
-/** Serves the app starter's dev server on a free port (its dependencies are in the image); returns the base URL and a stop function. */
 export async function serveStarter(from = process.env.AIDENHQ_STARTER ?? "/opt/aidenhq/app-starter"): Promise<{ url: string; stop(): void }> {
   if (!existsSync(join(from, "node_modules/vite/bin/vite.js"))) throw new Error(`no app starter in ${from}`);
-  // Vite writes its config bundle and dependency cache beside the app: a copy a job may write to.
   const dir = join(mkdtempSync(join(tmpdir(), "ui-review-starter-")), "app");
   cpSync(from, dir, { recursive: true, verbatimSymlinks: true });
   const port = await new Promise<number>((ok, bad) => { const s = createServer(); s.listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => ok(p)); }); s.on("error", bad); });
@@ -144,7 +136,6 @@ export async function serveStarter(from = process.env.AIDENHQ_STARTER ?? "/opt/a
   throw new Error(`the app starter did not start from ${from}`);
 }
 
-/** `ui-review refs <refs.json> --out <dir> [--measure]`: capture the references, write <dir>/refs.json; --measure writes the measured tokens back into <refs.json>. */
 export async function refsCommand(args: string[]): Promise<number> {
   const file = args.find((a) => !a.startsWith("--") && args[args.indexOf(a) - 1] !== "--out");
   const o = args.indexOf("--out");

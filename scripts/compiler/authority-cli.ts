@@ -1,8 +1,6 @@
-// The authority diff of an apply, for the apply log (ops/apply-config-work.sh) and the operator: one line per module change.
+// The authority diff of an apply, for the apply log (ops/apply-config-work.sh): one line per module change.
 //   node scripts/compiler/authority-cli.ts <old product sha> <new product sha> [<instance dir> <old instance sha> <new instance sha>]
-// Without the instance arguments, both sides use the instance checkout's current instance.yaml (AIDENHQ_INSTANCE_DIR), or
-// every module when there is none. Reads module manifests with `git show` at each sha, so any two commits work. Exit 2 when
-// a commit or manifest can't be read: the apply refuses rather than guess.
+// Without instance arguments both sides use the instance checkout's current instance.yaml (AIDENHQ_INSTANCE_DIR), or every module when there is none. Reads manifests with `git show`; exit 2 when a commit or manifest can't be read.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -15,7 +13,6 @@ import { hostFetch, libraryAt, officialSides, withLibrary, withRemote } from "./
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 // The kernel has no YAML dependency; the compiler's (scripts/, installed by every apply) reads the manifests.
 const YAML = createRequire(join(repo, "scripts/package.json"))("yaml") as { parse: (s: string) => unknown };
-// The product whose commits are read: this checkout, or AIDENHQ_PRODUCT_DIR (tests).
 const product = process.env.AIDENHQ_PRODUCT_DIR ?? repo;
 const SHA = /^[0-9a-f]{40}$/;
 
@@ -32,16 +29,12 @@ function main(argv: string[]) {
     const d = process.env.AIDENHQ_INSTANCE_DIR;
     const current = d && existsSync(join(d, "instance.yaml")) ? yaml(readFileSync(join(d, "instance.yaml"), "utf8")) : undefined;
     const fetch = { ...hostFetch(repo), parse: YAML.parse };
-    // A release (instance.yaml release:) supplies the official marketplace, read at its distro sha on both sides; a refusal
-    // (product: off its kernel) exits 2.
+    // A release's refusal (product: off its kernel) exits 2.
     const [rawBase, rawHead] = inst !== undefined ? [yaml(git(inst, "show", `${ib}:instance.yaml`)), yaml(git(inst, "show", `${ih}:instance.yaml`))] : [current ?? {}, current ?? {}];
     let [baseInstance, headInstance] = [effective(rawBase, fetch), effective(rawHead, fetch)];
-    // The official modules by folder tree id (the product's ./modules, or the `aidenhq` marketplace from 5b); third-party ones
-    // (instance.yaml marketplaces:) are fetched at their pinned shas through the host's credential helper.
+    // Official modules by folder tree id; third-party ones are fetched at their pinned shas through the host's credential helper.
     const official = officialSides(baseInstance, headInstance, from!, to!, product, fetch);
-    // No instance at all: every module, on both sides.
     if (inst === undefined && !current) baseInstance = headInstance = { modules: [...new Set([...Object.keys(official.baseDefs), ...Object.keys(official.headDefs)])] };
-    // Each side with the default library its product pins (modules/library.json), as compile reads it.
     const sides = withRemote({ baseInstance: withLibrary(baseInstance, libraryAt(product, from!)), headInstance: withLibrary(headInstance, libraryAt(product, to!)), ...official }, fetch);
     const lines = authorityLines([...marketplaceChanges(baseInstance, headInstance), ...forkChanges(baseInstance, headInstance), ...diffAll(moduleInputs({ ...sides, always: [] }))]);
     for (const l of lines.length ? lines : ["none"]) console.log(`apply authority: ${l}`);
