@@ -2,7 +2,7 @@
 // owner notices and connection needs (kernel.owner-notice), and the channel routes of the Aiden chat (owner messages, card
 // tokens, decisions, answer claims).
 import type { Logger } from "pino";
-import { kernelEvents } from "./aidenhq-sdk/event-send.js";
+import { kernelEvents } from "@aidenhq/sdk/event-send";
 
 /** An event for the kernel's log (kernel/src/events.ts SourceEvent), as whatsapp-live sends it. */
 export type SourceEvent = {
@@ -34,7 +34,7 @@ export type Decided = { ok: true; id: string; identifier: string; sentence: stri
 export type OwnerMessage = { sender: "owner"; text: string; task?: string; forward?: { from: string; date: string }; key?: string };
 
 export interface Kernel {
-  /** The event log's calls (aidenhq-sdk/event-send.ts): the batch POST the drain sends through, and the chats it states as its scope. */
+  /** The event log's calls (@aidenhq/sdk/event-send): the batch POST the drain sends through, and the chats it states as its scope. */
   events: ReturnType<typeof kernelEvents>;
   /** notify and need throw when the kernel can't be reached or answers 429 or 5xx (the caller retries); any other refusal is logged and dropped. */
   notify(text: string, dedupeKey: string): Promise<void>;

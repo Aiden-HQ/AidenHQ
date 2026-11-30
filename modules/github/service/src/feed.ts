@@ -18,7 +18,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
-import { sendEvents, type EventPost } from "./aidenhq-sdk/event-send.ts";
+import { sendEvents, type EventPost } from "@aidenhq/sdk/event-send";
 import type { Kind } from "./flow.ts";
 
 type Json = any;
@@ -63,7 +63,7 @@ export type FeedOptions = {
   gh: FeedGh; cacheDir: string;
   /** The kernel with this module's token: GET /v1/events/sources. */
   kernel: { call(method: string, path: string, body?: unknown): Promise<any> };
-  /** The kernel's event calls (the shared sender, aidenhq-sdk/event-send.ts): POST /v1/events and the watched repos as the scope. */
+  /** The kernel's event calls (the shared sender, @aidenhq/sdk/event-send): POST /v1/events and the watched repos as the scope. */
   events: { post: EventPost; scope(resources: string[] | "*"): Promise<boolean> };
   /** The repos the code host manages (always watched); empty while GitHub isn't connected. */
   managed: () => Promise<string[]>;
