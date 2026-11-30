@@ -20,10 +20,11 @@ test("setup flows compile with their module and refuse undeclared secrets", () =
   const out = compile(mods, inst(["flowok"]));
   const [flow] = out.points.board.setup_flows;
   assert.equal(flow.module, "flowok");
-  assert.equal(flow.pair_token, "flowok_pair_token");
   assert.deepEqual(flow.fields, [{ secret: "flowok_bot_token", label: "Bot token", pattern: "^[0-9]+$", help: "Digits only." }]);
+  // The kernel pairs for the board (/v1/signin/flowok/pair) with the generated pair token; the board mounts no key.
   assert.ok(out.generatedSecrets.includes("flowok_pair_token"));
-  assert.ok(out.compose.services.board.secrets.includes("flowok_pair_token"));
+  assert.deepEqual(out.kernelModules.modules.flowok.signin.pair, { url: new URL(flow.pair_url).origin, auth_secret: "flowok_pair_token" });
+  assert.ok(!(out.compose.services.board?.secrets ?? []).includes("flowok_pair_token"));
   assert.throws(() => compile(mods, inst(["flowbad"])), /names a secret without setup/);
 });
 

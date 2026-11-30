@@ -147,7 +147,7 @@ for c in $containers; do
       [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "grafana-mcp: no published ports" || fail "grafana-mcp publishes ports"
       [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://$(cip "$c"):8087/mcp")" = "401" ] \
         && pass "grafana-mcp: its endpoint requires the token" || fail "grafana-mcp: its endpoint answers without the token"
-      # Exactly: its secrets, read-only (the board's sign-in token, the jobs' read token, the kernel's service key, and the
+      # Exactly: its secrets, read-only (the kernel's sign-in key, the jobs' read token, the kernel's service key, and the
       # Grafana Cloud address the board's Connect saves: aidenhq-modules ad67a18, #54), and its own token directory, the only
       # writable mount. grafana_url is an optional secret (compile creates it empty), so the mount is there on every instance;
       # only the owner saves it, and the kernel holds it to the module's anchored *.grafana.net pattern (checked below), the
@@ -160,7 +160,7 @@ for c in $containers; do
       [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "clickhouse-mcp: no published ports" || fail "clickhouse-mcp publishes ports"
       [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://$(cip "$c"):8088/mcp")" = "401" ] \
         && pass "clickhouse-mcp: its endpoint requires the token" || fail "clickhouse-mcp: its endpoint answers without the token"
-      # Exactly: its secrets, read-only (the board's sign-in token, the jobs' read token and the kernel's service key), and its own
+      # Exactly: its secrets, read-only (the kernel's sign-in key, the jobs' read token and the kernel's service key), and its own
       # token directory, the only writable mount. Its MCP address is the clickhouse_mcp_url setting (ClickHouse Cloud's fixed one
       # by default), held to *.clickhouse.cloud by compile (checked below). No grants table: the kernel checks agents' grants.
       [ "$(echo "$mounts" | tr ';' '\n' | grep . | cut -d'|' -f2- | LC_ALL=C sort | tr '\n' ' ')" = '/run/secrets/clickhouse_auth_token|false /run/secrets/clickhouse_mcp_token|false /run/secrets/clickhouse_service_key|false /state|true ' ] \

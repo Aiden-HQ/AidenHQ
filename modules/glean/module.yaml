@@ -44,7 +44,6 @@ services:
       tmp: 16m
       port: 8085
       egress: true
-      links: [board] # the board's sign-in endpoints
       state: /state
       env:
         GLEAN_MCP_URL_FILE: ${secrets.glean_mcp_url}
@@ -55,7 +54,8 @@ services:
         MCP_READ_TOKEN_FILE: ${secrets.glean_mcp_read_token}
         # The read endpoint serves only these: the connection's read tags (CI checks they match).
         READ_TOOLS: "search,read_document,employee_search,meeting_lookup,code_search,chat,user_activity,memory_schema"
-        # The board's sign-in endpoints: state, and starting or finishing a sign-in.
+        # The kernel's key to its sign-in endpoints (/auth/*: the board's Connect, through the kernel's /v1/signin).
         GLEAN_AUTH_TOKEN_FILE: ${secrets.glean_auth_token}
 generated_secrets:
   - glean_service_key
+  - glean_auth_token # the kernel's key to its sign-in endpoints

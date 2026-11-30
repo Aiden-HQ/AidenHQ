@@ -166,8 +166,8 @@ services:
       tmp: 16m
       port: 8090
       egress: true
-      # src_telegram: the warehouse (the shared-sources network); the board's sign-in health check.
-      links: [ sources, board ]
+      # src_telegram: the warehouse (the shared-sources network).
+      links: [ sources ]
       data: ["telegram-live:/data"]
       env:
         # Its database (telegram-live.sqlite) and TDLib's files (tdlib/) live under this dir, the data volume.
@@ -182,9 +182,6 @@ services:
         API_ID_FILE: ${secrets.telegram_api_id}
         API_HASH_FILE: ${secrets.telegram_api_hash}
         WAREHOUSE_PASSWORD_FILE: ${secrets.warehouse_src_telegram_password}
-# The board's Connect/Disconnect for Telegram: its sign-in token, only while this module is on.
-board_env:
-  TELEGRAM_AUTH_TOKEN_FILE: ${secrets.telegram_auth_token}
 generated_secrets:
   - telegram_live_service_key
   - telegram_auth_token

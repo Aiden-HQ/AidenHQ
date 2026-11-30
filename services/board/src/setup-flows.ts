@@ -10,7 +10,7 @@ import type { Store } from "./store.js";
 /** A pair code's life when the channel doesn't say: the 15 minutes every pairing module keeps. */
 export const PAIR_CODE_TTL_S = 15 * 60;
 
-/** One compiled flow (modules/board/schemas/setup_flows.json) plus the module's name; `pair_token` names a secret. */
+/** One compiled flow (modules/board/schemas/setup_flows.json) plus the module's name. */
 export interface SetupFlowPoint {
   module: string;
   order: number;
@@ -30,10 +30,13 @@ export interface SetupFlowPoint {
   signin?: string;
   /** A connect path the board serves for a connection that isn't a board.signins entry. */
   connect_url?: string;
+  /** With connect_url: its sign-in service's state (the kernel's /v1/signin/<module> forwards there). */
+  status_url?: string;
   /** The vendor's page where the owner makes the client the flow's fields ask for (an https link). */
   console_url?: string;
   pair_url?: string;
-  pair_token?: string;
+  /** The board's own: where its pairing and app calls go (the kernel's /v1/signin/<module>); never sent to the browser. */
+  via?: string;
   /** `status`: the pairing endpoint only reports whether it is paired; no code is minted (board.setup_flows `pair`). */
   pair?: "status";
   /** A module with modes: the owner picks one first (a module setting), then Connect (modules/board/schemas/setup_flows.json). */
@@ -84,7 +87,6 @@ export interface AdvancedFlow {
   fields?: SetupFlowPoint["fields"];
   console_url?: string;
   pair_url?: string;
-  pair_token?: string;
 }
 
 export interface ChooseSpec {
@@ -104,14 +106,15 @@ export type SettingsView = Record<string, { value: unknown; set: boolean }> | un
 /** The one change type a choice files (the board's typed settings change). */
 export type SettingChangeInput = { kind: "setting"; key: string; value: string };
 
-/** The compiled board.setup_flows, ordered; the pair token's value is read once from `<secrets>/<pair_token>`. */
-export function setupFlowPoints(file: string, secrets: string): (SetupFlowPoint & { token?: string })[] {
+/**
+ * The compiled board.setup_flows, ordered. A flow's pairing and app calls go through the kernel's /v1/signin/<module> (pair,
+ * setup/app), which sends the module's pair token: the board holds the kernel's key only, and pairs nothing without it.
+ */
+export function setupFlowPoints(file: string, kernel: { url: string; token: string } | undefined): (SetupFlowPoint & { token?: string })[] {
   const list: SetupFlowPoint[] = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")).setup_flows ?? []) : [];
   return list
     .map((f) => {
-      const pairToken = f.pair_token ?? f.advanced?.pair_token;
-      const path = pairToken ? `${secrets}/${pairToken}` : "";
-      return { ...f, ...(path && existsSync(path) ? { token: readFileSync(path, "utf8").trim() } : {}) };
+      return kernel && (f.pair_url ?? f.advanced?.pair_url) ? { ...f, token: kernel.token, via: `${kernel.url}/v1/signin/${f.module}` } : f;
     })
     .sort((a, b) => a.order - b.order);
 }
@@ -250,8 +253,8 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
   };
   const pairCall = async (f: SetupFlowPoint & { token?: string }, method: "GET" | "POST") => {
     // A module pairs once: on its basic flow, or on its advanced one.
-    const url = f.pair_url ?? f.advanced?.pair_url;
-    if (!url || !f.token) throw new AccountError(404, "this module has no pairing");
+    if (!(f.pair_url ?? f.advanced?.pair_url) || !f.token || !f.via) throw new AccountError(404, "this module has no pairing");
+    const url = `${f.via}/pair`;
     // While a saved secret's service is being recreated, the fetch itself can fail. That is "not reachable yet", which the
     // page may wait out only when the save said the service is restarting; it is not a 502 application failure. A timeout is
     // its own answer: a mint it was still running may have made a code the board never saw, so the page must not retry it.
@@ -264,14 +267,15 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
       throw new AccountError((e as Error)?.name === "TimeoutError" ? 504 : 502, (e as Error)?.name === "TimeoutError" ? `${f.module} didn't answer in time` : `${f.module} sent a bad answer`);
     })) as Record<string, unknown>;
     // 409 is the module's conflict (for pairing, a token it does not have yet): keep it, so the page can decide whether a
-    // reported restart makes it retryable. Every other refusal is the board's 502.
-    if (!res.ok) throw new AccountError(res.status === 409 ? 409 : 502, String(data.error ?? `${f.module} answered ${res.status}`));
+    // reported restart makes it retryable. The kernel answers 503 for a service it can't reach yet and 504 for one that didn't
+    // answer in time: kept, as above. Every other refusal is the board's 502.
+    if (!res.ok) throw new AccountError([409, 503, 504].includes(res.status) ? res.status : 502, String(data.error ?? `${f.module} answered ${res.status}`));
     return data;
   };
   /** The module's app endpoint, with the pair token; its refusal's words are the owner's to read. */
   const appCall = async (f: SetupFlowPoint & { token?: string }, body?: unknown): Promise<Record<string, unknown>> => {
-    if (!f.app || !f.token) throw new AccountError(404, "this module makes no app");
-    const res = await doFetch(f.app.url, {
+    if (!f.app || !f.token || !f.via) throw new AccountError(404, "this module makes no app");
+    const res = await doFetch(`${f.via}/setup/app`, {
       method: body ? "POST" : "GET",
       headers: { authorization: `Bearer ${f.token}`, ...(body ? { "content-type": "application/json" } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
@@ -284,7 +288,7 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
     return data;
   };
   const appStatusOf = async (f: SetupFlowPoint & { token?: string }): Promise<AppStatus | undefined> => {
-    if (!f.app || !f.token) return undefined;
+    if (!f.app || !f.token || !f.via) return undefined;
     const r = await appCall(f).catch(() => undefined);
     return r && { app_id: typeof r.app_id === "string" ? r.app_id : null, part: r.part === "basic" || r.part === "advanced" ? r.part : null, current: r.current === true, url: typeof r.url === "string" && r.url.startsWith("https://") ? r.url : null };
   };
@@ -346,7 +350,7 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
       handle: async (_m, _b, who, host) => {
         const gone = new Set(dismissed());
         const flows = await Promise.all(
-          d.flows.map(async ({ token: _t, pair_token: _p, connect_url, advanced, app: appSpec, ...f }) => {
+          d.flows.map(async ({ token: _t, via: _v, connect_url, advanced, app: appSpec, ...f }) => {
             const full = d.flows.find((x) => x.module === f.module)!;
             const present = f.secrets?.length || advanced?.secrets?.length ? (await d.accounts.call<{ secrets: Record<string, boolean> }>("setup_status", who, { module: f.module })).secrets : {};
             // A connect path counts only if the board serves it; then its connection's state is the sign-in's.
@@ -361,7 +365,7 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
             // only a flow with no sign-in, connect path or pairing is done by its secrets.
             const done = flowDone(full, signedIn, pairing?.paired, present);
             if (!f.signin && !connect_url && !f.pair_url && f.secrets?.length) d.store.setMeta(secretsKey(f.module), JSON.stringify({ done, secrets: f.secrets }));
-            const adv = advanced && (({ pair_token: _a, ...a }) => ({ ...a, done: (a.secrets ?? []).every((s) => present[s]) && (a.pair_url ? pairing?.paired === true : true) }))(advanced);
+            const adv = advanced && ((a: NonNullable<typeof advanced>) => ({ ...a, done: (a.secrets ?? []).every((s) => present[s]) && (a.pair_url ? pairing?.paired === true : true) }))(advanced);
             const redirect_url = f.signin ? d.redirectUrl(f.signin, host) : undefined;
             const choose = full.choose ? { choose: chooseView(full.choose, f.module) } : {};
             const app = appSpec ? { app: { label: appSpec.label, pattern: appSpec.pattern, help: appSpec.help, ...(appSpec.console_url ? { console_url: appSpec.console_url } : {}), status: (await appStatusOf(full)) ?? null, org_secrets: (d.orgSecrets?.(f.module) ?? []).filter((x) => [...(f.secrets ?? []), ...(advanced?.secrets ?? [])].includes(x)) } } : {};

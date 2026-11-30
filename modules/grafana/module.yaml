@@ -68,7 +68,6 @@ services:
       tmp: 16m
       port: 8087
       egress: true
-      links: [board] # the board's sign-in endpoints
       state: /state
       env:
         GRAFANA_URL_FILE: ${secrets.grafana_url}
@@ -82,7 +81,8 @@ services:
         # The read endpoint serves only these: the connection's read tags (CI checks they match).
         READ_TOOLS: "query_prometheus,query_prometheus_histogram,list_prometheus_metric_names,list_prometheus_label_names,list_prometheus_label_values,list_prometheus_metric_metadata,list_datasources,search_dashboards,get_dashboard_summary,get_dashboard_panel_queries,get_dashboard_by_uid,alerting_rules_read,alerting_silences_read,analyze_loki_labels,check_datasources_health,diff_tempo_traces,generate_deeplink,get_alert_group,get_annotation_tags,get_annotations,get_assertions,get_current_oncall_users,get_dashboard_property,get_datasource,get_doc,get_incident,get_oncall_shift,get_panel_image,get_plugin,get_snapshot,get_tempo_trace,get_tempo_traceql_docs,list_alert_groups,list_dashboard_versions,list_incident_custom_fields,list_incidents,list_loki_label_names,list_loki_label_values,list_oncall_schedules,list_oncall_teams,list_oncall_users,list_provisioning_repositories,list_pyroscope_label_names,list_pyroscope_label_values,list_pyroscope_profile_types,list_snapshots,list_tempo_attribute_names,list_tempo_attribute_values,query_loki_logs,query_loki_patterns,query_loki_stats,query_pyroscope,query_tempo_metrics,render_grafana_app,search_docs,search_folders,search_plugin_information,search_tempo_traces,suggest_loki_alloy_label_config,user_info,validate_provisioning_file"
         MCP_SERVICE_TOKEN_FILE: ${secrets.grafana_service_key}
-        # The board's sign-in endpoints: state, and starting or finishing a sign-in.
+        # The kernel's key to its sign-in endpoints (/auth/*: the board's Connect, through the kernel's /v1/signin).
         GRAFANA_AUTH_TOKEN_FILE: ${secrets.grafana_auth_token}
 generated_secrets:
   - grafana_service_key
+  - grafana_auth_token # the kernel's key to its sign-in endpoints

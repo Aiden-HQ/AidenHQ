@@ -1,5 +1,5 @@
 // A flow's `app` (setup-flows.ts): the module makes or updates the vendor app from the owner's pasted token. The board sends it
-// on with the pair token, keeps nothing, and saves only the public values the flow declares, never one the organisation supplies.
+// on through the kernel (/v1/signin/<module>/setup/app, which adds the pair token), keeps nothing, and saves only the public values the flow declares, never one the organisation supplies.
 import { expect, it } from "bun:test";
 import type { AccountSession, KernelAuth } from "../src/kernel-auth.js";
 import { setupFlowRoutes, type SetupFlowPoint } from "../src/setup-flows.js";
@@ -8,7 +8,7 @@ import { Store } from "../src/store.js";
 // Built at run time, so no secret scanner takes a test value for a real token.
 const TOKEN = ["xoxe", `xoxp-test-${"a".repeat(24)}`].join(".");
 const flow: SetupFlowPoint & { token: string } = {
-  module: "chat", order: 1, title: "Chat", why: "w", effort: "e", steps: "s", secrets: ["chat_client_id"], signin: "chat", token: "pair-secret",
+  module: "chat", order: 1, title: "Chat", why: "w", effort: "e", steps: "s", secrets: ["chat_client_id"], signin: "chat", token: "pair-secret", via: "http://10.0.0.1:3130/v1/signin/chat",
   fields: [{ secret: "chat_client_id", label: "Client ID", pattern: "^[0-9]+\\.[0-9]+$" }],
   app: { url: "http://chat-live:8089/setup/app", label: "App Configuration Token", pattern: "^xoxe\\.xoxp-[A-Za-z0-9-]{20,400}$", help: "h" },
   advanced: { title: "Bot", why: "w", effort: "e", steps: "s", capabilities: ["c"], secrets: ["chat_bot_token"], fields: [{ secret: "chat_bot_token", label: "Bot", pattern: "^xoxb-.+$" }], pair_url: "http://chat-live:8089/pair" },
@@ -32,7 +32,7 @@ it("makes the app with the pasted token and saves only the flow's own public val
 
   const r = await call({ token: ` ${TOKEN} `, part: "basic" });
   expect(r).toEqual({ status: { app_id: "A0123ABCD", part: "basic", current: true, url: "https://api.slack.com/apps/A0123ABCD" }, saved: ["chat_client_id"] });
-  expect(sent[0]).toEqual({ url: "http://chat-live:8089/setup/app", auth: "Bearer pair-secret", body: { token: TOKEN, part: "basic" } });
+  expect(sent[0]).toEqual({ url: "http://10.0.0.1:3130/v1/signin/chat/setup/app", auth: "Bearer pair-secret", body: { token: TOKEN, part: "basic" } });
   expect(saves).toEqual([{ module: "chat", secret: "chat_client_id", value: "111.222" }]);
 
   // Beside an organisation's sign-in, its client id is the organisation's: the app made for the bot never replaces it.

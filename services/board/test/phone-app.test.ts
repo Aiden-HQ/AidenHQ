@@ -23,17 +23,17 @@ describe("the phone app on the board", () => {
   const pushed: { method: string; url: string; auth: string; body: string }[] = [];
   beforeAll(async () => {
     kernel = await fakeKernel();
-    // The channel-push module: a decide on a card already decided answers 409.
+    // The channel-push module behind the kernel's /v1/board-api: a decide on a card already decided answers 409.
     push = createServer(async (req, res) => {
       let body = "";
       for await (const c of req) body += c;
       pushed.push({ method: req.method!, url: req.url!, auth: String(req.headers.authorization), body });
-      const status = req.url === "/decide" ? 409 : 200;
+      const status = req.url === "/v1/board-api/channel-push/decide" ? 409 : 200;
       res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(status === 409 ? { error: "that card was already decided" } : { key: "k", devices: [] }));
     });
     await new Promise<void>((r) => push.listen(0, "127.0.0.1", r));
     const accounts = createKernelAuth({ kernel: { url: kernel.url, token: BOARD_KEY }, adminUrl: "https://admin.example:8444" });
-    app = createApp({ paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: join(import.meta.dir, "../web/public"), timezone: "UTC", accounts, allowedHosts: [HOST], mode: "lan", push: { url: `http://127.0.0.1:${(push.address() as AddressInfo).port}`, token: "p".repeat(40) } });
+    app = createApp({ paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: join(import.meta.dir, "../web/public"), timezone: "UTC", accounts, allowedHosts: [HOST], mode: "lan", kernel: { url: `http://127.0.0.1:${(push.address() as AddressInfo).port}`, token: "p".repeat(40) } });
     await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
     port = (app.address() as AddressInfo).port;
   });
@@ -71,9 +71,9 @@ describe("the phone app on the board", () => {
     expect((await call("/api/push", { cookie: owner })).status).toBe(200);
     const decide = await call("/api/push/decide", { method: "POST", cookie: owner, body: { token: "t" } });
     expect([decide.status, JSON.parse(decide.text).error]).toEqual([409, "that card was already decided"]);
-    expect(pushed.at(-1)).toMatchObject({ method: "POST", url: "/decide", auth: `Bearer ${"p".repeat(40)}`, body: '{"token":"t"}' });
+    expect(pushed.at(-1)).toMatchObject({ method: "POST", url: "/v1/board-api/channel-push/decide", auth: `Bearer ${"p".repeat(40)}`, body: '{"token":"t"}' });
     expect((await call("/api/push/dev-1", { method: "DELETE", cookie: owner })).status).toBe(200);
-    expect(pushed.at(-1)).toMatchObject({ method: "DELETE", url: "/devices/dev-1" });
+    expect(pushed.at(-1)).toMatchObject({ method: "DELETE", url: "/v1/board-api/channel-push/devices/dev-1" });
   });
 
   it("lands on the page the sign-in was started for", async () => {
