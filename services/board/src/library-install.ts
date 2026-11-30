@@ -12,7 +12,8 @@ import { setRoutinePaused } from "./fleet.js";
 export type InstallState = { state: "review" | "applying" | "active" | "failed"; identifier: string; error?: string };
 type Filed = { identifier: string; record: string; tier: number; state: string; task: string };
 /** `task`: its settings task, kept before the kernel is asked, so a lost answer is read from the task's own records. */
-type Kept = { at: number; task?: string; identifier?: string; change?: Filed; resumed?: boolean };
+/** `resave`: an installed module's images saved again: its routines stay as the owner left them. */
+type Kept = { at: number; task?: string; identifier?: string; change?: Filed; resumed?: boolean; resave?: boolean };
 type Row = { name: string; marketplace?: string; enabled?: boolean; routines?: string[] };
 type Routine = { id: string; status?: string; triggers?: { id?: string; kind?: string; enabled?: boolean; cronExpression?: string; timezone?: string }[] };
 
@@ -64,6 +65,7 @@ export function createLibrary(d: {
     let was = kept(entry);
     // An install that went live is over: installing again (after it was turned off, or saving a marketplace module's images
     // again, which the kernel plans for an installed one) files a new one.
+    const resave = Boolean(was?.resumed && onNow(entry));
     if (was?.resumed) (d.store.delMeta(KEY + entry), (was = undefined));
     if (was?.change && (await stateOf(was)).state !== "failed") return { change: was.change };
     // Filed, its answer lost: the same task (its records say how it went), never a second filing.
@@ -76,13 +78,13 @@ export function createLibrary(d: {
     // Readiness is asked inside the reservation, so a second click while it runs waits on this one instead of filing again.
     const p = (async () => {
       await d.ready(entry);
-      keep(entry, { at });
-      return d.file({ kind: "install", entry, digest, ...(settings && Object.keys(settings).length ? { settings } : {}) }, (t) => keep(entry, { at, task: t.id, identifier: t.identifier }));
+      keep(entry, { at, ...(resave ? { resave } : {}) });
+      return d.file({ kind: "install", entry, digest, ...(settings && Object.keys(settings).length ? { settings } : {}) }, (t) => keep(entry, { at, task: t.id, identifier: t.identifier, ...(resave ? { resave } : {}) }));
     })();
     inflight.set(entry, p);
     try {
       const change = await p;
-      keep(entry, { at, task: change.task, identifier: change.identifier, change });
+      keep(entry, { at, task: change.task, identifier: change.identifier, change, ...(resave ? { resave } : {}) });
       return { change };
     } catch (e) {
       // Refused (a moved plan, the kernel's no): nothing was filed, so the entry is free again. Any other failure may have
@@ -120,6 +122,8 @@ export function createLibrary(d: {
       if (k.resumed || !(k.change?.task ?? k.task) || (await stateOf(k)).stage !== "applied") continue;
       const row = rowOf(entry);
       if (!row?.enabled) continue; // the board's config isn't the applied one yet
+      // Its images saved again: nothing to turn on, and a routine the owner paused stays paused.
+      if (k.resave) { keep(entry, { ...k, resumed: true }); continue; }
       const ids = (row.routines ?? []).map((r) => Object.entries(d.routineKeys()).find(([, key]) => key === r)?.[0]);
       if (ids.some((id) => !id)) continue;
       let all = true;

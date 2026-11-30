@@ -92,7 +92,7 @@ that upgrades libc6 kills the box (gVisor): such a build fails with a hint to st
 A marketplace module's services build in the same box, staged from its pinned commit in the sources cache. Only the
 Library's plan builds them (`previewImages`), and its install saves each image's digest in instance.yaml (`modules: - {
 images }`). The apply never builds one, because each build is a new digest. Before the switch it requires the image to be
-present as exactly the saved digest, and the apply planner refuses a commit that moves a module's pin to any other
+present as exactly the saved digest, and the apply planner refuses a commit that starts running any other
 (`savedImageProblems`). A lost image or a new version is saved again from the Library ([sharing.md](sharing.md)).
 
 ## Module isolation

@@ -894,7 +894,8 @@ export function skillSides({ product, fetch, tree }: { product: string; fetch: (
     const dir = mkdtempSync(join(tmpdir(), "aidenhq-skills-"));
     try {
       await tree(c.base, dir);
-      const lists = (): Record<string, string[]> => Object.fromEntries(Object.entries<Dict>(compileTree(product, dir).paperclip.agents).map(([k, a]) => [k, a.skills ?? []]));
+      let was: LocalBuild[] = [];
+      const lists = (): Record<string, string[]> => { const o = compileTree(product, dir); was = o.localBuilds.builds; return Object.fromEntries(Object.entries<Dict>(o.paperclip.agents).map(([k, a]) => [k, a.skills ?? []])); };
       // A base that doesn't compile counts as no skills: an apply may repair it (the head must compile).
       const before = (() => { try { return lists(); } catch { return {}; } })();
       for (const f of c.files) {
@@ -909,8 +910,11 @@ export function skillSides({ product, fetch, tree }: { product: string; fetch: (
       // Each local skill an agent starts using, with its text (the reviewer reads what it newly steers).
       const newly = new Set(Object.entries(after).flatMap(([k, ids]) => ids.filter((id) => !(before[k] ?? []).includes(id))));
       const enabledTexts = Object.fromEntries([...newly].flatMap((id) => { const [m, n] = [id.slice(0, id.indexOf(".")), id.slice(id.indexOf(".") + 1)]; const f = join(dir, "modules", m, "skills", n, "SKILL.md"); return existsSync(f) ? [[id, readFileSync(f, "utf8")]] : []; }));
-      // The marketplace images the head runs (each as the digest its owner saved): the planner checks this host has exactly those.
-      return { before, after, files: [...new Set([...c.files, ...inFolders])], enabledTexts, images: out.localBuilds.builds.filter((b) => b.from) };
+      // The marketplace images the head runs that the base didn't (a moved pin, a newly saved digest, a service a setting turns
+      // on), each as the digest its owner saved: the planner checks this host has exactly those. One the base ran already and
+      // this host lost is the apply's to refuse, and is saved again on its own.
+      const ran = new Set(was.map((b) => `${b.tag}|${b.digest ?? ""}`));
+      return { before, after, files: [...new Set([...c.files, ...inFolders])], enabledTexts, images: out.localBuilds.builds.filter((b) => b.from && !ran.has(`${b.tag}|${b.digest ?? ""}`)) };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

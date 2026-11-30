@@ -99,11 +99,11 @@ the importer's owner saved:
 3. **Run.** Compile refuses a marketplace `build:` service with no saved digest. It names the tag compose runs and the
    saved digest in `config/local-builds.json`. Before the switch, the apply requires that tag to be present here as exactly
    the saved digest. It never builds one, since a new build is another image. The apply planner refuses a commit that
-   moves a module's pin to any other image (`savedImageProblems`). A saved digest that is new or changed in instance.yaml is an `owner`
+   starts running any other image (`savedImageProblems`), by a moved pin, a new digest or a setting that turns a service on. A saved digest that is new or changed in instance.yaml is an `owner`
    line (`authority.ts` `imageChanges`): whoever files it, the owner decides after the AI reviewer.
 4. **Again.** A new version of the module, or an image this host lost (a new host, a pruned image), needs a fresh Save.
    The module's page links to the Library's dialog ("Save its images"). It builds at the commit the marketplace lists now,
-   shows what changes and the new digests, and saves them. The built image is kept (labelled `aidenhq.keep`, and named by
+   shows what changes and the new digests, and saves them. Its routines stay as the owner left them. The built image is kept (labelled `aidenhq.keep`, and named by
    the last two generations' `local-builds.json`), so a retry or a rollback needs no rebuild.
 
 An untrusted third-party module (the default for one from a marketplace) may carry such services too. They get a module
