@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # The host's apply generations (spec §5.7.2): one JSON line per apply in generations.jsonl, outside data/ so a data restore
 # never rewinds it. A line is { n, at, product, instance, health, reason?, log?, revert_of?, lkg?, snapshot?, snapshot_at?,
-# data_versions? }:
+# data_versions?, reclaimed_bytes? }:
 #   health  pending (running, or an apply that died: never good), good (passed its health check: a last known good),
 #           failed (failed its health check after the switch: the auto-revert ran), refused (stopped at validation:
 #           nothing was switched)
@@ -9,6 +9,8 @@
 #   recovered_at  when a later apply found this generation's apply dead and finished it (recoverDead in apply-config-work.sh)
 #   snapshot   the directory of this apply's module data snapshots (spec §6.4.1, genSnapshot below), taken at snapshot_at
 #   data_versions  each data module's data_version as this generation compiled it (config/module-data.json); absent = 0
+#   reclaimed_bytes  what this apply's end-of-apply reclaim freed (reclaimAfterApply, ops/apply-config-work.sh), docker system df before minus
+#                 after, on the good, refused and failed paths; absent (older rows) reads as null, i.e. not recorded
 # The last known good (LKG) is the newest `good` line. ops/apply-config-work.sh sources this before any checkout, so these
 # functions stay whatever the checkout does to the file.
 GEN_DIR="${AIDENHQ_STATE_DIR:-$HOME/.local/state/aidenhq}"
@@ -42,6 +44,8 @@ switch (op) {
     fs.appendFileSync(file, JSON.stringify(r) + "\n"); mirror(fs.readFileSync(file, "utf8"), 0o644); out(r.n); break;
   }
   case "mark": { const [n, health, reason, log] = a; set(n, { health, ...(reason ? { reason } : {}), ...(log ? { log } : {}) }); mirror(fs.readFileSync(file, "utf8"), 0o644); break; } // n health [reason] [log]
+  // n bytes: what this apply reclaim freed (docker system df before minus after; 0 when unreadable), for fleet_generation_status
+  case "reclaim": set(a[0], { reclaimed_bytes: /^[0-9]+$/.test(a[1] ?? "") ? Number(a[1]) : 0 }); mirror(fs.readFileSync(file, "utf8"), 0o644); break;
   case "snapshot": set(a[0], { snapshot: a[1], snapshot_at: new Date().toISOString() }); break; // n dir
   case "recovered": set(a[0], { recovered_at: new Date().toISOString() }); break; // n
   // unsettled: "<n> <target>" when the newest generation is one an apply that died left behind: still pending, or marked
@@ -91,6 +95,52 @@ genMark() { genJs mark "$@"; }
 genGet() { genJs get "$@"; }
 # The newest good generation's n, or nothing.
 genLkg() { genJs lkg; }
+
+# Generation artifacts retention (the refused/reverted-apply leak, AidenHQ#2295): apply-<n>.log, apply-<n>.baseline and
+# local-builds/<n>.json are written for every generation, and nothing else ever removes them, so they grew for every apply
+# the host ever ran. Keep a small fixed window: the current pin (the newest generation that got past validation, the one
+# fleet_generation_status calls current), the last known good (LKG), and the GENS_ARTIFACT_KEEP generations before the LKG
+# (2 by default: the LKG and its two predecessors, four numbered artifacts with the current pin). That keeps a just-refused
+# generation's log long enough for the next apply, revertTo and recoverDead to read it. `skip` is the generation whose
+# log this apply is writing right now (its own): its line may still be `pending` and not in any window, and deleting it
+# would break the log this shell has open. Reads only the ledger, so it stays whatever the checkout does to this file.
+GENS_ARTIFACT_KEEP=2
+genPruneArtifacts() {
+  local skip="$1"
+  GEN_DIR="$GEN_DIR" GEN_KEEP_ARTIFACTS="$GENS_ARTIFACT_KEEP" SKIP_GEN="$skip" REVERT_OF="${AIDENHQ_REVERT_OF:-}" node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = process.env.GEN_DIR, before = Number(process.env.GEN_KEEP_ARTIFACTS) || 2, skip = process.env.SKIP_GEN;
+let rows;
+try { rows = fs.readFileSync(path.join(dir, "generations.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { process.exit(0); }
+const keepSet = new Set();
+// The newest generation that got past validation: a refused apply switched nothing, so it is not the current pin.
+const pin = rows.slice().reverse().find((r) => r.health !== "refused");
+if (pin) keepSet.add(Number(pin.n));
+// The LKG (the newest good) and the two generations before it (before + 1 rows through the LKG).
+const lkg = rows.filter((r) => r.health === "good").at(-1);
+if (lkg) for (const r of rows.filter((r) => r.n <= lkg.n).slice(-(before + 1))) keepSet.add(Number(r.n));
+if (skip && /^[0-9]+$/.test(String(skip))) keepSet.add(Number(skip));
+// A revert generation (AIDENHQ_REVERT_OF) prunes while the failed generation it reverts may sit outside the window
+// (the revert good line is the newest, so the LKG): keep the generation it reverts, so revertTo and the alert can still
+// read apply-<n>.log and recoverDead can find the file it names.
+const revertOf = process.env.REVERT_OF;
+if (revertOf && /^[0-9]+$/.test(revertOf)) keepSet.add(Number(revertOf));
+// Only numbered generation artifacts; anything else in the folder is not ours to remove. remove(file, n): the file to delete,
+// and the generation number its name carries, which the keep check keys on.
+const remove = (file, n) => { if (!/^[0-9]+$/.test(n) || keepSet.has(Number(n))) return; try { fs.rmSync(file, { force: true }); } catch {} };
+for (const suffix of [".log", ".baseline"]) {
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.startsWith("apply-") || !name.endsWith(suffix)) continue;
+    remove(path.join(dir, name), name.slice("apply-".length, -suffix.length));
+  }
+}
+const lb = path.join(dir, "local-builds");
+if (fs.existsSync(lb)) for (const name of fs.readdirSync(lb)) { if (name.endsWith(".json")) remove(path.join(lb, name), name.slice(0, -".json".length)); }
+'
+}
+# n bytes: record what this apply's reclaim freed on the generation's line (genJs reclaim).
+genReclaim() { genJs reclaim "$@"; }
 # product instance: prints the failed generation's n (and succeeds) while that pair is held, else fails.
 genHeld() { local n; n="$(genJs held "$@")"; [ -n "$n" ] && echo "$n"; }
 

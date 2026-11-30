@@ -11,7 +11,7 @@ export const GENERATIONS_KEPT = 20;
 
 export interface Generation {
   n: number | null; at: string | null; product: string | null; health: string | null; reason: string | null; log: string | null;
-  revert_of: number | null; lkg: number | null; data_versions: Record<string, number> | null;
+  revert_of: number | null; lkg: number | null; data_versions: Record<string, number> | null; reclaimed_bytes: number | null;
 }
 
 const num = (v: unknown) => (typeof v === "number" ? v : null);
@@ -19,6 +19,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : null);
 const one = (r: Record<string, unknown>): Generation => ({
   n: num(r.n), at: str(r.at), product: str(r.product), health: str(r.health), reason: str(r.reason), log: str(r.log),
   revert_of: num(r.revert_of), lkg: num(r.lkg), data_versions: r.data_versions && typeof r.data_versions === "object" ? (r.data_versions as Record<string, number>) : null,
+  reclaimed_bytes: num(r.reclaimed_bytes),
 });
 
 /** `pin`: the product commit of the newest generation that got past validation (a refused apply switched nothing). */

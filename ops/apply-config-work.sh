@@ -247,6 +247,8 @@ main() {
   # 4. Health.
   if [ "$rc" -ne 0 ]; then why="the switch failed (exit $rc)"
   elif health "$baseline" "$prev_config"; then
+    # Marked good before the fallible cleanup below, so a failure there (a `daemon-reload` in retireUnits) is not read by the
+    # EXIT trap as a dead apply that still needs reverting.
     genMark "$n" good
     rm -f "$prev_config"
     echo "generation $n is good: the last known good"
@@ -256,15 +258,35 @@ main() {
     # The instance's own images this generation runs, kept by the sweep with the last good generation's before it.
     keepLocalBuilds "$n"
     timeout -k 30s 5m bash ops/prune-computer-images.sh "$GEN_DIR/local-builds" || true
+    # The one end-of-apply reclaim (switchOver does not prune on its own): the 48 h image retention and the bounded
+    # build-cache ceiling, then what it freed goes on the line. $n is the LKG now, so the artifact retention's window is
+    # measured from it.
+    reclaimAfterApply "$n"
+    genRecordReclaim "$n"
+    lap prune
     echo "apply timing: total $(apply_secs "$apply_t0")s"
     return 0
   else why="$HEALTH_WHY"; fi
   rm -f "$prev_config"
-  # 5. Auto-revert, once.
+  # 5. Auto-revert, once. The reclaim runs AFTER the revert, not before it: the 48 h image prune would otherwise drop an
+  # older last-known-good image the rollback still needs (the switch never restarted it, so nothing references it). The
+  # revert's own child generation reclaims on its own line (applyGeneration), so the failed generation's line is the reclaim
+  # its parent measures here, once the data is back and the old product is running again.
   genMark "$n" failed "$why" "$log"
   echo "generation $n failed: $why"
   echo "apply timing: total $(apply_secs "$apply_t0")s"
-  revertTo "$n" "$why" "$log"
+  local rv=0
+  # The revert keeps errexit of its own (as switchOver does above): as the left side of `||` a failing step inside it, a
+  # ledger write that cannot land included, would be ignored and an interrupted revert could be read as done. Its status is
+  # captured instead, and the reclaim below still runs on every outcome.
+  set +e
+  ( set -e; revertTo "$n" "$why" "$log" )
+  rv=$?
+  set -e
+  reclaimAfterApply "$n"
+  genRecordReclaim "$n"
+  lap prune
+  return "$rv"
 }
 
 # Units this release no longer has, removed only once the generation is good: an older release's updater ran this apply as
@@ -528,7 +550,9 @@ recoverDead() {
   fi
   echo "generation $n: $why, and no apply is finishing it: reverting"
   # Recorded once the revert has an outcome: a recovery killed mid-revert is found unsettled again.
-  revertTo "$target" "$why" "$GEN_DIR/apply-$target.log" || :
+  # As on the failed path, errexit stays on inside the revert itself, so a ledger write that cannot land ends it rather
+  # than being skipped; the recovery still runs to completion either way.
+  ( set -e; revertTo "$target" "$why" "$GEN_DIR/apply-$target.log" ) || :
   genJs recovered "$n"
   return 1
 }
@@ -605,6 +629,10 @@ applyGeneration() {
   set -e
   apply_lap="$(apply_now)"
   [ ! -f config/module-data.json ] || genJs versions "$m" config/module-data.json || echo "generation $m: its data versions were not recorded (a rollback to it reads them as 0)"
+  # This re-apply's one reclaim (the normal apply's good/failed paths below own theirs): a re-applied or rollback generation
+  # reclaims once on its own line, then records what it freed, whatever the health verdict that follows.
+  reclaimAfterApply "$m"
+  genRecordReclaim "$m"
   local ok=0
   if [ "$rc" -ne 0 ]; then HEALTH_WHY="the switch failed (exit $rc)"; elif health "${AIDENHQ_HEALTH_BASELINE:-}" "$prev_config"; then ok=1; fi
   rm -f "$prev_config"
@@ -621,9 +649,13 @@ applyGeneration() {
   return 1
 }
 
-# A refusal before the switch (validation or the snapshot): the generation is marked refused, both checkouts go back.
+# A refusal before the switch (validation or the snapshot): the generation is marked refused, both checkouts go back, and the
+# apply's reclaim runs anyway: a refused image build is exactly what left build cache and dangling layers with no reclaim
+# (AidenHQ#2295), and this generation never ran, so nothing here is needed for a rollback.
 refuseGeneration() {
   genMark "$n" refused "$why" "$log"
+  reclaimAfterApply "$n"
+  genRecordReclaim "$n"
   restoreCheckouts
   rm -f "$prev_config"
   echo "refusing: $why; nothing was switched or restarted (generation $n refused)" >&2
@@ -850,6 +882,52 @@ buildImages() {
 
 # An image reference without its digest, a missing tag being latest: how a build names the service it builds on.
 imageName() { local n="${1%%@*}"; case "${n##*/}" in *:*) ;; *) n="$n:latest";; esac; printf '%s' "$n"; }
+
+# Docker's disk a `docker system df` reports, all rows summed, in bytes (the same parse ops/host-metrics.sh does); nothing when
+# the read or a row is unreadable, so the reclaim records 0 rather than a guess.
+reclaimDfBytes() {
+  timeout -k 5s 15s docker system df --format '{{json .}}' 2>/dev/null | awk '
+    function field(key,  re, s) { re = "\"" key "\":\"([^\"]*)\""; if (!match($0, re)) return ""; s = substr($0, RSTART, RLENGTH); sub("^\"" key "\":\"", "", s); sub("\"$", "", s); return s }
+    function nbytes(s,  n, u) {
+      sub(/[[:space:]].*$/, "", s)
+      if (!match(s, /^[0-9]+(\.[0-9]+)?/)) return ""
+      n = s + 0; u = substr(s, RLENGTH + 1)
+      if (u == "PB") n *= 1000000000000000; else if (u == "TB") n *= 1000000000000; else if (u == "GB") n *= 1000000000
+      else if (u == "MB") n *= 1000000; else if (u == "kB") n *= 1000; else if (u != "B" && u != "") return ""
+      return n
+    }
+    { s = nbytes(field("Size")); if (s != "") { total += s; ok = 1 } }
+    END { if (ok) printf "%.0f\n", total }'
+}
+
+# The one end-of-apply reclaim, after EVERY apply: good, refused, or failed/reverted. Under the apply lock (every caller holds
+# it), it runs what the end of the switch ran (and what prune-docker.timer runs): both builder flag forms at the shared ceiling,
+# the 48 h image prune (rollback images kept), and the one-off container sweep. A refused or failed generation never ran, so its
+# cache and dangling layers go too, but it still uses the same, already-safe filters (AidenHQ#2295: three failed builds sat
+# above the timer's ceiling with nothing at apply time to take them). Each docker call is independent (`|| true`) and bounded
+# (`timeout -k`), so a daemon that stops answering never holds the apply or changes its exit status. Measures what it freed
+# from `docker system df` before/after (0 when unreadable; the field reports the report's disk, not the trivial log bytes) and
+# prunes the older generations' logs/baselines/local-builds copies it no longer needs, keeping the current pin, the LKG and the
+# GENS_ARTIFACT_KEEP generations before it. $1 is the generation this apply is writing (its own log is never pruned).
+reclaimAfterApply() {
+  local gen="${1:-}" before after
+  before="$(reclaimDfBytes)" || before=""
+  cache_gb="$(aidenhq_build_cache_ceiling_gb)"
+  timeout -k 30s 15m docker builder prune -f --max-used-space "${cache_gb}GB" >/dev/null 2>&1 || true
+  timeout -k 30s 15m docker builder prune -f --keep-storage "${cache_gb}GB" >/dev/null 2>&1 || true
+  timeout -k 30s 10m docker image prune -af --filter until=48h --filter label!=aidenhq.keep=true >/dev/null 2>&1 || true
+  timeout -k 30s 5m bash ops/prune-docker-containers.sh || true
+  genPruneArtifacts "$gen" || true
+  after="$(reclaimDfBytes)" || after=""
+  reclaim_bytes=0
+  if [[ "$before" =~ ^[0-9]+$ ]] && [[ "$after" =~ ^[0-9]+$ ]] && [ "$before" -ge "$after" ]; then reclaim_bytes=$(( before - after )); fi
+  # The echo is what the log shows (and a caller can read); the value itself is genRecordReclaim's.
+  echo "reclaim: freed $(reclaim_human "$reclaim_bytes"); build cache capped at ${cache_gb} GB; generations older than the window pruned"
+}
+# Bytes as the log says them (GB to one decimal, else MB), for reclaim's one line.
+reclaim_human() { awk -v b="${1:-0}" 'BEGIN { if (b >= 1000000000) printf "%.1f GB", b / 1000000000; else printf "%.1f MB", b / 1000000 }'; }
+# Put the value reclaimAfterApply measured on generation $1's line (a plain byte count, 0 when it could not be read).
+genRecordReclaim() { [ -z "${1:-}" ] || genReclaim "$1" "${reclaim_bytes:-0}" || true; }
 
 # Runs a step unless the inputs it last succeeded on are unchanged. The hash of its inputs (the output of the function
 # <inputs>) is kept per step in the state dir: dropped before the step runs and written after it succeeds, so a failed or
@@ -1230,20 +1308,6 @@ switchOver() {
   # start (ops/ci-runner-units.sh).
   ops/ci-runner-units.sh "${AIDENHQ_DATA_DIR:-$PWD/data}"
   lap units
-  # Apply-time rebuilds leave images nothing runs any more (content-tagged, so not dangling), build cache and one-off
-  # containers behind: the same reclaim prune-docker.timer runs (images unused for 48 h, the cache capped at ops/lib/build-cache.sh's ceiling least
-  # recently used first in both builder flag forms, one-offs stopped over a day). Each step is independent (`|| true`, the
-  # shell's form of the unit's `-` prefix): a failing builder prune must not skip the image prune on every apply.
-  # Each step is also bounded: `|| true` only helps once the command exits, and a Docker daemon that stops answering
-  # would otherwise hold the apply here, after services restarted and before the new product is recorded as applied.
-  # `-k 30s` is the hard deadline: timeout's own SIGTERM can be ignored by a stuck buildx child, and the SIGKILL 30 s
-  # later guarantees each step ends, so the steps after it and the applied-product marker are still reached.
-  cache_gb="$(aidenhq_build_cache_ceiling_gb)"
-  timeout -k 30s 15m docker builder prune -f --max-used-space "${cache_gb}GB" >/dev/null 2>&1 || true
-  timeout -k 30s 15m docker builder prune -f --keep-storage "${cache_gb}GB" >/dev/null 2>&1 || true
-  timeout -k 30s 10m docker image prune -af --filter until=48h --filter label!=aidenhq.keep=true >/dev/null 2>&1 || true
-  timeout -k 30s 5m bash ops/prune-docker-containers.sh || true
-  lap prune
   echo "$product" > "$applied"
   echo "applied instance $(git -C "$inst" rev-parse --short HEAD) product $(git rev-parse --short HEAD)"
 }
