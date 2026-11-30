@@ -14,12 +14,13 @@ const fake = join(import.meta.dirname, "fake-claude.ts");
 function deps() {
   const vault = new Map<string, string>();
   const spawns: { argv: string[]; at: number; pid: number; env?: Record<string, string> }[] = [];
+  const logs: string[] = [];
   return {
-    vault, spawns,
+    vault, spawns, logs,
     secret: (n: string) => vault.get(n) ?? "",
     saveSecret: (n: string, v: string) => void vault.set(n, v),
     env: (_n: string, d: string) => d,
-    log: () => {},
+    log: (m: string) => void logs.push(m),
     now: Date.now,
     boxSpawn: (box: string, argv: string[], env?: Record<string, string>) => {
       assert.equal(box, "aidenhq-claude");
@@ -49,6 +50,37 @@ test("fresh install to connected (claude)", async () => {
   assert.equal(createAdapter(d).unready(), undefined);
   assert.ok(d.spawns.some((x) => x.argv.join(" ") === "claude auth status --json"));
   assert.ok(d.spawns.every((x) => !x.argv.includes("--bare")));
+});
+
+test("a refused paste shows and logs claude's real reason", async () => {
+  const d = deps();
+  const s = createSignin(d, { startBox: async () => {} });
+  await s.begin("owner", "https://board");
+  const bad = await s.finish("owner", "BADCODE#state");
+  assert.equal(bad.ok, false);
+  assert.match(bad.why, /Couldn't log in: That code wasn't accepted\./);
+  assert.doesNotMatch(bad.why, /\.\./);
+  assert.doesNotMatch(bad.why, /Continue with Claude/);
+  assert.match(bad.why, /Connect Claude/);
+  // The whole (escape-stripped) output reaches the kernel log, not just its last line.
+  assert.ok(d.logs.some((l) => l.includes("Couldn't log in: That code wasn't accepted.") && l.includes("Opening browser to sign in")), d.logs.join("\n"));
+});
+
+test("a second paste after a refusal shows the refusal, not an ended sign-in", async () => {
+  const d = deps();
+  const s = createSignin(d, { startBox: async () => {} });
+  await s.begin("owner", "https://board");
+  // The second paste arrives while the first is still with the process.
+  const [first, second] = await Promise.all([s.finish("owner", "BADCODE#state"), s.finish("owner", "BADCODE#state")]);
+  for (const r of [first, second]) {
+    assert.equal(r.ok, false);
+    assert.doesNotMatch(r.why, /has ended/);
+    assert.match(r.why, /wasn't accepted/);
+  }
+  // And after the process has exited, the refusal is still the answer.
+  const later = await s.finish("owner", "BADCODE#state");
+  assert.doesNotMatch(later.why, /has ended/);
+  assert.match(later.why, /wasn't accepted/);
 });
 
 test("no code reads the Claude login", () => {
