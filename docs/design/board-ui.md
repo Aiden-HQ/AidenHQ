@@ -78,7 +78,7 @@ and `.ui-split` for the work on the left and a rail of `Card`s with `Facts` on t
 | A fact (a count, a kind, a version) | `Tag` (`neutral`, `accent`, `ok`, `needs`, `failed`) |
 | The parts of one page | `Tabs` |
 | A filter or a choice of two to four values | `Segmented` |
-| An action | `Button` / `LinkButton`: one `primary` per view, `quiet` for the least important, `danger` for removal |
+| An action | `Button` / `LinkButton`: one `primary` per view (solid brand gradient `--brand-grad`, white text, 600, 40px; never restyle it per page), `quiet` for the least important, `danger` for removal |
 | A list of tasks | `DigestRow` (`cols`: the same row as Home's, in columns), one card of sections as on Tasks |
 | A collection (modules, apps, connections) | `TileGrid` + `Tile` (one target per tile, its action raised above it) |
 | A number and its trend | `StatBlock` (with `bars`) or `BarChart`; a count or cost that changes: `Ticker` |

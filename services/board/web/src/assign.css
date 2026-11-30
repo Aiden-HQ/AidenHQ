@@ -55,7 +55,7 @@
 .ap-btns { display: flex; justify-content: flex-end; gap: 6px; }
 /* The menu's own button rules (styles.css .menu button) would stretch and blank these. */
 .menu.ap .ap-btns .btn { width: auto; justify-content: center; padding: 5px 12px; background: var(--surface); }
-.menu.ap .ap-btns .btn.primary { background: var(--accent); }
+.menu.ap .ap-btns .btn.primary { background: var(--brand-grad); }
 
 /* The phone's sheet */
 .ap-scrim { position: fixed; inset: 0; z-index: 80; display: flex; align-items: flex-end; background: var(--scrim); animation: ui-fade var(--medium) var(--ease-out); }
