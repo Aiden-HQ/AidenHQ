@@ -1,12 +1,10 @@
-// The filter runs first (Aria's rule): before any other work it decides whether a message is stored and whether it wakes
-// triage. Pure and synchronous: the caller resolves everything it needs (the chat, the reply target) beforehand.
+// The filter runs first (Aria's rule): before any other work it decides whether a message is stored and whether it wakes triage. Pure and synchronous: the caller resolves everything it needs beforehand.
 import type * as Td from "./tdlib-types.js";
 import { richFormatted } from "./rich.js";
 import type { Me } from "./td.js";
 
 export type ChatKind = "dm" | "group" | "channel" | "secret";
 export type Scope = "private" | "group" | "channel";
-/** Each notification scope's default `mute_for` (seconds; above 0 is muted). */
 export type ScopeSettings = Record<Scope, number>;
 
 export interface FilterCtx {
@@ -14,9 +12,7 @@ export interface FilterCtx {
   me: Me;
   setting: "tagged" | "all";
   excluded: Set<number>;
-  /** Whether that message in that chat is the user's own. */
   isOwnMessage(chatId: number, messageId: number): boolean;
-  /** Sent by an agent through the executor: stored, never an event. */
   agentSent: boolean;
   /** A summons touched this chat: its messages are events even when muted (the kernel forwards them to the open task). */
   summoned?: boolean;
@@ -37,7 +33,6 @@ export function chatKind(type: Td.ChatType): ChatKind {
   }
 }
 
-/** TDLib's notification scope for each of ours. */
 export const SCOPE_TD: Record<Scope, string> = { private: "notificationSettingsScopePrivateChats", group: "notificationSettingsScopeGroupChats", channel: "notificationSettingsScopeChannelChats" };
 export const scopeOf = (kind: ChatKind): Scope => (kind === "dm" || kind === "secret" ? "private" : kind);
 
@@ -50,7 +45,6 @@ export function effectiveMute(chat: Pick<Td.chat, "type" | "notification_setting
 export const isMuted = (n: Pick<Td.chatNotificationSettings, "use_default_mute_for" | "mute_for">, scopeMuteFor: number): boolean =>
   n.use_default_mute_for ? scopeMuteFor > 0 : n.mute_for > 0;
 
-/** Whether a chat's messages are stored at all (rules 1 and 2). */
 export function storesChat(chat: { id: number; type: ChatKind; muted: boolean }, setting: "tagged" | "all", excluded: Set<number>): boolean {
   if (chat.type === "secret" || excluded.has(chat.id)) return false;
   return !(chat.type === "channel" && chat.muted && setting === "tagged");

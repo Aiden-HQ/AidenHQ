@@ -1,15 +1,10 @@
-// The servers this module maintains: settings.servers_machines as the instance holds it (a JSON list of entries), each entry's
-// defaults, and the rules an entry follows (spec §9). One function is the reader for the page, the validate hook and (slice 2) the
-// scheduler, so a machine the owner saves is the machine every path acts on.
-//
-// Nothing here holds or echoes a key: an entry names a key (`key`), and the value lives only in the servers_keys vault map, which
-// the SSH transport reads by that name at connect time.
+// The servers this module maintains: settings.servers_machines as the instance holds it (a JSON list), each entry's defaults and rules (spec §9). One reader serves the page, the validate hook and the scheduler.
+// Nothing here holds or echoes a key: an entry names a key (`key`), the value lives only in the servers_keys vault map, read by the SSH transport at connect time.
 
 export const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 export type Weekday = (typeof WEEKDAYS)[number];
 export type RebootPolicy = "auto" | "ask";
 
-/** An entry after its defaults: the whole of one machine's configuration. */
 export interface Machine {
   name: string;
   address: string;
@@ -26,7 +21,6 @@ export interface Machine {
   quiet_end: string;
 }
 
-/** What an entry says when it leaves a field out: four fields are all a new machine needs (name, address, user, key). */
 export const DEFAULTS = {
   port: 22,
   enabled: true,
@@ -39,7 +33,6 @@ export const DEFAULTS = {
   quiet_end: "05:00",
 };
 
-/** Every field an entry may carry, and the one field a machine identity is (`entry: name` in module.yaml). */
 export const MACHINE_FIELDS = ["name", "address", "port", "user", "key", "enabled", "expected_fingerprint", "security_minutes", "weekly_day", "weekly_time", "reboot_policy", "quiet_start", "quiet_end"] as const;
 export const REQUIRED_FIELDS = ["name", "address", "user", "key"] as const;
 
@@ -55,7 +48,6 @@ const HHMM = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 export type Problem = { field: string; message: string };
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
-/** The problems with one entry, each under `<list>[<index>].<field>` (or `<list>.<field>` at the top). */
 export function entryProblems(entry: unknown, at: string): Problem[] {
   if (!isMap(entry)) return [{ field: at, message: "an entry is an object (name, address, user, key, and any schedule or reboot setting)" }];
   const out: Problem[] = [];
@@ -92,7 +84,6 @@ export function entryProblems(entry: unknown, at: string): Problem[] {
   return out;
 }
 
-/** The problems with the whole list: each entry, and a name listed twice (a name is a machine's identity). */
 export function listProblems(list: unknown, at = "servers_machines"): Problem[] {
   if (list == null) return [];
   if (!Array.isArray(list)) return [{ field: at, message: "is a list of servers, one entry each" }];
@@ -106,13 +97,11 @@ export function listProblems(list: unknown, at = "servers_machines"): Problem[] 
   return out;
 }
 
-/** One entry with its defaults applied (the caller checked it first: a bad value is kept as it is and reported). */
 export function withDefaults(entry: Record<string, unknown>): Machine {
   const m = { ...DEFAULTS, ...entry } as Machine;
   return m;
 }
 
-/** settings.servers_machines as a service reads it: the machines that pass, and the problems (never a guess at a bad entry). */
 export function readMachines(text: string | undefined): { machines: Machine[]; problems: Problem[] } {
   let list: unknown = [];
   try {
@@ -126,17 +115,12 @@ export function readMachines(text: string | undefined): { machines: Machine[]; p
   return { machines, problems };
 }
 
-/** The names of the machines that sign in with this key (for the validate hook's "still in use" answer). */
 export function machinesUsingKey(list: unknown, key: string): string[] {
   if (!Array.isArray(list)) return [];
   return list.flatMap((e) => (isMap(e) && e.key === key && typeof e.name === "string" ? [e.name] : []));
 }
 
-/**
- * The names of every saved entry that still names this key, valid or not: `readMachines` drops an entry with a bad field, but the
- * entry is still in the instance's list with its key, so a clear of that key must still be refused (the key would be gone before
- * the owner fixes the bad field). A nameless entry is reported under its position, since the Sign-ins panel names keys by entry.
- */
+/** Every saved entry that still names this key, valid or not: `readMachines` drops a bad entry but it keeps its key, so a clear must still be refused (else the owner can't fix the field). A nameless entry is reported by position. */
 export function savedUsersOfKey(text: string | undefined, key: string): string[] {
   let list: unknown = [];
   try { list = text && text.trim() ? JSON.parse(text) : []; } catch { return []; }
@@ -144,7 +128,6 @@ export function savedUsersOfKey(text: string | undefined, key: string): string[]
   return list.flatMap((e, i) => (isMap(e) && e.key === key ? [typeof e.name === "string" && e.name ? e.name : `entry ${i + 1}`] : []));
 }
 
-/** The list the instance holds, as entries (a broken saved list is not one to compare a draft against). */
 export function savedList(text: string | undefined): Record<string, unknown>[] | undefined {
   try {
     const list = text && text.trim() ? JSON.parse(text) : [];

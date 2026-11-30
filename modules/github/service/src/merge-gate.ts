@@ -1,8 +1,7 @@
 // The code host's merge gate: whether an approved merge record's PR merges now, from GitHub's view of it. One decision per PR
 // (`decide`); merges.ts polls, merges and reports. A PR merges only when it is open on the default branch, at the head the
 // record bound (only our own repos: agents org and product; the approved record is the review), every named
-// check is green on that head, GitHub can merge it and the default branch is green (or this PR already holds its tip: its own
-// checks proved the tree after the merge, so a fix for a red base lands, and a PR at the tip doesn't wait for the tip's CI).
+// check is green on that head and GitHub can merge it (the default branch's own CI is no wait: the next merge may be its fix).
 // Anything else waits (with no
 // time limit: merges.ts) or fails with the reason: nothing here updates, rebases, retargets,
 // re-runs or forces. A moved head, a moved base (behind, conflicts) or a red check goes back to the PR's own path, which asks
@@ -53,7 +52,7 @@ export function headChecks<T extends NamedCheck>(checks: T[]): T[] {
 /** The label that holds a PR from every automatic merge (ship's default stop label; `aidenhq publish --hold` puts it on). */
 export const HOLD_LABEL = "ship:stop";
 
-export const PR_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $pullRef: String!) {
+export const PR_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     defaultBranchRef { name }
     squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
@@ -65,7 +64,7 @@ export const PR_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $
       reviewRequests(first: 30) { nodes { asCodeOwner requestedReviewer { __typename ... on Team { combinedSlug } ... on User { login } } } }
       isInMergeQueue mergeQueueEntry { headCommit { oid } }
       commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { databaseId name status conclusion startedAt completedAt } ... on StatusContext { context state description createdAt } } } } } } }
-      baseRef { compare(headRef: $pullRef) { behindBy } target { oid ... on Commit { statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { databaseId name status conclusion startedAt completedAt } ... on StatusContext { context state createdAt } } } } } } }
+      baseRef { target { ... on Commit { statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { databaseId name status conclusion startedAt completedAt } ... on StatusContext { context state createdAt } } } } } } }
     }
   }
 }`;
@@ -117,24 +116,6 @@ export function withGate(data: Json) {
   if (!head || !hasGate(pr?.baseRef?.target?.statusCheckRollup) || hasGate(head)) return data;
   head.contexts = { ...(head.contexts ?? {}), nodes: [...(head.contexts?.nodes ?? []), { __typename: "CheckRun", name: GATE_CHECK, status: "QUEUED", conclusion: null }] };
   return data;
-}
-
-/**
- * The default branch's CI at its tip: "red", "pending" or "green" (no checks: green). A cancelled check never judged the commit
- * (a newer push superseded its run), and the aggregate gate check fails along with it, so neither makes the base red.
- */
-function baseCi(rollup: Json) {
-  // A list GitHub truncated proves nothing about the tip: a red check past the page would read as green. No evidence never passes.
-  if (rollup?.contexts?.pageInfo?.hasNextPage) return "pending";
-  // Each name's newest run at the tip, as on a head: a run an edit or a re-run superseded is not the tip's verdict. Cancelled
-  // stays a result that never judged the commit, as before.
-  const named = latestChecks(namedChecks(rollup));
-  // A cancelled run never judged the commit, so a cancelled check (the aggregate gate among them) is no verdict: it is neither
-  // red nor pending. But nothing else is excused — a gate or a job that completed red at the tip is red beside any cancellation,
-  // since an unrelated cancelled run must never mask a failure. A whole run whose jobs were cancelled is superseded by the next
-  // run's own checks of the same names, which is what newest-run resolution reads here.
-  if (named.some((c) => !c.ok && !c.pending && c.status !== "CANCELLED")) return "red";
-  return named.some((c) => c.pending) ? "pending" : "green";
 }
 
 /** The merge method: squash, then merge commit, then rebase, as the repository allows. */
@@ -279,14 +260,6 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
     case "CLEAN":
     case "HAS_HOOKS":
     case "UNSTABLE": { // only an advisory context isn't green: every named one is, above
-      // A PR that holds the tip merges on its own green checks: they prove the tree after the merge (the fix for a red base
-      // lands, and the tip's own CI is no wait). One behind a red or still-running tip waits for it. The tip is in the reason,
-      // so each new tip gets its own wait.
-      const base = baseCi(pr.baseRef?.target?.statusCheckRollup), tip = String(pr.baseRef?.target?.oid ?? "").slice(0, 12);
-      // Waived head checks proved no tree, so a PR on the tip waits for a red or running base like one behind it.
-      const behind = noChecksOk || pr.baseRef?.compare?.behindBy !== 0;
-      if (behind && base === "pending") return { do: "wait", why: `CI is running on \`${def}\` at \`${tip}\`` };
-      if (behind && base === "red") return { do: "wait", why: `\`${def}\` is red at \`${tip}\`: merged once it is green again` };
       return ship ? { do: ship.queue ? "enqueue" : "merge", why: "ready" } : { do: "merge" };
     }
     case "DIRTY":
@@ -304,7 +277,7 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
       if (pr.reviewDecision === "REVIEW_REQUIRED") return { do: "wait", why: reviewWait(pr) };
       // On a merge-queue branch a direct merge is always blocked (the queue is the path), and everything above has passed: the
       // enqueue is the judge, and GitHub's refusal (a thread to resolve, a signature) is a hold with its reason (queue.ts). The
-      // queue tests the merged tree itself, so the base's CI is no wait here.
+      // queue tests the merged tree itself.
       if (ship.queue) return { do: "enqueue", why: "ready" };
       // GitHub also reports BLOCKED while a check is still running on the head, even when every required check is green (a
       // duplicate workflow run's jobs in flight): the required guard above judges only `ship.required`, so the whole head is

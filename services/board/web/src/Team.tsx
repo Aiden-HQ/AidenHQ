@@ -8,7 +8,7 @@ import { QUERIES, useQuery } from "./queries";
 import { FleetSkeleton } from "./Skeleton";
 import type { RosterAgent } from "./types";
 import { Button, Dialog, EmptyState, Face, Field, Input, Page, PageHeader, Tile, faceProps, faceStateOf } from "./ui";
-import { teammateNameProblem } from "../../src/teammate-name";
+import { teammateNameProblem } from "@aidenhq/sdk/teammate-name";
 import { ago } from "./util";
 import "./team.css";
 

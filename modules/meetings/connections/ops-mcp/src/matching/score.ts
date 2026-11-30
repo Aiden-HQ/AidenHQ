@@ -30,7 +30,6 @@ function temporalScore(ev: SourceEvidence, startMs: number, endMs: number, ctx: 
   if (ev.startMs !== undefined) {
     const d = Math.abs(ev.startMs - startMs) / MINUTE;
     let score = d <= 5 ? 50 : d >= window ? 0 : 50 * (1 - (d - 5) / (window - 5));
-    // Started inside the event (joined or began recording late): keep a solid floor.
     if (ev.startMs >= startMs && ev.startMs <= endMs - 5 * MINUTE) score = Math.max(score, 40);
     notes.push(`start Δ ${Math.round(d)} min`);
     return score;
@@ -38,14 +37,13 @@ function temporalScore(ev: SourceEvidence, startMs: number, endMs: number, ctx: 
   if (ev.endMs !== undefined) {
     // Only an end hint (e.g. file mtime). Transcripts usually finish at or shortly
     // after the meeting ends; cap lower than a real start time.
-    const delta = (ev.endMs - endMs) / MINUTE; // positive: finished after event end
+    const delta = (ev.endMs - endMs) / MINUTE;
     notes.push(`end Δ ${Math.round(delta)} min`);
     if (delta >= -5 && delta <= 25) return 45;
     if (delta > 25) return delta >= window ? 0 : 45 * (1 - (delta - 25) / (window - 25));
-    // Finished before the event ended: plausible for early ends, but decays faster.
     const early = -delta - 5;
     const duration = (endMs - startMs) / MINUTE;
-    if (ev.endMs < startMs) return 0; // finished before the event started
+    if (ev.endMs < startMs) return 0;
     return Math.max(0, 45 * (1 - early / Math.max(30, duration)));
   }
   if (ev.dateHint) {
@@ -130,7 +128,6 @@ function linkScore(ev: SourceEvidence, event: CalendarEvent, notes: string[]): {
 
 const MIN_RECORDING_MS = 2 * MINUTE;
 
-/** Share of the recording [startMs, recordingEndMs] inside the event, or undefined when the span is unknown. */
 function recordingOverlap(ev: SourceEvidence, startMs: number, endMs: number): number | undefined {
   if (ev.startMs === undefined || ev.recordingEndMs === undefined) return undefined;
   const length = ev.recordingEndMs - ev.startMs;
@@ -139,11 +136,7 @@ function recordingOverlap(ev: SourceEvidence, startMs: number, endMs: number): n
   return Math.max(0, inside) / length;
 }
 
-/**
- * Declined events stay eligible for shared meeting documents: the user still gets Gemini
- * notes for meetings he declined. A local transcript is his own recording, so a declined
- * event can't be its source.
- */
+/** Declined events stay eligible for shared meeting documents (the user still gets Gemini notes for meetings he declined), but not for a local transcript: that is his own recording. */
 function eligibleEvent(event: CalendarEvent, ctx: { selfEmails: string[] }, sharedDocument = false): boolean {
   if (event.all_day) return false;
   if (event.status === "cancelled") return false;

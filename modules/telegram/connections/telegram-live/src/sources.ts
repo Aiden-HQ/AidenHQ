@@ -1,5 +1,4 @@
-// src_telegram writer (shared sources, docs/design/sources.md): the tables, their views, and the rows telegram-live writes.
-// Rows are keyed by Telegram's own ids (chat_id, message_id), never by a model-read name. No LLM.
+// src_telegram writer (docs/design/sources.md): tables, views and the rows telegram-live writes, keyed by Telegram's own ids (chat_id, message_id), never a model-read name. No LLM.
 import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "@aidenhq/sdk/source-store";
 import { formatted } from "./filter.js";
 import type * as Td from "./tdlib-types.js";
@@ -46,14 +45,12 @@ COMMENT ON VIEW src_telegram.changes IS 'Edits (entity message, field text: old_
 COMMENT ON TABLE src_telegram.users IS 'Telegram people by user id: handle, display name, bots.';
 GRANT SELECT ON src_telegram.messages, src_telegram.chats, src_telegram.changes, src_telegram.users TO agents_open;`;
 
-/** One warehouse write, as the outbox holds it. `history`: read from history (backfill, reconcile), so it never revives a
- * deleted message nor overwrites a newer edit. `baseline`: from the first history sync. */
+/** One warehouse write, as the outbox holds it. `history`: read from history (backfill, reconcile), so it never revives a deleted message nor overwrites a newer edit. */
 export type WarehouseItem = { t: "message" | "tombstone" | "chat" | "reaction" | "user"; row: Row; history?: boolean; baseline?: boolean };
 
 const TABLES = { message: MESSAGE, tombstone: TOMBSTONE, chat: CHAT, reaction: REACTION, user: USERS } as const;
 const iso = (epochS: number): string | null => (epochS > 0 ? new Date(epochS * 1000).toISOString() : null);
 
-/** Media as metadata: its kind, and the size and file name of its file when it has one. Never bytes. */
 export function media(content: Td.MessageContent): { kind: string; size?: number; file_name?: string } | null {
   if (content._ === "messageText") return null;
   const kind = content._.replace(/^message/, "").replace(/^./, (c) => c.toLowerCase());
@@ -64,7 +61,6 @@ export function media(content: Td.MessageContent): { kind: string; size?: number
   return { kind, ...(size ? { size } : {}), ...(typeof inner?.file_name === "string" && inner.file_name ? { file_name: inner.file_name } : {}) };
 }
 
-/** The text columns of a message's content (its text, or a media caption). */
 export function contentCols(content: Td.MessageContent): Row {
   const t = capText(formatted(content)?.text ?? null);
   const m = media(content);
@@ -109,10 +105,7 @@ export function userRow(u: Td.user): Row {
 const noNul = (v: unknown): unknown =>
   typeof v === "string" ? v.replaceAll("\0", "") : Array.isArray(v) ? v.map(noNul) : v && typeof v === "object" && !(v instanceof Date) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, noNul(x)])) : v;
 
-/**
- * Writes one outbox item. A history read never revives a deleted message and never overwrites a newer edit; a tombstone also
- * blanks the message's earlier text revisions in the change log, so deleted content stays readable nowhere.
- */
+/** Writes one outbox item. A tombstone also blanks the message's earlier text revisions in the change log, so deleted content stays readable nowhere. */
 export async function writeRow(store: SourceStore, item: WarehouseItem): Promise<void> {
   // Postgres text refuses NUL: strip it from every text field (Telegram text, titles, names) so the common bad row never fails.
   const row = noNul(item.row) as Row;

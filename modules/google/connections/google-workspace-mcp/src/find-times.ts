@@ -16,7 +16,6 @@ export interface FindTimesArgs {
   optional?: string[];
   working_hours: Record<Day, Windows>;
   call_windows?: { best?: Windows; ok?: Windows };
-  /** Each omitted constraint is none: no buffer, no notice, no daily cap. */
   buffer_min?: number;
   min_notice_hours?: number;
   max_per_day?: number;
@@ -34,9 +33,7 @@ export interface FindTimesArgs {
   movable_event_ids?: string[];
   /** A slot must also be free at the same weekday and time in each of the next N weeks (default 1: this one only). */
   weeks?: number;
-  /** Only these weekdays. */
   days?: Day[];
-  /** Owner-local ranges ranked higher. */
   preferred?: Windows;
   timezone: string;
   account?: string;
@@ -49,13 +46,10 @@ export type PersonTier = "core" | "stretch" | "outside" | "unknown";
 export interface PersonSlot { email: string; status: PersonStatus; tier: PersonTier }
 export interface FoundSlot { start: string; end: string; tier: Tier; timezone: string; people: PersonSlot[]; optional_free: number }
 export type HoursSource = "given" | "inferred" | "default";
-/** What the search knows of one invited person: their busy time (undefined: not visible), zone and hours (minutes of their day). */
 export interface PersonInput { email: string; required: boolean; busy?: { start: string; end: string }[]; zone?: string; core?: [number, number]; stretch?: [number, number] }
 export interface CheckedCandidate { start: string; end: string; owner_conflicts: { event_id: string; title: string }[]; people: PersonSlot[] }
-/** `hours`: the core hours used for an attendee with a known zone: given by the caller, inferred from their busy history, or the default. */
 export interface AttendeeStatus { email: string; freebusy: AttendeeFreebusy; timezone_known: boolean; hours?: { core: [string, string]; source: HoursSource }; optional?: true }
 export interface FoundTimes { slots: FoundSlot[]; attendee_freebusy: AttendeeFreebusy; attendees: AttendeeStatus[] }
-/** A person as the tools show them: how their calendar was read, their zone, and the hours used (core and stretch) with where they came from. */
 export interface PersonView { email: string; freebusy: AttendeeFreebusy; busy?: { start: string; end: string }[]; timezone?: string; hours?: { core: [string, string]; stretch: [string, string]; source: HoursSource } }
 export const DEFAULT_HOURS: [string, string] = ["09:00", "18:00"];
 /** Hours are inferred from this many past days of busy time, needing at least MIN_BUSY_DAYS days with a block and a span of 4 to 14 hours. */
@@ -64,9 +58,7 @@ const MIN_BUSY_DAYS = 8;
 export const DEFAULT_STRETCH: [string, string] = ["06:00", "22:00"];
 export const DEFAULT_STRETCH_HOURS = 2;
 
-/** Candidate starts fall on this many minutes of the local wall clock. */
 const GRANULARITY_MIN = 15;
-/** A meeting this close to a slot (beyond the buffer) still counts as back-to-back. */
 const ADJACENT_SLACK_MS = 5 * 60_000;
 /** A flight's destination stays the owner's place this long without a later flight. */
 const FLIGHT_LAPSE_MS = 14 * 86_400_000;
@@ -94,11 +86,7 @@ function span(e: GEvent, zone: string): [number, number] | undefined {
   return undefined;
 }
 
-/**
- * What an event blocks on the owner's calendar: timed and opaque all-day events, not declined, cancelled or marked free;
- * travel reservations and working locations never block. An all-day date starts at midnight in `zone`. `except`: an event id
- * (or series id) to leave out, the one being moved.
- */
+/** What an event blocks on the owner's calendar: timed and opaque all-day events not declined, cancelled or free; travel and working locations never block. An all-day date starts at midnight in `zone`; `except` leaves out the event (or series) being moved. */
 export function blocksOf(events: GEvent[], zone: string, except?: string): Block[] {
   const out: Block[] = [];
   for (const e of events) {
@@ -111,14 +99,9 @@ export function blocksOf(events: GEvent[], zone: string, except?: string): Block
   return out;
 }
 
-/** The first block overlapping [start, end). */
 export const conflictWith = (blocks: Block[], start: number, end: number) => blocks.find((b) => start < b.end && end > b.start);
 
-/**
- * The zone the owner is in on `date` (a day of `home`'s calendar): the arrival zone of the latest flight (organised or
- * accepted by the owner) that left by noon and landed within 14 days; else the zone of a stay or working location covering the
- * day; else `home`. An entry carries its zone on its own start/end `timeZone`; one without a known zone changes nothing.
- */
+/** The owner's zone on `date`: the arrival zone of the latest flight (organised or accepted by the owner) that left by noon and landed within 14 days; else the zone of a covering stay or working location; else `home`. An entry without a known zone changes nothing. */
 export function zoneOn(date: string, home: string, events: GEvent[], calendarZone = home): string {
   const noon = wallOn(date, 12 * 60, home)!;
   const dayStart = wallOn(date, 0, home) ?? noon - 12 * 3_600_000;
@@ -162,7 +145,6 @@ interface Candidate { start: number; end: number; tier: Tier; zone: string; side
 const TIER_RANK: Record<Tier, number> = { best: 0, ok: 1, last_resort: 2 };
 const BAND_NAME = ["core", "stretch", "outside"] as const;
 
-/** 0: inside `core`, 1: inside `stretch`, 2: outside, for a slot on `zone`'s wall clock. */
 function band(start: number, end: number, zone: string, core: readonly [number, number], stretch: readonly [number, number]): 0 | 1 | 2 {
   const [s, e] = [renderInZone(new Date(start).toISOString(), zone), renderInZone(new Date(end).toISOString(), zone)];
   const endMin = s.slice(0, 10) === e.slice(0, 10) ? minutes(e.slice(11, 16)) : e.slice(0, 10) === nextDate(s.slice(0, 10)) && e.slice(11, 16) === "00:00" ? 1440 : Infinity;
@@ -172,7 +154,6 @@ function band(start: number, end: number, zone: string, core: readonly [number, 
 
 const addDays = (date: string, n: number) => new Date(Date.parse(`${date}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 
-/** One person's status and hours-tier for the slot [start, end). */
 function personAt(p: PersonInput, start: number, end: number): PersonSlot {
   const status: PersonStatus = p.busy === undefined ? "unknown" : p.busy.some((b) => start < Date.parse(b.end) && end > Date.parse(b.start)) ? "busy" : "free";
   const tier: PersonTier = p.zone && p.core && p.stretch ? BAND_NAME[band(start, end, p.zone, p.core, p.stretch)] : "unknown";
@@ -180,14 +161,9 @@ function personAt(p: PersonInput, start: number, end: number): PersonSlot {
 }
 
 /**
- * Slots of `duration_min` that fit the owner's calendar and the `required` people's busy time, clear of busy time plus
- * `buffer_min` either side, at least `min_notice_hours` away, on days with fewer than `max_per_day` meetings (each constraint
- * optional, none when omitted). Owner hours: `owner_hours` strict (working_hours only), stretch (the default: up to
- * `stretch_hours` beyond), or any. `movable_event_ids` free the owner's time; `weeks` N needs the same time free in the next
- * N weeks; `days` limits the weekdays. Ranked: everyone required in core hours, then fewer people outside their hours, then
- * fewer in stretch (only people with a known zone; never excluded for hours), then inside `preferred`, then tier (inside a
- * best call window, an ok one, else last resort), then back-to-back with a meeting of the owner's (both sides before one side),
- * then more optional people free, then earliest. Overlapping slots are thinned to the best of each.
+ * Slots of `duration_min` clear of busy time plus `buffer_min`, `min_notice_hours` away, on days under `max_per_day` meetings. Ranked: everyone required in core hours, then fewer people outside
+ * their hours, then fewer in stretch (people with a known zone are never excluded for hours), then inside `preferred`, then tier (best call window, ok, last resort), then back-to-back with an owner
+ * meeting (both sides before one), then more optional people free, then earliest. Overlapping slots are thinned to the best of each.
  */
 export function findTimes(args: FindTimesArgs, events: GEvent[], people: PersonInput[], now = Date.now(), calendarZone = args.timezone): FoundSlot[] {
   if (!validZone(args.timezone)) throw new Error(`unknown timezone ${args.timezone}`);
@@ -220,7 +196,6 @@ export function findTimes(args: FindTimesArgs, events: GEvent[], people: PersonI
     const todays = busy.filter((b) => b.meeting && dateIn(b.start, zone) === date).length;
     if (args.max_per_day !== undefined && todays >= args.max_per_day) continue;
     const ownerCore = workings(weekday(date));
-    // The owner's hours: working hours, stretched by stretch_hours, or the whole day.
     const ranges = mode === "any" ? [[0, 1440] as const] : ownerCore.map(([a, b]) => [Math.max(0, a - ownerStretch), Math.min(1440, b + ownerStretch)] as const);
     for (const [open, close] of ranges) {
       const closeAt = wallOn(date, close, zone);
@@ -230,7 +205,6 @@ export function findTimes(args: FindTimesArgs, events: GEvent[], people: PersonI
         if (start === undefined) continue;
         const end = start + durMs;
         if (end > closeAt || start < from || end > to || start < earliest || found.has(start) || !free(start, end)) continue;
-        // The same wall-clock time in each of the next weeks must be free too.
         let repeats = true;
         for (let k = 1; k < weeks && repeats; k++) {
           const d2 = addDays(date, 7 * k);
@@ -263,7 +237,6 @@ export function findTimes(args: FindTimesArgs, events: GEvent[], people: PersonI
   return picked.map((c) => ({ start: renderInZone(new Date(c.start).toISOString(), c.zone), end: renderInZone(new Date(c.end).toISOString(), c.zone), tier: c.tier, timezone: c.zone, people: c.people, optional_free: c.optionalFree }));
 }
 
-/** The verifier for slots composed by hand: per candidate, the owner's overlapping events and each person's status and hours-tier. */
 export function checkTimes(candidates: { start: string; end: string }[], events: GEvent[], people: PersonInput[], calendarZone: string): CheckedCandidate[] {
   const busy = blocksOf(events, calendarZone);
   return candidates.map((c) => {
@@ -280,10 +253,7 @@ export function checkTimes(candidates: { start: string; end: string }[], events:
 export const hhmm = (m: number) => `${String(Math.floor(Math.round(m) / 60)).padStart(2, "0")}:${String(Math.round(m) % 60).padStart(2, "0")}`;
 const percentile = (sorted: number[], p: number) => sorted[Math.floor(p * (sorted.length - 1))]!;
 
-/**
- * Typical working hours from past busy blocks, in `zone`: the 10th percentile of each busy day's first start and the 90th of its
- * last end, rounded to 15 minutes. Null (use the defaults) with fewer than 8 busy days or a span outside 4 to 14 hours.
- */
+/** Typical working hours from past busy blocks in `zone`: the 10th percentile of each busy day's first start and the 90th of its last end, rounded to 15 minutes; null (use defaults) under 8 busy days or a span outside 4 to 14 hours. */
 export function inferHours(busy: { start: string; end: string }[], zone: string): [string, string] | null {
   const days = new Map<string, { first: number; last: number }>();
   for (const b of busy) {
@@ -303,7 +273,6 @@ export function inferHours(busy: { start: string; end: string }[], zone: string)
 }
 
 export interface LocationDay { date: string; kind: "home" | "office" | "custom"; label?: string }
-/** Where the owner is, per day, from their own working-location entries, flights (the arrival day) and stays. */
 export function locationsOf(events: GEvent[], zone: string): LocationDay[] {
   const out: LocationDay[] = [];
   const clean = (t?: string) => (t ? t.replace(/[\r\n\t]+/g, " ").trim().slice(0, 200) : undefined);

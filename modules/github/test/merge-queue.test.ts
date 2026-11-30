@@ -54,7 +54,7 @@ function fakeGitHub(prs) {
             ? { pageInfo: { hasNextPage: true, endCursor: "f1" }, nodes: p.filePages[0].map((path) => file(path)) }
             : { pageInfo: { hasNextPage: false }, nodes: (p.files ?? ["lib/x.mjs"]).map((path) => file(path)) }, latestOpinionatedReviews: { nodes: [] },
           commits: { nodes: [{ commit: { statusCheckRollup: p.rollup ?? rollup(p.checks, p) } }] },
-          baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40), statusCheckRollup: rollup(p.baseState ?? "SUCCESS", { names: p.baseNames }) } },
+          baseRef: { target: { oid: "b".repeat(40), statusCheckRollup: rollup(p.baseState ?? "SUCCESS", { names: p.baseNames }) } },
         } } } } };
       }
       return { status: 400, body: { errors: [{ message: "fake GitHub: unknown query" }] } };
@@ -273,16 +273,13 @@ test("a partial GraphQL answer and an empty 200 are waited on, not taken as a de
   assert.equal(empty.outcomes.length, 0, "an empty answer waits");
 });
 
-test("a repo with no CI at all merges with no checks (a plan without branch rules included), but the base's CI rule still applies", async (t) => {
+test("a repo with no CI at all merges with no checks (a plan without branch rules included), whatever the base's CI says", async (t) => {
   const prs = { "acme-agents/widget": { head: HEAD, checks: "SUCCESS", names: [], noRules: true, noCi: true, baseNames: ["build"], baseState: "FAILURE" } };
   const { handle, github, outcomes, merge, settle } = await setup(t, { prs });
   await merge("k-00000000000000c0", [{ repo: "acme-agents/widget", number: 1, head: HEAD }]);
   await handle.stepMerges();
-  assert.deepEqual(github.merges(), [], "the base is red: the merge waits, as for any PR whose head proved nothing");
-  prs["acme-agents/widget"].baseState = "SUCCESS";
-  await handle.stepMerges();
   await settle();
-  assert.equal(github.merges().length, 1);
+  assert.equal(github.merges().length, 1, "a red base is no wait");
   assert.equal(outcomes[0]?.ok, true);
 });
 
@@ -1036,34 +1033,14 @@ test("a merge call is persisted before the PUT, so a restart mid-call still prov
   assert.match(reports[0]?.text ?? "", /Merged https:\/\/github.com\/acme-agents\/widget\/pull\/1/, "the restart still proves the merge its own call made");
 });
 
-test("a red default branch takes no merge on top, except the PR that already holds its tip; running base CI waits only for a PR behind it", () => {
-  const data = (base, behindBy) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
+test("a PR whose own checks are green merges whatever the default branch's CI says", () => {
+  const data = (base) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
     number: 1, state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: HEAD, mergeStateStatus: "CLEAN", latestOpinionatedReviews: { nodes: [] },
     files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "lib/x.mjs" }] }, commits: { nodes: [{ commit: { statusCheckRollup: rollup("SUCCESS") } }] },
-    baseRef: { compare: { behindBy }, target: { oid: "b".repeat(40), statusCheckRollup: base } },
+    baseRef: { target: { statusCheckRollup: base } },
   } } });
-  assert.deepEqual(decide(data(rollup("FAILURE"), 2), HEAD), { do: "wait", why: "`main` is red at `bbbbbbbbbbbb`: merged once it is green again" });
-  assert.deepEqual(decide(data(rollup("FAILURE"), 0), HEAD), { do: "merge" }, "the fix for a red base lands");
-  assert.equal(decide(data(rollup("PENDING"), 2), HEAD).do, "wait");
-  assert.deepEqual(decide(data(rollup("PENDING"), 0), HEAD), { do: "merge" }, "at the tip, its own green checks proved the tree");
-  assert.deepEqual(decide(data(rollup("CANCELLED", { names: ["build", "ci-required"] }), 2), HEAD), { do: "merge" }, "a cancelled run never judged the base");
-  assert.deepEqual(decide(data(rollup("SUCCESS"), 2), HEAD), { do: "merge" });
-  assert.deepEqual(decide(data(rollup("SUCCESS", { names: [] }), 2), HEAD), { do: "merge" }, "a base whose CI runs on PRs only");
-  // The base tip is judged by each name's newest run too (baseCi): a cancelled run an edit superseded is not the tip's verdict,
-  // while a later red or running run of that name still holds it.
-  assert.deepEqual(decide(data(rollup("SUCCESS", { runs: [{ name: "ci-required", state: "CANCELLED", rank: 1 }, { name: "ci-required", state: "SUCCESS", rank: 2 }] }), 2), HEAD), { do: "merge" },
-    "a base whose cancelled run was superseded by a green one is green");
-  assert.deepEqual(decide(data(rollup("SUCCESS", { runs: [{ name: "build", state: "CANCELLED", rank: 1 }, { name: "build", state: "FAILURE", rank: 2 }] }), 2), HEAD), { do: "wait", why: "`main` is red at `bbbbbbbbbbbb`: merged once it is green again" },
-    "a base whose cancelled run was superseded by a red one is red");
-  assert.equal(decide(data(rollup("SUCCESS", { runs: [{ name: "build", state: "CANCELLED", rank: 1 }, { name: "build", state: "PENDING", rank: 2 }] }), 2), HEAD).do, "wait",
-    "a base whose cancelled run was superseded by a running one waits");
-  // Only a cancelled check is no verdict: an unrelated cancelled run never masks a gate or a job that completed red at the tip.
-  assert.deepEqual(decide(data(rollup("SUCCESS", { runs: [{ name: "deploy", state: "CANCELLED", rank: 1 }, { name: "ci-required", state: "FAILURE", rank: 2 }] }), 2), HEAD), { do: "wait", why: "`main` is red at `bbbbbbbbbbbb`: merged once it is green again" },
-    "an unrelated cancellation does not mask a failed base gate");
-  assert.deepEqual(decide(data(rollup("SUCCESS", { runs: [{ name: "build", state: "CANCELLED", rank: 1 }, { name: "lint", state: "FAILURE", rank: 2 }] }), 2), HEAD), { do: "wait", why: "`main` is red at `bbbbbbbbbbbb`: merged once it is green again" },
-    "a failing job is red even beside a cancelled one");
-  // A truncated base list proves nothing about the tip: a red past the first page must never read as a green base.
-  assert.equal(decide(data(rollup("SUCCESS", { more: true }), 2), HEAD).do, "wait", "a base whose check list GitHub truncated waits, never merges on a partial read");
+  assert.deepEqual(decide(data(rollup("FAILURE")), HEAD), { do: "merge" }, "a red base is no wait: the next merge may be its fix");
+  assert.deepEqual(decide(data(rollup("PENDING")), HEAD), { do: "merge" }, "a running base is no wait");
 });
 
 test("a PR carrying the ship:stop label waits, for the merge queue and for ship's rounds alike", () => {
@@ -1071,7 +1048,7 @@ test("a PR carrying the ship:stop label waits, for the merge queue and for ship'
     number: 1, state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: HEAD, mergeStateStatus: "CLEAN", latestOpinionatedReviews: { nodes: [] },
     labels: { nodes: labels.map((name) => ({ name })) },
     files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "lib/x.mjs" }] }, commits: { nodes: [{ commit: { statusCheckRollup: rollup("SUCCESS") } }] },
-    baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS") } },
+    baseRef: { target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS") } },
   } } });
   assert.deepEqual(decide(data(["bug"]), HEAD), { do: "merge" });
   assert.equal(decide(data(["bug", "ship:stop"]), HEAD).do, "wait");
@@ -1085,7 +1062,7 @@ test("each check name on a head is judged by its newest run: a cancelled run an 
   const data = (head) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
     number: 1, state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: HEAD, mergeStateStatus: "CLEAN", latestOpinionatedReviews: { nodes: [] },
     files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "lib/x.mjs" }] }, commits: { nodes: [{ commit: { statusCheckRollup: head } }] },
-    baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS") } },
+    baseRef: { target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS") } },
   } } });
   const at = (...runs) => data(rollup("SUCCESS", { runs }));
   assert.deepEqual(decide(at({ name: "build", state: "CANCELLED", rank: 1 }, { name: "build", state: "SUCCESS", rank: 2 }), HEAD), { do: "merge" },
@@ -1109,7 +1086,7 @@ test("ship's judged path applies the same newest-run rule to the required checks
   const H = "a".repeat(40);
   const data = (head) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
     state: "OPEN", headRefOid: H, baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: null, isDraft: false, isInMergeQueue: false,
-    commits: { nodes: [{ commit: { statusCheckRollup: head } }] }, baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40) } }, latestOpinionatedReviews: { nodes: [] },
+    commits: { nodes: [{ commit: { statusCheckRollup: head } }] }, baseRef: { target: { oid: "b".repeat(40) } }, latestOpinionatedReviews: { nodes: [] },
   } } });
   const ctx = (checks) => ({ queue: false, approve: false, required: ["build"], checks });
   const status = (s) => ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(s) ? { ok: true, success: s === "SUCCESS", pending: false } : s === "CANCELLED" || s === "FAILURE" ? { ok: false, success: false, pending: false } : { ok: false, success: false, pending: true };
@@ -1127,7 +1104,7 @@ test("an advisory image-scan red never holds a merge where ci-required judged th
   const data = (head) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
     number: 1, state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: HEAD, mergeStateStatus: "CLEAN", latestOpinionatedReviews: { nodes: [] },
     files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "lib/x.mjs" }] }, commits: { nodes: [{ commit: { statusCheckRollup: head } }] },
-    baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS") } },
+    baseRef: { target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS") } },
   } } });
   const at = (...runs) => data(rollup("SUCCESS", { runs }));
   // The product: the aggregate is green, the scan found something, and the merge goes ahead.
@@ -1148,7 +1125,7 @@ test("a skipped or cancelled aggregate is no verdict: ship reads the run that ju
   const H = "a".repeat(40);
   const data = () => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
     state: "OPEN", headRefOid: H, baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: null, isDraft: false, isInMergeQueue: false,
-    commits: { nodes: [{ commit: { statusCheckRollup: {} } }] }, baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40) } }, latestOpinionatedReviews: { nodes: [] },
+    commits: { nodes: [{ commit: { statusCheckRollup: {} } }] }, baseRef: { target: { oid: "b".repeat(40) } }, latestOpinionatedReviews: { nodes: [] },
   } } });
   // The shape service.ts checksAt / merges.ts allChecks produce for a required check: `status` is GitHub's conclusion exactly.
   const gate = (state, rank, name = "ci-required") => {
@@ -1181,7 +1158,7 @@ test("an edit that skipped every job never turns a red head green, and an invali
     number: 1, state: "OPEN", headRefOid: H, baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: null, isDraft: false, isInMergeQueue: false,
     labels: { nodes: [] }, latestOpinionatedReviews: { nodes: [] }, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "lib/x.mjs" }] },
     commits: { nodes: [{ commit: { statusCheckRollup: rollup(runs.at(-1)?.status ?? "SKIPPED", { runs: runs.map((r) => ({ name: r.name, state: r.status, rank: r.rank })) }) } }] },
-    baseRef: { compare: { behindBy: 0 }, target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS", { names: ["ci-required"] }) } },
+    baseRef: { target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS", { names: ["ci-required"] }) } },
   } } });
   const ship = (runs) => ({ queue: false, approve: false, required: ["ci-required"], checks: runs });
   // The brief's reproduction: a `skipped` `ci-required` over an older `failure` of the same name. Before this change `decide`

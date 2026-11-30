@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { bound, history, review } from "../recipe/review.ts";
+import { bound, checklistDiff, history, review, unreadDiffs } from "../recipe/review.ts";
 import { guidePaths } from "../recipe/scope.ts";
 import { factsOf, INSTRUCTIONS, classify, DEFAULT_RULES, matches } from "../recipe/tiers.ts";
 import { scrub } from "../recipe/brief.ts";
@@ -336,4 +336,62 @@ test("files the repo's .gitattributes marks linguist-generated are left out (no 
   const found = async () => ({ read: true, calls: [{ tool: "diff" }], message: JSON.stringify({ findings: [F({ path: "docs/plan.md", line: 1, title: "Plan contradicts itself" })] }) });
   const p = await review({ spec: spec({ combo: combo({ effort: "low", ignore: [] }) }), ...box({ head: doc, base }), run: found });
   assert.deepEqual(p.findings.map((f) => [f.severity, f.why.startsWith("[design note] ")]), [["pre_existing", true]]);
+});
+
+test("the checklist diff is skipped with no applicable item and batched under the argv limit for a whole-repo file list", async () => {
+  // 25,000 files whose paths are ~110 bytes: one `git diff` naming them all is past Linux's 2 MB argv and throws E2BIG.
+  const paths = Array.from({ length: 25_000 }, (_, i) => `packages/feature-${i % 90}/src/components/widgets/deeply-nested/some-reasonably-long-module-name-${i}.ts`).concat("apps/web/src/auth/session.ts");
+  const bytes = paths.reduce((n, p) => n + Buffer.byteLength(`:(literal)${p}`) + 1, 0);
+  assert.ok(bytes > 2 * 1024 * 1024, `${bytes} bytes of paths`);
+  const calls: string[][] = [];
+  const git = (args: string[]) => {
+    calls.push(args);
+    const named = args.slice(args.indexOf("--") + 1);
+    return named.includes(":(literal)apps/web/src/auth/session.ts") ? `diff --git a/apps/web/src/auth/session.ts b/apps/web/src/auth/session.ts\n--- a/apps/web/src/auth/session.ts\n+++ b/apps/web/src/auth/session.ts\n@@ -1 +1 @@\n-const t = 1;\n+const t = 2;\n+setInterval(refresh, 0);\n` : "";
+  };
+  const items = [{ id: "auth-refresh", trigger: { paths: ["apps/web/src/auth/**"], lines: "setInterval" }, check: "Refreshes are retried, not hammered." }, { id: "db-migration", trigger: { paths: ["migrations/**"] }, check: "Forward only." }];
+  const matched = checklistDiff(git, "base", paths, items);
+  assert.deepEqual(matched.map((i) => i.id), ["auth-refresh"], "an item whose path is in the change matches across the batches");
+  assert.ok(calls.length > 1, "the file list is split into several git calls");
+  for (const a of calls) assert.ok(Buffer.byteLength(a.slice(a.indexOf("--") + 1).join("\0")) < 2 * 1024 * 1024, "each call's paths stay under the argv limit");
+  // No checklist, or none whose globs can match the change's paths, reads no diff at all.
+  calls.length = 0;
+  assert.deepEqual(checklistDiff(git, "base", paths, []), []);
+  assert.deepEqual(checklistDiff(git, "base", paths, [{ id: "x", trigger: { paths: ["migrations/**"] }, check: "Forward only." }]), []);
+  assert.equal(calls.length, 0);
+  // An item with no trigger applies to any changed file (matchChecklist's rule): it is kept and matched, never dropped by the skip.
+  calls.length = 0;
+  assert.deepEqual(checklistDiff(git, "base", paths, [{ id: "always", check: "Every changed file is covered." }]).map((i) => i.id), ["always"]);
+  assert.ok(calls.length > 0, "an always-on item still reads the diff");
+  // A whole-repo review with no checklist runs over a file list past the argv limit without building that diff at all (it
+  // threw E2BIG before a finder started); with a checklist it is read in batches instead.
+  const root = Array.from({ length: 40 }, (_, i) => `p${String(i).padStart(2, "0")}${"x".repeat(47)}`).join("/");
+  const many = Array.from({ length: 1500 }, (_, i) => `${root}/f${i}${"y".repeat(40)}.ts`);
+  assert.ok(many.reduce((n, p) => n + Buffer.byteLength(`:(literal)${p}`) + 1, 0) > 2 * 1024 * 1024);
+  const head: Record<string, string> = {};
+  for (const p of many) head[p] = "export {};\n";
+  const run = async () => ({ read: true, calls: [{ tool: "diff" }], message: JSON.stringify({ findings: [] }) });
+  const r = await review({ spec: spec({ target: "tree" }), ...box({ head, base: {} }), run });
+  assert.equal(r.coverage.counts.eligible, many.length);
+});
+
+test("a git-quoted path in a whole-diff header counts as read", async () => {
+  const box = mkdtempSync(join(tmpdir(), "cr-quote-"));
+  const ws = join(box, "ws"), out = join(box, "out");
+  mkdirSync(out, { recursive: true });
+  lay(ws, { "src/caf\u00e9.ts": "export const a = 1;\n" });
+  const g = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: ws, encoding: "utf8" }).trim();
+  g("init", "-q", ".");
+  g("add", "-A"); g("commit", "-qm", "base");
+  const base = g("rev-parse", "HEAD");
+  writeFileSync(join(ws, "src/caf\u00e9.ts"), "export const a = 2;\n");
+  g("commit", "-qam", "head");
+  const t = tools(ws, base);
+  // Git quotes a non-ASCII path in its C-escaped form (\303\251 for é in UTF-8).
+  assert.match(t.diff.run({}), /^diff --git "a\/src\/caf\\303\\251\.ts" "b\/src\/caf\\303\\251\.ts"$/m);
+  // The finder read every page of the whole diff and fetched no per-file diff: the quoted file is read, never unread.
+  const answers = [{ message: "", read: true, calls: [{ tool: "diff" }] }] as Parameters<typeof unreadDiffs>[0];
+  assert.deepEqual(unreadDiffs(answers, ["src/caf\u00e9.ts"], t, (p) => p), []);
+  // A file whose header the whole diff never carried still is unread.
+  assert.deepEqual(unreadDiffs(answers, ["src/other.ts"], t, (p) => p), ["src/other.ts"]);
 });

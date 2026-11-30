@@ -3,7 +3,7 @@
 import type { Step } from "./progress.ts";
 import { KernelError, kernelClient } from "@aidenhq/sdk/kernel-client";
 import type { Agent, Comment, Directory, Issue } from "./thread.ts";
-import { requesterOfListed } from "./requested-parent.ts";
+import { requesterOfListed } from "@aidenhq/sdk/requested-parent";
 
 /** An inbox row the module claimed (kernel wakes.ts); `live_job`: a comment for that running job. */
 export interface Wake { key: string; task: string; agent: string; cause: string; at: number; live_job?: string }

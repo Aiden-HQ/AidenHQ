@@ -16,7 +16,7 @@ record as his account. An agent's settings change is the AI reviewer's (Tier 1).
 - Secrets never go here. A URL that carries a credential is refused; credentials belong in the vault, and connections sign in
   with OAuth.
 
-## The URL check (`kernel/sdk/src/url-setting.ts`, one copy for the board and the compiler)
+## The URL check (`kernel/sdk/src/url-setting.ts`, one rule for the board and the compiler, in `@aidenhq/sdk`)
 
 `https:` only; no user or password; no `$` (the value lands in compose); no whitespace or control characters; at most 500
 characters; a public-looking host (a dotted name, not an IP literal or a local name), and the declared host pattern when there
@@ -24,7 +24,7 @@ is one; no fragment; no query parameter whose name looks like a credential (`tok
 `auth`, `code`, `session`, `credential`). Other query parameters stay allowed. The board's check is the owner's feedback; the
 compiler's is the last gate.
 
-## The number check (`kernel/sdk/src/number-setting.ts`, one copy for the board, the kernel and the compiler)
+## The number check (`kernel/sdk/src/number-setting.ts`, one rule for the board, the kernel and the compiler, in `@aidenhq/sdk`)
 
 A number setting may declare `min` and `max` (inclusive), `exclusiveMin` (strictly above `min`: the spend limits, above 0) and
 `whole` (no fraction: `computers_max`). The board's card checks a value before Save, the kernel's change check refuses it, and

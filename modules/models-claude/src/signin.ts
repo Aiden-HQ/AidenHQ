@@ -1,9 +1,5 @@
-// Sign in with Claude on the model step (/setup/model): the owner's own Claude login, made by the unmodified `claude`
-// binary in the claude box. begin starts the box (the launcher's POST /claude/start) and runs `claude auth login --claudeai`
-// there; its sign-in address goes to the board, and the code claude.ai shows after sign-in comes back to finish, which hands
-// it to that same process. Claude Code then keeps the login in the box's own folder: nothing here reads, copies or stores it.
-// finish checks `claude auth status` and one real call, and records only the account's address (claude_account), which is
-// what "signed in" means to the kernel (the adapter's unready, signedIn below).
+// Sign in with Claude on the model step (/setup/model): the owner's own login, made by the unmodified `claude` binary in the claude box. begin starts the box (launcher POST /claude/start) and runs `claude auth login --claudeai`; its sign-in address goes to the board and the code claude.ai shows comes back to finish, which hands it to that process.
+// Claude Code keeps the login in the box's own folder: nothing here reads, copies or stores it. finish checks `claude auth status` and one real call and records only the account's address (claude_account), which is what "signed in" means to the kernel.
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import type { AdapterDeps } from "../../../kernel/src/gateway/providers.ts";
 import type { ProviderError } from "../../../kernel/sdk/src/provider.ts";
@@ -11,14 +7,11 @@ import { CLAUDE_BOX, createRunner, MANAGE_URL, PICKS, startClaudeBox } from "./a
 
 import type { Signin, SigninResult } from "../../../kernel/src/gateway/providers.ts";
 
-/** The vault entry naming the signed-in account (its email): never a token. */
 export const ACCOUNT = "claude_account";
 const PENDING_MS = 600_000;
 const SEAT = "This Claude account's seat doesn't include Claude Code. On a Team or Enterprise plan, ask your admin for a seat with Claude Code, or choose another provider.";
 
-/** A terminal's text without its escapes (claude prints the address as an OSC 8 link). */
 const plain = (s: string) => s.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
-/** The refusal, not the prompt echo or the last line claude happened to print. */
 const said = (out: string) => {
   const lines = plain(out).replace(/Paste code here if prompted >/g, " ").split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
   const line = [...lines].reverse().find((l) => /(couldn'?t|can'?t|cannot|unable|wasn'?t accepted|not accepted|invalid|expired|denied|refused|error|failed)/i.test(l)) ?? lines[lines.length - 1] ?? "";
@@ -30,11 +23,9 @@ export function createSignin(deps: AdapterDeps & { probe?(): Promise<true | Prov
   const probe = deps.probe ?? (() => createRunner(deps).probe(PICKS.default.model));
   type Pending = { child: ChildProcessWithoutNullStreams; out: string; at: number; exited: boolean; code: number | null; finish?: Promise<SigninResult> };
   const pending = new Map<string, Pending>();
-  /** The claude box up, through the launcher (only the kernel's key opens it). */
   const startBox = o.startBox ?? (() => startClaudeBox(deps));
   const exited = (p: { child: ChildProcessWithoutNullStreams; exited: boolean }, ms: number) =>
     p.exited ? Promise.resolve() : new Promise<void>((ok) => { p.child.once("exit", () => ok()); setTimeout(ok, ms).unref(); });
-  /** A short claude command in the box → its stdout. */
   const command = (argv: string[]) => new Promise<{ code: number | null; out: string }>((ok) => {
     const c = deps.boxSpawn(CLAUDE_BOX, argv);
     let out = "";
@@ -132,7 +123,6 @@ export function createSignin(deps: AdapterDeps & { probe?(): Promise<true | Prov
     },
     signedIn: () => Boolean(deps.secret(ACCOUNT)),
   };
-  /** `claude auth status` and one real call; then the account's address is recorded. */
   async function verify(): Promise<SigninResult> {
     const st = await command(["claude", "auth", "status", "--json"]);
     let s: { loggedIn?: boolean; authMethod?: string; email?: string; subscriptionType?: string } = {};

@@ -43,12 +43,16 @@ const slugOf = (repo: unknown) => {
   return { slug: `${m[1]}/${m[2]}`, org: m[1]!, name: m[2]! };
 };
 
-// A PR's state as callers read it: sessions (merged, its merge commit, whether the change feed watches the repo) and apps-mcp
-// (open, draft, created).
+// A PR's state as callers read it: sessions (merged, its merge commit, whether the change feed watches the repo), apps-mcp
+// (open, draft, created) and the Fleet Steward's owner-task recheck (whether the owner reviewed it, read against `self`, the
+// owner's own login, which the answer carries on `repository`).
 const PR_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     isFork isArchived
-    pullRequest(number: $number) { number url state isDraft createdAt mergedAt mergeCommit { oid } }
+    pullRequest(number: $number) {
+      number url state isDraft createdAt closedAt mergedAt mergeCommit { oid }
+      reviews(last: 50) { nodes { author { login } state submittedAt body } }
+    }
   }
 }`;
 
@@ -117,8 +121,11 @@ async function read(ctx: OpsContext, s: ReturnType<typeof slugOf>, b: Body): Pro
     const repo = data.repository;
     if (repo === null) return { status: 200, json: { repository: null } };
     if (!repo || typeof repo !== "object") throw noAnswer();
-    // Whether the change feed watches the repo, so a consumer that waits on its events (sessions) knows they will come.
-    return { status: 200, json: { ...data, repository: { ...repo, feedWatched: ctx.feedWatched(s.slug, repo) } } };
+    // Whether the change feed watches the repo, so a consumer that waits on its events (sessions) knows they will come, and the
+    // owner's own login so a reader can tell the owner's reviews from anyone else's (the Steward's recheck). A login that can't be
+    // read is left out: the reader then judges the reviews alone.
+    const self = await ctx.access.identity().then((i) => i.login, () => undefined);
+    return { status: 200, json: { ...data, repository: { ...repo, feedWatched: ctx.feedWatched(s.slug, repo), ...(self ? { self } : {}) } } };
   }
   // prs: every open PR, newest page first up to 500.
   const prs: { number: number; sha: string; base: string; head_repo: string | null; head_ref: string | null; draft: boolean; created_at: string | null }[] = [];

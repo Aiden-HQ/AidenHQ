@@ -38,10 +38,12 @@ const BUCKETS = [60, 300, 900, 1800, 3600, 7200, Infinity];
 const JOB_COLS = "id, agent, task, engine, state, pid, at, ended, session, profile, saw";
 const FINAL_HEAD = "substr(final, 1, 400) AS final";
 /**
- * Confirmed spend only: a `reserved` call's amount is an estimate, an `unsettled` one the gateway's fail-closed hold, and a call
- * that settled with no tokens seen (a stream cut or gone quiet, `upstream_aborted`) was closed at its reservation. A billed call has tokens (a free refusal, at $0, is confirmed too).
+ * Confirmed spend only: a `reserved` call's amount is an estimate, an `unsettled` one the gateway's fail-closed hold, an
+ * `estimated` one (a usage-less plan stream's reservation, no true-up to settle it) a marked estimate, and a call that settled
+ * with no tokens seen (a stream cut or gone quiet, `upstream_aborted`) was closed at its reservation. A billed call has tokens (a
+ * free refusal, at $0, is confirmed too).
  */
-const SETTLED = "status NOT IN ('reserved', 'unsettled') AND cost_usd IS NOT NULL AND (cost_usd = 0 OR input > 0 OR cached > 0 OR output > 0)";
+const SETTLED = "status NOT IN ('reserved', 'unsettled', 'estimated') AND cost_usd IS NOT NULL AND (cost_usd = 0 OR input > 0 OR cached > 0 OR output > 0)";
 const iso = (ms: unknown) => (typeof ms === "number" && ms > 0 ? new Date(ms).toISOString() : null);
 
 export function createWork({ db, records, timezone = () => "UTC", generationsFile = "", capacity = () => 0, pauses = async () => [], sessionAgents = () => [] }: { db: DatabaseSync; records: Records; /** The owner's timezone: the day edge of the usage and spend rows. */ timezone?: () => string; generationsFile?: string; capacity?: () => number; /** The agents whose grants have profile `session` (grants table): their tasks are the board's Sessions. */ sessionAgents?: () => string[]; pauses?: () => Promise<{ target: string; kind: string; name: string; at: string }[]> }) {

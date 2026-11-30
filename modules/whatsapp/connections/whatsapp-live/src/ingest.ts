@@ -1,8 +1,5 @@
-// Ingest: every kept wa event commits, in one SQLite transaction, its warehouse rows, its kernel event (a new message, a history
-// one, an edit, a delete; or its Aiden-chat delivery) and the dedupe guard into a local outbox; the caller (wa.ts) acknowledges the event to WhatsApp only after this
-// returns, so WhatsApp redelivers anything lost in a crash. Three drains then empty the outbox into idempotent sinks (keyed
-// warehouse upserts, the kernel's log in batches by event id, the owner-message and decide routes' keys), so a crash never loses or double-fires a message.
-// Nothing here marks anything read: wa has no call for it.
+// Ingest: every kept wa event commits, in one SQLite transaction, its warehouse rows, its kernel event (or its Aiden-chat delivery) and the dedupe guard into a local outbox; the caller (wa.ts) acks the event to WhatsApp only after this returns, so WhatsApp redelivers anything lost in a crash.
+// Three drains empty the outbox into idempotent sinks (keyed warehouse upserts, the kernel's log in batches by event id, the owner-message and decide routes' keys), so a crash never loses or double-fires a message. Nothing marks anything read: wa has no call for it.
 import type { Logger } from "pino";
 import { sendEvents } from "@aidenhq/sdk/event-send";
 import { classify, dropped, kindOf, memberIds, stripDevice, storesChat, type Aliases, type Excluded, type Me, type Msg } from "./filter.js";
@@ -13,27 +10,21 @@ import type { Store } from "./store.js";
 import type { WaClient, WaEvent } from "./wa.js";
 
 export type Settings = { exclude: Excluded; backfillDays: number };
-/** The Aiden chat's door into ingest: inside the message's transaction, queue what it means (channel.ts). */
 export type Inbound = (m: Msg, aiden: string) => void;
 
-/** A Postgres data (22xxx) or integrity-constraint (23xxx) error: the same row fails the same way every time. */
 const permanent = (e: unknown) => /^2[23]/.test(String((e as { code?: unknown })?.code ?? ""));
 const secs = (ts: number) => (ts > 1e12 ? Math.floor(ts / 1000) : ts);
 const DAY = 86_400;
 
 export interface Ingest {
-  /** Sequential: one event at a time (wa.ts also serialises). Rejects when the event could not be committed. */
   handle(e: WaEvent): Promise<void>;
   markAgentSend(chat: string, id: string): void;
   startDrains(o: { warehouse: SourceStore | undefined; kernel: Kernel; owner: (payload: any) => Promise<void> }): void;
-  /** Delivers everything queued, then returns; throws on the first failed delivery (it stays queued). */
   drain(o: { warehouse: SourceStore | undefined; kernel: Pick<Kernel, "events">; owner?: (payload: any) => Promise<void> }): Promise<void>;
-  /** The history sync's state, for the setup card. */
   historyLine(): string | undefined;
   stop(): void;
 }
 
-/** Recorded before any send: a plain store write, usable before any Ingest exists. */
 export function markAgentSend(store: Store, chat: string, id: string): void {
   store.db.prepare(`INSERT OR IGNORE INTO agent_sent (chat, id) VALUES (?, ?)`).run(chat, id);
 }
@@ -80,7 +71,6 @@ export function createIngest(o: {
     upContact: db.prepare(`INSERT INTO contact (jid, name, push_name) VALUES (?, ?, ?) ON CONFLICT (jid) DO UPDATE SET name = COALESCE(excluded.name, contact.name), push_name = COALESCE(excluded.push_name, contact.push_name)`),
   };
 
-  /** The last row written per chat / user, so repeats queue nothing. */
   const written = new Map<string, string>();
   const timers = new Set<NodeJS.Timeout>();
   const wakers = new Set<() => void>();
@@ -116,7 +106,6 @@ export function createIngest(o: {
     if (storesChat(jid, settings.exclude, canon)) pushRow({ t: "chat", row: chatRow(jid) }, `chat:${jid}`);
   };
 
-  /** A group's name and size, read once from WhatsApp the first time the group is seen. */
   function fetchGroup(jid: string): void {
     const wa = o.wa();
     if (!wa || fetching.has(jid) || (q.chat.get(jid) as { name?: string } | undefined)?.name) return;
@@ -133,7 +122,6 @@ export function createIngest(o: {
       .finally(() => void fetching.delete(jid));
   }
 
-  /** One message through the filter and, when kept, into the outbox, exactly once. */
   function ingestOne(d: Msg, history: boolean): boolean {
     if (dropped(stripDevice(d.chat)) || !d.id) return false;
     aliases.learn(d.chat, d.chat_alt);
@@ -218,7 +206,6 @@ export function createIngest(o: {
     return kept;
   }
 
-  /** A change to a message we hold that is no event (a reaction): its row only. */
   function changeRow(chat: string, id: string, item: WarehouseItem): boolean {
     if (!isIngested(chat, id)) return false;
     store.tx(() => pushRow(item));

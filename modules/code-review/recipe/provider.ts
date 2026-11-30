@@ -35,7 +35,10 @@ export type ProviderState = {
   privacy_ack?: string;
   /** When the model step finished: the provider was signed in and its probe passed. Latched: a quota stop or an expired sign-in never clears it. */
   ready?: string;
-  paused?: { kind: "quota" | "auth" | "switch"; until?: string; at: string };
+  /** A pause of `kind` that began `at`: `credential` is the login generation the failing attempt ran under, so a pause from a
+   * superseded login is ignored and a late unpause from that login can't clear the current one. Absent: the switch pause, or one no
+   * credential names, which clears as before. */
+  paused?: { kind: "quota" | "auth" | "switch"; until?: string; at: string; credential?: string };
 };
 
 /** Which engine conversation a resumable session belongs to: one from another provider, account or engine never resumes. */

@@ -195,3 +195,44 @@ it("github_issue_link refuses comments_on: a prefilled link can only open a new 
   expect(() => issueLink("acme/product", { ...report, comments_on: "#600" }, [])).toThrow(/comments_on needs GitHub connected/);
   expect(issueLink("acme/product", report, []).url).toContain("https://github.com/acme/product/issues/new");
 });
+
+it("github_project_read asks for only what is left of the limit, so the cursor points past the last item delivered", async () => {
+  const calls: any[] = [];
+  const item = (i: number) => ({ content: { __typename: "Issue", title: `t${i}`, url: `u${i}`, number: i, state: "OPEN", repository: { nameWithOwner: "acme/api" } }, fieldValues: { nodes: [] } });
+  const p = new Projects(accessFor((url, init) => {
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ url, body });
+    const json = (status: number, b: unknown) => ({ status, json: async () => b });
+    if (!url.endsWith("/graphql")) return json(404, {});
+    const first = body.variables.first;
+    if (first === 10) {
+      // The board: the first page is sized to the limit and holds exactly that many items.
+      return json(200, { data: { organization: { projectV2: { title: "T", url: "u", closed: false, fields: { nodes: [] }, items: { totalCount: 500, pageInfo: { hasNextPage: true, endCursor: "c10" }, nodes: Array.from({ length: first }, (_, i) => item(i + 1)) } } } } });
+    }
+    // A second page, only if the first left the limit unmet.
+    return json(200, { data: { organization: { projectV2: { title: "T", url: "u", closed: false, fields: { nodes: [] }, items: { totalCount: 500, pageInfo: { hasNextPage: true, endCursor: "c20" }, nodes: Array.from({ length: first }, (_, i) => item(11 + i)) } } } } });
+  }));
+  const out = (await p.read({ org: "acme", number: 1, limit: 10 })) as any;
+  expect(calls[0].body.variables.first).toBe(10);
+  expect(calls).toHaveLength(1);
+  expect(out.items).toHaveLength(10);
+  expect(out.next_cursor).toBe("c10");
+});
+
+it("github_project_read pages across the API's 100-item cap, still stopping at the limit", async () => {
+  const calls: any[] = [];
+  const item = (i: number) => ({ content: { __typename: "Issue", title: `t${i}`, url: `u${i}`, number: i, state: "OPEN", repository: { nameWithOwner: "acme/api" } }, fieldValues: { nodes: [] } });
+  const p = new Projects(accessFor((url, init) => {
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ url, body });
+    const json = (status: number, b: unknown) => ({ status, json: async () => b });
+    if (!url.endsWith("/graphql")) return json(404, {});
+    const first = body.variables.first;
+    const from = body.variables.after === "c100" ? 100 : 0;
+    return json(200, { data: { organization: { projectV2: { title: "T", url: "u", closed: false, fields: { nodes: [] }, items: { totalCount: 500, pageInfo: { hasNextPage: true, endCursor: `c${from + first}` }, nodes: Array.from({ length: first }, (_, i) => item(from + i + 1)) } } } } });
+  }));
+  const out = (await p.read({ org: "acme", number: 1, limit: 150 })) as any;
+  expect(calls.map((c) => c.body.variables.first)).toEqual([100, 50]);
+  expect(out.items).toHaveLength(150);
+  expect(out.next_cursor).toBe("c150");
+});

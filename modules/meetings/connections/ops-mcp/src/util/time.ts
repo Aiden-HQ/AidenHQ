@@ -1,4 +1,3 @@
-// Timezone helpers built on Intl, so no tz database dependency is needed.
 
 const partsCache = new Map<string, Intl.DateTimeFormat>();
 
@@ -47,7 +46,6 @@ function offsetMs(epochMs: number, tz: string): number {
   return asUtc - Math.floor(epochMs / 1000) * 1000;
 }
 
-/** Interpret a wall-clock time in `tz` and return epoch milliseconds. */
 export function zonedToEpoch(w: WallClock, tz: string): number {
   const guess = Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute, w.second);
   const first = guess - offsetMs(guess, tz);
@@ -56,7 +54,6 @@ export function zonedToEpoch(w: WallClock, tz: string): number {
 
 const pad = (n: number, width = 2): string => String(n).padStart(width, "0");
 
-/** Local date and time strings for display and note paths. */
 export function localParts(epochMs: number, tz: string): { date: string; time: string; compact: string; year: string; month: string } {
   const w = wallClock(epochMs, tz);
   return {

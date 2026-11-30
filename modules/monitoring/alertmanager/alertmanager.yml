@@ -1,6 +1,5 @@
-# Every alert goes to the fleet-steward service (modules/fleet-steward/service/src/alerts.ts), which opens or recovers a detector
-# incident and tells the owner of a critical one. No other receiver: the owner's channel is the owner-channel module's. The
-# webhook carries the monitoring module's own token, which the service checks with the kernel (it is module `monitoring`'s).
+# Every alert goes to the fleet-steward service, which opens or recovers a detector incident and tells the owner of a critical one.
+# No other receiver: the owner's channel is owner-channel's. The webhook carries the monitoring module's own token.
 route:
   receiver: steward
   group_by: [ alertname, mountpoint, service, unit, job, agent ]

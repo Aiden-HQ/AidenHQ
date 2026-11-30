@@ -7,7 +7,7 @@ import { api } from "./api";
 import { runAt as at } from "./util";
 import { cronText, modelShort, shown } from "./settings-format";
 import { ScheduleField } from "./ScheduleField";
-import { describeCron, isRefusal, parseSchedule } from "../../src/schedule";
+import { describeCron, isRefusal, parseSchedule } from "@aidenhq/sdk/schedule";
 import { ChangePreview, ChangeProgress, Group, IN_FLIGHT, Row, useChanges, useFiled } from "./settings-ui";
 import type { AgentSettings, FiledChange, SettingChange, SettingsData } from "./types";
 import { bare, prefixOf } from "../../src/model-catalog";

@@ -8,7 +8,7 @@ import type { Issue, Label, Paperclip, Routine } from "./paperclip.js";
 import type { Recurring, Store } from "./store.js";
 import type { TimeFormat } from "./clock.js";
 import { legacyCron } from "./legacy-cadence.js";
-import { DEFAULT_TIME, describeCron, isRefusal, parseSchedule, refusalText } from "./schedule.js";
+import { DEFAULT_TIME, describeCron, isRefusal, parseSchedule, refusalText } from "@aidenhq/sdk/schedule";
 
 export const RECURRING_LABEL = "recurring";
 /** Title prefix of a board-made routine: setup (scripts/retire-agents.ts) leaves routines with it alone. */

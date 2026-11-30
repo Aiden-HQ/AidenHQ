@@ -4,9 +4,7 @@ replaces: [ channel-slack ] # an instance written for the two modules runs on th
 requires:
   - warehouse # src_slack lives in the shared warehouse
   - board # its sign-in and setup flows
-# Its sign-in on the board (the board's point, modules/board/schemas/signins.json), and its setup flow (setup_flows.json): two
-# options side by side, the sign-in alone (basic) or with the bot (advanced). The Slack app is made or updated by slack-live from
-# a pasted App Configuration Token (`app:`), from the one manifest in slack-app-manifest.yml.
+# Its sign-in on the board (modules/board/schemas/signins.json) and setup flow (setup_flows.json): two options, the sign-in alone (basic) or with the bot (advanced). slack-live makes or updates the Slack app from a pasted App Configuration Token (`app:`), from slack-app-manifest.yml.
 contributes:
   board.reach:
     - { id: slack_app, label: Own Slack app, kind: app, setting: slack_agent_apps, secret_map: slack_agent_apps }
@@ -48,7 +46,6 @@ contributes:
         2. [Open OAuth & Permissions]({app_url}/oauth), copy the **Bot User OAuth Token** (it starts xoxb-) and paste it here.
         3. [Open Basic Information]({app_url}/general), scroll to **App-Level Tokens**, press **Generate Token and Scopes**, add the scope `connections:write`, press **Generate** and paste the token (it starts xapp-) here. Slack has no API that makes this token, so it is the one copy by hand.
         4. The bot's `@handle` is fixed when the app is first installed: this app is named after this instance, so it won't collide with another AidenHQ bot in the same workspace. Renaming it later changes only the label, not the handle.
-  # Its schema and the views agents read with source_new (the warehouse's point, modules/warehouse/schemas/sources.json).
   warehouse.sources:
     - schema: src_slack
       writer: slack-live
@@ -58,15 +55,12 @@ contributes:
         - { name: messages, time: ingested_at, channel: channel_id, tsv: true }
         - { name: threads, time: ingested_at, channel: channel_id }
         - { name: changes, time: observed_at, channel: channel_id }
-# A channel (channel@1): what the owner writes in their command channel is posted as theirs (stamped [slack]). As a transport,
-# the kernel sends it owner-channel's messages one at a time (transport: below), with this module's own token.
+# A channel (channel@1): what the owner writes in their command channel is posted as theirs (stamped [slack]); as a transport the kernel sends it owner-channel's messages one at a time.
 privileged: [ speaks-as-owner ]
-# kernel.events: slack-live stores each kept Slack event in its outbox and posts the outbox to the kernel's event log (POST /v1/events,
-# in batches, removed once the kernel answered) with this module's own token.
-# kernel.attest-owner: it marks which of those messages the owner wrote (from_owner), so the owner's `cc <teammate>` summons one.
+# kernel.events: slack-live posts its outbox of kept Slack events to the kernel's event log in batches. kernel.attest-owner: marks which messages the owner wrote (from_owner), so the owner's `cc <teammate>` summons one.
 roles:
   requests: [ kernel.events, kernel.attest-owner ]
-# The kernel's calls for a summoned conversation (kernel/src/summon.ts): its recent messages, a reply as the owner, the 👀 reaction.
+# The kernel's calls for a summoned conversation: its recent messages, a reply as the owner, the 👀 reaction.
 summon:
   connection: slack
   url: http://slack-live:8089/summon
@@ -74,7 +68,6 @@ summon:
 providers:
   channel:
     transport: http://slack-live:8089/transport/send
-  # The kernel calls slack.post's plan, execute and status here, with the connection's key (executor@1).
   executor:
     url: http://slack-live:8089/aidenhq/v1/executor
     auth: slack_live_service_key
@@ -84,19 +77,14 @@ connections:
     guide: "Slack directly: a full thread or channel history, exact messages and their timestamps, the newest messages Glean hasn't indexed yet, in every connected workspace (`workspace` picks one; searches name each result's). Search Glean first to find where to look."
     url: http://slack-mcp:8082/mcp
     auth: slack_service_key
-    # Every tool Slack's server lists (probed 2026-11-18). Reads added since the first eight are `named`: only a grant naming
-    # them reaches them. The draft tool is the one plain write. Everything else acts in Slack as the owner (posting,
-    # scheduling, reacting, opening conversations, canvases, lists, file uploads): `destructive`, so only a grant naming one
-    # reaches it and every call is a record the AI reviewer decides first. Slack refuses whatever the sign-in's scopes lack.
+    # Every tool Slack's server lists. Reads past the first eight are `named` (only a grant naming one reaches it); the draft tool is the one plain write; everything else acts in Slack as the owner and is `destructive`: only a grant naming one reaches it and every call is a record the AI reviewer decides first. Slack refuses whatever the sign-in's scopes lack.
     tools:
       read: [ slack_search_public, slack_search_public_and_private, slack_search_channels, slack_search_users, slack_read_channel, slack_read_thread, slack_read_user_profile, slack_list_user_channels,
               slack_read_canvas, slack_list_channel_members, slack_read_file, slack_read_list, slack_search_emojis, slack_get_reactions ]
       named: [ slack_read_canvas, slack_list_channel_members, slack_read_file, slack_read_list, slack_search_emojis, slack_get_reactions ]
       write: [ slack_send_message_draft ]
       destructive: [ slack_send_message, slack_schedule_message, slack_add_reaction, slack_create_conversation, slack_create_list, slack_update_list, slack_add_list_record, slack_update_list_record, slack_create_canvas, slack_update_canvas, slack_get_file_upload_url, slack_complete_file_upload ]
-    # Routines' events (kernel events.ts), from the live listener (advanced mode): a routine subscribes to a channel its agent's
-    # slack_read_channel reaches. `reconcile`: the kernel asks slack-live to replay a gap (a read of every workspace from `since`, posted as
-    # events of that run), with this connection's key.
+    # Routines' events from the live listener (advanced mode): a routine subscribes to a channel its agent's slack_read_channel reaches. `reconcile`: the kernel asks slack-live to replay a gap (a read of every workspace from `since`, posted as events of that run).
     events: { resource: "channel id", kinds: [ message, app_mention, reaction_added, reaction_removed ], filter: [ kind, author, contains, bot ], reads: [ slack_read_channel ], reconcile: http://slack-live:8089/reconcile }
   slack_live:
     setup: "Set it up on the board (#/setup/slack, Slack with Aiden's bot): make or update the app from an App Configuration Token, install it, paste its two tokens, then DM the bot the pairing code. The app's manifest: slack-app-manifest.yml."
@@ -105,11 +93,8 @@ connections:
     tools:
       # slack_channel_context: a bound channel's history and threads, for the agent it is bound to only (bind.ts).
       read: [ slack_owner, slack_channel_context ]
-      # slack_post: filed as slack.post; granted per agent.
       write: [ slack_post, channel_memory ]
-# Every agent post is a kernel record the AI reviewer reads first; a destination outside slack_post_channels is raised on
-# the card (a plan's Tier 2 raise is the AI reviewer's: kernel/src/tier.ts computeTier), and a DM always is, since the setting
-# lists channels only.
+# Every agent post is a kernel record the AI reviewer reads first; a destination outside slack_post_channels (a DM always) is raised on the card.
 writes:
   post:
     args: schemas/post.json
@@ -121,8 +106,7 @@ writes:
       reads: "Nothing new: the message below."
       cost: "No model cost."
       details: "{{text}}"
-  # channel_memory: the bound agent's note about its channel (memory.ts). Tier 1: the AI reviewer reads it for private or secret
-  # content; the module's plan allows it only from a thread task of that same channel.
+  # channel_memory: the bound agent's note about its channel (memory.ts). Tier 1: the AI reviewer reads it for private or secret content; the plan allows it only from a thread task of that same channel.
   memory:
     args: schemas/memory.json
     floor: 1
@@ -133,8 +117,7 @@ writes:
       reads: "Nothing new: the note below."
       cost: "No model cost."
       details: "{{note}}"
-  # /aiden assign-channel and unassign-channel (the owner's own command, checked against the paired owner): the module files it
-  # itself, Tier 0 (a record, nothing to approve); no agent tool maps to it, so no agent can bind a channel.
+  # /aiden assign-channel and unassign-channel (the owner's own command, checked against the paired owner): the module files it itself, Tier 0; no agent tool maps to it, so no agent can bind a channel.
   bind:
     args: schemas/bind.json
     floor: 0
@@ -163,7 +146,6 @@ settings:
     title: Channels agents may post to
     default: []
     pattern: '^[CG][A-Z0-9]+$'
-# Runner jobs of an Engineer, through the model gateway with their own token (scripts/modules.ts jobcapEntries).
 jobcaps:
   - { id: slack-read, connection: slack, tools: read, read_url: "http://slack-mcp:8082/mcp/read", read_secret: slack_mcp_read_token }
 secrets:
@@ -176,7 +158,6 @@ secrets:
         pattern: '^[0-9]{6,20}\.[0-9]{6,20}$'
         help: "From the app's Basic Information page: two numbers with a dot between them."
         public_client: true # a client ID is public: an organisation may list its internal app's (PKCE, no secret exists)
-    # The advanced part's tokens: asked for on its flow above.
     - name: slack_live_app_token
       setup:
         label: Slack app-level token
@@ -212,17 +193,15 @@ services:
         SLACK_CLIENT_ID_FILE: ${secrets.slack_client_id}
         SLACK_CLIENT_ID: "${SLACK_CLIENT_ID:-}"
         BOARD_URL: "${BOARD_LAN_URL:-}"
-        # The kernel's key to its sign-in endpoints (/auth/*: the board's Connect, through the kernel's /v1/signin).
         SLACK_AUTH_TOKEN_FILE: ${secrets.slack_auth_token}
         MCP_TOKEN_FILE: ${secrets.slack_service_key}
         MCP_READ_TOKEN_FILE: ${secrets.slack_mcp_read_token}
         # slack-live's /healthz: whether the bot's app lists the summon scopes, which makes Connect pre-select them.
         SLACK_LIVE_URL: http://slack-live:8089
         # The read endpoint serves only these: the connection's read tags (CI checks they match).
-        # slack-live's key to the sign-in's relay (src/relay.ts): whose sign-in it is, and the gap sync's reads as the owner.
         RELAY_KEY_FILE: ${secrets.slack_relay_key}
         READ_TOOLS: "slack_search_public,slack_search_public_and_private,slack_search_channels,slack_search_users,slack_read_channel,slack_read_thread,slack_read_user_profile,slack_list_user_channels,slack_read_canvas,slack_list_channel_members,slack_read_file,slack_read_list,slack_search_emojis,slack_get_reactions"
-    # The advanced part: the one Socket Mode consumer of the instance's Slack app. It idles until its tokens are saved.
+    # The advanced part: the one Socket Mode consumer of the instance's Slack app; idles until its tokens are saved.
     slack-live:
       build: ./connections/slack-live
       tmp: 16m
@@ -230,7 +209,6 @@ services:
       data: ["slack-live:/data"]
       env:
         SLACK_LIVE_DB: /data/slack-live.sqlite
-        # Whose Slack words count and who gets paged is the paired owner (state in /data).
         SLACK_POST_CHANNELS: "${settings.slack_post_channels}"
         INSTANCE_NAME: "${settings.instance_name}"
         OWNER_NAME: "${settings.owner_name}"
@@ -238,23 +216,18 @@ services:
         # resolve against it, since Slack cannot open a bare `#/` route.
         BOARD_LAN_URL: "${BOARD_LAN_URL:-}"
         MCP_BEARER_TOKEN_FILE: ${secrets.slack_live_service_key}
-        # The `slack` connection's key, which the kernel presents on /reconcile (its gap replay).
         SLACK_SERVICE_KEY_FILE: ${secrets.slack_service_key}
-        # The kernel's bearer on /transport/send: this module's own token.
         CHANNEL_TOKEN_FILE: ${secrets.slack_token}
         PAIR_TOKEN_FILE: ${secrets.slack_pair_token}
         SLACK_APP_TOKEN_FILE: ${secrets.slack_live_app_token}
         SLACK_BOT_TOKEN_FILE: ${secrets.slack_live_bot_token}
-        # Agents with a Slack app of their own (reach.ts): the agents, and their token pairs by agent key.
         SLACK_AGENT_APPS: "${settings.slack_agent_apps}"
         SLACK_AGENT_APPS_FILE: ${secrets.slack_agent_apps}
-        # Shared sources (src_slack): the gap sync reads as the owner through slack-mcp's relay.
         RELAY_KEY_FILE: ${secrets.slack_relay_key}
 generated_secrets:
   - slack_service_key
   - slack_auth_token
   - slack_live_service_key
   - slack_token
-  # slack-live's key to slack-mcp's relay of the owner's sign-in (whose it is; the gap sync's reads).
   - slack_relay_key
 data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)

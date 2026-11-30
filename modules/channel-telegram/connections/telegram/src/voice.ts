@@ -2,7 +2,6 @@
 // Audio never leaves the VM. The service is the optional `voice` module's: when it is off its name doesn't resolve here.
 import { lookup } from "node:dns/promises";
 
-/** Whether the voice module's Whisper service is on (its name resolves on this module's network). */
 export const voiceOn = (whisperUrl: string, resolve = lookup): Promise<boolean> =>
   whisperUrl ? resolve(new URL(whisperUrl).hostname).then(() => true, () => false) : Promise.resolve(false);
 

@@ -14,7 +14,7 @@ import { withFooter } from "@aidenhq/sdk/attribution";
 import { shipEffects } from "./effects.ts";
 import { effectRefusal } from "./safe.ts";
 import { followFeed, startLoop, watchSet } from "./loop.ts";
-import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
+import { createMcp, pageHtml, serveMcp } from "@aidenhq/sdk/module-mcp";
 import { effective, scopeFrom } from "./settings.ts";
 import { openState } from "./state.ts";
 import { generationOf } from "./handoff.ts";

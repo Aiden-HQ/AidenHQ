@@ -1,12 +1,9 @@
-// The four subtle degradations of the `degraded` suite. Each runs inside the page (page.evaluate serialises it, so it
-// closes over nothing), changes only elements in the captured viewport, and is seeded: the same page degrades the same way.
-// `kind` is the answer key: scoring data, never part of a prompt.
+// Four subtle degradations for the `degraded` suite, seeded and run inside the page (page.evaluate serialises them, so they close over nothing). `kind` is the answer key: scoring data, never part of a prompt.
 
 export type Kind = "spacing" | "font-size" | "colour" | "alignment";
 
 export const degradations: { kind: Kind; apply: (seed: number) => void }[] = [
   {
-    // 2-4px jitter of padding and margin on about a third of the visible blocks
     kind: "spacing",
     apply(seed) {
       let s = seed >>> 0;
@@ -23,7 +20,6 @@ export const degradations: { kind: Kind; apply: (seed: number) => void }[] = [
     },
   },
   {
-    // one font size the page does not use, on three visible text elements
     kind: "font-size",
     apply(seed) {
       const text = [...document.querySelectorAll("body *")].filter((e) => {
@@ -37,7 +33,6 @@ export const degradations: { kind: Kind; apply: (seed: number) => void }[] = [
     },
   },
   {
-    // one colour outside the page's palette, on three visible text elements
     kind: "colour",
     apply(seed) {
       const text = [...document.querySelectorAll("body *")].filter((e) => {
@@ -49,7 +44,6 @@ export const degradations: { kind: Kind; apply: (seed: number) => void }[] = [
     },
   },
   {
-    // two visible left-aligned blocks 2px off their column
     kind: "alignment",
     apply(seed) {
       const blocks = [...document.querySelectorAll("main h1, main p, main th:first-child, main td:first-child, main input, [role=dialog] h2, [role=dialog] p, [role=dialog] dt, [role=dialog] dd, [role=dialog] input")].filter((e) => {
