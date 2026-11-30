@@ -55,15 +55,21 @@ const TOKENS: Record<string, string> = {
  * The frame's visible part in its own coordinates (`frameViewport`): where that slice starts and how tall it is, in the frame's
  * pixels, at the board's scroll position now. The board shows the frame inline in its own scrolling page, so the frame's
  * `innerHeight` is its whole height, most of it below the fold; a view placing a popover needs this to keep it in sight.
- * null while the frame isn't mounted.
+ * `box` is the board's scrolling box and `vv` the top-level visual viewport (a phone's keyboard shrinks it without changing the
+ * layout viewport): the slice is the frame's rect cut by both, all in the top-level viewport's coordinates.
  */
+export function visibleSlice(frame: { top: number; height: number; width: number }, box: { top: number; bottom: number }, vv?: { offsetTop: number; height: number } | null): { top: number; height: number; width: number } {
+  const lo = Math.max(box.top, vv?.offsetTop ?? -Infinity), hi = Math.min(box.bottom, vv ? vv.offsetTop + vv.height : Infinity);
+  const top = Math.max(0, lo - frame.top), bottom = Math.min(frame.height, hi - frame.top);
+  return { top: Math.round(top), height: Math.round(Math.max(0, bottom - top)), width: Math.round(frame.width) };
+}
+
+/** null while the frame isn't mounted. */
 function visibleFrame(frame: HTMLIFrameElement | null): { top: number; height: number; width: number } | null {
   if (!frame) return null;
-  const r = frame.getBoundingClientRect();
   // The board's own scrolling box (`.app-main`), which the frame sits in.
   const box = frame.closest(".app-main")?.getBoundingClientRect() ?? { top: 0, bottom: document.documentElement.clientHeight };
-  const top = Math.max(0, box.top - r.top), bottom = Math.min(r.height, box.bottom - r.top);
-  return { top: Math.round(top), height: Math.round(Math.max(0, bottom - top)), width: Math.round(r.width) };
+  return visibleSlice(frame.getBoundingClientRect(), box, window.visualViewport);
 }
 
 function hostContext(frame?: HTMLIFrameElement | null) {
@@ -137,6 +143,9 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     box?.addEventListener("scroll", moved, { passive: true });
     window.addEventListener("scroll", moved, { passive: true });
     window.addEventListener("resize", moved);
+    // The keyboard and pinch-zoom move the top-level visual viewport without a scroll or resize of the window.
+    window.visualViewport?.addEventListener("resize", moved);
+    window.visualViewport?.addEventListener("scroll", moved);
     async function onMessage(e: MessageEvent) {
       // Only the frame this page made, never another window or frame; its origin is "null" (opaque), so the source is the check.
       if (!frame.current || e.source !== frame.current.contentWindow || loads.current > 1) return;
@@ -198,7 +207,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       if (live && loads.current <= 1) answer(m, r.error ? { error: { code: r.error.code ?? -32000, message: String(r.error.message ?? "failed") } } : { result: r.result });
     }
     window.addEventListener("message", onMessage);
-    return () => (live = false, window.removeEventListener("message", onMessage), dark.removeEventListener("change", restyle), unTheme(), box?.removeEventListener("scroll", moved), window.removeEventListener("scroll", moved), window.removeEventListener("resize", moved), cancelAnimationFrame(queued));
+    return () => (live = false, window.removeEventListener("message", onMessage), dark.removeEventListener("change", restyle), unTheme(), box?.removeEventListener("scroll", moved), window.removeEventListener("scroll", moved), window.removeEventListener("resize", moved), window.visualViewport?.removeEventListener("resize", moved), window.visualViewport?.removeEventListener("scroll", moved), cancelAnimationFrame(queued));
   }, [id, sub, onSignIn, attempt]);
 
   useEffect(() => {

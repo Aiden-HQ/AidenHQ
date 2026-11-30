@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { dropPreviewDatabase, provisionDatabase, WAREHOUSE } from "./database.js";
 import { SOURCES_SQL, sourcesProvisioner } from "./warehouse-sources.js";
-import { createEngine, type Engine, type ProbeOutcome } from "./deploy.js";
+import { createEngine, NOTHING_STARTED, type Engine, type ProbeOutcome } from "./deploy.js";
 import { apiTarget, SEND_SCRIPT, targetContainer, TIMEOUT_MS, type ApiRequest, type Resolve, type Send } from "./api.js";
 import { AGENT_TIMEOUT_MS, CHECK_SCRIPT, CHECK_TIMEOUT_MS, agentProbeScope, identityProbeArgs, identityDoors, mergeScans, noHttpSurface, processUids, identityPorts, identityProbes, unprobedServices, judgeAgent, judgePage, plan, probeResult, type Declared, type Kind, type PageFacts, type PortAnswers, type ProbeResult } from "./checks.js";
 import { MANIFEST_FILE, parseManifest } from "./manifest.js";
@@ -376,13 +376,19 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     return { ...c, ...(await diffForDeploy(cfg.git, app, store.running(app.name) ?? store.goodDeploys(app.name)[0]?.sha, c.sha).catch(() => ({ diff: "", truncated: true }))) };
   };
 
-  /** What an app_run would run now: the healthy deployed commit, the service, and the script's command at that commit. */
+  /**
+   * What an app_run would run now: the running commit (its newest deploy record that started must be healthy and not disqualified: a revision
+   * the post-deploy watch failed stays running when its rollback couldn't be built, and an older healthy record of it must not
+   * speak for it), the service, and the script's command at that commit.
+   */
   async function runPlan(app: App, script: string, service?: string): Promise<{ sha: string; service: string; command: string }> {
-    const last = store.deployed(app.name);
-    if (!last || last.status !== "healthy") throw new Error(`${app.name} isn't running a healthy deploy (${last?.status ?? "not deployed"})`);
-    const command = scriptCommand(await show(cfg.git, app, last.sha, posix.join(app.path, "package.json")), script);
+    const sha = store.running(app.name);
+    // An attempt at this commit that started nothing left the running containers as they were, so it says nothing of them; a failed `up` may have replaced some, so that record does.
+    const row = sha ? store.deploysOf(app.name, sha).find((d) => !(d.status === "build_failed" && d.detail.includes(NOTHING_STARTED))) : undefined;
+    if (!row || row.status !== "healthy" || row.disqualified) throw new Error(`${app.name} isn't running a healthy deploy (${row ? (row.disqualified ? "failed its post-deploy checks" : row.status) : "not deployed"})`);
+    const command = scriptCommand(await show(cfg.git, app, row.sha, posix.join(app.path, "package.json")), script);
     const svc = pickService(engine.services(app), service);
-    return { sha: last.sha, service: svc, command };
+    return { sha: row.sha, service: svc, command };
   }
   /** app_api's transport: a one-shot container on the app's network (like the probe); the request, bearer included, goes on stdin, never argv. */
   /** status 0: the request got no answer (body: why). Throws only when the container couldn't run. */
