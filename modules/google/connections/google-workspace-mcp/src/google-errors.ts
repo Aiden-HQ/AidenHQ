@@ -1,8 +1,4 @@
-/**
- * Google's own error, in words. Google answers with a short code (`access_denied`, `invalid_grant`) and sometimes a sentence;
- * the person needs to know what to change in their Cloud project. Both are shown: the explanation first, then what Google said.
- */
-/** The step of the setup flow to redo (an id in modules/google/module.yaml) and the Cloud console page that does it. */
+/** Google's error in words: the explanation first (what to change in the Cloud project), then the code Google gave. */
 export interface Redo {
   step: string;
   link: string;
@@ -20,7 +16,6 @@ const onProject = (url: string, clientId: string | undefined) => {
   return project ? `${url}${url.includes("?") ? "&" : "?"}project=${project}` : url;
 };
 
-/** The step that fixes Google's error `code`, for the client `clientId` (whose project the links open). */
 export function redoFor(code: string | undefined, clientId?: string): Redo | undefined {
   switch (code) {
     case "access_denied":
@@ -51,14 +46,12 @@ const HINTS: Record<string, string> = {
   invalid_request: "Google refused the request as malformed; connect again from the board's Connect button.",
 };
 
-/** `code` and Google's `description` as one sentence for the board. */
 export function explainGoogle(code: string | undefined, description?: string): string {
   const hint = code ? HINTS[code] : undefined;
   const said = [code, description].filter(Boolean).join(": ");
   return hint ? `${hint} (Google said: ${said})` : said ? `Google said: ${said}` : "Google refused the sign-in without saying why.";
 }
 
-/** The error of a failed Google REST call ({ error: { code, message, status } }), with the usual cause named. */
 export function explainApi(status: number, body: { error?: { message?: string; status?: string } | string; error_description?: string } | undefined): string {
   const e = body?.error;
   const message = typeof e === "string" ? [e, body?.error_description].filter(Boolean).join(": ") : (e?.message ?? "");
@@ -66,8 +59,6 @@ export function explainApi(status: number, body: { error?: { message?: string; s
   return message ? `Google said: ${message}` : `Google answered ${status}`;
 }
 
-/** Whether Google's message says an API of the project is off. */
 export const apiNotEnabled = (message: string) => /has not been used in project|is disabled|accessNotConfigured/i.test(message);
 
-/** The enable step, opened on the client's project. */
 export const enableRedo = (clientId?: string): Redo => ({ step: "enable", link: onProject(ENABLE_APIS, clientId) });

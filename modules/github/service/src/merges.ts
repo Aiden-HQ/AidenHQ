@@ -6,7 +6,7 @@
 // never race on a base. A PR merges only at the head the record bound (the merge call carries that sha, so GitHub refuses any
 // other), once the gate says so and, last, on a repo code review gates, code review's verdict for that head is pass
 // (review-gate.ts). A review wait has no time limit: it resumes when the verdict passes, and ends only when the PR moves or
-// closes. So does every other wait (running checks, a red base, mergeability, GitHub's errors): waiting is never failing, and a PR fails only on a
+// closes. So does every other wait (running checks, mergeability, GitHub's errors): waiting is never failing, and a PR fails only on a
 // terminal state (closed, head moved, red checks on the head, changes requested).
 // A product merge the kernel ran at Tier 0 (eligible: ci-required green and code review's pass on its head, merge-gate.ts
 // productMergeEligible) is checked again right before the merge; no longer eligible, it fails and the merge is filed again.
@@ -35,12 +35,11 @@ const KEEP_MS = 7 * 24 * 3600_000;
 /** How long a branch's rules (required checks, merge queue) are kept before they are read again. */
 const RULES_MS = 10 * 60_000;
 /**
- * decide's input from ship's list read (ship-routes.ts OPEN_PRS_QUERY: an open PR's node and its repo's default branch). The node
- * has no compare to the base: GitHub's BEHIND stands in (the merge queue reads the real one before it merges).
+ * decide's input from ship's list read (ship-routes.ts OPEN_PRS_QUERY: an open PR's node and its repo's default branch).
  */
 function listView(pr: any, main: { name: string; oid?: string; rollup?: any }) {
   return { repository: { defaultBranchRef: { name: main.name }, pullRequest: { ...pr, state: "OPEN",
-    baseRef: { compare: { behindBy: pr.mergeStateStatus === "BEHIND" ? 1 : 0 }, target: { oid: main.oid, statusCheckRollup: main.rollup } } } } };
+    baseRef: { target: { statusCheckRollup: main.rollup } } } } };
 }
 /** What a PR's record-level wait says while GitHub is signed out: the reason the card shows for a merge that cannot move yet. */
 const CONNECTED_WAIT = "GitHub is signed out: waiting for the owner to reconnect it";
@@ -178,7 +177,7 @@ export function createMerges(d: {
   }
   async function readPr(repo: string, number: number) {
     const [owner, name] = repo.split("/");
-    const r = await d.gh("POST", "/graphql", { query: PR_QUERY, variables: { owner, repo: name, number, pullRef: `refs/pull/${number}/head` } });
+    const r = await d.gh("POST", "/graphql", { query: PR_QUERY, variables: { owner, repo: name, number } });
     const errors: any[] = Array.isArray(r.body?.errors) ? r.body.errors : [];
     const data = r.body?.data;
     const node = data && typeof data === "object" ? data.repository : undefined;

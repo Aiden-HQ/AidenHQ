@@ -10,10 +10,10 @@ import type { Signin, SigninDeps } from "../../../kernel/src/gateway/providers.t
 import { PICKS, UPSTREAM } from "./adapter.ts";
 
 const b64url = (b: Buffer) => b.toString("base64url");
-/** The upstream API base (the gateway's, AIDENHQ_GATEWAY_UPSTREAM) without its /api/v1, for the browser's /auth page. */
+// The browser's /auth page lives on the upstream site, without /api/v1.
 const site = (upstream: string) => upstream.replace(/\/api\/v1\/?$/, "");
 
-/** The authorization URL for this callback, and the verifier the exchange needs (kept server-side). */
+// The verifier stays server-side.
 export function startPkce(callback: string, o: { upstream?: string; state?: string } = {}): { url: string; verifier: string } {
   const verifier = b64url(randomBytes(32));
   const challenge = b64url(createHash("sha256").update(verifier).digest());
@@ -21,11 +21,8 @@ export function startPkce(callback: string, o: { upstream?: string; state?: stri
   return { url: `${site(o.upstream ?? UPSTREAM)}/auth?${q}`, verifier };
 }
 
-/**
- * Whether the key works: one in the vault AND the last check of exactly that key passed. The sign-in records each check's
- * outcome (the key's hash, or "failed") next to the key, so a key saved without credit, or replaced, isn't ready until a check
- * of it passes. A key with no record at all predates the model step (ops/setup.sh, an older instance): ready.
- */
+// Ready: a key in the vault AND the last check of exactly that key passed. Each check's outcome (the key's hash, or "failed") is recorded
+// next to the key, so a key saved without credit, or replaced, isn't ready until a check of it passes. A key with no record at all is ready.
 export const CHECKED = "openrouter_key_checked";
 export function readiness(v: { get: (name: string) => string; exists: (name: string) => boolean; save: (name: string, value: string) => void }) {
   const hash = (k: string) => createHash("sha256").update(k).digest("hex");
@@ -35,7 +32,6 @@ export function readiness(v: { get: (name: string) => string; exists: (name: str
   };
 }
 
-/** The code from the callback and its verifier → the API key. */
 export async function exchange(code: string, verifier: string, fetchImpl: typeof fetch = fetch, upstream = UPSTREAM): Promise<string> {
   const r = await fetchImpl(`${upstream}/auth/keys`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code, code_verifier: verifier, code_challenge_method: "S256" }), signal: AbortSignal.timeout(20_000) });
   const j = (await r.json().catch(() => ({}))) as { key?: unknown };
@@ -43,7 +39,7 @@ export async function exchange(code: string, verifier: string, fetchImpl: typeof
   return j.key;
 }
 
-/** One small Responses call (the route the fleet uses) to the default model with this key: ok, no_credit (402), or error (a refused key, anything else). */
+// no_credit is a 402; error is a refused key or anything else.
 export async function checkModel(key: string, o: { model: string; upstream?: string; fetchImpl?: typeof fetch }): Promise<"ok" | "no_credit" | "error"> {
   const r = await (o.fetchImpl ?? fetch)(`${o.upstream ?? UPSTREAM}/responses`, {
     method: "POST",
@@ -57,7 +53,6 @@ export async function checkModel(key: string, o: { model: string; upstream?: str
   return j.error || (j.status !== undefined && j.status !== "completed") ? "error" : "ok";
 }
 
-/** The vault's model key (the module's provided secret). */
 export const MODEL_KEY = "openrouter_key";
 const CREDITS = "https://openrouter.ai/settings/credits";
 const PENDING_MS = 600_000;
@@ -67,9 +62,8 @@ const credit = { ok: false as const, why: "Your OpenRouter account needs credit 
 export function createSignin(deps: SigninDeps, o: { fetchImpl?: typeof fetch } = {}): Signin {
   const upstream = deps.env("AIDENHQ_GATEWAY_UPSTREAM", UPSTREAM);
   const state = readiness({ get: deps.secret, exists: deps.exists, save: deps.saveSecret });
-  // Pending Connects, by their state: the verifier and the owner who started it.
   const pending = new Map<string, { verifier: string; account: string; at: number }>();
-  /** One check with the key; saved when it works or only lacks credit (Retry then needs no new key). */
+  // Saved when it works or only lacks credit (Retry then needs no new key).
   async function take(key: string, by: string) {
     const r = await checkModel(key, { model: PICKS.default.model, upstream, ...(o.fetchImpl ? { fetchImpl: o.fetchImpl } : {}) });
     if (r === "error") return refused;
@@ -100,7 +94,7 @@ export function createSignin(deps: SigninDeps, o: { fetchImpl?: typeof fetch } =
       if (key.length > 300 || /\s/.test(key) || !deps.fits(MODEL_KEY, key)) return { ok: false, why: "That isn't a valid OpenRouter API key." };
       return take(key, `account:${account}`);
     },
-    /** OpenRouter's return: the state's pending entry, spent here whatever happens. "" when there is none (a reload, an old or made-up state); a denial carries no code. */
+    // The state's pending entry is spent here whatever happens.
     async callback(id, q) {
       const p = pending.get(id);
       pending.delete(id);

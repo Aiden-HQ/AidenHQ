@@ -1,4 +1,3 @@
-// Token helpers for title and name comparison.
 
 export function normalizeTokens(text: string, stopwords: Set<string>): string[] {
   const tokens = text
@@ -32,7 +31,6 @@ function editDistanceAtMostOne(a: string, b: string): boolean {
   return edits + (a.length - i) + (b.length - j) <= 1;
 }
 
-/** Tolerant token equality: exact, shared prefix (≥4 chars), or one edit for longer words. */
 export function tokensMatch(a: string, b: string): boolean {
   if (a === b) return true;
   const short = a.length <= b.length ? a : b;
@@ -41,7 +39,6 @@ export function tokensMatch(a: string, b: string): boolean {
   return short.length >= 5 && editDistanceAtMostOne(a, b);
 }
 
-/** Similarity in [0,1]: max of Dice coefficient and containment of `hint` in `target`. */
 export function titleSimilarity(hint: string[], target: string[]): number {
   if (hint.length === 0 || target.length === 0) return 0;
   const used = new Set<number>();
@@ -62,7 +59,6 @@ export function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Case-insensitive whole-word presence test. */
 export function containsWord(haystackLower: string, word: string): boolean {
   if (word.length < 3) return false;
   return new RegExp(`(^|[^a-z0-9])${escapeRegExp(word.toLowerCase())}($|[^a-z0-9])`).test(haystackLower);

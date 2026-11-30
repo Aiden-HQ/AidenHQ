@@ -34,7 +34,7 @@ retain() {
 dump_today() {
   today="$(date -u +%F)"
   target="$BACKUP_DIR/warehouse-$today.dump"
-  # -s: an empty file from a failed run (e.g. the old script) must not block the day's dump.
+  # -s: an empty file from a failed run must not block the day's dump.
   if [ -s "$target" ]; then
     log "dump for $today already exists; not overwriting $target"
     return 0

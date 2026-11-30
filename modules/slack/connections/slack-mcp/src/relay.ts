@@ -1,6 +1,4 @@
-// The sign-ins, lent narrowly to slack-live (the module's other service): the owner's Slack user token in each connected
-// workspace is kept and renewed here (src/workspaces.ts), and it never leaves this service. Every route takes `?team=<team id>`
-// (default: the primary workspace, where the bot lives):
+// The sign-ins, lent narrowly to slack-live: the owner's Slack user token in each connected workspace is kept and renewed here (src/workspaces.ts) and never leaves this service. Every route takes `?team=<team id>` (default: the primary, where the bot lives):
 //   GET /internal/workspaces     the connected workspaces: { primary, bot, workspaces: [{ team_id, name, domain, user_id }], removed }
 //   POST /internal/workspaces/purged?team=  slack-live deleted that disconnected workspace's src_slack rows
 //   POST /internal/primary?team= the bot's verified workspace: the primary is bound to it (when it is connected; no team: the bot
@@ -10,17 +8,15 @@
 //   POST /internal/post-message  one message posted as the owner (chat.postMessage): {channel, text, thread_ts?}   (summoning's reply)
 //   GET /internal/posted?channel=&ts=  whether this service posted that message for an agent (by ts, or by its words): { posted: boolean }
 //   POST /internal/add-reaction  one reaction added as the owner (reactions.add): {channel, timestamp, name}      (summoning's 👀)
-// All need slack-live's own key (slack_relay_key). Only those read methods pass, and the two writes have a fixed shape: the
-// token stays here, and slack-live can't send anything else as the owner.
+// All need slack-live's own key (slack_relay_key); only those read methods pass and the two writes have a fixed shape, so slack-live can't send anything else as the owner.
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Posted } from "./posted.js";
 
-/** What the gap sync reads (slack-live src/sources.ts): nothing that writes, nothing else. */
 export const RELAYED = new Set(["users.list", "users.info", "users.conversations", "conversations.history", "conversations.replies", "conversations.info"]);
 
 const text = (v: unknown, max: number): v is string => typeof v === "string" && v.length > 0 && v.length <= max;
-/** The two writes' fixed bodies: the Slack call and its arguments, or why not. Nothing outside these fields reaches Slack. */
+/** The two writes' fixed bodies; nothing outside these fields reaches Slack. */
 export function writeCall(path: string, b: Record<string, unknown>): { method: string; body: Record<string, unknown> } | string {
   if (path === "/internal/post-message") {
     if (!text(b.channel, 40) || !text(b.text, 40_000) || (b.thread_ts !== undefined && !text(b.thread_ts, 40))) return "channel and text are required; thread_ts is a timestamp";
@@ -30,23 +26,17 @@ export function writeCall(path: string, b: Record<string, unknown>): { method: s
   return { method: "reactions.add", body: { channel: b.channel, timestamp: b.timestamp, name: b.name } };
 }
 
-/** One workspace's sign-in as the relay uses it. */
 export interface RelayAccount {
   team_id: string;
   user_id?: string;
-  /** The owner's Authorization header there; renews an access token about to expire. */
   headers: () => Promise<Record<string, string>>;
-  /** Messages posted for an agent as the owner there (posted.ts): the relay's own post-message is recorded, and `GET /internal/posted` answers. */
   posted: Posted;
 }
 
 export interface RelayDeps {
   key: string | undefined;
-  /** The workspace `team` names (none: the primary); undefined when it isn't connected. */
   account: (team: string | undefined) => RelayAccount | undefined;
-  /** GET /internal/workspaces. */
   workspaces: () => unknown;
-  /** POST /internal/workspaces/purged: false when `team` wasn't waiting to be purged. */
   purged: (team: string) => boolean;
   /** POST /internal/primary: the bot's workspace; whether it is the primary now (false: its sign-in isn't here yet). Empty: clear it. */
   primary: (team: string) => boolean;
@@ -57,7 +47,6 @@ export interface RelayDeps {
 
 const TEAM = /^[TE][A-Z0-9]{1,20}$/;
 
-/** Answers the relay's paths; false for every other path. */
 export function relay(o: RelayDeps) {
   const doFetch = o.fetchImpl ?? fetch;
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
@@ -68,14 +57,12 @@ export function relay(o: RelayDeps) {
     const presented = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
     const expected = Buffer.from(o.key ?? "");
     if (!o.key || presented.length !== expected.length || !timingSafeEqual(presented, expected)) return (send(401, { error: "unauthorized" }), true);
-    // `team` is this relay's own parameter: it never reaches Slack.
     const team = url.searchParams.get("team") || undefined;
     url.searchParams.delete("team");
     if (team && !TEAM.test(team)) return (send(400, { error: "team is a Slack team id" }), true);
     if (url.pathname === "/internal/workspaces") return (req.method === "GET" ? send(200, o.workspaces()) : send(405, { error: "method not allowed" }), true);
     if (url.pathname === "/internal/workspaces/purged" || url.pathname === "/internal/primary") {
       if (req.method !== "POST") return (send(405, { error: "method not allowed" }), true);
-      // The primary is cleared with no team (the bot was removed); purging a workspace's rows always names it.
       if (!team && url.pathname === "/internal/workspaces/purged") return (send(400, { error: "team is required" }), true);
       if (url.pathname === "/internal/primary") return (send(200, { ok: true, bound: o.primary(team ?? "") }), true);
       o.purged(team!);

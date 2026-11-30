@@ -6,17 +6,13 @@ interface FixtureDoc extends DriveFile {
   text: string;
 }
 
-/**
- * Serves calendar events and Drive documents from JSON fixtures instead of Google.
- * Layout: <dir>/calendar/*.json (arrays of NormalizedEvent), <dir>/drive/*.json
- * (arrays of {id, name, mimeType, modifiedTime, webViewLink, text}).
- */
+/** Serves calendar events and Drive documents from JSON fixtures: <dir>/calendar/*.json (NormalizedEvent[]), <dir>/drive/*.json ({id, name, mimeType, modifiedTime, webViewLink, text}[]). */
 export class FixtureWorkspace {
   private readonly events: NormalizedEvent[];
   private readonly docs: FixtureDoc[];
 
   constructor(dir: string) {
-    this.events = readJsonArrays<Partial<NormalizedEvent>>(join(dir, "calendar")).map((e) => ({ all_day: false, attendees: [], attachments: [], ...e }) as NormalizedEvent);
+    this.events = readJsonArrays<Partial<NormalizedEvent>>(join(dir, "calendar")).map((e) => ({ all_day: false, attendees: [], attachments: [], description: "", ...e }) as NormalizedEvent);
     this.docs = readJsonArrays<FixtureDoc>(join(dir, "drive"));
   }
 

@@ -74,11 +74,7 @@ export async function healthChecks(app: App): Promise<{ ok: boolean; state?: "mi
     }
   });
   checks.transcripts_readable = { ok: roots.every(Boolean), detail: roots.every(Boolean) ? undefined : "one or more transcript roots unreadable" };
-  // A configured write root is what makes the vault real: the image creates an empty /vault itself (Dockerfile), so
-  // the root existing says nothing. vault_available is the first write root usable; vault_writable is every write root
-  // usable. Usable means a directory this process can write to and search (a rw-only directory cannot be traversed).
-  // `mounted` says a vault folder was mounted at all: the compile mounts each VAULT_FOLDERS entry as /vault/<folder>, so
-  // only an empty root is the image's own. A root that cannot be listed is a broken vault, never an unset one.
+  // A configured write root is what makes the vault real: the image creates an empty /vault itself, so existence says nothing. vault_available is the first usable write root, vault_writable every one; usable = a directory this process can write to and search. `mounted`: a vault folder was mounted at all (compile mounts each VAULT_FOLDERS entry as /vault/<folder>), so only an empty root is the image's own. A root that cannot be listed is a broken vault, never an unset one.
   const writePath = (dir: string) => join(app.cfg.vault.root, dir);
   const usable = (dir: string) => {
     try {
@@ -164,7 +160,6 @@ export async function healthChecks(app: App): Promise<{ ok: boolean; state?: "mi
     ...(canonicalProblem ? [canonicalProblem] : []),
   ];
   checks.vault_writable = { ok: writableProblems.length === 0, detail: writableProblems.length ? writableProblems.join("; ") : undefined };
-  // Optional: reported, never required.
   const bases = app.knowledge.names();
   checks.knowledge_bases = { ok: bases.length > 0, detail: bases.length ? bases.join(", ") : "none mounted (KNOWLEDGE_BASES)" };
   if (app.paperclip) {

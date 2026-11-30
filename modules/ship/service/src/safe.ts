@@ -1,12 +1,8 @@
-// Approval (docs/design/code-review.md, Risk tiers): the PR's risk tier from code review's verdict, whether code review's pass carries to a later head,
-// and the one judgement of whether the App may approve an adopted PR's head. Facts only, from code: no model reads anything here.
-// The round reads the PR's own change (GitHub's compare from its merge base) only where a pass stands on an earlier head, and passes
-// riskOf()'s answer (the tier's approve and merge) and judge()'s to round().
+// Approval (docs/design/code-review.md, Risk tiers): the PR's risk tier from code review's verdict, whether code review's pass carries to a later head, and the one judgement of whether the App may approve an adopted PR's head. Facts from code only: no model reads anything here. The PR's own change is read only where a pass stands on an earlier head.
 import { posix } from "node:path";
 import { LOCKFILES } from "./discover.ts";
 import { TIERS, type ShipSettings, type Tier } from "./settings.ts";
 
-/** One file of the PR's own change: GitHub's compare (merge base...head) `files` entry. */
 export interface ChangedFile { filename: string; previous_filename?: string; status: string; additions: number; deletions: number; patch?: string }
 /** Code review's GET /v1/verdict at the head: `tier` says whether the head is classified (and its tier, rule and why), pending or
  * unwatched; `policy` is how it is reviewed; `kind` and `reviewed` say what a pass stands on (`none`: its tier needs no review). */
@@ -59,13 +55,7 @@ export function carries(reviewed: ChangedFile[], head: ChangedFile[], generated:
   return a !== null && a === fingerprint(head, generated);
 }
 
-/**
- * Whether the App may approve the head, with why (the report's line). By the head's tier: `off` never, a head without a tier (pending,
- * or an unwatched repo) never, and a tier that needs no review (`kind: none`) never. Else it needs code review's pass on this head
- * under its current policy: completed there, or an earlier head's (`reviewed`) whose change this head keeps (carries). A pass on an
- * earlier head with a different change asks for a fresh review (`ask`). `observe` reports what `on` would do.
- * `reviewedFiles`: the PR's own change at the verdict's `reviewed` head, read only when the verdict isn't completed at this head.
- */
+/** Whether the App may approve the head, with why (the report's line). Never for tier `off`, a head without a tier (pending, unwatched), or a tier needing no review (`kind: none`). Else it needs code review's pass on this head under its current policy: completed there, or on an earlier head (`reviewed`) whose change this head keeps (carries); a different change asks for a fresh review (`ask`). `observe` reports what `on` would do. `reviewedFiles`: the change at the verdict's `reviewed` head, read only when the verdict isn't completed at this head. */
 export function judge(s: ShipSettings, e: { files: ChangedFile[]; generated: string[]; verdict: Verdict; reviewedFiles?: ChangedFile[] }): Judged {
   const v = e.verdict;
   const risk = riskOf(s, v);
@@ -83,24 +73,13 @@ export function judge(s: ShipSettings, e: { files: ChangedFile[]; generated: str
   return { ok: true, why: carried ? `code review passed at \`${v.reviewed!.slice(0, 12)}\`, and its own change is the same here` : "code review passed on its head", risk };
 }
 
-/** decide's ShipContext.approve: the tier's `approve` is `on`, and the evidence holds. */
 export const canApprove = (j: Judged | undefined) => j?.ok === true && j.risk.approve === "on";
 
-/** The App's approval ship filed (the adoption's `approve`): at which head, under which policy, and whether a person's is awaited. */
 export type Approved = { head: string; why?: string; policy?: string };
-/** An App approval that no longer stands for this head: issued on another commit (the head moved since: GitHub may keep it as
- * approving, but it never saw this change), under another policy than the head's current one, or where the tier's `approve` is no
- * longer `on` (docs/design/code-review.md, Risk tiers; a tier not known yet, code review unreachable, changes nothing). A person's stays whatever the tier says; an approval ship never made is none. It is dismissed, never
- * counted, and the approve round judges the head again: where code review's pass carries to it (the PR's own change is the same),
- * the App approves the new head without a fresh review. */
+/** An App approval that no longer stands for this head: issued on another commit (GitHub may keep it as approving though it never saw this change), under another policy, or where the tier's `approve` is no longer `on` (an unknown tier or unreachable code review changes nothing). A person's stays; an approval ship never made is none. It is dismissed, never counted, and the approve round judges again: where code review's pass carries, the App approves the new head without a fresh review. */
 export const staleApproval = (ap: Approved | undefined, head: string, r: Risk) => !!ap && !ap.why && (ap.head !== head || (r.state !== "pending" && (r.approve !== "on" || ap.policy !== r.policy)));
 
-/**
- * The final check before the App approves, or ship merges or queues (github asks right before the write): the verdict read now, with
- * the live base and author. Why not, or undefined; `retry`: only for now (a head not classified yet, a verdict that can't be read),
- * so the write is tried again rather than ended. An approval also needs the verdict's policy to be the one it was filed under and
- * code review's pass to cover this head itself (a pass standing on an earlier head asks for its own judgement in the round).
- */
+/** The final check before the App approves or ship merges or queues (github asks right before the write): the verdict read now, with the live base and author. Why not, or undefined; `retry`: only for now (head not classified yet, unreadable verdict), so the write is tried again. An approval also needs the verdict's policy to be the one it was filed under and code review's pass to cover this head itself. */
 export function effectRefusal(s: ShipSettings, v: Verdict, what: "approve" | "merge", app: Approved | undefined, head: string, policy?: string): { why: string; retry: boolean } | undefined {
   const r = riskOf(s, v);
   const no = (why: string, retry = false) => ({ why, retry });

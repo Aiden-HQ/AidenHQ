@@ -9,7 +9,6 @@ import type { Store } from "./store.ts";
 type Page = { events: Ev[]; next: number; gap: boolean; more: boolean };
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 
-/** Settles a page of events and moves the cursor to `next`, in one transaction. Returns how many it settled. */
 export function settlePage(store: Store, events: Ev[], next: number, ctx: () => Ctx, now: number): number {
   return store.tx(() => {
     const c = ctx();
@@ -26,7 +25,6 @@ export function settlePage(store: Store, events: Ev[], next: number, ctx: () => 
 
 export function createReader({ kernel, store, ctx, now, log }: { kernel: Kernel; store: Store; ctx: () => Ctx; now: () => number; log: Log }) {
   return {
-    /** Reads the log to its end. A first read starts at the reader's acknowledged cursor (the live tail for a new reader). */
     async tick(): Promise<number> {
       if (store.get("cursor") === undefined) store.set("cursor", String((await kernel.call("GET", "/v1/events/log?connection=*")).next));
       let n = 0;
@@ -42,10 +40,7 @@ export function createReader({ kernel, store, ctx, now, log }: { kernel: Kernel;
 
 export type LookbackRun = { connection: string; state: "running" | "done" | "failed"; run?: string; posted?: number; complete?: boolean; error?: string; at: string };
 
-/**
- * The look-back: asks every source Intake reads that can replay (the kernel's reader row, `replays`) to replay `days` days (POST /v1/events/reconcile, which can take minutes, so it
- * runs in the background). The replayed items reach the log reader with `replay` set and settle through the same rules.
- */
+/** The look-back: asks every replay-capable source Intake reads to replay `days` days (POST /v1/events/reconcile, which can take minutes, so it runs in the background); replayed items reach the log reader with `replay` set and settle through the same rules. */
 export function lookback(kernel: Kernel, store: Store, days: number, now: number, log: Log, sources: string[]): LookbackRun[] {
   const since = new Date(now - days * 864e5).toISOString();
   const runs: LookbackRun[] = sources.map((connection) => ({ connection, state: "running", at: new Date(now).toISOString() }));

@@ -17,7 +17,6 @@ export type Publish = { title?: string; content: string; format: "markdown" | "h
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : undefined);
 
-/** A publish's args from either request shape, with only the fields Primer takes; throws on one that can't be published. */
 export function normalise(a: any, fromRunner = false): Publish {
   const args: Publish = { content: str(a?.content) ?? "", format: a?.format === "html" ? "html" : "markdown" };
   for (const k of ["title", "description", "documentId", "versionNote", "path"] as const) if (str(a?.[k])) args[k] = str(a[k])!.trim();
@@ -37,7 +36,6 @@ export function normalise(a: any, fromRunner = false): Publish {
   return args;
 }
 
-/** A Primer document's ID and link from a create_document result (JSON or text with the link). */
 export function documentRef(text: string): { url?: string; documentId?: string } {
   let json: any;
   try {
@@ -48,10 +46,7 @@ export function documentRef(text: string): { url?: string; documentId?: string }
   return { url, documentId };
 }
 
-/**
- * What primer_add_version answered, for the agent: the version Primer made (number, id, link) and how a live document took
- * the new text (reconciliation: applied, suggested or conflict per changed part). No version when nothing was applied.
- */
+/** What primer_add_version answered for the agent: the version made (number, id, link) and how a live document took the new text (applied, suggested or conflict per changed part); no version when nothing was applied. */
 export function versionResult(documentId: string, text: string): string {
   let j: any;
   try {
@@ -63,20 +58,12 @@ export function versionResult(documentId: string, text: string): string {
   return `${head}${j?.url ? `: ${j.url}` : "."}${reconciled(j?.reconciliation)}`;
 }
 
-/**
- * The most the per-part detail may spend: a task notice is cut at 3,000 characters (kernel/src/writes.ts), so the parts
- * still to fix must never fall past that. Consecutive parts that share an outcome share one clause, so a long run of
- * suggestions costs a line, not sixty-five.
- */
+/** The most the per-part detail may spend: a task notice is cut at 3,000 characters (kernel/src/writes.ts), so the parts still to fix must never fall past that. Consecutive parts sharing an outcome share one clause. */
 const RECEIPT_LIMIT = 1800;
 
 type Outcome = { status: "applied" | "suggested" | "conflict"; from: number; to: number; reason?: string };
 
-/**
- * What became of each changed part, in words: its place in the version the agent wrote, then whether it went in, became a
- * suggestion or conflicted, so a round of several fixes tells which one landed, which awaits a person and which failed.
- * Nothing for a shape it doesn't know and nothing when every part went in.
- */
+/** What became of each changed part, in words: its place in the version, then whether it went in, became a suggestion or conflicted. Nothing for an unknown shape or when every part went in. */
 function reconciled(rec: any): string {
   const found: any[] = Array.isArray(rec) ? rec : Object.values(rec ?? {}).find(Array.isArray) ?? [];
   const parts = [...found]
@@ -97,7 +84,6 @@ function reconciled(rec: any): string {
   return `\n${of}: ${bounded(runs)}`;
 }
 
-/** One outcome, in words, spanning the places it covers. */
 function clause(o: Outcome): string {
   const many = o.to > o.from;
   const at = many ? `parts ${o.from}–${o.to}` : `part ${o.from}`;
@@ -106,14 +92,12 @@ function clause(o: Outcome): string {
   return `${at} conflicted with people's edits and ${many ? "were" : "was"} not applied (${o.reason}), so read the live document and change ${many ? "them" : "it"} from its current text`;
 }
 
-/** A receipt too long for one notice: counts for what is settled, then each conflict by place while it fits, and the places left as a compact list to read. */
 function bounded(runs: Outcome[]): string {
   const count = (s: Outcome["status"]) => runs.filter((o) => o.status === s).reduce((n, o) => n + (o.to - o.from + 1), 0);
   const [applied, suggested, conflicts] = [count("applied"), count("suggested"), runs.filter((o) => o.status === "conflict")];
   const said: string[] = [];
   if (applied) said.push(`${applied} went in as written`);
   if (suggested) said.push(`${suggested} became suggestions for a person to decide, so leave them to them (publishing them again adds nothing)`);
-  // Consecutive places as one span, so what is left reads "10–80", not eighty numbers.
   const places = (list: Outcome[]) => {
     const spans: string[] = [];
     let from = 0;
@@ -149,10 +133,8 @@ function reasonOf(p: any): string {
   return typeof r?.fix === "string" && r.fix.trim() ? r.fix.trim().slice(0, 120) : "Primer gave no reason";
 }
 
-/** The requester's identity as the kernel names it: the agent and its task (a module or an empty one has none). */
 const byOf = (r: { agent?: string }, task: string): Owner | undefined => (r.agent && task ? { agent: r.agent, task } : undefined);
 
-/** What publishing a private report needs of Primer beyond its MCP tools: narrowing a new document to the owner. */
 export interface Private { makePrivate(documentId: string, title: string): Promise<void>; done: Ledger }
 /** A report's document is created with this title, before it is private: it names no repo. Its real title is set once private. */
 export const NEUTRAL_TITLE = "Repo review";
@@ -167,11 +149,8 @@ export function publisher(call: Call, owners: Owners = fileOwners(), priv: Priva
       if (by) args.by = by;
       const owner = args.documentId ? owners.get(args.documentId) : undefined;
       if (owner && by && owner.agent === by.agent && owner.task === by.task) args.own = true;
-      // A module's private report (module.yaml filed_by): its versions are the one report document's, never another's, so they
-      // stay at the floor. Only a module identity, which no agent can hold, counts.
-      // Only a module files a private report (primer's module.yaml filed_by names which): an agent never repoints a repo's report.
+      // A module's private report (module.yaml filed_by) only: its versions are the one report document's and stay at the floor; only a module identity, which no agent can hold, counts. An agent never repoints a repo's report.
       if (args.private && req.requester?.kind !== "module") throw new Error("a private report is filed by a module only");
-      // Another module files here only by primer's filed_by, and only a private report (never an organization-wide document).
       if (req.requester?.kind === "module" && req.requester.module !== "primer" && !args.private) throw new Error("a module files private reports only");
       const report = Boolean(args.private);
       const sha = createHash("sha256").update(args.content).digest("hex");
@@ -227,7 +206,6 @@ export function publisher(call: Call, owners: Owners = fileOwners(), priv: Priva
     },
   };
 
-  /** Publications on one key never overlap, so a duplicate waits for the first and then finds its document. */
   function serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const run = (locks.get(key) ?? Promise.resolve()).catch(() => {}).then(fn);
     locks.set(key, run);

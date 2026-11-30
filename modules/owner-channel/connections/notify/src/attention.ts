@@ -2,18 +2,14 @@ import { randomUUID } from "node:crypto";
 import { clip, TOLD_MAX, type Store, type ToldRow } from "./store.js";
 import type { Kind } from "./notify.js";
 
-// Attention control on notify: a digest of routine messages. A decision and an urgent alert always pass; the chief of staff
-// (role fleet-admin) is never digested.
+// Attention control on notify: a digest of routine messages. A decision and an urgent alert always pass; the chief of staff (role fleet-admin) is never digested.
 export interface AttentionConfig {
   timezone: string;
 }
-/** Owner-local hours at which the digest of fyi/done messages goes. */
 export const DIGEST_HOURS = [9, 13, 18];
 export type Attend = { do: "pass" } | { do: "digest" };
-/** A digest line, with what the ledger records once it goes out: `source` is the agent key ("kernel" for the kernel's), `at` when it was queued. */
 type Item = { id?: string; agent: string; task?: string; text: string; source?: string; kind?: string; at?: number; told?: true };
 
-/** What happens to one normal message. `conversing`: the owner is writing on its chat, so the reply goes straight back. */
 export function attend(who: { roles: string[] } | undefined, kind: Kind, o: { conversing: boolean; buttons: boolean }): Attend {
   if (!who || kind === "decision") return { do: "pass" };
   return !who.roles.includes("kernel.fleet-admin") && !o.conversing && !o.buttons ? { do: "digest" } : { do: "pass" };
@@ -26,27 +22,21 @@ export function queueDigest(store: Store, item: Item, now = Date.now()): void {
   store.setKv("digest:queue", JSON.stringify(q.slice(-100)));
 }
 
-/** The owner-local slot now: its date plus the latest digest hour already reached (none before the first one). */
 export function slotNow(cfg: AttentionConfig, now: number): string | undefined {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: cfg.timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", hourCycle: "h23" }).formatToParts(now).map((x) => [x.type, x.value]));
   const hour = DIGEST_HOURS.filter((h) => h <= Number(p.hour)).pop();
   return hour === undefined ? undefined : `${p.year}-${p.month}-${p.day}T${hour}`;
 }
 
-/** One digest message stays under every transport's limit (Telegram cuts at 3,500 characters). */
 const DIGEST_MAX = 3000;
 /** A connection line carries its reconnect link whole: clipping would cut off the URL the owner needs. */
 const line = (i: Item) => `- ${i.agent}${i.task ? ` · ${i.task}` : ""}: ${i.id?.startsWith("need:") ? i.text : clip(i.text, 300)}`;
-/**
- * Sends the queued digest once per slot (called on a timer), as as many messages as it takes to stay under DIGEST_MAX. Each
- * message's items leave the queue (and are told) only once it went; a failed send keeps the rest for the next tick.
- */
+/** Sends the queued digest once per slot (timer), in as many messages as it takes to stay under DIGEST_MAX. A message's items leave the queue (and are told) only once it went; a failed send keeps the rest for the next tick. */
 export async function flushDigest(store: Store, cfg: AttentionConfig, send: (text: string) => Promise<boolean | "off">, now = Date.now(), needs?: () => Promise<string[]>): Promise<boolean> {
   const slot = slotNow(cfg, now);
   if (!slot || store.getKv("digest:slot") === slot) return false;
   const q = JSON.parse(store.getKv("digest:queue") || "[]") as Item[];
-  // The connections still broken, pulled from the kernel each time the digest is composed (a retry asks again): a recovered one is
-  // simply absent. When the kernel can't be read, one line says so rather than hiding it. Not queue items: nothing to replay or clear.
+  // Connections still broken are pulled from the kernel each time the digest is composed (a recovered one is absent); if the kernel can't be read, one line says so. Not queue items: nothing to replay or clear.
   const asked = needs ? await needs().then((l) => l, () => undefined) : [];
   const extra = (text: string): Item => ({ id: `need:${text}`, agent: "AidenHQ", text, source: "kernel", kind: "fyi" });
   // Lines of this slot a failed attempt already delivered are not sent again.
@@ -81,6 +71,5 @@ export function dropQueuedNeeds(store: Store): void {
   if (keep.length !== q.length) store.setKv("digest:queue", JSON.stringify(keep));
 }
 
-/** The digest lines waiting for their slot, as ledger rows (not yet told: the digest hasn't gone). */
 export const waitingDigest = (store: Store): (Omit<ToldRow, "id"> & { queued: true })[] =>
   (JSON.parse(store.getKv("digest:queue") || "[]") as Item[]).filter((i) => !i.told).map((i) => ({ at: i.at ?? 0, source: i.source ?? "kernel", task: i.task ?? null, kind: i.kind ?? "fyi", text: i.text, queued: true as const }));

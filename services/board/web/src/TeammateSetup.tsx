@@ -9,7 +9,7 @@ import { ChangeProgress, IN_FLIGHT } from "./settings-ui";
 import { Bone } from "./Skeleton";
 import type { FiledChange, HireRow, ModuleRow, TrialView } from "./types";
 import { Button, Face, Field, Input, Monogram, Tag, faceProps } from "./ui";
-import { teammateNameProblem } from "../../src/teammate-name";
+import { teammateNameProblem } from "@aidenhq/sdk/teammate-name";
 import "./onboarding.css";
 
 /** A module name as a title, until its setup flow (which names it) is readable. */

@@ -6,7 +6,7 @@ import { timingSafeEqual } from "node:crypto";
 import { kernelClient } from "@aidenhq/sdk/kernel-client";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { configTools } from "./config-tool.ts";
-import { createMcp, pageHtml, serveMcp } from "./mcp.ts";
+import { createMcp, pageHtml, serveMcp } from "@aidenhq/sdk/module-mcp";
 import { KEYS, problem, readSettings, type Key } from "./settings.ts";
 import { openState } from "./state.ts";
 
@@ -32,7 +32,6 @@ const mcp = serveMcp(createMcp("aria", configTools({
   },
 }), [{ uri: "ui://aria/page", html: pageHtml(new URL("./", import.meta.url)) }]), () => file(env.ARIA_SERVICE_KEY_FILE), async (req) => ({ ...(await verifyCaller(req, jwks, "aria")), assertion: String(req.headers["x-aidenhq-caller"] ?? "") }));
 
-/** POST /validate: the kernel posts a settings change here (the owner's MCP, the module screen) with the service key; each Aria key is checked whole. */
 async function serveValidate(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   if (req.method !== "POST" || (req.url ?? "").split("?")[0] !== "/validate") return false;
   const want = Buffer.from(file(env.ARIA_SERVICE_KEY_FILE)), got = Buffer.from(String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));

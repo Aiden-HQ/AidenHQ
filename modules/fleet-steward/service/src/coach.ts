@@ -1,10 +1,4 @@
-// The Agent Coach's reads (docs/design/agent-coach.md), behind coach_due and coach_evidence, for an agent holding the fleet-audit
-// role. Code decides who is due and gathers the evidence; judging it stays with the agent.
-//   - due: which agents to review this run, from the control plane's agent creation times, the caller's own review log (comments it
-//     authored on the log task setup made), owner corrections ("Not right") and the detector's health-flag transitions.
-//   - evidence: one bounded packet per agent: its jobs and traces (the kernel's ledger), scorecard (tasks, records, billed cost),
-//     corrections, flags and earlier fixes.
-// Everything an agent wrote (run output, comments, app samples) is data, clipped here.
+// The Agent Coach's reads (docs/design/agent-coach.md: coach_due, coach_evidence) for agents holding role fleet-audit. Code decides who is due and gathers the evidence; judging stays with the agent. Everything an agent wrote (run output, comments, app samples) is data, clipped here.
 import { agentPaused } from "@aidenhq/sdk/agent-paused";
 import type { KernelClient } from "@aidenhq/sdk/kernel-client";
 import { detectorState, type Kv } from "./detector.ts";
@@ -17,7 +11,6 @@ type Comment = { id: string; body: string; authorAgentId?: string | null; create
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-/** Per run: at most this many agents (the design's bound). */
 export const DUE_CAP = 3;
 const NEW_EVERY_RUN = 2 * DAY; // a new agent: every run for its first 2 days
 const NEW_DAILY = 9 * DAY; // then daily until day 9
@@ -36,7 +29,6 @@ const clip = (s: unknown, n: number) => {
 
 export interface Review { agentId: string; at: string; outcome: "reviewed" | "inconclusive" }
 
-/** The caller's review records: only comments it authored, time from the comment itself; unparsable bodies don't count. */
 export function parseReviews(comments: Pick<Comment, "body" | "authorAgentId" | "createdAt" | "deletedAt">[], coachId: string): Review[] {
   const out: Review[] = [];
   for (const c of comments) {
@@ -54,20 +46,14 @@ export function parseReviews(comments: Pick<Comment, "body" | "authorAgentId" | 
 export interface DueInput {
   agents: { id: string; key: string; name: string; createdAt?: string | null }[];
   reviews: Review[];
-  /** An owner correction on one of the agent's tasks, when it was made. */
   corrections: { agentId: string; at: string }[];
-  /** A health flag about the agent that opened or recovered, when. */
   flags: { agentId: string; at: string; key: string }[];
   now: number;
   cap?: number;
 }
 export interface Due { agent_key: string; agent_id: string; name: string; reasons: string[]; last_reviewed: string | null }
 
-/**
- * Who is due, in order, at most `cap`: the oldest weekly review first (a reserved slot), then new agents and triggered ones
- * (a correction or a health-flag change since the last review), then more weekly ones, the caller (the Steward) included. An inconclusive
- * review starts a cooldown and is never the weekly one.
- */
+/** Who is due, at most `cap`: the oldest weekly review first (a reserved slot), then new and triggered agents (a correction or health-flag change since the last review), then more weekly ones, the caller included. An inconclusive review starts a cooldown and is never the weekly one. */
 export function dueList(i: DueInput): { due: Due[]; waiting: number } {
   const t = i.now;
   const rows: (Due & { weekly: boolean; other: boolean; since: number; created: number })[] = [];
@@ -100,7 +86,6 @@ export function dueList(i: DueInput): { due: Due[]; waiting: number } {
   return { due: picked.map(({ agent_key, agent_id, name, reasons, last_reviewed }) => ({ agent_key, agent_id, name, reasons, last_reviewed })), waiting: rows.length - picked.length };
 }
 
-/** The detector keys that name an agent: a run's by the agent's id, a quality or app one by the app's owner. */
 export function flagsByAgent(keys: { key: string; at: string }[], agents: { id: string; key: string }[], apps: { name: string; owner?: string }[]): { agentId: string; at: string; key: string }[] {
   const byKey = new Map(agents.map((a) => [a.key, a.id]));
   const byApp = new Map(apps.map((a) => [a.name, byKey.get(a.owner ?? "") ?? ""]));
@@ -122,7 +107,6 @@ export function coachReads(d: { kernel: KernelClient; kv: Pick<Kv, "get">; apps:
   const agentsOf = async () => (await Promise.all((await companies()).map(async (c) => (await d.kernel.read(`/api/companies/${c.id}/agents`)) as Agent[]))).flat();
   const directory = async () => ((await d.kernel.call("GET", "/v1/agents")).agents ?? {}) as Record<string, { key?: string; roles?: string[]; graded?: boolean; review_log?: string }>;
 
-  /** Owner corrections of the last 14 days: the "Not right" comments on correction-labelled tasks, with the task's agent. */
   async function corrections(now: number, limit = 30): Promise<{ agentId: string; at: string; issue: Issue; text: string }[]> {
     const since = new Date(now - LOOKBACK).toISOString();
     const out: { agentId: string; at: string; issue: Issue; text: string }[] = [];
@@ -138,7 +122,6 @@ export function coachReads(d: { kernel: KernelClient; kv: Pick<Kv, "get">; apps:
     return out;
   }
 
-  /** The caller's review records, newest first, paging back (100 a page) until the lookback or the end of the log. */
   async function reviewLog(logId: string, coachId: string, now: number, maxPages = 30): Promise<Review[]> {
     const since = new Date(now - 2 * LOOKBACK).toISOString();
     const all: Comment[] = [];
@@ -155,7 +138,6 @@ export function coachReads(d: { kernel: KernelClient; kv: Pick<Kv, "get">; apps:
   const live = (agents: Agent[]) => agents.filter((a) => !agentPaused(a));
 
   return {
-    /** coach_due: the agents to review this run. `caller`: the calling agent's id. */
     async due(caller: string, now = Date.now()) {
       const logId = (await directory())[caller]?.review_log;
       if (!logId) throw new Error("no review log in the grants table yet: it is made by the next fleet apply");
@@ -167,7 +149,6 @@ export function coachReads(d: { kernel: KernelClient; kv: Pick<Kv, "get">; apps:
       return { off: false, due, waiting, review_log: logId };
     },
 
-    /** coach_evidence: the packet for one agent (by key), read from the control plane, the kernel's ledger and the apps platform. */
     async evidence(callerId: string, agentKey: string, now = Date.now()) {
       const agents = await agentsOf();
       const a = agents.find((x) => x.status !== "terminated" && keyOf(x) === agentKey.trim());
@@ -198,7 +179,6 @@ export function coachReads(d: { kernel: KernelClient; kv: Pick<Kv, "get">; apps:
         const steps = (v.progress?.steps ?? []) as { at: string; text: string }[];
         traces.push({ run: j.id, failures: j.state === "done" ? [] : [{ at: j.ended_at!, name: j.state, error: String(v.final ?? v.progress?.said ?? "") }], messages: [v.progress?.said, v.final].filter((m): m is string => typeof m === "string" && m !== ""), usd: null, notes: [`${steps.length} steps`, ...(v.timed_out ? ["timed out"] : [])] });
       }
-      // Wake loops: tasks this agent ran on 3+ times in the jobs read, and how many of its comments there repeat an earlier one.
       const perTask = new Map<string, number>();
       for (const j of jobs) perTask.set(j.task, (perTask.get(j.task) ?? 0) + 1);
       const wakes: NonNullable<EvidenceParts["wakes"]> = [];
@@ -210,14 +190,9 @@ export function coachReads(d: { kernel: KernelClient; kv: Pick<Kv, "get">; apps:
         const tz = ownerZone(), from = new Date(dayStart(addDays(ownerDay(now, tz), -13), tz)).toISOString();
         const closed: Closed[] = [];
         for (const c of await companies()) closed.push(...((await d.kernel.read(`/api/companies/${c.id}/issues?status=done,cancelled&assigneeAgentId=${a.id}&limit=500&excludeRoutineExecutions=true&updatedSince=${encodeURIComponent(from)}`)) as Issue[]).filter((i) => i.assigneeAgentId === a.id));
-        // The ledger is read again here, after the closed set: a task that closed while the packet was being collected is
-        // then judged against a read no older than its own close, never against the runs read above. It is read from before
-        // the oldest closed task was filed, uncut, so a task with no job row is one the agent never ran rather than one whose
-        // row fell past a limit. A ledger that cannot be read fails this card rather than being taken as "the agent ran
-        // nothing": an empty list would report every done task as one no agent worked on.
+        // The ledger is read again here, after the closed set, uncut and from before the oldest closed task was filed: a task with no job row is one the agent never ran, not one past a limit. A ledger that can't be read fails this card rather than reading as "the agent ran nothing", which would report every done task as unworked.
         const filed = closed.flatMap((i) => (i.createdAt ? [Date.parse(i.createdAt)] : [])).filter((n) => !Number.isNaN(n));
-        // An hour of margin: the read is filterable by a job's own start time, which is never earlier than its task's filing. A
-        // closed task whose filing time is not in the answer takes the wider bound, so no task it classifies is left unread.
+        // An hour of margin: the read filters by a job's own start time, never earlier than its task's filing; a closed task with no filing time takes the wider bound.
         const bound = filed.length === closed.length ? Math.min(...filed) - 3_600_000 : now - 30 * DAY;
         const ledgerSince = new Date(Math.min(bound, Date.parse(from))).toISOString();
         const ledger = (await d.kernel.call("GET", `/v1/work?agent=${encodeURIComponent(a.id)}&since=${encodeURIComponent(ledgerSince)}&brief=1`)).jobs as { state: string; started_at: string | null; task: string; started?: boolean }[] | undefined;
@@ -266,7 +241,6 @@ export function coachReads(d: { kernel: KernelClient; kv: Pick<Kv, "get">; apps:
   };
 }
 
-/** The packet's bounds: each list and text is cut here and the cut is named in coverage.truncated. */
 export const LIMITS = { runs: 10, traces: 4, failures: 6, timeline: 12, wakes: 5, corrections: 5, flags: 10, fixes: 10, done: 10, apps: 10, text: 300 };
 
 export interface EvidenceParts {
@@ -285,7 +259,6 @@ export interface EvidenceParts {
   unavailable: string[];
 }
 
-/** One bounded packet: every list cut to its limit, long text clipped, and what was cut or missing said in `coverage`. */
 export function packEvidence(p: EvidenceParts) {
   const truncated: string[] = [];
   const cut = <T>(name: keyof typeof LIMITS, xs: T[] | undefined): T[] | undefined => {

@@ -1,9 +1,5 @@
-// A patch inside its record (spec §6, §11): revalidate into an exact `name=version` list, prove it with a simulation, then install
-// it non-interactively with the services and the boot ID read around it. Every rule §11 lists is here, in its order, and every
-// argument list is a constant of this module (apt.ts): nothing a request wrote reaches a host.
-//
-// The rules the caller must be able to see are pure functions (the ones the fixtures test); `runPatch` is the one that opens a
-// connection and does the work. Nothing here ever returns, logs or records key material.
+// A patch inside its record (spec §6, §11): revalidate into an exact `name=version` list, prove it with a simulation, then install it non-interactively with services and boot ID read around it.
+// Every §11 rule is here in order; every argument list is a constant of this module (apt.ts), so nothing a request wrote reaches a host. The rules are pure functions (fixture-tested); `runPatch` opens the connection.
 import {
   classify, detect, parseAptConfig, parseHolds, parseOsRelease, parsePolicy, parseSecurityStatus, parseSimulatedUpgrade, parseUnits, unattendedUpgrades,
   type Family, type Readout,
@@ -16,7 +12,6 @@ import { parseDf, READ, stateOfError } from "./status.ts";
 import { TIMEOUTS, type Connection } from "./ssh.ts";
 import type { Machine } from "./config.ts";
 
-/** What a patch record says, and what `execute` re-derives (§6): the machine, the mode, the policy and the pinned set. */
 export interface PatchArgs {
   machine: string;
   mode: "security" | "full";
@@ -26,10 +21,7 @@ export interface PatchArgs {
   hash: string;
 }
 
-/**
- * What a run when the host's state no longer matches the record: the record's hash is compared with the host's as it is now, and a
- * mismatch never runs the old list (§11.1). The kernel re-files a new record from the fresh list.
- */
+/** When the host no longer matches the record, its hash is compared with the host's now and a mismatch never runs the old list (§11.1); the kernel re-files a new record from the fresh list. */
 export class StalePatch extends Error {
   readonly code = "stale_patch";
   readonly machine: string;
@@ -46,7 +38,6 @@ export class StalePatch extends Error {
   }
 }
 
-/** A refusal a run decides before touching a host, or the reason it stops: worded for the record's outcome and the page. */
 export class PatchRefused extends Error {
   readonly code: string;
   constructor(code: string, message: string) {
@@ -56,25 +47,19 @@ export class PatchRefused extends Error {
   }
 }
 
-/** The services a run saw before and after, and which of them are not back: §11.7 (never restarted) and §11.8 (start moved). */
 export interface ServiceChange {
   stopped: string[];
   restarted: string[];
 }
 
-/** `systemctl show -p ActiveEnterTimestamp --value <unit>`: when the unit last started, as the host spelled it (or empty). */
 export const START_TIME = (unit: string) => ["systemctl", "show", "-p", "ActiveEnterTimestamp", "--value", unit];
 
-/** A unit's start time as a comparable number (seconds), or null when systemd has none (`n/a`, empty). */
 export function startSeconds(text: string): number | null {
   const t = Date.parse(text.trim());
   return Number.isFinite(t) ? Math.floor(t / 1000) : null;
 }
 
-/**
- * §11.7-8, from the running units and their start times before and after: a unit that ran and does not now is `stopped` (flagged,
- * never restarted); one that still runs but whose start moved was restarted by a maintainer script, and is named.
- */
+/** §11.7-8: a unit that ran and does not now is `stopped` (flagged, never restarted); one still running whose start moved was restarted by a maintainer script, and is named. */
 export function serviceChange(before: { units: string[]; starts: Map<string, number | null> }, after: { units: string[]; starts: Map<string, number | null> }): ServiceChange {
   const now = new Set(after.units);
   const stopped = before.units.filter((u) => !now.has(u)).sort();
@@ -85,7 +70,6 @@ export function serviceChange(before: { units: string[]; starts: Map<string, num
   return { stopped, restarted };
 }
 
-/** What one patch run did, as the record's outcome carries it (§6): the changed packages and services before/after. */
 export interface PatchOutcome {
   ok: boolean;
   machine: string;
@@ -105,45 +89,31 @@ export interface PatchOutcome {
   disk: { root_free_gb: number | null; boot_free_gb: number | null };
   needed_gb: number;
   detail?: string;
-  /** What the run refused to do and why (a release jump, a broken dpkg state, a plan the simulation did not match). */
   refused?: string;
 }
 
-/** The exact list from a readout (§5's answer names the upgradable set and which are security), as `name=version`. */
 export function planFrom(readout: Readout, mode: "security" | "full"): Planned[] {
   return exactList(readout.upgradable, readout.security, mode);
 }
 
-/** A record's hash over the words the record names: what `execute` recomputes and compares. */
 export const hashOf = (list: Planned[]) => listHash(list.map(word));
 
-/**
- * §11.4: a broken dpkg state is not patched over. `dpkg --audit` names packages left half-configured; an empty answer is a clean
- * state. A non-empty one stops the run and reports it for the owner to decide: this run never repairs the state on its own, and
- * builds no argument list that would. The audit is read-only and runs as the SSH user, so a host whose sudo policy covers only
- * APT is not refused for a privilege the audit never needed.
- */
+/** §11.4: a broken dpkg state is not patched over. `dpkg --audit` names half-configured packages; non-empty stops the run for the owner to decide (this run never repairs). It runs as the SSH user: a host whose sudo covers only APT is not refused for a privilege the audit never needed. */
 export const DPKG_AUDIT = ["dpkg", "--audit"];
 
-/** The policy table's installed versions, for §11.6's release guard. */
 export function installedFrom(policy: Map<string, { installed?: string; candidate?: string; suites: string[] }>): Map<string, string | undefined> {
   return new Map([...policy].map(([name, p]) => [name, p.installed]));
 }
 
-/**
- * The revalidation (§11.1) as one read: `apt-get update`, then the upgradable set again, with versions, and the security subset.
- * Pure over its inputs so the fixture tests assert the recomputed list and its hash.
- */
+/** The revalidation (§11.1) as one read: `apt-get update`, then the upgradable set again with versions and the security subset. Pure over its inputs so fixtures assert the list and its hash. */
 export function revalidate(i: { os: string; policy: string; simulated: string; holds?: string; units?: string; bootId?: string; rebootRequired?: boolean; freeRootGb?: number | null; freeBootGb?: number | null; unattendedUpgrades?: boolean; securityStatus?: string }, mode: "security" | "full"): { family: Family } | { unsupported: string } | { readout: Readout; list: Planned[]; hash: string } {
   const d = detect(parseOsRelease(i.os));
   if ("unsupported" in d) return d;
   const holds = parseHolds(i.holds ?? "");
   const sim = i.simulated ?? "";
-  // The plan's set is what the simulation says apt would upgrade, read again against the policy table so the version is the
-  // candidate apt would install. The space is a separate read: the simulation prints no `Need to get` line on a real host.
+  // The set is what the simulation says apt would upgrade, read against the policy table for the candidate version. The space is a separate read: the simulation prints no `Need to get` line.
   const planned = new Map(parseSimulatedUpgrade(sim).map((p) => [p.name, p.version]));
-  // `ubuntu-security-status` names ESM-apps packages whose candidate is not on a `-security` suite; the read path counts them, so the
-  // revalidation must too, or a security plan would omit a package the page showed as a security update (§5, §11.1).
+  // `ubuntu-security-status` names ESM-apps packages not on a `-security` suite; the read path counts them, so revalidation must too or a security plan would omit a package the page showed (§5, §11.1).
   const esm = i.securityStatus ? (parseSecurityStatus(i.securityStatus)?.esm_apps ?? []) : [];
   const { upgradable, security } = classify(parsePolicy(i.policy), holds, esm, planned);
   const list = exactList(upgradable, security, mode);
@@ -154,35 +124,25 @@ export function revalidate(i: { os: string; policy: string; simulated: string; h
   };
 }
 
-/**
- * Every §11 gate a patch passes, in order, as one verdict the executor and its tests both read: the record's hash, the simulated
- * plan, the release guard, the disk, the broken state. `list` is the freshly recomputed set, so a caller records or reports it.
- */
+/** Every §11 gate in order as one verdict (hash, simulated plan, release guard, disk, broken state); `list` is the recomputed set. */
 export function verifyPatch(rec: PatchArgs, fresh: { list: Planned[]; hash: string; downloaded_bytes: number | null; disk: { root_free_gb: number | null; boot_free_gb: number | null }; simulation: string; installed: Map<string, string | undefined>; audit: { code: number; stdout: string; stderr?: string }; holds: string[]; unattended_upgrades: boolean | null; reboot_needed: boolean }): { ok: true } | { ok: false; code: string; reason: string } | { stale: true } {
-  // §11.1: what gets installed is what this last read showed. A different set is not the approved one.
+  // §11.1: what gets installed is what this last read showed; a different set is not the approved one.
   if (fresh.hash !== rec.hash) return { stale: true };
   if (fresh.list.length !== rec.packages.length || fresh.list.some((p, i) => word(p) !== rec.packages[i])) return { stale: true };
-  // §11.4: the audit must have completed before its silence can mean a clean package database. A failed read exits non-zero with
-  // nothing on stdout; reading that as clean would patch over an interrupted state.
+  // §11.4: the audit must have completed before its silence means clean: a failed read exits non-zero with empty stdout, and reading that as clean would patch over an interrupted state.
   if (fresh.audit.code !== 0) return { ok: false, code: "dpkg_audit_failed", reason: `dpkg --audit did not complete (exit ${fresh.audit.code}${fresh.audit.stderr?.trim() ? `: ${fresh.audit.stderr.trim().split("\n").slice(0, 3).join("; ")}` : ""}), so the package database's state is unknown: nothing was installed. Fix the host's dpkg state, then run again.` };
-  // The simulation must show no package outside the list installed, removed or downgraded (§11.1).
   const outside = simulationProblems(parseSimulation(fresh.simulation), rec.packages);
   if (outside.length) return { ok: false, code: "plan_mismatch", reason: `the plan is not what the record said: ${outside.slice(0, 5).join("; ")}${outside.length > 5 ? ` (and ${outside.length - 5} more)` : ""}. Nothing was installed.` };
-  // §11.3: disk first, both places — measured on the estimate for *this exact list*, never the wider inventory. A host whose
-  // simulation printed no estimate is refused rather than judged against the 1 GB floor, because the space this run needs is then
-  // unknown, and guessing low is what a full `/boot` turns into a machine that does not come back.
+  // §11.3: disk first, both places, on the estimate for *this exact list*. A host whose simulation printed no estimate is refused rather than judged against the 1 GB floor: guessing low is how a full `/boot` becomes a machine that does not come back.
   if (fresh.downloaded_bytes == null) return { ok: false, code: "disk_unknown", reason: "apt printed no download estimate for this exact list, so the space the run needs is unknown: nothing was installed rather than guess it" };
   const disk = diskVerdict(fresh.disk, fresh.downloaded_bytes);
   if (!disk.ok) return { ok: false, code: "low_disk", reason: disk.reason };
-  // §11.4: a broken state is not patched over. `dpkg --audit` prints nothing on a clean host.
   if (fresh.audit.stdout.trim()) return { ok: false, code: "dpkg_broken", reason: `dpkg reports an interrupted run (${fresh.audit.stdout.trim().split("\n").slice(0, 8).join("; ")}), which this run would patch over. Nothing was installed, and the run does not repair it: finish or roll back that state on the host, then run again.` };
-  // §11.6: never a release upgrade.
   const jump = releaseJumps(fresh.list, fresh.installed);
   if (jump.length) return { ok: false, code: "release_jump", reason: `this would move the release, not patch it: ${jump.join(", ")}. Nothing was installed; a release upgrade is not this module's to do.` };
   return { ok: true };
 }
 
-/** A readout's text, for a report: the numbers a person checks, never a shell's page of output. */
 export function describe(o: { installed: Planned[]; held: string[]; stopped: string[]; restarted: string[]; unattended_upgrades: boolean | null; disk: { root_free_gb: number | null; boot_free_gb: number | null } }): string {
   const parts = [`${o.installed.length} package${o.installed.length === 1 ? "" : "s"} installed`];
   if (o.stopped.length) parts.push(`STOPPED and not restarted: ${o.stopped.join(", ")}`);
@@ -192,7 +152,6 @@ export function describe(o: { installed: Planned[]; held: string[]; stopped: str
   return parts.join("; ");
 }
 
-/** Runs one approved patch on one machine, and closes the connection whatever happens (§4: one connection per run). */
 export async function runPatch(c: Connection, machine: Machine, rec: PatchArgs): Promise<PatchOutcome> {
   const base: PatchOutcome = {
     ok: false, machine: machine.name, mode: rec.mode, fingerprint: rec.fingerprint, hash: rec.hash, installed: [], held: [], before: [], after: [], stopped: [], restarted: [],
@@ -227,24 +186,17 @@ export async function runPatch(c: Connection, machine: Machine, rec: PatchArgs):
       securityStatus: secStatus.code === 0 ? secStatus.stdout : undefined,
     }, rec.mode);
     if ("unsupported" in fresh) return { ...base, detail: fresh.unsupported, refused: "unsupported" };
-    // §11.1: what gets installed is what this last read showed. The hash is compared before anything runs, so a set that moved since
-    // the record was filed stops here — and a new record is filed for what this read showed, never the approved one.
+    // §11.1: the hash is compared before anything runs; a set that moved since filing stops here and a new record is filed for what this read showed, never the approved one.
     if (fresh.hash !== rec.hash || fresh.list.length !== rec.packages.length || fresh.list.some((p, i) => word(p) !== rec.packages[i])) {
       throw new StalePatch(machine.name, rec.hash, fresh.hash, fresh.list.map(word));
     }
-    // Nothing to do: the set is empty (a revalidation that found every package already current). A record is still reported.
     if (!fresh.list.length) return { ...base, ok: true, detail: "nothing to install: the last read found no upgrade left for this mode", held: fresh.readout.holds };
-    // The same call, simulated, with the identical list (§11.1). It runs the whole list the record names, so its own summary is what
-    // proves the plan is exactly the change — the inventory simulation above is every upgradable package, which is a wider set than a
-    // security-only record, and reading it here would refuse every security patch for the packages it correctly left out.
+    // The simulation runs the record's exact list (§11.1): its own summary proves the plan is exactly the change. The inventory simulation covers every upgradable package, a wider set than a security-only record, and would refuse every security patch.
     const exact = await c.exec(installCommand(rec.packages, true), TIMEOUTS.lock);
-    // The space this run needs, from the same words with `--print-uris` instead of `-s` (§11.3): a simulation prints no `Need to get`
-    // line, so reading the estimate off it refused every patch as `disk_unknown`. It takes no lock and is not waited out: it only
-    // reads (the one call with the plain SSH read bound, 120 s), so it can never queue behind the very install this run is proving.
+    // The space comes from the same words with `--print-uris` (§11.3): a simulation prints no `Need to get` line (reading it refused every patch as `disk_unknown`). It takes no lock and isn't waited out (plain 120 s read bound), so it never queues behind the install it is proving.
     const estimate = await c.exec(estimateCommand(rec.packages));
     const downloaded = downloadEstimate(estimate.stdout);
     const verdict = verifyPatch(rec, {
-      // One estimate for the verdict and the reported need: the exact list's own `Need to get`, from `--print-uris`.
       list: fresh.list, hash: fresh.hash, downloaded_bytes: downloaded, disk: fresh.readout.disk, simulation: exact.stdout,
       installed: installedFrom(parsePolicy(policy.stdout)), audit, holds: fresh.readout.holds,
       unattended_upgrades: fresh.readout.unattended_upgrades, reboot_needed: fresh.readout.reboot_needed,
@@ -252,19 +204,12 @@ export async function runPatch(c: Connection, machine: Machine, rec: PatchArgs):
     Object.assign(base, { held: fresh.readout.holds, before: fresh.readout.services, boot_id_before: bootBefore, unattended_upgrades: fresh.readout.unattended_upgrades, disk: fresh.readout.disk, needed_gb: diskNeeded(downloaded ?? 0) });
     if ("stale" in verdict) throw new StalePatch(machine.name, rec.hash, fresh.hash, fresh.list.map(word));
     if (!verdict.ok) return { ...base, detail: verdict.reason, refused: verdict.code };
-    // §11.10: when unattended-upgrades is the one that patches this host, the module stays out of its way. Refreshing and reading
-    // does no harm, but installing would race it, so the run stops here and the report says why: the records already showed the
-    // module does not disable it, and this is the other half of "coexist".
-    // It is a clean outcome, not a failure: this is what §11.10 asks for, and waking the agent every hour to say the host looks
-    // after itself would be noise.
+    // §11.10: when unattended-upgrades patches this host, the module stays out of its way: refreshing and reading is harmless but installing would race it. A clean outcome, not a failure: waking the agent hourly to say the host looks after itself would be noise.
     if (fresh.readout.unattended_upgrades) return { ...base, ok: true, unattended_upgrades: true, held: fresh.readout.holds, detail: `unattended-upgrades is on for this host, and it was left to do the work: this run installed nothing, so the two never race. Turn it off on the host if this module should patch it instead.` };
-    // §11.7-8: the units that must not quietly stop are read with their start times *before* the install, so a maintainer script's
-    // restart shows as a moved start afterwards. Reading both sides after the install would report "no change" for every restart.
+    // §11.7-8: units are read with start times *before* the install, so a maintainer script's restart shows as a moved start; reading both sides afterwards would report no change.
     const beforeUnits = fresh.readout.services;
     const beforeStarts = await startTimes(c, beforeUnits);
-    // §11.2 and §11.9: non-interactive, bounded, the lock waited out. The install's own timeout is the transport's 1500 s bound.
     await c.exec(installCommand(rec.packages), TIMEOUTS.install);
-    // §11.7-8, and §11.11's boot ID.
     const unitsAfter = await c.exec([...READ.units]);
     const bootAfter = (await c.exec([...READ.bootId])).stdout.trim();
     const rebootAfter = await c.probe(["test", "-f", "/var/run/reboot-required"]);

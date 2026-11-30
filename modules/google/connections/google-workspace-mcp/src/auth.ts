@@ -1,13 +1,6 @@
-// Host-side, one-time OAuth consent for the Google sidecar.
-//
+// One-time host-side OAuth consent for the Google sidecar (installed-app loopback flow with PKCE; self-contained so it runs with Node's type stripping).
 //   node src/auth.ts <client_secret.json> <credentials file> [--email you@example.com] [--primary]
-//
-// Adds (or refreshes) one Google account in the multi-account credentials file. --email
-// pre-selects the account in Google's chooser; --primary makes it the account used for
-// Calendar and meeting documents (the first account is primary by default).
-//
-// Uses the installed-app loopback flow with PKCE.
-// Self-contained (no local imports) so it runs with Node's type stripping.
+// Adds or refreshes one account in the multi-account credentials file; --email pre-selects it in Google's chooser, --primary makes it the account for Calendar and meeting documents (the first is primary by default).
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -51,7 +44,6 @@ async function emailFor(accessToken: string): Promise<string> {
   return j.emailAddress;
 }
 
-/** The credentials file as it is, or empty when there is none yet. */
 function existingCreds(): CredsFile {
   try {
     return JSON.parse(readFileSync(outFile as string, "utf8")) as CredsFile;

@@ -2,7 +2,7 @@
 // reaches only these; hidden agents work through their teammate. Read from the compiled config and the grants table (key by
 // Paperclip id), never Paperclip metadata, which agents can edit.
 import { z } from "zod";
-import { faceKitProblem, type FaceKit } from "./face-kit.js";
+import { faceKitProblem, type FaceKit } from "@aidenhq/sdk/face-kit";
 import { setRoutinePaused } from "./fleet.js";
 import { grantsTable } from "./grants.js";
 import { AccountError, type AccountSession } from "./kernel-auth.js";

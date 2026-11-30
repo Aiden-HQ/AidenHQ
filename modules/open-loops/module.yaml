@@ -1,7 +1,7 @@
 name: open-loops
 description: "Tracks what others owe you (the waiting-on tasks Intake files) and drafts the chasers."
 requires:
-  - intake # files the waiting-on tasks it chases
+  - intake
   - slack
   - google
 agents:
@@ -26,7 +26,6 @@ agents:
     reasoning_effort: high
     timeout_sec: 1800
     connections:
-      # Public web pages (web_view) and the apps' live pages (app_view): reads, like every agent.
       # The shared warehouse's sources (Slack, GitHub, Jira): new rows since its cursor, and ad-hoc reads.
       apps: [ web_view, app_view, warehouse_query, source_new, source_ack ]
       slack: write

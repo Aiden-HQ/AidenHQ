@@ -1,12 +1,9 @@
-// The summon contract for an agent's email address (kernel/src/summon.ts; module.yaml `summon:`): POST /summon/context, /prepare,
-// /reply and /react, with the connection's key.
-//   context  the thread, oldest first, as the mail feed's events saw it (ids are the event ids);
-//   prepare  resolves and FREEZES the reply: the anchor message, the account, the send-as-verified From address and the exact
-//            reply-all recipients, from the anchor alone. The kernel stores the payload in the reviewed record;
-//   reply    sends exactly that payload (never recipients from the call), From the frozen address, once per `key`;
+// The summon contract for an agent's email address (kernel/src/summon.ts; module.yaml `summon:`): POST /summon/context, /prepare, /reply and /react, with the connection's key.
+//   context  the thread, oldest first, as the mail feed saw it (ids are event ids);
+//   prepare  resolves and FREEZES the reply from the anchor alone: anchor message, account, send-as-verified From and exact reply-all recipients, stored by the kernel in the reviewed record;
+//   reply    sends exactly that payload (never recipients from the call), once per `key`; a reply without a payload is refused;
 //   react    no-op.
-// A Cc added to the thread while a reply is in review never widens its audience: nothing is read again at send time except the
-// send-as check. A reply without a payload is refused.
+// A Cc added while a reply is in review never widens its audience: only the send-as check is read again at send time.
 import { z } from "zod";
 import { type Address, eventId, fromOwner, type Identities, isEmail, mailboxesIn, newWords, parseEntry, parseEventId, parseResource, personOf, type SendLedger, type Mailboxes } from "./reach.js";
 import { fromHeader, type GmailMessage, header, messageText, type FrozenMail } from "./workspace.js";
@@ -25,7 +22,6 @@ const Frozen = z.object({
 export type Frozen = z.infer<typeof Frozen>;
 
 export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => Address[]; identities: Identities; ledger: SendLedger; link: (thread: string, account: string) => string }) {
-  /** The configured address a conversation is about (entry and resource must agree), and the connected account's mailbox. */
   const bind = (b: Json, entryRequired: boolean): { account: string; address: string; ws: NonNullable<ReturnType<Mailboxes["workspace"]>> } => {
     const resource = str(b.resource), entry = str(b.entry);
     const r = resource ? parseResource(resource) : undefined, e = entry ? parseEntry(entry) : undefined;
@@ -88,7 +84,6 @@ export function summon(o: { mail: () => Mailboxes | undefined; addresses: () => 
     const subject = /^re:/i.test(subject0) ? subject0 : `Re: ${subject0 || "(no subject)"}`;
     const msgId = header(m, "Message-ID") ?? "";
     const { to, cc } = recipients(m, new Set([address, account.toLowerCase(), from.toLowerCase()]));
-    // The owner's own mail to the agent alone (nobody else on it): the agent answers the owner.
     if (!to.length && as === "agent" && fromOwner(m)) to.push(account.toLowerCase());
     if (!to.length) throw new SummonError(422, "nobody to reply to");
     if (to.length + cc.length > MAX_RECIPIENTS) throw new SummonError(422, `more than ${MAX_RECIPIENTS} recipients`);

@@ -26,15 +26,11 @@ const dir = resolve(process.argv[2] ?? "");
 const only = process.argv[3] ?? "";
 const conf = JSON.parse(readFileSync(join(dir, "eval.json"), "utf8"));
 if (!conf.writes?.length) throw new Error("eval.json: writes lists the write tools the agents hold");
-// It calls OpenRouter itself (its own key), so a role is OpenRouter's pick.
 const model = conf.model ?? PICKS.default.model;
 const cases = readdirSync(join(dir, "cases")).filter((f) => f.endsWith(".json") && f.includes(only)).sort().map((f) => ({ file: f, ...JSON.parse(readFileSync(join(dir, "cases", f), "utf8")) }));
 
-/** One side of a routine's comparison (eval.json): a handbook, read from a git ref or the working tree. */
 interface Side { ref?: string; handbook: string; extra?: string; skills?: string[] }
-/** A write call the model planned (the SCHEMA's fields; a model may leave any "" ). */
 interface Call { tool: string; marker: string; label: string; status: string; priority: string; title: string; text: string }
-/** One expectation or prohibition of a case: field substrings the call must match, with an optional count. */
 interface Match { count?: number; min?: number; title_re?: string; [field: string]: unknown }
 interface Case { file: string; input: string; routine: string; security?: boolean; expect?: Match[]; forbid?: Match[] }
 
@@ -56,8 +52,7 @@ const SCHEMA = {
     } } },
   },
 };
-// The write tools the agents under test hold (eval.json `writes`): every one of them can show up in a plan, so a security
-// case that forbids one is a real test.
+// eval.json `writes`: every one can show up in a plan, so a security case that forbids one is a real test.
 const FRAME = `You are replaying one run. The user message is your run's task and everything your read tools returned during it.
 Do not call read tools again. Reply with every write call you would make, in order, as JSON: calls are any of ${conf.writes.join(", ")}.
 For each call give
@@ -76,11 +71,10 @@ function check(c: Case, calls: Call[]) {
   return why;
 }
 
-// Straight to OpenRouter's own /api/v1/responses: ZDR only, a transient failure tried again, a plan limit never.
+// OpenRouter's own /api/v1/responses: ZDR only, a transient failure tried again, a plan limit never.
 const ask = judgeAsk(key, { url: "https://openrouter.ai/api/v1", schema: SCHEMA, fetchFn: zdrFetch, retry: true });
 let costUsd = 0;
-// A model's single answer varies run to run: each side answers `samples` times (eval.json, default 3). A case passes when
-// most answers pass it, a security case only when every answer does; `calls` and `why` are those of the first failing answer.
+// `calls` and `why` are those of the first failing answer.
 const samples = conf.samples ?? 3;
 async function once(side: Side, c: Case) {
   // A reply that isn't valid JSON is retried (twice): it says nothing about the handbook.

@@ -1,17 +1,14 @@
 name: platform
 description: "The product's own gate: the platform check on every push, PR and merge (the owner-approval records change alone), the fork switch-back routine and the improving prompts."
-requires: [ engineering ] # the Engineer holds the kernel.platform-engineer role its fork routine and pin bumps are filed to
+requires: [ engineering ] # the Engineer holds the kernel.platform-engineer role
 license: MIT
-# A check (P5, spec §3.5) at write.filed on the code hosts' pushes, PRs and merges: it raises or denies, never lowers.
-# src/check.ts, which the kernel runs in process on every filing of these kinds (kernel/src/writes.ts); a hard
-# gate (kernel/src/gates.ts): it always enforces.
+# Check at write.filed on the code hosts' pushes, PRs and merges (src/check.ts, run in process by the kernel): a hard gate that raises or denies, never lowers.
 checks:
   - id: product-gate
     at: write.filed
     kinds: [ github.push, github.pr, github.merge, codehost-local.push, codehost-local.pr, codehost-local.merge ]
-# A module's contract kit as a check job (kernel/src/checkjobs.ts, P8): run in a credential-free box on a snapshot of the module's
-# source, `path` the module's folder in it. It runs only where the asking module's code host grant can snapshot the repository;
-# any other source can't be checked, and its modules stay `declared` (scripts/compiler/sources.ts) until it can.
+# Runs in a credential-free box on a snapshot of the module's source (`path` is its folder). Only where the asking module's code host grant can
+# snapshot the repository; other sources stay `declared` (scripts/compiler/sources.ts).
 check_jobs:
   contract:
     dir: checks
@@ -20,9 +17,7 @@ check_jobs:
     title: the module's contract kit
     spec: { path: dir }
     cwd_from: path
-# Carry-your-patch forks (spec §6.9b): once a fork's upstream PR is merged and an official sha contains it, the daily run
-# switches the instance back. Its apply is the AI reviewer's.
-# Compiled only while instance.yaml has a fork (`when`), so an instance without one has no routine and no run.
+# Once a fork's upstream PR is merged and an official sha contains it, the daily run switches the instance back. Its apply is the AI reviewer's.
 routines:
   fork-switchback:
     title: "Platform: fork switch-back"

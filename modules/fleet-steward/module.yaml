@@ -1,12 +1,6 @@
 name: fleet-steward
 description: "Fleet Steward, the fleet's operator: answers agents' questions from the owner's decisions, settles stuck work, owns each incident until it is resolved live (pause, stop, restart, roll back, the repair seen to production), routes every fix to its source, reviews other agents' outcomes, and keeps the notes, the people directory and agents' memory tidy."
-# One agent for fleet upkeep (roster merge 5.3: Fleet Ops, the Agent Coach and the Knowledge Librarian), one skill per
-# routine. It reads every agent's evidence, so it holds no public write: product bugs go to the Maintainer, which files
-# them upstream (owner, 2026-11-18: no single agent both reads every agent's private data and writes public GitHub issues).
-# Internal task actions are a different matter: it settles stuck work itself with the delegator's and the chief of staff's
-# authority (role kernel.fleet-settle, owner 2026-11-22: "its only job is to keep the system running without issues and blockers"), and
-# it owns every fleet operation (owner 2026-11-23): agents' questions the kernel routes to fleet-settle (escalate.ts) and its
-# typed operations (fleet_operate, kernel.fleet_op).
+# One agent for fleet upkeep (Fleet Ops, Agent Coach, Knowledge Librarian), one skill per routine. It reads every agent's evidence, so it holds no public write: product bugs go to the Maintainer, which files them upstream (owner, 2026-11-18). It settles stuck internal tasks itself with the delegator's and the chief of staff's authority (role kernel.fleet-settle, owner 2026-11-22) and owns every fleet operation (owner 2026-11-23): agents' questions the kernel routes to fleet-settle (escalate.ts) and its typed operations (fleet_operate, kernel.fleet_op).
 replaces: [ fleet-ops, coach, librarian ] # the updater lists this module for an instance that ran any of them (kernel/src/updates.ts)
 roles:
   # kernel.cp-read, kernel.work-read: the control plane's tasks and agents and the kernel's jobs, records and cost, read for the detector and
@@ -152,10 +146,7 @@ routines:
     concurrency: coalesce_if_active
     schedules:
       - { schedule: "0 7 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
-# The service (service/src): the detector on a timer, Alertmanager's webhook (POST /alerts) and Prometheus's scrape (/metrics), which
-# take the monitoring module's own token (checked with the kernel) on the network only they share with it, and the MCP connection the kernel's proxy calls (the Steward's detector, Coach and generation
-# tools). It reads the fleet through the kernel with its own module token and apps-mcp with the same token (apps.read), and files a
-# check task for the Steward (kernel.tasks). The connection's answers are fenced by the proxy; an alert's text carries its own fence.
+# The service (service/src): the detector on a timer, Alertmanager's webhook (POST /alerts) and Prometheus's scrape (/metrics) on the network shared only with the monitoring module (its token, checked with the kernel), and the MCP connection the kernel's proxy calls. It reads the fleet through the kernel and apps-mcp (apps.read) with its module token and files a check task for the Steward (kernel.tasks). Proxy answers are fenced; an alert's text carries its own fence.
 connections:
   fleet_steward:
     setup: "Built in: nothing to connect."
@@ -185,7 +176,7 @@ services:
       tmp: 16m
       port: 8097
       egress: true # the kernel's listener is a host address
-      links: [ apps-mcp ] # apps-mcp's reads (role apps.read), until 4c moves it into apps-platform
+      links: [ apps-mcp ]
       data: [ "steward:/data" ]
       env:
         FLEET_STEWARD_STATE_FILE: /data/state.json
@@ -199,4 +190,4 @@ services:
 generated_secrets:
   - fleet_steward_token
   - fleet_steward_service_key
-data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)
+data_version: 0

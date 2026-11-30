@@ -1,15 +1,12 @@
 import { agentPaused } from "@aidenhq/sdk/agent-paused";
-// Telegram quick commands, answered straight from Paperclip and the kernel's task state (no model, no wake): /waiting, /status, /brief, /help.
-// Anything else is an ordinary message for Aiden.
+// Quick commands answered from Paperclip and the kernel's task state (no model, no wake): /waiting, /status, /brief, /help.
 export type Api = (method: string, path: string) => Promise<any>;
-/** The kernel's task state read (GET /v1/tasks/state?open=1): every open task's one state, with the fleet's counts. */
 export type OpenState = () => Promise<{ tasks: { identifier: string | null; kind: string; since: string; attention: { who: string }[] }[]; counts: { needs_you: number; failed: number; unexplained_idle: number } }>;
 export interface QuickReply {
   text: string;
   actions?: string[];
   /** Task identifiers whose pending card the owner may approve from a button (made by main.ts from the kernel's cards). */
   applyTo?: string[];
-  /** Ready-made buttons (set by main.ts). */
   markup?: unknown;
 }
 
@@ -29,7 +26,6 @@ export async function quickCommand(text: string, api: Api, company: string, open
   const issues = (q: Record<string, string>) => api("GET", `/api/companies/${company}/issues?${new URLSearchParams({ limit: "200", excludeRoutineExecutions: "true", ...q })}`);
   switch (cmd) {
     case "waiting": {
-      // Waiting on the owner = the kernel's state has attention for the owner, oldest first.
       const { tasks } = await openState();
       const list = tasks.filter((t) => t.identifier && t.attention.some((a) => a.who === "owner")).sort((a, b) => a.since.localeCompare(b.since));
       if (!list.length) return { text: "**Nothing is waiting on you.**" };

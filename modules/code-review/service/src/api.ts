@@ -1,5 +1,5 @@
 // The code-review service's HTTP API: only what another module asks of it, each with its own token (the kernel says whose);
-// the Reviews page and the Reviewer Manager's tools are the MCP connection (mcp.ts and config-tool.ts):
+// the Reviews page and the Reviewer Manager's tools are the MCP connection (module-mcp and config-tool.ts):
 //   GET  /v1/verdict?repo=&pr=&head=[&base=&association=]
 //                                        → { verdict: pass|wait, reasons: [{ code, text, unblock? }], requires_review, tier, policy?,
 //                                        reviewed, kind }   the github module's merge queue and ship's approval. tier: { state:

@@ -5,21 +5,17 @@ import type { MultiWorkspace } from "./accounts.js";
 import type { DocsOp, SheetsOp, SlidesOp } from "./docs-writes.js";
 import { RECURRENCE_LINE_CHARS, RECURRENCE_LINES, type Attendee } from "./workspace.js";
 
-/** The write methods a workspace may have (a fixture workspace has none). */
 export type Writer = Partial<Pick<MultiWorkspace, "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailLabel" | "docsWrite" | "sheetsWrite" | "slidesWrite">>;
 type Run<W> = <A extends { account?: string }>(name: string, fn: (ws: W, a: A) => Promise<unknown>) => (a: A) => Promise<CallToolResult>;
 
-/** `ws`'s write method `k`, bound to it; a workspace without it (fixture mode) refuses the tool. */
 function method<W extends Writer, K extends keyof Writer>(ws: W, k: K, tool: string): NonNullable<Writer[K]> {
   const f = ws[k];
   if (!f) throw new Error(`${tool} is not available in fixture mode`);
   return (f as (...a: unknown[]) => unknown).bind(ws) as NonNullable<Writer[K]>;
 }
 
-/** The calendar and Gmail write tools, each answered through `run` (main.ts: auth, the account that served, needs). */
 export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>): void {
-  // Writes act as the owner on one account (`account`, default the primary). Each is a kernel write record (module.yaml tags
-  // them destructive: the AI reviewer decides first, gmail_label excepted) and needs the account's write scope.
+  // Writes act as the owner on one account (`account`, default the primary): kernel write records (module.yaml tags them destructive: the AI reviewer decides first, gmail_label excepted) needing the account's write scope.
   const rw = { readOnlyHint: false, destructiveHint: true, openWorldHint: true } as const;
   const writeAccount = z.string().max(320).optional().describe("Google account (email) to act as; default: primary");
   const emails = z.array(z.string().email().max(320)).max(100);
@@ -56,7 +52,7 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
     "calendar_update_event",
     {
       description:
-        "Change an event: move it (start and end), rename it, change its description, location or recurrence, add or remove attendees. An id from calendar_list_events (one occurrence) changes only that occurrence, so passing a series master's id (recurringEventId, or the id calendar_get_event of the master returned) with recurrence changes the rule for the series. A new time another event holds is refused unless allow_conflict. Pass the `etag` you read the event with and the change is refused if the event changed since. Reviewed before it runs.",
+        "Change an event: move it (start and end), rename it, change its description, location or recurrence, add or remove attendees. A `description` passed replaces the whole existing one (read it first with calendar_get_event to keep it). An id from calendar_list_events (one occurrence) changes only that occurrence, so passing a series master's id (recurringEventId, or the id calendar_get_event of the master returned) with recurrence changes the rule for the series. A new time another event holds is refused unless allow_conflict. Pass the `etag` you read the event with and the change is refused if the event changed since. Reviewed before it runs.",
       inputSchema: { id: z.string().min(1).max(1024), etag: z.string().max(200).optional().describe("The event's etag as calendar_list_events or calendar_get_event returned it"), allow_conflict: allowConflict, title: z.string().min(1).max(500).optional(), start: time.optional(), end: time.optional(), add_attendees: guests.optional(), remove_attendees: emails.optional(), ...eventFields, send_updates: sendUpdates, account: writeAccount },
       annotations: rw,
     },
@@ -102,8 +98,7 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
     { description: "Send an email as you (a new message, or a reply in thread_id). Reviewed before it runs.", inputSchema: mail, annotations: rw },
     run("gmail_send", (ws, a: Mail) => method(ws, "gmailSend", "gmail_send")(message(a), a.account)),
   );
-  // Docs, Sheets and Slides: one tool per product, its `change` a strict union on `op`, so the reviewer reads the operation,
-  // the account, the exact target and the content. Text and cells are literals (Sheets values are stored RAW).
+  // Docs, Sheets and Slides: one tool per product, `change` a strict union on `op`, so the reviewer reads the operation, account, exact target and content. Text and cells are literals (Sheets values stored RAW).
   const doc = z.string().min(5).max(2000);
   const cell = z.union([z.string().max(50_000), z.number(), z.boolean(), z.null()]);
   const grid = z.array(z.array(cell).min(1).max(200)).min(1).max(2000).refine((g) => JSON.stringify(g).length <= 90_000, "over 90,000 characters in all: split it into several writes");

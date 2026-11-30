@@ -1,16 +1,11 @@
 name: channel-telegram
 description: "The owner's Telegram: their chat with Aiden (typed, and voice notes with the voice module), approval cards decided with single-use decision tokens, and a transport for owner-channel's notify. In the default bundle; Telegram itself is optional."
-# A channel (channel@1): the kernel hands it each pending card with a single-use approve and reject token bound to the card's
-# digest and this channel, and posts what the owner writes here as theirs (stamped [telegram]). It can approve every card it
-# is sent. As a transport, the kernel sends it owner-channel's messages one at a
-# time (transport: below), with this module's own token.
+# A channel (channel@1): the kernel hands it each pending card with single-use approve and reject tokens bound to the card's digest and this channel, and posts what the owner writes here as theirs (stamped [telegram]). As a transport it is sent owner-channel's messages one at a time, with this module's own token.
 privileged: [ speaks-as-owner ]
-requires: [ board, owner-channel ] # its setup flow on the board; owner-channel routes it messages and approval cards
+requires: [ board, owner-channel ]
 roles:
-  requests: [ kernel.flow-read ] # /status and /waiting read each task's one state (GET /v1/tasks/state)
-# Set up on the board (#/setup/channel-telegram, and onboarding's reach screen): paste the bot token, then tap a one-time link to
-# pair the chat. Only the board can mint a code (through the kernel, which sends channel_telegram_pair_token); the paired chat is this service's own
-# state (its data dir), so pairing needs no apply.
+  requests: [ kernel.flow-read ]
+# Only the board can mint a pairing code (through the kernel, which sends channel_telegram_pair_token); the paired chat is the service's own state, so pairing needs no apply.
 contributes:
   board.setup_flows:
     - order: 20
@@ -30,7 +25,6 @@ providers:
   channel:
     transport: http://telegram:8089/transport/send
 connections:
-  # No tools (owner messages are owner-channel's notify): the board's Settings reads Telegram's and voice's state from its /healthz.
   telegram:
     setup: "Set up on the board: Settings, Aiden on your phone (#/setup/channel-telegram). Paste the BotFather token, then tap the pairing link in Telegram."
     url: http://telegram:8089/mcp
@@ -51,25 +45,19 @@ services:
         OWNER_NAME: "${settings.owner_name}"
         OWNER_TIMEZONE: "${settings.timezone}"
         OWNER_COMPANY: "${settings.company_name}"
-        # Its own token at the kernel, and the kernel's bearer on /transport/send.
         CHANNEL_TOKEN_FILE: ${secrets.channel_telegram_token}
         TELEGRAM_NOTIFY_BOT_TOKEN_FILE: ${secrets.telegram_notify_bot_token}
-        # The board's bearer for minting a pairing code (POST /pair).
         PAIR_TOKEN_FILE: ${secrets.channel_telegram_pair_token}
-        # Upgrade only: an owner chat id from the host's .env is stored once when no chat is paired yet. Host-controlled
-        # (.env), never instance.yaml: where task links point.
+        # Upgrade only: an owner chat id from the host's .env is stored once when no chat is paired yet (never instance.yaml).
         TELEGRAM_OWNER_CHAT_ID: "${TELEGRAM_OWNER_CHAT_ID:-}"
         TELEGRAM_TASK_URL: "${TELEGRAM_TASK_URL:-}"
-        # The board's https address (its setup flow sends the owner here): in-app `#/route` links in a message resolve
-        # against it, since Telegram cannot open a bare `#/` route.
+        # In-app `#/route` links resolve against this address, since Telegram cannot open a bare `#/` route.
         BOARD_LAN_URL: "${BOARD_LAN_URL:-}"
-        # Voice notes are transcribed on this host (audio never leaves it) by the optional voice module, whose Whisper joins
-        # this module's network under this name; while it is off, a voice note gets "Voice notes are off" and typing works.
+        # Whisper comes from the optional voice module and joins this network under this name; while it is off a voice note gets "Voice notes are off".
         WHISPER_URL: http://whisper:9000
 # Telegram is optional: created empty when missing, so compose starts; an empty token means "not configured".
 optional_secrets:
   - telegram_notify_bot_token
-# Pasted in the board's setup flow (above), which then pairs the chat.
 secrets:
   provided:
     - name: telegram_notify_bot_token
@@ -77,10 +65,8 @@ secrets:
         label: Telegram bot token
         pattern: '^[0-9]{6,12}:[A-Za-z0-9_-]{30,64}$'
         help: "From BotFather in Telegram: send /newbot, then copy the token it replies with."
-# The connection's key (its health only), and this module's own token at the kernel (and the kernel's on its transport):
-# compile creates them.
 generated_secrets:
   - telegram_service_key
   - channel_telegram_token
-  - channel_telegram_pair_token # the kernel's pairing bearer for the board (compile also adds it for the flow's pair_url)
-data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)
+  - channel_telegram_pair_token
+data_version: 0

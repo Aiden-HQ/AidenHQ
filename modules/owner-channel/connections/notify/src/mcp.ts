@@ -45,9 +45,7 @@ export function buildServer(d: Deps, caller?: Caller): McpServer {
       }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    // Delivered rows from the ledger plus the digest lines still waiting (read live from the queue). Texts are agents' and
-    // people's words: fenced as data.
-    // Newest first, ties by the ledger's id (a digest writes many rows in one instant): a row's `cursor` is where the next page starts.
+    // Delivered ledger rows plus the digest lines still waiting (read live from the queue); texts are fenced as data. Newest first, ties by the ledger's id (a digest writes many rows in one instant): a row's `cursor` is where the next page starts.
     async ({ days, limit, before, state }) => {
       const since = Date.now() - (days ?? 3) * 86_400_000;
       const [t, id] = before ? [Date.parse(before.split("#")[0]!), Number(before.split("#")[1] ?? Infinity)] : [Infinity, Infinity];

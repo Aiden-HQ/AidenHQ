@@ -14,7 +14,8 @@ export const PICKS: Picks = {
   chat: { model: "~z-ai/glm-flash-latest", effort: "" },
 };
 
-/** A breakpoint anywhere in a parsed body: a `cache_control` key holding an object (a tool schema's property of that name holds a schema too, but is rarely a caller's). Walked with an explicit stack: a body nested deeply enough to overflow a recursive walk must not throw here, between the spend reservation and its settlement. */
+// Any `cache_control` key holding an object (a tool schema's property of that name holds a schema, but is rarely a caller's). Walked with an
+// explicit stack: a deeply nested body must not throw between the spend reservation and its settlement.
 export const marksCache = (body: unknown): boolean => {
   const pending = [body];
   while (pending.length) {
@@ -30,7 +31,6 @@ export const marksCache = (body: unknown): boolean => {
 };
 
 export function createAdapter(deps: Pick<AdapterDeps, "secret" | "log" | "now" | "env">, o: { upstream?: string; modelsUrl?: string; embeddingModelsUrl?: string; priceRetryMs?: number[] } = {}): Adapter {
-  // The model step checks keys against the same upstream (main.ts AIDENHQ_GATEWAY_UPSTREAM).
   const upstream = o.upstream ?? deps.env("AIDENHQ_GATEWAY_UPSTREAM", UPSTREAM);
   const retry = o.priceRetryMs ? { retryMs: o.priceRetryMs } : {};
   const prices = createPrices({ url: o.modelsUrl ?? `${upstream}/models`, now: deps.now, log: deps.log, ...retry });
@@ -50,10 +50,9 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "log" | "now" |
     suggest: () => PICKS,
     invoke(route, body, { signal, headers }) {
       const b: Record<string, unknown> = { ...body, provider: { ...(body.provider && typeof body.provider === "object" ? body.provider : {}), zdr: true } };
-      // Anthropic caches only at explicit breakpoints (OpenAI and DeepSeek cache by themselves). OpenRouter's top-level cache_control
-      // puts one on the last cacheable block, so the whole stable prefix (system, tools, earlier turns) is cached; it works on all
-      // three routes (a per-block one on a Responses input_text is not carried). A body that already marks its own breakpoints
-      // (Claude Code sends up to Anthropic's 4) is left alone: one more would pass the limit.
+      // Anthropic caches only at explicit breakpoints. OpenRouter's top-level cache_control caches the whole stable prefix on all three routes
+      // (a per-block one on a Responses input_text is not carried). A body that marks its own breakpoints (Claude Code sends up to Anthropic's 4)
+      // is left alone: one more would pass the limit.
       if (route !== "embeddings" && /^~?anthropic\//.test(String(b.model)) && !marksCache(b)) b.cache_control = { type: "ephemeral" };
       return post(route, b, signal, headers);
     },

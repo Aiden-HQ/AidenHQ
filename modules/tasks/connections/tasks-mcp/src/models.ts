@@ -1,11 +1,7 @@
-// Model tools for agents (registered by tools.ts; the runner's `aidenhq advise` reuses advisor_ask for Engineer jobs):
-// `advisor_ask`, a cheap-model agent consulting a stronger model at a decision point, and `fanout_map`, one instruction run
-// over a list of items by tool-less workers on the default role. Both are streamed Responses calls (the SDK's one reader)
-// through the model gateway on its /advisor and /fanout routes, so they are billed to the caller's run and task and refused past its caps: the tasks module
-// sends its own key plus the caller assertion; the runner sends the job's own credential.
-//
-// Limits: 5 advisor calls per run, every one on the advisor role (the active provider's pick; GPT Sol on OpenRouter, the owner's
-// pick after a blind bake-off, 2026-11-13). ADVISOR_MODEL is the one place it is named. Fan-out takes at most 25 items of 8,000 characters, 8 at a time.
+// Model tools (registered by tools.ts; the runner's `aidenhq advise` reuses advisor_ask): `advisor_ask` (a cheap-model agent consults a stronger one) and
+// `fanout_map` (one instruction over a list of items by tool-less workers). Both stream Responses calls through the model gateway's /advisor and /fanout
+// routes, so they bill the caller's run and task and are refused past its caps; the tasks module sends its own key plus the caller assertion, the runner the job's credential.
+// Limits: 5 advisor calls per run, all on the advisor role (ADVISOR_MODEL is the one place it is named); fan-out takes at most 25 items of 8,000 characters, 8 at a time.
 // Granted while the model-tools module is on (advisor_ask: the tasks module's default grant).
 
 import { dataBlock as fence } from "@aidenhq/sdk/fence";
@@ -18,7 +14,6 @@ export const FANOUT_ITEMS = 25;
 const ITEM_MAX = 8000;
 export const QUESTION_MAX = 2000;
 export const CONTEXT_MAX = 24_000;
-// A brief shorter than this (question and context together) can't carry what the advisor needs.
 const BRIEF_MIN = 40;
 const PARALLEL = 8;
 const ADVICE_MAX = 6000;
@@ -31,14 +26,9 @@ const ADVISOR_TIMEOUT = 240_000;
 const FANOUT_BUDGET = 240_000;
 const FANOUT_ITEM_TIMEOUT = 90_000;
 
-/** An error thrown above, with the gateway's status or the refusal flag. */
 type Err = Error & { status?: number; refused?: boolean };
 
 
-/**
- * The tools, for Object.assign(TOOLS, …). `gatewayUrl` is the gateway's base; `headers()` the credential headers for one call
- * (or `key`, a bearer credential); `used()` (or `used`) the run's count, which the caller keeps per run.
- */
 export function modelTools({ gatewayUrl, headers = undefined, key = undefined, fetchFn = fetch, used = { advisor: 0 } }: {
   gatewayUrl: string;
   headers?: (() => Record<string, string>) | undefined;
@@ -100,8 +90,7 @@ export function modelTools({ gatewayUrl, headers = undefined, key = undefined, f
           }, ADVISOR_TIMEOUT);
           return { model: advice.model, advice: advice.content.slice(0, ADVICE_MAX), calls_left: ADVISOR_CALLS - used.advisor };
         } catch (e) {
-          // A refusal (before the call, or an error status from the gateway) gives its slot back; a timeout or an empty
-          // answer may have been billed, so it keeps it.
+          // A refusal gives its slot back; a timeout or empty answer may have been billed, so it keeps it.
           if ((e as Err).refused || (e instanceof ModelError && e.status >= 400)) used.advisor--;
           throw e;
         }

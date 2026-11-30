@@ -1,10 +1,7 @@
-// Zero-config discovery for the deterministic repair (spec §3 "Generated files"): which paths are generated and which command
-// regenerates them, read from the target branch's own files (never the PR's). Pure: the caller hands it the files it read.
-//   globs:     `.gitattributes` `linguist-generated` and the known lockfiles only: the repo declared those, so the repair may write
-//              them. Anything wider is a loosening, the owner's `generated` setting.
-//   commands:  per package dir, the first of: a CI job that checks generated code is up to date, a command AGENTS.md names, a
-//              Makefile `generate` target, a package.json `generate` script, `go:generate` directives (go generate ./...)
-//   ambiguous: what discovery couldn't settle (the Engineer proposes the command with ship_configure; the setting wins from then on)
+// Zero-config discovery for the deterministic repair: which paths are generated and which command regenerates them, read from the target branch's own files (never the PR's). Pure: the caller hands it the files.
+//   globs:     `.gitattributes` `linguist-generated` and the known lockfiles only (the repo declared those); anything wider is the owner's `generated` setting.
+//   commands:  per package dir, the first of: a CI job checking generated code is up to date, a command AGENTS.md names, a Makefile `generate` target, a package.json `generate` script, `go:generate` directives.
+//   ambiguous: what discovery couldn't settle (the Engineer proposes the command with ship_configure; the setting then wins)
 //   suggest:   the repo's own regenerate workflow, as an `actions` step for the report to propose (never enabled here)
 export const LOCKFILES = ["bun.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.sum", "Cargo.lock", "poetry.lock", "uv.lock"];
 
@@ -18,11 +15,9 @@ const dirOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) :
 const base = (p: string) => p.slice(p.lastIndexOf("/") + 1);
 // A CI job that checks generated code (its id or name): "generated code up to date", "check-generated", "codegen", …
 const GEN_JOB = /generat|codegen/i;
-// A whole snippet that is a generate command and nothing else (AGENTS.md's examples).
 const WHOLE = /^(make (generate|gen|codegen)|(npm|pnpm|yarn) (run )?(generate|gen|codegen)|go generate( \.\/\.\.\.)?|buf generate)$/;
 const GEN_RUN = /\b(make\s+(generate|gen|codegen)\b|(npm|pnpm|yarn)\s+(run\s+)?(generate|gen|codegen)\b|go\s+generate\b|buf\s+generate\b)/;
 
-/** `files`: path → text, from the target branch (`.gitattributes`, `.github/workflows/*`, Makefiles, package.json, go files, …). */
 export function discover(files: Record<string, string>): Discovered {
   // The lockfiles first: they stay when the list is capped below.
   const globs = new Set<string>(LOCKFILES.map((l) => `**/${l}`));
@@ -47,7 +42,6 @@ export function discover(files: Record<string, string>): Discovered {
     if (dir.length > MAX_DIR_LEN || cmd.length > MAX_CMD_LEN) { ambiguous.push(`${dir}: \`${cmd.slice(0, 60)}…\` is too long for the repair request`); return; }
     if (!byDir.has(dir)) byDir.set(dir, cmd);
   };
-  // 1. CI: the run lines of a job that checks generated code (the repo's own word for how to regenerate).
   for (const [path, text] of Object.entries(files)) {
     if (!/^\.github\/workflows\/[^/]+\.ya?ml$/.test(path)) continue;
     for (const job of jobsOf(text)) {
@@ -61,13 +55,11 @@ export function discover(files: Record<string, string>): Discovered {
       else if (runs.length > 1) ambiguous.push(`${path}: job ${job.id} runs ${runs.length} generate commands`);
     }
   }
-  // 2. AGENTS.md: a plain generate command it names (in code), for its own dir.
   for (const [path, text] of Object.entries(files)) {
     if (base(path) !== "AGENTS.md") continue;
     const m = /`([^`\n]*)`/g;
     for (let x = m.exec(text); x; x = m.exec(text)) if (WHOLE.test(x[1]!.trim())) { put(dirOf(path), x[1]!.trim()); break; }
   }
-  // 3. Build files, per package dir.
   for (const [path, text] of Object.entries(files)) {
     const dir = dirOf(path);
     if (/^(GNU)?[Mm]akefile$/.test(base(path)) && /^generate\s*:/m.test(text)) put(dir, "make generate");
@@ -75,13 +67,11 @@ export function discover(files: Record<string, string>): Discovered {
   }
   for (const [path, text] of Object.entries(files)) {
     if (!path.endsWith(".go") || !/^\/\/go:generate /m.test(text)) continue;
-    // The Go module the directive sits in: the nearest go.mod above it.
     let dir = dirOf(path);
     while (dir !== "." && !(`${dir}/go.mod` in files)) dir = dirOf(dir);
     put(dir, "go generate ./...");
   }
-  // The repair request takes at most MAX_GLOBS paths of MAX_GLOB_LEN characters and MAX_COMMANDS commands: past that the rest is
-  // left out and said, loudly (the owner or the Engineer sets `generated` with wider globs), never a request that fails every pass.
+  // The repair request takes at most MAX_GLOBS paths, MAX_COMMANDS commands: the rest is left out and said loudly (the owner or Engineer sets `generated` with wider globs), never a request that fails every pass.
   const fit = [...globs].filter((g) => g.length <= MAX_GLOB_LEN);
   const kept = fit.slice(0, MAX_GLOBS);
   if (kept.length < globs.size) ambiguous.push(`${globs.size - kept.length} generated path(s) are left out of the repair (its request holds ${MAX_GLOBS} paths of up to ${MAX_GLOB_LEN} characters): set \`generated.globs\` with wider globs`);
@@ -91,9 +81,7 @@ export function discover(files: Record<string, string>): Discovered {
 }
 
 const REGEN = /\b(rebase|regenerat|generat|codegen)/i;
-/** The repo's own regenerate paths, from its workflows: a workflow_dispatch workflow that rebases or regenerates, proposed with the
- * PR's number as its input that names the PR (`pr`, `pr_number`, `pull_request`, …; a hook runs on the default branch, so an input
- * is how it knows the PR; a workflow without one is left to the owner). Proposed in the report as `actions` steps; enabling one is the owner's or an agent's ship_configure. */
+/** The repo's own regenerate paths, from its workflows: a workflow_dispatch workflow that rebases or regenerates, proposed with the input that names the PR (`pr`, `pr_number`, `pull_request`, …; the hook runs on the default branch, so an input is how it knows the PR). Proposed in the report as `actions` steps; enabling one is the owner's or an agent's ship_configure. */
 function suggestions(files: Record<string, string>): Suggestion[] {
   const out: Suggestion[] = [];
   for (const [path, text] of Object.entries(files)) {
@@ -107,10 +95,7 @@ function suggestions(files: Record<string, string>): Suggestion[] {
   return out;
 }
 
-/**
- * A workflow's jobs, read just enough: each job's id, name and `run:` lines (one-line and block scalars), each with its own
- * working directory (the step's `working-directory`, else the job's `defaults.run.working-directory`, else the root).
- */
+/** A workflow's jobs, read just enough: each job's id, name and `run:` lines with their working directory. */
 function jobsOf(yaml: string) {
   type Step = { dir?: string; runs: string[] };
   const jobs: { id: string; name: string; dir: string; steps: Step[]; runs: { cmd: string; dir: string }[] }[] = [];
@@ -134,7 +119,6 @@ function jobsOf(yaml: string) {
     if (!cur) continue;
     // The job's own keys: `steps:` opens its steps; any other key at that indent (needs, defaults, …) closes them.
     if (indent === jobIndent + 2 && !line.startsWith("- ")) { inSteps = /^steps:\s*$/.test(line); step = undefined; stepIndent = -1; }
-    // A new step: a list item at the steps' indent, inside `steps:`.
     if (inSteps && line.startsWith("- ") && (stepIndent < 0 || indent <= stepIndent) && indent > jobIndent + 2) { stepIndent = indent; step = { runs: [] }; cur.steps.push(step); }
     const name = /^name:\s*["']?(.+?)["']?\s*$/.exec(line);
     if (name && !cur.name && indent === jobIndent + 2) cur.name = name[1]!;

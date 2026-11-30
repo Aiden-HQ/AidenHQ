@@ -28,7 +28,6 @@ export async function shutdown() {
   for (const c of children) c.kill();
 }
 
-/** The app starter, built and served on 127.0.0.1:<port> from a copy in `work` (the image's copy already has node_modules and needs no download). */
 export async function serveStarter(work: string, port: number): Promise<string> {
   const dir = join(work, "starter");
   if (!existsSync(dir)) cpSync(STARTER, dir, { recursive: true });
@@ -49,7 +48,6 @@ export async function serveStarter(work: string, port: number): Promise<string> 
   throw new Error(`the app starter did not come up on ${base}`);
 }
 
-/** At most 4 requests a second across everything a third-party page loads; nothing but GET and HEAD. */
 let last = 0;
 async function polite(route: any) {
   const m = route.request().method();
@@ -62,7 +60,6 @@ async function polite(route: any) {
 
 export type ShotOptions = { width: number; theme?: "light" | "dark"; height?: number };
 
-/** Opens `url` at a width and returns the page and a screenshot function; the page loads once, so a before and an after share one load. */
 export async function open(url: string, o: ShotOptions) {
   const ctx = await (await launch()).newContext({ viewport: { width: o.width, height: o.height ?? 900 }, colorScheme: o.theme ?? "light", serviceWorkers: "block" });
   if (!isLocal(url)) {

@@ -1,21 +1,12 @@
-// The report: the one comment on an adopted PR, edited in place, in plain words, written by code. It exists only for what a person
-// has to do (a hold, a hand-back, a code owner's or a required review, an approval, a merge Ship may not make) and for the one
-// line that acknowledges a member's hand-off; once it exists it is kept true (edited), never added to. Nothing internal reaches it:
-// no generation, hash, rule, counter, finding or agent instruction. Posted through the code host's `comment` op, which finds the
-// comment by MARKER before it creates one and adds the "via AidenHQ" footer.
+// The report: the one comment on an adopted PR, edited in place, in plain words, written by code. Only for what a person has to do (a hold, hand-back, code owner's or required review, approval, a merge Ship may not make) and the line acknowledging a member's hand-off; once it exists it is kept true, never added to. Nothing internal reaches it (no generation, hash, rule, counter, finding or agent instruction). Posted through the code host's `comment` op, which finds it by MARKER and adds the footer.
 export const MARKER = "<!-- aidenhq-ship -->";
 
-/** The line that acknowledges a member's explicit hand-off (the `ship` label or a `/ship` comment). */
 export const ACK = "Ship has this PR: it will merge the base branch in when needed, fix CI and review comments, and merge when ready.";
 
 const FIXED = {
-  /** Ship is working, or waiting on something that needs no one. */
   active: ACK,
-  /** A conflict with the base branch: Ship's repair, or the Engineer it hands what that leaves, is on it. */
   conflict: "Resolving a conflict with the base branch.",
-  /** A required check is red: Ship's task is fixing it. */
   fixing_ci: "Fixing a failing required check.",
-  /** Code review's findings are open: Ship's task fixes or answers them. */
   findings: "Waiting for review findings to be fixed or answered.",
   review: "Waiting for a required review.",
   checks_running: "Waiting for checks to finish.",
@@ -30,14 +21,11 @@ const FIXED = {
   owner_card: "Ship's merge is waiting for the owner's approval on the board.",
   merged: "Merged.",
 };
-/** The kinds a person has to act on. */
 const ACT = new Set<Kind>(["base", "review", "approval", "checks", "requeue", "owner_card", "person_merge", "owner", "hold"]);
 
 export type Kind = keyof typeof FIXED | "owner" | "hold";
-/** What a round says about the PR: its kind, and the sentence for the kinds that carry one (owner, hold, a special merge). */
 export interface Facts { kind: Kind; text?: string }
 
-/** The words, and whether a person must act on them. */
 export function say(f: Facts): { text: string; act: boolean } {
   return { text: f.text ?? FIXED[f.kind as keyof typeof FIXED], act: ACT.has(f.kind) };
 }
@@ -49,7 +37,7 @@ export const UPDATED = {
   stacked: (base: string) => `Bringing \`${base}\` into this branch: this PR now targets \`${base}\`. Checks run again on the new commit.`,
 };
 
-/** What a hold says, in plain words, with what a person can do. A hold's own reason stays on the adoption and in the task's wake. */
+/** What a hold says in plain words, with what a person can do; the hold's own reason stays on the adoption. */
 export const HOLD = {
   cap: "Ship stopped: it reached its limit of tries on this PR. A new commit lets it continue; otherwise a person takes it from here.",
   settings: (what: string) => `Ship can't ${what} here: this repo's Ship settings don't allow it. A person does it, or changes the repo's Ship settings.`,
@@ -80,7 +68,7 @@ export function waitFacts(why = ""): Facts {
   if (stacked) return { kind: "stacked", text: `Waiting for #${stacked}, the PR below it in the stack, to merge.` };
   if (/^non-default base unsupported/.test(why)) return { kind: "base" };
   if (/^in the merge queue/.test(why)) return { kind: "queued" };
-  if (/checks are still running|no checks on its head yet|title check the edit re-ran|^CI is running on/.test(why)) return { kind: "checks_running" };
+  if (/checks are still running|no checks on its head yet|title check the edit re-ran/.test(why)) return { kind: "checks_running" };
   return { kind: "active" };
 }
 

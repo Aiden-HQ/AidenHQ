@@ -1,8 +1,8 @@
 name: glean
 description: "The organization's Glean, passed through whole as the owner: search, documents, people and meetings, and its writes (memory, artifacts, images) by name and reviewed."
 requires:
-  - board # its sign-in banner
-# Its sign-in on the board (the board's point, modules/board/schemas/signins.json). Glean permits only this loopback callback shape.
+  - board
+# Glean permits only this loopback callback shape.
 contributes:
   board.signins:
     - { id: glean, label: Glean, connection: glean, connect_url: /glean/connect, callback: /callback, redirect: loopback,
@@ -12,9 +12,7 @@ connections:
   glean:
     setup: "Press Connect on the board (Settings, Connections), give your Glean MCP address and allow access."
     guide: "Start here for anything about the company. One search covers Slack, Google Drive, Confluence, Jira, GitHub, meeting transcripts and people, ranked by relevance and permissions. `search` finds documents and threads (then `read_document` for the full text), `chat` gives a summarized, cited answer across all of them, `employee_search` finds who owns or works on something, `meeting_lookup` finds meetings and their notes, `code_search` finds code. Go to the single-system tools only for what Glean can't give (exact Jira history, a full Slack thread, a live PR state)."
-    # Glean's own MCP server, passed through whole as the owner (scripts/compiler/upstream.ts: compile runs it on the product's
-    # remote-mcp image, signed in on the board). Agents reached for each system's own tools and skipped Glean (2026-11-11): the
-    # two entry points say what they're for.
+    # Agents reached for each system's own tools and skipped Glean: the two entry points say what they're for.
     upstream:
       url: ${secrets.glean_mcp_url}
       auth: oauth
@@ -22,15 +20,13 @@ connections:
       lead:
         search: "The company-wide index (Slack, Google Drive, Confluence, Jira, GitHub, meeting transcripts, people), ranked by relevance. Start here to find anything about the company before searching each system on its own."
         chat: "The company-wide index (Slack, Google Drive, Confluence, Jira, GitHub, meeting transcripts, people), ranked by relevance. Start here for a summarized, cited answer to a question that spans several systems."
-    # Every tool Glean's server lists (probed 2026-11-18). Reads added since the first six are `named`: only a grant naming
-    # them reaches them. Glean's writes act in the owner's account (memory, images, artifacts, sharing an artifact as the
-    # owner): `destructive`, so only a grant naming one reaches it and every call is a record the AI reviewer decides first.
+    # `named` reads reach only a grant naming them. Glean's writes act in the owner's account (memory, images, artifacts, sharing):
+    # `destructive`, so only a grant naming one reaches it and every call is a record the AI reviewer decides first.
     tools:
       read: [ search, read_document, employee_search, meeting_lookup, code_search, chat, user_activity, memory_schema ]
       named: [ user_activity, memory_schema ]
       write: []
       destructive: [ memory, create_image, edit_image, upload_artifact, update_artifact, share_artifact ]
-# Runner jobs of an Engineer, through the model gateway with their own token (scripts/modules.ts jobcapEntries).
 jobcaps:
   - { id: glean-read, connection: glean, tools: read }
 secrets:
