@@ -13,6 +13,8 @@
 //   kernel/sdk/src/judge.ts          the judges' models and model call, in the reviewer's service
 //   kernel/sdk/src/{responses,provider}.ts  the Responses reader and the provider's words, in the reviewer's service and the code-review recipe
 //   services/shared/review-files.ts  the changed files as the reviewer reads them, in the reviewer module's service
+//   kernel/sdk/src/event-send.ts     the one source-to-kernel event sender (batches, outbox flush, scope), in every source module
+//                                    (src/aidenhq-sdk/) until the SDK version that exports it is published; then they import it
 //   services/shared/reason-codes.ts  reason codes on approvals and refusals, in the board
 //   services/shared/card-words.ts    a card's tier-rule, reviewer-code and cap words, in the board (the kernel imports the original)
 //   services/shared/schedule.ts      the plain-English schedule parser, in the board (compile and the kernel import the original)
@@ -49,6 +51,8 @@ export function sharedCopies(root = repo) {
   // The box's one MCP client (code mode): the agent-base image's /opt/aidenhq/lib/tools.ts, which the in-box `aidenhq` CLI and a
   // session's generated tool files import (the ui-review engine imports @aidenhq/sdk/tools-client).
   "kernel/sdk/src/tools-client.ts": ["services/computer/images/agent-base/lib/tools.ts"],
+  // The one way a source sends its events to the kernel's log, copied until @aidenhq/sdk exports it in a published version.
+  "kernel/sdk/src/event-send.ts": ["modules/github/service/src", "modules/slack/connections/slack-live/src", "modules/telegram/connections/telegram-live/src", "modules/whatsapp/connections/whatsapp-live/src", "modules/google/connections/google-workspace-mcp/src", "modules/apps-platform/apps-mcp/src"].map((d) => `${d}/aidenhq-sdk/event-send.ts`),
   // A change's tests (the secret scan, supply chain, lint, tests and build), run the same for a change request on this server.
   ...Object.fromEntries(["tests.sh", "history.sh"].map((f) => [`modules/github/checks/${f}`, [`modules/codehost-local/checks/${f}`]])),
   // How GitHub check results are read: the merge gate, which the kernel imports (through codehost-local) from the checkout with no service install.

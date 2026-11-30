@@ -17,11 +17,11 @@ requires:
 # compiles on an install without GitHub).
 subscribes:
   apps:
-    kinds: [ app.deployed ]
-    resources: { setting: ui_testing, path: "apps[].name" }
+    kind: [ app.deployed ]
+    resource: { setting: ui_testing, path: "apps[].name" }
   github?:
-    kinds: [ push ]
-    resources: { setting: ui_testing, path: "apps[].repo" }
+    kind: [ push ]
+    resource: { setting: ui_testing, path: "apps[].repo" }
 contributes:
   # The UI testing page: a module view served by the design connection, on the owner's own calls (docs/design/board-ui.md
   # "Modules"): the apps under test, their settings (its write proposes settings.ui_testing, filed on the owner's Save), Run now and

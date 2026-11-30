@@ -9,8 +9,8 @@ import type { Watch, Watches } from "./watches.ts";
 
 /** A logged event as the kernel serves it (kernel/src/events.ts LoggedEvent): the fields a watch reads. */
 type Logged = { id: string; kind: string; resource: string; url?: string; data?: Record<string, unknown> };
-type Page = { events: Logged[]; next: number; gap: boolean };
-const PAGE = 200, CLOCK_SLACK_MS = 30_000;
+type Page = { events: Logged[]; next: number; gap: boolean; more: boolean };
+const CLOCK_SLACK_MS = 30_000;
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 
 /** Whether a logged event is the one the watch waits for: its kind, repo (lower case) and PR number, and merged when asked. */
@@ -67,7 +67,7 @@ export function createReader({ kernel, watches, log }: { kernel: Kernel; watches
         }
       }
       watches.setCursor(page.next);
-      if (page.events.length < PAGE) break;
+      if (!page.more) break; // a short page is not the end of the log: `more` says whether the reader has caught up
     }
     // Once a pass, after the events: the marks this pass made, and the checks that couldn't be read before.
     await checkPending();

@@ -88,22 +88,16 @@ export function ingestOn(store: Store, td: FakeTd, s = settings()) {
 export const outbox = (store: Store, target: "warehouse" | "kernel") =>
   (store.db.prepare(`SELECT payload FROM outbox WHERE target = ? ORDER BY seq`).all(target) as { payload: string }[]).map((r) => JSON.parse(r.payload));
 
-/** The kernel's event router as a fake: the ids it accepted; `failNext` answers the next call with a 500. */
+/** The kernel's event log as a fake: the ids it accepted (once each); `failNext` answers the next batch with a 503, `refuse` refuses an id; `scopes` is what was stated. */
 export function fakeKernel() {
   const k = {
     ids: [] as string[],
-    events: [] as any[],
+    sent: [] as any[],
+    scopes: [] as string[][],
     failNext: false,
+    refuse: new Set<string>(),
     notices: [] as { text: string; key: string }[],
     needs: [] as { cause: string; detail: string }[],
-    async event(e: any) {
-      if (k.failNext) {
-        k.failNext = false;
-        throw new Error("POST /v1/events -> 500");
-      }
-      k.ids.push(e.id);
-      k.events.push(e);
-    },
     async notify(text: string, key: string) {
       k.notices.push({ text, key });
     },
@@ -111,7 +105,17 @@ export function fakeKernel() {
       k.needs.push({ cause, detail });
     },
   };
-  return k;
+  const events = {
+    post: async ({ events: batch }: { events: any[] }) => {
+      if (k.failNext) { k.failNext = false; return { status: 503, retryAfterS: 5 }; }
+      return {
+        status: 200,
+        json: { results: batch.map((e, index) => { if (k.refuse.has(e.id)) return { index, refused: "bad" }; if (k.ids.includes(e.id)) return { id: e.id, duplicate: true }; k.ids.push(e.id); k.sent.push(e); return { id: e.id, seq: k.ids.length }; }) },
+      };
+    },
+    scope: async (r: string[] | "*") => (k.scopes.push(r as string[]), true),
+  };
+  return Object.assign(k, { events: events as any });
 }
 
 /** src_telegram as a fake SourceStore: rows by table and key, merged per write as an upsert would. */

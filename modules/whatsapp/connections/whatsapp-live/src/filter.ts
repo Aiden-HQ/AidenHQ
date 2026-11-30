@@ -80,8 +80,6 @@ export interface FilterCtx {
   isOwnMessage(chat: string, id: string): boolean;
   /** Sent by an agent through the executor: stored, never an event. */
   agentSent: boolean;
-  /** Read from history: stored, never an event. */
-  history: boolean;
   /** A summons touched this chat: its messages are events even when muted. */
   summoned?: boolean;
 }
@@ -109,7 +107,7 @@ export function classify(m: Msg, ctx: FilterCtx): Verdict {
   const text = typeof m.text === "string" && m.text !== "";
   // Fixed rule (no setting): a muted group wakes triage only when it tags or replies to the owner. DMs, the owner's own words
   // and chats a summons touched always do. A message with no text or caption is stored, never an event.
-  const event = !ctx.history && !ctx.agentSent && text && (ctx.chat.kind === "dm" || m.from_me || !ctx.chat.muted || mentions_me || replies_to_me || ctx.summoned === true);
+  const event = !ctx.agentSent && text && (ctx.chat.kind === "dm" || m.from_me || !ctx.chat.muted || mentions_me || replies_to_me || ctx.summoned === true);
   const labels = [ctx.chat.kind, ...(ctx.chat.muted ? ["muted"] : []), ...(mentions_me ? ["mentions_me"] : []), ...(replies_to_me ? ["replies_to_me"] : []), ...(m.forwarded ? ["forwarded"] : m.from_me ? ["outgoing"] : [])];
   return { store: true, event, labels, mentions_me, replies_to_me };
 }

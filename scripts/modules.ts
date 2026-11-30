@@ -11,7 +11,8 @@ import { validate } from "../kernel/src/writes.ts";
 import { AUTH_PORT, checkPorts, edgeConfig, GATE_PORT, TEST_LISTENER_PORT } from "./edge.ts";
 import { urlSettingProblem } from "../services/shared/url-setting.ts";
 import { numberProblem } from "../services/shared/number-setting.ts";
-import { isRefusal, MIN_GAP_MINUTES, minGapOf, parseSchedule, refusalText } from "../services/shared/schedule.ts";
+import { isRefusal, MIN_GAP_MINUTES, maxGapMinutes, minGapOf, parseSchedule, refusalText } from "../services/shared/schedule.ts";
+import { SELECTOR_KEYS, type Selector } from "../kernel/sdk/src/selector.ts";
 import { teammateNameProblem } from "../services/shared/teammate-name.ts";
 import { faceKitProblem, type FaceKit } from "../services/shared/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";
@@ -70,37 +71,90 @@ const readYaml = (path: string) => YAML.parse(readFileSync(path, "utf8")) ?? {};
 const fail = (msg: string): never => { throw new Error(msg); };
 
 /**
- * An event routine (`event: { connection, resource, filter }`): fired by the kernel's event router, so never a webhook, always
- * `always_enqueue` (each sealed batch is its own run) and told to read its batch. Its filter is non-empty and keyed only by what
- * the connection declares; its agent holds one of the connection's `reads` tools; `*` as the resource is a product module's.
+ * The one YAML selector (kernel/sdk/src/selector.ts) a routine's `event:` and a module's `subscribes:` entry both write: `resource`
+ * ("*", a name, a list, or `{ setting, path }` resolved here so a reader can't widen the owner's settings at run time: `path` walks
+ * the setting, `repos[].repo` is each entry's `repo`, a plain string entry stands for itself), `kind`, `author`, `label`, `contains`
+ * (a value or a list; always a list when compiled), `bot`, `data` (flat equality) and `history`. Resources are lower case. Each key
+ * a connection `events` declares: its `kinds` bound `kind`, its `filter` the keys a reader may select on (`data.<key>` for a data key).
  */
-const EVENT_FILTER_KEYS = ["kind", "author", "label", "contains", "bot"];
-const EVENT_SUFFIX = "New events: batch {{batch}} ({{count}}). Read them with routine_events(batch), then follow the routine above.";
-function eventRoutine(key: string, r: Obj, paperclip: Obj) {
+const SELECTOR_LISTS = ["kind", "author", "label", "contains"] as const;
+function selectorOf(at: string, s: Obj, settings: Obj, ev?: Obj): Omit<Selector, "connection"> {
+  if (!s || typeof s !== "object" || Array.isArray(s)) fail(`${at} is a selector (${SELECTOR_KEYS.join(", ")})`);
+  for (const k of Object.keys(s)) if (!(SELECTOR_KEYS as readonly string[]).includes(k)) fail(`${at}: ${k} isn't a selector key (${SELECTOR_KEYS.join(", ")})`);
+  let resource: string[] | "*" = [];
+  const r = s.resource;
+  if (r === "*") resource = "*";
+  else if (typeof r === "string" && r) resource = [r];
+  else if (Array.isArray(r) && r.every((x) => typeof x === "string" && x)) resource = r;
+  else if (r && typeof r === "object" && !Array.isArray(r) && typeof r.setting === "string") {
+    let vals: unknown[] = [settings[r.setting]];
+    for (const seg of String(r.path ?? "").split(".").filter(Boolean)) {
+      const [, field, many] = /^([^[\]]*)(\[\])?$/.exec(seg) ?? fail(`${at}.resource.path: ${seg} is a field or field[]`);
+      vals = vals.map((v) => (field && v && typeof v === "object" ? (v as Obj)[field] : v));
+      if (many) vals = vals.flatMap((v) => (Array.isArray(v) ? v : v == null ? [] : [v]));
+    }
+    resource = vals.flatMap((v) => (Array.isArray(v) ? v : [v])).filter((v): v is string => typeof v === "string" && !!v);
+  } else fail(`${at}.resource is "*", a name, a list of names or { setting, path }`);
+  const out: Omit<Selector, "connection"> = { resource: resource === "*" ? "*" : [...new Set(resource.map((x) => x.toLowerCase()))] };
+  const allowed = (key: string) => ev == null || (ev.filter ?? []).includes(key) || fail(`${at}.${key} isn't a filter key of its connection (${(ev.filter ?? []).join(", ")})`);
+  for (const k of SELECTOR_LISTS) {
+    if (s[k] === undefined) continue;
+    const list = [s[k]].flat();
+    if (!list.length || list.some((x) => typeof x !== "string" || !x)) fail(`${at}.${k} is a value or a list of ${k === "contains" ? "words" : "values"}`);
+    allowed(k);
+    if (k === "kind" && ev) for (const x of list) if (!(ev.kinds ?? []).includes(x)) fail(`${at}.kind: ${x} isn't one of its connection's events.kinds`);
+    out[k] = list;
+  }
+  if (s.bot !== undefined) {
+    if (typeof s.bot !== "boolean") fail(`${at}.bot is true or false`);
+    allowed("bot");
+    out.bot = s.bot;
+  }
+  if (s.data !== undefined) {
+    const d = s.data;
+    if (!d || typeof d !== "object" || Array.isArray(d) || !Object.keys(d).length || Object.values(d).some((v) => !(v === null || ["string", "number", "boolean"].includes(typeof v)))) fail(`${at}.data is { key: a string, number, boolean or null }`);
+    for (const k of Object.keys(d)) allowed(`data.${k}`);
+    out.data = { ...d };
+  }
+  if (s.history !== undefined) {
+    if (s.history !== true) fail(`${at}.history is true`);
+    out.history = true;
+  }
+  return out;
+}
+
+/**
+ * An event routine (`event: <selector>`, kernel/src/events.ts): read by a run of the routine's own agent through routine_events, one
+ * fixed range at a time, never a webhook, `skip_if_active` (a run in flight takes the next range). It is live (a run as events arrive)
+ * unless it has schedules and does not say `wake: live`; a schedule must not leave the 3-day log (events.ts RETENTION) unread
+ * between two runs. Its agent holds one of the connection's `reads` tools (any event connection's, for `*`).
+ */
+export const EVENT_SUFFIX = "New events for this routine: read them with routine_events, ack each page you finish, then follow the routine above.";
+const RETENTION_MINUTES = 3 * 24 * 60;
+function eventRoutine(key: string, r: Obj, paperclip: Obj, settings: Obj) {
   const e = r.event;
   const at = `routine ${key}: event`;
-  if (!e || typeof e !== "object" || Array.isArray(e) || Object.keys(e).some((f) => !["connection", "resource", "filter"].includes(f))) fail(`${at} is { connection, resource, filter }`);
+  if (!e || typeof e !== "object" || Array.isArray(e)) fail(`${at} is a selector ({ connection, resource, kind, ... })`);
+  if (e.filter !== undefined) fail(`${at}.filter is gone: put its keys on event itself`);
   if (r.webhook) fail(`${at} and webhook can't both be set`);
-  if (typeof e.connection !== "string" || !e.connection) fail(`${at}.connection is a connection's name`);
-  const ev = paperclip.mcp_servers[e.connection]?.events ?? fail(`${at}: connection ${e.connection} declares no events`);
-  if (typeof e.resource !== "string" || !e.resource) fail(`${at}.resource is a string`);
-  if (e.resource === "*" && r.tier !== "official") fail(`${at}.resource: * is for product modules; name the resource`);
-  const filter = e.filter;
-  if (!filter || typeof filter !== "object" || Array.isArray(filter) || !Object.keys(filter).length) fail(`${at}.filter is required (what the routine wants from the stream)`);
-  for (const f of Object.keys(filter)) if (!ev.filter.includes(f)) fail(`${at}.filter.${f} isn't a filter key of ${e.connection} (${ev.filter.join(", ")})`);
-  // The router's matches() reads each key's value as this shape (kernel/src/events.ts Filter).
-  const words = (v: unknown) => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && x.length > 0);
-  for (const [f, v] of Object.entries<unknown>(filter)) {
-    const ok = f === "bot" ? typeof v === "boolean" : f === "contains" ? words(v) : (typeof v === "string" && v.length > 0) || words(v);
-    if (!ok) fail(`${at}.filter.${f} is ${f === "bot" ? "true or false" : f === "contains" ? "a list of words" : "a value or a list of values"}`);
-  }
-  if ((r.schedules ?? []).length) fail(`${at}: an event routine runs on its events, never on a schedule (drop its schedules, an override's included)`);
-  const held = paperclip.agents[r.agent]?.enabled_tools?.[e.connection] ?? [];
-  if (!ev.reads.some((t: string) => held.includes(t))) fail(`${at}: agent ${r.agent} holds none of ${e.connection}'s ${ev.reads.join(", ")} (it can only subscribe to what it may read)`);
+  if (r.wake !== undefined && r.wake !== "live") fail(`routine ${key}: wake is live`);
+  if (typeof e.connection !== "string" || !e.connection || e.connection.endsWith("?")) fail(`${at}.connection is a connection's name, or *`);
+  const ev = e.connection === "*" ? undefined : (paperclip.mcp_servers[e.connection]?.events ?? fail(`${at}: connection ${e.connection} declares no events`));
+  const { connection: _c, ...rest } = e;
+  const selector: Selector = { connection: e.connection, ...selectorOf(at, rest, settings, ev) };
+  const tools = paperclip.agents[r.agent]?.enabled_tools ?? {};
+  const names = ev ? [e.connection] : Object.keys(paperclip.mcp_servers).filter((c) => paperclip.mcp_servers[c].events);
+  if (!names.some((c) => paperclip.mcp_servers[c].events.reads.some((t: string) => (tools[c] ?? []).includes(t)))) fail(`${at}: agent ${r.agent} holds none of ${ev ? `${e.connection}'s ${ev.reads.join(", ")}` : "an event connection's reads tools"} (it can only subscribe to what it may read)`);
   // A routine run holds platform authority (admission): one fired by outside text (Slack, GitHub) never does.
   if ((paperclip.agents[r.agent]?.roles ?? []).includes("kernel.platform-engineer")) fail(`${at}: agent ${r.agent} holds kernel.platform-engineer; an event routine runs as an agent without it`);
-  if (!(paperclip.agents[r.agent]?.enabled_tools?.paperclip_tasks ?? []).includes("routine_events")) fail(`${at}: agent ${r.agent} doesn't hold paperclip_tasks.routine_events, the one way a run reads its batch`);
-  r.concurrency = "always_enqueue";
+  if (!(tools.paperclip_tasks ?? []).includes("routine_events")) fail(`${at}: agent ${r.agent} doesn't hold paperclip_tasks.routine_events, the one way a run reads its events`);
+  const crons = (r.schedules ?? []).map((s: Obj) => String(s.cron));
+  const gap = crons.length ? maxGapMinutes(crons) : null;
+  if (gap !== null && gap > RETENTION_MINUTES) fail(`${at}: its schedule would gap ${Math.round(gap / 1440)} days between runs, longer than the 3 days the event log keeps (run it at least every 3 days, or drop the schedule)`);
+  r.event = selector;
+  r.live = r.wake === "live" || !crons.length;
+  delete r.wake;
+  r.concurrency = "skip_if_active";
   r.description = `${String(r.description ?? "").trimEnd()}\n\n${EVENT_SUFFIX}`;
 }
 
@@ -1148,13 +1202,15 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
         if (healthProbeOwners[pn]) fail(`two connections declare health probe ${pn}: ${healthProbeOwners[pn]} and ${k}`);
         healthProbeOwners[pn] = k;
       }
-      // events: what its source module sends the kernel's event router (events.ts): `reads` are the read tools an agent must hold to subscribe a routine, `filter` the keys a routine may filter on.
+      // events: what its source module sends the kernel's event log (events.ts): `reads` are the read tools an agent must hold to read it,
+      // `filter` the keys (and `data.<key>`s) a reader may select on, `reconcile` the module's own URL the kernel asks to replay a gap.
       if (c.events != null) {
         const ev = c.events;
-        if (typeof ev !== "object" || Array.isArray(ev) || !Array.isArray(ev.reads) || !ev.reads.length || ev.reads.some((t: string) => !c.tools.read.includes(t)) || !Array.isArray(ev.filter) || ev.filter.some((f: unknown) => typeof f !== "string")) fail(`connection ${k}: events is { resource, kinds, filter: [keys], reads: [its read tools] }`);
-        // Only keys the kernel's router evaluates (kernel/src/events.ts matches()).
-        const unknown = ev.filter.filter((f: string) => !EVENT_FILTER_KEYS.includes(f));
-        if (unknown.length) fail(`connection ${k}: events.filter ${unknown.join(", ")} isn't a key the event router evaluates (${EVENT_FILTER_KEYS.join(", ")})`);
+        if (typeof ev !== "object" || Array.isArray(ev) || !Array.isArray(ev.reads) || !ev.reads.length || ev.reads.some((t: string) => !c.tools.read.includes(t)) || !Array.isArray(ev.filter) || ev.filter.some((f: unknown) => typeof f !== "string")) fail(`connection ${k}: events is { resource, kinds, filter: [keys], reads: [its read tools], reconcile?: <its service's url> }`);
+        // Only keys the kernel's matcher evaluates (kernel/sdk/src/selector.ts).
+        const unknown = ev.filter.filter((f: string) => !/^(kind|author|label|contains|bot|data\..+)$/.test(f));
+        if (unknown.length) fail(`connection ${k}: events.filter ${unknown.join(", ")} isn't a key a reader may select on (kind, author, label, contains, bot, data.<key>)`);
+        if (ev.reconcile != null) ownEndpoint(name, def, ev.reconcile, `connection ${k}: events.reconcile`, endpoints);
       }
       put(paperclip.mcp_servers, k, { ...c, module: name }, "connection");
     }
@@ -1530,8 +1586,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     // `trial: true`: run once when the owner sets up its teammate (the board's setup), never on a schedule or an event (checked
     // after the overrides, which may set schedules).
     if (r.trial !== undefined && (r.trial !== true || r.schedules?.length || r.event != null)) fail(`routine ${key}: trial is true, on a routine with no schedules and no event (it runs once when its teammate is set up)`);
-    if (r.event != null) eventRoutine(key, r, paperclip); // else Paperclip runs it in UTC
     if (r.schedules !== undefined) r.schedules = expandSchedules(key, r.schedules, r.tier !== "official" || scheduleOverrides.has(key), settings.timezone, warnings);
+    if (r.event != null) eventRoutine(key, r, paperclip, settings); // else Paperclip runs it in UTC
     // Its status when setup creates it (docs/design/quiet-start.md); after that, Paperclip owns pause and resume. A local
     // module's routines are the owner's and the agents' own, whichever agent they run as: active. A third-party (verified,
     // community, unlisted) module's start paused; the Library's install resumes exactly its routines once applied. An official module's routine that declares `status: paused` starts paused whatever quiet start says (the owner resumes it); its scheduled and event routines that declare no status start paused under quiet start (a heartbeat
@@ -1742,7 +1798,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const signature = String(settings.summon_signature ?? "").trim();
   if (!signature || signature.length > 300) fail("settings.summon_signature: the signature replies carry, 1 to 300 characters ({agent} is the teammate's name)");
   const teammates = Object.entries<Obj>(paperclip.agents).filter(([, a]) => a.teammate).map(([key, a]) => ({ key, name: String(a.name ?? key) })).sort((x, y) => x.key.localeCompare(y.key));
-  const kernelModules = { owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, review_code: String(settings.ai_review_code ?? "all"), code_review_mandatory: reviewGated.mandatory }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, new Set(enabled.filter((n) => all.get(n)!.tier === "official"))), teammates, summon: { on: settings.summon !== "off", signature }, services, ...(reviewer ? { reviewer } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
+  const kernelModules = { owner: { name: String(settings.owner_name ?? ""), email: String(settings.owner_email).trim().toLowerCase(), timezone: String(settings.timezone ?? "UTC") }, commit_domain: settings.instance_name ? `${settings.instance_name}.aidenhq.ai` : "aidenhq.ai", repos: { ...(fleetOrg ? { fleet_org: fleetOrg } : {}), orgs: [settings.github_orgs ?? []].flat().map(String), listed: listedRepos, review_code: String(settings.ai_review_code ?? "all"), code_review_mandatory: reviewGated.mandatory }, ...(enabled.includes("code-review") && settings.code_review ? { code_review: settings.code_review } : {}), modules: kernelModuleTable(enabledDefs, settings, paperclip), teammates, summon: { on: settings.summon !== "off", signature }, services, ...(reviewer ? { reviewer } : {}), ...(Object.keys(checkJobTable).length ? { check_jobs: checkJobTable } : {}), ...(setup.length ? { setup, mounts } : {}) };
   // Every agent (any module's or the instance's) is the job dispatcher's: the one enabled module with kernel.jobs. The kernel
   // starts a job only for an agent its requester dispatches (kernel/src/jobs.ts).
   const dispatchers = Object.entries<Obj>(kernelModules.modules).filter(([, m]) => (m.roles ?? []).includes("kernel.jobs")).map(([n]) => n);
@@ -1872,42 +1928,33 @@ function flowDecls(name: string, def: Obj, declared: Obj) {
 }
 
 /**
- * A module's `subscribes:` (connection -> { kinds, resources }): the events of the kernel's log it reads (kernel/src/events.ts).
- * Each kind is one its connection's `events.kinds` declares. `resources` is "*" (every resource; a product module's only) or
- * `{ setting, path }`: the repos the owner's settings name, resolved here so a module can't widen them at run time (`path`
- * walks the setting: `repos[].repo` is each entry's `repo`; a plain string entry stands for itself). Resources are lower case.
- * A connection written `name?` is optional: dropped while no enabled module's connection declares events.
+ * A module's `subscribes:` (connection -> selector without its connection, kernel/sdk/src/selector.ts): what its code service reads of the
+ * kernel's event log (kernel/src/events.ts), compiled to one `Selector` per key (`connection` set to the key). The key is a connection
+ * name, `name?` (optional: dropped while no enabled module's connection declares events) or `*`, which compiles `connections` to the
+ * enabled event connections one of the module's own agents holds a `reads` tool of, never the module's own.
  */
-export function subscriptions(name: string, def: Obj, defs: Obj, settings: Obj, official: boolean) {
+export function subscriptions(name: string, def: Obj, defs: Obj, settings: Obj, paperclip: Obj = {}) {
   const sub = def.subscribes;
   if (sub == null) return undefined;
   const at = `module ${name}: subscribes`;
-  if (typeof sub !== "object" || Array.isArray(sub)) fail(`${at} is a map of connection: { kinds, resources }`);
-  const out: Obj = {};
+  if (typeof sub !== "object" || Array.isArray(sub)) fail(`${at} is a map of connection: selector`);
+  const out: Record<string, Selector> = {};
   for (const [raw, s] of Object.entries<Obj>(sub)) {
-    // `conn?`: kept only while an enabled module's connection declares events (a module that reads GitHub's events compiles
-    // on an install without GitHub); without the `?`, a missing connection fails.
     const conn = raw.replace(/\?$/, "");
+    if (conn === "*") {
+      const { connection: _c, ...rest } = (s ?? {}) as Obj;
+      const own = Object.keys(def.connections ?? {});
+      const agents = Object.values<Obj>(paperclip.agents ?? {}).filter((a) => a.module === name);
+      const connections = Object.entries<Obj>(paperclip.mcp_servers ?? {}).filter(([c, m]) => m.events && !own.includes(c) && agents.some((a) => m.events.reads.some((t: string) => (a.enabled_tools?.[c] ?? []).includes(t)))).map(([c]) => c);
+      out["*"] = { connection: "*", ...selectorOf(`${at}.*`, rest, settings), connections };
+      continue;
+    }
+    // `conn?`: kept only while an enabled module's connection declares events (a module that reads GitHub's events compiles on an
+    // install without GitHub); without the `?`, a missing connection fails.
     const ev = Object.values<Obj>(defs).map((d) => d.connections?.[conn]?.events).find(Boolean);
     if (!ev && raw.endsWith("?")) continue;
     if (!ev) fail(`${at}.${conn}: no enabled module's connection ${conn} declares events`);
-    if (!s || typeof s !== "object" || Object.keys(s).some((k) => !["kinds", "resources"].includes(k))) fail(`${at}.${conn} is { kinds, resources }`);
-    if (!Array.isArray(s.kinds) || !s.kinds.length) fail(`${at}.${conn}.kinds is a list`);
-    for (const k of s.kinds) if (!(ev.kinds ?? []).includes(k)) fail(`${at}.${conn}.kinds: ${k} isn't one of ${conn}'s events.kinds`);
-    let resources: string[] | "*" = [];
-    if (s.resources === "*") {
-      if (!official) fail(`${at}.${conn}.resources: * is for product modules; name the resources`);
-      resources = "*";
-    } else if (s.resources && typeof s.resources === "object" && typeof s.resources.setting === "string") {
-      let vals: unknown[] = [settings[s.resources.setting]];
-      for (const seg of String(s.resources.path ?? "").split(".").filter(Boolean)) {
-        const [, field, many] = /^([^[\]]*)(\[\])?$/.exec(seg) ?? fail(`${at}.${conn}.resources.path: ${seg} is a field or field[]`);
-        vals = vals.map((v) => (field && v && typeof v === "object" ? (v as Obj)[field] : v));
-        if (many) vals = vals.flatMap((v) => (Array.isArray(v) ? v : v == null ? [] : [v]));
-      }
-      resources = vals.flatMap((v) => (Array.isArray(v) ? v : [v])).filter((v) => typeof v === "string" && v);
-    } else fail(`${at}.${conn}.resources is "*" or { setting, path }`);
-    out[conn] = { kinds: [...s.kinds], resources: resources === "*" ? "*" : [...new Set((resources as string[]).map((r) => r.toLowerCase()))] };
+    out[conn] = { connection: conn, ...selectorOf(`${at}.${conn}`, s, settings, ev) };
   }
   return Object.keys(out).length ? out : undefined;
 }
@@ -1930,7 +1977,7 @@ export function signinOf(name: string, def: Obj): { auth?: Obj; pair?: Obj } | u
   return Object.keys(out).length ? out : undefined;
 }
 
-export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<string> = new Set()) {
+export function kernelModuleTable(defs: Obj, settings: Obj = {}, paperclip: Obj = {}) {
   const out: Obj = {};
   const declared = new Set(KERNEL_FACT_TYPES);
   for (const [name, def] of Object.entries(defs)) for (const t of Object.keys(def.facts ?? {})) declared.add(t);
@@ -1997,7 +2044,7 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<s
       if (!roles.includes("kernel.attest-owner")) fail(`module ${name}: a summon contract needs roles.requests: [kernel.attest-owner]`);
     }
     const { facts, stages, journeys } = flowDecls(name, def, declared);
-    const subscribes = subscriptions(name, def, defs, settings, official.has(name));
+    const subscribes = subscriptions(name, def, defs, settings, paperclip);
     // Two modules may declare one journey (github and codehost-local both draw `pr`): only the same declaration.
     for (const j of journeys ?? []) {
       if (seen.has(j.name) && JSON.stringify(seen.get(j.name).j) !== JSON.stringify(j)) fail(`module ${name}: journey ${j.name} differs from module ${seen.get(j.name).name}'s (one journey, one declaration)`);

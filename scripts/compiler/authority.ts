@@ -283,7 +283,7 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
   for (const p of added(head.privileged, b.privileged)) owner(`drops privileged ${id(p)}`);
   // What it reads of the kernel's event log (subscribes:, kernel/src/events.ts): outside text from those resources. A new or
   // widened subscription is the reviewer's; dropping one hands out nothing.
-  if (head.subscribes != null && !eq(b.subscribes, head.subscribes)) review("changes what it reads of the event log (subscribes: kinds and resources)");
+  if (head.subscribes != null && !eq(b.subscribes, head.subscribes)) review("changes what it reads of the event log (subscribes: connection, resource, kind and the other selector keys)");
   // Its summon contract (summon:, kernel/src/summon.ts): where the kernel reads a summoned conversation and posts teammates'
   // replies as the owner. The authority is the kernel.attest-owner role; a new or changed contract is the reviewer's.
   if (head.summon != null && !eq(b.summon, head.summon)) review("changes its summon contract (summon: where summoned teammates read and reply as the owner)");

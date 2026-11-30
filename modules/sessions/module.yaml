@@ -68,8 +68,8 @@ agents:
 # subscription is dropped and the install compiles without it. "*": every repo the code host manages; watch_arm refuses any other.
 subscribes:
   github?:
-    kinds: [ pull_request.closed, github.resync ]
-    resources: "*"
+    kind: [ pull_request.closed, github.resync ]
+    resource: "*"
 # The live read a watch checks on arm and on restart (POST /v1/codehost/read): the repos the code host manages.
 codehost:
   read: { repos: [ "@agents/*", "@product", "@instance", "@listed" ] }

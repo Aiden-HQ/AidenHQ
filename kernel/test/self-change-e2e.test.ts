@@ -208,11 +208,11 @@ test("V2: memory and self changes, each filed once as the agent's own Tier 1 app
   await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "# Review Chaser\n\nYou chase reviews, twice a week.\n" }], /an untrusted agent changes nothing about itself/);
   delete g.agents[RC].isolation;
   writeFileSync(k.grantsFile, JSON.stringify(g));
-  // A run an event routine fired read outside text: its self_change is refused before any branch, even with no batch bound
-  // yet (the job's routine is an event subscription); the same agent's run of a plain routine is not refused for it.
+  // A run of an event routine read outside text: its self_change is refused before any branch, even with no range bound
+  // yet (the job's routine reads the event log); the same agent's run of a plain routine is not refused for it.
   k.records.db.exec("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, routine TEXT)");
   k.records.db.prepare("INSERT OR REPLACE INTO jobs (id, routine) VALUES ('job-chaser', 'review-chaser-watch')").run();
-  g.routine_events = { "r-watch": { key: "review-chaser-watch", agent: RC, connection: "github", resource: "acme/widgets", filter: { kind: "issues.opened" } } };
+  g.routine_events = { "r-watch": { key: "review-chaser-watch", agent: RC, live: true, selector: { connection: "github", resource: ["acme/widgets"], kind: ["issues.opened"] } } };
   writeFileSync(k.grantsFile, JSON.stringify(g));
   await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "# Review Chaser\n\nYou chase reviews, twice a week.\n" }], /a run fired by events changes nothing about its agent/);
   assert.deepEqual(branches(), before);

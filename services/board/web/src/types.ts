@@ -836,7 +836,7 @@ export interface AgentSettings {
   team?: string;
   /** A team member: its team record's key. */
   memberOf?: string;
-  routines: { key: string; title: string; schedules: { cron: string; timezone: string; label: string }[]; model?: string; webhook?: boolean; /** The module's own value where the instance overrides it. */ defaults?: Record<string, unknown>; /** Its live Paperclip row and whether it is paused (absent before setup made it). */ id?: string; paused?: boolean; /** An active schedule's next run (ISO). */ next?: string; /** An event routine: what wakes it (its applied subscription), or not_applied before setup has it. */ wakes?: { connection: string; resource?: string; filter?: Record<string, unknown> } | "not_applied" }[];
+  routines: { key: string; title: string; schedules: { cron: string; timezone: string; label: string }[]; model?: string; webhook?: boolean; /** The module's own value where the instance overrides it. */ defaults?: Record<string, unknown>; /** Its live Paperclip row and whether it is paused (absent before setup made it). */ id?: string; paused?: boolean; /** An active schedule's next run (ISO). */ next?: string; /** An event routine: what it reads (its applied selector) and whether a run starts as events arrive, or not_applied before setup has it. */ wakes?: { selector: { connection: string; resource: string[] | "*"; kind?: string[]; author?: string[]; label?: string[]; contains?: string[]; bot?: boolean; data?: Record<string, unknown> }; live: boolean } | "not_applied" }[];
   /** Its recurring tasks' schedules (Repeats: routines the board made). */
   recurring: { title: string; task: string; summary: string; paused: boolean; zone?: string; next?: string }[];
   graded: boolean;

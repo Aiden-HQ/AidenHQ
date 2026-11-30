@@ -28,6 +28,7 @@ import { isModule } from "../../connections/github-mcp/dist/src/module-caller.js
 import { startTidy } from "./tidy.ts";
 import { createFeed } from "./feed.ts";
 import { kernelClient } from "@aidenhq/sdk/kernel-client";
+import { kernelEvents } from "./aidenhq-sdk/event-send.ts";
 
 const env = process.env;
 const read = (f?: string) => (f && existsSync(f) ? readFileSync(f, "utf8").trim() : "");
@@ -59,7 +60,7 @@ access.withCaller("held", () => handle.startHeld());
 access.withCaller("train", () => handle.startReleases());
 const kernelUrl = env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130";
 const feed = createFeed({
-  gh: access.rest, cacheDir, kernel: kernelClient(kernelUrl, key), log,
+  gh: access.rest, cacheDir, kernel: kernelClient(kernelUrl, key), events: kernelEvents(kernelUrl, key, "github"), log,
   // The repos the code host manages, the listed ones included: always watched.
   // Signed out, the set can't be read: the feed keeps what it watched (and its state) until GitHub is back.
   managed: async () => {

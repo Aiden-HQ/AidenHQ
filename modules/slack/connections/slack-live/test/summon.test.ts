@@ -59,7 +59,7 @@ describe("gap sync", () => {
     };
     return store as unknown as SourceStore;
   }
-  it("replays the same fields as live, and a forward the kernel didn't take is kept and retried on the next pass", async () => {
+  it("replays the same fields as live, once, and never a message older than the cutoff", async () => {
     const store = fakeStore();
     const history: any[] = [{ ts: "100.0", text: "old", user: OWNER }];
     const api: Api = async (method, p) => {
@@ -67,25 +67,29 @@ describe("gap sync", () => {
       if (method === "conversations.history") return { ok: true, messages: history.filter((m) => Number(m.ts) > Number(p.oldest)) };
       return { ok: true, members: [], messages: [] };
     };
-    const clock = { t: 260_000 };
-    const queue = replayQueue(openStore(":memory:"), () => clock.t);
     const sent: any[] = [];
-    let down = true;
-    const forward = async (e: unknown) => { if (down) throw new Error("POST /v1/events -> 503"); sent.push(e); };
-    await gapSync(store, api, { team: "T1", domain: "acme" }, 200_000, undefined, undefined, forward, OWNER, queue); // the baseline
+    const forward = async (e: unknown) => void sent.push(e);
+    await gapSync(store, api, { team: "T1", domain: "acme" }, 200_000, undefined, undefined, forward, OWNER); // the baseline
     history.push({ ts: "150.0", text: "ok, cc Aria", user: OWNER });
-    await gapSync(store, api, { team: "T1", domain: "acme" }, 260_000, undefined, undefined, forward, OWNER, queue); // the kernel is down
-    expect(sent).toEqual([]);
-    down = false;
-    await gapSync(store, api, { team: "T1", domain: "acme" }, 320_000, undefined, undefined, forward, OWNER, queue);
+    await gapSync(store, api, { team: "T1", domain: "acme" }, 260_000, undefined, undefined, forward, OWNER);
     expect(sent).toEqual([expect.objectContaining({ id: "C1:150.0", from_owner: true, thread: "150.0", text: "ok, cc Aria" })]);
-    await gapSync(store, api, { team: "T1", domain: "acme" }, 380_000, undefined, undefined, forward, OWNER, queue);
-    expect(sent).toHaveLength(1); // delivered once
-    // A message older than the cutoff by its own timestamp is never replayed, first time or retry.
+    await gapSync(store, api, { team: "T1", domain: "acme" }, 320_000, undefined, undefined, forward, OWNER);
+    expect(sent).toHaveLength(1); // replayed once
+    // A message older than the cutoff by its own timestamp is not replayed.
     history.push({ ts: "1000.0", text: "cc Aria", user: OWNER });
-    clock.t = 1000_000 + 7 * 3_600_000;
-    await gapSync(store, api, { team: "T1", domain: "acme" }, clock.t, undefined, undefined, forward, OWNER, queue);
+    await gapSync(store, api, { team: "T1", domain: "acme" }, 1000_000 + 7 * 3_600_000, undefined, undefined, forward, OWNER);
     expect(sent).toHaveLength(1);
+  });
+
+  it("the outbox keeps events in the order they were kept, once each, until done", () => {
+    const kv = openStore(":memory:");
+    let t = 0;
+    const q = replayQueue(kv, () => ++t);
+    const e = (id: string) => ({ connection: "slack", resource: "C1", id, kind: "message", text: "", bot: false, url: "" }) as never;
+    q.keep(e("C1:9.0")); q.keep(e("C1:1.0")); q.keep(e("C1:9.0"));
+    expect(q.pending().map((x) => (x as { id: string }).id)).toEqual(["C1:9.0", "C1:1.0"]);
+    q.done("C1:9.0");
+    expect(q.pending().map((x) => (x as { id: string }).id)).toEqual(["C1:1.0"]);
   });
 });
 
