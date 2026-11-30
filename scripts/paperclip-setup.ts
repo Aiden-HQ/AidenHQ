@@ -470,11 +470,12 @@ function appendRevs(table: Obj) {
  * its directory read-only.
  */
 /**
- * The live grants table as written last (writeGrants): its agents' log tasks (review_log, chat_task) and the shared
- * `fleet_issues` name the tasks the kernel lets nobody but setup change, so the retired-agent sweep skips them. Empty before
- * the first write.
+ * The grants table's log tasks, as the kernel reads them (task-scope.ts logTasks): each agent's review_log and chat_task, and
+ * the shared `fleet_issues`. They name the tasks nobody but setup may change, so the retired-agent sweep skips them.
  */
-const readGrantsTable = (): { agents?: Record<string, { review_log?: string; chat_task?: string }>; fleet_issues?: string; routine_keys?: Record<string, string>; routine_events?: Record<string, Obj> } => {
+type LogGrants = { agents?: Record<string, { review_log?: string; chat_task?: string } | undefined>; fleet_issues?: string };
+/** The table as written last (see lastGrants), or {} on a first run: its agents' log tasks. */
+const readGrantsTable = (): LogGrants & { routine_keys?: Record<string, string>; routine_events?: Record<string, Obj> } => {
   try {
     return JSON.parse(readFileSync(join(configDir, "grants", "grants.json"), "utf8"));
   } catch {
@@ -483,6 +484,14 @@ const readGrantsTable = (): { agents?: Record<string, { review_log?: string; cha
 };
 /** The last grants table: the first write of an apply keeps its routine keys until ensureRoutines adds each routine's. */
 const lastGrants = readGrantsTable();
+/**
+ * Every log task this apply must leave alone (retire-agents.ts rehomeStranded): the table's before and after writeGrants, since
+ * the write drops a retired agent's entry (its chat task and review log are then named only by the table from the start).
+ */
+const logGrants = (): LogGrants => {
+  const now = readGrantsTable();
+  return { agents: { ...lastGrants.agents, ...now.agents }, fleet_issues: now.fleet_issues || lastGrants.fleet_issues };
+};
 /** Each routine's compiled key by Paperclip routine id: a routine run's wake names it (`routine:<key>`), so its own model applies. */
 const routineKeys = { ...lastGrants.routine_keys };
 /** Whether this pass has written the routines (ensureRoutines): only then are their event subscriptions published. */
@@ -582,7 +591,7 @@ if (opsAgent && (keyChanged || cfgChanged)) restartOpsMcp(); // ops-mcp exists o
 writeCatalog();
 lap("keys");
 await ensureRoutines(company.id, agents); // writes each routine's key into the grants table before its triggers
-await retireUnconfigured({ api, companyId: company.id, cfg, grants: readGrantsTable(), step });
+await retireUnconfigured({ api, companyId: company.id, cfg, grants: logGrants(), step });
 lap("routines");
 
 console.log("\nPaperclip is configured.");

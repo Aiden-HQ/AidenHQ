@@ -98,3 +98,22 @@ test("a retired agent's chat task is cancelled, not re-homed; the shared logs ar
   assert.equal(triage.body.title, "Triage 1 task from retired agents");
   assert.ok(steps.some((s) => /Cancelled I-CHAT/.test(s)), "the cancel is logged");
 });
+
+// writeGrants drops a retired agent's entry, so setup hands the sweep the table from before and after the write. Either one
+// naming the chat task is enough to cancel it (never re-home it) and to leave the review log alone.
+test("a chat task and review log named only by the grants table before the write are still skipped and cancelled", async () => {
+  const cos = agent("a-cos", "chief-of-staff");
+  const old = { ...agent("a-old", "fleet-ops"), status: "terminated" };
+  const board = fakeBoard({ agents: [cos, old], issues: [issue("i-chat", "backlog", "a-old"), issue("i-review", "blocked", "a-old"), issue("i-work", "todo", "a-old")] });
+  const grants = { agents: { "a-old": { key: "fleet-ops", chat_task: "i-chat", review_log: "i-review" } }, fleet_issues: "I-FLEET" };
+  await retireUnconfigured({ api: board.api, companyId, cfg, grants, step: () => {} });
+
+  const patches = board.calls.filter((c) => c.method === "PATCH").map((c) => ({ path: c.path, body: c.body }));
+  assert.deepEqual(patches, [
+    { path: "/api/issues/i-chat", body: { status: "cancelled" } },
+    { path: "/api/issues/i-work", body: { status: "backlog", assigneeAgentId: "a-cos", assigneeUserId: null } },
+  ]);
+  assert.equal(board.rows.find((r) => r.id === "i-review")!.status, "blocked");
+  const [triage] = filed(board);
+  assert.doesNotMatch(triage.body.description, /I-CHAT|I-REVIEW/);
+});
