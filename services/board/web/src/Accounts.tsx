@@ -44,14 +44,29 @@ function useSubmit(run: () => Promise<void>) {
 export function SignInScreen() {
   // The page a link opened (a card's #/approvals/<id>) rides through the sign-in, and the board lands on it (kernel-auth.ts).
   const to = location.hash.length > 2 ? `?to=${encodeURIComponent(location.hash)}` : "";
+  const href = `/auth/start${to}`;
+  // No page to click through: the browser goes straight to the sign-in. One that just came back signed out (a sign-in that
+  // didn't finish) shows the button instead, so the two never loop.
+  const [stalled] = useState(() => {
+    try {
+      const last = Number(sessionStorage.getItem(SIGN_IN_AT) ?? 0);
+      if (Date.now() - last < 15_000) return true;
+      sessionStorage.setItem(SIGN_IN_AT, String(Date.now()));
+    } catch {
+      /* no storage: it redirects, and the kernel's page says what went wrong */
+    }
+    return false;
+  });
+  useEffect(() => {
+    if (!stalled) location.replace(href);
+  }, [stalled, href]);
   return (
-    <Screen title="Sign in" sub="Admins sign in on the AidenHQ sign-in page, then come back here.">
-      <a className="btn primary" href={`/auth/start${to}`}>
-        Sign in
-      </a>
+    <Screen title="Sign in" sub={stalled ? "Admins sign in on the AidenHQ sign-in page, then come back here." : "Taking you to the sign-in page…"}>
+      {stalled && <a className="btn primary" href={href}>Sign in</a>}
     </Screen>
   );
 }
+const SIGN_IN_AT = "aidenhq.signin.at";
 
 const browserOf = (ua: string | null) => {
   if (!ua) return "A browser";

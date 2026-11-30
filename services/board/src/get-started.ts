@@ -1,0 +1,147 @@
+// Home's Get started card and Tips (the board's only onboarding): what is left is derived from the instance's own state, never
+// stored (a model connected, the recovery key acknowledged, the recommended teammate started, the owner's channel set). Only the
+// owner's choices are kept: items skipped, the card dismissed, the start asked for, and the tips hidden or dismissed. An install
+// that finished the old onboarding (the marker file, or the meta row it set) has no card.
+import { existsSync } from "node:fs";
+import { z } from "zod";
+import { AccountError, type AccountSession, type KernelAuth } from "./kernel-auth.js";
+import type { Store } from "./store.js";
+import type { HireRow, TrialState } from "./teammates.js";
+
+export const STEPS = ["model", "key", "teammate", "reach"] as const;
+export type StepId = (typeof STEPS)[number];
+export type StepState = "todo" | "done" | "skipped";
+/** The model step can't be skipped: nothing a model does works without it. */
+const SKIPPABLE: readonly StepId[] = ["key", "teammate", "reach"];
+
+/** What an account chose on Home, the only thing stored. */
+export interface Saved {
+  skipped: StepId[];
+  dismissed: boolean;
+  /** The recommended teammate's ref once the owner pressed Start: the first look runs when its module, connections and a model are ready. */
+  wanted?: string;
+  tips: { hidden: boolean; dismissed: string[] };
+}
+const EMPTY: Saved = { skipped: [], dismissed: false, tips: { hidden: false, dismissed: [] } };
+
+/** The live state each step is derived from. */
+export interface Facts {
+  model: { ready: boolean; state: "ready" | "quota" | "auth" };
+  /** The vault's recovery key still waits for the owner to save or decline it. */
+  keyWaiting: boolean;
+  /** The recommended teammate (null: none to offer) and whether its start ran. */
+  teammate: { row: HireRow; started: boolean; look: TrialState } | null;
+  /** notify_transports: the owner's own choice is in instance.yaml. */
+  reach: { set: boolean; transports: string[] };
+}
+
+export interface GetStarted {
+  /** The owner's card: open while a step waits, "done" once none does (a summary with Dismiss), "hidden" after Dismiss. */
+  phase: "open" | "done" | "hidden";
+  steps: { id: StepId; state: StepState }[];
+  model: Facts["model"];
+  teammate: null | { row: HireRow; wanted: boolean; started: boolean; look: TrialState };
+  reach: Facts["reach"];
+  tips: Saved["tips"];
+}
+
+export function derive(facts: Facts, saved: Saved, legacyFinished: boolean): GetStarted {
+  const done: Record<StepId, boolean> = { model: facts.model.ready, key: !facts.keyWaiting, teammate: facts.teammate?.started ?? true, reach: facts.reach.set };
+  const steps = STEPS.filter((id) => id !== "teammate" || facts.teammate).map((id) => ({ id, state: (done[id] ? "done" : saved.skipped.includes(id) && SKIPPABLE.includes(id) ? "skipped" : "todo") as StepState }));
+  const phase = legacyFinished || saved.dismissed ? "hidden" : steps.some((s) => s.state === "todo") ? "open" : "done";
+  const t = facts.teammate;
+  return {
+    phase,
+    steps,
+    model: facts.model,
+    teammate: t ? { row: t.row, wanted: saved.wanted === t.row.ref && !t.started, started: t.started, look: t.look } : null,
+    reach: facts.reach,
+    tips: saved.tips,
+  };
+}
+
+const KEY = (account: string) => `get-started:${account}`;
+const TIP = z.string().regex(/^[a-z][a-z0-9-]{0,30}$/);
+const Act = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("skip"), step: z.enum(["key", "teammate", "reach"]), skipped: z.boolean().default(true) }).strict(),
+  z.object({ action: z.literal("dismiss") }).strict(),
+  z.object({ action: z.literal("start"), ref: z.string().max(200) }).strict(),
+  z.object({ action: z.literal("tip"), id: TIP }).strict(),
+  z.object({ action: z.literal("tips"), hidden: z.boolean() }).strict(),
+]);
+
+export interface GetStartedDeps {
+  accounts: Pick<KernelAuth, "call">;
+  store: Store;
+  /** The marker file an install that finished the old onboarding carries (data/board/welcome-sent). */
+  marker: string;
+  teammates: { recommended: () => Promise<HireRow | null>; startedOf: (ref: string) => boolean; lookOf: (row: HireRow) => Promise<TrialState> };
+  /** The compiled `notify_transports` setting. */
+  reach: () => { value: unknown; set: boolean } | undefined;
+}
+
+/** The old onboarding's finish, as a row in the board's store: an install that has it shows no card. */
+export const LEGACY_FINISHED = "welcome_finished";
+
+export function getStartedRoutes(d: GetStartedDeps) {
+  const read = (account: string): Saved => {
+    try {
+      const j = JSON.parse(d.store.meta(KEY(account)) ?? "null") as Partial<Saved> | null;
+      return { ...EMPTY, ...j, tips: { ...EMPTY.tips, ...j?.tips } };
+    } catch {
+      return EMPTY;
+    }
+  };
+  const write = (account: string, s: Saved) => d.store.setMeta(KEY(account), JSON.stringify(s));
+  const legacy = () => Boolean(d.store.meta(LEGACY_FINISHED)) || existsSync(d.marker);
+
+  async function state(who: AccountSession): Promise<GetStarted | null> {
+    // Only the owner is walked through setup (saving a secret and pairing are the owner's).
+    if (!who.account.owner) return null;
+    const [model, waiting, row] = await Promise.all([
+      d.accounts.call<{ ready: boolean; model_state: "ready" | "quota" | "auth" }>("model_ready", who),
+      d.accounts.call<{ waiting: boolean }>("recovery_key_waiting", who).catch(() => ({ waiting: false })),
+      d.teammates.recommended(),
+    ]);
+    const reach = d.reach();
+    const transports = Array.isArray(reach?.value) ? (reach!.value as unknown[]).filter((x): x is string => typeof x === "string") : [];
+    const started = row ? d.teammates.startedOf(row.ref) : false;
+    const facts: Facts = {
+      model: { ready: model.ready, state: model.model_state },
+      keyWaiting: waiting.waiting,
+      teammate: row ? { row, started, look: started ? await d.teammates.lookOf(row) : "none" } : null,
+      reach: { set: Boolean(reach?.set), transports },
+    };
+    return derive(facts, read(who.account.id), legacy());
+  }
+
+  return [
+    {
+      method: "GET",
+      path: /^\/api\/get-started$/,
+      handle: async (_m: RegExpMatchArray, _b: unknown, who: AccountSession) => ({ getStarted: await state(who) }),
+    },
+    {
+      method: "POST",
+      path: /^\/api\/get-started$/,
+      handle: async (_m: RegExpMatchArray, body: unknown, who: AccountSession) => {
+        if (!who.account.owner) throw new AccountError(403, "only the owner sets up the instance");
+        const a = Act.safeParse(body);
+        if (!a.success) throw new AccountError(400, "send {action: skip | dismiss | start | tip | tips, …}");
+        const s = read(who.account.id);
+        const act = a.data;
+        if (act.action === "skip") s.skipped = act.skipped ? [...new Set([...s.skipped, act.step])] : s.skipped.filter((x) => x !== act.step);
+        else if (act.action === "dismiss") s.dismissed = true;
+        else if (act.action === "start") {
+          const row = await d.teammates.recommended();
+          if (!row || row.ref !== act.ref) throw new AccountError(400, "that isn't the teammate to start");
+          s.wanted = row.ref;
+          s.skipped = s.skipped.filter((x) => x !== "teammate");
+        } else if (act.action === "tip") s.tips.dismissed = [...new Set([...s.tips.dismissed, act.id])].slice(-20);
+        else s.tips.hidden = act.hidden;
+        write(who.account.id, s);
+        return { ok: true };
+      },
+    },
+  ];
+}

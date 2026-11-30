@@ -2,7 +2,8 @@
 // Details panel (context, the tasks the chat handed out, progress and files) opened over it. Shown on a teammate's page
 // (Teammate.tsx), in Ask Aiden (AskAiden.tsx) and with the fast lane's chat (LaneChat.tsx, which reuses the Composer).
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { SignInRequired, api } from "./api";
+import { MODEL_FIRST } from "../../src/model-first";
+import { SignInRequired, admin, api } from "./api";
 import { load as loadCached } from "./cache";
 import { chatQuery, peekingChat, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
@@ -1023,6 +1024,7 @@ export function Composer({ initialText, placeholder, draftKey, mobile, crew = []
       {note && (
         <div className="composer-note" role="status" onClick={() => setNote("")}>
           {note}
+          {note.includes(MODEL_FIRST) && <> <a href={admin.url ? `${admin.url}/setup/model` : "#/settings/model"} onClick={(e) => e.stopPropagation()}>Connect a model</a></>}
         </div>
       )}
     </footer>

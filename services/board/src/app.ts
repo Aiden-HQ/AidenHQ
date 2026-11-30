@@ -53,7 +53,8 @@ import { McpAuthFailed, SIGNIN_LOOPBACK, asksValues, pastedCallback, refusalWord
 import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organisations.js";
 import { setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
 import type { SetupField } from "./config.js";
-import { FINISHED, welcomeRoutes } from "./welcome.js";
+import { getStartedRoutes } from "./get-started.js";
+import { MODEL_FIRST_TEXT } from "./model-first.js";
 import { providerRoutes } from "./settings-provider.js";
 import { GoogleAuthFailed, loopbackPort, type GoogleAuth, type Redo } from "./google.js";
 import { Swr } from "./swr.js";
@@ -1045,6 +1046,14 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     if (owned && req) store.setMeta(`${CHAT_OPENING}${issue.id}`, JSON.stringify({ sha: sha256(description), length: text.length, createdAt: new Date().toISOString() }));
     log.info({ issue: issue.identifier, agent: agent.name }, "chat started");
     return { identifier: issue.identifier, id: issue.id, message: `${issue.id}:opening` };
+  }
+  /** A model-backed send needs a model: refused before any task or message exists, so the owner's draft stays where it was typed. */
+  async function requireModel(req: IncomingMessage | undefined) {
+    const who = opts.accounts && req ? await opts.accounts.sessionOf(req).catch(() => null) : null;
+    if (!who || !opts.accounts) return;
+    // The kernel not answering is not "no model": the send goes on and fails where it always did.
+    const ready = await opts.accounts.call<{ ready: boolean }>("model_ready", who).then((r) => r.ready, () => true);
+    if (!ready) throw new HttpError(409, MODEL_FIRST_TEXT);
   }
   const openingOf = (chat: Issue, me: string) => recordedOpening(store, chat, me);
   /** A message of the owner's on one of the chief of staff's open `chat` tasks: the chat's own id names its opening, any other id a comment on it. */
@@ -2296,11 +2305,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const from = url.searchParams.get("from") ?? undefined;
         if (from !== undefined && Number.isNaN(Date.parse(from))) throw new HttpError(400, "from is an ISO time");
         return served(`home:${from ?? ""}`, async () => {
-          const home = await buildHome(await homeDeps(), { accountId: viewer() }, from);
-          // Day one (onboarding's getting-started band): the owner only.
-          const isOwner = Boolean((await opts.accounts?.names().catch(() => []))?.find((a) => a.id === viewer())?.owner);
-          const start = await hiring.homeStart(viewer(), isOwner, store.meta(FINISHED)).catch(() => undefined);
-          return start ? { ...home, start } : home;
+          return buildHome(await homeDeps(), { accountId: viewer() }, from);
         }, 2_000);
       },
     },
@@ -2369,6 +2374,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/api\/chats$/,
       handle: async (_m, body, _u, req) => {
         const input = parse(z.object({ text: z.string().trim().min(1).max(8000), agent: z.string().max(200).optional() }).strict(), body);
+        await requireModel(req);
         return startChat(input.text, input.agent, req, true);
       },
     },
@@ -2380,6 +2386,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/api\/lane\/([^/]+)\/messages$/,
       handle: async (m, body, _u, req) => {
         const { text } = parse(z.object({ text: z.string().trim().min(1).max(8000) }).strict(), body);
+        await requireModel(req);
         if (!teammates().keys.has(dec(m[1]!))) throw new HttpError(400, `${dec(m[1]!)} isn't a teammate; hidden agents work through their teammate`);
         return { ok: true, message: await laneSend(pc, opts.lane, dec(m[1]!), text, await laneByline(req)) };
       },
@@ -3084,7 +3091,14 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     { method: "POST", path: /^\/api\/accounts\/([\w-]{1,64})\/(disable|enable)$/, handle: async (m, _b, who) => opts.accounts!.call(m[2]!, who, { id: m[1]! }) },
     { method: "POST", path: /^\/api\/accounts\/([\w-]{1,64})\/link$/, handle: async (m, _b, who) => opts.accounts!.call("link", who, { id: m[1]! }) },
     ...(opts.accounts && opts.welcomeMarker
-      ? [...welcomeRoutes({ accounts: opts.accounts, store, marker: opts.welcomeMarker }), ...providerRoutes({ accounts: opts.accounts })]
+      ? [
+        ...getStartedRoutes({
+          accounts: opts.accounts, store, marker: opts.welcomeMarker,
+          teammates: hiring,
+          reach: () => readSources(settingsFiles()).compiled?.settings?.notify_transports,
+        }),
+        ...providerRoutes({ accounts: opts.accounts }),
+      ]
       : []),
     // Hiring and a teammate's setup (teammates.ts): the list, its start and trial, each account's set-up-next queue.
     ...hiring.routes,

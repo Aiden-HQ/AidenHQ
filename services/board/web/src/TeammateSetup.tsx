@@ -8,7 +8,7 @@ import { SetupFlow } from "./SetupFlow";
 import { ChangeProgress, IN_FLIGHT } from "./settings-ui";
 import { Bone } from "./Skeleton";
 import type { FiledChange, HireRow, ModuleRow, TrialView } from "./types";
-import { Button, Face, Field, Input, Monogram, faceProps } from "./ui";
+import { Button, Face, Field, Input, Monogram, Tag, faceProps } from "./ui";
 import { teammateNameProblem } from "../../src/teammate-name";
 import "./onboarding.css";
 
@@ -67,7 +67,8 @@ function listedRequirements(mods: ModuleRow[], start: ModuleRow | undefined, req
 
 type Stage = "enable" | "connect" | "start" | "name" | "done";
 
-export function TeammateSetup({ row, name, nameStep, onDone, onSignIn }: { row: HireRow; name?: string; nameStep?: boolean; onDone: (r: { trial: TrialView }) => void; onSignIn: () => void }) {
+/** `hold`: something else must come first (a model): the setup goes as far as it can and starts the teammate when the hold lifts. */
+export function TeammateSetup({ row, name, nameStep, hold, onDone, onSignIn }: { row: HireRow; name?: string; nameStep?: boolean; hold?: boolean; onDone: (r: { trial: TrialView }) => void; onSignIn: () => void }) {
   const [mod, setMod] = useState<ModuleRow | null | undefined>(undefined);
   const [mods, setMods] = useState<ModuleRow[]>([]);
   const [filed, setFiled] = useState<FiledChange | undefined>();
@@ -173,7 +174,7 @@ export function TeammateSetup({ row, name, nameStep, onDone, onSignIn }: { row: 
   }, [applied, name, row.ref, row.key, row.name, fail]);
 
   // Its routines resumed and its trial run, once its flows are done or skipped. A skipped connection means no trial.
-  const ready = applied && conns !== null && flows !== null && pending.length === 0;
+  const ready = applied && conns !== null && flows !== null && pending.length === 0 && !hold;
   const withTrial = skipped.length === 0;
   const [started, setStarted] = useState(false);
   // A start the server refused (Paperclip briefly down) waits for Retry: no trial is polled until a start has answered.
@@ -244,7 +245,8 @@ export function TeammateSetup({ row, name, nameStep, onDone, onSignIn }: { row: 
             <Button variant="primary" className="press" onClick={again}>Retry</Button>
           </div>
         )}
-        {stage === "start" && withTrial && !startFailed && (
+        {stage === "start" && hold && <p className="tms-hint">{n} starts as soon as a model is connected.</p>}
+        {stage === "start" && withTrial && !startFailed && !hold && (
           <div className="tms-trial" role="status">
             <p className="tms-hint">{n} is reading the last week. The first result shows here in about a minute.</p>
             {[0, 1, 2].map((i) => <Bone key={i} h={14} w={`${88 - i * 14}%`} />)}
@@ -325,5 +327,21 @@ function NameStep({ row, onSaved, onSignIn }: { row: HireRow; onSaved: () => voi
       </Field>
       <Button type="submit" variant="primary" className="press" disabled={busy || !!problem}>{busy ? "Saving…" : name === row.name ? `Keep ${row.name}` : `Name them ${name}`}</Button>
     </form>
+  );
+}
+
+/** What the trial found: one row per task it filed, or the empty line. */
+export function TrialResult({ row, trial }: { row: Pick<HireRow, "name">; trial: TrialView }) {
+  if (trial.state === "failed") return null;
+  if (!trial.found.length) return <p className="wl-empty">Nothing to show yet; {row.name} keeps watching.</p>;
+  return (
+    <div className="wl-found" role="list" aria-label={`What ${row.name} found`}>
+      {trial.found.map((f, i) => (
+        <a key={f.identifier} role="listitem" className="wl-found-row enter" style={{ "--i": i } as CSSProperties} href={`#/t/${f.identifier}`}>
+          <span className="wl-found-title">{f.title}</span>
+          {f.labels.map((l) => <Tag key={l}>{l}</Tag>)}
+        </a>
+      ))}
+    </div>
   );
 }

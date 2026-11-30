@@ -1,5 +1,6 @@
-// A teammate's setup end to end (teammates.ts, welcome.ts): the hiring list, its start (its own and its hidden staff's routines
-// resumed, never another teammate's; the trial run once), the trial's findings, each account's queue, and onboarding's finish.
+// A teammate's setup end to end (teammates.ts, get-started.ts): the hiring list, its start (its own and its hidden staff's routines
+// resumed, never another teammate's; the trial run once), the trial's findings, and Home's Get started (what is left is derived;
+// only the owner's choices are kept).
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +9,7 @@ import type { AccountSession } from "../src/kernel-auth.js";
 import type { Issue, Paperclip, Routine } from "../src/paperclip.js";
 import { Store } from "../src/store.js";
 import { createTeammates, type HireCatalogRow } from "../src/teammates.js";
-import { welcomeRoutes } from "../src/welcome.js";
+import { getStartedRoutes } from "../src/get-started.js";
 import { fakeStates, row } from "./fake-states.js";
 
 const tm = (job: string) => ({ job, sample: "Ask me", staff: [], controls: [], face: null });
@@ -86,22 +87,51 @@ describe("teammates", () => {
     await expect(call("GET", "/api/teammates/nobody%3Ax/trial")).rejects.toThrow(/no such teammate/);
   });
 
-  it("keeps each account's queue, and finishing onboarding files one task for the chief of staff", async () => {
-    const q = { first: "open-loops:open-loops", next: ["twin@acme:scout"], later: [] };
-    await call("PUT", "/api/teammates/queue", q);
-    expect(await call("GET", "/api/teammates/queue")).toEqual(q);
-    expect(await call("GET", "/api/teammates/queue", undefined, who("pat"))).toEqual({ next: [], later: [] });
-    await expect(call("PUT", "/api/teammates/queue", { next: ["Not A Ref"], later: [] })).rejects.toThrow(/refs/);
-    expect((await hiring.homeStart("owner", true, undefined))?.nextUp?.ref).toBe("twin@acme:scout");
-    expect(await hiring.homeStart("owner", false, undefined)).toBeUndefined();
-
-    const accounts = { call: async () => ({ ready: true, waiting: false }) } as never;
-    const routes = welcomeRoutes({ accounts, store, marker: join(mkdtempSync(join(tmpdir(), "welcome-")), "welcome-sent") });
-    const finish = routes.find((r) => r.method === "POST")!;
+  it("derives Get started from the instance's own state, keeps only the owner's choices, and a start is queued until it runs", async () => {
+    // A fresh install: its own store, so nothing here was started by the test above.
+    const store2 = new Store(":memory:");
+    const fresh = createTeammates({ pc, store: store2, states, sources: () => ({ compiled: compiled as never, catalog, grants }), flowStates: async () => [] });
+    let model = { ready: false, model_state: "ready" };
+    let waiting = true;
+    const accounts = { call: async (op: string) => (op === "model_ready" ? model : { waiting }) } as never;
+    let reach: { value: unknown; set: boolean } | undefined = { value: ["slack"], set: false };
+    const routes = getStartedRoutes({ accounts, store: store2, marker: join(mkdtempSync(join(tmpdir(), "gs-")), "welcome-sent"), teammates: fresh, reach: () => reach });
     const get = routes.find((r) => r.method === "GET")!;
-    expect(await get.handle([] as never, undefined, who("owner"), "")).toEqual({ finished: false, modelReady: true, recoveryKeyWaiting: false });
-    expect(await finish.handle([] as never, {}, who("owner"), "")).toEqual({ ok: true });
-    expect(await finish.handle([] as never, {}, who("owner"), "")).toEqual({ ok: true });
-    expect(store.meta("welcome_finished")).toBeTruthy();
+    const post = routes.find((r) => r.method === "POST")!;
+    const read = async (as = who("owner")) => (await get.handle([] as never, undefined, as, "")).getStarted;
+    const act = (body: unknown, as = who("owner")) => post.handle([] as never, body, as, "");
+
+    // Fresh: no model, the key waits, the lowest-`first` teammate (hired or not) is the one offered, no channel chosen.
+    let gs = await read();
+    expect(gs.phase).toBe("open");
+    expect(gs.steps).toEqual([{ id: "model", state: "todo" }, { id: "key", state: "todo" }, { id: "teammate", state: "todo" }, { id: "reach", state: "todo" }]);
+    expect(gs.teammate.row.ref).toBe("open-loops:open-loops");
+    expect(await read(who("pat", false))).toBeNull();
+
+    // Skips are kept, the model can't be skipped, a start is only for the offered teammate and waits for the start to run.
+    await expect(act({ action: "skip", step: "model" })).rejects.toThrow(/send/);
+    await act({ action: "skip", step: "key" });
+    await expect(act({ action: "start", ref: "twin@acme:scout" })).rejects.toThrow(/isn't the teammate/);
+    await act({ action: "start", ref: "open-loops:open-loops" });
+    gs = await read();
+    expect(gs.steps.find((s: { id: string }) => s.id === "key").state).toBe("skipped");
+    expect([gs.teammate.wanted, gs.teammate.started]).toEqual([true, false]);
+
+    // Everything is derived from live state: a model connects, the key is saved, the start runs, the channel is set.
+    model = { ready: true, model_state: "ready" };
+    waiting = false;
+    reach = { value: ["channel-telegram"], set: true };
+    const start = fresh.routes.find((r) => r.method === "POST" && r.path.test("/api/teammates/x/start"))!;
+    await start.handle(`/api/teammates/${encodeURIComponent("open-loops:open-loops")}/start`.match(start.path)!, {}, who("owner"), "");
+    gs = await read();
+    expect(gs.steps.map((s: { state: string }) => s.state)).toEqual(["done", "done", "done", "done"]);
+    expect([gs.phase, gs.teammate.wanted, gs.teammate.started]).toEqual(["done", false, true]);
+
+    // Dismissed, then hidden; tips are the owner's own.
+    await act({ action: "dismiss" });
+    await act({ action: "tip", id: "cc" });
+    gs = await read();
+    expect([gs.phase, gs.tips.dismissed]).toEqual(["hidden", ["cc"]]);
+    expect((await read(who("pat", false)))).toBeNull();
   });
 });

@@ -1,9 +1,12 @@
-// Settings → Model provider: the one provider every agent, chat and reviewer runs on, its state and models, and the way to another.
-// Switching is the kernel's model step (/setup/model?switch=1): it signs in the target, lists what changes and does the switch.
+// Settings → Model provider: the one provider every agent, chat and reviewer runs on, its state, the three models on it (agents and
+// chat, reviews and checks, the advisor: one picker each, one Save) and the way to another provider. Saving writes through the kernel's
+// model step (the one write path for picks); switching is the kernel's model step too (/setup/model?switch=1): it signs in the
+// target, lists what changes and does the switch, so the board holds no switch logic.
 import { useEffect, useState } from "react";
 import { SignInRequired, admin, api, type Session } from "./api";
 import { Group, Page } from "./settings-ui";
-import { Banner, Card, Facts, LinkButton, StatusDot, type StatusTone } from "./ui";
+import { useModelCatalog } from "./useModelCatalog";
+import { Banner, Button, Card, LinkButton, ModelPicker, StatusDot, type StatusTone } from "./ui";
 import type { ModelProviderView } from "../../src/settings-provider";
 import "./model-provider.css";
 
@@ -13,7 +16,14 @@ const STATE: Record<ModelProviderView["state"], { tone: StatusTone; word: string
   auth: { tone: "failed", word: "Sign-in lost" },
   switching: { tone: "busy", word: "Switching" },
 };
-const pick = (p?: { model: string; effort: string }) => (p ? <span className="mp-model">{p.model}{p.effort ? <em> · {p.effort}</em> : null}</span> : "—");
+const ROLES = [
+  { key: "default", label: "Agents and chat", help: "Day-to-day work and replies." },
+  { key: "checker", label: "Reviews and checks", help: "Reviews and grades finished work." },
+  { key: "advisor", label: "Advisor", help: "Asked for the hardest questions." },
+] as const;
+type Role = (typeof ROLES)[number]["key"];
+type Picks = Record<Role, string>;
+const picksOf = (v: ModelProviderView | null): Picks => ({ default: v?.picks?.default.model ?? "", checker: v?.picks?.checker.model ?? "", advisor: v?.picks?.advisor.model ?? "" });
 
 export function ModelProviderPage({ session, onSignIn }: { session: Session | null; onSignIn: () => void }) {
   const [v, setV] = useState<ModelProviderView | null>(null);
@@ -29,42 +39,80 @@ export function ModelProviderPage({ session, onSignIn }: { session: Session | nu
   const owner = Boolean(session?.account?.owner);
   const setup = `${admin.url}/setup/model?switch=1`;
   const s = v ? STATE[v.state] : undefined;
+  const [catalog, refreshCatalog] = useModelCatalog();
+  // What the owner picked and has not saved yet; reset to the saved picks whenever the provider's own read changes them.
+  const saved = picksOf(v);
+  const [draft, setDraft] = useState<Picks | null>(null);
+  const picks = draft ?? saved;
+  const dirty = draft !== null && ROLES.some((r) => draft[r.key] !== saved[r.key]);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const save = async () => {
+    setBusy(true);
+    setNote("");
+    try {
+      setV(await api.setModelPicks(picks));
+      setDraft(null);
+      setNote("Saved.");
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      else setErr((e as Error).message);
+    }
+    setBusy(false);
+  };
+  const suggested = Object.values(v?.suggested ?? {}).filter((x): x is string => Boolean(x));
+  const recommended = [...new Set([...suggested, ...Object.values(saved).filter(Boolean)])];
   return (
     <Page title="Model provider" sub="Everything runs on one provider at a time: agents, Aiden's chat, reviewers and graders.">
       {err && <Banner tone="danger">{err}</Banner>}
       {v?.state === "quota" && <Banner tone="warn">Your plan's usage limit is reached. Model calls are paused and parked work resumes by itself once it resets.</Banner>}
       {v?.state === "auth" && <Banner tone="danger" action={owner && admin.url ? <LinkButton size="sm" href={`${admin.url}/setup/model?provider=${encodeURIComponent(v.provider)}&again=1`}>Reconnect</LinkButton> : undefined}>The sign-in expired or was revoked. Model calls are paused until you reconnect.</Banner>}
       {v?.switch.state === "failed" && <Banner tone="warn">The last switch to {v.switch.to} didn't finish: {(v.switch.blocked ?? []).join(" ")}</Banner>}
-      <Group title="Active provider">
+      <Group title="Provider">
         <Card>
           {!v ? <p className="muted">Loading…</p> : (
-            <Facts items={[
-              ["Provider", <span className="mp-prov"><b>{v.label}</b>{s && <StatusDot tone={s.tone}>{s.word}</StatusDot>}</span>],
-              v.account ? ["Account", <span className="mp-model">{v.account}</span>] : null,
-              ["Agents and chat", pick(v.picks?.default)],
-              ["Reviews and grading", pick(v.picks?.checker)],
-              ["Advisor", pick(v.picks?.advisor)],
-            ]} />
+            <>
+              <div className="mp-head">
+                <span className="mp-prov"><b>{v.label}</b>{s && <StatusDot tone={s.tone}>{s.word}</StatusDot>}</span>
+                {v.account && <span className="mp-account">{v.account}</span>}
+              </div>
+              {switching ? (
+                <p className="muted">Switching to {v.switch.to}. New work waits while running work finishes; this page updates by itself.</p>
+              ) : !owner ? (
+                <p className="muted">Only the owner can switch the provider.</p>
+              ) : v.others.length === 0 ? (
+                <p className="muted">No other provider is available on this install.</p>
+              ) : (
+                <ul className="mp-list" aria-label="Switch provider">
+                  {v.others.map((o) => (
+                    <li key={o.id}>
+                      <span className="mp-name">{o.label}</span>
+                      <LinkButton size="sm" href={`${setup}&provider=${encodeURIComponent(o.id)}`}>Switch to {o.label}</LinkButton>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {v.others.length > 0 && owner && !switching && <p className="mp-note">Running work finishes first. Files, task and chat history, wakes and schedules stay; each agent's conversation starts fresh from its task.</p>}
+            </>
           )}
         </Card>
       </Group>
-      <Group title="Switch provider" hint="Running work finishes first. Files, task and chat history, wakes and schedules stay; each agent's conversation starts fresh from its task. Saved review recipes the new provider can't run are swapped for its default, and the dialog lists each.">
+      <Group title="Models">
         <Card>
-          {!v ? <p className="muted">Loading…</p> : switching ? (
-            <p className="muted">Switching to {v.switch.to}. New work waits while running work finishes; this page updates by itself.</p>
-          ) : !owner ? (
-            <p className="muted">Only the owner can switch the provider.</p>
-          ) : v.others.length === 0 ? (
-            <p className="muted">No other provider is available on this install.</p>
-          ) : (
-            <ul className="mp-list">
-              {v.others.map((o) => (
-                <li key={o.id}>
-                  <span className="mp-name">{o.label}</span>
-                  <LinkButton size="sm" href={`${setup}&provider=${encodeURIComponent(o.id)}`}>Switch to {o.label}</LinkButton>
-                </li>
+          {!v ? <p className="muted">Loading…</p> : (
+            <form className="mp-form" onSubmit={(e) => (e.preventDefault(), dirty && void save())}>
+              {ROLES.map((r) => (
+                <div key={r.key} className="ui-field">
+                  <span className="ui-field-label">{r.label}</span>
+                  <ModelPicker label={r.label} value={picks[r.key]} catalog={catalog} recommended={recommended} suggested={suggested} disabled={!owner || switching || busy} onOpen={refreshCatalog} onChange={(m) => (setNote(""), setDraft({ ...picks, [r.key]: m }))} />
+                  <span className="ui-field-help">{r.help}</span>
+                </div>
               ))}
-            </ul>
+              <div className="mp-save">
+                <Button type="submit" variant="primary" className="press" disabled={!dirty || busy}>{busy ? "Saving…" : "Save changes"}</Button>
+                {!owner ? <span className="mp-note">Only the owner changes the models.</span> : note ? <span className="mp-note" role="status">{note}</span> : null}
+              </div>
+            </form>
           )}
         </Card>
       </Group>

@@ -42,8 +42,7 @@ export function teammateFor(key: string, keys: Map<string, Teammate>): string {
 }
 
 // ---------------------------------------------------------------------------------------------------------------- hiring
-// The hiring list, a teammate's setup (its routines resumed, its module's trial run once) and each account's set-up-next
-// queue. Read from the compiled catalog
+// The hiring list and a teammate's setup (its routines resumed, its module's trial run once). Read from the compiled catalog
 // (config/modules.json `teammates`, browse rows included) and config; a selection is always a `ref`, `<id>:<key>`.
 
 /** A teammate's face as the roster draws it: a shipped file, a kit spec, or null (features hashed from the key). */
@@ -64,8 +63,6 @@ export interface HireRow {
 }
 export type TrialState = "none" | "running" | "done" | "failed";
 export interface TrialView { state: TrialState; found: { identifier: string; title: string; labels: string[] }[] }
-export interface TeammateQueue { first?: string; next: string[]; later: string[] }
-export type HomeStart = { nextUp: HireRow | null; more: Pick<HireRow, "key" | "name" | "job" | "face">[] };
 
 type CatalogTeammate = { key: string; name: string; job: string; sample: string; description?: string; department?: string; face?: string | FaceKit | null; first?: number | null };
 export type HireCatalogRow = { name: string; enabled?: boolean; marketplace?: string; browse?: boolean; requires?: string[]; agents?: string[]; routines?: string[]; teammates?: CatalogTeammate[] };
@@ -82,18 +79,11 @@ export type TeammatesDeps = {
 };
 
 const REF = /^([a-z0-9][a-z0-9-]{0,62}(?:@[a-z0-9][a-z0-9-]{0,62})?):([a-z0-9][a-z0-9-]{0,62})$/;
-const RefSchema = z.string().max(200).regex(REF);
-const QueueSchema = z.object({ first: RefSchema.optional(), next: z.array(RefSchema).max(20), later: z.array(RefSchema).max(20) }).strict();
-const queueKey = (account: string) => `teammates:${account}`;
-/** An account's Set up next / Later lists (and the one it started with), as onboarding saved them. */
-export const queueIn = (store: Store, account: string): TeammateQueue => {
-  try { return QueueSchema.parse(JSON.parse(store.meta(queueKey(account)) ?? "null")); } catch { return { next: [], later: [] }; }
-};
 /** A run that never recorded its task within this long never will (the board stopped between reserving and running). */
 const UNRUN_MS = 10 * 60_000;
-/** Home's getting-started band shows this long after the welcome. */
-const DAY_ONE_MS = 7 * 86_400_000;
 const OFFICIAL = "aidenhq";
+/** Meta key prefix: a teammate whose start ran (`started:<ref>`). */
+const STARTED = "started:";
 
 export function createTeammates(d: TeammatesDeps) {
   const now = d.now ?? Date.now;
@@ -177,7 +167,6 @@ export function createTeammates(d: TeammatesDeps) {
     return ids.length >= wanted && ids.every((id) => got.find((r) => r.task === id)?.kind === "done") ? "done" : "running";
   };
 
-  const queueOf = (account: string) => queueIn(d.store, account);
   const owner = (who: AccountSession) => { if (!who.account.owner) throw new AccountError(403, "only the owner sets up a teammate"); };
 
   const routes: SetupRoute[] = [
@@ -185,21 +174,6 @@ export function createTeammates(d: TeammatesDeps) {
       method: "GET",
       path: /^\/api\/teammates$/,
       handle: async () => { const list = await rows(); return { rows: list.map(({ first: _f, ...r }: HireRow & { first?: number }) => r), first: firstOf(list), builder: builder() }; },
-    },
-    {
-      method: "GET",
-      path: /^\/api\/teammates\/queue$/,
-      handle: async (_m, _b, who) => queueOf(who.account.id),
-    },
-    {
-      method: "PUT",
-      path: /^\/api\/teammates\/queue$/,
-      handle: async (_m, body, who) => {
-        const q = QueueSchema.safeParse(body);
-        if (!q.success) throw new AccountError(400, "send {first?, next, later}: teammate refs (<module>:<key>), at most 20 each");
-        d.store.setMeta(queueKey(who.account.id), JSON.stringify(q.data));
-        return q.data;
-      },
     },
     {
       // Set up a teammate whose module is on: its routines resumed (only paused ones), then its trial run once per reservation.
@@ -217,6 +191,7 @@ export function createTeammates(d: TeammatesDeps) {
           const r = id ? await d.pc.routine(id) : undefined;
           if (r?.status === "paused") { await setRoutinePaused(d.pc, r, false); resumed.push(key); }
         }
+        d.store.setMeta(`${STARTED}${row.ref}`, new Date(now()).toISOString());
         const runnable = p.trials.filter((t) => liveId(t.key));
         if (trial === false || !runnable.length) return { resumed, trials: [] };
         // One trial per teammate: the reservation is set once (of two calls only one wins); a rerun only when it failed.
@@ -267,18 +242,22 @@ export function createTeammates(d: TeammatesDeps) {
     },
   ];
 
-  /** Home's getting-started band (owner only): while his queue holds a teammate not on the team, or for a week after the welcome. */
-  async function homeStart(account: string, isOwner: boolean, welcomedAt: string | undefined): Promise<HomeStart | undefined> {
-    if (!isOwner) return undefined;
-    const q = queueOf(account);
-    const recent = welcomedAt !== undefined && now() - Date.parse(welcomedAt) < DAY_ONE_MS;
-    if (!q.next.length && !recent) return undefined;
-    const list = await rows();
-    const nextUp = q.next.map((ref) => list.find((r) => r.ref === ref && !r.onTeam)).find(Boolean) ?? null;
-    if (!nextUp && !recent) return undefined;
-    const more = list.filter((r) => !r.onTeam && r !== nextUp).slice(0, 8).map(({ key, name, job, face }) => ({ key, name, job, face }));
-    return { nextUp: nextUp ? (({ first: _f, ...r }: HireRow & { first?: number }) => r)(nextUp) : null, more };
+  /** The teammate Get started offers first: the one with the lowest `first` (hired or not), else the first by job of those not on the team. Listed
+   * modules only: a marketplace's browse row is the owner's choice on the hiring page. */
+  async function recommended(): Promise<HireRow | null> {
+    const list = (await rows()).filter((r) => !r.browse) as (HireRow & { first?: number })[];
+    const ranked = list.filter((r) => r.first).sort((a, b) => a.first! - b.first!);
+    const row = ranked[0] ?? list.filter((r) => !r.onTeam).sort((a, b) => a.job.localeCompare(b.job))[0];
+    return row ? (({ first: _f, ...r }) => r)(row) : null;
+  }
+  /** Whether the teammate's start ran (routines resumed, its trial reserved or none to run): Get started's item is done then. */
+  const startedOf = (ref: string) => Boolean(d.store.meta(`${STARTED}${ref}`)) || trialOf(ref) !== undefined;
+  /** Where the teammate's first look stands: none until its start ran, then its trial's state. */
+  async function lookOf(row: HireRow): Promise<TrialState> {
+    const t = trialOf(row.ref);
+    const runnable = row.onTeam ? plan(row).trials.filter((x) => liveId(x.key)) : [];
+    return t && runnable.length ? stateOf(t, runnable.length) : "none";
   }
 
-  return { routes, rows, homeStart };
+  return { routes, rows, recommended, startedOf, lookOf };
 }

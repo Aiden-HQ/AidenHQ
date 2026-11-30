@@ -468,7 +468,8 @@ export function Pairing({ flow, reload, fail, restartFor }: { flow: SetupFlowVie
   // `restartUntil` is the board's report that a saved secret's service is being recreated, on this page's clock: only then is
   // the module's 409 a wait, not an error. A genuine conflict, with no restart reported, shows at once.
   const [restarting, setRestarting] = useState(false);
-  const [busy, setBusy] = useState(false);
+  // Not paired yet: the code is minted as the step opens, so there is nothing to press first.
+  const [busy, setBusy] = useState(!flow.paired);
   const minting = useRef(false);
   const mounted = useRef(true);
   // The pending retry's delay, so unmounting (leaving setup, folding the advanced steps) stops it instead of minting unseen.
@@ -551,6 +552,14 @@ export function Pairing({ flow, reload, fail, restartFor }: { flow: SetupFlowVie
       if (mounted.current) setBusy(false);
     }
   };
+  const first = useRef(false);
+  useEffect(() => {
+    if (flow.paired || first.current) return;
+    first.current = true;
+    void mint();
+    // Once, as the step opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   if (restarting) {
     return (
       <>
@@ -577,8 +586,10 @@ export function Pairing({ flow, reload, fail, restartFor }: { flow: SetupFlowVie
             <p className="setup-ok-line">Paired.</p>
             <button className="btn" disabled={busy} onClick={() => void mint()}>Pair again</button>
           </div>
+        ) : busy ? (
+          <p className="setup-hint" role="status">Getting your pairing code…</p>
         ) : (
-          <button className="btn primary" disabled={busy} onClick={() => void mint()}>Get a pairing code</button>
+          <button className="btn primary" onClick={() => void mint()}>Try again</button>
         )}
       </>
     );

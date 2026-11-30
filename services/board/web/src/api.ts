@@ -5,7 +5,7 @@ import type { TimelineEntry } from "../../src/timeline";
 import type { Explanation } from "../../src/explain";
 import type { CatalogModel } from "../../src/model-catalog";
 import type { ModelProviderView } from "../../src/settings-provider";
-import type { PushDevice, BrowseModule, GrantConnection, LibraryPlan, MarketplaceRow, NotifyTestResult, SavedView, ScheduledRow, TeammateQueue, TeammateReach, TeammateStart, TeammatesList, TrialView, ViewSpec, WorkCard } from "./types";
+import type { PushDevice, BrowseModule, GrantConnection, LibraryPlan, MarketplaceRow, NotifyTestResult, SavedView, ScheduledRow, GetStartedAct, GetStartedView, TeammateReach, TeammateStart, TeammatesList, TrialView, ViewSpec, WorkCard } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown, answered?: Response): Promise<T> {
   const res = answered ?? await fetch(path, {
@@ -136,13 +136,6 @@ export interface AdvancedFlowView {
 }
 
 /** One module's setup flow as GET /api/setup-flows returns it (services/board/src/setup-flows.ts). */
-/** Onboarding (Welcome.tsx): whether a new owner has finished it, and the gates before it. */
-export interface WelcomeState {
-  finished: boolean;
-  modelReady: boolean;
-  recoveryKeyWaiting: boolean;
-}
-
 /** One way to get a flow's paste values (board.setup_flows `ways`). */
 export interface SetupWay {
   id: string;
@@ -364,16 +357,15 @@ export const api = {
   setupWorkspaceApp: (module: string, token: string) => call<{ client_id: string }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/app`, { token, part: "basic", workspace: true }),
   setupPair: (module: string) => call<{ code: string; link?: string; link_label?: string; minted_at: number; expires_in?: number }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/pair`, {}),
   setupPaired: (module: string) => call<{ paired: boolean; paired_at?: string | number; stalled?: { observed: string[]; check: string[] } }>("GET", `/api/setup-flows/${encodeURIComponent(module)}/pair`),
-  welcome: () => call<WelcomeState>("GET", "/api/welcome"),
-  welcomeFinish: () => call<{ ok: true }>("POST", "/api/welcome/finish", {}),
+  /** Home's Get started card and tips (src/get-started.ts): null for anyone but the owner. */
+  getStarted: () => call<{ getStarted: GetStartedView | null }>("GET", "/api/get-started").then((r) => r.getStarted),
+  getStartedDo: (act: GetStartedAct) => call<{ ok: true }>("POST", "/api/get-started", act),
   /** Hiring and onboarding (src/teammates.ts): every catalog teammate, the one to offer first, and who builds new ones. */
   teammates: () => call<TeammatesList>("GET", "/api/teammates"),
   /** After its module is applied: resume its routines and run its trial once (`trial: false` resumes only). */
   teammateStart: (ref: string, body: { trial?: boolean } = {}) => call<TeammateStart>("POST", `/api/teammates/${encodeURIComponent(ref)}/start`, body),
   teammateTrial: (ref: string) => call<TrialView>("GET", `/api/teammates/${encodeURIComponent(ref)}/trial`),
   teammateReach: (key: string) => call<TeammateReach>("GET", `/api/teammates/${encodeURIComponent(key)}/reach`),
-  teammateQueue: () => call<TeammateQueue>("GET", "/api/teammates/queue"),
-  setTeammateQueue: (q: TeammateQueue) => call<TeammateQueue>("PUT", "/api/teammates/queue", q),
   /** The phone app's push devices (channel-push, through the board). */
   push: () => call<{ key: string; devices: PushDevice[] }>("GET", "/api/push"),
   pushAdd: (subscription: unknown, label: string) => call<{ id: string }>("POST", "/api/push", { subscription, label }),
@@ -394,6 +386,8 @@ export const api = {
   settings: () => call<SettingsData>("GET", "/api/settings"),
   modelCatalog: () => call<{ models: CatalogModel[]; provider?: string | null }>("GET", "/api/model-catalog"),
   modelProvider: () => call<ModelProviderView>("GET", "/api/model-provider"),
+  /** Settings' three model picks (src/settings-provider.ts): a model id each, validated by the kernel. */
+  setModelPicks: (picks: { default: string; checker: string; advisor: string }) => call<ModelProviderView>("PUT", "/api/model-provider/picks", picks),
   connections: (fresh = false) => call<ConnectionsData>("GET", `/api/settings/connections${fresh ? "?fresh" : ""}`),
   /** Files a settings change as the Engineer's task; its commit becomes an apply card. */
   testGoogle: () => call<TestResult>("POST", "/api/google/check"),
