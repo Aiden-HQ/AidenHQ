@@ -378,8 +378,10 @@ export function createEvents(o: {
       const { tail, pruned } = await store.call<{ tail: number; pruned: number }>("tail");
       if (after === undefined) return { events: [], next: cur.acked, gap: false, more: cur.acked < tail, tail };
       // A reset by a changed selector or grants starts at the tail: the module's stale `after` can't pull it back before the reset.
-      // The fence is the row's, not this call's, so a reset by `sync()`/`activate()`, or a retried call after a lost answer, keeps it too.
-      if (reset || (cur.gap_why === "selector or grants changed" && after < cur.acked)) return { events: [], next: cur.acked, gap: true, more: false, tail };
+      // The fence is the row's, not this call's, so a reset by `sync()`/`activate()`, or a retried call after a lost answer, keeps it
+      // too; `acked` above the cursor is the boundary (the gap note itself clears after its day, a retained reset does not). This holds
+      // below the prune boundary as well: a reset cursor still retained means no live event precedes it, so `after` cannot read one.
+      if (reset || (cur.acked > pruned && after < cur.acked)) return { events: [], next: cur.acked, gap: true, more: false, tail };
       const gap = after < pruned;
       await store.call("reader.put", { reader: r.id, set: { acked: after, at: now(), ...(gap ? { gap_at: now(), gap_why: "retention" } : {}) } });
       const p = await read(r, Math.max(after, pruned), undefined, { events: Math.min(Math.max(1, limit), PAGE_EVENTS), bytes: PAGE_BYTES, scan: WINDOWS * PAGE_SCAN });
