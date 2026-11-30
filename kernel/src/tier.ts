@@ -13,7 +13,7 @@ export type Autonomy = "off" | "tier0" | "full";
 export type Raise = { tier: 1 | 2; reason?: string; rule?: string; owner?: true };
 /**
  * The cap a write was tiered under, kept on its record: the instance's autonomy below full, or foreign authority (a raise that
- * names the owner), which holds every requester at tier0: the reviewer's verdict is a note and the owner decides.
+ * names the owner), which holds every requester at tier0: the reviewer's yes is a note and the owner decides (its reject stands).
  */
 export type Cap = { by: "autonomy" | "foreign-authority"; value: Autonomy };
 /** One part of a request's tier, as the requesters' rules build it. */
@@ -28,8 +28,8 @@ export const capText = (c: Cap) => (c.by === "foreign-authority" ? "it brings au
  * The one tier function every write goes through (writes.ts: module kinds, conn.tool, the kernel's kinds). `refusal`: code's
  * hard refusal (rejected, never reviewed). The owner's (Tier 2) only: his veto on the task (`priorVeto`), his own settings save
  * (`ownerSave`: his Save is his approval, decided as his account at filing), and autonomy off. A raise that names the owner
- * is the reviewer's first and then his (Tier 1 capped at tier0: the verdict is his note), for every requester, a session
- * included. Otherwise the floor or any raise above 0 is the AI reviewer's (Tier 1), and 0 runs. `session`: the requester is a kernel job holding the `session`
+ * is the reviewer's first and then his (Tier 1 capped at tier0: a yes is his note, a reject stands), for every requester, a session
+ * included. Otherwise the floor or any raise above 0 is the AI reviewer's (Tier 1), and 0 runs. `session`: the requester is a kernel job holding the `kernel.session`
  * role on its frozen authority (a long-lived session the owner or Aiden started, unrestricted by the owner's decision): its
  * writes run at once, after the refusal, the veto and autonomy off. The release updater's filing passes `autonomy: "full"`
  * (it acts on the owner's standing auto-update authority).
