@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { urlSettingProblem } from "../../services/shared/url-setting.ts";
+import { urlSettingProblem } from "../../kernel/sdk/src/url-setting.ts";
 
 test("a URL setting: https, a public host, the declared host, no credentials", () => {
   const ok = (v, host) => assert.equal(urlSettingProblem(v, host), null, v);

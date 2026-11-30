@@ -11,7 +11,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Api } from "./channels.ts";
-import { requestedParentOf } from "../../services/shared/requested-parent.ts";
+import { requestedParentOf } from "../sdk/src/requested-parent.ts";
 
 export type NoticeOpts = { parent?: boolean; close?: "done" | "cancelled"; /** Distinguishes two notices with the same text (a wait's reason), so neither shadows the other; never shown. */ tag?: string };
 const LEASE_MS = 2 * 60_000;

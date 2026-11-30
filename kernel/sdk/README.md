@@ -7,7 +7,7 @@ dependency) and `vendor/proxy`, `vendor/oauth`, `vendor/needs` (vendor connectio
 Also exported (0.5.0, with `executor` above): `kernel-client` (the module-to-kernel client), `tools-client` (the box's MCP client), `tiers` (risk tiers), `checks`
 (how check results are read), `repeat` (a repeat read's "unchanged" answer and size-bounded pages), `owner-day`, `attribution`,
 `maintained-repos`, `instance-paths`, `instance-details`, `pass-rule`, `box-bundle`, `pin-owner`, `churn`, `closed-event`, `for-others`,
-`model-text`, `quality`, `task-state-types` and `agent-paused`.
+`model-text`, `quality`, `task-state-types` and `agent-paused`. From 0.5.5: `module-mcp` (a module service's MCP endpoint and Fleet page; its page kit ships in `assets/`), `schedule`, `url-setting`, `number-setting`, `teammate-name`, `face-kit`, `reason-codes`, `card-words` (the board's and compile's shared rules) and `requested-parent`.
 
 Every module imports it, the official ones in this repo included: a service depends on an exact version
 (`"@aidenhq/sdk": "X.Y.Z"`), its `bun.lock` pins the integrity, and its `bunfig.toml` names `minimumReleaseAgeExcludes =
@@ -19,7 +19,7 @@ the engines' `sdk/` folders (each runs from its module folder alone) and two fil
 
 Bump `version` in `package.json`: merging the change publishes that version. `.github/workflows/sdk-publish.yml` runs on every
 push to `main` that touches this folder, skips a version already on npm, and otherwise publishes with npm trusted publishing
-(provenance, no token). Pull requests that touch this folder dry-run the same publish, and fail when `src/` or `bin/` changed
+(provenance, no token). Pull requests that touch this folder dry-run the same publish, and fail when `src/`, `bin/` or `assets/` changed
 without a version bump (services import the published package, so an unpublished change reaches nobody). The pack step
 (`scripts/sdk-pack.ts`) compiles with this folder's own TypeScript: `bun install --frozen-lockfile --ignore-scripts` here first.
 

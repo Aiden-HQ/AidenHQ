@@ -69,7 +69,7 @@ import { createTaskStateRead } from "./task-state-read.ts";
 import { createIdle } from "./idle.ts";
 import { createConnectionState, type ConnectionState } from "./connection-state.ts";
 import { CHIEF, CONVERSING_MS, SETTLER, createEscalate, ownerWroteAt } from "./escalate.ts";
-import { requestedParentOf } from "../../services/shared/requested-parent.ts";
+import { requestedParentOf } from "../sdk/src/requested-parent.ts";
 import { pidAlive, recordKernel } from "./previous.ts";
 import { createReviews, type ReviewerSlot } from "./reviews.ts";
 import { createReviewLoop } from "./review-loop.ts";

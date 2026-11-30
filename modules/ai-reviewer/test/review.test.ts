@@ -10,7 +10,7 @@ import { CODE_CODES, MAX_COMMENTS, MAX_DIFF, MAX_TOOL_CALL, MAX_TOOL_CALL_DEPTH,
 import { judgeModels, secondModels } from "../service/src/aidenhq-sdk/judge.ts";
 import { fileContext } from "../service/src/review-files.ts";
 import { padCase } from "./case-pad.ts";
-import { REVIEW_CODES } from "../../../services/shared/reason-codes.ts";
+import { REVIEW_CODES } from "../../../kernel/sdk/src/reason-codes.ts";
 
 const REPO_ROOT = join(import.meta.dirname, "../../..");
 const LUNA = "~openai/gpt-luna-latest", DEEPSEEK = "~deepseek/deepseek-flash-latest";

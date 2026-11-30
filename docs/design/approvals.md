@@ -42,7 +42,7 @@ autonomy he set below full, and new authority from foreign code (a marketplace's
   the board's `GET /v1/writes`) with `task_title`, `asked` (the task's own text, and for an agent's sub-task the owner's request
   as `from`) and `why` (one plain sentence: the tier rule's reason, autonomy, or the AI reviewer's note, and who filed it).
   `kernel/src/card-context.ts` reads the task from the control plane as the owner (kept 60 s per task; a failed read leaves
-  the title and the asked text empty, the card still shows); the words are `services/shared/card-words.ts`, the same the
+  the title and the asked text empty, the card still shows); the words are `kernel/sdk/src/card-words.ts`, the same the
   board's Explain panel uses. The board's card and Telegram's message lead with them.
 - **Earlier decisions bind, narrowly** (`tier.ts` `priorDecisions`). The owner's rejection of an action on a task is his veto:
   every later request of it there is his card until he approves one. A reviewer's reject never binds: a resubmission, even of identical content, is reviewed afresh. Nothing else binds: no retry bound, no park, no lift.
