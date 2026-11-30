@@ -212,17 +212,21 @@ export class Projects {
     return out;
   }
 
-  /** A REST or GraphQL call for the src_github sync (src/sources.ts), as background work; throws on any failure. */
-  async request(org: string, method: string, path: string, body?: unknown): Promise<any> {
+  /**
+   * A REST or GraphQL call for the src_github sync (src/sources.ts), as background work; throws on any failure.
+   * `deadline`: the latest this call may spend waiting out a rate limit before it refuses as a rate_limited need, which lets a
+   * time-bounded pass yield to the next one instead of sleeping to the hourly reset.
+   */
+  async request(org: string, method: string, path: string, body?: unknown, o: { deadline?: number } = {}): Promise<any> {
     if (!NAME.test(org)) throw new Error("invalid org");
     if (path === "/graphql") {
       const b = body as { query: string; variables?: Record<string, unknown> };
-      const json = await this.access.graphql(b.query, b.variables ?? {}, { background: true });
+      const json = await this.access.graphql(b.query, b.variables ?? {}, { background: true, ...(o.deadline !== undefined ? { deadline: o.deadline } : {}) });
       const bad = fatalErrors(json?.errors);
       if (bad.length) throw new Error(`GitHub GraphQL failed: ${JSON.stringify(bad).slice(0, 500)}`);
       return json;
     }
-    const r = await this.access.rest(method, path, body, { background: true });
+    const r = await this.access.rest(method, path, body, { background: true, ...(o.deadline !== undefined ? { deadline: o.deadline } : {}) });
     if (r.status >= 300) throw new Error(`GitHub ${method} ${path.split("?")[0]} failed (${r.status}): ${JSON.stringify(r.body?.message ?? "").slice(0, 250)}`);
     return r.body;
   }
