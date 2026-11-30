@@ -9,6 +9,10 @@ requires:
   - tasks # paperclip_tasks: her own tasks, and a task for Aiden when an ask is bigger than hers
   - board # contributes.board.pages
 contributes:
+  # Intake leaves a calendar reply to Aria (she reads them live, the calendar-replies routine below): a rule for Intake while it is
+  # installed (`?`: Aria never needs Intake).
+  "intake.rules?":
+    - { match: { connection: google_workspace, kind: [calendar_reply] }, action: leave }
   # The Aria page: a module view served by the connection below, on the owner's own calls (docs/design/board-ui.md "Modules").
   board.pages:
     - id: aria
@@ -73,7 +77,7 @@ agents:
     # The calendar tools: reads, then the four changes (each reviewed before it runs, skill google.calendar-changes). Slack, Glean and
     # the warehouse are read only when they are connected.
     connections:
-      google_workspace: [ calendar_list_events, calendar_search_events, calendar_get_event, calendar_find_times, calendar_free_busy, calendar_check_times, drive_list_recent_files, drive_list_meeting_documents, drive_search_files, drive_read_file, gmail_search, gmail_read_thread, docs_read, calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond ]
+      google_workspace: [ calendar_list_events, calendar_search_events, calendar_get_event, calendar_find_occurrence, calendar_find_times, calendar_free_busy, calendar_check_times, drive_list_recent_files, drive_list_meeting_documents, drive_search_files, drive_read_file, gmail_search, gmail_read_thread, docs_read, calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond ]
       slack?: read
       glean?: read
       apps?: [ app_view, web_view, warehouse_query ]
@@ -116,6 +120,16 @@ routines:
     description: |
       Today is {{date}}. Follow "Setting up" in your skill scheduling: read the owner's last four weeks of meetings and call aria_suggest
       with them. Then close this task with one line saying how many meetings you read.
+  # A calendar reply in the owner's mail (an iTIP REPLY or COUNTER: a "propose new time"), read as it arrives (wake: live), any hour.
+  calendar-replies:
+    title: Aria calendar replies
+    agent: aria
+    wake: live
+    concurrency: skip_if_active
+    description: |
+      Today is {{date}}. Calendar replies arrived in the owner's mail. For each, follow "Declines, double bookings, time away, holds" in
+      your skill scheduling (a counter-proposal first). Then close this task with one line saying what you did.
+    event: { connection: google_workspace, resource: "*", kind: calendar_reply }
   # The nightly tidy-up, declared like any routine: paused until the owner resumes it (Settings, Modules, Aria; quiet start keeps it
   # paused anyway), so nothing runs and nothing is spent while it is off. Its prompt is the owner's setting.
   optimize-calendar:
