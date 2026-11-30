@@ -3,13 +3,10 @@ import { zonedToEpoch } from "../util/time.js";
 
 export interface FilenameHints {
   title?: string;
-  /** Epoch ms of the start time encoded in the filename, when a time was present. */
   startMs?: number;
-  /** Local date (YYYY-MM-DD) from the filename, when present. */
   date?: string;
 }
 
-/** Extract title/date/time hints from a transcript filename using configured patterns. */
 export function parseFilename(path: string, patterns: string[], tz: string): FilenameHints {
   const stem = basename(path, extname(path));
   for (const pattern of patterns) {
@@ -40,10 +37,7 @@ export function humanizeTitle(raw: string): string {
   return raw.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
-/**
- * Convert a transcript file to plain text. VTT/SRT cue numbers and timestamps are
- * dropped; speaker labels and text are kept. Content is never interpreted.
- */
+/** Converts a transcript file to plain text: VTT/SRT cue numbers and timestamps dropped, speaker labels kept. Content is never interpreted. */
 export function transcriptToText(raw: string, ext: string): string {
   const e = ext.toLowerCase();
   if (e !== ".vtt" && e !== ".srt") return raw;
@@ -54,7 +48,6 @@ export function transcriptToText(raw: string, ext: string): string {
     if (e === ".vtt" && (t === "WEBVTT" || t.startsWith("NOTE") || t.startsWith("STYLE"))) continue;
     if (/^\d+$/.test(t)) continue;
     if (/-->/.test(t)) continue;
-    // <v Speaker>text</v> → Speaker: text
     out.push(t.replace(/<v\s+([^>]+)>/g, "$1: ").replace(/<[^>]+>/g, ""));
   }
   return out.join("\n");

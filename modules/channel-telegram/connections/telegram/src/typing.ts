@@ -1,8 +1,4 @@
-// "typing…" in the owner chat while a task's run is live: after the owner's message is delivered, sendChatAction goes right away
-// and every ~4 s, and every ~5 s the task's state is read from the kernel; it goes on while the task is working or its job is
-// queued or held, so the owner sees the agent is on it. Telegram clears the indicator when the bot posts a reply; the next tick
-// restores it while the run is live. One loop per task (a second message to the same task reuses it); it ends when the run
-// ends or fails, on /stop, after a 30 s grace if no run ever appeared, or at 2 h. A failed action or read never affects delivery.
+// "typing…" in the owner chat while a task's run is live: sendChatAction every ~4 s, task state read every ~5 s, while the task is working or its job is queued or held. One loop per task; it ends when the run ends or fails, on /stop, after a 30 s grace if no run appeared, or at 2 h. A failed action or read never affects delivery.
 import type { Kernel } from "./kernel.js";
 
 const ACTION_MS = 4_000, READ_MS = 5_000, GRACE_MS = 30_000, CAP_MS = 2 * 3_600_000, MAX_READ_FAILS = 6;
@@ -47,14 +43,12 @@ export function makeTyping({ token, chatId, kernel, fetcher = fetch, now = Date.
     }
   };
   return {
-    /** Starts typing for `task` (its id), unless a loop already runs for it. */
     start(task: string | undefined): void {
       if (!task || loops.has(task)) return;
       const ctl = new AbortController();
       loops.set(task, ctl);
       void run(task, ctl).catch(() => {}).finally(() => loops.delete(task));
     },
-    /** Ends the loop for `task` (/stop). */
     stop(task: string): void { loops.get(task)?.abort(); },
   };
 }

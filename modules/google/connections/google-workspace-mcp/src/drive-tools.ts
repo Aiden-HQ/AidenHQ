@@ -3,7 +3,6 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { DriveSearchArgs } from "./accounts.js";
 
-/** What the Drive read tools need of a workspace (a fixture workspace answers the same two). */
 export interface DriveReader {
   recentFilesPaged(since: string, max?: number, pageToken?: string, account?: string): Promise<{ files: object[]; next_page_token?: string; truncated: boolean }>;
   searchFiles(a: DriveSearchArgs): Promise<{ files: object[]; next_page_token?: string; truncated: boolean }>;
@@ -12,7 +11,6 @@ export interface DriveReader {
 
 type Run<W> = <A extends { account?: string }>(name: string, fn: (ws: W, a: A) => Promise<unknown>, sweep?: boolean) => (a: A) => Promise<CallToolResult>;
 
-/** The paged Drive reads: their schemas and the page/token contract the descriptions spell out. */
 export function registerDriveReads<W extends DriveReader>(server: McpServer, run: Run<W>, account: z.ZodOptional<z.ZodString>, nameHints: string[] = []): void {
   const ro = { readOnlyHint: true, openWorldHint: true } as const;
   const pageToken = z.string().max(2048).optional().describe("next_page_token from an earlier call: continues the same sweep");

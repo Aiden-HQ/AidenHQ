@@ -4,7 +4,6 @@ import Database from "better-sqlite3";
 
 export interface Store {
   db: Database.Database;
-  /** One better-sqlite3 transaction. */
   tx<T>(fn: () => T): T;
   getKv(k: string): string | undefined;
   setKv(k: string, v: string): void;

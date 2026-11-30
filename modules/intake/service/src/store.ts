@@ -16,17 +16,14 @@ import { DatabaseSync } from "node:sqlite";
 export type Match = {
   connection?: string; resource?: string[] | "*"; kind?: string[]; author?: string[]; label?: string[]; contains?: string[];
   bot?: boolean; data?: Record<string, string | number | boolean | null>; held?: true;
-  /** Data keys that must be set (truthy): a source's flag whose value is a reason, such as Gmail's `automated`. */
   present?: string[];
 };
 export type Origin = "owner" | "module" | "learned" | "builtin";
-/** `name`: who or what a sender or channel rule covers, in words people read (a display name), when known. */
 export type Rule = { id: number; origin: Origin; match: Match; action: string; key: string | null; name: string | null; source: string; hits: number; at: number };
 export type Marker = { conv: string; task: string; at: number; key: string | null; author: string | null; open: number; account?: string | null; name?: string | null };
 export type Pending = { id: string; conv: string; refs: string; bytes: number; low: number; state: "queued" | "offered" | "decided" | "digested"; batch: string | null; at: number };
 export type Op = { key: string; op: "file" | "comment" | "close" | "notify" | "event" | "unlabel"; body: string; at: number; tries: number };
 
-/** The order rules settle in after the signals: owner first, then module, then learned, then builtin. */
 const ORDER = "CASE origin WHEN 'owner' THEN 0 WHEN 'module' THEN 1 WHEN 'learned' THEN 2 ELSE 3 END";
 
 export function openStore(path: string) {
@@ -48,13 +45,11 @@ export function openStore(path: string) {
     CREATE TABLE IF NOT EXISTS counts (day TEXT NOT NULL, what TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (day, what));
     CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);`);
   // The mailbox a Gmail conversation is in (its events' resource), so its task's close clears the label there.
-  // The name a person reads for its key (the sender's, the channel's), so a correction's rule never shows an id.
   for (const c of ["account", "name"]) if (!(db.prepare("PRAGMA table_info(markers)").all() as { name: string }[]).some((x) => x.name === c)) db.exec(`ALTER TABLE markers ADD COLUMN ${c} TEXT`);
   const q = (sql: string) => db.prepare(sql);
   let depth = 0;
   const store = {
     db,
-    /** One transaction (nested calls join the outer one). */
     tx<T>(fn: () => T): T {
       if (depth++) { try { return fn(); } finally { depth--; } }
       db.exec("BEGIN IMMEDIATE");
@@ -64,14 +59,12 @@ export function openStore(path: string) {
     set: (k: string, v: string) => void q("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v").run(k, v),
 
     rules: (): Rule[] => (q(`SELECT * FROM rules ORDER BY ${ORDER}, id`).all() as any[]).map((r) => ({ ...r, match: JSON.parse(r.match) })),
-    /** Adds or keeps a rule by its source (a fact seq, a module's entry, a builtin's name); the hit count stays. */
     putRule(r: { origin: Origin; match: Match; action: string; key?: string | null; name?: string | null; source: string }, at: number): number {
       q("INSERT INTO rules (origin, match, action, key, name, source, at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (source) DO UPDATE SET match = excluded.match, action = excluded.action, key = excluded.key, name = COALESCE(excluded.name, rules.name)")
         .run(r.origin, JSON.stringify(r.match), r.action, r.key ?? null, r.name ?? null, r.source, at);
       return (q("SELECT id FROM rules WHERE source = ?").get(r.source) as { id: number }).id;
     },
     dropRule: (id: number) => Number(q("DELETE FROM rules WHERE id = ?").run(id).changes) > 0,
-    /** Keeps exactly `sources` of one origin (the module and builtin rules, restated at start). */
     keepRules(origin: Origin, sources: string[]) {
       for (const r of q("SELECT id, source FROM rules WHERE origin = ?").all(origin) as { id: number; source: string }[]) if (!sources.includes(r.source)) store.dropRule(r.id);
     },
@@ -91,7 +84,6 @@ export function openStore(path: string) {
     },
     // Wake events first, then the least-retried: a write the kernel keeps refusing for now never holds the others back.
     outbox: (limit = 200): Op[] => q("SELECT * FROM outbox ORDER BY op = 'event' DESC, tries, at, rowid LIMIT ?").all(limit) as Op[],
-    /** An owed write is done: its effect key is kept, so the same write is never owed again. */
     done(key: string, at: number) { store.tx(() => { q("DELETE FROM outbox WHERE key = ?").run(key); q("INSERT OR IGNORE INTO effects (key, at) VALUES (?, ?)").run(key, at); }); },
     failed: (key: string) => void q("UPDATE outbox SET tries = tries + 1 WHERE key = ?").run(key),
     discard: (key: string) => void q("DELETE FROM outbox WHERE key = ?").run(key),
@@ -104,7 +96,6 @@ export function openStore(path: string) {
     },
     counts: (day: string): Record<string, number> => Object.fromEntries((q("SELECT what, n FROM counts WHERE day = ?").all(day) as { what: string; n: number }[]).map((r) => [r.what, r.n])),
 
-    /** Forgets what no longer matters: processed objects and decided items past 14 days, effects past 30. */
     prune(now: number) {
       store.tx(() => {
         q("DELETE FROM processed WHERE at < ?").run(now - 14 * 864e5);

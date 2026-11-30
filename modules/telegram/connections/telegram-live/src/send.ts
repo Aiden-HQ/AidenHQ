@@ -1,8 +1,5 @@
-// The telegram.<action> write kinds (module.yaml writes: send, reply, react, forward, edit, delete; one tool each), the executor
-// side: an agent's telegram_send / _reply / _react / _forward / _edit_own / _delete_own call is a kernel record. plan resolves the chat and checks ownership; the AI reviewer reads every call first
-// (floor 1). execute runs it as the owner's account with a persisted idempotency guard (the writes table, keyed by the record
-// id) and a persisted rate cap (send_log). A send whose outcome is ambiguous (a restart mid-send, no TDLib answer in 60 s) is
-// never retried blind: it answers "outcome unknown".
+// The telegram.<action> write kinds (module.yaml writes), executor side: an agent's telegram_* send/reply/react/forward/edit_own/delete_own call is a kernel record; plan resolves the chat and checks ownership, the AI reviewer reads every call first (floor 1).
+// execute runs it as the owner's account with a persisted idempotency guard (writes table, keyed by record id) and a persisted rate cap (send_log). An ambiguous outcome (restart mid-send, no TDLib answer in 60 s) is never retried blind: "outcome unknown".
 import type { ExecuteRequest, Executor } from "@aidenhq/sdk/executor";
 import { fence } from "@aidenhq/sdk/fence";
 import { renderTelegram } from "./format.js";
@@ -31,15 +28,12 @@ const ID = /^-?[0-9]{1,20}$/;
 const UNKNOWN = "Outcome unknown: AidenHQ restarted while sending. Check the chat in Telegram before asking again.";
 const UNKNOWN_TIMEOUT = "Outcome unknown: Telegram didn't confirm the message in time. Check the chat in Telegram before asking again.";
 
-/** A message's words for a card: its text or caption, else its kind. */
 const bodyOf = (m: any): string => m?.content?.text?.text || m?.content?.caption?.text || `[${String(m?.content?._ ?? "message").replace(/^message/, "").toLowerCase()}]`;
 
-/** The action each write kind carries: the kernel authorised the kind by the tool the caller holds, so the args must be that action's. */
 export const KIND_ACTION: Record<string, SendArgs["action"]> = { "telegram.send": "send", "telegram.reply": "reply", "telegram.react": "react", "telegram.forward": "forward", "telegram.edit": "edit", "telegram.delete": "delete" };
 
 const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 
-/** The record's args: the action is inferred from the arg shape (the six tool shapes are pairwise distinct) and must be the one the record's kind carries. */
 export function normalise(a: any, agent: string, kind: string): SendArgs {
   const want = KIND_ACTION[kind];
   if (!want) throw new Error(`${kind} is not a telegram write kind`);
@@ -79,14 +73,12 @@ function infer(a: any, agent: string): SendArgs {
 /** Runs a write record's execute; `o` is the summon path's own (the forum topic of the replied-to message), never part of a record's args. */
 export type Run = (rec: ExecuteRequest, o?: { topic?: unknown }) => Promise<{ ok: boolean; text: string }>;
 const fmt = (t: number) => new Date(t).toISOString();
-/** The agent's markdown as Telegram renders it: entities, never parse modes (format.ts). */
 const content = (rendered: ReturnType<typeof renderTelegram>) => ({ _: "inputMessageText", text: { _: "formattedText", ...rendered } });
 
 export function sender(d: {
   td: () => TdClient | undefined;
   store: Store;
   onAgentSend: (chatId: number, tempId: number, writeId: string) => void;
-  /** telegram_exclude_chats: never planned or sent to. */
   excluded?: { has(chatId: number): boolean };
   now?: () => number;
 }): Executor & { run: Run } {

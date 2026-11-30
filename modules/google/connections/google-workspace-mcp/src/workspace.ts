@@ -33,10 +33,8 @@ export interface GEvent {
   etag?: string;
 }
 
-/** One occurrence as calendar_find_occurrence answers it. */
 export type OccurrenceFound = { id: string; etag?: string; organizer_self: boolean; attendees: { email?: string; response_status?: string; self?: true }[]; start?: string; end?: string; status?: string };
 
-/** Event shape matching ops-mcp's meeting_match input. */
 export interface NormalizedEvent {
   id: string;
   series_id?: string;
@@ -50,7 +48,6 @@ export interface NormalizedEvent {
   all_day: boolean;
   status?: string;
   attendees: { name?: string; email?: string; self?: boolean; response_status?: string }[];
-  /** Who created the event; `self` is set when it was the owner, so a meeting they organised is told from one someone else did. */
   organizer?: { email?: string; self?: boolean };
   location?: string;
   /** The event's agenda or notes, exactly as Google holds them; `""` when it has none. calendar_update_event replaces it whole. */
@@ -109,15 +106,11 @@ export function normalizeEvent(e: GEvent): NormalizedEvent {
   };
 }
 
-/** The longest recurrence line Google takes (an `RRULE` with many parts), and how many one event carries. */
 export const RECURRENCE_LINES = 10;
 export const RECURRENCE_LINE_CHARS = 1000;
 
-/**
- * The recurrence lines as Google takes them: an RFC 5545 kind (`RRULE:`, `EXRULE:`, `RDATE:` or `EXDATE:`, any case), its
- * parameters (`EXDATE;TZID=America/New_York:`, exactly as a read returns them) and a value after them, on one line. An empty
- * list names a single event (it clears a series). Anything else is refused, so a rule is never sent half-formed.
- */
+/** Recurrence lines as Google takes them: an RFC 5545 kind (`RRULE:`, `EXRULE:`, `RDATE:`, `EXDATE:`, any case), its parameters exactly as a read returns them, and a value, on one line.
+ * An empty list clears a series; anything else is refused, so a rule is never sent half-formed. */
 export function recurrenceLines(lines: string[]): string[] {
   if (lines.length > RECURRENCE_LINES) throw new Error(`recurrence takes at most ${RECURRENCE_LINES} lines`);
   return lines.map((l, i) => {
@@ -130,16 +123,11 @@ export function recurrenceLines(lines: string[]): string[] {
   });
 }
 
-/** Who Google emails about a calendar change: everyone (as when the owner does it by hand), outside guests only, or no one. */
 export type SendUpdates = "all" | "externalOnly" | "none";
-/**
- * An event's own fields an agent sets. A time is a date (`2026-11-24`, all day) or an ISO-8601 date-time. `recurrence` makes
- * the event a series master (its start/end the first occurrence); updating it changes the rule on the master, not one occurrence.
- */
+/** `recurrence` makes the event a series master (start/end the first occurrence); updating it changes the master's rule, not one occurrence. */
 export interface EventInput { title?: string; start?: string; end?: string; timezone?: string; description?: string; location?: string; recurrence?: string[] }
 
 const when = (t: string, zone?: string) => (/^\d{4}-\d{2}-\d{2}$/.test(t) ? { date: t } : { dateTime: t, ...(zone ? { timeZone: zone } : {}) });
-/** The Google fields of `e` that are set. */
 function eventFields(e: EventInput): Record<string, unknown> {
   return {
     ...(e.title !== undefined ? { summary: e.title } : {}),
@@ -154,27 +142,23 @@ function eventFields(e: EventInput): Record<string, unknown> {
 const EVENT_FIELDS =
   "items(id,recurringEventId,recurrence,summary,status,start,end,attendees(email,displayName,self,responseStatus,resource),organizer(email,self),location,description,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attachments(fileId,title,fileUrl),htmlLink,etag),nextPageToken";
 
-/** The new time is taken (see Workspace.assertFree): a plain failure the agent reports to the owner. */
 export class EventConflict extends Error {}
-/** The event changed since the caller read it (Google's ETag no longer matches); read it again and decide again. */
 export class EventChanged extends Error {
   constructor() {
     super("The event changed since you read it (Google's version no longer matches). Nothing was changed: read it again with calendar_get_event and decide again");
   }
 }
 
-/** An attendee: an email, or with `optional` Google's flag that the guest is optional. */
 export type Attendee = string | { email: string; optional?: boolean };
 const guest = (a: Attendee) => (typeof a === "string" ? { email: a } : { email: a.email, ...(a.optional ? { optional: true } : {}) });
 const emailOf = (a: Attendee) => (typeof a === "string" ? a : a.email);
 
-/** A stable Google event id for (calendar, key): base32hex characters only, so the same key always names the same event. */
+/** base32hex only: the same key always names the same event. */
 export function eventIdFor(calendar: string, key: string): string {
   return createHash("sha256").update(`${calendar}\n${key}`).digest("hex").slice(0, 40);
 }
 
 const MAX_RAW_EVENTS = 2500;
-/** Series masters read at once when a listing answers each occurrence's rule. */
 const SERIES_READS = 5;
 const OFFSET = /(?:[zZ]|[+-]\d\d(?::?\d\d)?)$/;
 /** [start, end) in epoch ms of a timed change, or null for an all-day one; a time with no offset needs `timezone`. */
@@ -214,8 +198,7 @@ export class Workspace {
       pageToken = page.nextPageToken;
     } while (pageToken && out.length < max);
     const events = out.slice(0, max);
-    // An expanded occurrence carries no rule (`recurrence` is the master's alone): each series is answered from its master,
-    // a few reads at a time. A master that can't be read (a rate limit, a series deleted since) leaves its rows without a rule.
+    // An expanded occurrence carries no rule: each series is answered from its master, a few reads at a time; an unreadable master leaves its rows without one.
     const ids = [...new Set(events.flatMap((e) => (e.series_id ? [e.series_id] : [])))];
     const rules = new Map<string, string[] | undefined>();
     for (let i = 0; i < ids.length; i += SERIES_READS) {
@@ -231,11 +214,7 @@ export class Workspace {
     return normalizeEvent(await this.rawEvent(id));
   }
 
-  /**
-   * One occurrence of an event by its iCalUID (what an invitation's REPLY or COUNTER names) and the occurrence's original start:
-   * `events.list` by iCalUID finds the event, or the series master, on this calendar; a series answers its one instance through
-   * `events.instances`. Times are UTC instants.
-   */
+  /** One occurrence by iCalUID (what an invitation's REPLY or COUNTER names) and original start: `events.list` by iCalUID finds the event or master; a series answers through `events.instances`. */
   async findOccurrence(icalUid: string, originalStart?: string): Promise<OccurrenceFound | { none: true }> {
     const fields = "items(id,etag,status,recurrence,recurringEventId,start,end,organizer(self),attendees(email,self,responseStatus,resource))";
     const found = (await this.g.get<{ items?: GEvent[] }>(this.eventUrl(), { iCalUID: icalUid, fields })).items ?? [];
@@ -257,10 +236,6 @@ export class Workspace {
     } as OccurrenceFound;
   }
 
-  /**
-   * The events between two instants as Google holds them (recurring series expanded), with the fields find_times and the
-   * conflict check read: type, transparency, the owner's own answer, each side's time zone.
-   */
   async rawEvents(start: string, end: string): Promise<{ events: GEvent[]; timeZone: string }> {
     const events: GEvent[] = [];
     let pageToken: string | undefined;
@@ -303,7 +278,6 @@ export class Workspace {
     return { busy, byEmail, hidden };
   }
 
-  /** A colleague's working-location entries (their calendar must share events with the owner): date, kind and label per day. */
   async workingLocations(email: string, start: string, end: string): Promise<{ date: string; kind: "home" | "office" | "custom"; label?: string }[]> {
     const page = await this.g.get<{ items?: GEvent[] }>(`${CAL}/calendars/${encodeURIComponent(email)}/events`, {
       timeMin: new Date(start).toISOString(),
@@ -323,9 +297,8 @@ export class Workspace {
   }
 
   /**
-   * Refuses a timed change onto a time another event holds on the owner's calendar, so an owner-named time that filled up since
-   * the owner chose it is reported, never silently double-booked. `except`: the event being created or moved (an occurrence's id
-   * leaves out just it; a series' id its occurrences too). All-day events are informational and not checked.
+   * Refuses a timed change onto a time another event holds on the owner's calendar, so a time that filled up since the owner chose it is reported, never double-booked.
+   * `except` is the event being created or moved (an occurrence's id leaves out just it; a series' id its occurrences too). All-day events are not checked.
    */
   private async assertFree(e: { start: string; end: string; timezone?: string }, except: string, allowConflict?: boolean) {
     const range = conflictRange(e);
@@ -335,10 +308,7 @@ export class Workspace {
     if (taken) throw new EventConflict(`${taken.title ? `"${taken.title}"` : "Another event"} already holds ${renderInZone(new Date(taken.start).toISOString(), e.timezone ?? timeZone)} to ${renderInZone(new Date(taken.end).toISOString(), e.timezone ?? timeZone)} on this calendar. Nothing was changed: tell the owner, and offer other times (calendar_find_times) or a deliberate double-booking (allow_conflict)`);
   }
 
-  /**
-   * Moving a whole series moves every occurrence by the same shift: the next 12 weeks of occurrences are checked at their
-   * shifted times, so a clash later in the series is reported before anything changes.
-   */
+  /** Moving a series shifts every occurrence alike: the next 12 weeks are checked at their shifted times before anything changes. */
   private async assertSeriesFree(held: GEvent, e: { start: string; end: string; timezone?: string }, allowConflict?: boolean) {
     const range = conflictRange(e);
     if (!range || allowConflict || !held.start?.dateTime || !held.end?.dateTime) return;
@@ -364,12 +334,8 @@ export class Workspace {
     return this.g.get<GEvent>(this.eventUrl(id));
   }
 
-  // -------------------------------------------------------------- Calendar writes (each a reviewed tool call)
 
-  /**
-   * Creates the event under an id derived from `request_key` (a retried create finds it: Google answers 409, and the existing
-   * event is returned), after checking the time is free.
-   */
+  /** A retried create finds its event by the id derived from `request_key` (Google answers 409). */
   async createEvent(e: EventInput & { attendees?: Attendee[]; meet?: boolean; request_key: string; allow_conflict?: boolean }, sendUpdates: SendUpdates): Promise<NormalizedEvent> {
     const id = eventIdFor(this.calendarId, e.request_key);
     // A retry finds its own event first: it must not fail as a conflict with itself, nor create a second one.
@@ -398,11 +364,7 @@ export class Workspace {
     }
   }
 
-  /**
-   * Moves, renames or re-describes an event; attendees are added to and removed from the list Google holds. The change applies
-   * only to the version it was checked against (If-Match): `etag` is the one the caller read, else the one just fetched. A
-   * move first checks the new time is free.
-   */
+  /** Attendees are added to and removed from the list Google holds. The change applies only to the version it was checked against (If-Match): `etag` is the caller's, else the one just fetched. */
   async updateEvent(id: string, e: EventInput & { add_attendees?: Attendee[]; remove_attendees?: string[]; etag?: string; allow_conflict?: boolean }, sendUpdates: SendUpdates): Promise<NormalizedEvent> {
     const body: Record<string, unknown> = eventFields(e);
     if (!Object.keys(body).length && !e.add_attendees?.length && !e.remove_attendees?.length) throw new Error("nothing to change: pass a new title, time, description, location, recurrence or attendees");
@@ -422,7 +384,6 @@ export class Workspace {
     const [start, end] = [e.start ?? held.start?.dateTime, e.end ?? held.end?.dateTime];
     if ((e.start || e.end) && start && end) {
       await this.assertFree({ start, end, timezone: e.timezone }, held.id, e.allow_conflict);
-      // Clearing the rule (recurrence: []) leaves no occurrences to shift.
       if (held.recurrence?.length && e.recurrence?.length !== 0) await this.assertSeriesFree(held, { start, end, timezone: e.timezone }, e.allow_conflict);
     }
     if (e.add_attendees?.length || e.remove_attendees?.length) {
@@ -441,13 +402,11 @@ export class Workspace {
     }
   }
 
-  /** Deletes the event from the calendar; one the owner organises is cancelled for every attendee. */
   async deleteEvent(id: string, sendUpdates: SendUpdates): Promise<{ id: string; deleted: true }> {
     await this.g.request("DELETE", this.eventUrl(id), { sendUpdates });
     return { id, deleted: true };
   }
 
-  /** The owner's own answer to an invite: only his attendee entry changes. */
   async respondToEvent(id: string, response: "accepted" | "declined" | "tentative"): Promise<NormalizedEvent> {
     const self = ((await this.rawEvent(id)).attendees ?? []).find((a) => a.self);
     if (!self) throw new Error("you aren't an attendee of this event (an event you organise needs no answer)");
@@ -456,10 +415,7 @@ export class Workspace {
     return normalizeEvent(await this.g.request<GEvent>("PATCH", this.eventUrl(id), {}, { attendees: [mine], attendeesOmitted: true }));
   }
 
-  /**
-   * One page of at most `max` files (100 at a time) matching `q`, with the token for the next page.
-   * `incompleteSearch` is Drive's own admission that an all-drives request could not cover every shared drive.
-   */
+  /** One page of at most `max` files matching `q`; `incompleteSearch` is Drive's admission that an all-drives request could not cover every shared drive. */
   async listFiles(q: string, max = 50, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean }> {
     const res = await this.g.get<{ files?: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean }>(`${DRIVE}/files`, {
       q,
@@ -474,10 +430,7 @@ export class Workspace {
     return { files: res.files ?? [], ...(res.nextPageToken ? { nextPageToken: res.nextPageToken } : {}), ...(res.incompleteSearch ? { incompleteSearch: true } : {}) };
   }
 
-  /**
-   * `max` rows matching `q`, fetched page by page: truncated only when the cap stopped it while a page was still to come,
-   * or when Drive said the all-drives search was itself incomplete (no token can fetch what it could not reach).
-   */
+  /** `max` rows over pages: truncated only when the cap stopped it with a page still to come, or Drive said the all-drives search was incomplete. */
   private async collectFiles(q: string, max: number, pageToken?: string): Promise<{ files: DriveFile[]; nextPageToken?: string; truncated: boolean; incompleteSearch?: boolean }> {
     const files: DriveFile[] = [];
     let token = pageToken, incomplete = false;
@@ -506,22 +459,16 @@ export class Workspace {
     return { files: res.files ?? [], ...(res.nextPageToken ? { nextPageToken: res.nextPageToken } : {}) };
   }
 
-  /** One page of files modified since `since`, newest first, with the token for the next page (checkGoogle reads its rows). */
   async recentFiles(since: string, max = 50, pageToken?: string): Promise<DriveFile[] & { nextPageToken?: string }> {
     const page = await this.listFiles(`modifiedTime > '${new Date(since).toISOString()}' and trashed = false`, max, pageToken);
     return Object.assign([...page.files], page.nextPageToken ? { nextPageToken: page.nextPageToken } : {});
   }
 
-  /** `max` files modified since `since`, newest first, fetched page by page. */
   recentFilesPaged(since: string, max = 50, pageToken?: string) {
     return this.collectFiles(`modifiedTime > '${new Date(since).toISOString()}' and trashed = false`, max, pageToken);
   }
 
-  /**
-   * Google Meet transcripts and Gemini notes modified since a time, `max` of them at most, fetched page by page
-   * (newest first) so a meeting document behind a full page of unrelated Drive changes is still in the answer.
-   * `truncated` is true only when the cap stopped it while a page was still to come.
-   */
+  /** Meet transcripts and Gemini notes modified since a time, fetched page by page so a meeting document behind a full page of unrelated Drive changes is still found; `truncated` only when the cap stopped it. */
   meetingDocuments(since: string, nameHints: string[], max = 50, pageToken?: string) {
     const names = nameHints.map((h) => `name contains '${escapeQ(h)}'`).join(" or ");
     return this.collectFiles(
@@ -531,15 +478,11 @@ export class Workspace {
     );
   }
 
-  /** `max` files matching a text query or a Drive expression, fetched page by page. */
   searchFiles(query: string | DriveSearch, max = 25, pageToken?: string) {
     return this.collectFiles(driveSearchQ(query), max, pageToken);
   }
 
-  /**
-   * Read a Google Doc with all its tabs (the Drive text export only returns the first tab).
-   * Without tab_id: the tab list plus the content of the requested or first tab.
-   */
+  /** A Google Doc with all its tabs (the Drive text export returns only the first). */
   async readDoc(input: string, tabId?: string, maxChars = 200_000): Promise<{ id: string; title: string; tabs: { id: string; title: string; depth: number }[]; tab: { id: string; title: string; content: string; truncated: boolean } }> {
     const { id, tab: urlTab } = docIdFrom(input);
     let doc: { documentId: string; title: string; tabs?: DocsTab[] };
@@ -568,10 +511,7 @@ export class Workspace {
     };
   }
 
-  /**
-   * A spreadsheet: its tabs without `range`, else the formatted cell values of a tab-qualified A1 range ('Tab'!A1:D20), cut after
-   * `maxChars` of reply (whole rows); then `truncated` is set and `next_range` is the range to ask for next.
-   */
+  /** A spreadsheet's tabs, or a tab-qualified A1 range's formatted values cut after `maxChars` of reply (whole rows), then `truncated` and `next_range`. */
   async readSheet(input: string, range?: string, maxChars = 8_000) {
     const id = sheetIdFrom(input);
     if (!range) {
@@ -601,7 +541,6 @@ export class Workspace {
     return reply(values, false, values.length);
   }
 
-  /** Gmail search (Gmail query syntax). Returns message metadata, newest first. */
   async gmailSearch(query: string, max = 20): Promise<Record<string, unknown>[]> {
     const list = await this.g.get<{ messages?: { id: string; threadId: string }[] }>("https://gmail.googleapis.com/gmail/v1/users/me/messages", { q: query, maxResults: Math.min(50, max) });
     const out: Record<string, unknown>[] = [];
@@ -622,7 +561,6 @@ export class Workspace {
     return out;
   }
 
-  /** A whole thread as text, oldest first; message bodies truncated. */
   async gmailThread(id: string, maxCharsPerMessage = 6000): Promise<Record<string, unknown>> {
     const t = await this.g.get<{ id: string; messages?: GmailMessage[] }>(`https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(id)}`, { format: "full" });
     const profile = await this.g.get<{ emailAddress: string }>("https://gmail.googleapis.com/gmail/v1/users/me/profile");
@@ -648,7 +586,6 @@ export class Workspace {
     };
   }
 
-  // -------------------------------------------------------------- Docs, Sheets and Slides writes (each a reviewed tool call)
   docsWrite(op: DocsOp) {
     return docsWrite(this.g, op);
   }
@@ -661,9 +598,7 @@ export class Workspace {
     return slidesWrite(this.g, op);
   }
 
-  // -------------------------------------------------------------- Gmail writes (drafts and sends reviewed; labels upkeep)
 
-  /** A new message, or a reply in `thread_id` (threaded by Gmail and by the recipient's mail client). */
   private async outgoing(m: MailInput, token?: string): Promise<{ raw: string; threadId?: string }> {
     let reply: { inReplyTo?: string; references?: string; subject?: string } = {};
     if (m.thread_id) {
@@ -693,9 +628,7 @@ export class Workspace {
     return { message_id: sent.id, thread_id: sent.threadId };
   }
 
-  // -------------------------------------------------------------- The mail feed (mailfeed.ts) and agent addresses (reach.ts)
 
-  /** The mailbox's own address and its current History id. */
   gmailProfile(): Promise<{ emailAddress: string; historyId: string }> {
     return this.g.get(`${GMAIL}/profile`);
   }
@@ -705,12 +638,10 @@ export class Workspace {
     return this.g.get<GmailHistoryPage>(`${GMAIL}/history`, { startHistoryId, maxResults: 500, pageToken }).catch((err) => (err instanceof GoogleApiError && err.status === 404 ? "expired" : Promise.reject(err)));
   }
 
-  /** The mailbox's labels, system and its own. */
   async gmailLabels(): Promise<{ id: string; name: string; type?: string }[]> {
     return (await this.g.get<{ labels?: { id: string; name: string; type?: string }[] }>(`${GMAIL}/labels`)).labels ?? [];
   }
 
-  /** Every thread carrying a label. */
   async gmailLabelledThreads(labelId: string): Promise<string[]> {
     const ids: string[] = [];
     let pageToken: string | undefined;
@@ -722,7 +653,6 @@ export class Workspace {
     return ids;
   }
 
-  /** An attachment's bytes as text (a calendar file). */
   async gmailAttachment(messageId: string, attachmentId: string): Promise<string> {
     const a = await this.g.get<{ data?: string }>(`${GMAIL}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`);
     return b64url(a.data ?? "");
@@ -741,17 +671,14 @@ export class Workspace {
     return { ids, complete: false };
   }
 
-  /** One message, headers and body (`full`), or just headers (`metadata`); undefined when it is gone. */
   async gmailMessage(id: string, format: "full" | "metadata" = "full"): Promise<GmailMessage | undefined> {
     return this.g.get<GmailMessage>(`${GMAIL}/messages/${encodeURIComponent(id)}`, { format }).catch((err) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
   }
 
-  /** A whole thread's messages (headers and bodies), oldest first. */
   async gmailThreadRaw(id: string): Promise<GmailMessage[]> {
     return (await this.g.get<{ messages?: GmailMessage[] }>(`${GMAIL}/threads/${encodeURIComponent(id)}`, { format: "full" })).messages ?? [];
   }
 
-  /** The addresses this mailbox may send as (`users.settings.sendAs`), with Google's verification state. */
   async sendAs(): Promise<{ email: string; name?: string; primary: boolean; verified: boolean }[]> {
     const r = await this.g.get<{ sendAs?: { sendAsEmail: string; displayName?: string; isPrimary?: boolean; verificationStatus?: string }[] }>(`${GMAIL}/settings/sendAs`);
     return (r.sendAs ?? []).map((a) => ({ email: a.sendAsEmail.toLowerCase(), ...(a.displayName ? { name: a.displayName } : {}), primary: a.isPrimary === true, verified: a.isPrimary === true || a.verificationStatus === undefined || a.verificationStatus === "accepted" }));
@@ -776,10 +703,7 @@ export class Workspace {
     return undefined;
   }
 
-  /**
-   * Adds and removes the mailbox's own labels on a thread, by name. Only user labels that already exist: system labels (INBOX,
-   * UNREAD, TRASH, SPAM, ...) are never matched, and none is created, so this can't archive, trash or hide mail.
-   */
+  /** Adds and removes the mailbox's own existing user labels by name. System labels (INBOX, TRASH, SPAM, ...) never match and none is created, so this can't archive, trash or hide mail. */
   async gmailLabel(threadId: string, add: string[], remove: string[]): Promise<{ thread_id: string; added: string[]; removed: string[] }> {
     const { labels = [] } = await this.g.get<{ labels?: { id: string; name: string; type?: string }[] }>(`${GMAIL}/labels`);
     const own = new Map(labels.filter((l) => l.type === "user").map((l) => [l.name.toLowerCase(), l.id]));
@@ -807,16 +731,11 @@ export class Workspace {
   }
 }
 
-// ---------------------------------------------------------------- Gmail
 
 const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
-/** The most sent messages one reconciliation reads. */
 const FIND_MAX = 200;
 
-/** A message an agent writes: plain text, to named addresses; `thread_id` makes it a reply there. */
-/** A reply as `prepare` froze it (reach.ts): who it is from and to, in which thread and after which message, and what it says. */
 export interface FrozenMail { from: string; to: string[]; cc: string[]; subject: string; body: string; thread_id: string; in_reply_to: string; references: string }
-/** `Name <address>` for a From header: the name as one RFC 2047 phrase (or a quoted string when plain ASCII). */
 export function fromHeader(name: string | undefined, address: string): string {
   const n = (name ?? "").replace(/[\r\n"\\<>]/g, " ").replace(/\s+/g, " ").trim();
   if (!n) return address;
@@ -843,7 +762,6 @@ function encoded(v: string): string {
   return words.map((w) => `=?UTF-8?B?${Buffer.from(w, "utf8").toString("base64")}?=`).join(FOLD);
 }
 
-/** The RFC 2822 message Gmail's API takes (`raw`, base64url): plain text, UTF-8. Gmail sets From to the signed-in account. */
 export function mimeMessage(m: { from?: string; to: string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; inReplyTo?: string; references?: string; token?: string }): string {
   // Long headers are folded (a line break then a space) so no line passes the 998-character limit.
   const list = (name: string, xs: string[]) => xs.map((x) => oneLine(name, x)).join(`,${FOLD}`);
@@ -866,7 +784,6 @@ export function mimeMessage(m: { from?: string; to: string[]; cc?: string[]; bcc
 export interface GmailPart { mimeType?: string; filename?: string; body?: { data?: string; size?: number; attachmentId?: string }; parts?: GmailPart[]; headers?: { name: string; value: string }[] }
 export interface GmailMessage { id: string; threadId: string; labelIds?: string[]; snippet?: string; internalDate?: string; payload?: GmailPart }
 
-/** One Gmail History page: records (message additions and label changes), the next page's token, and the mailbox's History id as of this answer. */
 export interface GmailHistoryPage {
   history?: { id: string; messagesAdded?: { message: GmailRef }[]; labelsAdded?: { message: GmailRef; labelIds?: string[] }[]; labelsRemoved?: { message: GmailRef; labelIds?: string[] }[] }[];
   nextPageToken?: string;
@@ -878,7 +795,6 @@ export const header = (m: GmailMessage, name: string) => m.payload?.headers?.fin
 
 export const b64url = (data: string) => Buffer.from(data.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
 
-/** Plain-text body of a message: text/plain preferred, else HTML with tags stripped. */
 export function messageText(part: GmailPart | undefined): string {
   if (!part) return "";
   const walk = (p: GmailPart, type: string): string | undefined => {
@@ -905,7 +821,6 @@ function attachments(part: GmailPart | undefined): string[] {
   return out;
 }
 
-// ---------------------------------------------------------------- Google Docs (tabs)
 
 interface DocsTextRun { content?: string }
 interface DocsElement { textRun?: DocsTextRun }
@@ -917,7 +832,6 @@ function paragraphText(p: DocsParagraph): string {
   return (p.elements ?? []).map((e) => e.textRun?.content ?? "").join("").replace(/\n$/, "");
 }
 
-/** Render a Docs body as light markdown: headings, bullets, tables as pipe rows. */
 export function docsBodyToMarkdown(content: DocsStructural[] = []): string {
   const out: string[] = [];
   for (const s of content) {
@@ -939,13 +853,10 @@ export function docsBodyToMarkdown(content: DocsStructural[] = []): string {
 
 /** What main.ts adds around a tool's result (the untrusted notice, the serving account), counted in a reply's budget. */
 const REPLY_ENVELOPE = 600;
-/** The longest cell text a read returns; the rest is named in a marker. */
 const CELL_CHARS = 2_000;
-/** Room kept for `truncated: true` and `next_range`. */
 const NEXT_RANGE_CHARS = 100;
 const cutCell = (c: string, cap: number) => (c.length > cap ? `${c.slice(0, cap)} [cut: ${c.length - cap} more chars]` : c);
 
-/** The rest of A1 range `range` after its first `rows` rows (`'Tab'!A1:D20` after 5 rows is `'Tab'!A6:D20`), when it can be told. */
 function nextRange(range: string, rows: number): { next_range?: string } {
   const whole = /^(.*)!\$?(\d+):\$?(\d+)$/.exec(range);
   if (whole) return Number(whole[3]) <= Number(whole[2]) + rows - 1 ? {} : { next_range: `${whole[1]}!${Number(whole[2]) + rows}:${whole[3]}` };
@@ -985,24 +896,17 @@ function escapeQ(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
 
-/** A Drive search: a plain-text query (escaped) or a raw Drive `q` (verbatim), with optional filters combined by `and`. */
 export interface DriveSearch {
-  /** Plain text: `name contains` OR `fullText contains`, escaped as a literal. */
   text?: string;
-  /** A raw Drive `q` expression, used verbatim as the whole search. */
   q?: string;
-  /** ISO-8601: `modifiedTime > '...'`. */
   modifiedAfter?: string;
-  /** `'<id>' in parents`. */
   parentId?: string;
 }
 
-/** The Drive `q` for a search (see DriveSearch): a raw `q` goes in verbatim and only the plain-text path and filters are escaped. */
 export function driveSearchQ(search: string | DriveSearch): string {
   const s: DriveSearch = typeof search === "string" ? { text: search } : search;
   const parts: string[] = [];
-  // A raw expression is the caller's own Drive query: never escaped. Grouped, so a filter joined with `and` applies to the
-  // whole expression rather than only its last alternative (`a or b` and `c` must not become `a or (b and c)`).
+  // A raw expression is the caller's own query, never escaped, and grouped so a filter joined with `and` covers all of it (`a or b` and `c` must not become `a or (b and c)`).
   if (s.q?.trim()) parts.push(`(${s.q.trim()})`);
   if (s.text?.trim()) {
     const t = escapeQ(s.text.trim());

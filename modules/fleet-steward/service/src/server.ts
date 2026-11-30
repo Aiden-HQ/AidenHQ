@@ -7,7 +7,6 @@ import type { Caller } from "@aidenhq/sdk/caller";
 
 export interface Deps {
   serviceKey: string;
-  /** Whether the bearer is the monitoring module's own token. */
   isMonitoring: (authorization: string) => Promise<boolean>;
   receiveAlerts: (body: unknown) => Promise<unknown>;
   metrics: () => Promise<string>;

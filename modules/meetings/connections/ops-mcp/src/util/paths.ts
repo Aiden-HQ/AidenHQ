@@ -2,21 +2,15 @@ import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { PathRejectedError } from "./errors.js";
 
-/** True when `child` equals `parent` or lies beneath it. Both must be absolute and normalized. */
 export function isWithin(parent: string, child: string): boolean {
   const rel = relative(parent, child);
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
-/** Realpath of every existing root. Missing roots are skipped (reported by health checks). */
 export function realRoots(roots: string[]): string[] {
   return roots.filter((r) => existsSync(r)).map((r) => realpathSync(r));
 }
 
-/**
- * Resolve an absolute path (symlinks included) and require it to sit inside one of
- * `roots`. Used for transcript files found by directory walks.
- */
 export function resolveAbsoluteWithin(path: string, roots: string[]): string {
   if (path.includes("\0")) throw new PathRejectedError("NUL byte");
   if (!isAbsolute(path)) throw new PathRejectedError("expected an absolute path");
@@ -30,12 +24,7 @@ export function resolveAbsoluteWithin(path: string, roots: string[]): string {
   return real;
 }
 
-/**
- * Validate a vault-relative path supplied by a caller (possibly an LLM) and resolve
- * it against `vaultRoot`, requiring the result to be inside one of `allowedDirs`
- * (vault-relative). Works for files that do not exist yet: the nearest existing
- * ancestor is realpath'd, and the remaining segments are plain names.
- */
+/** Validates a vault-relative path from a caller (possibly an LLM) and resolves it against `vaultRoot`, requiring the result inside one of `allowedDirs`. Works for files that don't exist yet: the nearest existing ancestor is realpath'd, the rest are plain names. */
 export function resolveVaultPath(vaultRoot: string, relPath: string, allowedDirs: string[]): { abs: string; rel: string } {
   if (typeof relPath !== "string" || relPath.length === 0) throw new PathRejectedError("empty path");
   if (relPath.length > 512) throw new PathRejectedError("path too long");
@@ -50,7 +39,6 @@ export function resolveVaultPath(vaultRoot: string, relPath: string, allowedDirs
   const normalized = segments.join("/");
   const abs = join(realVault, ...segments);
 
-  // Find the nearest existing ancestor and realpath it so symlinks cannot escape.
   let probe = abs;
   while (!existsSync(probe)) {
     const parent = dirname(probe);
@@ -72,7 +60,6 @@ export function resolveVaultPath(vaultRoot: string, relPath: string, allowedDirs
   return { abs: resolved, rel: relative(realVault, resolved).split(sep).join("/") || normalized };
 }
 
-/** Every visible .md file under `dir` (hidden entries and node_modules skipped). */
 export function* walkMarkdown(dir: string): Generator<string> {
   let entries;
   try {

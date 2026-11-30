@@ -1,6 +1,4 @@
-// telegram-live: the user's own Telegram account, the only TDLib client of it. It serves the board's QR sign-in (/auth/*),
-// keeps src_telegram current and sends routines' events (ingest.ts, backfill.ts), serves the agent tools (/mcp) and runs the
-// telegram.send executor. Not signed in, or not configured, it still starts and stays idle (modules/AGENTS.md).
+// telegram-live: the user's own Telegram account, the only TDLib client of it. Serves the board's QR sign-in (/auth/*), keeps src_telegram current and sends routines' events (ingest.ts, backfill.ts), serves the agent tools (/mcp) and runs the telegram.* executor. Not signed in or configured, it idles (modules/AGENTS.md).
 import { timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -89,12 +87,10 @@ auth.setProgress((): Line | undefined => {
   return { label: "History", value: `${p.chats_done} of ${p.chats_total} chats${p.oldest ? `, back to ${p.oldest.slice(0, 10)}` : ""}`, state: p.waiting ? "warn" : "ok" };
 });
 
-// telegram.send's executor, made on first use (the kernel calls it with the service key).
 let executor: ReturnType<typeof serveExecutor> | undefined;
 let send: ReturnType<typeof sender> | undefined;
 const senderOnce = () => (send ??= sender({ td: () => auth.td(), store, excluded: settings.exclude, onAgentSend: (c, t, w) => markAgentSend(store, c, t, w) }));
 const executorFor = () => (executor ??= serveExecutor(senderOnce(), { key: serviceKey, kernelUrl, log: (msg, f) => log.warn(f ?? {}, msg) }));
-// The summon contract's three calls (module.yaml summon:), made by the kernel with the same service key.
 const summon = createSummon({ td: () => auth.td(), store, me: auth.me, settings, run: (rec, o) => senderOnce().run(rec, o) });
 const jwks = kernelJwks();
 
@@ -115,7 +111,6 @@ async function body(req: IncomingMessage): Promise<any> {
   return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
 }
 
-/** The board's sign-in routes (bearer telegram_auth_token): status, check, the QR device flow, its secret step, disconnect. */
 async function authRoute(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
   if (!bearer(req, authToken)) return json(res, 401, { error: "unauthorized" });
   const route = `${req.method} ${path}`;

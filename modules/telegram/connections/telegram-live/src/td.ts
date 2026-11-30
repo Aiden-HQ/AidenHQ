@@ -1,18 +1,14 @@
-// The only door to TDLib. The real client wraps tdl; tests use test/fake-td.ts (CI installs with --ignore-scripts,
-// so nothing here loads tdl or libtdjson until openTd runs).
+// The only door to TDLib. The real client wraps tdl; tests use test/fake-td.ts (CI installs with --ignore-scripts, so nothing loads tdl or libtdjson until openTd runs).
 import { createRequire } from "node:module";
 
 export type TdUpdate = { _: string; [k: string]: unknown };
 
 export interface TdClient {
-  /** Throws TdError. Refuses every READ_STATE_METHODS method. */
   invoke<T = any>(req: { _: string; [k: string]: unknown }): Promise<T>;
   onUpdate(fn: (u: TdUpdate) => void): void;
-  /** Sends `close`; resolves on authorizationStateClosed. */
   close(): Promise<void>;
 }
 
-/** `retryAfterS` is parsed from a 429 "Too Many Requests: retry after N". */
 export class TdError extends Error {
   code: number;
   retryAfterS?: number;
@@ -44,7 +40,6 @@ export function refuseReadState(method: string): void {
   if (READ_STATE_METHODS.has(method)) throw new TdError(400, `refused: ${method} would change the account's read state`);
 }
 
-/** The signed-in account (getMe). */
 export type Me = { user_id: number; usernames: string[]; name: string };
 
 let configured = false;

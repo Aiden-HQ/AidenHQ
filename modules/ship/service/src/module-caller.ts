@@ -1,6 +1,4 @@
-// Whether a bearer is the named module's own token, asked of the kernel (GET /v1/whoami): ship's adoption read is opened to the
-// github module alone (its adopted-PR writes), so no secret is shared with it. undefined: the kernel couldn't answer now (a restart,
-// a timeout, a 5xx), which a caller answers as 503 (try again), never as the 401 of a token the kernel refused.
+// Whether a bearer is the named module's own token, asked of the kernel (GET /v1/whoami), so no secret is shared. undefined: the kernel couldn't answer (restart, timeout, 5xx): callers answer 503, never the 401 of a refused token.
 export async function isModule(kernelUrl: string, authorization: string, module: string, fetcher: typeof fetch = fetch): Promise<boolean | undefined> {
   const bearer = authorization.replace(/^Bearer\s+/i, "").trim();
   if (!bearer) return false;

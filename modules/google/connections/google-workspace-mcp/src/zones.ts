@@ -2,7 +2,6 @@
 
 const zoneFormatters = new Map<string, Intl.DateTimeFormat>();
 
-/** Wall clock and UTC offset in `zone` at once; throws on a zone name the runtime doesn't know. */
 function zoneFormatter(zone: string): Intl.DateTimeFormat {
   let f = zoneFormatters.get(zone);
   if (!f) {
@@ -32,12 +31,7 @@ export function zoneOrUtc(zone: string | undefined): string {
   }
 }
 
-/**
- * `iso` rendered in `zone` with the offset `zone` is on at that instant, e.g.
- * "2026-11-16T18:30:00+04:00". Google returns an event's `dateTime` in the calendar's default zone,
- * not the event's, so the offset has to be recomputed for the zone we label the event with.
- * The instant is kept; an unknown or missing zone falls back to UTC.
- */
+/** `iso` in `zone` with the offset `zone` has at that instant ("2026-11-16T18:30:00+04:00"): Google returns `dateTime` in the calendar's zone, not the event's, so the offset is recomputed. Unknown or missing zone falls back to UTC. */
 export function renderInZone(iso: string, zone: string | undefined): string {
   const epochMs = Date.parse(iso);
   if (Number.isNaN(epochMs)) return iso;
@@ -49,7 +43,6 @@ export function renderInZone(iso: string, zone: string | undefined): string {
 }
 
 
-/** Whether the runtime knows `zone`. */
 export const validZone = (zone: string | undefined): zone is string => {
   if (!zone) return false;
   try {
@@ -60,7 +53,6 @@ export const validZone = (zone: string | undefined): zone is string => {
   }
 };
 
-/** `zone`'s UTC offset in ms at the instant `at`. */
 export function offsetMs(at: number, zone: string): number {
   const m = renderInZone(new Date(at).toISOString(), zone).match(/([+-])(\d\d):(\d\d)$/);
   return m ? (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) * 60_000 : 0;
@@ -80,7 +72,6 @@ export function wallOn(date: string, minutes: number, zone: string): number | un
   return valid.size ? Math.min(...valid) : undefined;
 }
 
-/** The instant of a zone-less date-time ("2026-11-24T15:00" or with seconds) read on `zone`'s wall clock. */
 export function wallInstant(dateTime: string, zone: string): number {
   const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?$/.exec(dateTime);
   const t = m ? wallOn(m[1]!, Number(m[2]) * 60 + Number(m[3]), zone) : undefined;
@@ -88,10 +79,8 @@ export function wallInstant(dateTime: string, zone: string): number {
   return t + Number(m![4] ?? 0) * 1000 + Math.round(Number(m![5] ?? 0) * 1000);
 }
 
-/** The calendar date (YYYY-MM-DD) at the instant `at` in `zone`. */
 export const dateIn = (at: number, zone: string) => renderInZone(new Date(at).toISOString(), zone).slice(0, 10);
 
-/** The next calendar date after `date`. */
 export const nextDate = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
 
 /**

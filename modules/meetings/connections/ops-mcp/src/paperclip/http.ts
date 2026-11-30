@@ -6,7 +6,6 @@ interface Label {
   name: string;
 }
 
-/** The Paperclip surface ops-mcp uses, over the SDK's client (this module holds the agent's own key: its scan has no job to act as). */
 export class HttpPaperclipApi implements PaperclipApi {
   private labelCache = new Map<string, string>();
   private readonly client: PaperclipClient;
@@ -44,7 +43,6 @@ export class HttpPaperclipApi implements PaperclipApi {
 
   private owner?: string | null;
 
-  /** The company's default responsible user (the human owner of this instance). */
   private async ownerUserId(): Promise<string | undefined> {
     if (this.owner === undefined) {
       try {
@@ -62,7 +60,6 @@ export class HttpPaperclipApi implements PaperclipApi {
 
   async listComments(issueId: string): Promise<IssueComment[]> {
     const raw = await this.request<unknown>("GET", `/api/issues/${encodeURIComponent(issueId)}/comments?order=desc&limit=200`);
-    // The newest 200, oldest first.
     const list = ((Array.isArray(raw) ? raw : []) as Record<string, unknown>[]).sort((a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")));
     return list
       .filter((c) => !c.deletedAt)
@@ -100,7 +97,6 @@ export class HttpPaperclipApi implements PaperclipApi {
 
   private creating = new Map<string, Promise<string>>();
 
-  /** One creation per label name at a time: concurrent callers share it. */
   private labelId(name: string): Promise<string> {
     const cached = this.labelCache.get(name);
     if (cached) return Promise.resolve(cached);

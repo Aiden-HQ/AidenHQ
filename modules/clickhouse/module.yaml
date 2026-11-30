@@ -1,8 +1,7 @@
 name: clickhouse
 description: "ClickHouse Cloud's MCP server, passed through as the owner: its services, schemas and read-only SELECT queries."
 requires:
-  - board # its sign-in banner
-# Its sign-in on the board (the board's point, modules/board/schemas/signins.json).
+  - board
 contributes:
   board.signins:
     - { id: clickhouse, label: ClickHouse, status_url: "http://clickhouse-mcp:8088/auth/status", connect_url: /clickhouse/connect, callback: /clickhouse/callback, redirect: register,
@@ -16,16 +15,14 @@ settings:
     host: "*.clickhouse.cloud"
 setup: "Press Connect on the board (Settings, Connections) and allow access. Used by the runner's Engineer jobs."
 secrets:
-  state: true # its own vault dir, read-write at /state: the registered client and the token pair, refreshed here
-# Agents granted `clickhouse: read` query it too (none by default).
+  state: true # read-write vault dir at /state: the registered client and the refreshed token pair
 connections:
   clickhouse:
     setup: "Press Connect on the board (Settings, Connections) and allow access."
     guide: "ClickHouse Cloud: `get_services_list` and `get_service_details` find a service, `list_databases` and `list_tables` its schema, `run_select_query` runs one read-only SELECT (no external table functions, no SETTINGS; up to two minutes). Aggregate or LIMIT: long answers are cut."
     url: http://clickhouse-mcp:8088/mcp
     auth: clickhouse_service_key
-    # The reads jobs had before the vendor pass-through. ClickHouse's other tools (probed 2026-11-18) are costs, backups,
-    # ClickPipes and Managed Postgres: untagged, so the kernel refuses them until a module change tags them.
+    # ClickHouse's other tools (costs, backups, ClickPipes, Managed Postgres) are untagged, so the kernel refuses them.
     tools:
       read: [ get_organizations, get_services_list, get_service_details, list_databases, list_tables, run_select_query ]
       write: []
@@ -40,19 +37,17 @@ services:
       env:
         CLICKHOUSE_MCP_URL: "${settings.clickhouse_mcp_url}"
         CLICKHOUSE_STATE_DIR: /state
-        # The board's https address: Connect's one-click link returns there (the default is loopback).
+        # Connect's one-click link returns to the board's https address (the default is loopback).
         BOARD_URL: "${BOARD_LAN_URL:-}"
-        # Jobs reach /mcp/read with clickhouse_mcp_token (through the kernel); the kernel presents the service key on /mcp for agents.
+        # Jobs reach /mcp/read with clickhouse_mcp_token; the kernel presents the service key on /mcp for agents.
         MCP_READ_TOKEN_FILE: ${secrets.clickhouse_mcp_token}
-        # The read endpoint serves only these: the connection's read tags (CI checks they match).
+        # Must match the connection's read tags (CI checks).
         READ_TOOLS: "get_organizations,get_services_list,get_service_details,list_databases,list_tables,run_select_query"
         MCP_SERVICE_TOKEN_FILE: ${secrets.clickhouse_service_key}
-        # The kernel's key to its sign-in endpoints (/auth/*: the board's Connect, through the kernel's /v1/signin).
         CLICKHOUSE_AUTH_TOKEN_FILE: ${secrets.clickhouse_auth_token}
 generated_secrets:
   - clickhouse_service_key
-  - clickhouse_auth_token # the kernel's key to its sign-in endpoints
-# Runner jobs of an Engineer, through the model gateway with their own token (scripts/modules.ts jobcapEntries).
+  - clickhouse_auth_token
 # Queries run up to two minutes (clickhouse-mcp caps them), past Codex's 60-second tool timeout.
 jobcaps:
   - id: clickhouse-read

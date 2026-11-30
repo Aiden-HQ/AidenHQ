@@ -4,13 +4,8 @@
 FROM grafana/mcp-grafana:2.3.0@sha256:c27248b5919d09d64ea273ca1b128b32902c6796f6e2dfcd11849d4f1363f9ed AS upstream
 
 FROM debian:sid-slim@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b
-# sid-slim ships no CA certificates and the server calls Grafana over TLS: take the bundle the upstream image installed, rather
-# than fetching packages at build time. It pins the same trust store the image ran with before.
-# glibc 2.43-8 (uploaded 2026-11-28) fixes CVE-2026-84243 (gettext LANGUAGE path traversal, high), which this base's
-# layer carries at 2.43-7. Naming a package is what upgrades it; libc-gconv-modules-extra follows libc6's exact Depends.
-# 2.43-8 is a floor, not an exact pin: once sid drops 2.43-8 from its pool the exact install fails, so a failed exact
-# install falls back to upgrading both packages, and the check then still fails the build below 2.43-8 (a stale or
-# partial mirror) rather than ship 2.43-7.
+# sid-slim ships no CA certificates and the server calls Grafana over TLS: take the upstream image's bundle rather than fetching packages at build time.
+# glibc >= 2.43-8 fixes CVE-2026-84243 (libc-gconv-modules-extra follows libc6's Depends): installed exactly, upgraded if sid dropped it from the pool, and the build fails below the floor.
 RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 \
       || apt-get upgrade -y libc6 libc-bin; } \
  && for p in libc6 libc-bin libc-gconv-modules-extra; do \

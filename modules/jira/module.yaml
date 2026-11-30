@@ -3,8 +3,6 @@ description: "Jira and Confluence through Atlassian's remote MCP server, passed 
 requires:
   - warehouse # its source schema lives in the shared warehouse
   - board # its sign-in banner
-# Its sign-in on the board (modules/board/schemas/signins.json), and its schema and the views agents read with source_new
-# (modules/warehouse/schemas/sources.json).
 contributes:
   board.signins:
     - { id: jira, label: Jira, status_url: "http://jira-mcp:8091/auth/status", connect_url: /jira/connect, callback: /jira/callback, redirect: register,
@@ -27,8 +25,7 @@ settings:
     default: https://mcp.atlassian.com/v2/mcp?tools=all
     type: url
     host: mcp.atlassian.com
-  # Quiet projects' history: the live sync starts 30 days back site-wide, so a project with little recent activity would be
-  # nearly empty. Each listed project is read once (baseline rows), back 365 days, then left alone.
+  # The live sync starts 30 days back site-wide; each listed project is read once back 365 days (baseline rows) so quiet projects aren't near-empty.
   history_projects:
     title: Jira projects to backfill
     default: []  # e.g. [ AGR, TRM ]: Jira project keys
@@ -38,11 +35,7 @@ connections:
     guide: "Jira and Confluence directly: exact issue fields, change history (when a status or date changed), comments, versions and JQL queries. Use it for precise dates and history; use Glean to find the issue or page first."
     url: http://jira-mcp:8091/mcp
     auth: jira_service_key
-    # Every tool Atlassian's server lists (probed 2026-11-18: 64 for the read scopes, 120 once the owner granted write:jira and
-    # write:confluence). Reads added since the first thirteen are `named`: only a grant naming them reaches them. Every write
-    # tool is `destructive`: a plain `write` tool runs at Tier 0 unreviewed (kernel/src/writes.ts), and Jira/Confluence edits
-    # can change visibility (issue security level, moving or copying pages) or publish data across spaces, so each needs an
-    # explicit grant naming it and every call goes to the AI reviewer first (Tier 1).
+    # Reads added since the first thirteen are `named`: only a grant naming them reaches them. Every write is `destructive`: a plain `write` runs at Tier 0 unreviewed (kernel/src/writes.ts), and edits can change visibility or publish across spaces, so each needs an explicit grant and goes to the AI reviewer (Tier 1).
     tools:
       read: [ searchJiraIssuesUsingJql, getJiraIssue, listJiraIssueChangelogs, listJiraIssueComments, listJiraProjects, getJiraProjectVersions, getJiraProjectVersionRelatedWork, listJiraBoards, getJiraBoardConfig, listJiraBoardSprints, lookupJiraAccountId, searchConfluence, getConfluenceContent,
               atlassianUserInfo, diffConfluenceContentVersions, downloadConfluenceAttachment, downloadJiraIssueAttachment, exportConfluenceContent, getAccessibleAtlassianResources, getConfluenceApproval, getConfluenceAttachment, getConfluenceComment, getConfluenceContentAnalytics, getConfluenceContentAncestors, getConfluenceContentDescendants, getConfluenceContentPermissions, getConfluenceContentRestrictionState, getConfluenceContentStatus, getConfluenceContentSuggestions, getConfluenceContentVersion, getConfluenceMauiApp, getConfluencePersonalSpace, getConfluencePublicLinkStatus, getConfluenceReactions, getConfluenceSpace, getConfluenceSpaceInstructions, getConfluenceTask, getConfluenceTemplate, getContentFormatGuide, getJiraBoardIssueData, getJiraBoardSprintData, getJiraCurrentUser, getJiraEntityProperty, getJiraIssueTypeMetaWithFields, getJiraUser, listConfluenceAttachments, listConfluenceComments, listConfluenceContent, listConfluenceContentVersions, listConfluenceSpaces, listConfluenceTasks, listConfluenceTemplates, listJiraDashboards, listJiraFilters, listJiraIssueAssignableUsers, listJiraIssueLinkTypes, listJiraIssueRemoteIssueLinks, listJiraIssueTransitions, listJiraIssueWorklogs, listJiraProjectComponents, listJiraProjectIssueTypesMetadata, listJiraStatuses, resolveConfluenceContentMacros, showConfluenceEditor ]
@@ -52,8 +45,7 @@ connections:
 secrets:
   state: true # its own vault dir, read-write at /state: the registered client and the token pair, refreshed here
   provided:
-    # The Atlassian site every call is pinned to (its cloudId is looked up from the signed-in account's sites), asked for on
-    # Connect; empty: Jira is off.
+    # The Atlassian site every call is pinned to (its cloudId is looked up from the account's sites), asked for on Connect; empty: Jira is off.
     - name: jira_url
       setup:
         label: Atlassian site address
@@ -72,16 +64,13 @@ services:
         JIRA_URL_FILE: ${secrets.jira_url}
         ATLASSIAN_MCP_URL: "${settings.atlassian_mcp_url}"
         JIRA_STATE_DIR: /state
-        # The board's https address: Connect's one-click link returns there (the default is loopback).
         BOARD_URL: "${BOARD_LAN_URL:-}"
         HISTORY_PROJECTS: "${settings.history_projects}"
         MCP_TOKEN_FILE: ${secrets.jira_service_key}
-        # The kernel's key to its sign-in endpoints (/auth/*: the board's Connect, through the kernel's /v1/signin).
         JIRA_AUTH_TOKEN_FILE: ${secrets.jira_auth_token}
-        # Confluence page summaries (src_jira.confluence_pages) through the model gateway with the source writers' key.
         OPENROUTER_KEY_FILE: ${secrets.gateway_source_key}
         OPENROUTER_BASE_URL: "${AIDENHQ_GATEWAY_URL:-http://10.231.0.1:8201}/api/v1"
-# The kernel's bearer for jira-mcp, and the kernel's for its sign-in endpoints (the board's Connect): compile creates them (random) when missing.
+# compile creates these random bearers when missing: the kernel's for jira-mcp and for its sign-in endpoints.
 generated_secrets:
   - jira_service_key
   - jira_auth_token

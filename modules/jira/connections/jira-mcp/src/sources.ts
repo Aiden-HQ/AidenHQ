@@ -1,13 +1,7 @@
-// src_jira writer (shared sources, docs/design/sources.md). Runs inside jira-mcp so it
-// shares the one OAuth token pair and its refresh. It reads through Atlassian's MCP server (searchJiraIssuesUsingJql, pinned
-// to the configured site): the sign-in's scopes are the MCP "agent-interface" ones, which Jira's REST and Agile APIs don't
-// accept, so issue sprints come from the issues' sprint field (board id, name, state, dates, goal); the full boards list and
-// board-to-sprint mapping come hourly from the same MCP's board tools (listJiraBoards, getJiraBoardConfig, listJiraBoardSprints,
-// same read scope). Every 15 minutes:
-// issues updated since the cursor (the first pass, the last BASELINE_DAYS days, is the baseline). Weekly, issues updated in
-// the last 30 days that Jira no longer returns are marked deleted (Jira sends no delete signal). No LLM.
-// Optional one-time history backfill per listed project (history_projects, 365 days; syncHistory).
-// Confluence pages (src_jira.confluence_page) share this schema, DDL and sign-in; their passes are in src/confluence.ts.
+// src_jira writer (docs/design/sources.md), run inside jira-mcp to share its OAuth token pair. It reads through Atlassian's MCP server (searchJiraIssuesUsingJql, site pinned by the proxy):
+// the sign-in's "agent-interface" scopes are refused by Jira's REST and Agile APIs, so issue sprints come from the issues' sprint field and the boards list and board-to-sprint mapping hourly from the MCP board tools.
+// Every 15 minutes: issues updated since the cursor (first pass: the last BASELINE_DAYS days, as baseline). Weekly: issues updated in the last 30 days that Jira no longer returns are marked deleted (no delete signal).
+// Optional one-time history backfill per listed project (history_projects, 365 days; syncHistory). Confluence pages share this schema, DDL and sign-in (src/confluence.ts). No LLM.
 import type { Logger } from "pino";
 import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "@aidenhq/sdk/source-store";
 
@@ -91,10 +85,8 @@ COMMENT ON VIEW src_jira.confluence_pages IS 'Confluence pages on the configured
 COMMENT ON TABLE src_jira.users IS 'Jira people by account id: display name, email (from the issue payloads, else getJiraUser; a hidden profile is retried weekly, a stored address refreshed monthly and cleared when Jira stops exposing it).';
 GRANT SELECT ON src_jira.confluence_pages, src_jira.issues, src_jira.sprints, src_jira.changes, src_jira.users, src_jira.boards, src_jira.board_sprints TO agents_open;`;
 
-/** The text blocks of a tool result. */
 export const textsOf = (r: Awaited<ReturnType<CallJira>>): string[] => (Array.isArray(r.content) ? r.content : []).filter((c: any) => c?.type === "text").map((c: any) => String(c.text));
 
-/** searchJiraIssuesUsingJql through the proxy (args without cloudId; the proxy pins the site). */
 export type CallJira = (tool: string, args: Record<string, unknown>) => Promise<{ content?: unknown; structuredContent?: unknown; isError?: boolean }>;
 
 export const BASELINE_DAYS = 30;
@@ -112,7 +104,6 @@ function searchPage(r: Awaited<ReturnType<CallJira>>): { issues: any[]; next?: s
   throw new Error(`unexpected Jira search response: ${String(texts.join(" ")).slice(0, 200)}`);
 }
 
-/** Atlassian Document Format (or plain text) as plain text. */
 function plain(v: unknown): string | null {
   if (v == null) return null;
   if (typeof v === "string") return v;
@@ -157,7 +148,6 @@ async function* search(call: CallJira, jql: string, fields: string[]): AsyncGene
   } while (next);
 }
 
-/** One issue with its sprints and people. */
 async function putIssue(put: (t: Table, row: Row, baseline: boolean) => Promise<void>, i: any, site: string, baseline: boolean): Promise<void> {
   const f = i.fields ?? {};
   await put(ISSUE, issueRow(i, site), baseline);
@@ -175,13 +165,9 @@ const EMAILS_PER_PASS = 50;
 const EMAIL_BUDGET_MS = 60_000;
 
 /**
- * Emails for src_jira.users (Jira hides emailAddress in the issue payloads per profile visibility; getJiraUser, with the
- * sign-in's read:account scope, returns it). A person without an address is asked at most weekly; one with a stored address
- * is asked again after a month, so an address that changed in Jira reaches the row. People without an address go first (they
- * are the ones the people matcher cannot link), bounded to EMAILS_PER_PASS lookups and EMAIL_BUDGET_MS a pass; a failed lookup
- * is skipped, never thrown; a profile that stops exposing an address has the stored one cleared. Its own ingest_run, run
- * whether or not the issue search worked: Confluence page owners land in this table too, and an owner who can read Confluence
- * but not Jira issues still needs them linked.
+ * Emails for src_jira.users (Jira hides emailAddress in issue payloads; getJiraUser with read:account returns it). A person without an address is asked at most weekly, one with an address monthly; address-less people go first
+ * (the people matcher can't link them), bounded by EMAILS_PER_PASS and EMAIL_BUDGET_MS. A failed lookup is skipped, a profile that stops exposing an address has the stored one cleared.
+ * Own ingest_run, run even when the issue search failed: Confluence page owners land in this table too.
  */
 export async function syncUserEmails(store: SourceStore, call: CallJira, now = Date.now()): Promise<number> {
   await store.migrate(DDL);
@@ -210,10 +196,8 @@ export async function syncUserEmails(store: SourceStore, call: CallJira, now = D
   return written;
 }
 
-/** The weekly delete check refused an answer too short to trust. */
 class Refused extends Error {}
 
-/** One pass: issues updated since the cursor (minute-relative JQL, so Jira's timezone never matters), and the weekly delete check. */
 export async function syncJira(store: SourceStore, call: CallJira, site: string, now = Date.now()): Promise<number> {
   await store.migrate(DDL);
   let written = 0;
@@ -256,11 +240,8 @@ export async function syncJira(store: SourceStore, call: CallJira, site: string,
 export const HISTORY_BUDGET_MS = 5 * 60_000;
 
 /**
- * One-time backfill of quiet projects' history (the live pass only goes back BASELINE_DAYS site-wide): per listed project,
- * its issues updated in the last `days`, oldest first, stored as baseline rows. Resumable and time-bounded: the project's
- * cursor (newest updated seen) is saved as it goes and the project is marked done (scope baselined) only when its search
- * ended; a project that errors is logged and skipped, the others go on. Finished projects are never re-read, so a newly
- * listed project is picked up on the next pass. Returns rows written with a difference.
+ * One-time backfill of quiet projects' history (the live pass only reaches back BASELINE_DAYS): per listed project, issues updated in the last `days`, oldest first, as baseline rows. Resumable and time-bounded: the cursor is saved
+ * as it goes and the project is marked done only when its search ended; a project that errors is logged and skipped. Returns rows written with a difference.
  */
 export async function syncHistory(store: SourceStore, call: CallJira, site: string, projects: string[], days: number, now = Date.now(), budgetMs = HISTORY_BUDGET_MS, log?: Pick<Logger, "warn">): Promise<number> {
   await store.migrate(DDL);
@@ -299,7 +280,6 @@ export async function syncHistory(store: SourceStore, call: CallJira, site: stri
   return written;
 }
 
-/** A tool result's JSON (structured content, or JSON in a text block); an error result throws its text. */
 export function toolJson(r: Awaited<ReturnType<CallJira>>, tool: string): any {
   const texts = textsOf(r);
   if (r.isError) throw new Error(`${tool} failed: ${texts.join(" ").slice(0, 300)}`);
@@ -307,7 +287,6 @@ export function toolJson(r: Awaited<ReturnType<CallJira>>, tool: string): any {
   throw new Error(`unexpected ${tool} response: ${texts.join(" ").slice(0, 200)}`);
 }
 
-/** The list inside a board-tool answer (the Agile API calls it values; the MCP wrappers may name it for what it holds). */
 const listOf = (o: any, name: string): any[] => (Array.isArray(o) ? o : Array.isArray(o?.[name]) ? o[name] : Array.isArray(o?.values) ? o.values : []);
 
 /** Every page of a board tool: pages on only when the answer says there is more (isLast false, or total above what we hold). */
@@ -321,7 +300,6 @@ async function pages(call: CallJira, tool: string, args: Record<string, unknown>
   }
 }
 
-/** The hourly boards pass: every board, its project keys and filter, and its sprints. Baseline semantics as for issues. */
 export async function syncBoards(store: SourceStore, call: CallJira, now = Date.now(), log?: Pick<Logger, "warn">): Promise<number> {
   await store.migrate(DDL);
   let written = 0;
@@ -353,7 +331,6 @@ export async function syncBoards(store: SourceStore, call: CallJira, now = Date.
   return written;
 }
 
-/** Every 15 minutes, each pass recorded in src_meta.ingest_run (not signed in: the run records that error). */
 export function startSync(store: SourceStore, call: CallJira, site: string, log: Logger, history: { projects: string[]; days: number } = { projects: [], days: 365 }, everyMs = 15 * 60_000, boardsEveryMs = 60 * 60_000): void {
   const tick = async () => {
     try {
@@ -362,8 +339,7 @@ export function startSync(store: SourceStore, call: CallJira, site: string, log:
     } catch (err) {
       log.warn({ err: String(err).slice(0, 300) }, "src_jira sync failed");
     }
-    // Email enrichment runs whether or not the issue search did: Confluence page owners land in src_jira.users too, and an
-    // owner who can read Confluence but not Jira issues still needs them linked. Its own ingest_run, and never fails the pass.
+    // Email enrichment runs whether or not the issue search did (Confluence page owners land in src_jira.users too); its own ingest_run, never fails the pass.
     await store.run("jira", "user_emails", () => syncUserEmails(store, call)).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "src_jira user emails failed"));
     // The listed projects' history, once each (resumes across passes); its own ingest_run, and never fails the live pass.
     if (history.projects.length)
@@ -371,7 +347,6 @@ export function startSync(store: SourceStore, call: CallJira, site: string, log:
     setTimeout(tick, everyMs).unref();
   };
   setTimeout(tick, 60_000).unref();
-  // Boards hourly, in this process (one token refresher serves both).
   const boardTick = async () => {
     try {
       log.info({ rows: await store.run("jira", "boards", () => syncBoards(store, call, Date.now(), log)) }, "src_jira boards sync done");

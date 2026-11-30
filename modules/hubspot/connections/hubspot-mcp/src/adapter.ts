@@ -1,15 +1,11 @@
-// Everything that depends on the exact shape of HubSpot's remote MCP tools lives here (src/probe.ts prints them). Confirmed live
-// (2026-11-22): search_crm_objects takes filterGroups, one sort, `limit` up to 200 and a numeric `offset` (offset + limit may not
-// pass 10,000, so the sync pages by modified time instead) and answers { results: [{ id (a number), properties }], total, offset }; properties HubSpot has no
-// value for are left out. Neither it nor get_crm_objects can return associations, so the *_ids columns stay empty.
-// search_owners answers { owners: [{ ownerId, name, isActive }], hasMore, offset } (no email; offset is an owner id).
-// Emails come from the `users` object type (confirmed live 2026-11-30: 98 users against 541 owners, the rest deactivated and gone):
-// search_crm_objects { objectType: "users", properties: [hs_email, hubspot_owner_id] } answers { results: [{ id, properties }], total, offset }
-// and hubspot_owner_id is the owner id. get_user_details only answers for the signed-in user.
+// Everything that depends on the exact shape of HubSpot's remote MCP tools (src/probe.ts prints them), confirmed live 2026-11-30:
+// search_crm_objects takes filterGroups, one sort, `limit` up to 200 and a numeric `offset` (offset + limit may not pass 10,000, so the sync pages by modified time)
+// and answers { results: [{ id (a number), properties }], total, offset }, leaving out empty properties. No tool returns associations, so *_ids stay empty.
+// search_owners answers { owners: [{ ownerId, name, isActive }], hasMore, offset } (no email; offset is an owner id). Emails come from the `users` object type
+// (properties hs_email, hubspot_owner_id; the owner id). get_user_details only answers for the signed-in user.
 
 export type CallHubSpot = (tool: string, args: Record<string, unknown>) => Promise<{ content?: unknown; structuredContent?: unknown; isError?: boolean }>;
 
-/** One CRM record as the sync uses it. */
 export interface CrmRecord {
   id: string;
   properties: Record<string, any>;
@@ -17,9 +13,7 @@ export interface CrmRecord {
   url?: string;
 }
 
-/** What to read for one HubSpot object type. */
 export interface ObjectDef {
-  /** objectType argument (HubSpot accepts the plural names). */
   objectType: string;
   /** The property that holds the last-modified time (contacts: lastmodifieddate; the others hs_lastmodifieddate). */
   modified: string;
@@ -39,14 +33,12 @@ export const OBJECTS: Record<string, ObjectDef> = {
     objectType: "deals", modified: "hs_lastmodifieddate",
     properties: ["dealname", "pipeline", "dealstage", "amount", "deal_currency_code", "closedate", "hubspot_owner_id", "createdate", "hs_lastmodifieddate"],
   },
-  // Activities: one table, one scope per type.
   emails: { objectType: "emails", modified: "hs_lastmodifieddate", properties: ["hs_timestamp", "hs_email_subject", "hs_email_text", "hs_email_direction", "hs_email_status", "hubspot_owner_id", "hs_createdate", "hs_lastmodifieddate"] },
   calls: { objectType: "calls", modified: "hs_lastmodifieddate", properties: ["hs_timestamp", "hs_call_title", "hs_call_body", "hs_call_direction", "hs_call_status", "hubspot_owner_id", "hs_createdate", "hs_lastmodifieddate"] },
   meetings: { objectType: "meetings", modified: "hs_lastmodifieddate", properties: ["hs_timestamp", "hs_meeting_title", "hs_meeting_body", "hs_meeting_outcome", "hubspot_owner_id", "hs_createdate", "hs_lastmodifieddate"] },
   notes: { objectType: "notes", modified: "hs_lastmodifieddate", properties: ["hs_timestamp", "hs_note_body", "hubspot_owner_id", "hs_createdate", "hs_lastmodifieddate"] },
   tasks: { objectType: "tasks", modified: "hs_lastmodifieddate", properties: ["hs_timestamp", "hs_task_subject", "hs_task_body", "hs_task_status", "hubspot_owner_id", "hs_createdate", "hs_lastmodifieddate"] },
 };
-/** The activity types, and which setting words select which object types. */
 export const ACTIVITY_TYPES = ["emails", "calls", "meetings", "notes", "tasks"] as const;
 export const SETTING_OBJECTS = ["contacts", "companies", "deals", "activities"] as const;
 
@@ -54,7 +46,6 @@ export const SEARCH_LIMIT = 200; // documented maximum per page
 /** Owners per page: small, so the owner scan checkpoints often and a spent budget replays little. */
 const OWNERS_PAGE = 25;
 
-/** The text blocks of a tool result. */
 export const textsOf = (r: Awaited<ReturnType<CallHubSpot>>): string[] => (Array.isArray(r.content) ? r.content : []).filter((c: any) => c?.type === "text").map((c: any) => String(c.text));
 
 /** A tool result's JSON (structured content, or JSON in a text block); an error result throws its text. */
@@ -65,7 +56,6 @@ export function toolJson(r: Awaited<ReturnType<CallHubSpot>>, tool: string): any
   throw new Error(`unexpected ${tool} response: ${texts.join(" ").slice(0, 200)}`);
 }
 
-/** The records of a search answer. */
 export function parseRecords(o: any): CrmRecord[] {
   const list = o?.results;
   if (!Array.isArray(list)) throw new Error(`unexpected CRM answer: ${JSON.stringify(o).slice(0, 200)}`);
@@ -73,9 +63,7 @@ export function parseRecords(o: any): CrmRecord[] {
   return list.filter((r) => r?.id != null).map((r) => ({ id: String(r.id), properties: r.properties ?? {}, ...(template ? { url: template.replace("{id}", String(r.id)) } : {}) }));
 }
 
-/** A search answer's `total` (null when it gave none), how many results it listed, malformed ones included, and those
- * listed results that carry no id: unusable, and identified by their content so a page re-issued at the same time can't count
- * one of them twice. */
+/** A search answer's `total` (null when none), how many results it listed (malformed included), and those without an id: unusable, identified by content so a re-issued page can't count one twice. */
 const counts = (o: any) => {
   const list: unknown[] = Array.isArray(o?.results) ? o.results : [];
   return {
@@ -85,10 +73,7 @@ const counts = (o: any) => {
   };
 };
 
-/**
- * One page of records modified at or after `sinceMs`, oldest first, with HubSpot's `total` for the whole search (null when it
- * gave none) and how many results it listed (one with no id is unusable, so it must not read as a page HubSpot truncated).
- */
+/** One page of records modified at or after `sinceMs`, oldest first, with HubSpot's `total` and how many results it listed (an id-less one must not read as a truncated page). */
 export async function searchPage(call: CallHubSpot, def: ObjectDef, sinceMs: number): Promise<{ records: CrmRecord[]; total: number | null; returned: number; unusable: string[] }> {
   const o = toolJson(
     await call("search_crm_objects", {
@@ -103,11 +88,7 @@ export async function searchPage(call: CallHubSpot, def: ObjectDef, sinceMs: num
   return { records: parseRecords(o), ...counts(o) };
 }
 
-/**
- * One page of the records modified at exactly `ms` with an id above `afterId`, by id, with HubSpot's `total` for that same
- * filter (the records left from `afterId` on; null when it gave none). A time shared by more than one page of records (a bulk
- * edit) can't be passed by time, so it is read by id instead.
- */
+/** One page of the records modified at exactly `ms` with an id above `afterId`, by id, with `total` for that filter. A time shared by more than one page can't be passed by time. */
 export async function searchTie(call: CallHubSpot, def: ObjectDef, ms: number, afterId: string): Promise<{ records: CrmRecord[]; total: number | null; returned: number; unusable: string[] }> {
   const o = toolJson(
     await call("search_crm_objects", {
@@ -122,17 +103,13 @@ export async function searchTie(call: CallHubSpot, def: ObjectDef, ms: number, a
   return { records: parseRecords(o), ...counts(o) };
 }
 
-/** A time property as an ISO string (HubSpot returns ISO strings or epoch milliseconds, as text). */
 export function isoOf(v: unknown): string | null {
   if (v == null || v === "") return null;
   const n = typeof v === "number" ? v : /^\d{10,}$/.test(String(v)) ? Number(v) : Date.parse(String(v));
   return Number.isFinite(n) && n > 0 ? new Date(n).toISOString() : null;
 }
 
-/**
- * One page of owners from `offset`, active or not (records keep pointing at people who left); `next` is where the next
- * page starts, absent on the last. No email here: see ownerEmails.
- */
+/** One page of owners from `offset`, active or not (records keep pointing at people who left); `next` is absent on the last. No email: see ownerEmails. */
 export async function ownersPage(call: CallHubSpot, offset?: number): Promise<{ owners: { id: string; name: string | null }[]; next?: number }> {
   const o = toolJson(await call("search_owners", { limit: OWNERS_PAGE, ...(offset != null ? { offset } : {}) }), "search_owners");
   if (!Array.isArray(o?.owners)) throw new Error(`unexpected search_owners answer: ${JSON.stringify(o).slice(0, 200)}`);
@@ -142,7 +119,6 @@ export async function ownersPage(call: CallHubSpot, offset?: number): Promise<{ 
   return { owners, next: Number(o.offset) };
 }
 
-/** A request bounded by what is left of the deadline: a slow users page fails the scan at the deadline instead of running past it. */
 const within = async <T>(p: Promise<T>, deadline: number): Promise<T> => {
   if (deadline === Infinity) return p;
   void p.catch(() => undefined); // a late rejection of a request already given up on is not an unhandled one
@@ -155,9 +131,7 @@ const within = async <T>(p: Promise<T>, deadline: number): Promise<T> => {
   }
 };
 
-/** Owner id to lowercased email, from the `users` object type (HubSpot's owners answer carries none). Owners without a user
- * (deactivated ones) have no entry. The map is returned only when every user HubSpot's total counts was read: a page repeated
- * by a duplicate id, or a scan cut short by the deadline, would otherwise blank the stored email of the users it missed. */
+/** Owner id to lowercased email from the `users` object type. Returned only when every user HubSpot's total counts was read, or a repeated page or a deadline cut would blank stored emails. */
 export async function ownerEmails(call: CallHubSpot, deadline = Infinity): Promise<Map<string, string>> {
   const emails = new Map<string, string>();
   const ids = new Set<string>();

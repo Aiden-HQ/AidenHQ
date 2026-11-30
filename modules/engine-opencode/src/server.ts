@@ -1,4 +1,3 @@
-// opencode's own server (`opencode serve`) and the few routes the engine drives (1.19.6): basic auth, one process.
 import { spawn, type ChildProcess } from "node:child_process";
 import { connect } from "node:net";
 
@@ -6,7 +5,7 @@ export interface Server {
   url: string;
   child: ChildProcess;
   call(method: string, path: string, body?: unknown): Promise<any>;
-  /** The server's event stream, reconnecting until stop(); resolves once it is connected (so no event of a later prompt is missed). */
+  /** Reconnects until stop(); resolves once connected, so no event of a later prompt is missed. */
   events(onEvent: (ev: any) => void): Promise<void>;
   stop(): Promise<void>;
 }
@@ -22,7 +21,6 @@ export async function serve(o: { bin?: string; port: number; password: string; e
   let ending = "";
   child.on("exit", (code, signal) => { dead = true; ending = `exited (code ${code ?? "none"}, signal ${signal ?? "none"})`; });
   child.on("error", (e) => { dead = true; ending = `failed (${e.message.replace(/\s+/g, " ")})`; });
-  // Does anything accept a TCP connection on the port right now? A bare 1 s probe, closed at once: the timeout error says whether the server bound at all.
   const portOpen = () => new Promise<string>((resolve) => {
     const socket = connect({ host: "127.0.0.1", port: o.port });
     const done = (verdict: string) => { socket.destroy(); resolve(verdict); };
@@ -31,8 +29,7 @@ export async function serve(o: { bin?: string; port: number; password: string; e
     socket.once("error", (e) => done(`refuses a TCP connection (${(e as NodeJS.ErrnoException).code ?? e.message})`));
   });
   let stopped = false;
-  // Every call has a deadline: a request opencode accepts while it is still starting can go unanswered for good (seen live
-  // on 1.19.6: the first /session/status never returned and the engine waited forever).
+  // Every call has a deadline: a request opencode accepts while still starting can go unanswered for good (1.19.6).
   const call = async (method: string, path: string, body?: unknown, timeoutMs = 60_000) => {
     const r = await fetch(url + path, { method, signal: AbortSignal.timeout(timeoutMs), headers: { authorization: auth, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
     const text = await r.text();

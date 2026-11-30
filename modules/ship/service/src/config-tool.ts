@@ -1,14 +1,10 @@
-// Ship's config tools (role ship-admin), on the module's MCP connection `ship`: `ship_config` reads the effective settings per
-// repo, `ship_configure` changes one repo's entry. Built like code-review's: the change is applied to the raw value, the whole
-// result validated, and one typed settings change filed as the calling job (POST /v1/settings/agent).
-// A change that loosens anything (loosens()) is the owner's: the tool refuses it and the owner makes it from the board.
+// Ship's config tools (role ship-admin): `ship_config` reads the effective settings per repo, `ship_configure` changes one repo's entry (applied to the raw value, validated whole, filed as the calling job's settings change). A change that loosens anything (loosens()) is the owner's: the tool refuses it.
 import { CAP_KEYS, CONTROLS, effective, inFleet, FIELDS, loosens, PRESETS, removable, TIERS, validate, type Scope } from "./settings.ts";
 import { status } from "./status.ts";
 import type { State } from "./state.ts";
 import type { Tool } from "@aidenhq/sdk/module-mcp";
 
 type Dict = Record<string, unknown>;
-/** What a change's `reset` may name: a field (not the preset), a cap, a tier's approve or merge, or the unwatched merge. */
 const RESETTABLE = new Set([...FIELDS.filter((k) => !["preset", "caps", "by_tier", "unwatched"].includes(k)), ...CAP_KEYS.map((k) => `caps.${k}`),
   ...TIERS.flatMap((t) => (t === "skip" ? [`by_tier.${t}.merge`] : [`by_tier.${t}.approve`, `by_tier.${t}.merge`])), "unwatched.merge"]);
 export interface Change {
@@ -19,7 +15,6 @@ export interface Change {
   scope: Scope;
 }
 
-/** The setting after a change, the summary lines and what it loosens. Throws with an owner-readable reason. */
 export function applyShipChange(raw: Dict, c: Change): { value: Dict; summary: string[]; loosens: string[] } {
   const value: Dict = structuredClone(raw ?? {});
   const isDefaults = c.repo === "defaults";
@@ -37,7 +32,6 @@ export function applyShipChange(raw: Dict, c: Change): { value: Dict; summary: s
     const obj = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Dict) : undefined);
     const entry: Dict = { ...base, ...ch, ...Object.fromEntries(["caps", "unwatched"].filter((k) => obj(ch[k])).map((k) => [k, { ...obj((base as Dict)[k]), ...obj(ch[k]) }])) };
     if (obj(ch.by_tier)) entry.by_tier = Object.fromEntries([...new Set([...Object.keys(obj((base as Dict).by_tier) ?? {}), ...Object.keys(obj(ch.by_tier)!)])].map((t) => [t, (obj(ch.by_tier)![t] !== undefined && !obj(obj(ch.by_tier)![t]) ? obj(ch.by_tier)![t] : { ...obj(obj((base as Dict).by_tier)?.[t]), ...obj(obj(ch.by_tier)![t]) })]));
-    // `reset: ["caps.usd", "by_tier.trivial.approve"]` drops those fields from the entry, so the preset's value applies again.
     if (reset !== undefined && !Array.isArray(reset)) throw new Error("reset is a list of fields, such as [\"caps.usd\", \"by_tier.trivial.approve\"]");
     for (const p of reset ?? []) {
       if (!RESETTABLE.has(String(p))) throw new Error(`can't reset ${String(p).slice(0, 40)} (one of ${[...RESETTABLE].join(", ")})`);
@@ -65,17 +59,14 @@ export function applyShipChange(raw: Dict, c: Change): { value: Dict; summary: s
 const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 const same = (a: unknown, b: string) => String(typeof a === "string" ? a : (a as Dict)?.repo).toLowerCase() === b.toLowerCase();
 
-/**
- * Adds a repo to Ship: its entry in ship.repos, Ship's own list, and nothing else (the Maintainer and code review keep their own
- * lists). Only the owner's Fleet page calls it. No `change` is an empty entry: it inherits the defaults and follows their later changes.
- */
+/** Adds a repo to Ship: its entry in ship.repos only (the Maintainer and code review keep their own lists); no `change` is an empty entry that follows the defaults. Only the owner's Fleet page calls it. */
 export function addRepo(d: { raw: Dict }, repo: string, change: unknown) {
   if (!REPO.test(repo)) throw new Error(`${repo.slice(0, 100)} isn't owner/name`);
   const { value, summary } = applyShipChange(d.raw, { repo, change: change ?? {}, scope: { fleet: [] } });
   return { changes: [{ kind: "setting", key: "ship", value: (({ paused: _p, ...ship }) => ship)(value) }] as Dict[], summary: [`${repo}: added to Ship, then ${summary[0]!.slice(repo.length + 2)}`] };
 }
 
-/** Takes a repo off Ship: its entry goes, and nothing else (the Maintainer and code review keep their own lists). Only the owner's Fleet page calls it. */
+/** Takes a repo off Ship: its entry goes, nothing else. Only the owner's Fleet page calls it. */
 export function removeRepo(d: { raw: Dict; scope: Scope }, repo: string) {
   const hasEntry = Object.keys((d.raw.repos as Dict) ?? {}).some((k) => same(k, repo));
   if (!removable(repo, d.scope, hasEntry)) throw new Error(`${repo} has no entry of its own to remove (a fleet repo stays covered)`);
@@ -86,7 +77,6 @@ export function removeRepo(d: { raw: Dict; scope: Scope }, repo: string) {
 
 export function configTools(d: {
   raw: () => Dict; scope: () => Scope; state: State;
-  /** POST /v1/settings/agent as the calling job (its assertion goes along). */
   file: (changes: Dict[], assertion: string) => Promise<unknown>;
 }): Tool[] {
   return [

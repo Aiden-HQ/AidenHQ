@@ -1,9 +1,4 @@
-// Channel binding: the owner binds a Slack channel to an agent (`/aiden assign-channel <agent>`), and from then on an
-// @mention of the bot in that channel is addressed to that agent (`to_agent`, map.ts), one Slack thread per task. Only mentions wake the agent;
-// it reads the channel's history and the thread through slack_channel_context, which answers only for the channel bound to
-// the calling agent. A binding is changed only by the owner's own command: the listener files `slack.bind` (Tier 0,
-// a kernel record, so every change is on the record) after checking the Slack user id against the paired owner, and the
-// executor checks it again. The table lives in this module's store; the kernel never reads it.
+// Channel binding: the owner binds a Slack channel to an agent (`/aiden assign-channel <agent>`); an @mention of the bot there is then addressed to that agent (`to_agent`, map.ts), one thread per task. Only mentions wake it; it reads history through slack_channel_context, which answers only for the channel bound to the caller. Only the owner's own command changes a binding: the listener files `slack.bind` (Tier 0) after checking the Slack user id against the paired owner, and the executor checks again. The table lives in this module's store.
 import { randomBytes } from "node:crypto";
 import type { Executor } from "@aidenhq/sdk/executor";
 import { fence } from "@aidenhq/sdk/fence";
@@ -31,11 +26,7 @@ const pending = (store: Store, a: { op: string; channel: string; agent?: string;
   return token;
 };
 
-/**
- * slack.bind, the executor side. Tier 0, but only a record this module filed for a command the owner typed: the slash
- * handler (which checked the Slack-asserted user id) left a single-use token that matches the record's channel, op and agent;
- * a record without one (a forged `by`) is refused. The kernel names the requester, not the args.
- */
+/** slack.bind, executor side. Tier 0, but only a record this module filed for the owner's typed command: the slash handler left a single-use token matching the record's channel, op and agent; a record without one (a forged `by`) is refused. */
 export function binder(store: Store, opts: { ownerId: string; agents: Agents; module?: string }): Executor {
   const { agents, module = process.env.AIDENHQ_MODULE ?? "slack" } = opts; // ownerId is read per check: pairing changes it after start
   const check = async (a: any, requester: { kind?: string; module?: string } | undefined, spend: boolean) => {
@@ -69,10 +60,7 @@ export function binder(store: Store, opts: { ownerId: string; agents: Agents; mo
 }
 
 type Slash = { user_id?: string; channel_id?: string; text?: string };
-/**
- * `/aiden assign-channel <agent>`, `/aiden unassign-channel`, `/aiden channels`: the text to answer the owner with. `file` files a
- * kernel record and returns its state; the check of who is asking is here, from the id Slack asserts on the command.
- */
+/** The reply to `/aiden assign-channel <agent>`, `unassign-channel`, `channels`; the check of who asks is here, from the id Slack asserts. */
 export async function slashCommand(body: Slash, { store, ownerId, file }: { store: Store; ownerId: string; file: (args: Record<string, string>) => Promise<{ state: string }> }): Promise<string> {
   if (!ownerId || body.user_id !== ownerId) return "Only the owner can use /aiden.";
   const [cmd, agent] = String(body.text ?? "").trim().split(/\s+/);
@@ -100,11 +88,7 @@ export async function slashCommand(body: Slash, { store, ownerId, file }: { stor
 
 const MENTIONS_PER_HOUR = 30;
 const recent = new Map<string, number[]>();
-/**
- * The bound-channel rate limit: at most 30 mentions an hour per channel reach the agent. A mention over it gets a reaction and no
- * task (the caller reacts). The mention itself is classified in map.ts (toSourceEvent) and travels as `to_agent: <key>` on the
- * one summon path.
- */
+/** The bound-channel rate limit: at most 30 mentions an hour per channel reach the agent; one over it gets a reaction and no task (the caller reacts). */
 export function admit(channel: string, now = Date.now()): boolean {
   const window = (recent.get(channel) ?? []).filter((t) => now - t < 3_600_000);
   if (window.length >= MENTIONS_PER_HOUR) {
@@ -115,7 +99,6 @@ export function admit(channel: string, now = Date.now()): boolean {
   return true;
 }
 
-/** slack_channel_context: the recent messages of a bound channel (or one thread of it) for the agent it is bound to, and nobody else. */
 export async function channelContext(store: Store, botToken: string, callerKey: string | undefined, a: { channel: string; thread_ts?: string | undefined; limit?: number | undefined }) {
   const bound = bindings(store).get(a.channel);
   if (!bound || !callerKey || bound.agent !== callerKey) throw new Error(`${a.channel} isn't a channel assigned to you`);

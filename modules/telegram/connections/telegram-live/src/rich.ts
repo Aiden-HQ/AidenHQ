@@ -1,14 +1,11 @@
-// A TDLib rich message (messageRichMessage: a tree of page blocks over rich texts) as the formattedText every other message
-// has, so text, mentions and links reach the warehouse, triage and the read tools the same way. Blocks come out in order, one
-// per line; a link keeps its URL in the text ("label (url)"); media blocks contribute only their captions.
+// A TDLib rich message (a tree of page blocks over rich texts) as the formattedText every other message has: blocks in order, one per line; a link keeps its URL ("label (url)"); media blocks contribute only captions.
 import type { TdClient } from "./td.js";
 import type * as Td from "./tdlib-types.js";
 
 type Node = { _: string; [k: string]: unknown };
 const isNode = (v: unknown): v is Node => typeof v === "object" && v !== null && typeof (v as Node)._ === "string";
 
-/** The message's content, with an incomplete rich message (`is_full: false`) fetched in full from TDLib: its blocks are a
- * preview until `getFullRichMessage`. A failed fetch keeps the preview rather than dropping the message. */
+/** The message's content, with an incomplete rich message (`is_full: false`) fetched in full: its blocks are a preview until `getFullRichMessage`. A failed fetch keeps the preview. */
 export async function fullContent(td: Pick<TdClient, "invoke">, m: { chat_id: number; id: number }, c: Td.MessageContent): Promise<Td.MessageContent> {
   if (c._ !== "messageRichMessage" || c.message.is_full) return c;
   const full = await td.invoke<Td.richMessage>({ _: "getFullRichMessage", chat_id: m.chat_id, message_id: m.id }).catch(() => undefined);

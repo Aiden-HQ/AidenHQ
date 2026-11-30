@@ -20,9 +20,8 @@ export type TokenSet = {
   refresh_token: string;
   id_token: string;
   expires_at: number; // ms
-  /** The ChatGPT account (workspace) the calls go to: the token's chatgpt_account_id. */
   account_id: string;
-  /** The signed-in user (the token's subject): one workspace has many members. */
+  /** The token's subject: one workspace has many members. */
   user: string;
   email?: string;
   plan?: string;
@@ -59,7 +58,7 @@ export function accountHeaders(t: Pick<TokenSet, "access_token" | "account_id">)
   return h;
 }
 
-/** A token endpoint's answer → the token set (`prior`: the refresh's, whose refresh and id tokens stay when none came back). */
+// `prior`'s refresh and id tokens stay when the answer carries none.
 export function tokenSet(j: Record<string, unknown>, now: number, prior?: TokenSet): TokenSet | undefined {
   if (typeof j.access_token !== "string" || !j.access_token) return undefined;
   const refresh = typeof j.refresh_token === "string" && j.refresh_token ? j.refresh_token : prior?.refresh_token;
@@ -144,7 +143,5 @@ export function refresh(s: Store, o: Opts, stale: string): Promise<TokenSet> {
   inProcess.set(stale, p);
   return p;
 }
-/** The member a token set is for: its saved user, else its access token's subject. */
 const member = (t: Pick<TokenSet, "user" | "access_token">) => t.user || String(claims(t.access_token).sub ?? "");
-/** The same login: the workspace and its member. */
 export const same = (a: Pick<TokenSet, "account_id" | "user" | "access_token">, b: Pick<TokenSet, "account_id" | "user" | "access_token">) => a.account_id === b.account_id && member(a) === member(b);

@@ -18,7 +18,6 @@ const env = (name: string): string => {
 };
 
 const port = Number(process.env.PORT ?? 8089);
-// Its own token at the kernel (and the kernel's bearer on /transport/send); the board's bearer (the setup flow's pair token) on /devices and /decide.
 const inboundToken = env("CHANNEL_TOKEN");
 const boardToken = env("PAIR_TOKEN");
 if (!inboundToken || !boardToken) throw new Error("CHANNEL_TOKEN(_FILE) and PAIR_TOKEN(_FILE) are required");
@@ -39,7 +38,6 @@ const readJson = async (req: IncomingMessage): Promise<any> => {
   for await (const c of req) { if ((n += (c as Buffer).length) > 64_000) throw Object.assign(new Error("too large"), { status: 413 }); chunks.push(c as Buffer); }
   return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
 };
-/** A push subscription as a browser makes it: an https endpoint and the two keys. */
 const asSubscription = (s: any): Subscription | null =>
   typeof s?.endpoint === "string" && /^https:\/\//.test(s.endpoint) && s.endpoint.length < 2048 && typeof s.keys?.p256dh === "string" && typeof s.keys?.auth === "string"
     ? { endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } } : null;
@@ -50,7 +48,6 @@ const http = createServer(async (req, res) => {
   const path = url.pathname;
   try {
     if (path === "/healthz") return json(res, 200, { ok: true, channels: { push: store.devices().length > 0 } });
-    // The board's setup flow reads whether a device is enrolled (no secret in it, like /healthz).
     if (path === "/pair" && req.method === "GET") { const d = store.devices(); return json(res, 200, { paired: d.length > 0, paired_at: d.at(-1)?.created ?? null }); }
     if (path === "/transport/send") {
       if (!authorized(req, inboundToken)) return void res.writeHead(401).end();

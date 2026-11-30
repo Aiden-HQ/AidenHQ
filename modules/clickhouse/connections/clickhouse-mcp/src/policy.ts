@@ -1,25 +1,23 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 
-/** The OAuth scope AidenHQ asks ClickHouse Cloud for: its MCP server, nothing else (not ClickStack). */
+// The OAuth scope asked of ClickHouse Cloud: its MCP server, not ClickStack.
 export const SCOPES = ["mcp:access"];
 
 /**
- * Never listed or called, whatever the module tags (defense in depth: the kernel already reaches only tagged tools): anything
- * that changes things, and costs, backups and ClickPipes.
+ * Never listed or called, whatever the module tags (defense in depth): anything that changes things, and costs, backups and ClickPipes.
  */
 export const NEVER = /(creat|add_|update|delete|remove|manage|exec|write|edit|patch|send|post|start|stop|restart|scale|reset|rotate|grant|revoke|insert|alter|drop|backup|clickpipe|cost)/i;
 
 /**
- * Reads ClickHouse Cloud doesn't mark read-only (probed 2026-11-18): schema listings, and SELECT queries, which checkCall
- * holds to one read statement. Every other tool counts as a read only when ClickHouse marks it so.
+ * Reads ClickHouse Cloud doesn't mark read-only: schema listings, and SELECT queries, which checkCall holds to one read statement.
+ * Every other tool counts as a read only when ClickHouse marks it so.
  */
 const UNMARKED_READS = new Set(["list_databases", "list_tables", "run_select_query"]);
 export const isRead = (t: Tool) => t.annotations?.readOnlyHint === true || UNMARKED_READS.has(t.name);
 
-/** The longest a query may run (seconds), whatever the caller asks: production is shared. */
+// Whatever the caller asks: production is shared.
 export const MAX_TIMEOUT_SECONDS = 120;
 
-/** How much of a tool's answer goes back to the job; the rest is cut with a note to aggregate or LIMIT. */
 export const MAX_RESULT_CHARS = 200_000;
 
 /**
@@ -29,7 +27,6 @@ export const MAX_RESULT_CHARS = 200_000;
  */
 const EXTERNAL = /\b(url\w*|s3\w*|gcs\w*|oss\w*|cosn?|azure\w*|remote\w*|mysql\w*|postgresql\w*|mongodb\w*|redis\w*|jdbc|odbc|hdfs\w*|file\w*|executable\w*|iceberg\w*|deltalake\w*|hudi\w*|paimon\w*|hive\w*|sqlite|ytsaurus|arrowflight\w*|kafka|nats|rabbitmq|input)\s*\(/i;
 
-/** How a query may start: reads only. */
 const READ_START = /^(select|with|show|describe|desc|explain|exists)\b/i;
 
 export class QueryRefused extends Error {}
@@ -120,9 +117,7 @@ export function normalize(sql: string): string {
 }
 
 /**
- * AidenHQ's own check before a query reaches ClickHouse, on top of the hosted tool's SELECT-only
- * rule (which runs under the user's own identity, which can write): one read statement, no table
- * function that reaches outside the database, no SETTINGS overrides and no output files.
+ * On top of the hosted tool's SELECT-only rule (which runs under the user's own identity, which can write).
  */
 export function checkQuery(sql: string): void {
   const q = normalize(sql).replace(/;\s*$/, "");
@@ -136,8 +131,7 @@ export function checkQuery(sql: string): void {
 }
 
 /**
- * The arguments sent upstream for an allowed call: queries checked, timeouts capped. Throws
- * QueryRefused with a reason the agent can act on.
+ * Throws QueryRefused with a reason the agent can act on.
  */
 export function checkCall(name: string, args: Record<string, unknown>): Record<string, unknown> {
   if (name !== "run_select_query") return args;
@@ -148,8 +142,7 @@ export function checkCall(name: string, args: Record<string, unknown>): Record<s
 }
 
 /**
- * A tool's answer cut to MAX_RESULT_CHARS of text, with a note saying so: a SELECT without a LIMIT
- * shouldn't fill the job's context. Structured content is dropped when the text is cut.
+ * Structured content is dropped when the text is cut.
  */
 export function truncateResult<T extends Record<string, unknown>>(result: T, max = MAX_RESULT_CHARS): T {
   if (!Array.isArray(result.content)) return result;

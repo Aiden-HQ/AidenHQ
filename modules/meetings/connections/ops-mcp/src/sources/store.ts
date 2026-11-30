@@ -28,10 +28,7 @@ export type SourceStatus =
 
 export const ACTIONABLE_STATUSES: SourceStatus[] = ["pending", "unmatched", "matched", "obsidian_write_pending", "failed"];
 
-/**
- * The terminal disposition of a source whose document has no usable text and no meeting. It stays
- * `failed` (no new status), but unlike a retryable failure it is never listed for work again.
- */
+/** The terminal disposition of a source with no usable text and no meeting: it stays `failed` but is never listed for work again. */
 export const NO_CONTENT_DETAIL = "no usable content";
 const NOT_NO_CONTENT = `(status != 'failed' OR COALESCE(status_detail, '') != '${NO_CONTENT_DETAIL}')`;
 
@@ -64,11 +61,8 @@ export interface SourceMetadata {
   time_basis?: "filename" | "mtime" | "provider";
   ext?: string;
   drive?: { file_id: string; mime_type?: string; web_link?: string; version?: string; account?: string };
-  // The user's note on a meeting that was not on the calendar (from their review reply).
   user_note?: string;
-  // The source's document had no usable text (empty or whitespace): it publishes a stub note when matched.
   no_usable_text?: boolean;
-  // Local transcripts after publishing: what organizing the files did.
   organized?: { at?: string; from?: string; to?: string; audio_deleted?: string; skipped?: string };
 }
 
@@ -98,10 +92,7 @@ export class SourceStore {
       .get(sourceType, externalId) as SourceRow | undefined;
   }
 
-  /**
-   * Register a source revision. The same content hash for the same external ID is a
-   * no-op. A new hash creates a new revision and supersedes older, unfinished ones.
-   */
+  /** Registers a source revision: the same content hash for the same external ID is a no-op; a new hash creates a new revision and supersedes older unfinished ones. */
   upsert(input: UpsertSourceInput): UpsertResult {
     return tx(this.db, () => {
       const existing = this.db
@@ -132,7 +123,6 @@ export class SourceStore {
           JSON.stringify(input.metadata),
         );
       if (prev) {
-        // Older revisions that never finished are superseded; processed ones stay as history.
         this.db
           .prepare(
             `UPDATE sources SET status = 'superseded', status_detail = ?
@@ -144,10 +134,7 @@ export class SourceStore {
     });
   }
 
-  /**
-   * Point every revision of a file at its new path (renamed or moved). Shared by ops-mcp's
-   * own renames and by the scanner, which spots a known transcript at a new path.
-   */
+  /** Points every revision of a file at its new path; used by ops-mcp's own renames and the scanner's move detection. */
   relocate(sourceType: SourceType, oldExternalId: string, newPath: string): void {
     tx(this.db, () => {
       const rows = this.db.prepare("SELECT id, metadata_json FROM sources WHERE source_type = ? AND external_id = ?").all(sourceType, oldExternalId) as {
@@ -161,10 +148,6 @@ export class SourceStore {
     });
   }
 
-  /**
-   * If this content belongs to a registered file whose path no longer exists, the file was
-   * moved to `newPath`: relocate it and return true.
-   */
   relocateMoved(sourceType: SourceType, contentHash: string, newPath: string, exists: (path: string) => boolean): boolean {
     const rows = this.db
       .prepare("SELECT external_id FROM sources WHERE source_type = ? AND content_hash = ? ORDER BY revision DESC")
@@ -193,7 +176,6 @@ export class SourceStore {
     this.db.prepare("UPDATE sources SET attempts = attempts + 1 WHERE id = ?").run(id);
   }
 
-  /** Oldest first: rows of these statuses, an unmatched or failed row that used its attempts left out before the limit applies. */
   listByStatus(statuses: SourceStatus[], limit = 50, maxAttempts?: number): SourceRow[] {
     const placeholders = statuses.map(() => "?").join(",");
     const open = maxAttempts === undefined ? "" : " AND (status NOT IN ('unmatched','failed') OR attempts < ?)";
@@ -202,11 +184,7 @@ export class SourceStore {
       .all(...statuses, ...(maxAttempts === undefined ? [] : [maxAttempts]), limit) as unknown as SourceRow[];
   }
 
-  /**
-   * One page of actionable rows, oldest first, after a keyset position. A Drive row is always included whatever its
-   * attempts: the Drive sweep only reads the cursor window, so attempt exhaustion must never hide it before it is
-   * published. Other rows are left out once an unmatched or failed row has used its attempts.
-   */
+  /** One page of actionable rows, oldest first, after a keyset position. A Drive row is always included whatever its attempts: the Drive sweep only reads the cursor window, so attempt exhaustion must never hide it before it is published. */
   listActionablePage(
     statuses: SourceStatus[],
     limit: number,

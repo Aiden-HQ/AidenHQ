@@ -1,5 +1,4 @@
-// Ship's durable state (data/ship/state.json, atomic rename): one record per adoption (a hold, when it has one). Lane A holds the shape and the file;
-// the loop (a later lane) writes it.
+// Ship's durable state (data/ship/state.json, atomic rename): one record per adoption (a hold, when it has one).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -9,11 +8,7 @@ export interface Adoption {
   repo: string; number: number; generation: number;
   trigger: { kind: "fleet" | "label" | "comment" | "tool" | "all"; event: string; actor: string };
   task?: string;
-  /**
-   * Whose PR ship works for, the one place origin shows: a task's (the code host opened it for that task: ship wakes that task,
-   * posts no comment, and closes the PR when the task is cancelled, done or superseded) or a member's (the report comment and an
-   * assignment on a hold).
-   */
+  /** Whose PR ship works for: a task's (opened by the code host for that task: ship wakes it, posts no comment, closes the PR when the task is cancelled, done or superseded) or a member's (report comment and an assignment on a hold). */
   owner?: { kind: "task"; task: string } | { kind: "member"; login: string };
   /** The one sticky state: set on a stall, a hand-back or a stop; only a fresh trusted trigger (a new generation) clears it, and a stalled one also a new head (or, from the gate's decision, a change). */
   hold: { kind: (typeof HOLDS)[number]; reason: string; at?: string; /** A stall from the merge gate's own decision: any pass that no longer decides a stall clears it, not only a new head. */ onChange?: true } | null;

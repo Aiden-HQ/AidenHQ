@@ -2,12 +2,9 @@ import { randomUUID } from "node:crypto";
 import { explainGoogle } from "./google-errors.js";
 
 /**
- * The scopes requested at consent time: calendar events and Gmail read and write (each write a reviewed tool), Drive read (it also
- * covers sheets_read), Docs, Sheets and Slides write (`documents`, `spreadsheets`, `presentations`, each a reviewed tool; `drive.file`
- * places a new file in a folder), and calendar free/busy (calendar_find_times reads colleagues' availability; Workspace shows it by default). `gmail.modify`
- * covers reading, drafts, sending and labels. src/auth.ts keeps a copy (a test checks they match). An account signed in before
- * free/busy was asked for keeps working: find_times answers `attendee_freebusy: "not_granted"` and the board asks for one
- * reconnect (MultiWorkspace.authStatus `missing`).
+ * The scopes requested at consent: calendar events and Gmail (`gmail.modify` covers reading, drafts, sending, labels), Drive read (also covers sheets_read), Docs/Sheets/Slides write (`drive.file`
+ * places a new file in a folder), and calendar free/busy for find_times. src/auth.ts keeps a copy (a test checks they match). An account signed in before free/busy keeps working:
+ * find_times answers `attendee_freebusy: "not_granted"` and the board asks for one reconnect (MultiWorkspace.authStatus `missing`).
  */
 export const SCOPES = [
   "https://www.googleapis.com/auth/calendar.events",
@@ -19,9 +16,7 @@ export const SCOPES = [
   "https://www.googleapis.com/auth/presentations",
   "https://www.googleapis.com/auth/drive.file",
 ];
-/** Its short name (what the stored scope list is matched on). */
 export const FREEBUSY = "calendar.events.freebusy";
-/** The scope each write needs, by its short name (the needs_owner `scope`). */
 export const WRITE_SCOPE = { calendar: "calendar.events", gmail: "gmail.modify", files: "drive.file", docs: "documents", sheets: "spreadsheets", slides: "presentations" } as const;
 
 export interface StoredCredentials {
@@ -41,30 +36,22 @@ export class GoogleApiError extends Error {
 /** A sign-in failure. `expired`: Google refused the sign-in itself (a dead refresh token, a rejected access token), which only
  * the owner's reconnect fixes; otherwise it may pass on its own. */
 export class GoogleAuthError extends Error {
-  /** The account whose sign-in refused, set by the caller that knows it (MultiWorkspace); absent for a whole-connection error. */
   account?: string;
   constructor(message: string, readonly expired = false) {
     super(message);
   }
 }
 
-/**
- * Whether an account's sign-in still works, from its last token refresh. "expired": Google refused
- * the refresh token (invalid_grant: past the OAuth app's 7-day Testing limit, or revoked), so only
- * re-consent helps. "error": Google couldn't be reached or answered oddly; it may pass on its own.
- */
+/** "expired": Google refused the refresh token (invalid_grant: past the OAuth app's 7-day Testing limit, or revoked), only re-consent helps. "error": Google couldn't be reached or answered oddly; may pass on its own. */
 export interface AuthStatus {
   state: "unknown" | "ok" | "expired" | "error";
-  /** When the account entered this state. */
   since: string;
   checkedAt?: string;
   detail?: string;
 }
 
-/** Token endpoint errors that mean the refresh token itself is dead. */
 const DEAD_GRANT = new Set(["invalid_grant", "unauthorized_client", "invalid_client"]);
 
-/** Minimal Google REST client with refresh-token auth. */
 export class GoogleClient {
   private accessToken?: { value: string; expiresAt: number };
   private auth: AuthStatus = { state: "unknown", since: new Date().toISOString() };
@@ -107,7 +94,6 @@ export class GoogleClient {
     return { ...this.auth };
   }
 
-  /** Refreshes the token now rather than from cache, so a dead refresh token shows up before a tool needs it. */
   async checkAuth(): Promise<AuthStatus> {
     this.accessToken = undefined;
     await this.token().catch(() => {});
@@ -118,12 +104,10 @@ export class GoogleClient {
     return this.request<T>("GET", url, params);
   }
 
-  /** One JSON call; `body` is sent as JSON, `ifMatch` an ETag the change applies to. A 204 (a delete) answers undefined. */
   async request<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", url: string, params: Record<string, string | number | boolean | undefined> = {}, body?: unknown, ifMatch?: string): Promise<T> {
     return this.send<T>(method, url, params, body !== undefined ? { "content-type": "application/json" } : {}, body !== undefined ? JSON.stringify(body) : undefined, ifMatch);
   }
 
-  /** A Drive multipart upload: `metadata` as JSON, then `media` of `mediaType`. */
   upload<T>(url: string, params: Record<string, string | number | boolean | undefined>, metadata: unknown, media: string, mediaType: string): Promise<T> {
     const boundary = `aidenhq-${randomUUID()}`;
     const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\nContent-Type: ${mediaType}; charset=UTF-8\r\n\r\n${media}\r\n--${boundary}--`;

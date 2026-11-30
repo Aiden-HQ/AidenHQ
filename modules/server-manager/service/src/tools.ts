@@ -11,7 +11,6 @@ import { publish, publishRow, READ, readHost, rowOf, stateOfError } from "./stat
 
 type Dict = Record<string, unknown>;
 
-/** What a machine's summary line is built from, for the page and the agent: its own settings, one plain sentence each. */
 export function summaryOf(m: Machine): string {
   const every = m.security_minutes >= 60 && m.security_minutes % 60 === 0 ? `${m.security_minutes / 60}h` : `${m.security_minutes}m`;
   const reboot = m.reboot_policy === "auto" ? "reboots in its quiet window" : "asks before rebooting";
@@ -24,26 +23,18 @@ export function ownerOnly(who: { kind?: string }): void {
   if (who.kind !== "owner") throw new Error("this action is the owner's: it is taken from the Servers page, and no agent may file it");
 }
 
-/** What a page tool needs to file a record, which the board's view may only do through this service (§3, §6, §9). */
 export interface Filing {
-  /** Files one of the module's kinds for a machine and returns its id, tier and state. */
   file: (kind: "server-manager.patch" | "server-manager.reboot", args: Record<string, unknown>, machine: string) => Promise<{ id: string; tier: number; state: string }>;
 }
 
-/** One machine's target for the transport: only the fields ssh.ts may see, and never the key's value. */
 export const targetOf = (m: Machine): SshMachine => ({ name: m.name, address: m.address, port: m.port, user: m.user, key: m.key, expected_fingerprint: m.expected_fingerprint });
 
-/**
- * Checks one machine and records what it saw in the page's store: the one read pass the page, the agent and the schedule share.
- * The failure is a result, not an exception: a host that is unreachable, refuses the key or changed its host key records that
- * state, so a stale healthy row is never left standing and the rest of the fleet is still checked.
- */
+/** Checks one machine and records what it saw: the one read pass the page, agent and schedule share. Failure is a result: an unreachable host, refused key or changed host key records that state, so no stale healthy row stands and the rest of the fleet is still checked. */
 export async function checkOne(m: Machine, transport: Transport, keys: Keys, status: StatusStore, opts: { refresh?: boolean } = {}) {
   const at = new Date().toISOString();
   let checked: Awaited<ReturnType<typeof readHost>>;
   try {
-    // `refresh`: the schedule's check first refreshes apt's index (it installs nothing), so a newly published fix is seen even on a
-    // host that never refreshes on its own. The page's "check now" reads the index as it is.
+    // `refresh`: the schedule's check first refreshes apt's index (installing nothing) so a newly published fix is seen; the page's "check now" reads the index as it is.
     checked = await withConnection(transport, targetOf(m), keys, async (c, pin) => {
       // Only on a supported host: an unsupported one is reported as such by the read, never as a failed refresh.
       if (opts.refresh && !("unsupported" in detect(parseOsRelease((await c.exec([...READ.osRelease])).stdout)))) await c.exec([...UPDATE_ARGV], TIMEOUTS.lock);
@@ -57,7 +48,6 @@ export async function checkOne(m: Machine, transport: Transport, keys: Keys, sta
   return { row, checked };
 }
 
-/** Every name the saved list holds, valid or not: the warehouse keeps exactly these machines' rows. */
 export function inventoryOf(saved: string): string[] {
   const { machines } = readMachines(saved);
   return [...new Set([...machines.map((m) => m.name), ...(savedList(saved) ?? []).flatMap((e) => (typeof e.name === "string" && e.name ? [e.name] : []))])];
@@ -66,20 +56,13 @@ export function inventoryOf(saved: string): string[] {
 export function configTools(d: {
   machines: () => string; status: StatusStore; keys?: () => Keys; transport?: Transport;
   log?: (msg: string, f?: Record<string, unknown>) => void;
-  /** The warehouse publish, overridable so a test can hold it open and see the check answer regardless. */
   publishRows?: typeof publish;
-  /** The record filing (the kernel, with the module's token) and the host-key re-pin: absent in a build with no write path. */
   filing?: Filing;
-  /** §10's re-pin: read the host's key and write the pin, only when it is the fingerprint the owner was shown. */
   repinKey?: (machine: SshMachine, expected: string) => Promise<{ fingerprint: string }>;
 }): Tool[] {
   const log = d.log ?? (() => undefined);
   const publishRows = d.publishRows ?? publish;
-  /**
-   * A saved entry that failed its own check is not in `readMachines`' list, so a whole-list replacement built from that list would
-   * silently delete it. A draft may not drop a saved entry the draft does not itself name and carry: the page shows the entries
-   * with their problems instead, and the owner fixes or removes one deliberately.
-   */
+  /** A saved entry that failed its own check is not in `readMachines`' list, so a whole-list replacement would silently delete it. A draft may not drop a saved entry it doesn't name and carry: the page shows entries with their problems and the owner fixes or removes one deliberately. */
   function droppedInvalid(saved: string | undefined, list: Record<string, unknown>[]): Problem[] {
     const now = savedList(saved) ?? [];
     const keep = new Set(list.flatMap((e) => (typeof e.name === "string" ? [e.name] : [])));
@@ -88,8 +71,7 @@ export function configTools(d: {
     const out: Problem[] = [];
     now.forEach((e, i) => {
       if (!broken.has(i)) return;
-      // A nameless entry can never be carried by a draft (an entry needs a name), so the page cannot show or remove it: the owner
-      // fixes it in the instance settings. Either way a whole-list draft that omits it would delete it, so the draft is refused.
+      // A nameless entry can't be carried by a draft, so the page can't show or remove it (the owner fixes it in instance settings); a draft omitting it would delete it, so it is refused.
       if (typeof e.name !== "string" || !e.name) return void out.push({ field: `servers_machines[${i}].name`, message: "an entry is saved with no name; fix it in the instance settings, or the Save would delete it" });
       if (!keep.has(e.name)) out.push({ field: `servers_machines[${i}].name`, message: `${e.name} is saved but has a problem; fix it or remove it here, or the Save would delete it` });
     });
@@ -102,8 +84,7 @@ export function configTools(d: {
         "The servers this module maintains (settings.servers_machines), one entry each, the defaults every entry falls back to, and what each field means. Every machine's key is named, never shown: its value lives only in the Sign-ins panel. Called with { edits: { machines: [...] } } it proposes that whole list instead (the page's one Save): nothing is filed here, and only the owner's Save outside the frame applies it.",
       inputSchema: { type: "object", properties: { edits: { type: "object", properties: { machines: { type: "array", items: { type: "object" } } }, additionalProperties: false } }, additionalProperties: false },
       run: async (a, who) => {
-        // Reading the machines is the page's and the agent's (§3); proposing a change is the owner's own call, shown by the board
-        // and filed on his Save, never an agent's.
+        // Reading is the page's and the agent's (§3); proposing a change is the owner's own call, filed on his Save, never an agent's.
         const edits = a.edits as { machines?: unknown } | undefined;
         if (edits && who.kind !== "owner") throw new Error("the servers are the owner's to change: they edit them on the Fleet page, and an agent only reads them");
         const { machines, problems } = readMachines(d.machines());
@@ -114,8 +95,7 @@ export function configTools(d: {
           problems,
         };
         if (!edits || edits.machines === undefined) return current;
-        // The page's draft, whole: checked here, then handed to the board as the owner's one settings change. A draft the schema
-        // refuses is returned with its problems and no change, so the bar never offers a value the module would reject.
+        // The page's draft, whole: checked here, then handed to the board as the owner's one settings change. A draft the schema refuses returns its problems and no change.
         const list = Array.isArray(edits.machines) ? edits.machines : undefined;
         const bad = list ? [...listProblems(list), ...droppedInvalid(d.machines(), list)] : [{ field: "servers_machines", message: "is a list of servers" }];
         if (bad.length) return { ...current, problems: bad };
@@ -133,8 +113,7 @@ export function configTools(d: {
         if (!transport) throw new Error("the SSH transport isn't configured in this build");
         const { machines } = readMachines(d.machines());
         const name = typeof a.name === "string" ? a.name : undefined;
-        // Every machine the settings still list, enabled or not, and including an entry that fails its own check: the warehouse
-        // keeps only the machines that are still saved, and a bad field is the owner's to fix, not a removal.
+        // Every machine the settings still list, enabled or not and including one failing its own check: the warehouse keeps only saved machines, and a bad field is the owner's to fix, not a removal.
         const inventory = inventoryOf(d.machines());
         const list = machines.filter((m) => m.enabled && (!name || m.name === name));
         if (name && !list.length) return { problem: `no enabled machine called ${name}` };
@@ -156,9 +135,7 @@ export function configTools(d: {
         return { checked: results };
       },
     },
-    // The page's three write actions (§9). Each is the owner's own: an agent's call is refused first, whoever it names, because a
-    // patch, a reboot and a re-pin are taken from the signed-in session on the page and never an agent's assertion. The service files
-    // the record itself, as its own kind, so the same record, tier and executor serve a click, a schedule and the agent's read.
+    // The page's three write actions (§9) are the owner's own: an agent's call is refused first, whoever it names, because patch, reboot and re-pin come from the signed-in session, never an agent's assertion. The service files the record as its own kind, so one record, tier and executor serve a click, a schedule and the agent.
     {
       name: "server_manager_patch",
       description:
@@ -173,7 +150,6 @@ export function configTools(d: {
         if (!m.enabled) throw new Error(`${m.name} is off: turn it on before patching it`);
         const mode = a.mode === "full" ? "full" : a.mode === "security" ? "security" : undefined;
         if (!mode) throw new Error("mode is security or full");
-        // The record is filed with what the page named; the executor's plan reads the host and derives the exact list and its hash.
         const r = await filing.file("server-manager.patch", { machine: m.name, mode }, m.name);
         return { filed: { id: r.id, tier: r.tier, state: r.state }, machine: m.name, mode, note: r.tier === 0 ? "It runs now; its outcome lands on the machine's records." : "It waits for its card to be approved." };
       },

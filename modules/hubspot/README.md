@@ -27,3 +27,11 @@ The `hubspot` connection. Call `tool_guidance` first, then `discover_hubspot_sch
 ## New installs
 
 Not in the default bundle. Unconnected, a banner says the agents have no CRM context.
+
+## How the sync works
+
+Every 15 minutes each object type reads records modified since its own cursor, oldest first, upserted by HubSpot id.
+HubSpot's search index publishes bulk edits late, so a page shorter than its own `total` is retried; a shortfall that
+survives the retries keeps the cursor at the pass's start and trips the completeness alert until a pass reads the window
+whole. A time shared by more than one page of records is read by id (`#<id>` in the cursor). The type is baselined only
+after a search that ended without a shortfall. HubSpot sends no delete signal, so deleted records stay.
