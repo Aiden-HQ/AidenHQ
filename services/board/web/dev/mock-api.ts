@@ -953,8 +953,7 @@ createServer((req, res) => {
     return req.on("close", () => clearInterval(t));
   }
   if (url.pathname === "/api/pages/code-review/frame") {
-    const dir = new URL("../../../../modules/code-review/service/src/", import.meta.url), read = (f: string) => readFileSync(new URL(f, dir), "utf8");
-    return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": FRAME_CSP }).end(read("page.html").replace("/*kit:css*/", () => read("page-kit.css")).replace("/*kit:js*/", () => read("page-kit.js")));
+    return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": FRAME_CSP }).end(readFileSync(new URL("../../../../modules/code-review/service/src/page.html", import.meta.url), "utf8").replace("/*kit:css*/", () => kitFile("page-kit.css")).replace("/*kit:js*/", () => kitFile("page-kit.js")));
   }
   // A module-shipped teammate face (the board's GET /api/faces/<key>): one neutral fixture.
   if (url.pathname === "/api/faces/acme-bot") return res.writeHead(200, { "content-type": "image/svg+xml", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" }).end(readFileSync(new URL("./acme-bot.svg", import.meta.url)));
