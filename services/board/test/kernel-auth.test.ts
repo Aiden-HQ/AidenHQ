@@ -134,6 +134,22 @@ describe("the board's sign-in through the kernel's handoff", () => {
     }
   });
 
+  it("a write whose connection drops mid-request says the outcome is unknown, never 'try again' (a retry may duplicate it)", async () => {
+    const token = kernel.session(ANN);
+    // The kernel applies the invite, then restarts before answering: the owner must not be told to just retry it.
+    kernel.ops["/v1/accounts/invite"] = [200, { account: { id: "u-new", name: "New", email: "new@example.com", role: "user", owner: false } }];
+    kernel.dropWrite("/v1/accounts/invite");
+    try {
+      const r = await get("/api/accounts", { cookie: `aidenhq-board=${token}`, "content-type": "application/json", "x-aidenhq-board": "1" }, "POST", { email: "new@example.com", name: "New", role: "user" });
+      expect(r.status).toBe(502);
+      expect(r.json.error).toMatch(/may or may not have been saved/);
+      expect(r.json.error).not.toMatch(/applying a change|try again/i);
+    } finally {
+      kernel.dropWrite(null);
+      delete kernel.ops["/v1/accounts/invite"];
+    }
+  });
+
   it("a code the kernel rejects still goes quietly back to the sign-in screen", async () => {
     const start = await get("/auth/start");
     const state = new URL(start.location).searchParams.get("state")!;

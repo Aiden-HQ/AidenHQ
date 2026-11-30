@@ -31,25 +31,48 @@ export class AccountError extends Error {
 }
 
 type Cause = { code?: string; errors?: Cause[]; cause?: Cause };
-/** A connect failure on every address tried: the request never reached the kernel (Node's undici words it in `cause`). */
-const neverConnected = (c?: Cause): boolean => !!c && (c.errors?.length ? c.errors.every(neverConnected) : c.code === "ECONNREFUSED" || c.code === "ENOTFOUND" || c.code === "EAI_AGAIN" || c.code === "EHOSTUNREACH");
-const CONNECT_CODES = /^(ECONNREFUSED|ECONNRESET|EPIPE|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH)\b/;
-/** The kernel going down mid-request: a refused or dropped connection, never a timeout (that is its own answer). Node's undici
- *  says "fetch failed" in the message and the code in `cause`; Bun puts the code at the start of the message. */
-const down = (e: unknown): boolean => e instanceof TypeError && (String((e as Error).message).startsWith("fetch failed") || CONNECT_CODES.test(String((e as Error).message)) || neverConnected((e as Cause).cause));
+/** A connect staged failure on every address tried: the request never reached the kernel (Node's undici words it in `cause`). */
+const CONNECT_FAILED = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH"]);
+const neverConnected = (c?: Cause): boolean => !!c && (c.errors?.length ? c.errors.every(neverConnected) : CONNECT_FAILED.has(String(c.code)));
+const CONNECT_MESSAGE = /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH)\b/;
 /**
- * The kernel went down while answering (an apply restarts it): a 503 "try again", so a page waits it out rather than reading it
- * as a fault. Distinct from AccountError so sign-in's handoff still shows its "can't reach the kernel" page, not a refusal.
+ * A network-level fetch failure, split by phase: "connect" is the request never reaching the kernel (so a write it carried was
+ * never applied), "dropped" is the connection opening and then dying (so a write may already have been applied). Node's undici
+ * says "fetch failed" with the code in `cause`; Bun puts the code at the start of the message. A timeout is neither (it is its
+ * own answer). Null for anything that is not a network failure.
+ */
+const networkFailure = (e: unknown): "connect" | "dropped" | null => {
+  if (!(e instanceof TypeError)) return null;
+  const message = String((e as Error).message);
+  const cause = (e as Cause).cause;
+  if (CONNECT_MESSAGE.test(message) || neverConnected(cause)) return "connect";
+  if (message.startsWith("fetch failed") || cause !== undefined || /^(ECONNRESET|EPIPE)\b/.test(message)) return "dropped";
+  return null;
+};
+/**
+ * The kernel went down before answering (an apply restarts it). A read is a 503 "try again", so a page waits it out rather than
+ * reading it as a fault; a write whose connection dropped mid-request is `WriteOutcomeUnknown` instead. Distinct from
+ * AccountError so sign-in's handoff still shows its "can't reach the kernel" page, not a refusal.
  */
 export class KernelUnavailable extends AccountError {
   constructor() {
     super(503, "AidenHQ is applying a change; give it a few seconds and try again.");
   }
 }
-/** A post to the kernel, its dropped connection read as the restart it is. */
-const answered = async <T>(r: Promise<T>): Promise<T> =>
+/** A write whose connection dropped after the kernel may have received it: the change may or may not have been made. */
+export class WriteOutcomeUnknown extends AccountError {
+  constructor() {
+    super(502, "The AidenHQ kernel restarted before it answered, so the change may or may not have been saved. Check it before trying again.");
+  }
+}
+/** The account calls that only read: every other op writes, so a dropped connection on it may already have applied. */
+const READ_OPS = new Set(["list", "sessions", "model_ready", "model_provider", "app_admins", "setup_status", "secret_keys", "recovery_key_waiting"]);
+/** A post to the kernel, its network failure read by phase: a read, and a write that never reached the kernel, are retryable. */
+const answered = async <T>(r: Promise<T>, write = false): Promise<T> =>
   r.catch((e: unknown) => {
-    if (down(e)) throw new KernelUnavailable();
+    const phase = networkFailure(e);
+    if (phase === "connect" || (phase === "dropped" && !write)) throw new KernelUnavailable();
+    if (phase === "dropped") throw new WriteOutcomeUnknown();
     throw e;
   });
 
@@ -194,9 +217,10 @@ export function createKernelAuth(o: KernelAuthOptions) {
     },
 
     /** An account admin call as the signed-in admin (the kernel checks the session again and acts as that admin). */
-    // The kernel restarts in every apply: a connection refused, or dropped mid-request, is "try again", not a board fault, so a
-    // page retries it as it retries the kernel's own 503. A timeout is its own answer and stays one.
-    call: <T = unknown>(op: string, who: AccountSession, body: Record<string, unknown> = {}) => answered(post<T>(`/v1/accounts/${op}`, { ...body, token: who.token })),
+    // The kernel restarts in every apply. A read, and a write that never reached it, is "try again" (a 503 a page waits out); a
+    // write whose connection dropped mid-request may already have applied, so it says the outcome is unknown instead of inviting
+    // a duplicate retry. A timeout is its own answer and stays one.
+    call: <T = unknown>(op: string, who: AccountSession, body: Record<string, unknown> = {}) => answered(post<T>(`/v1/accounts/${op}`, { ...body, token: who.token }), !READ_OPS.has(op)),
     /** Every account's id, name, email and whether it is the owner's (labels; no session needed). */
     names: () => post<{ accounts: { id: string; name: string; email: string; owner: boolean }[] }>("/v1/accounts/names", {}).then((j) => j.accounts),
     /** An MCP client's bearer, checked by the kernel for this resource: the account behind it, or null (expired, revoked, another audience, no longer a ready admin). */
