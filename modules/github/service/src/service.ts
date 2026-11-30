@@ -313,25 +313,28 @@ export function createService(o: Options) {
    * - "free": no open PR on it, the ordinary first publish.
    * - "refused": a PR on it belongs to another task still open, a PR on it is recorded to nobody, or an owner cannot be read.
    *   Never a guess: a failed read is "refused", so an unreachable kernel never hands a branch over.
-   * The unit is one base: the open PRs from this head into the same base (the first one's) are what a push rewrites. A sibling
-   * into another base is a different proposal, so it neither blocks this one nor is taken over with it.
-   * `base` is that base ref: the change is reviewed against the base the PR actually targets, not today's default branch (a PR into
-   * a release or a former default branch is still that PR).
+   * The unit is the head ref, not one base: the push moves `refs/heads/<branch>`, so every open PR on it advances together, into
+   * every base it targets. A sibling into another base is a different proposal the reviewer did not read, but it is still rewritten
+   * by this push, so it is gated too: one a live other task owns refuses the publish (open that task's PR from its own head branch
+   * instead), the one bound here is what the change is reviewed against, and a handoff takes all of them over together.
+   * `base` is the base the change is reviewed against: the PR's own, not today's default branch (a PR into a release or a former
+   * default branch is still that PR). Which PR is bound is `openOrUpdatePr`'s: an already-owned one, or the default-base one.
    */
-  async function ownershipOf(s: { slug: string; org: string }, branch: string, task: string): Promise<{ state: "own" | "handoff" | "free" | "refused"; base?: string }> {
+  async function ownershipOf(s: { slug: string; org: string }, branch: string, task: string, def: string): Promise<{ state: "own" | "handoff" | "free" | "refused"; base?: string }> {
     const all = await api("GET", `/repos/${s.slug}/pulls?state=open&head=${encodeURIComponent(`${s.org}:${branch}`)}`).catch(() => undefined);
     if (!Array.isArray(all)) return { state: "refused" };
     if (!all.length) return { state: "free" };
-    const at = String(all[0].base?.ref ?? "");
-    const open = all.filter((p: { base?: { ref?: string } }) => String(p.base?.ref ?? "") === at);
-    // Every open PR into it is this task's, or none are: one a live other task owns is never force-pushed by this one.
-    const owners = open.map((p: { html_url?: string }) => prTasks()[String(p.html_url ?? "").toLowerCase()]?.task ?? "").filter(Boolean) as string[];
-    if (owners.length !== open.length) return { state: "refused" }; // an open PR on it that nobody here opened: not this task's to take
+    // Every open PR the push rewrites, whatever base it targets: one a live other task owns is never force-pushed by this one.
+    const owners = all.map((p: { html_url?: string }) => prTasks()[String(p.html_url ?? "").toLowerCase()]?.task ?? "").filter(Boolean) as string[];
+    if (owners.length !== all.length) return { state: "refused" }; // an open PR on it that nobody here opened: not this task's to take
     const status = async (t: string) => {
       const r = await kernel("GET", `/v1/work?task=${encodeURIComponent(t)}`).catch(() => undefined);
       const v = (r as { status?: unknown } | undefined)?.status;
       return typeof v === "string" ? v : undefined;
     };
+    // The base the change is reviewed against: the PR openOrUpdatePr binds (an already-owned one, whatever base it targets), and
+    // every PR here is recorded by the check above, so it is the first. A handoff is a PR of this branch, so it takes that one over.
+    const at = String(all[0].base?.ref ?? def);
     // Every owner is this task, and it is open: its own PR. (A closed task cannot claim work back.)
     if (owners.every((t) => t === task)) return (await status(task)) ? { state: "own", base: at || undefined } : { state: "refused" };
     if (owners.some((t) => t === task)) return { state: "refused" }; // some its own, some another's: one push would rewrite both
@@ -347,10 +350,11 @@ export function createService(o: Options) {
    * Record `task` as the task of every open PR `branch` stands on (notePrTask): a push-only handoff's ownership write, so the PR
    * watch works the handed-over PR for its successor. Run under the branch lock with the push that precedes it.
    */
-  async function adoptPrs(s: { slug: string; org: string }, branch: string, task: string, base: string) {
+  async function adoptPrs(s: { slug: string; org: string }, branch: string, task: string) {
     const open = await api("GET", `/repos/${s.slug}/pulls?state=open&head=${encodeURIComponent(`${s.org}:${branch}`)}`);
-    // Only the same-base PRs a push rewrites: a sibling into another base is not this publish's to take over.
-    for (const p of Array.isArray(open) ? open : []) if (p?.html_url && String(p.base?.ref ?? base) === base) notePrTask(o.cacheDir, String(p.html_url), { task, branch });
+    // Every open PR from this head: the push moved the shared head ref, so a sibling into another base advanced too and belongs to
+    // the task whose commits it now carries. The handoff gate (ownershipOf) already required every one of them to be closed-owner.
+    for (const p of Array.isArray(open) ? open : []) if (p?.html_url) notePrTask(o.cacheDir, String(p.html_url), { task, branch });
   }
 
   /**
@@ -575,7 +579,7 @@ export function createService(o: Options) {
       // first publish. Elsewhere -- an agents-org branch, a platform engineer, a ship push onto an adopted PR -- the publish is the
       // one it had, and no PR is read.
       const gated = !onto && !base.requester.platform && namespaced(s.slug, { agentsOrg: o.fleetOrg, productRepo: o.productRepo });
-      const { state: ownership, base: prBase } = gated ? await ownershipOf(s, b.branch, base.workspace) : { state: "own" as const, base: undefined };
+      const { state: ownership, base: prBase } = gated ? await ownershipOf(s, b.branch, base.workspace, def) : { state: "own" as const, base: undefined };
       // Refused here as well as under the branch lock: the plan is what the reviewer reads, and a branch this task may not push (a
       // PR another live task owns, one nobody here opened, or ownership that could not be read) must never reach a filed card.
       if (ownership === "refused") throw fail(409, `\`${b.branch}\` isn't this task's branch: name it \`agent/${base.workspace}/<topic>\` and publish again`);
@@ -695,7 +699,7 @@ export function createService(o: Options) {
    * one is not what was reviewed). Both filters are GitHub's, so paging can't hide it. Run under the branch lock with the push that
    * precedes it, so the ownership it records (notePrTask) is never seen lagging the ref it describes.
    */
-  async function openOrUpdatePr(s: ReturnType<typeof slugOf>, b: { branch: string }, def: string, rec: { kind: string; args: any }, sha: string, objects: string[], done: string[], targetBase: string, byOwner: boolean, pushedBy: string) {
+  async function openOrUpdatePr(s: ReturnType<typeof slugOf>, b: { branch: string }, def: string, rec: { kind: string; args: any }, sha: string, objects: string[], done: string[], targetBase: string, byOwner: boolean, handoff: boolean, pushedBy: string) {
     const a = rec.args ?? {};
     const ref = (slug: string) => `github:${slug.toLowerCase()}`;
     // The PR this publish is for, whatever base it targets: an already-owned one (recorded to this task, or the cancelled task's it
@@ -733,11 +737,13 @@ export function createService(o: Options) {
     // The head GitHub holds, by its full sha: a merge names exactly that head (`aidenhq merge <PR> <head>`), never the box's commit.
     done.push(`${pr.html_url ?? `${s.slug}#${pr.number}`} at \`${sha}\``);
     if (pr.number && !open[0]) objects.push(`${ref(s.slug)}#${Number(pr.number)}`); // ours only when this write opened it
-    // Ownership moves to this task for every open PR from this head into the *same* base, not only the one bound above: two such
-    // PRs (a publish into a changed default branch opens a second) advance together with this push, so leaving one recorded to the
-    // old owner would meet the next publish as mixed ownership and refuse it. A sibling into another base is a different
-    // proposal whose diff was not what the reviewer read, so it stays where it is.
-    for (const p of onBranch as { html_url?: string; base?: { ref?: string } }[]) if (p?.html_url && String(p.base?.ref ?? def) === targetBase) notePrTask(o.cacheDir, String(p.html_url), { task: a.workspace, branch: b.branch });
+    // Ownership moves to this task for every open PR from this head, not only the one bound above: the push moves the shared head
+    // ref, so every PR on it advances together, whatever base it targets. Leaving a sibling recorded to an old owner would meet the
+    // next publish as mixed ownership and refuse it, or -- a cancelled opener's sibling -- leave a shipped PR looking unowned by the
+    // task that now carries its commits. A sibling into another base is a different proposal, so it is never edited here; only its
+    // ownership follows the head. A handoff takes all of them over; an ordinary own publish records the same-base ones it planned,
+    // and a sibling into another base it does not own is refused above, so only same-base PRs can reach this loop then.
+    for (const p of onBranch as { html_url?: string; base?: { ref?: string } }[]) if (p?.html_url && (handoff || String(p.base?.ref ?? def) === targetBase)) notePrTask(o.cacheDir, String(p.html_url), { task: a.workspace, branch: b.branch });
     if (!pr.number) return;
     // A hold is the stop label every automatic merge respects (merge-gate decide, ship's rounds): put on with this write, and lifted
     // by the next publish without `hold`, but only when it was this path that put it on (a person's label stays).
@@ -809,7 +815,7 @@ export function createService(o: Options) {
           await withBranch(s.slug, b.branch, async () => {
             // "free" is the ordinary first publish of this task's own branch; "own" a PR recorded to this task; "handoff" the
             // cancelled or done task's PR a successor finishes; anything else is refused before anything is pushed.
-            const { state: ownership, base: prBase } = gatedOwnership ? await ownershipOf(s, b.branch, a.workspace) : { state: "own" as const, base: undefined };
+            const { state: ownership, base: prBase } = gatedOwnership ? await ownershipOf(s, b.branch, a.workspace, def) : { state: "own" as const, base: undefined };
             if (ownership === "refused") throw fail(409, `\`${b.branch}\` isn't this task's branch: name it \`agent/${a.workspace}/<topic>\` and publish again`);
             if (ownership === "free" && !b.branch.startsWith(`agent/${a.workspace}/`)) throw fail(409, `\`${b.branch}\` isn't this task's branch: name it \`agent/${a.workspace}/<topic>\` and publish again`);
             const handoff = ownership === "handoff";
@@ -900,11 +906,11 @@ export function createService(o: Options) {
               objects.push(`${ref(s.slug)}@${b.sha}`);
             }
             try {
-              if (action === "pr") await openOrUpdatePr(s, b, def, rec, sha, objects, done, base0, gatedOwnership && (ownership === "own" || handoff), (await pusher.identity()).login);
+              if (action === "pr") await openOrUpdatePr(s, b, def, rec, sha, objects, done, base0, gatedOwnership && (ownership === "own" || handoff), handoff, (await pusher.identity()).login);
               else {
                 // A push-only handoff still takes the PR over: notePrTask is what the watcher reads for the PR's task, so without it a
                 // successor's push would leave the PR looking cancelled and unworked. Any open PR on the branch moves to this task.
-                if (handoff) await adoptPrs(s, b.branch, a.workspace, base0);
+                if (handoff) await adoptPrs(s, b.branch, a.workspace);
                 done.push(`${s.slug} ${b.branch} at \`${sha}\``);
               }
             } catch (e) {

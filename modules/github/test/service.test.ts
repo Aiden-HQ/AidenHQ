@@ -393,6 +393,86 @@ test("a publish whose PR was retargeted after approval is refused under the lock
   assert.equal(landed, "", "the branch was not pushed");
 });
 
+// One push moves the shared head ref, so every open PR on it advances, not only the one into the base this publish planned:
+// ownership is checked on all of them. A live other task's PR into another base is refused -- its change never entered this
+// build's review, and approval for this PR says nothing about it -- before anything is pushed.
+test("a push that would also advance a live other task's PR into another base is refused, before the push", async (t) => {
+  const branch = "agent/ACME-50/fix";
+  const mine = "https://github.com/acme/aidenhq/pull/50";
+  const theirs = "https://github.com/acme/aidenhq/pull/51";
+  const pulls = `/repos/acme/aidenhq/pulls?state=open&head=acme%3A${encodeURIComponent(branch)}`;
+  const prs = [
+    { number: 50, html_url: mine, base: { ref: "main" }, head: { sha: "a".repeat(40) } },
+    { number: 51, html_url: theirs, base: { ref: "release-2" }, head: { sha: "a".repeat(40) } },
+  ];
+  const { root, call, ghCalls } = await setup(t, {
+    routes: (m, p) => (m === "GET" && p === pulls ? { status: 200, body: prs }
+      : m === "GET" && p === "/repos/acme/aidenhq" ? { status: 200, body: { default_branch: "main" } } : undefined),
+    taskStatus: (task) => ({ "ACME-50": "in_progress", "ACME-51": "in_progress" })[task],
+  });
+  mkdirSync(join(root, "cache"), { recursive: true });
+  writeFileSync(join(root, "cache", "pr-tasks.json"), JSON.stringify({ [mine]: { task: "ACME-50", branch }, [theirs]: { task: "ACME-51", branch } }));
+  const origin = join(root, "github", "acme", "aidenhq.git");
+  mkdirSync(dirname(origin), { recursive: true });
+  sh(root, "init", "--quiet", "--bare", "-b", "main", origin);
+  const seed = join(root, "seed-p50");
+  sh(root, "init", "--quiet", "-b", "main", seed); writeFileSync(join(seed, "README.md"), "product\n"); sh(seed, "add", "README.md"); sh(seed, "commit", "--quiet", "-m", "init"); sh(seed, "push", "--quiet", origin, "main");
+  sh(seed, "checkout", "--quiet", "-b", "release-2"); writeFileSync(join(seed, "rel.txt"), "release\n"); sh(seed, "add", "rel.txt"); sh(seed, "commit", "--quiet", "-m", "release"); sh(seed, "push", "--quiet", origin, "release-2");
+  const ws = join(root, "tasks", "ACME-50", "aidenhq");
+  sh(root, "clone", "--quiet", origin, ws); sh(ws, "checkout", "--quiet", "-b", branch);
+  writeFileSync(join(ws, "app.js"), "export const x = 50;\n"); sh(ws, "add", "app.js"); sh(ws, "commit", "--quiet", "-m", "Fix it");
+  const sha = boxBundle(ws, branch);
+  const args = { workspace: "ACME-50", only: [{ repo: "acme/aidenhq", branch, sha }], text: { title: "fix(widget): it", body: "Why." } };
+  const plan = await call("/aidenhq/v1/executor/plan", { kind: "github.pr", args, requester: { kind: "job", roles: [] }, task: "acme-50" });
+  assert.ok(plan.status >= 400 && plan.status < 500, JSON.stringify(plan.json));
+  assert.match(plan.json.error, /isn't this task's branch/, "a sibling PR into another base a live task owns is not this publish's to advance");
+  assert.equal(ghCalls.some((c) => c.method === "PATCH" || c.method === "POST"), false, "nothing was written");
+  const landed = (() => { try { return sh(origin, "rev-parse", "--verify", `refs/heads/${branch}`); } catch { return ""; } })();
+  assert.equal(landed, "", "the branch was not pushed");
+});
+
+// The same branch with a sibling into another base both recorded to this task: the push advances both, so both stay this task's.
+// The one bound (the first) is the base the change is reviewed against, and the sibling is not edited -- only its head moved.
+test("a task's own branch with a same-task sibling into another base publishes, and keeps both PRs its own", async (t) => {
+  const branch = "agent/ACME-52/fix";
+  const main = "https://github.com/acme/aidenhq/pull/52";
+  const rel = "https://github.com/acme/aidenhq/pull/53";
+  const pulls = `/repos/acme/aidenhq/pulls?state=open&head=acme%3A${encodeURIComponent(branch)}`;
+  const prs = [
+    { number: 52, html_url: main, base: { ref: "release-2" }, head: { sha: "a".repeat(40) } },
+    { number: 53, html_url: rel, base: { ref: "release-3" }, head: { sha: "a".repeat(40) } },
+  ];
+  const { root, call, outcomes, ghCalls } = await setup(t, {
+    routes: (m, p) => (m === "GET" && p === pulls ? { status: 200, body: prs }
+      : m === "GET" && p === "/repos/acme/aidenhq" ? { status: 200, body: { default_branch: "main" } }
+        : m === "PATCH" && p === "/repos/acme/aidenhq/pulls/52" ? { status: 200, body: prs[0] } : undefined),
+    taskStatus: (task) => (task === "ACME-52" ? "in_progress" : undefined),
+  });
+  mkdirSync(join(root, "cache"), { recursive: true });
+  writeFileSync(join(root, "cache", "pr-tasks.json"), JSON.stringify({ [main]: { task: "ACME-52", branch }, [rel]: { task: "ACME-52", branch } }));
+  const origin = join(root, "github", "acme", "aidenhq.git");
+  mkdirSync(dirname(origin), { recursive: true });
+  sh(root, "init", "--quiet", "--bare", "-b", "main", origin);
+  const seed = join(root, "seed-p52");
+  sh(root, "init", "--quiet", "-b", "main", seed); writeFileSync(join(seed, "README.md"), "product\n"); sh(seed, "add", "README.md"); sh(seed, "commit", "--quiet", "-m", "init"); sh(seed, "push", "--quiet", origin, "main");
+  for (const b of ["release-2", "release-3"]) { sh(seed, "checkout", "--quiet", "-b", b); writeFileSync(join(seed, `${b}.txt`), b + "\n"); sh(seed, "add", `${b}.txt`); sh(seed, "commit", "--quiet", "-m", b); sh(seed, "push", "--quiet", origin, b); }
+  sh(seed, "checkout", "--quiet", "main");
+  const ws = join(root, "tasks", "ACME-52", "aidenhq");
+  sh(root, "clone", "--quiet", origin, ws); sh(ws, "checkout", "--quiet", "-b", branch, "origin/release-2");
+  writeFileSync(join(ws, "app.js"), "export const x = 52;\n"); sh(ws, "add", "app.js"); sh(ws, "commit", "--quiet", "-m", "Fix it");
+  const sha = boxBundle(ws, branch);
+  const args = { workspace: "ACME-52", only: [{ repo: "acme/aidenhq", branch, sha }], text: { title: "fix(release): it", body: "Why." } };
+  const plan = await call("/aidenhq/v1/executor/plan", { kind: "github.pr", args, requester: { kind: "job", roles: [] }, task: "acme-52" });
+  assert.equal(plan.status, 200, JSON.stringify(plan.json));
+  assert.equal(plan.json.targets[`acme/aidenhq ${branch}`].base_branch, "release-2", "reviewed against the base its bound PR targets");
+  await call("/aidenhq/v1/executor/execute", { id: "k-0000000000000521", kind: "github.pr", args, digest: "d", idempotency_key: "p52" });
+  for (let i = 0; i < 300 && !outcomes.length; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(outcomes[0]?.ok, true, JSON.stringify(outcomes));
+  const recorded = JSON.parse(readFileSync(join(root, "cache", "pr-tasks.json"), "utf8"));
+  assert.deepEqual([recorded[main].task, recorded[rel].task], ["ACME-52", "ACME-52"], "only the bound PR is edited; both stay this task's");
+  assert.equal(ghCalls.filter((c) => c.method === "PATCH").length, 1, "the sibling is not edited, only advanced with the head");
+});
+
 // A republish sends the PR's text as a full PATCH, so a blank body coming from the CLI (no --body-file) used to replace the
 // description with the footer alone. An absent or blank body is left out of the PATCH, a blank title too, and when no text
 // remains no PATCH is issued at all: the head is pushed and the PR stays as it is. A real body still replaces it, footered once.
