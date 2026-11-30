@@ -14,20 +14,23 @@ export const SEND_EVENTS = 500, SEND_BYTES = 1_000_000;
 /** An event's serialized size in a batch: its JSON and the comma after it. */
 function size(e: SourceEventLike): number { return Buffer.byteLength(JSON.stringify(e)) + 1; }
 
-/** A batch's request body as the kernel receives and limits it: `{"events":[...]}`, envelope included. */
-function request(events: SourceEventLike[]): number { return Buffer.byteLength(JSON.stringify({ events })); }
+/**
+ * An event's own batch as the kernel limits it: `events.ingest` refuses a list over `SEND_BYTES` (`kernel/src/events.ts`), so a
+ * singleton array is the smallest request that can carry the event. The JSON envelope around it is inside the kernel's body cap.
+ */
+function alone(e: SourceEventLike): number { return Buffer.byteLength(JSON.stringify([e])); }
 
 /**
- * `events` cut into the kernel's batch limits, in order. An event that cannot fit a batch on its own is refused, never batched:
- * the kernel refuses the whole request it is in, so batching it would block every event behind it. The test is against the
- * kernel's own request-body limit, not the batching cushion: an event too big to group is still sent alone, as before.
+ * `events` cut into the kernel's batch limits, in order. An event the kernel would refuse as a batch of one is refused here,
+ * never batched: the kernel refuses the whole request it is in, so batching it would block every event behind it. The test is
+ * against the kernel's list limit, not the batching cushion: an event too big to group is still sent alone, as before.
  */
 function chunks(events: SourceEventLike[]): { batches: SourceEventLike[][]; refused: { id: string; why: string }[] } {
   const batches: SourceEventLike[][] = [], refused: { id: string; why: string }[] = [];
   let cur: SourceEventLike[] = [], bytes = 0;
   for (const e of events) {
     const n = size(e);
-    if (request([e]) > SEND_BYTES) { refused.push({ id: e.id, why: "too large" }); continue; }
+    if (alone(e) > SEND_BYTES) { refused.push({ id: e.id, why: "too large" }); continue; }
     if (cur.length && (cur.length >= SEND_EVENTS || bytes + n > SEND_BYTES - 100)) { batches.push(cur); cur = []; bytes = 0; }
     cur.push(e);
     bytes += n;

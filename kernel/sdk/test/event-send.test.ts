@@ -18,6 +18,11 @@ function fakeKernel() {
   return Object.assign(k, { post });
 }
 
+/** A kernel enforcing the two limits events.ingest applies: a body over 1,100,000 bytes (413) and an event list over 1,000,000 (422). */
+function limits(k: ReturnType<typeof fakeKernel>): EventPost {
+  return async (body) => (Buffer.byteLength(JSON.stringify(body)) > 1_100_000 || Buffer.byteLength(JSON.stringify(body.events)) > SEND_BYTES ? { status: 413 } : k.post(body));
+}
+
 test("429, 503 and a dead kernel keep the store; a restart sends each event once", async () => {
   const path = dir();
   const k = fakeKernel();
@@ -64,8 +69,7 @@ test("an event over the batch byte limit is refused on its own; the events behin
   const store = fileStore(path);
   const big: SourceEventLike = { ...ev("big"), text: "x".repeat(1_100_000) };
   store.save([big, ev("small")]);
-  // The kernel refuses any request over 1,000,000 bytes (413), or any event list over it (422).
-  const post: EventPost = async (body) => (Buffer.byteLength(JSON.stringify(body)) > SEND_BYTES ? { status: 413 } : k.post(body));
+  const post: EventPost = (body) => limits(k)(body);
 
   assert.deepEqual(await sendEvents(post, [big, ev("small")]), { sent: ["small"], refused: [{ id: "big", why: "too large" }] });
   assert.deepEqual(k.seen, ["small"]);
@@ -80,22 +84,29 @@ test("an event over the batch byte limit is refused on its own; the events behin
 const req = (e: SourceEventLike) => Buffer.byteLength(JSON.stringify({ events: [e] }));
 const arr = (e: SourceEventLike) => Buffer.byteLength(JSON.stringify([e]));
 
-test("an event too big to group but inside the kernel's request limit is still sent, alone", async () => {
+test("an event too big to group but inside the kernel's limit is still sent, alone", async () => {
   const k = fakeKernel();
-  // Over the batching cushion, under the kernel's 1,000,000-byte request limit: sent alone, as before.
+  // Over the batching cushion, under the kernel's 1,000,000-byte list limit: sent alone, as before.
   const alone: SourceEventLike = { ...ev("alone"), text: "x".repeat(999_850) };
-  assert.ok(arr(alone) > SEND_BYTES - 100 && req(alone) <= SEND_BYTES);
-  const post: EventPost = async (body) => (Buffer.byteLength(JSON.stringify(body)) > SEND_BYTES ? { status: 413 } : k.post(body));
-  assert.deepEqual(await sendEvents(post, [alone, ev("small")]), { sent: ["alone", "small"], refused: [] });
+  assert.ok(arr(alone) > SEND_BYTES - 100 && arr(alone) <= SEND_BYTES);
+  assert.deepEqual(await sendEvents(limits(k), [alone, ev("small")]), { sent: ["alone", "small"], refused: [] });
   assert.deepEqual(k.seen, ["alone", "small"]);
 });
 
-test("an event whose request body would exceed the kernel's limit is refused, though its bare array fits", async () => {
+test("an event whose request envelope is over the list limit but whose array fits is still sent", async () => {
   const k = fakeKernel();
-  // The bare array is inside 1,000,000 but the `{"events":[...]}` the kernel limits is not: posting it would 413 forever.
+  // The kernel limits the `events` list at 1,000,000 bytes and the whole body at 1,100,000: the envelope is room to spare, so
+  // this event is deliverable and must not be dropped by the cushion or by counting the envelope against the list limit.
   const edge: SourceEventLike = { ...ev("edge"), text: "x".repeat(999_920) };
   assert.ok(arr(edge) <= SEND_BYTES && req(edge) > SEND_BYTES);
-  const post: EventPost = async (body) => (Buffer.byteLength(JSON.stringify(body)) > SEND_BYTES ? { status: 413 } : k.post(body));
-  assert.deepEqual(await sendEvents(post, [edge, ev("small")]), { sent: ["small"], refused: [{ id: "edge", why: "too large" }] });
+  assert.deepEqual(await sendEvents(limits(k), [edge, ev("small")]), { sent: ["edge", "small"], refused: [] });
+  assert.deepEqual(k.seen, ["edge", "small"]);
+});
+
+test("an event whose own batch is over the kernel's list limit is refused, though its JSON is just inside", async () => {
+  const k = fakeKernel();
+  const over: SourceEventLike = { ...ev("over"), text: "x".repeat(999_928) };
+  assert.ok(arr(over) > SEND_BYTES && req(over) < 1_100_000);
+  assert.deepEqual(await sendEvents(limits(k), [over, ev("small")]), { sent: ["small"], refused: [{ id: "over", why: "too large" }] });
   assert.deepEqual(k.seen, ["small"]);
 });
