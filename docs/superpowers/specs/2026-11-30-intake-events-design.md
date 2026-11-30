@@ -1,6 +1,6 @@
 # Intake events: every source, every module, at a million items a day
 
-Status: draft for the owner's approval (2026-11-30). Reviewed by Codex (three rounds) and a builder check. Builds on the event
+Status: approved by the owner (2026-11-30). Reviewed by Codex (three rounds) and a builder check. Builds on the event
 router (`kernel/src/events.ts`), the GitHub change feed (`modules/github/README.md`, "The change feed"), module-filed tasks
 (`kernel/src/modtasks.ts`, `POST /v1/tasks`) and the summon path (`2026-11-28-summon-agents-design.md`).
 
