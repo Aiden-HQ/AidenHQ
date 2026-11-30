@@ -331,11 +331,16 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     return apps().map((a) => ({ name: a.name, description: a.description, owner: a.owner, repo: a.repo, url: url(a), access: a.access, stateful: a.stateful, sources: a.sources, connects: a.connects, status: cached(a).state }));
   }
 
-  /** Wakes the DevOps Engineer: signed like slack-live's triage webhook. False (kept pending) until setup has written the routine's secrets. */
+  /**
+   * Wakes the DevOps Engineer: signed like slack-live's triage webhook. No webhook configured here (no secrets folder, or the
+   * routine's files aren't mounted): nothing to send, done. Configured but still empty (compose mounts them empty and setup
+   * fills them after the apply): kept pending, tried next tick.
+   */
   async function fire(app: string, kind: string, detail: string): Promise<boolean> {
-    const read = (f: string) => (cfg.webhookDir && existsSync(`${cfg.webhookDir}/${f}`) ? readFileSync(`${cfg.webhookDir}/${f}`, "utf8").trim() : "");
-    const [webhook, secret] = [read("apps_platform_app_incident_webhook_url"), read("apps_platform_app_incident_webhook_secret")];
-    if (!webhook || !secret) return false; // not written yet (setup fills them after the apply): kept pending, tried next tick
+    const files = ["apps_platform_app_incident_webhook_url", "apps_platform_app_incident_webhook_secret"].map((f) => (cfg.webhookDir ? `${cfg.webhookDir}/${f}` : ""));
+    if (files.some((f) => !f || !existsSync(f))) return true;
+    const [webhook, secret] = files.map((f) => readFileSync(f, "utf8").trim());
+    if (!webhook || !secret) return false;
     const ts = String(Math.floor(Date.now() / 1000));
     const body = JSON.stringify({ app, kind, detail: detail.slice(0, 200) });
     const sig = createHmac("sha256", secret).update(`${ts}.${body}`).digest("hex");

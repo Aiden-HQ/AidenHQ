@@ -200,7 +200,8 @@ outcomes:
   designed grants, and the AI reviewer reads it at apply. The old `agents/<key>/agent.yaml` is a compile error naming
   the move. An apply lands any file of a local module (`kernel/sdk/src/instance-paths.ts` `MODULE_FILE`: no hidden file but
   `.dockerignore`, no `node_modules` or `dist`; the code hosts' 1 MB text files, 200 files and 8 MB an apply); its card
-  shows each lockfile as one size line (its bytes still bound to the approval) and lists the module's authority from both
+  stores each lockfile as one size line (its bytes still bound to the approval), while the reviewer, and the owner on an
+  open card, read the change with each lockfile whole (at most 500,000 characters) and lists the module's authority from both
   trees, with `code changes in <module> (review)`. A settings save writes only the config paths (`SETTINGS_PATHS`). A local
   module's engine runs from the instance checkout at the applied commit (`config/engines.json` `tree: instance`; a
   marketplace module's from its pinned tree, `tree: sources`), and only the product's engine that calls its vendor itself

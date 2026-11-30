@@ -92,7 +92,7 @@ test("a local module's code: the lockfile is one line on the card, the code whol
   // No instance.yaml change: only the module's own files move.
   const code = Array.from({ length: 40 }, (_, i) => `export const line${i} = ${i};`).join("\n") + "\n";
   write("modules/echo/service/src/main.ts", code);
-  write("modules/echo/service/bun.lock", "x\n".repeat(150_000));
+  write("modules/echo/service/bun.lock", "x\n".repeat(100_000));
   write("modules/echo/module.yaml", YAML.stringify({ name: "echo", description: "Acme's echo.", agents: { echoer: agent({ paperclip_tasks: "read" }) } }));
   git(src, "add", "-A");
   git(src, "commit", "-qm", "code");
@@ -105,8 +105,10 @@ test("a local module's code: the lockfile is one line on the card, the code whol
     modules: () => ({}), verifyRelease: async () => null, sides: applySides({ product, fetch: async () => {}, tree: checkoutTree(bare) }),
   });
   const plan = await planner({ args: { repo: REPO, branch: "settings/wor-3", sha } });
-  assert.match(plan.card.details, /modules\/echo\/service\/bun\.lock: lockfile, \+150000 −0 lines \(not shown; its bytes are bound to this approval\)/);
+  assert.match(plan.card.details, /modules\/echo\/service\/bun\.lock: lockfile, \+100000 −0 lines \(not shown; its bytes are bound to this approval\)/);
   assert.ok(plan.card.details.includes("+export const line39 = 39;"), "the code is shown whole");
+  // The reviewer reads the lockfile's change whole (a swapped package or resolved URL is what it catches).
+  assert.ok(plan.review?.diff?.includes("diff --git a/modules/echo/service/bun.lock b/modules/echo/service/bun.lock") && !plan.review.diff.includes("lockfile, +100000"));
   assert.ok(plan.card.details.length < 80_000);
   // Landing binds the lockfile's bytes: the content digest is over the unfiltered read.
   assert.equal(plan.targets.content, readDigest(await host.read({ repo: REPO, branch: "settings/wor-3", sha })));

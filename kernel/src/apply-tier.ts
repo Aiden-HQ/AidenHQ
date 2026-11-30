@@ -263,8 +263,11 @@ export type ApplyPlan = {
   /** A raise above the kind's floor (writes.ts): the owner's own card for the identity an agent signs in as. */
   raise?: Raise;
   targets: { diff: string; content: string }; card: Record<string, string>;
-  /** The reviewer's extra input (executor.ts ReviewContext): a pin move's product-commit roll-up. */
-  review?: { productCommits: string };
+  /**
+   * The reviewer's own input (executor.ts ReviewContext): a pin move's product-commit roll-up, and `diff` when the card
+   * summarises a lockfile: the reviewer reads every lockfile change whole (a swapped package or resolved URL is what it catches).
+   */
+  review?: { productCommits?: string; diff?: string };
 };
 export class Refused extends Error {
   status = 422;
@@ -327,6 +330,8 @@ export function cardDiff(diff: string): { diff: string; locks: { path: string; a
 export const DIFF_MAX = 60_000;
 /** The largest card details (the diff, the product commits, third-party code): the reviewer reads them whole. */
 export const DETAILS_MAX = 80_000;
+/** The largest reviewer input when the card summarises a lockfile (its details with each lockfile whole): what one review can page through. */
+export const REVIEW_MAX = 500_000;
 
 /**
  * kernel.apply's planner. The requester names the commit (repo, branch, sha); the code host reads it from git (its own copy,
@@ -426,6 +431,10 @@ export function createApplyPlanner(h: {
     const full = { repo, branch: a.branch, sha: a.sha, files: c.files, ...(authority.length ? { authority } : {}), ...(release ? { release } : {}), ...(reapply ? { reapply: true } : {}) };
     const commits = bump ? productCommits(bump) : "";
     const details = [notes, shown, commits, reviewerFacts(full), st.remote, enabledText].filter(Boolean).join("\n\n");
+    // The card shows a lockfile as one line; the reviewer reads the same details with the whole diff, last, so code's facts
+    // never page out behind a long lockfile.
+    const reviewed = shown === c.diff ? undefined : [notes, commits, reviewerFacts(full), st.remote, enabledText, c.diff].filter(Boolean).join("\n\n");
+    if (reviewed && reviewed.length > REVIEW_MAX) throw new Refused(`the change is too large to review (${reviewed.length} characters with its lockfiles whole): split it into smaller ones`);
     if (details.length > DETAILS_MAX) throw new Refused(`the change is too large to review (${details.length} characters with the commits and code it brings): split it into smaller ones`);
     const identity = testUserIdentity(baseI, headI);
     // New authority from foreign code is the owner's after the reviewer (computeTier's owner raise); it joins the identity raise.
@@ -436,7 +445,7 @@ export function createApplyPlanner(h: {
       args: full, targets: { diff: createHash("sha256").update(details).digest("hex"), content: readDigest(c) }, card: card as unknown as Record<string, string>,
       ...(raise ? { raise } : {}),
       // The reviewer reads the roll-up as its own field, never as part of the change (issue #1639).
-      ...(commits ? { review: { productCommits: commits } } : {}),
+      ...(commits || reviewed ? { review: { ...(commits ? { productCommits: commits } : {}), ...(reviewed ? { diff: reviewed } : {}) } } : {}),
     };
   };
 }
