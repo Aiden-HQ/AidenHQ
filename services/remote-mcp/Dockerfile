@@ -37,8 +37,8 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
 RUN mkdir -p /state && chown 1000:100 /state
-# Holds the Glean OAuth client and token pair in /state, mounted from the secrets dir.
+# Holds its connection's OAuth client, token pair and last tool list in /state, mounted from the module's vault dir.
 USER 1000:1000
-EXPOSE 8085
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:8085/healthz').then(r=>process.exit(r.status<600?0:1)).catch(()=>process.exit(1))"]
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.status<600?0:1)).catch(()=>process.exit(1))"]
 CMD ["node", "dist/src/main.js"]

@@ -14,9 +14,9 @@ settings:
     title: Phone approvals
     default: all
     values: [ all, standard, none ]
-# The board's Settings, "Phone app", is where a device enrols; the board calls this service (/devices, /decide) with the flow's
-# pair token (channel_push_pair_token, which compile generates and mounts on the board) as bearer. The flow is done once a device is
-# enrolled: GET /pair reports it.
+# The board's Settings, "Phone app", is where a device enrols; the board calls this service (/devices, /decide) through the
+# kernel's /v1/board-api/channel-push (providers.board, with channel_push_pair_token as bearer: the board holds no key). The
+# flow is done once a device is enrolled: GET /pair (the kernel's /v1/signin/channel-push/pair) reports it.
 contributes:
   board.setup_flows:
     - order: 25
@@ -32,6 +32,7 @@ contributes:
 providers:
   channel:
     transport: http://push:8089/transport/send
+  board: { url: "http://push:8089", auth: channel_push_pair_token }
 services:
   data: true
   run:
@@ -46,12 +47,12 @@ services:
         VAPID_FILE: /data/vapid.json
         # Its own token at the kernel, and the kernel's bearer on /transport/send.
         CHANNEL_TOKEN_FILE: ${secrets.channel_push_token}
-        # The board's bearer on /devices and /decide: the setup flow's pair token.
+        # The kernel's bearer on /devices, /decide (the board's) and /pair: the setup flow's pair token.
         PAIR_TOKEN_FILE: ${secrets.channel_push_pair_token}
         # The VAPID subject: the owner's email, else the board's address.
         OWNER_EMAIL: "${settings.owner_email}"
         BOARD_LAN_URL: "${BOARD_LAN_URL:-}"
 generated_secrets:
   - channel_push_token
-  - channel_push_pair_token # the board's bearer (compile also adds it for the flow's pair_url)
+  - channel_push_pair_token # the kernel's bearer for the board's calls (compile also adds it for the flow's pair_url)
 data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)

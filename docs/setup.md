@@ -333,7 +333,7 @@ app, never shared):
 
 To check pairing without the board, `GET /pair` on the module's local listener with the pair token answers
 `{"paired": false}` or `{"paired": true, "paired_at": "…"}`. `POST /pair` mints the code the setup page shows: the board
-makes that call (a `GET` never returns a code), so the check below only reads the state:
+makes that call through the kernel's `/v1/signin/slack/pair` (a `GET` never returns a code), so the check below only reads the state:
 
 ```sh
 docker compose exec slack-live node -e 'const t=require("fs").readFileSync("/run/secrets/slack_pair_token","utf8").trim();fetch("http://127.0.0.1:8089/pair",{headers:{authorization:`Bearer ${t}`}}).then((r)=>r.text()).then(console.log)'
@@ -346,7 +346,7 @@ event `type` and `channel_type` (never its text, a user id or the code), so a de
 
 ### Others (optional)
 
-Glean, Jira, Grafana and ClickHouse: press Connect on the board (Settings, Connections). GitHub: open its setup
+Glean, Lightdash, Jira, Grafana and ClickHouse: press Connect on the board (Settings, Connections). GitHub: open its setup
 (`#/setup/github`) and press Connect GitHub (step 8). See [the reference below](#connecting-accounts) and
 [docs/USAGE.md](USAGE.md#connect-jira). Each one is a module you add to `modules:`, plus a sign-in.
 
@@ -526,9 +526,9 @@ an `ops/setup.sh` host.
 | Google (Calendar, Drive, Gmail) | On an `ops/setup.sh` host: Connect Google on the board. By hand: `scripts/google-auth.sh <client.json>` with a Desktop-app OAuth client, once per account (`--email`, `--primary`). |
 | Slack (read) | Open its setup on the board (`#/setup/slack`): paste the Slack app's Client ID and press Connect. |
 | GitHub | Open its setup on the board (`#/setup/github`), press Connect GitHub and type the code at github.com/login/device. Pushes, PRs and merges use the same sign-in (step 8). |
-| Glean, Jira, Grafana, ClickHouse, Primer | Press Connect on the board (Settings, Connections, or the module's page). Jira, Glean, Grafana and an organization's Primer (`primer_mode: connect`) ask for their own address in the same dialog; ClickHouse asks for nothing. Grafana with `grafana_source: local` and the self-hosted Primer (the default) need no sign-in. |
+| Glean, Lightdash, Jira, Grafana, ClickHouse, Primer | Press Connect on the board (Settings, Connections, or the module's page). Jira, Glean, Grafana and an organization's Primer (`primer_mode: connect`) ask for their own address in the same dialog; ClickHouse and Lightdash ask for nothing (Lightdash's address is the `lightdash_mcp_url` setting, Lightdash Cloud by default). Grafana with `grafana_source: local` and the self-hosted Primer (the default) need no sign-in. |
 
-Sign-ins started on the board (Glean, Jira, Grafana Cloud, ClickHouse, Primer, HubSpot) return to a loopback address,
+Sign-ins started on the board (Glean, Lightdash, Jira, Grafana Cloud, ClickHouse, Primer, HubSpot) return to a loopback address,
 `http://localhost:3121/<id>/callback` (RFC 8252). Press Connect (Settings, Connections, or the module's page), signed in as an
 admin, from wherever you reach the board, and approve in the tab that opens. Your browser then shows a page that can't load:
 copy its full address, paste it into the Connect dialog and press **Finish**. A loopback redirect isn't subject to a company's

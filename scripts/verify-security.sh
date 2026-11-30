@@ -63,9 +63,10 @@ for c in $containers; do
 {{json .HostConfig.CapDrop}}
 {{index .Config.Labels "com.docker.compose.service"}}
 {{.HostConfig.NetworkMode}}
-{{range .Mounts}}{{.Source}}|{{.Destination}}|{{.RW}};{{end}}' 2>/dev/null)" || { echo "  skip  $c: exited during the check"; continue; }
+{{range .Mounts}}{{.Source}}|{{.Destination}}|{{.RW}};{{end}}
+{{index .Config.Labels "aidenhq.upstream"}}' 2>/dev/null)" || { echo "  skip  $c: exited during the check"; continue; }
   field() { printf '%s\n' "$info" | sed -n "$1p"; }
-  mounts="$(field 6)"; service="$(field 4)"
+  mounts="$(field 6)"; service="$(field 4)"; upstream="$(field 7)"
   # apps-mcp alone holds the Docker socket: it builds and runs the apps (modules/apps-platform/apps-mcp/src/policy.ts refuses an app's
   # own socket mount). Matched by its compose service, never by name; any other container with it fails.
   if [ "$service" = "apps-mcp" ]; then
@@ -86,6 +87,14 @@ for c in $containers; do
     pass "$c: host networking allowed (the front door: caddy in public mode, cloudflared for the tunnel to the gate)"
   else
     [ "$(field 5)" != "host" ] && pass "$c: not host networking" || fail "$c uses host networking"
+  fi
+  # An `upstream` connection's service (the product's remote-mcp image, labelled with its connection: Glean, Lightdash):
+  # nothing published, the jobs' read split, and only its secrets and its module's vault dir mounted.
+  if [ -n "$upstream" ]; then
+    [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "$upstream-mcp: no published ports" || fail "$upstream-mcp publishes ports"
+    read_split "$upstream" "$(cip "$c"):8080"
+    [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
+      && pass "$upstream-mcp: only its own token directory and secrets mounted" || fail "$upstream-mcp has unexpected mounts: $mounts"
   fi
   case "$c" in
     *paperclip*)
@@ -136,18 +145,12 @@ for c in $containers; do
         && pass "grading: only its own data directory and secrets mounted" || fail "grading has unexpected mounts: $mounts"
       docker inspect "$c" --format '{{range .Mounts}}{{.Source}} {{end}}' | grep -q 'paperclip_board_key' && fail "grading holds the control-plane key" || pass "grading: no control-plane key"
       ;;
-    *glean-mcp*)
-      [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "glean-mcp: no published ports" || fail "glean-mcp publishes ports"
-      read_split glean "$(cip "$c"):8085"
-      [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
-        && pass "glean-mcp: only its own token directory and secrets mounted" || fail "glean-mcp has unexpected mounts: $mounts"
-      ;;
     *grafana-mcp*)
       # Nothing published (the kernel reaches it at its container address); bearer token required.
       [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "grafana-mcp: no published ports" || fail "grafana-mcp publishes ports"
       [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://$(cip "$c"):8087/mcp")" = "401" ] \
         && pass "grafana-mcp: its endpoint requires the token" || fail "grafana-mcp: its endpoint answers without the token"
-      # Exactly: its secrets, read-only (the board's sign-in token, the jobs' read token, the kernel's service key, and the
+      # Exactly: its secrets, read-only (the kernel's sign-in key, the jobs' read token, the kernel's service key, and the
       # Grafana Cloud address the board's Connect saves: aidenhq-modules ad67a18, #54), and its own token directory, the only
       # writable mount. grafana_url is an optional secret (compile creates it empty), so the mount is there on every instance;
       # only the owner saves it, and the kernel holds it to the module's anchored *.grafana.net pattern (checked below), the
@@ -160,7 +163,7 @@ for c in $containers; do
       [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "clickhouse-mcp: no published ports" || fail "clickhouse-mcp publishes ports"
       [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://$(cip "$c"):8088/mcp")" = "401" ] \
         && pass "clickhouse-mcp: its endpoint requires the token" || fail "clickhouse-mcp: its endpoint answers without the token"
-      # Exactly: its secrets, read-only (the board's sign-in token, the jobs' read token and the kernel's service key), and its own
+      # Exactly: its secrets, read-only (the kernel's sign-in key, the jobs' read token and the kernel's service key), and its own
       # token directory, the only writable mount. Its MCP address is the clickhouse_mcp_url setting (ClickHouse Cloud's fixed one
       # by default), held to *.clickhouse.cloud by compile (checked below). No grants table: the kernel checks agents' grants.
       [ "$(echo "$mounts" | tr ';' '\n' | grep . | cut -d'|' -f2- | LC_ALL=C sort | tr '\n' ' ')" = '/run/secrets/clickhouse_auth_token|false /run/secrets/clickhouse_mcp_token|false /run/secrets/clickhouse_service_key|false /state|true ' ] \
@@ -456,6 +459,16 @@ vendor_tags="$(node --input-type=module -e '
     hubspot: ["tool_guidance"],
     primer: ["primer_record_changes", "primer_widget_get"],
     jira: ["atlassianUserInfo"],
+    lightdash: ["grep_fields", "run_metric_query", "render_chart"],
+  };
+  // Fail closed: a read tag passes only when its first word (vendor prefix stripped) is a reading verb, or the tool is in
+  // the reviewed exception list for its module. Anything else is refused, whatever else its name says.
+  const words = (t) => t.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().split("_").filter((w) => !["slack", "primer", "grafana", "github"].includes(w));
+  const READS = /^(get|list|read|search|query|find|lookup|fetch|describe|show|check|analyze|diff|download|export|discover|whoami|resolve)$/;
+  const tags = (k, c) => {
+    seen.push(k);
+    const unreviewed = c.tools.read.filter((t) => !READS.test(words(t)[0] ?? "") && !(EXCEPTIONS[k] ?? []).includes(t));
+    if (unreviewed.length) bad.push(`${k} tags ${unreviewed.join(", ")} read (not a reading verb, not in the reviewed exceptions)`);
   };
   for (const { name } of JSON.parse(readFileSync("modules/marketplace.json", "utf8")).plugins) {
     const def = YAML.parse(readFileSync(`modules/${name}/module.yaml`, "utf8"));
@@ -465,13 +478,7 @@ vendor_tags="$(node --input-type=module -e '
       if (!conns.length) { bad.push(`${name}/${svc} runs the vendor proxy but no connection points at it`); continue; }
       // Every connection on the service is checked: github-mcp serves its own tools and the official server.
       for (const [k, c] of conns) {
-        seen.push(k);
-        // Fail closed: a read tag passes only when its first word (vendor prefix stripped) is a reading verb, or the tool is in
-        // the reviewed exception list for its module. Anything else is refused, whatever else its name says.
-        const words = (t) => t.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().split("_").filter((w) => !["slack", "primer", "grafana", "github"].includes(w));
-        const READS = /^(get|list|read|search|query|find|lookup|fetch|describe|show|check|analyze|diff|download|export|discover|whoami|resolve)$/;
-        const unreviewed = c.tools.read.filter((t) => !READS.test(words(t)[0] ?? "") && !(EXCEPTIONS[k] ?? []).includes(t));
-        if (unreviewed.length) bad.push(`${k} tags ${unreviewed.join(", ")} read (not a reading verb, not in the reviewed exceptions)`);
+        tags(k, c);
         if (k === "grafana") {
           const refused = c.tools.read.filter((t) => /exec|patch|handler|sql|investigation|assistant|gcx/i.test(t));
           if (refused.length) bad.push(`grafana tags ${refused.join(", ")} read (its refused families)`);
@@ -479,8 +486,10 @@ vendor_tags="$(node --input-type=module -e '
         if (s.env?.MCP_READ_TOKEN_FILE && s.env?.READ_TOOLS !== c.tools.read.join(",")) bad.push(`${k}: READ_TOOLS is not its read tags`);
       }
     }
+    // A connection declared as an `upstream` runs the remote-mcp image (compile writes its READ_TOOLS from the read tags).
+    for (const [k, c] of Object.entries(def.connections ?? {})) if (c.upstream) tags(k, c);
   }
-  for (const k of ["clickhouse", "glean", "grafana", "jira", "primer", "slack", "hubspot", "github", "github_official"]) if (!seen.includes(k)) bad.push(`vendor connection ${k} was not checked`);
+  for (const k of ["clickhouse", "glean", "grafana", "jira", "lightdash", "primer", "slack", "hubspot", "github", "github_official"]) if (!seen.includes(k)) bad.push(`vendor connection ${k} was not checked`);
   console.log(bad.length ? `BAD ${bad.join("; ")}` : `ok ${seen.join(" ")}`);
 ' 2>&1)"
 case "$vendor_tags" in ok*) pass "vendor connections (${vendor_tags#ok }): every read tag is a reading verb or a reviewed exception; each read endpoint serves only its read tags";; *) fail "vendor connections: $vendor_tags";; esac

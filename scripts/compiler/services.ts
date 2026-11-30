@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import { REMOTE_MCP_IMAGE } from "./upstream.ts";
 
 type Dict = Record<string, unknown>;
 /**
@@ -29,7 +30,7 @@ export type Legacy = { links?: string[]; secrets?: string[]; hostEnv?: string[];
 /** The closed privileged list (spec §5.6): each entry a product module uses; host-metrics is read-only host /, /sys and /proc for collectors. */
 export const PRIVILEGED = ["speaks-as-owner", "git-credential", "reviewer", "host-metrics"];
 
-export const SERVICE_FIELDS = ["image", "build", "command", "entrypoint", "env", "secrets", "port", "ui_port", "healthcheck", "cpus", "memory", "pids", "user", "read_only", "tmp", "data", "state", "points", "workspaces", "host_mounts", "egress", "links", "join", "on_demand", "when", "share"];
+export const SERVICE_FIELDS = ["upstream", "image", "build", "command", "entrypoint", "env", "secrets", "port", "ui_port", "healthcheck", "cpus", "memory", "pids", "user", "read_only", "tmp", "data", "state", "points", "workspaces", "host_mounts", "egress", "links", "join", "on_demand", "when", "share"];
 /** The gate's public keys (scripts/identity.ts), which a shared service verifies people's identity with, as apps do. */
 export const IDENTITY_KEYS_SECRET = "aidenhq_identity_keys";
 /**
@@ -73,6 +74,9 @@ function interpolation(value: string, where: string, env?: { host: string[]; sec
   });
 }
 
+/** A module service's compose key: its declared name, prefixed with the module's unless it already is (the old name stays an alias). */
+export const composeKey = (module: string, svc: string) => (svc.startsWith(`${module}-`) ? svc : `${module}-${svc}`);
+
 /**
  * An endpoint a module declares (a connection's url, an executor, a hook's post, a sign-in's status): `http://<host>:<port>[/<path>]`
  * whose host is one of the module's own services (services.run: its name or its `<module>-<name>` key, whatever its `when:`),
@@ -80,7 +84,7 @@ function interpolation(value: string, where: string, env?: { host: string[]; sec
  */
 export function ownEndpoint(name: string, def: Dict, url: unknown, what: string, legacy: string[] = []): string {
   const m = /^http:\/\/([a-z][a-z0-9-]*):(\d{1,5})(\/[\w/.-]*)?$/.exec(typeof url === "string" ? url : "");
-  const own = Object.keys(isMap(def.services) && isMap(def.services.run) ? def.services.run : {}).flatMap((svc) => [svc, svc.startsWith(`${name}-`) ? svc : `${name}-${svc}`]);
+  const own = Object.keys(isMap(def.services) && isMap(def.services.run) ? def.services.run : {}).flatMap((svc) => [svc, composeKey(name, svc)]);
   if (!m || m[1] === "localhost" || !(own.includes(m[1]!) || legacy.includes(m[1]!))) fail(`module ${name}: ${what} must be one of ${name}'s own services (http://<service>:<port>/<path>, a service in its services.run), got ${String(url).slice(0, 100)}`);
   return url as string;
 }
@@ -102,7 +106,7 @@ export function ownSecrets(def: Dict): string[] {
  * ctx.local: the module comes from a local-path marketplace source (only those may build). ctx.rootServices, rootNetworks,
  * rootSecrets: the root compose's, which a module reaches only through ctx.legacy.
  */
-export function generateCompose(name: string, def: Dict, ctx: { root: string; local: boolean; rootServices?: string[]; rootNetworks?: string[]; rootSecrets?: string[]; legacy?: Legacy; workDir?: string; settings?: Dict }): Generated {
+export function generateCompose(name: string, def: Dict, ctx: { root: string; local: boolean; remoteMcp?: string; rootServices?: string[]; rootNetworks?: string[]; rootSecrets?: string[]; legacy?: Legacy; workDir?: string; settings?: Dict }): Generated {
   const out: Generated = { services: {}, networks: {}, secrets: {}, roots: {}, dataDirs: [], stateDirs: [], shares: [] };
   const svcs = def.services;
   const where = (f: string) => `${name}: ${f}`;
@@ -172,10 +176,14 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; lo
       if (!isMap(s.when) || !Object.keys(s.when).length || Object.values(s.when).some((v) => typeof v !== "string" && v !== true)) fail(`${at("when")} maps settings to the values the service runs with (or true: set)`);
       if (!Object.entries(s.when as Dict).every(([k, v]) => (v === true ? String(ctx.settings?.[k] ?? "") !== "" : String(ctx.settings?.[k] ?? "") === v))) continue;
     }
-    const key = svc.startsWith(`${name}-`) ? svc : `${name}-${svc}`;
+    const key = composeKey(name, svc);
     const o: Dict = {};
-    // Image: by digest, or built from a folder inside the module (local sources only).
-    if (s.build != null) {
+    // Image: the product's remote-mcp for an upstream connection (scripts/compiler/upstream.ts), by digest, or built from a
+    // folder inside the module (local sources only).
+    if (s.upstream != null) {
+      if (s.build != null || s.image != null || !ctx.remoteMcp) fail(`${at("upstream")}: generated from a connection's upstream only`);
+      Object.assign(o, { build: ctx.remoteMcp, image: REMOTE_MCP_IMAGE });
+    } else if (s.build != null) {
       if (!ctx.local) fail(`${at("build")}: a module from a remote source needs an image by digest`);
       if (s.image != null) fail(`${at("image")}: a built service names no image (it is aidenhq/${key}:local)`);
       // `.`: the module's own folder (one image built from more than one of its trees).
@@ -283,7 +291,7 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; lo
     o.networks = Object.fromEntries([...new Set(nets)].map((n) => [n, key === svc ? {} : { aliases: [svc] }]));
     // Read by the kernel's resolver (net.ts) and the host's isolation check, which compares the running networks against them.
     const links = s.links == null ? [] : (s.links as string[]), joins = s.join == null ? [] : (s.join as string[]);
-    o.labels = { "aidenhq.module": name, "aidenhq.service": svc, ...(links.length ? { "aidenhq.links": links.join(",") } : {}), ...(joins.length ? { "aidenhq.join": joins.join(",") } : {}), ...(ops ? { "aidenhq.ops_network": ops } : {}) };
+    o.labels = { "aidenhq.module": name, "aidenhq.service": svc, ...(s.upstream != null ? { "aidenhq.upstream": String(s.upstream) } : {}), ...(links.length ? { "aidenhq.links": links.join(",") } : {}), ...(joins.length ? { "aidenhq.join": joins.join(",") } : {}), ...(ops ? { "aidenhq.ops_network": ops } : {}) };
     if (key in out.services) fail(where(`two services are named ${key}`));
     out.services[key] = o;
   }

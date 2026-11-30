@@ -60,16 +60,20 @@ describe("Glean sign-in routes", () => {
   });
 });
 
-// board.signins (lean 4c): the compiled contributions, each on only when its <id>_auth_token is mounted, on its own paths.
+// board.signins: the compiled contributions, each signed in through the kernel's /v1/signin/<id>, on its own paths.
 describe("board.signins from the compiled point", () => {
   const dir = mkdtempSync(join(tmpdir(), "signins-"));
   const point = (signins: unknown[]) => (writeFileSync(join(dir, "board.json"), JSON.stringify({ signins })), join(dir, "board.json"));
-  const glean = { id: "glean", module: "glean", label: "Glean", status_url: "http://glean-mcp:8085/auth/status", connect_url: "/glean/connect", callback: "/callback", missing: "m", stopped: "s" };
+  const glean = { id: "glean", module: "glean", label: "Glean", status_url: "http://glean-mcp:8080/auth/status", connect_url: "/glean/connect", callback: "/callback", missing: "m", stopped: "s" };
+  const kernel = { url: "http://10.0.0.1:3130", token: "bk" };
+  it("signs in through the kernel with the board's key, never a module's token", () => {
+    expect(signInPoints(point([glean]), kernel)).toMatchObject([{ id: "glean", url: "http://10.0.0.1:3130/v1/signin/glean", token: "bk" }]);
+    expect(signInPoints(point([glean]), undefined)).toEqual([]);
+  });
   it("refuses another module's paths, Google's, or a second bare /callback", () => {
-    expect(() => signInPoints(point([{ ...glean, callback: "/google/callback" }]), dir)).toThrow(/its paths/);
-    expect(() => signInPoints(point([{ ...glean, id: "google", module: "google", connect_url: "/google/connect" }]), dir)).toThrow(/its paths/);
-    expect(() => signInPoints(point([glean, { ...glean, id: "acme", module: "acme", connect_url: "/acme/connect" }]), dir)).toThrow(/its paths/);
-    expect(() => signInPoints(point([{ ...glean, module: "acme" }]), dir)).toThrow(/its own name/);
+    expect(() => signInPoints(point([{ ...glean, callback: "/google/callback" }]), kernel)).toThrow(/its paths/);
+    expect(() => signInPoints(point([{ ...glean, id: "google", module: "google", connect_url: "/google/connect" }]), kernel)).toThrow(/its paths/);
+    expect(() => signInPoints(point([glean, { ...glean, id: "acme", module: "acme", connect_url: "/acme/connect" }]), kernel)).toThrow(/its paths/);
+    expect(() => signInPoints(point([{ ...glean, module: "acme" }]), kernel)).toThrow(/its own name/);
   });
 });
-

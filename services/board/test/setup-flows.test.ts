@@ -1,5 +1,5 @@
 // Setup flows through the board: the kernel's save_secret and setup_status stood in for (kernel.ts), the module's pairing
-// endpoint a fake fetch. Admins only; the pair token never reaches the browser.
+// endpoint (through the kernel's /v1/signin) a fake fetch. Admins only; the board's key never reaches the browser.
 import { request } from "node:http";
 import type { AddressInfo } from "node:net";
 import pino from "pino";
@@ -14,7 +14,7 @@ import { fakeRecords } from "./fake-records.js";
 import { BOARD_KEY, fakeKernel, type FakeAccount } from "./kernel.js";
 
 const flows = [
-  { module: "phone", order: 10, title: "Phone", why: "Aiden on your phone.", effort: "about 2 minutes", steps: "1. Paste the token.", secrets: ["phone_bot_token"], pair_url: "http://phone:8090/pair", pair_token: "phone_pair_token", token: "pair-secret" },
+  { module: "phone", order: 10, title: "Phone", why: "Aiden on your phone.", effort: "about 2 minutes", steps: "1. Paste the token.", secrets: ["phone_bot_token"], pair_url: "http://phone:8090/pair", token: "pair-secret", via: "http://10.0.0.1:3130/v1/signin/phone" },
   { module: "plain", order: 20, title: "Plain", why: "Nothing to pair.", effort: "a minute", steps: "Nothing.", signin: "plain" },
   { module: "vaultless", order: 40, title: "Vaultless", why: "Works from old settings.", effort: "a minute", steps: "Nothing.", secrets: ["vaultless_url"], signin: "working" },
   { module: "secrets", order: 50, title: "Secrets", why: "Only secrets.", effort: "a minute", steps: "Nothing.", secrets: ["secrets_key"] },
@@ -107,7 +107,7 @@ describe("setup flows", () => {
   it("lists the flows in order and never the pair token", async () => {
     const r = await admin("GET", "/api/setup-flows");
     expect(r.json.flows.map((f: { module: string }) => f.module)).toEqual(["phone", "plain", "vaultless", "secrets", "docs", "hub"]);
-    expect(JSON.stringify(r.json)).not.toMatch(/pair-secret|phone_pair_token/);
+    expect(JSON.stringify(r.json)).not.toMatch(/pair-secret|v1\/signin/);
   });
 
   it("a secret saves as the signed-in admin, and the kernel's refusal comes back inline", async () => {

@@ -1,12 +1,14 @@
 {
-  "title": "board.signins: a sign-in the board shows and connects (spec §3.6). The board holds only the proxy's <id>_auth_token; the proxy keeps the vendor's token.",
+  "title": "board.signins: a sign-in the board shows and connects (spec §3.6). The board reaches the sign-in through the kernel's /v1/signin/<id>, which sends the module's <id>_auth_token (one of its generated_secrets); the proxy keeps the vendor's token.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["id", "label", "status_url", "connect_url", "callback", "missing", "stopped"],
+  "required": ["id", "label", "connect_url", "callback", "missing", "stopped"],
+  "oneOf": [{ "required": ["status_url"] }, { "required": ["connection"] }],
   "properties": {
-    "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,30}$", "description": "the connection (or runner-only module) it signs in, and its token <id>_auth_token" },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,30}$", "description": "the module's name (connection state is keyed by module); its sign-in key is <id>_auth_token" },
     "label": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9 .-]{0,30}$" },
-    "status_url": { "type": "string", "pattern": "^http://[a-z][a-z0-9-]{0,62}:[0-9]{2,5}/auth/status$", "description": "the module service's sign-in state; start and finish are its siblings" },
+    "status_url": { "type": "string", "pattern": "^http://[a-z][a-z0-9-]{0,62}:[0-9]{2,5}/auth/status$", "description": "the module service's sign-in state; start and finish are its siblings (only these /auth/* paths are reachable through the kernel)" },
+    "connection": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,40}$", "description": "instead of status_url: the module's `upstream` connection this signs in (compile points status_url at its generated service)" },
     "connect_url": { "type": "string", "pattern": "^/[a-z][a-z0-9_]{0,30}/connect$", "description": "the board path that starts the sign-in" },
     "callback": { "type": "string", "pattern": "^/([a-z][a-z0-9_]{0,30}/)?callback$", "description": "the board path the vendor returns to (as registered with the vendor)" },
     "mode": { "enum": ["redirect", "device", "qr"], "description": "redirect (the default): the vendor sends the browser back to `callback`. device: the proxy's device flow (POST /auth/device): the board shows a code to type on the vendor's page while the proxy waits for the token; `callback` is then never used. qr: the same route, but the proxy answers a link the board shows as a QR code to scan in the vendor's app (it refreshes while pending), and the flow may ask for one transient secret (POST /auth/device/secret, e.g. a password); `callback` is never used" },

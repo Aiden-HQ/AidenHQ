@@ -114,7 +114,8 @@ export interface AppOptions {
   /** Sessions (sessions.ts): the kernel's session rows, and the computer launcher with the board's session key (computer_session_key) for a session's terminal and phone UI. Without it, the Sessions page says the module is off. */
   terminals?: { kernel: SessionsKernel; launcher?: { url: string; key: string } };
   /** The channel-push module's board endpoints (/api/push/*): the owner's phone and desktop devices. Without it the routes answer 503. */
-  push?: { url: string; token: string };
+  /** The kernel's backplane and the board's key there: the module board APIs (/v1/board-api) such as channel-push's devices. */
+  kernel?: { url: string; token: string };
   /** Google sign-in state and re-consent; no banner and no reconnect without it. */
   google?: GoogleAuth;
   /** The modules' sign-ins through their MCP proxies (board.signins, config.ts): a banner and a Connect each. */
@@ -3056,9 +3057,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   /** One call to the channel-push module as the owner; its status and message pass through. */
   async function pushCall(who: AccountSession, method: string, path: string, body?: unknown): Promise<{ error?: string }> {
     if (!who.account.owner) throw new HttpError(403, "only the owner manages push devices");
-    if (!opts.push) throw new HttpError(503, "push notifications aren't set up on this server");
-    const res = await (opts.fetch ?? fetch)(`${opts.push.url}${path}`, { method, headers: { authorization: `Bearer ${opts.push.token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(15_000) }).catch(() => { throw new HttpError(503, "push notifications aren't answering"); });
+    if (!opts.kernel) throw new HttpError(503, "push notifications aren't set up on this server");
+    // channel-push's board API, through the kernel (which sends the module's key).
+    const res = await (opts.fetch ?? fetch)(`${opts.kernel.url}/v1/board-api/channel-push${path}`, { method, headers: { authorization: `Bearer ${opts.kernel.token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(15_000) }).catch(() => { throw new HttpError(503, "push notifications aren't answering"); });
     const out = (await res.json().catch(() => ({}))) as { error?: string };
+    // The kernel's 404 for the module is "not enabled here"; every other answer is channel-push's own.
+    if (res.status === 404 && /has no board API/.test(out.error ?? "")) throw new HttpError(503, "push notifications aren't set up on this server");
     if (!res.ok) throw new HttpError(res.status, out.error ?? `push answered ${res.status}`);
     return out;
   }
@@ -3304,7 +3308,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * state, minted for the owner's session, is the proof.
    */
   async function handleGoogle(req: IncomingMessage, res: ServerResponse, url: URL) {
-    if (!opts.google) throw new HttpError(404, "Google sign-in isn't set up on the board (no google_auth_token)");
+    if (!opts.google) throw new HttpError(404, "Google sign-in isn't set up on the board (the google module is off)");
     // The sign-in ends on the board's loopback address, pasted back on the Connect dialog unless a tunnel brings it here.
     const callback = `${SIGNIN_LOOPBACK}/google/callback`;
     try {

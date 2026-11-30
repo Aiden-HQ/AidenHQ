@@ -13,7 +13,7 @@ as that task's run is live (`src/typing.ts`: a chat action every 4 s, the task's
 
 Board, Settings, "Aiden on your phone" (`#/setup/channel-telegram`): about 2 minutes, needs the Telegram app. Make a bot
 with BotFather, paste its token (`telegram_notify_bot_token`), then tap the pairing link in Telegram. The board mints the
-link: `POST /pair` on the module's listener (with the pair token). A `GET /pair` only says whether a chat is paired; inside the container, which has
+link through the kernel (`/v1/signin/channel-telegram/pair`, which sends the pair token to `POST /pair` on the module's listener). A `GET /pair` only says whether a chat is paired; inside the container, which has
 no `curl`, check the service with `docker compose exec telegram node -e "fetch('http://127.0.0.1:8089/healthz').then(r=>r.text()).then(console.log)"`.
 Every card it is sent can be decided here.
 

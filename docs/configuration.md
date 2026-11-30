@@ -19,7 +19,7 @@ ships no compose file: compile generates its services from `services:`. There is
 | `agents` | Agent definitions: `adapter`, `model` (an id the active provider lists, or a role such as `role:advisor`; none: the provider's default; another provider's id is dormant there), `reasoning_effort`, `timeout_sec`, `connections` (grants), `roles`, `heartbeat`, `image`, `isolation`. |
 | `routines` | Scheduled, webhook- or event-triggered runs for an agent: `title`, `agent`, `description`, `concurrency`, `schedules`, `status`, `model` (see below) and `event`: `{ connection, resource, filter }`, a run for each batch of the connection's events (at most one a minute) that match `filter` (required, keys from the connection's `events.filter`); the agent must hold one of its `events.reads` tools. An event routine is `always_enqueue`, takes no `webhook`, and its task ends with `New events: batch {{batch}} ({{count}})`, which tells the job to call `routine_events(batch)`. `resource: "*"` (every resource) is for product modules. |
 | `kind`, `needs`, `uses`, `web_search`, `group`, `sample` | A recipe (`kind: recipe`, the Library's small module): exactly one routine, run as an existing agent, and no `agents`, `services`, `apps` or `connections` of its own. `needs`: the connection modules it needs connected (`name?` optional). `uses`: every tool its run calls, in the grant shape `connection: read \| [tools]` (`connection?` dropped when the agent holds nothing there; `notify` included); `read` is the agent's own read tools there, and a listed tool the agent doesn't hold fails compile. Compile writes them to the routine (`tools`) and the agent's grants entry (`routines.<key>.tools`), and the kernel gives a run of that routine only the agent's grants ∩ these, no jobcaps; a later job on such a run's task whose routine no longer resolves gets no tools. `web_search: true`: its run may search the web (its install plan says so); a recipe without it runs with web search off. `group`: its Library section (`start-your-day`, `code`, `follow-ups`, `meetings`, `week`). `sample`: what it sends, at most 400 characters (required on official). |
-| `connections` | MCP servers, keyed by a name of lowercase letters, digits and `_` (a-z, 0-9, `_`; compile refuses any other, because the launcher routes a job's MCP calls only at `/c/<name>/mcp`): `url` (or `command`/`args`), `bearer_token_env_var`, `guide` (shown to agents), `setup` (how to set it up, shown on the board's Settings, Connections), and `tools: { read: [...], write: [...], destructive: [...], named: [...] }` (`destructive`, optional: tools that delete; compile refuses a tool named like delete, trash, remove or purge under `read` or `write`. `named`, optional: `read` tools a grant must name, kept out of the `read` shorthand; a tool tagged `named` without `read`, or with `write` or `destructive`, is a compile error). `events`, optional: `{ resource, kinds, filter: [keys], reads: [read tools] }`, what its source module sends the kernel's event router; routines subscribe through `event`. `health_probes`, optional: `<name>: { tool, args }`, one of its `read` tools called with fixed arguments as the narrowest agent granted it; the host's health check asks by name (`POST /v1/health/probe`), and the answer is ok or the error, never the tool's output. |
+| `connections` | MCP servers, keyed by a name of lowercase letters, digits and `_` (a-z, 0-9, `_`; compile refuses any other, because the launcher routes a job's MCP calls only at `/c/<name>/mcp`): `url` (or `command`/`args`), `bearer_token_env_var`, `guide` (shown to agents), `setup` (how to set it up, shown on the board's Settings, Connections), and `tools: { read: [...], write: [...], destructive: [...], named: [...] }` (`destructive`, optional: tools that delete; compile refuses a tool named like delete, trash, remove or purge under `read` or `write`. `named`, optional: `read` tools a grant must name, kept out of the `read` shorthand; a tool tagged `named` without `read`, or with `write` or `destructive`, is a compile error). `events`, optional: `{ resource, kinds, filter: [keys], reads: [read tools] }`, what its source module sends the kernel's event router; routines subscribe through `event`. `health_probes`, optional: `<name>: { tool, args }`, one of its `read` tools called with fixed arguments as the narrowest agent granted it; the host's health check asks by name (`POST /v1/health/probe`), and the answer is ok or the error, never the tool's output. `upstream`, optional: a vendor's remote MCP server with no code (see "Remote MCP connections" below). |
 | `apps` | Apps for `apps-mcp`: `name`, `owner`, `port`, `stateful`, `expose`, `caps`, `secrets`, `repo`, `path`. |
 | `services` | Its containers (spec §5.11, `kernel/schemas/services.json`; any other field fails compile): `run: { <svc>: { image (by digest) or build (a folder in the module), command, entrypoint, env, secrets, port, ui_port (127.0.0.1 only), tmp, user, read_only, data, state, egress, links, join, on_demand, cpus, memory, pids } }` and `data: true`. Each becomes `<module>-<svc>` (the old name stays a network alias) with all capabilities dropped, `no-new-privileges`, a read-only root, the module's own network `aidenhq-mod-<module>` (internal) and, with `egress`, its own egress network. `data` mounts folders of `data/modules/<module>/`; `state` the module's own vault dir (`secrets.state: true`); `env` reads `${secrets.<own>}` (its file path). `join` names a module it `requires`; `links` (root services and networks) come only from the closed lists in `scripts/modules.ts`. |
 | `secrets` | `provided` (secrets the module owns but doesn't generate) and `state: true` (its vault dir `modules/<module>/`, read-write). A secret is one module's; a root secret only through the legacy list. A provided entry `{ name, setup: { label, pattern, help?, required? } }` is asked for in the board's setup flow for the module (the gateway's `openrouter_key` on the kernel's first-run model step, `/setup/model`, when OpenRouter is chosen) and written to the vault once it matches `pattern` (anchored); `required` while the vault has none. |
@@ -29,7 +29,7 @@ ships no compose file: compile generates its services from `services:`. There is
 | `points` | Extension points it owns (spec §3.6): `{ <point>: { schema: schemas/<file>.json } }`. Compile writes every contribution to its points to `config/points/<module>.json`, which only its own services mount. First-party points: `warehouse.sources` (a source's schema and the views `source_new` serves), `board.signins` (a vendor sign-in on the board). |
 | `contributes` | `{ "<module>.<point>": [ ... ] }`: entries for another module's point, which needs `requires: [<module>]`. Each entry is validated against that module's schema, so a bad one is a compile error naming the contributor. An `id` is unique per point. |
 | `providers.models` | Model providers: `[{ id, label, adapter, signin?, default? }]`. Compile writes them to `config/providers.json`; the kernel loads each `adapter` (a file in the module exporting `createAdapter`, `kernel/src/gateway/providers.ts`) into its model gateway, and each `signin` (exporting `createSignin`: the provider's card and way in on `/setup/model`, `kernel/src/model-step.ts`). The instance's one active provider is the kernel's `data/kernel/provider.json` (`{provider, account, picks, privacy_ack, ready, paused}`; `ready` is set once, when the model step finishes); an install without it runs on the `default: true` provider with that adapter's suggested picks. Callers name a role (`role:default`, `role:checker`, `role:advisor`, `role:chat`) instead of a model id. |
-| `board_env` | Environment (and its `${secrets.x}`) added to the root board service, until the board is a module. The product's own. |
+| `board_env` | Environment (and its `${secrets.x}`) added to the root board service, until the board is a module. The product's own. No module key goes there: the board reaches modules through the kernel (`/v1/signin`, `/v1/board-api`). |
 | `privileged` | Entries of the closed list `speaks-as-owner`, `git-credential`, `reviewer`, `host-metrics` (`scripts/compiler/services.ts` `PRIVILEGED`); `host-metrics` allows `host_mounts` (read-only `/`, `/sys`, `/proc`). The product's own. |
 | `optional_secrets` | Secret files created empty when missing (an empty value means "not configured"). |
 | `generated_secrets` | Secret files compile creates randomly when missing. |
@@ -48,8 +48,12 @@ the owner must make elsewhere first (an OAuth client, an app, a token, a bot) or
 `mode: device` and `mode: qr` sign-ins have no redirect: Connect opens a dialog and the service waits for the token itself.
 `device` shows a code to type on the vendor's page (GitHub's model); `qr` shows a link as a QR code to scan in the vendor's
 app (it refreshes while pending) and may stop on one transient secret step (a password). `disconnect: true` adds a Disconnect
-action on the connection's dialog that revokes the sign-in at the vendor. The board holds only the service's
-`<id>_auth_token` and never stores or logs the secret. A service serves, behind that bearer:
+action on the connection's dialog that revokes the sign-in at the vendor. The board signs in through the kernel's
+`/v1/signin/<module>/*` with its own key: the kernel forwards only the sign-in paths (`/auth/status`, `check`, `scopes`, `start`,
+`finish`, `device`, `device/cancel`, `device/secret`, `phone`, `disconnect`) to the sign-in's `status_url` service with the
+module's `<id>_auth_token` (one of its `generated_secrets`, which compile requires), and a setup flow's `/pair` and
+`/setup/app` to its `pair_url` service with `<module>_pair_token`. The board holds none of those keys, has no network to the
+module's services, and never stores or logs the secret. A service serves, behind that bearer:
 
 | Route | Request | Response |
 |---|---|---|
@@ -60,6 +64,39 @@ action on the connection's dialog that revokes the sign-in at the vendor. The bo
 | `POST /auth/disconnect` (`disconnect: true`) | `{}` | `{ ok: true }` once the vendor session is revoked |
 
 Any string may use `${settings.<name>}`, replaced with the instance's value (or the default).
+
+### Remote MCP connections
+
+A connection to a vendor's hosted MCP server needs no code: it declares `upstream` instead of `url` and `auth`, and keeps its
+`tools` tags, `guide` and `setup` as any connection.
+
+```yaml
+connections:
+  lightdash:
+    upstream:
+      url: ${settings.lightdash_mcp_url}   # https://…, ${settings.<own setting>} or ${secrets.<own secret>} (a file read at start)
+      auth: oauth                          # or { header: x-api-key, secret: <own secret> }: a fixed key header, no sign-in
+      instructions: "…"                    # optional: the server's instructions to agents (default: its returns are untrusted data)
+      deny: [admin]                        # optional: tool-name parts never listed or called
+      lead: { search: "Start here …" }     # optional: a line put before a tool's description
+      timeout_s: 120                       # optional: one call's limit, 1 to 600 (default 60)
+```
+
+Compile (`scripts/compiler/upstream.ts`) runs it as its own service `<connection>-mcp` (port 8080) on the product's remote-mcp
+image (`services/remote-mcp`, the SDK's vendor proxy), so nothing is built from the module. The service gets its own keys
+(`<connection>_service_key` for the kernel, `<connection>_mcp_read_token` for the jobs' read endpoint, which serves only the
+`read` tags), outbound network and the module's vault dir (`secrets.state`) for its sign-in state; a jobcap on the
+connection gets the read endpoint filled in. An `oauth` upstream is signed in on the board: the module's `board.signins` entry
+names `connection: <connection>` in place of `status_url`, and the module generates `<module>_auth_token`. One upstream
+connection per module. A hand-written `url`, `auth`, jobcap `read_url` or a service of the same name is a compile error.
+
+The pass-through is tools only (`tools/list`, `tools/call`); prompts and resources aren't proxied. The scopes are the ones the
+owner picks at Connect, never fixed by the module. A saved OAuth token is bound to the whole address it was issued for
+(query included) and to any tenant header: a changed address reads as "Connect again" and the token is never sent elsewhere
+(a token saved before binding is kept while its resource matches and no tenant header applies; a cleared address, or one
+that isn't https, is "not set up"). A refresh never rewrites what the token is bound to or where it refreshes. Discovery
+accepts only https endpoints on public addresses, metadata that names its issuer and a protected resource on the server's
+own origin, and no request follows a redirect. A declared `timeout_s` is the kernel's limit on the call too.
 
 An agent's `connections` map names a connection and a grant: `read`, `write` (read plus write tools, never `destructive` ones) or an explicit
 tool list, the only way to grant a destructive or a `named` tool. A trailing `?` (`github?: read`) grants it only when that module is enabled. A handbook is the agent's

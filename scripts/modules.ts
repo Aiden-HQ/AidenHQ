@@ -19,6 +19,7 @@ import { OWNER_TOOLS } from "../services/board/src/mcp-tools.ts";
 import { generateCompose, ownEndpoint, ownSecrets, subnetFor } from "./compiler/services.ts";
 import { capabilityProblems, conflictProblems, danglingBindings } from "./compiler/bindings.ts";
 import { checkCapabilities } from "./compiler/capabilities.ts";
+import { expandUpstreams } from "./compiler/upstream.ts";
 import { current, MANIFEST_KEYS, moduleName } from "./compiler/authority.ts";
 import type { Fetch } from "./compiler/sources.ts";
 import { browseMarketplaces, checkout, forkBase, forksOf, hostFetch, marketplaceEntries, marketplacesOf, OFFICIAL, onFork, pinsOf, remoteModules, THIRD_PARTY, withLibrary } from "./compiler/sources.ts";
@@ -110,8 +111,8 @@ function eventRoutine(key: string, r: Obj, paperclip: Obj) {
 /**
  * What each module still reaches of the root stack until its kernel route lands (scripts/compiler/services.ts `Legacy`).
  * Closed: each list may only shrink (scripts/test/modules.test.ts pins them). `until` is the unit that removes the entry.
- * links: root services a module's services share a network with (board: sign-ins, internal API,
- * metrics, the lane; paperclip:
+ * links: root services a module's services share a network with (board: internal API, metrics, the lane; sign-ins go
+ * through the kernel's /v1/signin; paperclip:
  * owner chat, webhooks; one network per pair), or root networks (backplane: the kernel's listener for services without
  * egress, which can't route to it from an internal network; sources: the warehouse).
  */
@@ -124,21 +125,16 @@ export const LEGACY_LINKS: Record<string, { until: string; to: string[] }> = {
   monitoring: { until: "4c", to: ["board"] },
   tasks: { until: "3e", to: ["backplane"] },
   meetings: { until: "4c", to: ["backplane", "sources"] },
-  google: { until: "3g", to: ["board", "sources"] },
-  jira: { until: "3g", to: ["board", "sources"] },
-  // A new sign-in module reaches the board and the warehouse the same way until 3g removes the lists (owner-approved, 2026-11-17).
-  hubspot: { until: "3g", to: ["board", "sources"] },
-  glean: { until: "3g", to: ["board"] },
-  grafana: { until: "3g", to: ["board"] },
-  clickhouse: { until: "3g", to: ["board"] },
-  github: { until: "3g", to: ["board", "sources"] },
-  primer: { until: "3g", to: ["board"] },
-  // Slack's advanced part (what channel-slack was): the src_slack writer's warehouse network, beside the sign-in's board link.
-  slack: { until: "3g", to: ["board", "sources"] },
-  // Telegram's one service is the sign-in (board link) and the src_telegram writer (warehouse network), like slack and hubspot.
-  telegram: { until: "3g", to: ["board", "sources"] },
-  // WhatsApp is the same shape as Telegram: the sign-in (board link) and the src_whatsapp writer (warehouse network).
-  whatsapp: { until: "3g", to: ["board", "sources"] },
+  // Source writers reach the warehouse network until 3g removes the lists (owner-approved, 2026-11-17).
+  google: { until: "3g", to: ["sources"] },
+  jira: { until: "3g", to: ["sources"] },
+  hubspot: { until: "3g", to: ["sources"] },
+  github: { until: "3g", to: ["sources"] },
+  // Slack's advanced part (what channel-slack was): the src_slack writer's warehouse network.
+  slack: { until: "3g", to: ["sources"] },
+  // Telegram's and WhatsApp's one service is the sign-in and the src_telegram / src_whatsapp writer (warehouse network).
+  telegram: { until: "3g", to: ["sources"] },
+  whatsapp: { until: "3g", to: ["sources"] },
   security: { until: "4c", to: ["paperclip", "sources"] },
   // The server-manager service writes src_servers (one sanitized status row per machine) as a source writer, until 3g.
   "server-manager": { until: "3g", to: ["sources"] },
@@ -149,12 +145,9 @@ export const LEGACY_LINKS: Record<string, { until: string; to: string[] }> = {
 /** Root secrets (the root compose's) a module's services may mount, until the same units. Closed; may only shrink. */
 export const LEGACY_SECRETS: Record<string, string[]> = {
   tasks: ["board_internal_token"],
-  google: ["google_auth_token", "gateway_source_key"],
+  google: ["gateway_source_key"],
   jira: ["gateway_source_key"],
   warehouse: ["gateway_source_key"],
-  glean: ["glean_auth_token"],
-  grafana: ["grafana_auth_token"],
-  clickhouse: ["clickhouse_auth_token"],
 };
 /** Host variables (the host's .env, never instance.yaml: they decide whose words count and where links point). Closed. */
 export const LEGACY_HOST_ENV: Record<string, string[]> = {
@@ -507,6 +500,8 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
     out.set(name, { name, root: join(local, name), def, marketplace: "local", tier: "local" });
   }
   for (const m of out.values()) {
+    // A connection's `upstream` becomes its service, keys and endpoints before anything reads them (scripts/compiler/upstream.ts).
+    m.def = expandUpstreams(m.name, m.def);
     const unknown = Object.keys(m.def).filter((k) => !MANIFEST_KEYS.has(k) && k !== "compose");
     if (unknown.length) fail(`module ${m.name}: unknown module.yaml key${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}`);
     settingRules(m.name, m.def);
@@ -708,7 +703,7 @@ function put(target: Obj, key: string, value: Obj, kind: string) {
 /**
  * board.setup_flows (modules/board/schemas/setup_flows.json): one flow per module, naming only that module's own `setup:` secrets
  * and board.signins; a sign-in's own `secrets` (asked for on its Connect) get their fields the same way. A flow with `pair_url`
- * gets the module's generated `<module>_pair_token` (its secret's name in the flow, never its value): mounted on the board (`board_env`), and the module's service reads it as `${secrets.<module>_pair_token}`.
+ * gets the module's generated `<module>_pair_token`: the kernel's key to that service (signinOf), which reads it as `${secrets.<module>_pair_token}`.
  */
 export function setupFlows(defs: Obj, compiled: Obj, settings: Obj = {}) {
   // Each paste field's label, pattern and help, from the secret's `setup:` (the board shows and checks them; the kernel checks again).
@@ -762,11 +757,10 @@ export function setupFlows(defs: Obj, compiled: Obj, settings: Obj = {}) {
       if (new Set(f.choose.options.map((o: Obj) => o.value)).size !== f.choose.options.length) fail(`${where}: each choose option once`);
     }
     if (f.pair_url == null) continue;
+    // The kernel's key to the pairing service (/v1/signin/<module>/pair, signinOf); the service reads it as ${secrets.<module>_pair_token}.
     const token = `${f.module.replace(/-/g, "_")}_pair_token`;
     const def = defs[f.module];
     def.generated_secrets = [...new Set([...(def.generated_secrets ?? []), token])];
-    def.board_env = { ...def.board_env, [`${token.toUpperCase()}_FILE`]: `\${secrets.${token}}` };
-    f.pair_token = token;
   }
   // A flow's `app` is made by the module's service that pairs: the board reaches it there, with the pair token.
   for (const f of flows.filter((x: Obj) => x.app)) {
@@ -874,32 +868,6 @@ export function moduleReads(reads: Obj[], connections: Obj, kinds: Obj = {}) {
     const kind = Object.keys(kinds).find((k) => kinds[k].tools?.includes(`${r.connection}.${r.tool}`));
     if (kind) fail(`${where}: ${r.tool} is write kind ${kind}'s, which the board can't read`);
     c.views = { ...c.views, [`read:${r.id}`]: [r.tool] };
-  }
-}
-
-/**
- * The board calls a flow's pair_url, so it shares a network with that service: the same one a board link makes
- * (aidenhq-mod-<module>-board, internal), and `board` joins the service's aidenhq.links label (scripts/verify-security.sh).
- * The host must be one of the declaring module's own services (its compose name or alias).
- */
-export function linkPairServices(flows: Obj, compose: Obj, serviceModule: Obj, networkModule: Obj) {
-  for (const f of flows.flatMap((x: Obj) => (x.advanced ? [x, { module: x.module, ...x.advanced }] : [x]))) {
-    if (f.pair_url == null) continue;
-    const host = new URL(f.pair_url).hostname;
-    const key = Object.keys(serviceModule).find((k) => serviceModule[k].module === f.module && (k === host || serviceModule[k].alias === host))!;
-    if (!key) fail(`module ${f.module}: setup_flows pair_url ${f.pair_url} is not one of its services`);
-    const k = `mod-${f.module}-board`;
-    if (!compose.networks[k]) {
-      const name = `aidenhq-mod-${f.module}-board`;
-      if (Object.values(compose.networks).some((n: any) => n.name === name)) fail(`module ${f.module}: its network ${name} is already another module's`);
-      compose.networks[k] = { name, internal: true, ipam: { config: [{ subnet: subnetFor(name) }] } };
-      networkModule[k] = f.module;
-    }
-    const s = compose.services[key];
-    s.networks[k] ??= key === serviceModule[key].alias ? {} : { aliases: [serviceModule[key].alias] };
-    const links = String(s.labels["aidenhq.links"] ?? "").split(",").filter(Boolean);
-    if (!links.includes("board")) s.labels["aidenhq.links"] = [...links, "board"].join(",");
-    mergeService(compose.services, "board", { secrets: [], networks: [k] });
   }
 }
 
@@ -1172,6 +1140,13 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     }
     Object.assign(writes, writeKinds(name, def, root, instance.writes ?? {}, writes, [...all.keys()], endpoints));
     for (const x of def.contributes?.["board.signins"] ?? []) ownEndpoint(name, def, x.status_url, "board.signins status_url");
+    // A setup flow's own sign-in service (connect_url) and pairing service: the kernel forwards the board's calls only to its own.
+    for (const f of [def.contributes?.["board.setup_flows"] ?? []].flat()) {
+      if (f?.status_url != null) ownEndpoint(name, def, f.status_url, "board.setup_flows status_url");
+      if (f?.pair_url != null) ownEndpoint(name, def, f.pair_url, "board.setup_flows pair_url");
+    }
+    // The kernel signs the board's Connect in with the module's own <module>_auth_token, which its sign-in service checks.
+    if (signinOf(name, def)?.auth && !(def.generated_secrets ?? []).includes(`${name.replace(/-/g, "_")}_auth_token`)) fail(`module ${name}: its sign-in needs generated_secrets: [${name.replace(/-/g, "_")}_auth_token] (the kernel's key to its /auth/*)`);
     for (const [run, r] of Object.entries(checkJobs(name, def, root))) { if (checkJobTable[run]) fail(`two modules declare check job ${run}: ${checkJobTable[run].module} and ${name}`); checkJobTable[run] = r; }
     Object.assign(checks, checkEntries(name, def));
     // Every sign-in's service answers GET /auth/check (the board's Test button): built on the SDK's vendor proxy, which does, or
@@ -1249,7 +1224,7 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
     }
     // Its compose services, generated from `services:` (no module compose); settings substituted as compose text (no $).
     const raw = all.get(name)!.def;
-    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, local: true, rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, workDir, settings });
+    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, local: true, remoteMcp: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, workDir, settings });
     serviceShares.push(...gen.shares);
     for (const [k, s] of Object.entries(gen.services) as [string, Obj][]) {
       if (k in (base.services ?? {})) fail(`module ${name}: its service ${k} has a root service's name`);
@@ -1283,7 +1258,6 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
       if (serviceShares.some((sh) => sh.name === j)) fail(`module ${v.module}: ${k} joins ${j}, whose service is shared through the gate: shared services are reached only through the gate`);
     }
   }
-  linkPairServices(points.board?.setup_flows ?? [], compose, serviceModule, networkModule);
   // Networks get fixed subnets (Docker's default pools run out); two with one subnet fail here, never at compose up.
   const subnets: Obj = {};
   for (const [k, n] of Object.entries<Obj>(compose.networks)) {
@@ -1296,6 +1270,9 @@ export function compile(productDir: string, instanceDir: string, { revision, bun
   // Without `edge`, doors (docs/design/app-doors.md): `door` is the host's public IP, admin URL and board URL.
   // A shared module service is a shared app to the gate (its host, the module's name, its ui_port).
   for (const sh of serviceShares) if ([...instanceApps, ...apps.map((a) => a.name)].includes(sh.name)) fail(`module ${sh.name} shares a service, but an app is already named ${sh.name}`);
+  // The board reads its points (sign-ins, setup flows, pages) once at start: their hash in its environment recreates it on the
+  // apply that changes them (a module enabled or disabled), since it no longer gains a module's secret or network to notice.
+  mergeService(compose.services, "board", { environment: { BOARD_POINTS_REV: createHash("sha256").update(JSON.stringify(points.board ?? {})).digest("hex").slice(0, 16) }, secrets: [] });
   const edge = edgeConfig(settings, [...instanceAppDefs, ...serviceShares], apps, door);
   if (edge) {
     for (const [k, svc] of Object.entries(edge.compose.services)) mergeService(compose.services, k, svc);
@@ -1909,6 +1886,24 @@ export function subscriptions(name: string, def: Obj, defs: Obj, settings: Obj, 
   return Object.keys(out).length ? out : undefined;
 }
 
+/**
+ * A module's sign-in and setup pairing, which the kernel's /v1/signin/<module> forwards the board's Connect to
+ * (kernel/src/board-api.ts): its sign-in service (a board.signins entry's status_url, or a connect_url flow's) with
+ * `<module>_auth_token`, and its setup flow's pair_url service with `<module>_pair_token`. The board holds neither key.
+ */
+export function signinOf(name: string, def: Obj): { auth?: Obj; pair?: Obj } | undefined {
+  const c = def.contributes ?? {};
+  const flows = [c["board.setup_flows"] ?? []].flat();
+  const status = [...[c["board.signins"] ?? []].flat(), ...flows].map((x: Obj) => x?.status_url).find((u) => typeof u === "string");
+  const pair = flows.map((f: Obj) => f?.pair_url).find((u) => typeof u === "string");
+  const key = name.replace(/-/g, "_");
+  const out = {
+    ...(status ? { auth: { url: new URL(status).origin, auth_secret: `${key}_auth_token` } } : {}),
+    ...(pair ? { pair: { url: new URL(pair).origin, auth_secret: `${key}_pair_token` } } : {}),
+  };
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<string> = new Set()) {
   const out: Obj = {};
   const declared = new Set(KERNEL_FACT_TYPES);
@@ -1983,12 +1978,14 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, official: Set<s
       seen.set(j.name, { name, j });
     }
     const label = displayName(name, def);
+    const signin = signinOf(name, def);
     const e = {
       ...(label ? { label } : {}),
       ...(roles.length ? { roles } : {}), ...(facts ? { facts } : {}), ...(stages ? { stages } : {}), ...(journeys ? { journeys } : {}), ...(subscribes ? { subscribes } : {}), ...(privileged.length ? { privileged } : {}), ...(codehost != null ? { codehost } : {}),
       // A module that generates its own `<module>_token` is known to the kernel by it (whoami): its roles are the kernel.* ones it requests, none otherwise.
       ...((def.generated_secrets ?? []).includes(token) ? { token } : {}),
       ...(bd != null ? { board: { url: String(bd.url), auth_secret: String(bd.auth) } } : {}),
+      ...(signin ? { signin } : {}),
       ...(jt != null ? { jobtools: { url: String(jt.url), auth_secret: String(jt.auth), ops: [...jt.ops] } } : {}),
       ...(sm != null ? { summon: { connection: String(sm.connection), url: String(sm.url), auth_secret: String(sm.auth) } } : {}),
       ...(ch != null ? { channel: { ...(ch.stamp ? { stamp: String(ch.stamp) } : {}), ...(ch.stale === true ? { stale: true } : {}), ...(ch.transport ? { transport: String(ch.transport) } : {}), ...(ch.silent === true ? { silent: true } : {}) }, settings: Object.fromEntries(Object.keys(def.settings ?? {}).map((k) => [k, settings[k]])) } : {}),

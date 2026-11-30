@@ -10,6 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { COMPUTER_IMAGES } from "./computers.ts";
+import { composeKey } from "./compiler/services.ts";
 
 const LOCAL = /^aidenhq\/([a-z0-9][a-z0-9._-]*):local$/;
 interface Service { build?: unknown; image?: string }
@@ -30,9 +31,11 @@ export function buildable(kernelDir: string, modulesDir = join(kernelDir, "modul
     const f = join(modulesDir, mod, "module.yaml");
     if (!existsSync(f)) continue;
     for (const [svc, s] of Object.entries<Service | undefined>(read(f).services?.run ?? {})) {
-      if (typeof s?.build === "string") chains.push(one(svc.startsWith(`${mod}-`) ? svc : `${mod}-${svc}`, resolve(modulesDir, mod, s.build as string)));
+      if (typeof s?.build === "string") chains.push(one(composeKey(mod, svc), resolve(modulesDir, mod, s.build as string)));
     }
   }
+  // The remote MCP image every module's `upstream` connection runs (scripts/compiler/upstream.ts): the product's, never built from a module.
+  chains.push(one("remote-mcp", join(kernelDir, "services/remote-mcp")));
   const chain = (name: string): Build => ({ name: `computer-${name}`, context: join(kernelDir, "services/computer/images", name), ...(COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES] ? { base: `computer-${COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES]}` } : {}) });
   chains.push(Object.keys(COMPUTER_IMAGES).map(chain));
   return chains;

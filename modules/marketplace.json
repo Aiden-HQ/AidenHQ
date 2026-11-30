@@ -138,6 +138,10 @@
       "source": "./jira-sprint-pulse"
     },
     {
+      "name": "lightdash",
+      "source": "./lightdash"
+    },
+    {
       "name": "maintainer",
       "source": "./maintainer"
     },

@@ -85,7 +85,7 @@ services:
       tmp: 16m
       port: 8092
       egress: true
-      links: [board, sources] # the board's sign-in endpoints; the warehouse (shared sources)
+      links: [sources] # the warehouse (shared sources)
       state: /state
       env:
         HUBSPOT_MCP_URL: "${settings.hubspot_mcp_url}"
@@ -96,7 +96,7 @@ services:
         HUBSPOT_CLIENT_ID_FILE: ${secrets.hubspot_client_id}
         HUBSPOT_CLIENT_SECRET_FILE: ${secrets.hubspot_client_secret}
         MCP_TOKEN_FILE: ${secrets.hubspot_service_key}
-        # The board's sign-in endpoints: state, and starting or finishing a sign-in.
+        # The kernel's key to its sign-in endpoints (/auth/*: the board's Connect, through the kernel's /v1/signin).
         HUBSPOT_AUTH_TOKEN_FILE: ${secrets.hubspot_auth_token}
         # Shared sources (src_hubspot): its warehouse login.
         WAREHOUSE_PASSWORD_FILE: ${secrets.warehouse_src_hubspot_password}
@@ -119,10 +119,7 @@ writes:
       reads: "Nothing new: the call below ({{count}} {{object_type}}, fields: {{fields}})."
       cost: "No model cost."
       details: "{{content}}"
-# The board's Connect/Reconnect for HubSpot: its sign-in token, only while this module is on.
-board_env:
-  HUBSPOT_AUTH_TOKEN_FILE: ${secrets.hubspot_auth_token}
-# The kernel's bearer for hubspot-mcp, and the board's for its sign-in endpoints: compile creates them (random) when missing.
+# The kernel's bearer for hubspot-mcp, and the kernel's for its sign-in endpoints (the board's Connect): compile creates them (random) when missing.
 generated_secrets:
   - hubspot_service_key
   - hubspot_auth_token

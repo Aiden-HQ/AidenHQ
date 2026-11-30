@@ -255,7 +255,7 @@ services:
       - ${AIDENHQ_DATA_DIR:-./data}/paperclip/instances/default/companies:/paperclip-companies:ro
       - ${AIDENHQ_CONFIG_DIR:-./config}/grants:/grants:ro
       - ${AIDENHQ_CONFIG_DIR:-./config}/faces:/config/faces:ro # teammates' faces (GET /api/faces/<key>)
-      # The board's points (compile): the modules' sign-ins (board.signins).
+      # The board's points (compile): the modules' sign-ins (board.signins) and setup flows.
       - ${AIDENHQ_CONFIG_DIR:-./config}/points/board.json:/config/points/board.json:ro
       - ${AIDENHQ_DATA_DIR:-./data}/board:/data/board
       # The board's copy of the apply generations (ops/lib/generations.sh), read-only: fleet_generation_status. Its own
@@ -266,13 +266,9 @@ services:
     secrets:
       - board_internal_token
       - apps_internal_token
-      - google_auth_token # Google sign-in state and reconnect only; not the MCP token
-      - glean_auth_token # Glean sign-in state and sign-in only; not the MCP token
-      - grafana_auth_token # Grafana sign-in state and sign-in only; not the MCP token
-      - clickhouse_auth_token # ClickHouse sign-in state and sign-in only; not the MCP token
       - computer_progress_token # the launcher's /progress only: an agent computer's session log for the live view
       - computer_session_key # the launcher's /session/<lease>/… only: a session's terminal and web view, for the task's creator
-      - gateway_board_key # the board's key on the kernel: Paperclip (/v1/cp/read, /v1/cp/owner: it holds no Paperclip key), the model gateway's cost reports (/v1/costs) and caps, record lists, and its sign-in (/v1/auth)
+      - gateway_board_key # the board's key on the kernel: Paperclip (/v1/cp/read, /v1/cp/owner: it holds no Paperclip key), the model gateway's cost reports (/v1/costs) and caps, record lists, its sign-in (/v1/auth), and the modules' sign-ins and pairing (/v1/signin: it holds none of their keys)
     ports:
       # LAN listener; loopback-only unless .env sets BOARD_LAN_BIND=0.0.0.0 (e.g. with BOARD_LAN_PORT=80).
       - "${BOARD_LAN_BIND:-127.0.0.1}:${BOARD_LAN_PORT:-3121}:3121"
@@ -320,14 +316,6 @@ secrets:
     file: ${AIDENHQ_SECRETS_DIR:?set AIDENHQ_SECRETS_DIR in .env}/paperclip_auth_secret
   paperclip_agent_jwt_secret:
     file: ${AIDENHQ_SECRETS_DIR}/paperclip_agent_jwt_secret
-  google_auth_token:
-    file: ${AIDENHQ_SECRETS_DIR}/google_auth_token
-  glean_auth_token:
-    file: ${AIDENHQ_SECRETS_DIR}/glean_auth_token
-  grafana_auth_token:
-    file: ${AIDENHQ_SECRETS_DIR}/grafana_auth_token
-  clickhouse_auth_token:
-    file: ${AIDENHQ_SECRETS_DIR}/clickhouse_auth_token
   board_internal_token:
     file: ${AIDENHQ_SECRETS_DIR}/board_internal_token
   apps_service_key:

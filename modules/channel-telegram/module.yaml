@@ -9,7 +9,7 @@ requires: [ board, owner-channel ] # its setup flow on the board; owner-channel 
 roles:
   requests: [ kernel.flow-read ] # /status and /waiting read each task's one state (GET /v1/tasks/state)
 # Set up on the board (#/setup/channel-telegram, and onboarding's reach screen): paste the bot token, then tap a one-time link to
-# pair the chat. Only the board can mint a code (it sends channel_telegram_pair_token); the paired chat is this service's own
+# pair the chat. Only the board can mint a code (through the kernel, which sends channel_telegram_pair_token); the paired chat is this service's own
 # state (its data dir), so pairing needs no apply.
 contributes:
   board.setup_flows:
@@ -82,5 +82,5 @@ secrets:
 generated_secrets:
   - telegram_service_key
   - channel_telegram_token
-  - channel_telegram_pair_token # the board's pairing bearer (compile also adds it for the flow's pair_url)
+  - channel_telegram_pair_token # the kernel's pairing bearer for the board (compile also adds it for the flow's pair_url)
 data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)

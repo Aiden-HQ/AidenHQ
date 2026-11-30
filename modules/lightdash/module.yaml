@@ -1,0 +1,34 @@
+name: lightdash
+description: "Lightdash's semantic layer through its hosted MCP server, passed through as the owner: projects, explores, governed metrics, saved charts and dashboards, and SQL."
+requires:
+  - board # its sign-in banner
+# Its sign-in on the board (the board's point, modules/board/schemas/signins.json): Lightdash's own OAuth (dynamic client
+# registration); the scopes picked there (read, write, mcp:read, mcp:write) are what Lightdash enforces.
+contributes:
+  board.signins:
+    - { id: lightdash, label: Lightdash, connection: lightdash, connect_url: /lightdash/connect, callback: /lightdash/callback,
+        missing: "Agents can't read your Lightdash metrics until it is.", stopped: "Agents can't read your Lightdash metrics." }
+settings:
+  # Lightdash's MCP endpoint: Lightdash Cloud's by default. An organisation on its own Lightdash Cloud host sets its own.
+  lightdash_mcp_url:
+    title: Lightdash MCP address
+    default: https://app.lightdash.cloud/api/v1/mcp
+    type: url
+    host: "*.lightdash.cloud"
+setup: "Press Connect on the board (Settings, Connections) and allow access."
+connections:
+  lightdash:
+    setup: "Press Connect on the board (Settings, Connections) and allow access."
+    guide: "Lightdash, the organisation's semantic layer: `list_projects` and `get_context` orient you, `list_explores`, `grep_fields`, `get_metadata` and `search_field_values` find and explain fields, `find_content`, `list_content`, `read_content`, `resolve_url` and `list_verified_content` reach saved charts and dashboards, `run_metric_query` and `query` run governed queries (`get_query_result` collects one), `render_chart` draws one. Prefer governed metrics to re-deriving them in the warehouse."
+    # Lightdash's hosted MCP server, passed through whole as the owner (scripts/compiler/upstream.ts).
+    upstream:
+      url: ${settings.lightdash_mcp_url}
+      auth: oauth
+    # The tools the hosted server listed (probed 2026-11-29, issue #2201). The semantic-layer queries are reads: Lightdash
+    # composes their SQL from governed definitions. `run_sql` runs arbitrary SQL with the project's warehouse credentials,
+    # which nothing limits to SELECT: destructive, so only a grant naming it reaches it and every call is reviewed. A tool
+    # Lightdash adds later reaches nobody until it is tagged here.
+    tools:
+      read: [ list_projects, get_context, list_explores, grep_fields, get_metadata, search_field_values, find_content, list_content, read_content, resolve_url, list_verified_content, run_metric_query, query, get_query_result, render_chart ]
+      write: []
+      destructive: [ run_sql ]

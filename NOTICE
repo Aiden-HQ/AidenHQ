@@ -28,7 +28,7 @@ AidenHQ began as a fork of Pennyworth. Files derived from it, wholly or in part,
 - services/paperclip-tasks-mcp/
 - modules/meetings/connections/ops-mcp/, modules/google/connections/google-workspace-mcp/,
   modules/clickhouse/connections/clickhouse-mcp/, modules/grafana/connections/grafana-mcp/,
-  modules/glean/connections/glean-mcp/, modules/primer/connections/primer-mcp/,
+  services/remote-mcp/ (what was modules/glean/connections/glean-mcp/), modules/primer/connections/primer-mcp/,
   modules/slack/connections/slack-mcp/, modules/github/connections/github-mcp/, parts of
   modules/jira/connections/jira-mcp/, and kernel/sdk/src/vendor/ (the vendor connections' shared proxy)
 - scripts/ (paperclip-setup.ts, healthcheck.sh, bootstrap.sh, verify-security.sh, the
