@@ -168,17 +168,17 @@ export function createEvents(o: {
   ].filter(Boolean);
 
   /** The reader's row: created at the live tail (or the oldest retained event for `history`); a changed hash moves it to the tail. */
-  async function row(r: Reader): Promise<ReaderRow> {
+  async function row(r: Reader): Promise<{ row: ReaderRow; reset: boolean }> {
     const cur = await store.call<ReaderRow | undefined>("reader.get", { reader: r.id });
     const { tail, pruned } = await store.call<{ tail: number; pruned: number }>("tail");
-    if (!cur) return (await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: r.sel.history ? pruned : tail, at: now() } }));
+    if (!cur) return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: r.sel.history ? pruned : tail, at: now() } }), reset: false };
     // Retention passed the cursor (a reader paused or offline for days): the gap is recorded before it reads on.
-    if (cur.sel === r.hash && cur.acked < pruned) return store.call<ReaderRow>("reader.put", { reader: r.id, set: { acked: pruned, gap_at: now(), gap_why: "retention", at: now() } });
-    if (cur.sel === r.hash) return cur;
+    if (cur.sel === r.hash && cur.acked < pruned) return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { acked: pruned, gap_at: now(), gap_why: "retention", at: now() } }), reset: false };
+    if (cur.sel === r.hash) return { row: cur, reset: false };
     log("events: a reader's selector or grants changed; it starts at the tail", { reader: r.id });
     const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
     if (live && live.state === "open") await store.call("range.set", { id: live.id, set: { state: "done", why: "selector or grants changed", at: now() } });
-    return store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: Math.max(cur.acked, tail), gap_at: now(), gap_why: "selector or grants changed", at: now() } });
+    return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: Math.max(cur.acked, tail), gap_at: now(), gap_why: "selector or grants changed", at: now() } }), reset: true };
   }
   const pageArgs = (r: Reader, after: number, through: number | undefined, scan: number, events: number, bytes: number) =>
     ({ reader: r.id, after, ...(through !== undefined ? { through } : {}), grants: r.grants, ...(r.sel.kind ? { kinds: r.sel.kind } : {}), sel: r.sel, code: r.code, scan, events, bytes });
@@ -235,7 +235,7 @@ export function createEvents(o: {
 
   /** One live routine reader: dispatch its open range, or cut one when a match waits past its cursor. */
   async function wakeOne(r: Reader): Promise<void> {
-    const cur = await row(r);
+    const { row: cur } = await row(r);
     const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
     if (live) { if (live.state !== "fired") await dispatch(r, live); return; }
     const p = await read(r, cur.acked, undefined, { events: 1, bytes: PAGE_BYTES, scan: WINDOWS * PAGE_SCAN });
@@ -374,9 +374,11 @@ export function createEvents(o: {
       if (!active) throw new EventsError(503, "the event log is starting", INACTIVE_RETRY_S);
       const r = moduleReader(module, key);
       if (!r) throw new EventsError(403, `${module} doesn't subscribe to ${key.slice(0, 100)}'s events`);
-      const cur = await row(r);
+      const { row: cur, reset } = await row(r);
       const { tail, pruned } = await store.call<{ tail: number; pruned: number }>("tail");
       if (after === undefined) return { events: [], next: cur.acked, gap: false, more: cur.acked < tail, tail };
+      // A reset by a changed selector or grants starts at the tail: the module's stale `after` can't pull it back before the reset.
+      if (reset) return { events: [], next: cur.acked, gap: true, more: false, tail };
       const gap = after < pruned;
       await store.call("reader.put", { reader: r.id, set: { acked: after, at: now(), ...(gap ? { gap_at: now(), gap_why: "retention" } : {}) } });
       const p = await read(r, Math.max(after, pruned), undefined, { events: Math.min(Math.max(1, limit), PAGE_EVENTS), bytes: PAGE_BYTES, scan: WINDOWS * PAGE_SCAN });
@@ -408,7 +410,7 @@ export function createEvents(o: {
     async readers(): Promise<ReaderInfo[]> {
       const out: ReaderInfo[] = [];
       for (const r of declared()) {
-        const cur = await row(r);
+        const { row: cur } = await row(r);
         const seen = await store.call<number | undefined>("seen", { connections: r.grants.map((g) => g.connection) });
         const w = await store.call<{ n: number; oldest: number | null; scanned_to: number }>("waiting", pageArgs(r, cur.acked, undefined, WAITING_SCAN, 0, 0));
         // A routine's own state, as Paperclip has it now (unknown when it can't be read): a paused reader's events wait.
@@ -439,7 +441,7 @@ export function createEvents(o: {
       const r = key ? routineReader(key) : undefined;
       if (!r || r.routine!.agent !== job.agent) throw new EventsError(403, "this run isn't an event routine's");
       await stillAssigned(r, job.agent);
-      const cur = await row(r);
+      const { row: cur } = await row(r);
       if (!g) {
         const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
         if (live?.state === "fired" && live.task !== job.task) throw new EventsError(409, "another run of this routine holds its events");

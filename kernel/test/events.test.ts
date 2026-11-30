@@ -114,6 +114,24 @@ test("a sparse reader's watermark passes non-matches", async () => {
   } finally { await r.done(); }
 });
 
+test("a selector change resets the reader over a stale cursor: no retained events, a gap, and the reset cursor", async () => {
+  const r = await rig();
+  try {
+    await r.post("slack", ev("e1"), ev("e2"), ev("e3"));
+    const first = await r.events.log("watcher", "slack");
+    assert.deepEqual([first.events, first.next], [[], 0], "a new reader starts at the live tail");
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", contains: ["hello"] };
+    const reset = await r.events.log("watcher", "slack", first.next);
+    assert.deepEqual([reset.events, reset.gap, reset.next], [[], true, 3], "the reset wins over the stale cursor");
+    const cur = await r.store.call<{ acked: number }>("reader.get", { reader: "module:watcher:slack" });
+    assert.equal(cur.acked, reset.next, "the reset cursor is kept, not overwritten by the stale after");
+    // The next call sends the reset cursor, so it reads live events normally.
+    await r.post("slack", ev("e4"));
+    const live = await r.events.log("watcher", "slack", reset.next);
+    assert.deepEqual([live.events.map((e) => e.id), live.gap, live.next], [["e4"], false, 4]);
+  } finally { await r.done(); }
+});
+
 test("a reader whose grant or scope shrinks stops seeing those items on its next page", async () => {
   const r = await rig();
   try {
