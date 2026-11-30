@@ -47,15 +47,19 @@ export function productTarget(roles: readonly string[] | undefined, configured: 
  * marker, so it can't route a later report onto the wrong issue.
  */
 export function carriesFingerprint(text: unknown, fingerprint: string): boolean {
-  let fenced = false;
+  // A fence opens with a run of 3+ backticks and closes only with a run at least as long (CommonMark), which is why reportBody
+  // picks a run longer than any in the log: a log line that is just ``` stays inside the fence instead of closing it early.
+  let fence = 0;
   return String(text ?? "")
     .split("\n")
     .some((line) => {
-      if (/^\s*```/.test(line)) {
-        fenced = !fenced;
+      const run = line.trim().match(/^(`{3,})/)?.[1]!.length ?? 0;
+      if (run) {
+        if (!fence) fence = run;
+        else if (run >= fence) fence = 0;
         return false;
       }
-      if (fenced) return false;
+      if (fence) return false;
       const t = line.trim();
       return t === fingerprint || t === `Fingerprint: ${fingerprint}`;
     });

@@ -171,6 +171,11 @@ it("a comment's fingerprint matches whole, not as a prefix of a longer one", asy
   // The tool's own marker after a fenced block still counts.
   expect(carriesFingerprint(`report\n\n\`\`\`text\nboom\n\`\`\`\n\n${other}`, other)).toBe(true);
   expect(carriesFingerprint(`report\n\n\`\`\`text\nboom\n\`\`\`\n\nFingerprint: ${other}`, other)).toBe(true);
+  // The log itself may contain a line that is just ```: reportBody picks a longer fence, so it stays inside the block
+  // and the tool's marker after the closer still counts.
+  const longFence = "````";
+  const logWithTicks = `report\n\n**Evidence**\n\n${longFence}text\n${other}\na log line\n\`\`\`\n${longFence}\n\n${other}`;
+  expect(carriesFingerprint(logWithTicks, other)).toBe(true);
 
   const { p, opened } = repo([{ number: 600, state: "open", comments: [{ id: 1, body: `longer report\n\nproduct-bug:telegram-typing-indicator` }] }]);
   const shorter = { fingerprint: "product-bug:telegram-typing", title: "typing", body: "typing shows early" };
