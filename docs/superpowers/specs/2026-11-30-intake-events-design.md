@@ -30,6 +30,8 @@ judgment.
 5. **Mostly mechanical.** Intake's routine decisions run in code; agent runs are for judgment only.
 6. **Simplest long-term design, flexible for future users and modules**, Codex consulted each round.
 7. **Learned rules apply after AI review**, never an owner tap (see Rules).
+8. **Live waking only for responsive agents.** Most agents wake on their own schedule and read everything since their last
+   run; only agents that must answer fast (Aria) are woken as items arrive.
 
 ## Goals
 
@@ -99,7 +101,14 @@ writes by subscribers, runs two delivery paths, and drops under bursts.
 - **Acknowledged cursors.** A page has a scanned watermark and an acknowledged cursor. A routine run gets a fixed sequence range
   and a stable run id; a retry of that run gets the same range; the cursor advances only when the run ends successfully or has
   durably handed the items off (filed tasks). After 3 failed tries the range is skipped, recorded and reported (a poison item
-  never blocks a reader). At most one run per routine is in flight; items arriving meanwhile join the next range.
+  never blocks a reader). At most one run per routine is in flight; items arriving meanwhile join the next range. A range
+  larger than one run can take is worked in pages by that run (it reads on until its range is done).
+- **When a routine wakes (owner, 2026-11-30).** Reading and waking are separate. A routine with an `event:` selector and a
+  schedule wakes **on its schedule** and reads everything its selector matched since its cursor, in pages; nothing wakes it in
+  between. Only a routine that declares `wake: live` (responsive agents such as Aria) is woken when matching items arrive, at
+  most one run in flight, with a short window so a burst lands in one run. A routine with a selector and no schedule is live.
+  A schedule longer than the log's retention is refused at compile (its reader would gap). Code services always read live.
+  Most subscribers are scheduled, which keeps runs flat however busy the sources are.
 - **Where a new reader starts.** At the live tail by default (quiet start). A reader may ask for retained history (up to 3
   days). A reader whose cursor falls past retention, or whose selector or grants change, shows as a gap in
   `GET /v1/events/readers` and fleet status; recovery beyond 3 days is the source's reconciliation (below), not a longer log.
@@ -169,7 +178,8 @@ Existing Intake task markers keep their format, so open tasks carry over.
 
 ### 4. Aria (aria module)
 
-- A routine reading `calendar_reply` on `google_workspace` (resource: the owner's accounts), plus the module rule above.
+- A `wake: live` routine reading `calendar_reply` on `google_workspace` (resource: the owner's accounts), plus the module rule
+  above.
 - Her scheduling skill handles a `COUNTER` before the decline rules: find the occurrence by `iCalUID` plus `RECURRENCE-ID`
   across the owner's calendars; if it is not there or the owner does not organise it, note it on her task and stop; else accept
   the proposed time if it fits her booking rules or offer the next good time (a reviewed write against the event's current
