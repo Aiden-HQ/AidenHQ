@@ -686,9 +686,10 @@ export class Maintainer {
    *
    * The state change itself reads the issue first and is skipped when it is already in the requested state: a PR the code host
    * closed, or an issue it reopened. A close on an already-closed issue also carries a reason, so it is skipped only when GitHub
-   * already records the requested one (a different one is PATCHed); a PR's reason cannot be changed, so a closed PR is settled
-   * whatever was asked. The note is then the whole write, and the answer reports its id and URL. A failed read, including a 200
-   * without a state, throws.
+   * already records the requested one; a different one is set by reopening the issue and closing it again, because GitHub ignores
+   * `state_reason` on a PATCH that leaves the state alone. The close's returned reason is then verified against the requested one.
+   * A PR's reason cannot be changed, so a closed PR is settled whatever was asked. The note is then the whole write, and the
+   * answer reports its id and URL. A failed read, including a 200 without a state, throws.
    */
   async state(repo: string | undefined, number: number, state: "open" | "closed", reason?: "completed" | "not_planned", note?: string, agent = "AidenHQ") {
     const r = this.target(repo);
@@ -818,12 +819,12 @@ export class Maintainer {
   /** The state change that follows the note, or the only write when there is none. */
   private async applyState(r: MaintainedRepo, number: number, state: "open" | "closed", reason?: "completed" | "not_planned", noteObj?: NoteRecord) {
     const url = noteObj?.url;
-    const body = state === "closed" ? { state, state_reason: reason ?? "completed" } : { state };
-    /** What a caller must hear when the note is on the issue and a known refusal stopped the state change. */
-    const reset = `the note was posted${url ? ` (${url})` : ""}; the state change to ${state} did not complete — call this again with the same state and no note`;
-    /** A lost answer: GitHub may have applied the close. Telling the caller to send the PATCH again could close an issue a
+    const wanted = reason ?? "completed";
+    /** What a caller must hear when the note is on the issue and a known refusal stopped a state change. */
+    const reset = (to: string) => `the note was posted${url ? ` (${url})` : ""}; the state change to ${to} did not complete — call this again with the same state and no note`;
+    /** A lost answer: GitHub may have applied the change. Telling the caller to send the PATCH again could close an issue a
      * maintainer reopened in between, so say the outcome is unknown and let it decide from the issue's state. */
-    const unknown = `whether the state change to ${state} landed is unknown (the answer was lost)${url ? `; the note was posted (${url})` : ""} — read the issue's state before retrying`;
+    const unknown = (to: string) => `whether the state change to ${to} landed is unknown (the answer was lost)${url ? `; the note was posted (${url})` : ""} — read the issue's state before retrying`;
     let cur: Awaited<ReturnType<Maintainer["issue"]>>;
     try {
       cur = await this.issue(r, number);
@@ -833,17 +834,17 @@ export class Maintainer {
       if (e instanceof GitHubNeed) {
         const when = e.need.cause === "rate_limited" ? ` after ${e.need.until}` : "";
         if (e.need.cause === "rate_limited" && e.need.until) this.extendRetention(noteObj, Date.parse(e.need.until));
-        throw new GitHubNeed(e.need, `${e.message}. ${url ? reset : `the state change to ${state} did not complete`}${when}`);
+        throw new GitHubNeed(e.need, `${e.message}. ${url ? reset(state) : `the state change to ${state} did not complete`}${when}`);
       }
-      if (url) throw new Error(`${(e as Error).message}. ${reset}`.trim());
+      if (url) throw new Error(`${(e as Error).message}. ${reset(state)}`.trim());
       throw e;
     }
     // Already where the caller asked it to be: a PR the code host closed, or an issue it reopened. The note is this call's whole
     // write; a PATCH would only be refused (GitHub rejects a state_reason on a closed PR with a 403) or undo an intervening
     // change. Report the state as GitHub has it, unchanged. A close's `reason` is part of what is asked for, but only on an issue:
-    // GitHub accepts a reason change on an already-closed issue, so a different one still goes through the PATCH below. A PR's
-    // reason cannot be changed (that PATCH is the 403), so a closed PR is settled whatever reason was asked for.
-    const settled = cur.pull_request !== undefined || state === "open" || cur.state_reason === (reason ?? "completed");
+    // a different one on an already-closed issue is set by reopening and closing again below. A PR's reason cannot be changed
+    // (that PATCH is the 403), so a closed PR is settled whatever reason was asked for.
+    const settled = cur.pull_request !== undefined || state === "open" || cur.state_reason === wanted;
     if (cur.state === state && settled)
       return {
         repo: r.repo,
@@ -852,26 +853,42 @@ export class Maintainer {
         state_reason: cur.state_reason ?? null,
         ...(noteObj ? { note: { id: noteObj.id, url: noteObj.url }, objects: noteObj.objects } : {}),
       };
-    let res: Awaited<ReturnType<GitHubAccess["rest"]>>;
-    try {
-      res = await this.gh.rest("PATCH", `/repos/${r.owner}/${r.name}/issues/${number}`, body, { actor: await this.gh.actorFor({ repo: r.repo }, "issue") });
-    } catch (e) {
-      // The need stays typed (its cause and fields, and the kernel's needs_owner routing), with the note's outcome added to its
-      // text. A retry is safe whatever reaches the agent: the record above keeps the note from being posted again.
-      if (e instanceof GitHubNeed) {
-        const when = e.need.cause === "rate_limited" ? ` after ${e.need.until}` : "";
-        if (e.need.cause === "rate_limited" && e.need.until) this.extendRetention(noteObj, Date.parse(e.need.until));
-        throw new GitHubNeed(e.need, `${e.message}. ${url ? reset : `the state change to ${state} did not complete`}${when}`);
+    /** One state PATCH, with a known refusal, a lost answer and a gateway's 5xx reported the same way at every step. */
+    const patch = async (next: { state: "open" | "closed"; state_reason?: "completed" | "not_planned" }, to: "open" | "closed") => {
+      let res: Awaited<ReturnType<GitHubAccess["rest"]>>;
+      try {
+        res = await this.gh.rest("PATCH", `/repos/${r.owner}/${r.name}/issues/${number}`, next, { actor: await this.gh.actorFor({ repo: r.repo }, "issue") });
+      } catch (e) {
+        // The need stays typed (its cause and fields, and the kernel's needs_owner routing), with the note's outcome added to its
+        // text. A retry is safe whatever reaches the agent: the record above keeps the note from being posted again.
+        if (e instanceof GitHubNeed) {
+          const when = e.need.cause === "rate_limited" ? ` after ${e.need.until}` : "";
+          if (e.need.cause === "rate_limited" && e.need.until) this.extendRetention(noteObj, Date.parse(e.need.until));
+          throw new GitHubNeed(e.need, `${e.message}. ${url ? reset(to) : `the state change to ${to} did not complete`}${when}`);
+        }
+        if (lostAnswer(e)) throw new Error(`GitHub didn't answer the state change to ${to}: ${unknown(to)}`);
+        if (url) throw new Error(`${(e as Error).message}. ${reset(to)}`.trim());
+        throw e;
       }
-      if (lostAnswer(e)) throw new Error(`GitHub didn't answer the state change to ${state}: ${unknown}`);
-      if (url) throw new Error(`${(e as Error).message}. ${reset}`.trim());
-      throw e;
+      // A gateway's 5xx may still have applied the change (GitHub answered through a proxy that then failed): the outcome is
+      // unknown, and telling the caller to PATCH again could undo a reopen in between.
+      if (res.status >= 500) throw new Error(`GitHub answered the state change to ${to} with ${res.status}: ${unknown(to)}`);
+      // A refusal that isn't a typed need (a 422 and the like) leaves the note posted just the same: say so, or a retry doubles it.
+      if (res.status !== 200) throw new Error(`GitHub refused the state change (${res.status} ${res.body?.message ?? ""})${url ? `. ${reset(to)}` : ""}`.trim());
+      return res;
+    };
+    // GitHub ignores `state_reason` on a PATCH that leaves the state alone, so a reason change on an already-closed issue is a
+    // reopen (no note there) then a close carrying the requested reason. The close is verified: GitHub answering the old reason
+    // again means it did not record the change, and reporting that as the result would be the same silent lie.
+    if (cur.state === "closed" && state === "closed" && cur.pull_request === undefined) {
+      await patch({ state: "open" }, "open");
+      const res = await patch({ state: "closed", state_reason: wanted }, "closed");
+      if (res.body.state_reason !== wanted)
+        throw new Error(`GitHub answered the close of ${r.repo}#${number} as ${JSON.stringify(res.body.state_reason ?? null)}, not the requested ${JSON.stringify(wanted)}, after reopening it${url ? `. ${reset(state)}` : ""}`);
+      // The comment is this call's own GitHub object whether it posted it or reused it: the kernel records it for provenance.
+      return { repo: r.repo, number, state: res.body.state, state_reason: res.body.state_reason, ...(noteObj ? { objects: noteObj.objects } : {}) };
     }
-    // A gateway's 5xx may still have applied the change (GitHub answered through a proxy that then failed): the outcome is
-    // unknown, and telling the caller to PATCH again could undo a reopen in between.
-    if (res.status >= 500) throw new Error(`GitHub answered the state change to ${state} with ${res.status}: ${unknown}`);
-    // A refusal that isn't a typed need (a 422 and the like) leaves the note posted just the same: say so, or a retry doubles it.
-    if (res.status !== 200) throw new Error(`GitHub refused the state change (${res.status} ${res.body?.message ?? ""})${url ? `. ${reset}` : ""}`.trim());
+    const res = await patch(state === "closed" ? { state, state_reason: wanted } : { state }, state);
     // The comment is this call's own GitHub object whether it posted it or reused it: the kernel records it for provenance.
     return { repo: r.repo, number, state: res.body.state, state_reason: res.body.state_reason ?? null, ...(noteObj ? { objects: noteObj.objects } : {}) };
   }
