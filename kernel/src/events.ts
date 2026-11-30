@@ -34,7 +34,7 @@ export type RoutineReader = { key: string; agent: string; selector: Selector; li
 export type GrantsTable = { agents?: Record<string, AgentGrant>; routine_events?: Record<string, RoutineReader>; events_contract?: number };
 export type EventsConnection = Connection & { events?: { reads?: string[] } };
 export type IngestAnswer = { results: ({ id: string; seq: number; held?: true } | { id: string; duplicate: true } | { index: number; refused: string })[] };
-export type ReaderInfo = { reader: string; module?: string; routine?: string; connection: string; after: number; read_at: string; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number };
+export type ReaderInfo = { reader: string; module?: string; routine?: string; connection: string; seen_at?: string; after: number; read_at: string; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number };
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 
 export const TEXT_MAX = 2000, LABELS_MAX = 10, DATA_KEYS = 20, DATA_BYTES = 2048, LOG_KEEP_MS = 3 * 24 * 3600_000;
@@ -351,9 +351,10 @@ export function createEvents(o: {
       const out: ReaderInfo[] = [];
       for (const r of declared()) {
         const cur = await row(r);
+        const seen = await store.call<number | undefined>("seen", { connection: r.sel.connection });
         const w = await store.call<{ n: number; oldest: number | null; scanned_to: number }>("waiting", pageArgs(r, cur.acked, undefined, WAITING_SCAN, 0, 0));
         out.push({
-          reader: r.id, ...(r.module ? { module: r.module } : {}), ...(r.routine ? { routine: r.routine.key } : {}), connection: r.sel.connection,
+          reader: r.id, ...(r.module ? { module: r.module } : {}), ...(r.routine ? { routine: r.routine.key } : {}), connection: r.sel.connection, ...(seen ? { seen_at: iso(seen) } : {}),
           after: cur.acked, read_at: iso(cur.at), waiting: w.n, waiting_scanned_to: w.scanned_to, oldest: w.oldest ? iso(w.oldest) : null,
           ...(cur.gap_at ? { gap: { at: iso(cur.gap_at), why: cur.gap_why ?? "" } } : {}), skipped: cur.skipped,
         });

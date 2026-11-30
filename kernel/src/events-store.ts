@@ -129,6 +129,8 @@ const READER_FIELDS = ["sel", "acked", "at", "gap_at", "gap_why"], RANGE_FIELDS 
 const ops: Record<string, (a: any) => unknown> = {
   append: (a: { rows: AppendRow[] }) => append(a.rows),
   tail: () => ({ tail: tail(), pruned: pruned() }),
+  /** When the connection last delivered an event the log still holds (undefined: none, e.g. a source never linked). */
+  seen: (a: { connection: string }) => (db.prepare("SELECT at FROM events WHERE connection = ? ORDER BY seq DESC LIMIT 1").get(a.connection) as { at: number } | undefined)?.at,
   page,
   waiting,
   prune: () => prune(),
