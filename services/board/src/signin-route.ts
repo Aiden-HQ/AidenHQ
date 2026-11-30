@@ -58,6 +58,8 @@ export function resolveRoute(i: RouteInput): Route {
     if (!onBoard) return { via: "none", why: `the vendor sends you back only to ${i.board.origin}` };
     return callback("the vendor takes https redirects only");
   }
+  // A hand-made client that lists only the board's callback can't take a loopback attempt (tunnel or paste): send the owner to the board.
+  if (i.redirect === "preregistered" && i.board && i.remembered === i.board.origin && (i.paste || !onBoard)) return { via: "none", why: `its client lists only ${i.board.origin}` };
   if (i.paste) return loopback("you chose the paste way");
   // From the tunnel (or a LAN address): the board's https name may not be reachable from this browser.
   if (!onBoard) return loopbackHost(host) ? loopback("opened on the loopback address: the sign-in lands on the board itself") : loopback("the board has no https address here");

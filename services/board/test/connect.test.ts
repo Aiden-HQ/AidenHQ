@@ -110,6 +110,25 @@ it("asks for a per-install value in the Connect dialog first, never a setup page
   expect(JSON.parse((await get("/api/sign-ins/site")).body)).toMatchObject({ configured: false, fields: [{ secret: "site_url", label: "Site address" }], scopes: null });
 });
 
+it("a first connect with no recommended set (every scope counts) asks for the read-only ones", async () => {
+  const lightdash = new McpAuth("Lightdash", "http://ld", "t", undefined, (async (u: string | URL, init?: RequestInit) => {
+    const path = new URL(String(u)).pathname;
+    seen.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (path === "/auth/status") return Response.json({ state: "missing", configured: true, since: "2026-11-30T00:00:00Z" });
+    if (path === "/auth/scopes") return Response.json({ supported: ["read", "write", "mcp:read", "mcp:write"], recommended: ["read", "write", "mcp:read", "mcp:write"] });
+    if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=l" });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  const ld = createApp({ records, paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [signIn("ld", lightdash)], session: () => ({ accountId: "owner", role: "admin" as const }), allowedHosts: ["localhost:3121"], mode: "lan" });
+  await new Promise<void>((r) => ld.listen(0, "127.0.0.1", r));
+  try {
+    await new Promise<void>((resolve, reject) => request(`http://127.0.0.1:${(ld.address() as AddressInfo).port}/ld/connect`, { headers: { host: "localhost:3121" } }, (res) => (res.resume(), resolve())).on("error", reject).end());
+    expect(seen.at(-1)?.body).toEqual({ redirect_uri: "http://localhost:3121/ld/callback", scopes: ["read", "mcp:read"] });
+  } finally {
+    void ld.close();
+  }
+});
+
 it("a first connect starts the sign-in with the recommended scopes: no picker; a connected one opens the picker (Change access)", async () => {
   const first = await get("/acme/connect");
   expect(first).toMatchObject({ status: 302, location: "https://auth.example.com/authorize?state=s" });

@@ -69,7 +69,7 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
           {flow === null && <button className="btn" onClick={onDone}>Back</button>}
         </Page>
       ) : (
-        <FlowBody flow={flow} change={change} board={board} reload={load} onDone={onDone} onSignIn={onSignIn} />
+        <FlowBody flow={flow} change={change} board={board} reload={load} onDone={onDone} onSignIn={onSignIn} path={path} />
       )}
     </div>
   );
@@ -106,6 +106,9 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
   // primary Connect (that app applied, the sign-in started) and keeps the other ways behind "Other ways to connect".
   const [orgMatch, setOrgMatch] = useState<{ id: string; name: string } | null>(null);
   const [more, setMore] = useState(false);
+  // The Connect that applied the organisation's app: its sign-in dialog (with the paste step) belongs to that button, which
+  // stays mounted through the reload that follows the save.
+  const [launched, setLaunched] = useState(false);
   const allWays = flow.ways;
   useEffect(() => {
     void Promise.all([api.organisations().catch(() => null), allWays ? api.session().catch(() => null) : null]).then(([o, s]) => {
@@ -141,7 +144,7 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
   const ways = allWays?.filter((w) => !w.organisation || orgListed);
   const way = ways?.find((w) => w.id === wayId);
   // One primary Connect when the organisation's app matches the email: nothing to choose, nothing to paste.
-  const quick = Boolean(ways && orgMatch && flow.connect_url === "/google/connect" && !flow.signin && !flow.signedIn && !more && !requestedStep() && !fields.every((f) => flow.present[f.secret]));
+  const quick = Boolean(ways && orgMatch && flow.connect_url === "/google/connect" && !flow.signin && !flow.signedIn && !more && !requestedStep() && (launched || !fields.every((f) => flow.present[f.secret])));
   const viaOrg = org !== null && !ownApp && fields.length > 0 && secretsDone;
   const fill = (text: string) =>
     text
@@ -180,7 +183,17 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
           <Step n={1} title={`Connect ${flow.title}`} state="open">
             <p className="setup-hint">Uses {orgMatch!.name}'s app (it matches your email). Google opens in a new tab; allow access there.</p>
             <div className="setup-actions">
-              <GoogleButton word={`Connect ${flow.title}`} variant="primary" before={async () => { await api.organisationApply(orgMatch!.id, flow.module); await reload(); }} />
+              <GoogleButton word={`Connect ${flow.title}`} variant="primary" before={async () => {
+                setError("");
+                const r = await api.organisationApply(orgMatch!.id, flow.module).catch((e: unknown) => (fail(e), null));
+                const failed = r?.results.find((x) => !x.ok);
+                if (!r || !r.ok || failed) {
+                  if (r) setError(failed?.error ?? "Couldn't use the organisation's app.");
+                  throw new Error("organisation app not applied");
+                }
+                setLaunched(true);
+                await reload();
+              }} />
             </div>
             {flow.before_connect && (
               <details className="paths-more">

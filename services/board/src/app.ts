@@ -77,6 +77,8 @@ import { AsideSchema, askGateway, asideMessages, lineageTotal, modelOf, stillSet
 
 /** One module sign-in (board.signins), with its proxy client. */
 /** The board's record of a chat's opening message (store meta key prefix + the chat's id). */
+/** Scope words that change things: a first connect that has no recommended set asks for the others only. */
+const WRITES = new Set(["write", "create", "update", "delete", "manage", "admin", "edit"]);
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 export interface SignIn { id: string; label: string; connect: string; callback: string; mode?: "redirect" | "device" | "qr"; disconnect?: boolean; phone?: boolean; redirect: Redirect; namedHost?: boolean; missing: string; stopped: string; fields: SetupField[]; auth: McpAuth }
 
@@ -3435,7 +3437,14 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           return;
         }
         back = kept; // a start that fails retries on the same target
-        const { url: signIn } = await auth.start(`${origin}${callback}`, picked ? url.searchParams.getAll("scope") : undefined, which);
+        // A first connect takes the recommended scopes; where the vendor names none (all offered count), the read-only ones.
+        let scopes = picked ? url.searchParams.getAll("scope") : undefined;
+        if (!picked && (await auth.status())?.state === "missing") {
+          const offer = await auth.scopes(which);
+          const reads = offer?.supported.filter((x) => !x.split(/[:._-]/).some((t) => WRITES.has(t)));
+          if (offer && offer.recommended.length === offer.supported.length && reads?.length && reads.length < offer.supported.length) scopes = reads;
+        }
+        const { url: signIn } = await auth.start(`${origin}${callback}`, scopes, which);
         const state = kept && URL.canParse(signIn) ? new URL(signIn).searchParams.get("state") : null;
         if (state) {
           for (const [k, t] of targets) if (t.expires < Date.now()) targets.delete(k);

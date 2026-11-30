@@ -32,6 +32,11 @@ it("uses a hand-made client's callback only for a new sign-in or once its list i
   expect(via("preregistered", "tailscale", { remembered: "https://old.example.com" })).toBe("loopback"); // the board moved
 });
 
+it("sends a hand-made client that lists only the board's callback back to the board, never to loopback", () => {
+  expect(via("preregistered", "tailscale", { signedBefore: true, remembered: boards.tailscale, host: "localhost:3121" })).toBe("none");
+  expect(via("preregistered", "tailscale", { signedBefore: true, remembered: boards.tailscale, paste: true })).toBe("none");
+});
+
 it("treats a vendor that refuses an IP address per vendor, by exposure", () => {
   expect(via("preregistered", "public", { namedHost: true })).toBe("loopback");
   expect(via("preregistered", "cloudflare", { namedHost: true })).toBe("callback");
