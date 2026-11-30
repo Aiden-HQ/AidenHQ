@@ -586,6 +586,7 @@ test("usage tap: an echoed finish_reason is no finish, and completed usage outli
   ));
   counted.done();
   // "abc", one "explain", both in one delta (once), a summary, a refusal, and both legacy reasoning fields in one delta (8, not 6)
+  assert.equal(counted.streamed(), 3 + 7 + 7 + 5 + 8 + 8);
 });
 
 test("usage tap: a JSON answer without an id (an embedding) still counts its usage, under the call's own key", () => {
