@@ -230,7 +230,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
           connection: "telegram_account", resource: String(m.chat_id), id: `${m.chat_id}:${m.id}`, kind: "message", author: senderId(m.sender_id),
           text: shown.slice(0, 2000), ...(shown.length > 2000 ? { truncated: true } : {}), bot: sender !== undefined && bots.get(sender) === true,
           from_owner: ownerAuthored(m, owner), labels: verdict.labels,
-          data: { chat_type: c.kind, mentions_me: verdict.mentions_me, replies_to_me: verdict.replies_to_me, outgoing: m.is_outgoing, ...(thread ? { thread } : {}), ...(mode === "backfill" ? { backfill: true } : {}) },
+          data: { chat_type: c.kind, ...(c.title ? { resource_name: c.title.slice(0, 120) } : {}), mentions_me: verdict.mentions_me, replies_to_me: verdict.replies_to_me, outgoing: m.is_outgoing, ...(thread ? { thread } : {}), ...(mode === "backfill" ? { backfill: true } : {}) },
         };
         push("kernel", e);
       }

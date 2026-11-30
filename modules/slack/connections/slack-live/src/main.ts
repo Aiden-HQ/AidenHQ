@@ -448,6 +448,17 @@ const binding = cfg.botToken ? {
 // An addressed message is one event: its `message` and `app_mention` envelopes, and a gap replay, share the id and the seen mark.
 const agentPosted = postedByAgent(slackMcp, relayKey);
 const nameOf = namer();
+/** A channel's name as `#name`, read once through the owner's sign-in (conversations.info); a failed lookup names nothing. */
+const channelNames = new Map<string, string>();
+const channelName = async (channel: string): Promise<string | undefined> => {
+  if (!relayKey) return undefined;
+  if (!channelNames.has(channel)) {
+    const name = await relayApi(slackMcp, relayKey)("conversations.info", { channel }).then((r) => (r.channel as { name?: string } | undefined)?.name, () => undefined);
+    if (!name) return undefined;
+    channelNames.set(channel, `#${name.slice(0, 80)}`);
+  }
+  return channelNames.get(channel);
+};
 const slackApi = (method: string, body: unknown) => fetch(`https://slack.com/api/${method}`, { method: "POST", headers: { authorization: `Bearer ${cfg.botToken}`, "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(body) });
 const seen = once(store);
 const forward = (event: SourceEvent): Promise<void> => (event.to_agent ? seen(event.id, () => deliver(event)) : deliver(event));
@@ -458,7 +469,10 @@ const deliver = async (event: SourceEvent) => {
     await slackApi("reactions.add", { channel: event.resource, timestamp: event.id.slice(event.id.lastIndexOf(":") + 1), name: "hourglass_flowing_sand" }).catch(() => undefined);
     return;
   }
-  const named = event.to_agent ? { ...event, ...(await nameOf(botFor(event.entry ?? ""), event.author).then((n) => (n ? { author_name: n } : {}))) } : event;
+  // Names, never ids, for readers (Intake's rules and page): the sender's and, in a channel, the channel's (each looked up once).
+  const author = await nameOf(botFor(event.entry ?? BOT_ENTRY), event.author);
+  const channel = /^[CG]/.test(event.resource) ? await channelName(event.resource) : undefined;
+  const named = { ...event, ...(author ? { author_name: author } : {}), ...(channel ? { data: { ...event.data, resource_name: channel } } : {}) };
   retry.keep(await attest(named, agentPosted));
   outbox?.kick();
 };

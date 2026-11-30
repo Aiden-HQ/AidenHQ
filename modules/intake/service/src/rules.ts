@@ -57,10 +57,12 @@ export function conv(ev: Ev): string {
 }
 
 /** The narrow keys a decision on this item counts toward: its sender, and its channel where the source's resources are channels. */
-export function keysOf(ev: Ev): { key: string; match: Match }[] {
-  const out: { key: string; match: Match }[] = [];
-  if (ev.author) out.push({ key: `${ev.connection}|author|${ev.author}`, match: { connection: ev.connection, author: [ev.author] } });
-  if (sourceOf(ev.connection).channels) out.push({ key: `${ev.connection}|resource|${ev.resource}`, match: { connection: ev.connection, resource: [ev.resource] } });
+export function keysOf(ev: Ev): { key: string; match: Match; name?: string }[] {
+  const out: { key: string; match: Match; name?: string }[] = [];
+  // Each key keeps the name a person reads (the sender's, the channel's), so a rule never shows an id.
+  const rn = str(ev.data?.resource_name);
+  if (ev.author) out.push({ key: `${ev.connection}|author|${ev.author}`, match: { connection: ev.connection, author: [ev.author] }, ...(ev.author_name ? { name: ev.author_name } : {}) });
+  if (sourceOf(ev.connection).channels) out.push({ key: `${ev.connection}|resource|${ev.resource}`, match: { connection: ev.connection, resource: [ev.resource] }, ...(rn ? { name: rn } : {}) });
   return out;
 }
 
@@ -167,10 +169,10 @@ export function apply(store: Store, ev: Ev, s: Settled, now: number) {
   store.count(s.action === "note" && s.judge ? "note+judge" : s.action, now);
   if (s.action === "route") {
     const { title, description } = taskText(ev, s);
-    const key = keysOf(ev)[0]?.key ?? null;
+    const key = keysOf(ev)[0]?.key ?? null, name = keysOf(ev)[0]?.name ?? null;
     // The pinned Slack message is also its own thread's conversation (a later reply in it notes on the pin's task).
     const convs = ev.connection === "slack" && ev.kind === "reaction_added" ? [c, safe(`slack:${ev.resource}:${reactedTs(ev)}`)] : [c];
-    store.enqueue("file", `file:${s.source}`, { convs, key, author: ev.author ?? null, ...(ev.connection === "google_workspace" ? { account: ev.resource } : {}), task: { title, description, source: s.source, ...(s.target === "owner" ? { owner: true } : { agent: s.target }), ...(s.labels ? { labels: s.labels } : {}) } }, now);
+    store.enqueue("file", `file:${s.source}`, { convs, key, name, author: ev.author ?? null, ...(ev.connection === "google_workspace" ? { account: ev.resource } : {}), task: { title, description, source: s.source, ...(s.target === "owner" ? { owner: true } : { agent: s.target }), ...(s.labels ? { labels: s.labels } : {}) } }, now);
   }
   if (s.action === "note") {
     const who = ev.author_name ?? ev.author ?? "someone";

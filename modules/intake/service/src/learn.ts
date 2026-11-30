@@ -10,6 +10,7 @@
 import { fence } from "@aidenhq/sdk/fence";
 import type { Executor, ExecuteRequest, PlanRequest, PlanResult } from "./aidenhq-sdk/executor.ts";
 import type { Kernel } from "./effects.ts";
+import { keysOf } from "./rules.ts";
 import type { Match, Store } from "./store.ts";
 
 export const LEARN_RUN = 20, LEARN_WINDOW_MS = 14 * 864e5, CANCEL_WINDOW_MS = 48 * 3600_000;
@@ -48,7 +49,8 @@ export function dueProposals(store: Store, now: number): RuleArgs[] {
       const e = JSON.parse(row.refs);
       return [{ at: String(e.at ?? ""), kind: String(e.kind), from: String(e.author_name ?? e.author ?? ""), text: String(e.text ?? "").slice(0, 200) }];
     });
-    const name = key.split("|")[1] === "author" ? evidence.find((e) => e.from)?.from : undefined;
+    // The name a person reads for the key (the sender's or the channel's), from the items it learned from.
+    const name = last.map((d) => q("SELECT refs FROM pending WHERE id = ?").get(d.item) as { refs: string } | undefined).flatMap((r) => (r ? keysOf(JSON.parse(r.refs)) : [])).find((k) => k.key === key)?.name;
     out.push({ key, ...(name ? { name } : {}), match: matchOf(key), action, evidence });
   }
   return out;
@@ -152,8 +154,8 @@ export async function corrections(kernel: Kernel, store: Store, now: number, log
     const m = marks.find((x) => x.key) ?? marks[0]!;
     if (!m.key) continue;
     const filed = Math.min(...marks.map((x) => x.at));
-    if (f.type === "task.status_changed" && to === "cancelled" && Date.parse(String(full.at ?? "")) - filed <= CANCEL_WINDOW_MS) { ownerRule(store, { key: m.key, action: "drop", source: `fact:${f.seq}` }, now); n++; }
-    if (f.type === "task.assignee_changed" && to && to !== "owner") { ownerRule(store, { key: m.key, action: `route:${to}`, source: `fact:${f.seq}` }, now); n++; }
+    if (f.type === "task.status_changed" && to === "cancelled" && Date.parse(String(full.at ?? "")) - filed <= CANCEL_WINDOW_MS) { ownerRule(store, { key: m.key, action: "drop", source: `fact:${f.seq}`, name: m.name ?? null }, now); n++; }
+    if (f.type === "task.assignee_changed" && to && to !== "owner") { ownerRule(store, { key: m.key, action: `route:${to}`, source: `fact:${f.seq}`, name: m.name ?? null }, now); n++; }
   }
   store.set("facts", String(page.tail));
   if (n) log("owner corrections became rules", { n });

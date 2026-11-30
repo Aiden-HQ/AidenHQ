@@ -22,7 +22,7 @@ export type Match = {
 export type Origin = "owner" | "module" | "learned" | "builtin";
 /** `name`: who or what a sender or channel rule covers, in words people read (a display name), when known. */
 export type Rule = { id: number; origin: Origin; match: Match; action: string; key: string | null; name: string | null; source: string; hits: number; at: number };
-export type Marker = { conv: string; task: string; at: number; key: string | null; author: string | null; open: number; account?: string | null };
+export type Marker = { conv: string; task: string; at: number; key: string | null; author: string | null; open: number; account?: string | null; name?: string | null };
 export type Pending = { id: string; conv: string; refs: string; bytes: number; low: number; state: "queued" | "offered" | "decided" | "digested"; batch: string | null; at: number };
 export type Op = { key: string; op: "file" | "comment" | "close" | "notify" | "event" | "unlabel"; body: string; at: number; tries: number };
 
@@ -48,7 +48,8 @@ export function openStore(path: string) {
     CREATE TABLE IF NOT EXISTS counts (day TEXT NOT NULL, what TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (day, what));
     CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);`);
   // The mailbox a Gmail conversation is in (its events' resource), so its task's close clears the label there.
-  if (!(db.prepare("PRAGMA table_info(markers)").all() as { name: string }[]).some((c) => c.name === "account")) db.exec("ALTER TABLE markers ADD COLUMN account TEXT");
+  // The name a person reads for its key (the sender's, the channel's), so a correction's rule never shows an id.
+  for (const c of ["account", "name"]) if (!(db.prepare("PRAGMA table_info(markers)").all() as { name: string }[]).some((x) => x.name === c)) db.exec(`ALTER TABLE markers ADD COLUMN ${c} TEXT`);
   const q = (sql: string) => db.prepare(sql);
   let depth = 0;
   const store = {
@@ -78,9 +79,9 @@ export function openStore(path: string) {
 
     marker: (conv: string): Marker | undefined => q("SELECT * FROM markers WHERE conv = ?").get(conv) as Marker | undefined,
     markersOf: (task: string): Marker[] => q("SELECT * FROM markers WHERE task = ?").all(task) as Marker[],
-    putMarker: (m: { conv: string; task: string; key?: string | null; author?: string | null; account?: string | null }, at: number) =>
-      void q("INSERT INTO markers (conv, task, at, key, author, open, account) VALUES (?, ?, ?, ?, ?, 1, ?) ON CONFLICT (conv) DO UPDATE SET task = excluded.task, at = excluded.at, key = COALESCE(excluded.key, markers.key), author = COALESCE(excluded.author, markers.author), account = COALESCE(excluded.account, markers.account), open = 1")
-        .run(m.conv, m.task, at, m.key ?? null, m.author ?? null, m.account ?? null),
+    putMarker: (m: { conv: string; task: string; key?: string | null; author?: string | null; account?: string | null; name?: string | null }, at: number) =>
+      void q("INSERT INTO markers (conv, task, at, key, author, open, account, name) VALUES (?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT (conv) DO UPDATE SET task = excluded.task, at = excluded.at, key = COALESCE(excluded.key, markers.key), author = COALESCE(excluded.author, markers.author), account = COALESCE(excluded.account, markers.account), name = COALESCE(excluded.name, markers.name), open = 1")
+        .run(m.conv, m.task, at, m.key ?? null, m.author ?? null, m.account ?? null, m.name ?? null),
     closeTask: (task: string) => void q("UPDATE markers SET open = 0 WHERE task = ?").run(task),
 
     enqueue(op: Op["op"], key: string, body: unknown, at: number) {

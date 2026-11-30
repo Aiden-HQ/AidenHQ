@@ -208,7 +208,7 @@ export function createIngest(o: {
           connection: "whatsapp_account", resource: chat, id: `${chat}:${d.id}`, kind: "message", author: sender,
           text: shown.slice(0, 2000), ...(shown.length > 2000 ? { truncated: true } : {}),
           from_owner: d.from_me && !d.forwarded, labels: verdict.labels,
-          data: { chat_type: kind, mentions_me: verdict.mentions_me, replies_to_me: verdict.replies_to_me, outgoing: d.from_me && !d.forwarded, ...(thread ? { thread } : {}), ...(history ? { backfill: true } : {}) },
+          data: { chat_type: kind, ...(chatRow(chat).name ? { resource_name: String(chatRow(chat).name).slice(0, 120) } : {}), mentions_me: verdict.mentions_me, replies_to_me: verdict.replies_to_me, outgoing: d.from_me && !d.forwarded, ...(thread ? { thread } : {}), ...(history ? { backfill: true } : {}) },
         };
         push("kernel", e);
       }

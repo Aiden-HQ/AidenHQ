@@ -87,7 +87,7 @@ export function createJudgment(store: Store) {
           const ev = JSON.parse(row.refs) as Ev;
           const outcome = d.outcome === "agent" && d.agent ? `agent:${d.agent}` : d.outcome;
           for (const k of keysOf(ev)) q("INSERT INTO decisions (key, outcome, at, item) VALUES (?, ?, ?, ?)").run(k.key, outcome, now, d.item);
-          if (d.task) store.putMarker({ conv: row.conv, task: d.task, key: keysOf(ev)[0]?.key ?? null, author: ev.author ?? null }, now);
+          if (d.task) store.putMarker({ conv: row.conv, task: d.task, key: keysOf(ev)[0]?.key ?? null, name: keysOf(ev)[0]?.name ?? null, author: ev.author ?? null }, now);
           store.count(`decided:${d.outcome}`, now);
           out.decided++;
         }
@@ -147,7 +147,7 @@ export function createJudgment(store: Store) {
       return {
         pending: (s.queued ?? 0) + (s.offered ?? 0), offered: s.offered ?? 0, oldest_at: s.oldest ? new Date(s.oldest).toISOString() : null,
         digested_today: store.counts(new Date(now).toISOString().slice(0, 10)).digested ?? 0,
-        oldest_items: oldest.map((r) => { const e = JSON.parse(r.refs) as Ev; return { connection: e.connection, author: e.author, author_name: e.author_name, kind: e.kind, url: e.url, state: r.state, at: new Date(r.at).toISOString() }; }),
+        oldest_items: oldest.map((r) => { const e = JSON.parse(r.refs) as Ev; return { connection: e.connection, author: e.author, author_name: e.author_name, resource_name: e.data?.resource_name, kind: e.kind, url: e.url, state: r.state, at: new Date(r.at).toISOString() }; }),
       };
     },
   };

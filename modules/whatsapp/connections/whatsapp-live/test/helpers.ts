@@ -40,7 +40,7 @@ export function fakeKernel() {
   const kernel: Kernel = {
     events: {
       post: async ({ events: batch }) => ({ status: 200, json: { results: batch.map((e) => (events.some((x) => x.id === e.id) ? { id: e.id, duplicate: true } : (events.push(e as unknown as SourceEvent), { id: e.id, seq: events.length }))) } }),
-      scope: async (r) => void scopes.push(r as string[]),
+      scope: async (r) => (scopes.push(r as string[]), true),
     },
     notify: async () => undefined,
     need: async () => undefined,
