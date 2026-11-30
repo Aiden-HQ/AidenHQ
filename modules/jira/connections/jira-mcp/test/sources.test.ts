@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { syncBoards, syncHistory, syncJira } from "../src/sources.js";
+import { syncBoards, syncHistory, syncJira, syncUserEmails } from "../src/sources.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
 // The writer side against a fake store: what lands, and with which baseline flag (the SQL itself was smoke-run on postgres:17).
@@ -12,7 +12,7 @@ function fakeStore() {
     scope: async (s: string) => scopes.get(s) ?? { baselined: false, cursor: null },
     saveScope: async (s: string, cursor: string | null, baselined = false) => void scopes.set(s, { baselined: baselined || !!scopes.get(s)?.baselined, cursor: cursor ?? scopes.get(s)?.cursor ?? null }),
     upsert: async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => (writes.push({ table: t.name, row, baseline: o.baseline }), "new"),
-    pool: { query: async () => ({ rows: [{ key: "PRJ-1" }, { key: "PRJ-9" }] }) },
+    pool: { query: async (sql: string) => ({ rows: /src_jira\.users/.test(sql) ? [{ user_id: "a2", email: null }, { user_id: "a3", email: null }] : [{ key: "PRJ-1" }, { key: "PRJ-9" }] }) },
   };
   return { store: store as unknown as SourceStore, writes, scopes };
 }
@@ -28,7 +28,8 @@ it("src_jira: the first pass is a baseline over the last 30 days, later passes f
   });
   let issues = [issue("PRJ-1", "2026-11-10T10:00:00.000+0000")];
   const jql: string[] = [];
-  const call = async (_tool: string, args: Record<string, any>) => {
+  const call = async (tool: string, args: Record<string, any>) => {
+    if (tool === "getJiraUser") return { content: [{ type: "text", text: JSON.stringify({ data: args.accountId === "a2" ? { accountId: "a2", emailAddress: "bo@x" } : { accountId: "a3" } }) }] };
     jql.push(args.jql);
     return { content: [{ type: "text", text: JSON.stringify({ issues: args.fields[0] === "updated" ? [{ key: "PRJ-1" }] : issues, isLast: true }) }] };
   };
@@ -39,6 +40,9 @@ it("src_jira: the first pass is a baseline over the last 30 days, later passes f
   expect(writes.find((w) => w.table === "sprint")).toMatchObject({ row: { sprint_id: 7, board_id: 3, state: "active" }, baseline: true });
   expect(writes.find((w) => w.table === "users")?.row).toMatchObject({ user_id: "a1", email: "ann@x" });
   expect(scopes.get("issues")).toEqual({ baselined: true, cursor: "2026-11-10T10:00:00.000Z" });
+  // emails are enriched by their own pass, not the issue pass: a2's profile shows it (stored), a3's hides it (nothing written)
+  await syncUserEmails(store, call, now);
+  expect(writes.filter((w) => w.table === "users" && w.row.user_id !== "a1")).toEqual([{ table: "users", row: { user_id: "a2", email: "bo@x" }, baseline: false }]);
 
   writes.length = 0;
   jql.length = 0;
@@ -47,6 +51,51 @@ it("src_jira: the first pass is a baseline over the last 30 days, later passes f
   expect(jql[0]).toMatch(/^updated >= -\d+m ORDER BY updated ASC$/);
   expect(writes.find((w) => w.table === "issue")).toMatchObject({ row: { key: "PRJ-2" }, baseline: false });
   expect(writes.filter((w) => w.row.deleted === true)).toEqual([{ table: "issue", row: { key: "PRJ-9", deleted: true }, baseline: false }]);
+});
+
+it("src_jira emails: a stored address is refreshed monthly and a changed one written; a person without an address is retried weekly", async () => {
+  const writes: { table: string; row: Record<string, any>; baseline: boolean }[] = [];
+  let current = "ann@old";
+  let rows: { user_id: string; email: string | null }[] = [
+    { user_id: "r1", email: "ann@old" }, // an address already enriched
+    { user_id: "r2", email: null }, // a page owner whose profile was hidden
+  ];
+  const store = {
+    migrate: async () => undefined,
+    upsert: async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => (writes.push({ table: t.name, row, baseline: o.baseline }), "new"),
+    pool: { query: async (sql: string) => ({ rows: sql.includes("src_jira.users") ? rows : [] }) },
+  } as unknown as SourceStore;
+  const asked: string[] = [];
+  const call = async (tool: string, args: Record<string, any>) => {
+    expect(tool).toBe("getJiraUser");
+    asked.push(args.accountId);
+    return { content: [{ type: "text", text: JSON.stringify({ data: args.accountId === "r1" ? { emailAddress: current } : {} }) }] };
+  };
+  const t0 = Date.parse("2026-11-11T00:00:00Z");
+  expect(await syncUserEmails(store, call, t0)).toBe(0); // r1 unchanged, r2 still hidden
+  expect(asked).toEqual(["r1", "r2"]); // nobody has an address yet, so both are asked; no email means no write
+
+  asked.length = 0;
+  current = "ann@new";
+  await syncUserEmails(store, call, t0 + 8 * 86_400_000); // a week: r2 retried, r1's address not due
+  expect(asked).toEqual(["r2"]);
+  await syncUserEmails(store, call, t0 + 31 * 86_400_000); // a month: r1's address is refreshed
+  expect(asked).toEqual(["r2", "r1", "r2"]); // r2's weekly retry comes round too
+  expect(writes).toEqual([{ table: "users", row: { user_id: "r1", email: "ann@new" }, baseline: false }]);
+
+  // A profile that stops exposing the address clears the stored one; a failed lookup (a deleted account) leaves it alone.
+  writes.length = 0;
+  asked.length = 0;
+  rows = [{ user_id: "r1", email: "ann@new" }, { user_id: "r2", email: "bo@x" }];
+  const hiding = async (tool: string, args: Record<string, any>) => {
+    expect(tool).toBe("getJiraUser");
+    asked.push(args.accountId);
+    if (args.accountId === "r1") return { content: [{ type: "text", text: JSON.stringify({ data: { accountId: "r1" } }) }] };
+    return { isError: true, content: [{ type: "text", text: "404 user not found" }] };
+  };
+  await syncUserEmails(store, hiding, t0 + 62 * 86_400_000); // both addresses are a month old
+  expect(asked).toEqual(["r1", "r2"]);
+  expect(writes).toEqual([{ table: "users", row: { user_id: "r1", email: null }, baseline: false }]);
 });
 
 it("src_jira boards: boards, their filter and project keys, and board sprints land as baseline; a tool error is thrown for the ingest run", async () => {
