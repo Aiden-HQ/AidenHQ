@@ -1,16 +1,10 @@
-// `claude` processes in the claude box, and the one warm slot. Every request gets its own process, which serves that one
-// request and exits (its stdin is closed after the one message), so no request's context ever reaches another. A cold one
-// starts when the request comes (~2 s to its first token); the warm slot is one process started ahead, at the shape of the
-// last function-calling request without a schema of its own (the owner chat's), which answers in well under a second. It
-// is taken by the next request of exactly that shape and replaced at once.
+// `claude` processes in the claude box, and the one warm slot. Every request gets its own process, which serves that request and exits (stdin closed after the one message), so no context reaches another request. A cold one starts when the request comes (~2 s to first token); the warm slot is one process started ahead at the shape of the last function-calling request without a schema of its own (the owner chat's), taken by the next request of exactly that shape and replaced at once.
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import { SYSTEM } from "./envelope.ts";
 
-/** What fixes a process at spawn: its model, effort and `--json-schema` (argv), and its output ceiling (its env). */
 export type Shape = { model: string; effort?: string; schema?: string; maxOutput: number };
 export const shapeKey = (s: Shape) => `${s.model}\u0000${s.effort ?? ""}\u0000${s.schema ?? ""}\u0000${s.maxOutput}`;
-/** The env that holds a process to the output the gateway reserved for its call. */
 export const claudeEnv = (s: Shape) => ({ CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(s.maxOutput) });
 
 /** `claude -p` reading one stream-json message: no tools, no MCP, no settings, no session kept; never --bare (it ignores a plan login). */
@@ -43,9 +37,7 @@ export function createWarm(spawn: (s: Shape) => ChildProcessWithoutNullStreams, 
   let slot: (Proc & { key: string }) | undefined;
   const drop = () => { if (slot && !slot.exited) slot.child.kill("SIGKILL"); slot = undefined; };
   return {
-    /** The shape the slot keeps warm (learnt from the requests it fits). */
     learn(s: Shape) { if (!shape || shapeKey(s) !== shapeKey(shape)) { shape = s; if (slot && slot.key !== shapeKey(s)) drop(); } },
-    /** The warm process, when it fits this shape exactly and is alive and young enough; it is the caller's from now on. */
     take(s: Shape): Proc | undefined {
       if (!slot) return undefined;
       if (slot.exited || now() - slot.at > WARM_MAX_MS) { drop(); return undefined; }
@@ -54,10 +46,7 @@ export function createWarm(spawn: (s: Shape) => ChildProcessWithoutNullStreams, 
       slot = undefined;
       return p;
     },
-    /**
-     * A process started ahead for the learnt shape, when the slot is empty. Called only after a call on the provider
-     * succeeded, so a provider not in use (or a box that is gone) never spawns one.
-     */
+    /** A process started ahead for the learnt shape when the slot is empty; called only after a call on the provider succeeded, so an unused provider (or a gone box) never spawns one. */
     fill() {
       if (!shape || (slot && !slot.exited)) return;
       slot = Object.assign(proc(spawn(shape), now()), { key: shapeKey(shape) });

@@ -1,6 +1,4 @@
-// slack as a transport of the owner's router (owner-channel): POST /transport/send is one message as a DM to the owner
-// from the instance's bot (the owner is the paired Slack user). Agent text is rendered through a small mrkdwn subset with
-// everything else escaped, so it can't form links, mentions or broadcasts.
+// slack as a transport of the owner's router (owner-channel): POST /transport/send is one message as a DM to the paired owner from the instance's bot. Agent text goes through a small mrkdwn subset with everything else escaped, so it can't form links, mentions or broadcasts.
 import { escape, toSlackMrkdwn } from "./mrkdwn.js";
 
 export interface SlackConfig {
@@ -8,11 +6,8 @@ export interface SlackConfig {
   ownerId: string;
   boardUrl?: string; // the board's https address (BOARD_LAN_URL): in-app `#/route` links resolve against it
 }
-/** What owner-channel sends (its Message): the text as the agent wrote it, and the chat it belongs to. */
 export type Message = { kind: string; text: string; head?: { agent: string; task: string; issue: string };
-  /** The push test's buttons (the kernel's /v1/notify/test): shown, and a press is acknowledged and nothing else (socket.ts). */
   inert?: string[];
-  /** An approval card (owner-channel's routed card): never rendered here. */
   card?: { id: string } };
 
 // & < > start link/mention syntax; *_~` are neutralised with a zero-width space so senders can't restyle the DM.
@@ -20,7 +15,6 @@ export function escapeMrkdwn(s: string): string {
   return escape(s).replace(/([*_~`])/g, "$1​");
 }
 
-/** An alert: a STOP header; a leading "[C123] " becomes a channel mention. */
 export function alertBlocks(text: string): Record<string, unknown>[] {
   const prefix = text.match(/^\[([CGD][A-Z0-9]+)\]\s*/);
   const summary = prefix ? `<#${prefix[1]}> · ${escapeMrkdwn(text.slice(prefix[0].length))}` : escapeMrkdwn(text);
@@ -46,10 +40,8 @@ export async function postMessage(cfg: SlackConfig, payload: Record<string, unkn
   return false;
 }
 
-/** What the push test says of Slack: it takes messages and questions, never approval cards (those go to another channel, else the board). */
 export const TEST_NOTE = "Slack delivers messages and questions here; approval cards go to your next channel, else the board.";
 
-/** One owner message as a Slack DM: off when no bot or no paired owner (owner-channel tries its next channel). */
 export async function transportSend(cfg: SlackConfig, m: Message): Promise<{ sent: boolean; off?: true; note?: string }> {
   // Slack doesn't render approval cards: off, so the owner's router tries the next channel (else the card stays on the board).
   if (m.card || !cfg.botToken || !cfg.ownerId) return { sent: false, off: true };

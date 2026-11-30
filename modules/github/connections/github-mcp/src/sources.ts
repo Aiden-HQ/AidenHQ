@@ -124,6 +124,9 @@ export async function syncOrg(store: SourceStore, gh: Gh, org: string, now = Dat
     const st = await store.scope(scope);
     const baseline = !st.baselined;
     let since = st.cursor ?? new Date(now - BASELINE_DAYS * DAY).toISOString().replace(/\.\d{3}Z$/, "Z");
+    // Every window this pass reads completely is baselined; one that couldn't account for every item leaves the scope open,
+    // so the next pass backfills the items it missed instead of writing them as live changes.
+    let scanned = true;
     for (;;) {
       let last = since;
       let got = 0;
@@ -153,15 +156,17 @@ export async function syncOrg(store: SourceStore, gh: Gh, org: string, now = Dat
         complete = seen.size >= Math.min(total, 1000);
         if (complete) break;
       }
-      // An item that moved on every attempt would leave the cursor past something unseen: keep the cursor and re-read the window next pass (upserts are idempotent).
-      if (!complete) break;
-      // The next window repeats the last 100 items seen: 1000 is where the search stops, and an item updated mid-walk moves later; re-reading the boundary keeps windows joined.
+      // An item that moved on every attempt would leave the cursor past something never seen, so the cursor stays where it was and
+      // the next pass reads the same window again (the upserts are idempotent).
+      if (!complete) { scanned = false; break; }
+      // The next window repeats the last 100 items it saw: the 1000 the search allows is a place it stops, not every item, and an
+      // item updated during the walk moves up the order (to a later window); re-reading the boundary keeps the two windows joined.
       const next = ats.length > OVERLAP ? ats[ats.length - 1 - OVERLAP]! : last;
       await store.saveScope(scope, next);
       if (got < 1000 || next === since) break; // a full 1000: query again from the newest seen
       since = next;
     }
-    await store.saveScope(scope, null, true);
+    await store.saveScope(scope, null, scanned);
   }
 
   // Boards are discovered each pass; open ones are read in full at most every BOARD_EVERY, closed ones once (a new board's first read is its baseline). Without Projects: read, or on a user account, there are none; issues and PRs still sync.

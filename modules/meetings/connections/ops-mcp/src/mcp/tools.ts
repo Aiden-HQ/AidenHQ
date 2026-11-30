@@ -216,7 +216,6 @@ export function buildServer(deps: ToolDeps): McpServer {
     wrap("obsidian_read_document_map", (a: { path: string }) => vault.documentMap(a.path) as unknown as Json),
   );
 
-  // The user's writing voice guide: read before drafting in their voice, lessons added on their word.
   server.registerTool(
     "voice_note_read",
     {
@@ -245,7 +244,6 @@ export function buildServer(deps: ToolDeps): McpServer {
     wrap("voice_note_add", (a: VoiceLesson) => voice.add(a)),
   );
 
-  // Reference documentation (read-only), e.g. the wallet-brain and aggbrain doc repositories.
   server.registerTool(
     "knowledge_list",
     {

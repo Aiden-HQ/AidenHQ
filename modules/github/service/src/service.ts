@@ -123,7 +123,12 @@ const PENDING = "ship-enqueue-pending:";
 
 export function createService(o: Options) {
   const log = o.log ?? (() => {});
-  const remote = o.remoteUrl ?? ((slug: string) => `https://github.com/${slug}.git`);
+  // Each remote URL a push names, back to its repo: a push that lands is announced (git below).
+  const remotes = new Map<string, string>();
+  const remote = (slug: string) => { const url = (o.remoteUrl ?? ((s: string) => `https://github.com/${s}.git`))(slug); remotes.set(url, slug); return url; };
+  // The change feed (feed.ts, started by main.ts): the train's product tip comes from its snapshot, and every branch this process
+  // moves is announced through it at once.
+  let feed: Pick<Feed, "tip" | "moved" | "merged"> | undefined;
   mkdirSync(o.cacheDir, { recursive: true });
   // The only git config any command here reads: safe.directory for workspaces another uid owns, nothing that runs a program.
   const gitconfig = join(o.cacheDir, "gitconfig");
@@ -132,7 +137,11 @@ export function createService(o: Options) {
   async function git(dir: string, args: string[], token?: string): Promise<string> {
     const env = token ? { ...ENV, AIDENHQ_GIT_TOKEN: token } : ENV;
     const full = [...SAFE_GIT_ARGS, ...(token ? CREDENTIAL_ARGS : []), "--git-dir", dir, ...args];
-    return (await run("git", full, { env, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
+    const out = (await run("git", full, { env, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
+    // A push that landed (`… <remote> <sha>:refs/heads/<branch>`, the one form pushed here) moved that branch on GitHub.
+    const spec = args[0] === "push" ? /^([0-9a-f]{40}):refs\/heads\/(.+)$/.exec(args.at(-1) ?? "") : null, slug = remotes.get(args.at(-2) ?? "");
+    if (spec && slug) feed?.moved(slug, spec[2]!, spec[1]!);
+    return out;
   }
   /** The same clone read for tree data: git's own bytes, never trimmed (a tree path may start with whitespace). `--literal-pathspecs` is on every run: a changed path is looked up as itself, so a file named `:(draft).md`, `*.md` or `a[1].txt` resolves to that file (`--` ends option parsing, not pathspec parsing). */
   const rawGit = (dir: string, env: NodeJS.ProcessEnv = ENV): Raw => async (args) => (await run("git", [...SAFE_GIT_ARGS, "--literal-pathspecs", "--git-dir", dir, ...args], { env, maxBuffer: 64 * 1024 * 1024 })).stdout;
@@ -180,10 +189,16 @@ export function createService(o: Options) {
     }
     return dir;
   }
+  /**
+   * A branch (name) or commit (sha) of the repo on GitHub, fetched into the cache: { dir, ref, sha }. The ref is keyed by a
+   * digest, not the name: `release` and `release/v2` are both valid branches and git cannot hold `refs/remote/release` beside
+   * `refs/remote/release/v2` (the stale parent would keep the child from being written).
+   */
   async function fetchRemote(s: ReturnType<typeof slugOf>, name: string, kind: "github" | "ws" = "github") {
     const dir = await cache(s, kind);
-    const ref = `refs/remote/${name}`;
-    // git says only "Repository not found" for every refusal: the API's answer names the cause (an org's OAuth App restriction or SSO, a stale sign-in) as a typed need and tells the owner.
+    const ref = `refs/remote/${createHash("sha256").update(name).digest("hex")}`;
+    // git says only "Repository not found" for every refusal: the API's answer names the cause (an org's OAuth App
+    // restriction or SSO, a stale sign-in) as a typed need, and tells the owner.
     await git(dir, ["fetch", "--quiet", "--no-tags", remote(s.slug), `+${/^[0-9a-f]{40}$/.test(name) ? name : `refs/heads/${name}`}:${ref}`], await token())
       .catch(async (e) => {
         // As the owner (never the App): the probe is of the owner's own access, which the App's answer would hide.
@@ -320,7 +335,23 @@ export function createService(o: Options) {
   const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
   const diffOf = (dir: string, from: string, to: string) => git(dir, ["-c", "core.attributesFile=/dev/null", "diff", "--no-ext-diff", "--no-textconv", "--text", "--no-renames", from, to]);
   const numstatOf = async (dir: string, from: string, to: string) => numstat(await git(dir, ["-c", "core.attributesFile=/dev/null", "diff", "--no-ext-diff", "--no-textconv", "--text", "--no-renames", "--numstat", from, to]));
-  /** The verified state plan.ts tiers a request on (its `s`) and the card's facts (target, sentence, the diff the reviewer reads): read from the workspace, the cache and GitHub, never the args. */
+  /**
+   * The verified state plan.ts tiers a request on (its `s`) and the card's facts (target, sentence, the diff the reviewer
+   * reads): read from the workspace, the cache and GitHub, never the args.
+   */
+  /**
+   * A repo member's own PR body for the reviewer: their stated reason, bound to the files that PR changes. Never the title (an
+   * agent's github.retitle changes it under the member's name) nor commit messages (any contributor may write them). Each entry
+   * is at most 3,000 characters, which the reviewer's MAX_MEMBER_TEXT covers for a whole 30-PR batch.
+   */
+  async function memberTextOf(slug: string, number: number, pr: any, files: string[] = []): Promise<string | undefined> {
+    if ((await flow.kindOf(pr.user?.login, pr.author_association, slug, { number, body: String(pr.body ?? "") })) !== "owner") return undefined;
+    // Whole paths only, in order, up to a budget: the rest are counted, never cut mid-name.
+    const named: string[] = [];
+    for (const f of files) if (named.join(", ").length + f.length < 1200) named.push(f); else break;
+    const list = named.join(", ") + (files.length > named.length ? `, and ${files.length - named.length} more files` : "");
+    return `${slug}#${number} by ${String(pr.user?.login ?? "")}, which changes only: ${list}\n\n${String(pr.body ?? "").slice(0, 2000)}`;
+  }
   async function stateFor(kind: string, a: any, requester?: PlanRequest["requester"], task?: string) {
     // The Platform Engineer's line: a requester holding the platform-engineer role (the kernel's record, never the args) may push to any branch, others to their own task's (plan.ts branch-namespace).
     const base = { agentsOrg: o.fleetOrg, allowedOrgs: o.allowedOrgs, instanceRepo: o.instanceRepo, productRepo: o.productRepo, listed: o.listed ?? [], requester: { platform: isPlatform(requester) }, workspace: String(a.workspace ?? ""), also: [] as string[] };
@@ -386,7 +417,7 @@ export function createService(o: Options) {
       return { ...(kind.endsWith(".retitle") ? { from: String(pr.title ?? "") } : {}), state: { ...base, prs: [{ repo: s.slug, number: n, head: pr.head?.sha, base: pr.base?.sha, headMatches: pr.head?.sha === a.head, checks: kind.endsWith(".enqueue") ? await checksAt(s, String(pr.head?.sha)) : [], ship, ...(files ? { files } : {}),
         // A product enqueue takes the product merge's eligibility: ci-required green and code review's pass on this head.
         ...(kind.endsWith(".enqueue") && same(s.slug, o.productRepo) ? { verdict: await o.reviewGate(s.slug, n, String(pr.head?.sha), { base: String(pr.base?.ref ?? ""), association: String(pr.author_association ?? "") }) } : {}),
-        ownHead: pushedHeads().includes(pushedKey(s.slug, String(pr.head?.sha))) }] }, facts: { target: url, sentence: `${what} (generation ${a.generation}).`, diff } };
+        ownHead: pushedHeads().includes(pushedKey(s.slug, String(pr.head?.sha))) }] }, facts: { target: url, sentence: `${what} (generation ${a.generation}).`, diff }, ...(kind.endsWith(".enqueue") && diff ? { memberText: await memberTextOf(s.slug, n, pr, files ?? []) } : {}) };
     }
     const reads: { name: string; read: () => Promise<string> }[] = [];
     // The bases the change targets, each readable there (source exceptions: never the change's own); `dir` and `tip`: the cache clone holding the base at that commit, where merged sibling PRs are read (siblings.ts).
@@ -400,6 +431,7 @@ export function createService(o: Options) {
       const prs = [];
       const changed: Changed[] = [];
       let diff = "";
+      const memberText: string[] = [];
       for (const p of a.prs ?? []) {
         const s = slugOf(p.repo);
         const pr = await api("GET", `/repos/${s.slug}/pulls/${Number(p.number)}`);
@@ -417,6 +449,8 @@ export function createService(o: Options) {
           files = (await git(head.dir, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", mb || EMPTY_TREE, head.sha])).split("\0").filter(Boolean);
           for (const f of files) reads.push({ name: `${s.slug} ${f}`, read: () => git(head.dir, ["show", `${head.sha}:${f}`]) });
           bases.push({ repo: s.slug, base: String(pr.base?.ref ?? ""), read: (path) => git(into.dir, ["show", `${into.sha}:${path}`]), dir: into.dir, tip: into.sha });
+          const said = await memberTextOf(s.slug, Number(p.number), pr, files ?? []);
+          if (said) memberText.push(said);
         }
         own.add(`${s.slug.toLowerCase()}#${Number(p.number)}`);
         if (merge && byShip && a.generation === undefined && typeof p.head === "string") noteShipMerge(mergeKey(s.slug, Number(p.number), p.head));
@@ -431,7 +465,7 @@ export function createService(o: Options) {
       }
       const urls = prs.map((p) => `https://github.com/${p.repo}/pull/${p.number}`).join(", ");
       const task = prs.map((p) => prTasks()[`https://github.com/${p.repo}/pull/${p.number}`.toLowerCase()]?.task).find(Boolean);
-      return { state: { ...base, prs }, facts: { target: urls, sentence: `${merge ? "Merge" : "Close"} ${urls}${merge ? " at its approved head, once its checks are green" : ""}.`, diff: diff.trim() }, reads, changed, bases, own, task };
+      return { state: { ...base, prs }, facts: { target: urls, sentence: `${merge ? "Merge" : "Close"} ${urls}${merge ? " at its approved head, once its checks are green" : ""}.`, diff: diff.trim() }, reads, changed, bases, own, task, memberText: memberText.join("\n\n") };
     }
     const branches = [];
     const heads: Record<string, string | null> = {};
@@ -453,7 +487,8 @@ export function createService(o: Options) {
       if (ownership === "refused") throw fail(409, `\`${b.branch}\` isn't this task's branch: name it \`agent/${base.workspace}/<topic>\` and publish again`);
       // A PR into another base is reviewed against the base it targets, not today's default; a branch with no PR of this task's targets the default. So the plan binds the base the push produces.
       const target = prBase && prBase !== def ? prBase : def;
-      // The ref `fetchRemote` wrote, or "" when the base couldn't be fetched (the branch is then diffed against the empty tree, as a repo with no base is).
+      // The ref `fetchRemote` wrote (refs/remote/<digest of the name>), or "" when the base could not be fetched: the branch is then
+      // diffed against the empty tree, exactly as a repo with no base is.
       const baseRef = await fetchRemote(s, target, "ws").then((r) => r.ref, () => "");
       const tip = baseRef ? await git(dir, ["rev-parse", "--verify", `${baseRef}^{commit}`]).catch(() => "") : "";
       const empty = !tip;
@@ -503,8 +538,13 @@ export function createService(o: Options) {
   const executor: Executor = {
     async plan(req: PlanRequest) {
       if (req.kind.endsWith(".setup")) return setupWrite.plan(api, req.args, (text) => (ownRepo(String(req.args?.repo), o.fleetOrg, o.productRepo) ? undefined : leakIn(text)));
-      const { state, facts, reads, changed, bases, heads, own, task, from } = (await stateFor(req.kind, req.args ?? {}, req.requester, req.task)) as Awaited<ReturnType<typeof stateFor>> & { reads?: { name: string; read: () => Promise<string> }[]; changed?: Changed[]; bases?: Base[]; heads?: Record<string, string | null>; own?: Set<string>; task?: string; from?: string };
-      // The head each published branch had when planned rides in the record's own args: the kernel stores the plan's args and its digest covers them, so a card can only rewrite the branch from the head it was filed at, and a later plan at a moved head is its own record. A revalidation gets the stored args back unchanged. A caller can name neither a bound head nor the title a retitle was planned against: stripped first.
+      const { state, facts, reads, changed, bases, heads, own, task, from, memberText } = (await stateFor(req.kind, req.args ?? {}, req.requester, req.task)) as Awaited<ReturnType<typeof stateFor>> & { memberText?: string; reads?: { name: string; read: () => Promise<string> }[]; changed?: Changed[]; bases?: Base[]; heads?: Record<string, string | null>; own?: Set<string>; task?: string; from?: string };
+      // The head each published branch had when this plan read it rides in the record's own args: the kernel stores the plan's
+      // args (never the caller's) and its digest covers them, so a card can only ever rewrite the branch from the head it was
+      // filed at -- and a later plan of the same request, at a head that has moved, is its own record instead of widening this
+      // one. A revalidation gets the record's stored args back, `heads` included, unchanged. The caller's args are stripped
+      // first: a requester can't name a head.
+      // A caller can name neither a bound head nor the title a retitle was planned against (both are the plan's own read).
       const { heads: _asked, from: _from, ...asked } = (req.args ?? {}) as { heads?: unknown; from?: unknown };
       // A retitle also binds the title it read: an author's own correction while the record waits is refused, never overwritten.
       const title = !req.revalidate && from !== undefined ? { from } : {};
@@ -517,7 +557,7 @@ export function createService(o: Options) {
       const sources = req.revalidate ? undefined : await readCardSourceExceptions(bases ?? [], (repo: string, base: string) => bases!.find((b) => b.repo === repo && b.base === base)!.read(SOURCE_EXCEPTIONS_FILE));
       // The task's other PRs already merged into these bases; a read that fails leaves them out, never the plan.
       const siblings = req.revalidate || !bases?.length ? [] : await readSiblings({ candidates: candidatesOf(prTasks(), task, own), bases, pr: async (repo: string, n: number) => api("GET", `/repos/${repo}/pulls/${n}`), git }).catch((e: Error) => (log("siblings unread", { err: String(e.message ?? e).slice(0, 200) }), []));
-      const out = req.revalidate || (!reads?.length && !changed?.length && !sources && !siblings.length) ? planned : { ...planned, review: { ...(reads?.length || changed?.length ? { files: { ...(reads?.length ? await readFiles(reads) : { list: [], leftOut: [] }), ...(changed?.length ? { changed } : {}) } } : {}), ...(sources ? { sources } : {}), ...(siblings.length ? { siblings } : {}) } };
+      const out = req.revalidate || (!reads?.length && !changed?.length && !sources && !siblings.length && !memberText) ? planned : { ...planned, review: { ...(reads?.length || changed?.length ? { files: { ...(reads?.length ? await readFiles(reads) : { list: [], leftOut: [] }), ...(changed?.length ? { changed } : {}) } } : {}), ...(sources ? { sources } : {}), ...(siblings.length ? { siblings } : {}), ...(memberText ? { memberText } : {}) } };
       return out;
     },
     async execute(rec) {
@@ -1017,6 +1057,9 @@ export function createService(o: Options) {
   }
   /** Where a signed write lands: `url` names it in outcomes (the PR, or the repo and branch), `publish` a task publish (its refusal is the task's, not ship's). */
   type At = { s: ReturnType<typeof slugOf>; url: string; into: string; ref: string; dir: string; publish?: boolean; /** The write attempt's push actor: every commit and ref write of it. */ actor: Actor };
+  /** A signed write that moved its branch to `r.sha`: announced through the change feed at once (feed.ts moved). */
+  const announced = <T extends { sha: string }>(at: At, r: T): T => (feed?.moved(at.into, at.ref, r.sha), r);
+  /** The branch's ref read now: its full sha, or "" where GitHub didn't answer it. */
   const tipOf = async (at: At) => { const now = await gh("GET", refPath(at.into, at.ref)).catch(() => undefined); return now && now.status < 300 ? String(now.body?.object?.sha ?? "") : ""; };
   /** A GitHub answer that is no answer (a 5xx, a rate limit): the write fails as an error and is asked again, never a refusal held for a person. */
   const unanswered = (status: number, why: string) => status >= 500 || status === 429 || (status === 403 && /rate limit/i.test(why));
@@ -1033,7 +1076,7 @@ export function createService(o: Options) {
     const made = r.body?.data?.createCommitOnBranch?.commit;
     if (r.status < 300 && !r.body?.errors?.length && made?.oid) {
       if (made.tree?.oid !== want) return { text: refusedPush(at, `GitHub's commit holds tree \`${String(made.tree?.oid).slice(0, 12)}\`, not git's \`${want.slice(0, 12)}\` (a file mode its signed commits don't keep)`, String(made.oid)) };
-      return { sha: String(made.oid) };
+      return announced(at, { sha: String(made.oid) });
     }
     const why = String((r.body?.errors ?? []).map((e: { message?: unknown }) => String(e?.message ?? "")).filter(Boolean).join("; ") || r.body?.message || `HTTP ${r.status}`);
     if (workflowRefusal(why)) await needWorkflow();
@@ -1119,7 +1162,7 @@ export function createService(o: Options) {
     // A lost answer is read back from the branch: at the merge, it landed; still at the head, the error stands; else someone moved it.
     const settle = async (e: unknown): Promise<{ sha: string } | { text: string }> => {
       const tip = await tipOf(at);
-      if (tip === sha) return { sha };
+      if (tip === sha) return announced(at, { sha });
       if (!tip || tip === m.head) throw e;
       return { text: refusedPush(at, `GitHub didn't answer moving the branch (${String((e as Error)?.message ?? e).slice(0, 150)}), and it is now at \`${tip.slice(0, 12)}\``, tip) };
     };
@@ -1128,13 +1171,13 @@ export function createService(o: Options) {
       r = await at.actor.mutate("UPDATE_REFS", { input: { repositoryId: repo.body.node_id, refUpdates: [{ name: `refs/heads/${at.ref}`, beforeOid: m.head, afterOid: sha }] } });
     } catch (e) { return settle(e); }
     const errors = (r.body?.errors ?? []) as { message?: unknown; type?: unknown }[];
-    if (r.status < 300 && !errors.length && r.body?.data?.updateRefs) return { sha };
+    if (r.status < 300 && !errors.length && r.body?.data?.updateRefs) return announced(at, { sha });
     const why = String(errors.map((e) => String(e?.message ?? "")).filter(Boolean).join("; ") || r.body?.message || `HTTP ${r.status}`);
     if (workflowRefusal(why)) await needWorkflow();
     if (unanswered(r.status, why) || errors.some((e) => e?.type === "RATE_LIMITED") || (!errors.length && r.status < 300)) return settle(fail(502, `GitHub didn't answer moving ${at.url}'s branch: ${why.slice(0, 200)}`));
     // A ref update GitHub refused: a push in between (the branch isn't at the head), else its own reason (a rule).
     const tip = await tipOf(at);
-    if (tip === sha) return { sha };
+    if (tip === sha) return announced(at, { sha });
     if (tip && tip !== m.head) return { text: `ship-head-moved: ${at.url} moved while writing (it is at \`${tip.slice(0, 12)}\`, not \`${m.head.slice(0, 12)}\`): nothing was pushed; read it again.` };
     if (!tip) throw fail(502, `GitHub refused moving ${at.url}'s branch and its head couldn't be read: ${why.slice(0, 200)}`);
     return { text: refusedPush(at, `GitHub refused moving the branch to the merge: ${why}`) };
@@ -1586,7 +1629,7 @@ export function createService(o: Options) {
   const merges = createMerges({
     ship: o.ship, approvals: (repo: string, n: number) => appApprovals.of(repo, n), actorFor: (repo: string) => actorOn(repo, "merge"), actorByKey: (key: string) => access.actorByKey(key),
     bot: async () => (await o.app?.identity())?.login,
-    flow, taskOf: (repo, n) => flow.taskOf(repo, n),
+    flow, taskOf: (repo, n) => flow.taskOf(repo, n), merged: (repo, n, head, sha, at) => feed?.merged(repo, n, head, sha, at),
     taskStatus: async (task) => String(((await kernel("GET", `/v1/work?task=${encodeURIComponent(task)}`)) as { status?: unknown })?.status ?? "") || null,
     // A task's id from its identifier: the kernel's work read resolves it by its jobs, which carry the id.
     taskIdOf: async (identifier) => {
@@ -1919,7 +1962,6 @@ export function createService(o: Options) {
     });
     return { sha };
   }
-  let feed: Pick<Feed, "tip"> | undefined;
   // The train lands the bump through GitHub: an instance repo on this server (local/…, codehost-local's) is not its to move.
   const train = o.productRepo && o.instanceRepo && slugOf(o.instanceRepo).org.toLowerCase() !== LOCAL_ORG ? createReleaseTrain({
     dir: join(o.cacheDir, "release"), productRepo: o.productRepo, instanceRepo: o.instanceRepo, windowMinutes: 60, kernel, log, now: o.now, connected: () => access.connected(),
@@ -2005,7 +2047,9 @@ export function createService(o: Options) {
     startMerges: () => merges.start(),
     startReleases: () => train?.start(),
     train, managedRepos: () => (access.connected() ? managedRepos() : Promise.resolve([] as string[])),
-    useFeed: (f: Pick<Feed, "tip">) => { feed = f; },
+    /** The change feed this service's train reads its product tip from. */
+    useFeed: (f: Pick<Feed, "tip" | "moved" | "merged">) => { feed = f; },
+    /** Held writes run once GitHub is connected again: checked every 30 s. */
     startHeld: () => { const t = setInterval(() => void stepHeld(), 30_000); t.unref?.(); return () => clearInterval(t); },
     stepHeld,
     flushFacts: () => flow.flush(),

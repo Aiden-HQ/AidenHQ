@@ -34,12 +34,14 @@ import { detect, toolSpec, whyNot, type Option } from "./catalog.ts";
 import { render } from "./report.ts";
 import { PREVIOUS_BUDGET, SETUP_PATH } from "./adapters.ts";
 import { INPUT_MAX, mergeRecords, type DeepsecStore } from "./deepsec-store.ts";
+import { evictTrees, TREE_TTL_MS } from "./tree-cache.ts";
 import type { FactIn } from "@aidenhq/sdk/kernel-client";
 import { dayStart, ownerDay, ownerZone } from "@aidenhq/sdk/owner-day";
 
 const REOPENED = { title: "Reopened, its answer found unsafe: ", why: "The recheck found the answer to this finding unsafe: its fix or reason hides the problem or adds one.\n\n" };
 
-export const DEBOUNCE = 60_000;
+/** A push waits this long for another before its review is queued: a burst of pushes seconds apart collapses (an Engineer pushes one commit a round). */
+export const DEBOUNCE = 5_000;
 /** A PR head whose tier couldn't be classified (its files unreadable, the head moved during the read, or the rule config changed) is read again after this. */
 export const AGAIN_MS = 60_000;
 /** The idle pass (every open PR's triggers from its row: a run settling or failing can change them) and the status mirror's
@@ -837,12 +839,17 @@ export function createEngine(d: EngineDeps) {
         // A reopened finding goes in as the report had it (its reopen note is written below, only when its claim really reopens); one reported again without reopening keeps the report's own note, so a restatement cannot hide the reopen history or move its line.
         const o = original.get(found.id), f = o ? { ...found, why: o.why, line: o.line, title: o.title } : found;
         // Reported again: a finding a recheck found fixed opens again; one its author answered (a claim) stays closed: only a
-        // recheck that flags the claim unsafe reopens it.
+        // recheck that flags the claim unsafe reopens it. One the PR merged or closed with stays terminal: a review finishing after
+        // the merge never reopens it (its new row inherits the outcome and is not shown Open), nor does the review after a close.
         const claimed = one<{ outcome: string; claim: string; outcome_at: string }>("SELECT outcome, claim, outcome_at FROM findings WHERE repo = ? AND number = ? AND id = ? AND claim IS NOT NULL AND outcome IS NOT NULL ORDER BY rowid DESC LIMIT 1", r.repo, r.number, f.id);
+        const terminal = claimed ?? one<{ outcome: string; claim: string | null; outcome_at: string }>("SELECT outcome, claim, outcome_at FROM findings WHERE repo = ? AND number = ? AND id = ? AND outcome IN ('open_at_merge', 'open_at_close') ORDER BY rowid DESC LIMIT 1", r.repo, r.number, f.id)
+          // A finding this review newly reports (no earlier row) on a PR that already merged or closed: there is no row to inherit from, and
+          // closePr() marked only the rows that existed then, so it takes the PR's own terminal outcome, as the row an earlier report would have.
+          ?? (pr && !pr.open && !stale ? { outcome: gh?.merged ? "open_at_merge" : "open_at_close", claim: null, outcome_at: iso() } : null);
         // A recheck never touches an answer recorded after it started (a correction made while it ran): that one stands and the next review reads it.
-        if (!claimed && run("UPDATE findings SET outcome = NULL, outcome_at = NULL, claim = NULL WHERE repo = ? AND number = ? AND id = ? AND outcome IN ('fixed', 'dismissed')", r.repo, r.number, f.id).changes)
+        if (!terminal && run("UPDATE findings SET outcome = NULL, outcome_at = NULL, claim = NULL WHERE repo = ? AND number = ? AND id = ? AND outcome IN ('fixed', 'dismissed')", r.repo, r.number, f.id).changes)
           dispose([f.id], r, "open", "reported again", `run:${r.id}`);
-        run("INSERT OR IGNORE INTO findings (run, id, repo, number, severity, path, line, title, why, evidence, outcome, outcome_at, claim) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", r.id, f.id, r.repo, r.number, f.severity, f.path, f.line, f.title, f.why.slice(0, 1500), f.evidence.slice(0, 1500), claimed?.outcome ?? null, claimed?.outcome_at ?? null, claimed?.claim ?? null);
+        run("INSERT OR IGNORE INTO findings (run, id, repo, number, severity, path, line, title, why, evidence, outcome, outcome_at, claim) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", r.id, f.id, r.repo, r.number, f.severity, f.path, f.line, f.title, f.why.slice(0, 1500), f.evidence.slice(0, 1500), terminal?.outcome ?? null, terminal?.outcome_at ?? null, terminal?.claim ?? null);
       }
       for (const u of reopens) if (run("UPDATE findings SET outcome = NULL, outcome_at = NULL, claim = NULL WHERE repo = ? AND number = ? AND id = ? AND claim IS NOT NULL AND outcome_at <= ?", r.repo, r.number, u.id, r.started ?? "").changes) {
         dispose([u.id], r, "open", "the recheck found the answer's fix or reason unsafe", `run:${r.id}`);
@@ -1886,7 +1893,13 @@ export function createEngine(d: EngineDeps) {
     }
   }
 
-  /** Answers on gated repos' open PRs: a reply on Aiden's own thread (recorded from its post, or from the marker of a pre-recording thread) by the PR's author (not a fork's) or someone with write access, starting with fixed, disputed, by design or won't fix plus a reason, closes the finding (fixed, else dismissed) with that claim. The next mandatory recheck reopens it only if it finds the fix or reason unsafe. Other replies are conversation; each is read once. */
+  /**
+   * A gated repo's open PRs with open gating findings: a reply on Aiden's own thread for one (the service recorded the thread's
+   * first comment from its post, or the `aidenhq-review-run` marker names a run it posted) from the PR's author (not a fork's: an outsider) or someone with write access now, starting
+   * with fixed, disputed, by design or won't fix and giving a reason, closes the finding (fixed, else dismissed) with that claim.
+   * The next mandatory recheck reads each claim and opens the finding again only if it finds the fix or the reason unsafe. Any
+   * other reply is conversation. Each reply is read once.
+   */
   async function claims(cfg: Entry, n: number) {
     claimsDue.delete(`${cfg.repo}#${n}`);
     for (const p of all<{ number: number; author: string; fork: number; head: string }>("SELECT number, author, fork, head FROM prs WHERE repo = ? AND number = ? AND open = 1", cfg.repo, n)) {
@@ -1895,13 +1908,15 @@ export function createEngine(d: EngineDeps) {
       if (!one("SELECT 1 FROM findings f JOIN runs r ON r.id = f.run WHERE f.repo = ? AND f.number = ? AND f.severity = 'important' AND r.mandatory = 1", cfg.repo, p.number)) continue;
       const threads = await d.source.threads(cfg.repo, p.number).catch((e) => (claimsDue.add(`${cfg.repo}#${p.number}`), log("a pull request's threads couldn't be read; its replies are read again next tick", { repo: cfg.repo, pr: p.number, err: String((e as Error).message).slice(0, 200) }), [] as Thread[]));
       for (const t of threads) {
-        // Each reply is read once, open finding or not: one arriving while the finding is closed is consumed, so only a later reply can close it again after a reopen.
         if (!t.finding || !one("SELECT 1 FROM findings WHERE repo = ? AND number = ? AND id = ?", cfg.repo, p.number, t.finding)) continue;
-        // A thread from before comments were recorded: its first comment's marker names an open finding of this PR and maps to it (the marker only maps; who may answer is still the author or a writer). Its replies were never seen, so each is handled below.
-        if (!one("SELECT 1 FROM comments WHERE repo = ? AND comment = ?", cfg.repo, t.comment)) {
-          const by = one<{ run: string }>("SELECT run FROM findings WHERE repo = ? AND number = ? AND id = ? ORDER BY rowid DESC LIMIT 1", cfg.repo, p.number, t.finding);
-          run("INSERT OR IGNORE INTO comments (repo, number, comment, run) VALUES (?, ?, ?, ?)", cfg.repo, p.number, t.comment, by!.run);
-        }
+        // A marker alone proves nothing: a thread someone else opened can quote a finding's marker, and a reply there must not clear
+        // the finding. Only a thread the service holds the record of maps a reply to it: the first-comment id from its post's outcome, or
+        // whose `aidenhq-review-run` marker names a run this service posted itself. The code host's identity check (`ours`: the owner or
+        // the App) is not enough on its own, because an agent job can post as the App too, so it is taken only where no run marker can
+        // be read: a thread its own post opened keeps the id but no marker in this record.
+        const recorded = !!one("SELECT 1 FROM comments WHERE repo = ? AND comment = ?", cfg.repo, t.comment);
+        const postedRun = t.run ? !!one("SELECT 1 FROM runs WHERE id = ? AND repo = ? AND posted = 'posted'", t.run, cfg.repo) : false;
+        if (!recorded && !postedRun && !(t.run == null && t.ours)) continue;
         for (const r of t.replies) {
           const key = `reply:${r.id}`;
           if (one("SELECT 1 FROM seen WHERE repo = ? AND comment = ?", cfg.repo, key)) continue;
@@ -2001,8 +2016,9 @@ export function createEngine(d: EngineDeps) {
   /** Snapshot listing kept two minutes under its commit. A default-branch read is shared only while in flight and unresolved, then kept under its resolved commit. A cold read of a big repo can outlast the board's deadline: the request then names the commit so the board's retry finds the same read. */
   type TreeRead = { p: Promise<{ sha: string; paths: string[] }>; at: number; sha?: string };
   const treeReads = new Map<string, TreeRead>();
-  const usable = (e: TreeRead | undefined): e is TreeRead => e !== undefined && now() - e.at <= 120_000;
+  const usable = (e: TreeRead | undefined): e is TreeRead => e !== undefined && now() - e.at <= TREE_TTL_MS;
   async function treeOf(repo: string, ref: string) {
+    evictTrees(treeReads, now());
     const key = `${repo}@${ref}`;
     let e = treeReads.get(key);
     // A resolved head read was started for an earlier ask and the branch may have moved: only unresolved reads are joined.

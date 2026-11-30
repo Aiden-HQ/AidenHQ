@@ -4,12 +4,7 @@ import { type CredentialsFile, readCredentials } from "./accounts.js";
 import { SCOPES } from "./google.js";
 import { enableRedo, explainApi, explainGoogle, apiNotEnabled, redoFor, type Redo } from "./google-errors.js";
 
-/**
- * Connect a Google account, or reconnect one whose sign-in expired, started from the board. The same
- * flow as src/auth.ts (PKCE, SCOPES, the client on file), except the board receives Google's redirect
- * at its loopback address (the client is a Desktop app) and hands the code back here. Only this service sees the
- * refresh token.
- */
+/** Connect or reconnect a Google account from the board. Same flow as src/auth.ts (PKCE, SCOPES, the client on file), except the board receives Google's redirect at its loopback address (a Desktop client) and hands the code back here. Only this service sees the refresh token. */
 export class Reconnect {
   private readonly pending = new Map<string, { verifier: string; redirectUri: string; account?: string; expires: number }>();
 
@@ -23,7 +18,6 @@ export class Reconnect {
     return readCredentials(this.credsPath);
   }
 
-  /** Whether a Google client is set up (pasted on the board, or in the credentials file). */
   hasClient(): boolean {
     try {
       return Boolean(this.creds().client_id);
@@ -41,7 +35,6 @@ export class Reconnect {
     }
   }
 
-  /** Google's consent URL: for `account`, which must already be connected, or (none given) for a new account. */
   start(account: string | undefined, redirectUri: string): { url: string } {
     const creds = this.creds();
     if (!creds.client_id) throw new ReconnectError("no Google client yet (paste one at #/setup/google on the board, or run scripts/google-auth.sh once)");
@@ -68,10 +61,7 @@ export class Reconnect {
     return { url: url.toString() };
   }
 
-  /**
-   * Exchanges Google's code and stores the new refresh token: for the account the flow was started for, or a new
-   * account (the first one connected becomes the primary: Calendar and meeting documents).
-   */
+  /** Stores the new refresh token for the account the flow started for, or a new one (the first connected becomes the primary). */
   async finish(state: string, code: string, error?: string): Promise<{ email: string }> {
     const p = this.pending.get(state);
     this.pending.delete(state);
@@ -87,8 +77,7 @@ export class Reconnect {
       const code = tokens.error ?? String(res.status);
       throw new ReconnectError(explainGoogle(code, tokens.error_description), redoFor(code, creds.client_id));
     }
-    // Saved as granted: Google adds the scopes the client already holds (an older sign-in's readonly ones), and the owner may
-    // untick one at consent. Tool tags and grants decide what agents do; a write checks its own scope (MultiWorkspace.write).
+    // Saved as granted: Google adds scopes the client already holds and the owner may untick one; a write checks its own scope (MultiWorkspace.write).
     const granted = (tokens.scope ?? "").split(" ").filter(Boolean);
     const email = await this.emailFor(tokens.access_token, creds.client_id);
     // The chooser can sign in as someone else; that must not replace (or add) a different account.

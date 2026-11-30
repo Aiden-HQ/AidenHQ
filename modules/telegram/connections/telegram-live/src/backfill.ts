@@ -1,7 +1,4 @@
-// Backfill: on first connect, each stored chat's history back 30 days, newest chats first. Paced: two chats
-// at a time, live work first, Telegram's flood waits honoured and persisted, every page's position persisted so a restart
-// resumes. Rows only: backfilled messages fire no events, never revive a deleted message and never overwrite a newer edit.
-// Each chat is read from its checkpoint down, so it never touches messages that live ingest and reconcile own.
+// Backfill: on first connect, each stored chat's history back 30 days, newest chats first. Paced: two chats at a time, live work first, flood waits honoured and persisted, every page's position persisted so a restart resumes. Rows only: no events, never revives a deleted message or overwrites a newer edit. Each chat is read from its checkpoint down, so it never touches what live ingest and reconcile own.
 import type { Logger } from "pino";
 import type { Ingest } from "./ingest.js";
 import type { Store } from "./store.js";
@@ -38,7 +35,6 @@ export function startBackfill(o: {
   let stopped = false;
   const cutoff = () => now() / 1000 - o.days * 86_400;
 
-  /** First run only: every chat of Main and Archive, one row per chat whose messages are stored. */
   async function plan(): Promise<void> {
     if (store.getKv("backfill_started")) return;
     const ids: number[] = [];
@@ -69,10 +65,7 @@ export function startBackfill(o: {
   }
 
   async function chat(id: number): Promise<void> {
-    // TDLib answers a page from its local copy first, often with only the chat's last message, and answers the same request
-    // the same way again. So only the first page includes the cursor (offset -1); every later page asks strictly older
-    // messages (offset 0 starts below from_message_id), a range TDLib must fetch from Telegram. A page with nothing older is
-    // asked once more after a pause before the chat counts as done.
+    // TDLib answers a page from its local copy first (often only the chat's last message, the same way again): only the first page includes the cursor (offset -1); later pages ask strictly older messages, which TDLib must fetch from Telegram. A page with nothing older is asked once more after a pause before the chat counts as done.
     let first = true;
     let stalled = false;
     while (!stopped) {

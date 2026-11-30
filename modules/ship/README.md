@@ -8,7 +8,8 @@ default, and `full`), every knob a per-repo setting with no floor in code (`null
 
 Its watch loop reads a repo's open PRs (one list read) when the github module's change feed reports a change there (a PR
 opened, pushed, labelled, reviewed or closed, a check or status finished, main moved), and again after 1 minute while a PR it
-works can move with GitHub quiet (its task's state, a merge's outcome, a wedged check run). It runs every PR through one engine (`round()`). A PR
+works can move with GitHub quiet (its task's state, a merge's outcome, a wedged check run). Repos are read side by side, one read
+in flight per repo, so a slow repo never holds another. It runs every PR through one engine (`round()`). A PR
 the code host opened for a task is adopted when first seen and owned by that task; any other PR is a hand-off: a member's `ship`
 label or `/ship` comment adopts it. For either, ship repairs a conflict (its no-model repair first), has GitHub update a branch
 that is behind (once, before asking for a fix, when it is red behind a green base), wakes the PR's task for red required checks

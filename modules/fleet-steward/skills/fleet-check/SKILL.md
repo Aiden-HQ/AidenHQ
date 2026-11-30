@@ -99,7 +99,7 @@ An incident is yours until it is resolved live:
 - `spend:spike` (a day's billed spend over twice the prior days' average; the reason names the day, the top components and
   subjects): attribute it; act only on a real waste source (a looping run: `stop_run`, `pause_routine`), else log it.
 - `unstarted:<task>`: `task_route` (no `to`), or to another team member; leave it while `queue:<agent>` is open.
-  `deadlock:<key>`: red base is a product bug; a cycle: `task_route` the task that can go first with `unblock: true`.
+  `deadlock:<key>`: a cycle: `task_route` the task that can go first with `unblock: true`.
   `pingpong:<task>`: `task_route` to the next step's owner with the done condition. `duplicate:<hash>`: `task_cancel` the newer.
 - Product stalls (`queue:`, `review-stall:`, `gate:`), a stale PR (`pr:<repo>#<n>`), an app incident or `quality:` key, a source down, `alert:…` or a component down, and `front:<chat task>`: `references/stalls-prs-apps.md` has the handling for each.
 - A repeated mistake: the rule fix once ("Fix the source"); check your log for `rule:<agent>:<kind>` first.

@@ -9,35 +9,29 @@ import { errorKind } from "../../../kernel/sdk/src/responses.ts";
 import { priceOf } from "./prices.ts";
 import { API, RefreshError, accountHeaders, read, refresh, same, usable, type Opts, type Store, type TokenSet } from "./tokens.ts";
 
-/** Fields the Codex backend rejects (Hermes codex.py build_kwargs sends none of them), plus the gateway's and OpenRouter's own. */
+// Fields the Codex backend rejects (Hermes codex.py build_kwargs sends none of them), plus the gateway's and OpenRouter's own.
 const STRIP = ["background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "prompt", "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "service_tier", "provider", "cache_control", "usage"];
-/** The efforts the backend takes; others move to the nearest one (Hermes clamp_effort). */
+// Others move to the nearest effort the backend takes (Hermes clamp_effort).
 const EFFORT: Record<string, string> = { none: "low", minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "xhigh" };
-/** A catalog row's priority (lower first); missing or invalid last. */
 const rank = (p: unknown) => (typeof p === "number" && Number.isFinite(p) ? p : 1e4);
 const DEFAULT_INSTRUCTIONS = "You are a helpful assistant.";
 const CATALOG_MS = 300_000;
 const SKEW_MS = 120_000;
-/** Third-party harnesses identify themselves to the Codex backend (Hermes codex_headers, OpenClaw buildBaseCodexHeaders). */
+// Third-party harnesses identify themselves to the Codex backend (Hermes codex_headers, OpenClaw buildBaseCodexHeaders).
 const IDENTITY = { originator: "aidenhq", "user-agent": "AidenHQ" };
 
 const json = (status: number, code: string, message: string) => new Response(JSON.stringify({ error: { code, message } }), { status, headers: { "content-type": "application/json" } });
-/** The sign-in changed mid-request: request-local (the new sign-in stays in use), never a replay on another account. */
+// Request-local: the new sign-in stays in use, and a request is never replayed on another account.
 class AccountChanged extends Error {}
 
-/** `gpt-6.1-sol` → [6, 1]; a model that isn't a family's numbered release → undefined. */
 const version = (id: string, family: string) => { const m = new RegExp(`^gpt-(\\d+(?:\\.\\d+)*)-${family}$`).exec(id); return m ? m[1]!.split(".").map(Number) : undefined; };
 const newer = (a: number[], b: number[]) => { for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) - (b[i] ?? 0); return 0; };
 const newest = (ids: string[], family: string) => ids.filter((i) => version(i, family)).sort((x, y) => newer(version(y, family)!, version(x, family)!))[0];
 
-/** A text item's text (a string, or its input_text parts). */
 const textOf = (i: Record<string, unknown>) => typeof i.content === "string" ? i.content : Array.isArray(i.content) ? i.content.map((p) => (p && typeof p === "object" && typeof (p as { text?: unknown }).text === "string" ? (p as { text: string }).text : "")).join("") : "";
 
-/**
- * A gateway Responses body → the Codex backend's: `instructions` required (the caller's, then the leading system and developer
- * items' text, as Hermes takes the first system message), the rest of the input as it came (a later system item as developer),
- * tools flat as Codex CLI sends them, store off and streamed, and the fields the backend rejects removed.
- */
+// `instructions` is required: the caller's, then the leading system and developer items' text (as Hermes takes the first system message);
+// a later system item goes as developer; tools flat as Codex CLI sends them.
 export function toCodex(body: Record<string, unknown>): Record<string, unknown> | { refused: string } {
   if (body.previous_response_id) return { refused: "ChatGPT stores nothing: send the whole input on each turn, not previous_response_id" };
   const b: Record<string, unknown> = { ...body };
@@ -61,10 +55,8 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
   const f = o.fetch ?? fetch;
   let cached: { at: number; account: string; list: CatalogModel[] } | undefined;
 
-  /**
-   * A live access token: refreshed before it expires. A refresh that returns another account (a sign-in swapped while it ran) is
-   * rejected here, before the request's body goes anywhere, so one account's prompt never reaches another.
-   */
+  // A refresh that returns another account (a sign-in swapped while it ran) is rejected before the request's body goes anywhere,
+  // so one account's prompt never reaches another.
   async function access(): Promise<TokenSet> {
     const t = read(s);
     if (!usable(t)) throw new RefreshError(true, t ? "the ChatGPT sign-in ended or is from the old sign-in: sign in again" : "not signed in to ChatGPT");
@@ -73,7 +65,7 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
     if (!same(next, t)) throw new AccountChanged();
     return next;
   }
-  /** The request with the plan token and its account headers; a 401 refreshes once and tries again. A login that ended answers as `auth`, a refresh that failed in passing as `unavailable`. */
+  // A 401 refreshes once and tries again. A login that ended answers as `auth`, a refresh that failed in passing as `unavailable`.
   async function send(method: "GET" | "POST", path: string, body: string | undefined, signal: AbortSignal): Promise<Response> {
     let t: TokenSet;
     try { t = await access(); } catch (e) { return failure(e); }
@@ -108,6 +100,9 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
     // A saved login of any kind lets the call run, so one that no longer works answers `auth` (the provider pauses and the owner
     // is asked to sign in again) rather than a silent 503.
     unready: () => (read(s) ? undefined : "ChatGPT isn't signed in"),
+    // The saved login's generation: a pause and its unpause are fenced by it. A set written before generations existed has none,
+    // so its pauses are unfenced as before.
+    credential: () => read(s)?.generation,
     async catalog() {
       const account = read(s)?.account_id ?? "";
       if (cached?.account === account && deps.now() - cached.at < CATALOG_MS) return cached.list;

@@ -1,15 +1,12 @@
 name: engineering
 description: The Engineer agent for coding jobs (code, apps, the fleet's own setup and the product), run by the kernel in an engineer computer (OpenRouter models on Codex through the model gateway).
 requires:
-  # The module that provides the engine (engine-codex): the runner names it per agent.
   - engine
-  # Any code host (codehost-github, codehost-local): each repo is hosted by the provider that owns its org.
-  - codehost
-  # The one job dispatcher (kernel.jobs): the Engineer's jobs start through it.
+  - codehost # each repo is hosted by the provider that owns its org
   - dispatch
 isolation: code-exec
 roles:
-  # ship-admin (when the ship module is on): a ship task's generator command, proposed with ship_configure (a loosening is the owner's).
+  # ship-admin: a ship task's generator command, proposed with ship_configure (a loosening is the owner's).
   requests: [ kernel.platform-engineer, ship-admin? ]
 agents:
   engineer:
@@ -18,20 +15,18 @@ agents:
     description: "Writes code and opens PRs in the repositories a task names: features, fixes, tests, app UIs and pages, dependency bumps and Dependabot PRs, and the fleet's own setup (instance repo, handbook rules, grants, schedules, settings, app registry) and the AidenHQ product."
     reports_to: chief-of-staff
     department: engineering
-    # Its skills, every one listed (design-system, app UI, comes from the apps platform). The dependabot and forks skills are
-    # the routines' and the Dependabot tasks' how-to; ship (the ship module's, dropped while it is off) is a ship task's.
+    # ship.ship is the ship module's, dropped while it is off.
     skills: [ apps-platform.design-system, engineering.aidenhq-product, engineering.build-app, engineering.dependabot, engineering.fleet-change, engineering.forks, engineering.publish, engineering.supply-chain, engineering.write-code, ship.ship ]
-    # platform-engineer: settings changes, access proposals, Dependabot tasks and pin bumps are filed to the agent holding it,
-    # and it may push any branch (the code host's "Platform line": the kernel's record of who asked, never the args).
+    # platform-engineer: settings changes, access proposals, Dependabot tasks and pin bumps are filed to the agent holding it, and it may push any branch
+    # (the code host's "Platform line": the kernel's record of who asked, never the args).
     roles: [ kernel.platform-engineer, ship-admin? ]
-    # Briefed, and its deliverables carry a rubric: its done report is checked against it after the task closes.
+    # Its done report is checked against the deliverable's rubric after the task closes.
     brief: true
     graded: true
     engine: codex-openrouter
     reasoning_effort: high
     model: openrouter/~deepseek/deepseek-flash-latest
-    # Offered in the board's model picker and known to the dispatcher ("use DeepSeek"). Any other
-    # model id OpenRouter lists works when typed in full (the gateway prices it from OpenRouter's list).
+    # Known to the dispatcher ("use DeepSeek"). Any other model id OpenRouter lists works when typed in full.
     models:
       - openrouter/~deepseek/deepseek-flash-latest
       - openrouter/moonshotai/kimi-k3.1-pro
@@ -41,32 +36,24 @@ agents:
       - openrouter/deepseek/deepseek-v4-pro
       - openrouter/moonshotai/kimi-k3
       - openrouter/qwen/qwen3-coder-next
-    # Engineer jobs: the task's repositories cloned into its workspace and the code host's writes, in an `engineer` agent
-    # computer (gVisor) (owner, 2026-11-18).
+    # The task's repositories are cloned into its workspace, in an `engineer` agent computer (gVisor).
     profile: engineer
     image: engineer
     isolation: code-exec
-    max_parallel: 4 # independent changes run side by side, each in its own task workspace
+    max_parallel: 4
     connections:
       apps: [ app_list, app_status, app_view, app_check, web_view ]
-      # GitHub reads, a PR's review threads, a reply on one, resolving a fixed one (a reviewed write) and one comment on the PR: answering a
-      # code review finding (write-code skill, Checks) or the members' comments on a PR ship works (ship skill).
+      # Answers code review findings and the members' comments on a PR ship works; resolving a fixed thread is a reviewed write.
       github?: [ github_whoami, github_project_read, github_issue_read, github_search_issues, github_issue_comment, github_job_log, github_pr_files, github_product_issue_status, github_pr_threads, github_pr_thread_reply, github_pr_thread_resolve ]
-      # Closing a code review finding in code review's own store (write-code skill, Checks): no GitHub write.
-      code_review?: [ code_review_findings, code_review_resolve ]
-      # A ship task's generate command, proposed when discovery couldn't settle it (ship skill; role ship-admin), when ship is on.
+      # Closes a finding in code review's own store: no GitHub write. code_review_combos: the reviews the gate runs on a change (the self-review).
+      code_review?: [ code_review_findings, code_review_resolve, code_review_combos ]
+      # A ship task's generate command, proposed when discovery couldn't settle it (role ship-admin).
       ship?: [ ship_configure ]
-      # Its own task only, never another's text, and the kernel enforces that: every tasks-mcp write goes through the
-      # kernel's write lane, where a comment's scope is `scopeOf` (kernel/src/task-scope.ts) — a task assigned to the
-      # job's agent, one it created, or a child of one it assigned. So `task_comment` is safe now: a brief can ask for a
-      # plan as a comment on the task and the ordering check has a real timestamp to read. Reading stays `task_get` and
-      # `task_search` (modules/tasks/module.yaml), and the job's own task and its comments come to it in its prompt; a
-      # `file` deliverable's file goes on the task with task_file_upload, task_approvals reads this task's approval cards
-      # (the merge card `publish` checks before waiting), task_finish closes it once its work has landed, task_handoff
-      # parks its part of an owner's task for their reply (the ending task_finish refuses there), and task_wait records
-      # what it waits on.
+      # Its own task only, never another's text: the kernel's write lane scopes a comment to a task assigned to the job's agent, one it created,
+      # or a child of one it assigned (kernel/src/task-scope.ts scopeOf). Reading stays task_get and task_search; the job's own task comes in its prompt.
+      # task_approvals reads this task's approval cards (the merge card `publish` checks before waiting); task_handoff parks its part of an owner's task for their reply.
       paperclip_tasks: [ task_file_upload, task_finish, task_handoff, task_wait, task_approvals, task_comment ]
-    # Primer reads (optional: only with the primer module); in its computer through the kernel's proxy with its run token.
+    # Primer reads, through the kernel's proxy with its run token.
     jobcaps: [ primer-read? ]
 labels:
   - { name: engineer, color: "#4f46e5" }

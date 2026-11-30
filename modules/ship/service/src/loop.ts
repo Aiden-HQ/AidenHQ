@@ -41,7 +41,7 @@ export type LoopOptions = {
   /** A PR's CI recoveries (ci-recover.ts), with the repo's slice of the loop's state. */
   recover: ((repo: string, pr: Json, state: Json, save: () => void) => Promise<Recovery>) & { rerunRed?: (repo: string, pr: Json, state: Json, save: () => void) => Promise<boolean> };
   /** The one engine (adopted.ts): every open PR but Dependabot's, with the task that opened it (if one did), and the PRs that left. */
-  adopted: { begin(): void; see(repo: string, defaultBranch: string, prs: Json[]): void; open(repo: string, main: Main, pr: Json, open: Set<number>, ctx: { opener?: string; newer?: string; stackedOn?: { number: number; base: string }; recover?: () => Promise<Recovery>; rerunRed?: () => Promise<boolean>; bump?: boolean }): Promise<void>; gone(repo: string, defaultBranch: string, open: Set<number>): Promise<void> };
+  adopted: { begin(repo?: string): void; see(repo: string, defaultBranch: string, prs: Json[]): void; open(repo: string, main: Main, pr: Json, open: Set<number>, ctx: { opener?: string; newer?: string; stackedOn?: { number: number; base: string }; recover?: () => Promise<Recovery>; rerunRed?: () => Promise<boolean>; bump?: boolean }): Promise<void>; gone(repo: string, defaultBranch: string, open: Set<number>): Promise<void> };
 };
 
 /**
@@ -88,13 +88,15 @@ export function startLoop(o: LoopOptions) {
     return json;
   }
 
-  /** One repo's pass; `all` is the state file's content, keyed by lowercased repo, and `save` writes it whole. `next`: when to read
-   * it again with no event (undefined: only on one). */
-  async function scan(repo: string, duties: "all" | "dependabot", which: "off" | "failing" | "all", all: Json): Promise<{ open: number; next?: number }> {
+  /** One repo's pass; its slice of the state file (keyed by lowercased repo) is read at the start, and `save` writes that slice into
+   * the file as it is then, so repos passing side by side never write over each other. `next`: when to read it again with no event
+   * (undefined: only on one). */
+  async function scan(repo: string, duties: "all" | "dependabot", which: "off" | "failing" | "all"): Promise<{ open: number; next?: number }> {
     const [owner, name] = repo.split("/");
     let r: Json;
     const open: Json[] = [];
-    const state = (all[repo.toLowerCase()] ??= {});
+    const key = repo.toLowerCase(), state = readJson(stateFile, {})[key] ?? {};
+    const save = () => writeJson(stateFile, { ...readJson(stateFile, {}), [key]: state });
     for (let after: string | null = null; ;) {
       let g: Json, first: number = state.pageSize ?? PAGE_MAX, t = Date.now(), shrunk = false;
       for (; ; first = Math.max(PAGE_MIN, first >> 1), t = Date.now()) {
@@ -106,7 +108,7 @@ export function startLoop(o: LoopOptions) {
         shrunk = true;
         state.shrunkAt = Date.now();
       }
-      if (shrunk) writeJson(stateFile, all);
+      if (shrunk) save();
       const page = g.body?.data?.repository;
       if (g.status >= 300 || timedOut(g) || !page?.pullRequests) throw new Error(`GitHub /graphql: ${g.status} ${g.body?.errors?.[0]?.message ?? "no pull requests"}`);
       // Any error or missing PR makes the list incomplete: the pass stops here, since everything below reads absence as closed.
@@ -115,7 +117,7 @@ export function startLoop(o: LoopOptions) {
       if (!shrunk && full && first < PAGE_MAX && Date.now() - t < FAST_PAGE_MS && Date.now() - (state.shrunkAt ?? 0) > GROW_AFTER_MS) {
         state.pageSize = Math.min(PAGE_MAX, first * 2);
         log("page size changed", { repo, from: first, to: state.pageSize, why: `page answered in ${Date.now() - t} ms` });
-        writeJson(stateFile, all);
+        save();
       }
       r ??= page;
       open.push(...(page.pullRequests.nodes ?? []));
@@ -124,7 +126,6 @@ export function startLoop(o: LoopOptions) {
     }
     const main = { name: r.defaultBranchRef?.name, oid: r.defaultBranchRef?.target?.oid, rollup: r.defaultBranchRef?.target?.statusCheckRollup };
     state.dependabot ??= {}; // PR url -> its task's id
-    const save = () => writeJson(stateFile, all);
 
     for (const pr of open.filter((p) => dependabotDue(p, which))) {
       const url = pr.url.toLowerCase();
@@ -191,12 +192,11 @@ export function startLoop(o: LoopOptions) {
 
   /** One pass over every watched repo (followFeed's first, and the tests'): how many PRs were open. */
   async function tick(): Promise<number> {
-    const all: Json = readJson(stateFile, {});
     let open = 0;
     o.adopted.begin();
     if (o.paused?.()) return open;
     for (const { repo, duties, dependabot } of o.repos) {
-      try { open += (await scan(repo, duties, dependabot ?? "all", all)).open; }
+      try { open += (await scan(repo, duties, dependabot ?? "all")).open; }
       catch (e) { open++; log("PR check failed", { repo, err: String((e as Error).message).slice(0, 300) }); }
     }
     return open;
@@ -204,8 +204,8 @@ export function startLoop(o: LoopOptions) {
   /** One repo's pass, for followFeed: when to read it again with no event (undefined: only on one). Throws when it can't be read. */
   async function pass(repo: string): Promise<number | undefined> {
     const r = o.repos.find((x) => x.repo === repo)!;
-    o.adopted.begin();
-    return (await scan(r.repo, r.duties, r.dependabot ?? "all", readJson(stateFile, {}))).next;
+    o.adopted.begin(repo);
+    return (await scan(r.repo, r.duties, r.dependabot ?? "all")).next;
   }
   /**
    * The daily branch sweep, once every 24 h across restarts (the last run is sweep.json's `at`, its own file because a PR pass
@@ -260,19 +260,32 @@ export const FEED_MS = 5_000, RETRY_MS = 60_000;
 /**
  * The watch's driver: the github change feed's events on every repo (module.yaml `subscribes:`), read from the kernel's log every
  * FEED_MS after the last seq read. A repo an event names is passed once per read (its one list read); one whose pass asked to be
- * read again (scan's `next`) is passed then too; one that couldn't be read is read again after RETRY_MS. The cursor is this
+ * read again (scan's `next`) is passed then too; one that couldn't be read is read again after RETRY_MS. Repos pass side by side,
+ * one pass in flight per repo, so a slow repo never holds another's; an event during a repo's pass passes it again after. The cursor is this
  * process's: a start reads every repo once (an apply restarts it, so a settings change is read too), as do a gap in the log
  * (kept three days) and a resume from the kill switch. Paused, the log isn't read, so nothing is passed over.
  */
 export function followFeed(loop: ReturnType<typeof startLoop>, o: { feed(after?: number): Promise<FeedPage>; paused(): boolean; log?: (msg: string, f?: Record<string, unknown>) => void; now?: () => number }) {
   const log = o.log ?? (() => {}), now = o.now ?? Date.now;
   const byName = new Map(loop.repos.map((r) => [r.toLowerCase(), r]));
-  /** Each repo to pass, and when. */
-  const due = new Map<string, number>();
+  /** Each repo to pass, and when; the repos whose pass is in flight. */
+  const due = new Map<string, number>(), running = new Map<string, Promise<void>>();
+  /** One repo's pass, taken off `due`: what it asks (or a failure's retry) goes back on unless something sooner came meanwhile. */
+  const start = (repo: string) => {
+    due.delete(repo);
+    const again = (at: number) => due.set(repo, Math.min(due.get(repo) ?? Infinity, at));
+    const pass = loop.pass(repo).then(
+      (next) => { if (next !== undefined) again(now() + next); },
+      (e) => { again(now() + RETRY_MS); log("PR check failed", { repo, err: String((e as Error).message).slice(0, 300) }); },
+    ).finally(() => running.delete(repo));
+    running.set(repo, pass);
+    return pass;
+  };
   const everyRepo = () => { for (const r of loop.repos) due.set(r, 0); };
   let after: number | undefined, held = false, busy = false, said = "";
   async function pump() {
     if (busy) return;
+    const started: Promise<void>[] = [];
     busy = true;
     try {
       if (o.paused()) { held = true; return; }
@@ -292,16 +305,13 @@ export function followFeed(loop: ReturnType<typeof startLoop>, o: { feed(after?:
       if (msg !== said) log("the feed's log not read; the next look asks again", { err: msg });
       said = msg;
     } finally {
-      try {
-        for (const [repo, at] of [...due]) {
-          if (at > now() || o.paused()) continue;
-          try { const next = await loop.pass(repo); if (next === undefined) due.delete(repo); else due.set(repo, now() + next); }
-          catch (e) { due.set(repo, now() + RETRY_MS); log("PR check failed", { repo, err: String((e as Error).message).slice(0, 300) }); }
-        }
-        // Not awaited: a long sweep never holds the PR passes (sweepDaily runs one sweep at a time itself).
-        if (!o.paused()) void loop.sweepDaily(now()).catch((e) => log("branch sweep failed", { err: String((e as Error).message).slice(0, 300) }));
-      } finally { busy = false; }
+      for (const [repo, at] of [...due]) if (at <= now() && !running.has(repo) && !o.paused()) started.push(start(repo));
+      // Not awaited: a long sweep never holds the PR passes (sweepDaily runs one sweep at a time itself).
+      if (!o.paused()) void loop.sweepDaily(now()).catch((e) => log("branch sweep failed", { err: String((e as Error).message).slice(0, 300) }));
+      busy = false;
     }
+    // The passes this look started, for a caller that waits on them (the tests); the timer never does.
+    await Promise.all(started);
   }
   const timer = setInterval(() => void pump(), FEED_MS);
   timer.unref();

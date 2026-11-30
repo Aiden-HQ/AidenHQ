@@ -1,17 +1,11 @@
-// Telegram output for owner messages: readable formatting and one-tap buttons, without letting agent text inject markup.
-// Formatting: the text is HTML-escaped first, then a small markdown subset is rendered (bold, italics, headings, inline code,
-// code blocks, bullets, quotes; headers and tables degrade to bold and plain lines). Task IDs become links only through a host-configured URL template; a `[label](#/route)` link points
-// at the board's own configured address and nowhere else, and any other agent link shows its address after the label,
-// "label (url)" (Telegram links bare URLs itself), so a label can't hide a different URL.
-// Buttons: each label is stored server-side; a press delivers exactly that label as the owner's message, once.
+// Output for owner messages: agent text is HTML-escaped before a markdown subset renders, task IDs link only through a host-configured template, a `[label](#/route)` link resolves only against the board's configured address, and any other agent link shows its address after the label so a label can't hide a different URL.
+// Button labels are stored server-side; a press delivers exactly that label as the owner's message, once.
 import { randomBytes } from "node:crypto";
 import type { ChatMessage } from "./chat.js";
 import type { Store } from "./store.js";
 
 export const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-/** A board's https address as a bare origin: anything else (unset, malformed) gives "" and links stay literal. */
 const boardOrigin = (url?: string): string => { if (!url) return ""; try { return new URL(url).origin; } catch { return ""; } };
-// An in-app route: a plain label, and a path (no host, scheme or markup) after "#/".
 // A backslash escape (approvals.ts `plain`): the character after it is literal text, shown without the backslash.
 // Inline code is matched first at its own position, so a backslash before its closing backtick stays code.
 const ESCAPED = /(`[^`\n]+`)|\\(&lt;|&gt;|[\\`*_[\]()~#|!])/g;
@@ -22,7 +16,6 @@ const TABLE_RULE = /^[ \t]*\|[\s:|-]+\|[ \t]*$/;
 
 export function toTelegramHtml(text: string, taskUrl?: string, boardUrl?: string): string {
   const board = boardOrigin(boardUrl);
-  // Block syntax is read on whole lines; link destinations are set aside so emphasis can't touch them.
   const kept: string[] = [];
   const hold = (t: string) => `\u0000${kept.push(t) - 1}\u0000`;
   const blocks = (part: string) =>
@@ -55,12 +48,11 @@ export function toTelegramHtml(text: string, taskUrl?: string, boardUrl?: string
     })
     .join("")
     .replace(/\u0000(\d+)\u0000/g, (_, n: string) => kept[Number(n)]!)
-    .replace(/\u0000(\d+)\u0000/g, (_, n: string) => kept[Number(n)]!); // a held escape inside a held link destination
+    .replace(/\u0000(\d+)\u0000/g, (_, n: string) => kept[Number(n)]!);
 }
 
 export type InlineKeyboard = { inline_keyboard: { text: string; callback_data: string }[][] };
 
-/** The labels as sent (NFC), or a throw for one Telegram can't show safely. */
 function checked(labels: string[]): string[] {
   if (labels.length > 4) throw new Error("at most 4 buttons");
   labels = labels.map((l) => l.normalize("NFC"));
@@ -74,7 +66,6 @@ function checked(labels: string[]): string[] {
   return labels;
 }
 
-/** Stores each label under a random id; one row per button. undefined when there are no buttons. */
 export function buttonsMarkup(store: Store, labels: string[]): InlineKeyboard | undefined {
   if (!labels.length) return undefined;
   return {
@@ -86,7 +77,6 @@ export function buttonsMarkup(store: Store, labels: string[]): InlineKeyboard | 
   };
 }
 
-/** One-tap answers to a task's open question: each press is bound to `task` and the wait that began at `since`. undefined when a label can't be a button. */
 export function answerMarkup(store: Store, task: string, since: string, labels: string[]): InlineKeyboard | undefined {
   let ok: string[];
   try { ok = checked(labels); } catch { return undefined; }
@@ -109,7 +99,6 @@ export interface ButtonPress {
   label: string;
 }
 
-/** A button press from the owner chat → the owner's message (the label they saw). One-shot: the caller uses up `btn:<data>` once it is delivered. */
 export function fromTelegramCallback(update: unknown, ownerChatId: string, store: Store): ButtonPress | null {
   const cb = rec(rec(update).callback_query);
   const msg = rec(cb.message);
@@ -127,7 +116,6 @@ export interface AnswerPress extends ButtonPress {
   data: string;
 }
 
-/** A press on an answer button from the owner chat; one-shot like `fromTelegramCallback` (pressAnswer uses up `ans:<data>`). */
 export function fromAnswerCallback(update: unknown, ownerChatId: string, store: Store): AnswerPress | null {
   const cb = rec(rec(update).callback_query);
   const msg = rec(cb.message);

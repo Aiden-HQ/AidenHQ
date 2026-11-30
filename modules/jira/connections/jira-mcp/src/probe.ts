@@ -1,8 +1,6 @@
-// Prints the Atlassian MCP's Confluence tools with their input schemas, or makes one read call:
-//   docker compose exec jira-mcp node dist/src/probe.js
-//   docker compose exec jira-mcp node dist/src/probe.js searchConfluence '{"cql":"type = page","limit":2}'
-// Reads the stored access token as is (no refresh, so it never races the running proxy: if it has expired, use any Jira tool
-// through the proxy once, or Reconnect on the board, then retry). A call gets the site's cloudId added, as the proxy does.
+// Prints the Atlassian MCP's Confluence tools with input schemas, or makes one read call (the site's cloudId is added, as the proxy does):
+//   docker compose exec jira-mcp node dist/src/probe.js [searchConfluence '{"cql":"type = page","limit":2}']
+// Reads the stored access token without refreshing (never races the proxy: if expired, use any Jira tool through the proxy once, then retry).
 import { existsSync, readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";

@@ -4,18 +4,15 @@ license: MIT
 kernel: { engine: 1 }
 provides: [ engine ]
 providers:
-  # The Claude provider's engines (modules/models-claude: its adapter names `claude` for jobs and `claude-session` for sessions).
   # Neither is `gateway: true`: claude calls its vendor itself on the plan login the box mounts, so the kernel meters each job at
   # admission (a hold, passed on as budget_usd, settled from the results' total_cost_usd).
   engine:
-    # One turn per job: the handbook as the system prompt, the job's connections as MCP servers, the task's session resumed.
     - kind: claude
       bin: bin/engine
       label: Claude Code
       box: true
       state: task
       reset: [AGENTS.md, skills]
-    # A long-lived session: live input as stream-json user messages, connections as code (the kernel's tool files).
     - kind: claude-session
       bin: bin/session
       label: Claude Code (session)

@@ -3,10 +3,8 @@
 import Database from "better-sqlite3";
 
 export const TOLD_MAX = 1500;
-/** Whitespace collapsed to one line, cut to `max` characters by code point (never mid-character). */
 export const clip = (t: string, max: number): string => Array.from(t.replace(/\s+/g, " ").trim()).slice(0, max).join("");
 
-/** One ledger entry: `source` is the sending agent's key, or "kernel" for a notice with no agent. */
 export type Told = { source: string; task?: string | undefined; kind: string; text: string };
 export type ToldRow = Required<Omit<Told, "task">> & { id: number; at: number; task: string | null };
 

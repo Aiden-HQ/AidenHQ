@@ -15,7 +15,6 @@ import { matches } from "@aidenhq/sdk/selector";
 import { fence } from "@aidenhq/sdk/fence";
 import type { Marker, Match, Rule, Store } from "./store.ts";
 
-/** A logged event as the kernel serves it (kernel/src/events.ts LoggedEvent). */
 export type Ev = {
   seq?: number; at?: string; connection: string; resource: string; id: string; kind: string; object?: string; revision?: string; replay?: string;
   author?: string; author_name?: string; text?: string; labels?: string[]; bot?: boolean; url?: string; thread?: string; truncated?: boolean;
@@ -24,7 +23,6 @@ export type Ev = {
 export type Settled = { action: "drop" | "leave" | "note" | "route" | "close" | "judge"; target?: string; task?: string; judge?: boolean; rule?: number; why: string; source?: string; labels?: string[] };
 export type Ctx = { rules: Rule[]; marker: (conv: string) => Marker | undefined; canRoute: (agent: string, connection: string) => boolean };
 
-/** What each known source's items look like: its task-marker prefix (today's markers) and whether its resources are channels. */
 const SOURCES: Record<string, { prefix: string; type: string; channels: boolean }> = {
   google_workspace: { prefix: "gmail", type: "Email", channels: false },
   slack: { prefix: "slack", type: "Slack", channels: true },
@@ -49,14 +47,12 @@ const reactedTs = (ev: Ev) => ev.id.split(":")[1] ?? "";
  */
 export function conv(ev: Ev): string {
   const s = sourceOf(ev.connection);
-  // A message carries its Gmail thread in `thread`; a label change's object is `<account>:<thread>`.
   if (ev.connection === "google_workspace") return safe(`gmail:${ev.thread ?? (ev.object ? lastPart(ev.object) : lastPart(ev.id))}`);
   if (ev.connection === "slack" && ev.kind.startsWith("reaction_")) return safe(`slack:pin:${ev.resource}:${reactedTs(ev)}`);
   const thread = ev.thread ?? str(ev.data?.thread) ?? (ev.object ? lastPart(ev.object) : lastPart(ev.id));
   return safe(`${s.prefix}:${ev.resource.replace(/@/g, "_")}:${thread}`);
 }
 
-/** The narrow keys a decision on this item counts toward: its sender, and its channel where the source's resources are channels. */
 export function keysOf(ev: Ev): { key: string; match: Match; name?: string }[] {
   const out: { key: string; match: Match; name?: string }[] = [];
   // Each key keeps the name a person reads (the sender's, the channel's), so a rule never shows an id.
@@ -73,7 +69,6 @@ export function lowValue(ev: Ev): boolean {
   return (labels.includes("group") || labels.includes("channel")) && !labels.includes("mentions_me") && !labels.includes("replies_to_me");
 }
 
-/** Whether a rule's match takes this item: the selector's keys (connection and resource default to every one), plus `held`. */
 export function hit(m: Match, ev: Ev): boolean {
   if (m.held && !ev.held) return false;
   if (m.present && !m.present.every((k) => Boolean(ev.data?.[k]))) return false;
@@ -81,7 +76,6 @@ export function hit(m: Match, ev: Ev): boolean {
   return matches({ ...sel, connection: sel.connection ?? "*", resource: sel.resource ?? "*" }, ev);
 }
 
-/** The builtin rules (origin builtin), restated at every start. */
 export const BUILTIN: { source: string; match: Match; action: string }[] = [
   { source: "builtin:backfill", match: { data: { backfill: true } }, action: "leave" },
   { source: "builtin:automated", match: { present: ["automated"] }, action: "drop" },
@@ -91,7 +85,6 @@ export const BUILTIN: { source: string; match: Match; action: string }[] = [
 /** The owner wrote it: the envelope says so (a summons path), or the source does in data (Gmail's own sent mail), or a chat's `outgoing` label. */
 const fromOwner = (ev: Ev) => ev.from_owner === true || ev.data?.from_owner === true || (ev.labels ?? []).includes("outgoing");
 
-/** A rule's action on this item, or undefined when it can't act here (the item is then judged). */
 function act(r: Rule, ev: Ev, ctx: Ctx, c: string): Settled | undefined {
   const why = `${r.origin} rule`;
   if (r.action === "drop" || r.action === "leave") return { action: r.action, rule: r.id, why };
@@ -121,7 +114,6 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   const byOrigin = (o: Rule["origin"]) => ctx.rules.filter((r) => r.origin === o);
   for (const r of byOrigin("owner")) if (hit(r.match, ev)) { const s = act(r, ev, ctx, c); if (s) return s; }
 
-  // A summoned conversation's message is the summon path's: never noted or judged here.
   if (ev.held) return { action: "leave", why: "a summoned teammate handles it" };
   // Signals: what the owner did (a label, a reaction), and conversations Intake already tracks.
   if (ev.connection === "google_workspace" && ev.kind === "label_change") {
@@ -153,7 +145,6 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   return { action: "judge", why: "needs judgment" };
 }
 
-/** One line of the item for a person: who, where and when (no message text: that is fenced below it). */
 export function taskText(ev: Ev, s: Settled): { title: string; description: string } {
   const src = sourceOf(ev.connection);
   const who = ev.author_name ?? ev.author ?? "someone";
@@ -165,13 +156,9 @@ export function taskText(ev: Ev, s: Settled): { title: string; description: stri
   return { title, description: lines.join("\n") };
 }
 
-/** The object a replay repeats (its first settle wins). */
 export const objectOf = (ev: Ev) => `${ev.connection}:${ev.object ?? ev.id}`;
 
-/**
- * Writes the outcome of one settled item into the store (the caller's transaction): its counts, the rule's hit, a pending
- * judgment row, and each kernel write as an outbox row under its effect key.
- */
+/** Writes one settled item's outcome into the store in the caller's transaction: counts, the rule's hit, a pending judgment row, and each kernel write as an outbox row under its effect key. */
 export function apply(store: Store, ev: Ev, s: Settled, now: number) {
   const c = conv(ev);
   store.markProcessed(objectOf(ev), now);
@@ -204,7 +191,6 @@ export function apply(store: Store, ev: Ev, s: Settled, now: number) {
 
 /** How far back a replayed item is dated in the queue: past the judgment queue's 120 s coalescing, so it is cut at once. */
 const REPLAY_AGE_MS = 121_000;
-/** Puts an item in the judgment queue (once per item). */
 export function queueJudgment(store: Store, ev: Ev, now: number) {
   const refs = JSON.stringify(ev);
   store.db.prepare("INSERT OR IGNORE INTO pending (id, conv, refs, bytes, low, state, batch, at) VALUES (?, ?, ?, ?, ?, 'queued', NULL, ?)")

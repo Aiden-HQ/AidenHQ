@@ -1,6 +1,4 @@
-// The design service's store: runs in SQLite (DESIGN_DB), each run's evidence (the report's cited captures, fixes and notes)
-// as files under <data>/evidence/<run>/. One store for every kind of run: a review an agent starts, and a pass (passes.ts) the
-// service files for an app.
+// SQLite (DESIGN_DB) for runs; each run's evidence (cited captures, fixes, notes) as files under <data>/evidence/<run>/. One store for reviews an agent starts and passes (passes.ts) the service files.
 import { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,48 +9,33 @@ export const RETENTION_DAYS = 30;
 const MAX_PUT_BYTES = 8 * 1024 * 1024;
 const NAME = /^[\w-][\w.-]{0,119}\.(png|jpg|webp|json|md|diff|webm)$/;
 const TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", webp: "image/webp", json: "application/json", md: "text/markdown", diff: "text/x-diff", webm: "video/webm" };
-/** An issue marker: an app's one design issue, or one verified bug of it (the engine's issue.ts builds them). */
 export const MARKER = /^aidenhq-ui:(design:([a-z][a-z0-9-]{1,30})|bug:([a-z][a-z0-9-]{1,30}):[0-9a-f]{12})$/;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
-/** An issue the UI Reviewer filed or adopted for a marker in a repo: refreshed by number from then on, never searched for again. */
 export type IssueRow = { app: string; repo: string; marker: string; number: number };
 const KINDS = new Set(["review", "scan", "pass"]);
 
 type Row = { id: string; target: string; kind: string; app: string | null; task: string | null; agent: string; model: string; status: string; started: string; ended: string | null; cost_usd: number | null; report: string | null; depth: string | null; mode: string | null; source: string | null; trigger: string | null; why: string | null; stopping: string | null; slot: number | null };
-/** A pass's run as passes.ts and jobtools.ts read it. */
 export type PassRow = Omit<Row, "report">;
 
 export interface Store {
   start(a: { target: string; kind: string; model: string; app?: string; task?: string; agent: string }): { run: string };
   put(run: string, agent: string, files: { name: string; data: string }[]): { stored: number };
   finish(run: string, agent: string, report: Record<string, unknown>): { url: string };
-  /**
-   * A pass's run, filed by the service itself (passes.ts): `agent` and `task` are set once its task is filed (bindPass). It holds
-   * its app's one slot (the unique index runs_active) from here until its job has ended (release, endPass), past
-   * design_run_finish: while one holds it, the answer names that run instead.
-   */
+  /** A pass's run, filed by the service itself: `agent` and `task` are set once its task is filed (bindPass). It holds its app's one slot (unique index runs_active) until its job has ended, past design_run_finish: while one holds it, the answer names that run instead. */
   startPass(a: { app: string; target: string; model: string; depth: string; mode: string; trigger: string }): { run: string } | { running: string };
   bindPass(run: string, task: string, agent: string, source: string): void;
-  /** A pass ends: `failed` with why, or `stopped` (the owner's Stop, once its job ended), unless it already finished. Frees the app. */
   endPass(run: string, status: "failed" | "stopped", why: string): void;
-  /** The owner asked to stop the pass: it stays running ("stopping") until its job has ended. */
   markStopping(run: string): void;
   pass(run: string): PassRow | undefined;
-  /** The pass holding the app's slot, if any (running, or finished while its job still ends). */
   active(app: string): PassRow | undefined;
-  /** Every pass holding its app's slot (the scheduler's reconcile). */
   holding(): PassRow[];
-  /** The app's passes started or ended at or after `since` (ISO), newest first. */
   passesSince(app: string, since: string): PassRow[];
-  /** The app's newest ended pass that stored a coverage queue (queue.json), with what the queue has left to do. */
   lastQueue(app: string): { run: string; left: number } | undefined;
   runs(q: { app?: string; limit?: number }): { runs: Omit<Row, "report">[] };
   run(run: string): { run: Omit<Row, "report">; report: unknown; files: string[] };
   /** An evidence file as base64, whole or the `length` bytes from `offset` (a box reads a big file in parts: the proxy's answers are 1 MB at most). */
   image(run: string, name: string, part?: { offset: number; length: number }): { data: string; type: string; size: number };
-  /** Remembers the issue number of a marker in a repo (repo names compare without case). */
   noteIssue(i: IssueRow): IssueRow;
-  /** The app's known issues, of one repo when given. */
   issues(app: string, repo?: string): IssueRow[];
   sweep(): number;
 }
@@ -63,8 +46,6 @@ export function openStore(dir: string, now: () => number = Date.now): Store {
   db.exec(`CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, target TEXT NOT NULL, kind TEXT NOT NULL, app TEXT, task TEXT, agent TEXT NOT NULL, model TEXT NOT NULL,
     status TEXT NOT NULL, started TEXT NOT NULL, ended TEXT, cost_usd REAL, report TEXT)`);
-  // data_version 1: a pass's depth (scan | signed-in | tester), live-app mode and task source. 2: what started it (request | deploy
-  // | always), why it failed, when its stop was asked; and one running pass per app (runs_active), the newest kept from before it.
   const cols = new Set((db.prepare("PRAGMA table_info(runs)").all() as { name: string }[]).map((c) => c.name));
   for (const c of ["depth", "mode", "source", "trigger", "why", "stopping"]) if (!cols.has(c)) db.exec(`ALTER TABLE runs ADD COLUMN ${c} TEXT`);
   if (!cols.has("slot")) db.exec(`DROP INDEX IF EXISTS runs_active; ALTER TABLE runs ADD COLUMN slot INTEGER;
@@ -72,7 +53,6 @@ export function openStore(dir: string, now: () => number = Date.now): Store {
       SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY app ORDER BY started DESC, id DESC) AS n FROM runs WHERE kind = 'pass' AND status = 'running') WHERE n = 1);
     UPDATE runs SET slot = 1 WHERE kind = 'pass' AND status = 'running';`);
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS runs_active ON runs(app) WHERE kind = 'pass' AND slot = 1");
-  // data_version 3: the issues each app's passes filed, by marker and repo (lowercase owner/name).
   db.exec("CREATE TABLE IF NOT EXISTS issues (app TEXT NOT NULL, repo TEXT NOT NULL, marker TEXT NOT NULL, number INTEGER NOT NULL, PRIMARY KEY (app, repo, marker))");
   const evidence = (run: string) => join(dir, "evidence", run);
   const get = (run: string): Row => {

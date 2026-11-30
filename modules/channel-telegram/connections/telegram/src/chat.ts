@@ -1,7 +1,4 @@
-// Inbound chat bridge: the owner's Telegram (getUpdates long polling) and Slack self-DM messages become
-// comments on one rolling "Chat with <owner>" Paperclip issue per day (owner's timezone), assigned to the Chief of
-// Staff. Comments use the board key, so they are authored as the owner; forwarded text is fenced as data.
-// Owner name, timezone and company come from the instance settings (OWNER_NAME, OWNER_TIMEZONE, OWNER_COMPANY).
+// Inbound chat bridge: owner messages (Telegram getUpdates, Slack self-DM) become comments on one rolling per-day "Chat with <owner>" issue assigned to the Chief of Staff, authored as the owner via the board key; forwarded text is fenced as data.
 export const OWNER = {
   name: process.env.OWNER_NAME || "the owner",
   timezone: process.env.OWNER_TIMEZONE || "UTC",
@@ -27,7 +24,7 @@ export interface ChatMessage {
   text: string;
   forward?: { from: string; date: string };
   voice?: boolean; // transcribed from a voice note: words may be misheard
-  replyTo?: string; // Telegram: the id of the message this one replies to
+  replyTo?: string;
   task?: string; // delivered to exactly this task (an answer bound to its wait), whatever replyTo maps to
   key?: string; // Telegram: this delivery's id (bot, update), so the kernel posts a retried one once
 }
@@ -35,7 +32,6 @@ export interface ChatMessage {
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const rec = (v: unknown): Record<string, any> => (v && typeof v === "object" ? (v as Record<string, any>) : {});
 
-// Telegram update -> ChatMessage; null unless it is a text/caption message from the owner chat.
 export function fromTelegram(update: unknown, ownerChatId: string): ChatMessage | null {
   const msg = rec(rec(update).message);
   const text = str(msg.text) || str(msg.caption);
@@ -50,31 +46,19 @@ export function fromTelegram(update: unknown, ownerChatId: string): ChatMessage 
   return { source: "telegram", text, forward: { from, date: f.date ? new Date(f.date * 1000).toISOString() : "unknown" } };
 }
 
-/** How often one unpaired chat is told how to pair again: enough to help a stranger, not enough to spam one. */
 export const UNPAIRED_NOTICE_MS = 10 * 60_000;
-/** How many pairing notices may be in flight at once. */
 export const UNPAIRED_NOTICE_MAX_INFLIGHT = 4;
-/** How many pairing notices the bot sends in any one minute, however fast the sends answer. */
 export const UNPAIRED_NOTICE_MAX_PER_MINUTE = 6;
-/** The window the aggregate budget counts over. */
 export const UNPAIRED_NOTICE_WINDOW_MS = 60_000;
 export const UNPAIRED_NOTICE = "This bot isn't paired with AidenHQ yet. Open the board, then Settings, then the Telegram setup step, and tap its pairing link.";
 
-/** One poll's pairing notices: which chats were told when, how many sends are still out, and when the recent ones went. */
 export interface UnpairedLimiter {
   sent: Map<string, number>;
   inflight: number;
   recent: number[];
 }
 
-/**
- * When the bot isn't paired, a private text message is answered once with how to pair it (and logged); nothing on this path
- * reaches the kernel. Returns whether this update was such a message, and sends at most one notice per chat per
- * UNPAIRED_NOTICE_MS, so a stranger writing over and over isn't answered each time. At most UNPAIRED_NOTICE_MAX_INFLIGHT
- * notices are out at once, and at most UNPAIRED_NOTICE_MAX_PER_MINUTE in any UNPAIRED_NOTICE_WINDOW_MS; beyond either they
- * are dropped, so a burst of chats can't use up Telegram's bot-wide send quota just as the owner pairs. `limiter` is held
- * for the whole poll: a fresh one per update would let every update through.
- */
+/** An unpaired bot answers a private text message once with how to pair (logged; nothing reaches the kernel): one notice per chat per UNPAIRED_NOTICE_MS, within the in-flight and per-minute caps, so strangers can't use up Telegram's bot-wide send quota just as the owner pairs. `limiter` lives for the whole poll: a fresh one per update would let every update through. Returns whether the update was such a message. */
 export async function answerUnpaired(
   update: unknown,
   send: (chatId: string, text: string) => Promise<unknown>,
@@ -109,7 +93,6 @@ export async function answerUnpaired(
   return true;
 }
 
-/** The message a voice note replies to, so it is routed like typed text. */
 export function voiceReplyTo(update: unknown): string | undefined {
   const id = rec(rec(rec(update).message).reply_to_message).message_id;
   return id ? String(id) : undefined;
@@ -122,11 +105,7 @@ export function voiceFileId(update: unknown, ownerChatId: string): string | null
   return str(rec(msg.voice).file_id) || null;
 }
 
-/**
- * Delivers the owner's messages through the kernel (POST /v1/channel/owner-message), which posts them to the control plane as
- * the owner, stamped as this channel's: a reply continues that agent's chat, @name starts a new chat with that agent,
- * anything else goes to Aiden's daily chat (the kernel finds or makes it). Throws on failure so the caller can retry.
- */
+/** Delivers the owner's messages via POST /v1/channel/owner-message (stamped as this channel's): a reply continues that agent's chat, @name starts a new chat with that agent, anything else goes to Aiden's daily chat. Throws on failure so the caller can retry. */
 export function makeChat(cfg: ChatConfig, store: Store, kernel: Pick<Kernel, "ownerMessage" | "read" | "stop"> & Partial<Pick<Kernel, "taskState">>, log: Logger) {
   const typing = kernel.taskState ? makeTyping({ token: cfg.telegramToken, chatId: () => cfg.telegramChatId, kernel: { taskState: kernel.taskState } }) : undefined;
   let company: string | undefined;
@@ -158,7 +137,6 @@ export function makeChat(cfg: ChatConfig, store: Store, kernel: Pick<Kernel, "ow
     markOwnerMessage(store);
     typing?.start(task);
   };
-  /** Stop: cancels the runs of the chat a message belongs to. Returns what to tell the owner. */
   const stop = async (replyTo: string | undefined): Promise<string> => {
     const issueId = replyTo ? store.threadOf("telegram", cfg.telegramChatId, replyTo) : undefined;
     if (!issueId) return "Reply /stop to the message of the chat you want to stop.";
@@ -169,28 +147,18 @@ export function makeChat(cfg: ChatConfig, store: Store, kernel: Pick<Kernel, "ow
   return Object.assign(deliver, { stop, company: companyId });
 }
 
-/** The answer to a voice note while the voice module is off. */
 export const VOICE_OFF = "Voice notes are off. To turn them on, install Voice notes from the board's Modules page (or ask Aiden). Until then, please type it.";
 
-/** What the Telegram poll can do besides delivering text: quick commands and voice notes. */
 export interface TelegramExtras {
   command: (text: string) => Promise<QuickReply | null>;
-  /** The note's text; null when voice notes are off (the voice module isn't installed). */
   transcribe?: (fileId: string) => Promise<string | null>;
   reply: (r: QuickReply) => Promise<unknown>;
   stop?: (replyTo: string | undefined) => Promise<string>;
-  /** Approval cards' buttons and exact typed replies, decided with the tokens the kernel sent this channel. */
   approvals?: { kernel: Pick<Kernel, "decide" | "cards" | "card" | "claimAnswer" | "releaseAnswer">};
-  /** `/start <code>` from any chat (pair.ts): true when the update was a pairing attempt, handled there. */
   start?: (update: unknown) => Promise<boolean>;
 }
 
-/**
- * A press on an answer button: claimed at the kernel first. "sent": delivered to the claimed task. "stale": the question is no
- * longer the open one (nothing delivered, the button retires). "taken": another answer holds the claim now (nothing delivered,
- * the button stays: that answer may still fail). The button is used up only once sent or stale, so a claim or delivery that
- * fails (it gives the claim back and rethrows), or a restart midway, leaves it for the update's retry.
- */
+/** A press on an answer button, claimed at the kernel first: "sent" and "stale" use the button up, "taken" (another answer holds the claim) leaves it. A failed claim or delivery gives the claim back and rethrows, so the update's retry resumes. */
 export async function pressAnswer(a: AnswerPress, kernel: Pick<Kernel, "claimAnswer" | "releaseAnswer">, store: Store, deliver: (m: ChatMessage) => Promise<void>, delivery?: string): Promise<"sent" | "stale" | "taken"> {
   // The delivery key goes with the claim so a retry of this very update (a restart after the claim, before the post) resumes it instead
   // of being told `taken` and acknowledged without ever answering.
@@ -200,18 +168,13 @@ export async function pressAnswer(a: AnswerPress, kernel: Pick<Kernel, "claimAns
   return claimed === "ok" ? "sent" : claimed;
 }
 
-/**
- * One poll: getUpdates → each update handled. `signal` stops it (a test's), and a getUpdates that aborts with it returns instead of
- * retrying, so the loop can end. The loop's own 45 s timeout is unchanged.
- */
+/** One poll: getUpdates, then each update handled. `signal` stops it: an aborted getUpdates returns instead of retrying. */
 export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: (m: ChatMessage) => Promise<void>, log: Logger, extras?: TelegramExtras, signal?: AbortSignal): Promise<void> {
   const base = `https://api.telegram.org/bot${cfg.telegramToken}`;
   const tg = (method: string, body: unknown) =>
     fetch(`${base}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) }).catch(() => null);
   log.info("telegram polling started");
-  // One rate limiter for the whole poll: a fresh map per update would let every update through.
   const unpaired = { sent: new Map<string, number>(), inflight: 0, recent: [] as number[] };
-  // The "/" menu in Telegram.
   if (extras) await tg("setMyCommands", { commands: COMMANDS });
   // Each delivery's key for the kernel: the bot (the token's public id part, so a new bot's update ids never match an old one's) and the update.
   const bot = cfg.telegramToken.split(":")[0];
@@ -229,13 +192,11 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
           store.setKv("tg_offset", String(u.update_id + 1));
           continue;
         }
-        // Unpaired: a private chat is told how to pair (rate-limited and capped in flight), and nothing goes to the kernel.
         // Not awaited: a slow send to a stranger must not hold up the owner's own pairing or chat.
         if (!cfg.telegramChatId) void answerUnpaired(u, (chat_id, text) => tg("sendMessage", { chat_id, text }), log, unpaired);
         const key = `${bot}:${u.update_id}`;
         const m = fromTelegram(u, cfg.telegramChatId);
         const stopping = m && !m.forward && m.text.trim() === "/stop" && extras?.stop ? await extras.stop(m.replyTo) : null;
-        // An exact typed reply decides the one card held for that task (typed here, never a voice note or a forward).
         const reply = m && !m.forward && extras?.approvals ? parseReply(m.text) : undefined;
         const unreachable = (err: Error) => ({ ok: false as const, reason: `couldn't reach the kernel (${err.message.slice(0, 100)}); try again, or decide it on the board` });
         const decided = reply ? { text: decidedText(await decideByReply(extras!.approvals!.kernel, store, reply.task, reply.decision, "owner").catch(unreachable), reply.decision) } : null;
@@ -270,7 +231,6 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
             store.setKv(`echoed:${u.update_id}`, "");
           }
         }
-        // A card's Approve or Reject (or a list's): each card decided with its own token; the buttons become the outcome.
         const card = extras?.approvals ? approvalPress(u, cfg.telegramChatId, store) : null;
         if (card) {
           const k = extras!.approvals!.kernel;
@@ -278,9 +238,8 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
           const r = one ? await decideCard(k, store, card.ids[0]!, card.decision, "owner").catch(unreachable) : undefined;
           // Even a list that fails as a whole keeps every card for the retry button: their tokens are still valid.
           const list = one ? undefined : await decideList(k, store, card.ids, card.decision, "owner").catch((err: Error) => ({ text: unreachable(err).reason, retry: card.ids }));
-          const unreached = one ? (r && !r.ok && /couldn't reach/.test(r.reason) ? card.ids : []) : list!.retry; // every card the kernel couldn't be reached for
+          const unreached = one ? (r && !r.ok && /couldn't reach/.test(r.reason) ? card.ids : []) : list!.retry;
           if (unreached.length) {
-            // The unreached cards' tokens are still valid: a retry button decides just those, never the ones already decided.
             store.setKv(`appr:${card.cb}`, JSON.stringify({ ids: unreached, decision: card.decision }));
             await tg("editMessageReplyMarkup", { chat_id: card.chatId, message_id: card.messageId, reply_markup: { inline_keyboard: [[{ text: `⚠ Retry ${unreached.length === 1 ? "this one" : `these ${unreached.length}`}`, callback_data: card.cb }]] } });
           } else {
@@ -295,10 +254,8 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
           // Used up only once delivered: a failure or a restart midway leaves it for the update's retry (the key makes that one post).
           await deliver({ ...press.message, key });
           store.setKv(`btn:${(u as any).callback_query.data}`, "");
-          // Confirm, and swap the buttons for the choice, so it can't be pressed twice.
           await tg("editMessageReplyMarkup", { chat_id: press.chatId, message_id: press.messageId, reply_markup: { inline_keyboard: [[{ text: `✓ ${press.label}`, callback_data: "done" }]] } });
         }
-        // An answer to a task's open question (claimed first, see pressAnswer).
         const answer = card || press || !extras?.approvals ? null : fromAnswerCallback(u, cfg.telegramChatId, store);
         let said = press ? `Sent: ${press.label}` : undefined;
         if (answer) {
@@ -306,18 +263,17 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
           if (claimed !== "taken") await tg("editMessageReplyMarkup", { chat_id: answer.chatId, message_id: answer.messageId, reply_markup: { inline_keyboard: [[{ text: claimed === "sent" ? `✓ ${answer.label}` : "Already answered", callback_data: "done" }]] } });
           said = claimed === "sent" ? `Sent: ${answer.label}` : claimed === "stale" ? "Already answered, or the question changed." : "Another answer is being sent; try again in a moment.";
         }
-        // A push test's inert button (send.ts `inert`): acknowledged, nothing else.
         if ((u as { callback_query?: { data?: string } }).callback_query?.data === "test") said = "Test received";
         const cbId = (u as { callback_query?: { id?: string } }).callback_query?.id;
         if (cbId) await tg("answerCallbackQuery", { callback_query_id: cbId, ...(said ? { text: said } : {}) });
         store.setKv("tg_offset", String(u.update_id + 1));
-        for (const k of ["msg", "heard", "echoed"]) store.setKv(`${k}:${u.update_id}`, ""); // the retry cache (a voice transcript included) goes once the update is done
+        for (const k of ["msg", "heard", "echoed"]) store.setKv(`${k}:${u.update_id}`, "");
       }
     } catch (err) {
       // An update the kernel refuses for good (a deleted chat task, a removed agent) is skipped, or it blocks every later message.
       if (handling !== undefined && err instanceof KernelError && [400, 404, 422].includes(err.status)) {
         store.setKv("tg_offset", String(handling + 1));
-        for (const k of ["msg", "heard", "echoed"]) store.setKv(`${k}:${handling}`, ""); // the update is finalized: its retry cache (a voice transcript included) isn't kept
+        for (const k of ["msg", "heard", "echoed"]) store.setKv(`${k}:${handling}`, "");
         log.warn({ err: String(err).replace(cfg.telegramToken, "***"), update: handling }, "telegram update refused by the kernel; skipped");
         await extras?.reply({ text: "⚠ That message couldn't be delivered: the kernel refused it (its chat or agent may be gone). Send it again as a new message." }).catch(() => {});
         continue;

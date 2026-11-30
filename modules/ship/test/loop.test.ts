@@ -24,7 +24,7 @@ const notePrTask = (dir, url, v) => writeFileSync(prTasks(dir), JSON.stringify({
 const decisionOf = (reviewGate) => async (repo, number, head, { pr, main, stackedOn }) => {
   const rollup = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup;
   const checks = namedChecks(rollup);
-  const data = { repository: { defaultBranchRef: { name: main.name }, pullRequest: { ...pr, state: "OPEN", baseRefName: pr.baseRefName ?? main.name, reviews: { nodes: [] }, baseRef: { compare: { behindBy: 0 }, target: { oid: main.oid, statusCheckRollup: main.rollup } } } } };
+  const data = { repository: { defaultBranchRef: { name: main.name }, pullRequest: { ...pr, state: "OPEN", baseRefName: pr.baseRefName ?? main.name, reviews: { nodes: [] }, baseRef: { target: { oid: main.oid, statusCheckRollup: main.rollup } } } } };
   const g = reviewGate ? await reviewGate(repo, number, head) : undefined;
   // `requiredChecks` on the node stands in for branch protection: only those names are required (the product requires
   // `ci-required` alone), while every named check is still read from the rollup.
@@ -1197,6 +1197,27 @@ test("the change feed drives the passes: every repo once at the start, then a re
   paused = false;
   await feed.pump();
   assert.deepEqual(passed.splice(0), ["acme/app", "other/lib"], "a resume reads every repo");
+});
+
+test("repos pass side by side: a slow repo's pass never holds another's, and an event during a pass passes that repo again", async () => {
+  const passed = [];
+  let release;
+  const slow = new Promise((done) => { release = done; });
+  const loop = { sweepDaily: async () => {}, repos: ["acme/app", "other/lib"], pass: async (r) => { passed.push(r); if (r === "acme/app" && passed.length === 1) await slow; return undefined; } };
+  const queue = [];
+  let seq = 0;
+  const feed = followFeed(loop, { paused: () => false, feed: async (after) => after === undefined ? { events: [], next: seq, gap: false } : { events: queue.splice(0).map((e) => ({ seq: ++seq, ...e })), next: seq, gap: false } });
+  feed.stop();
+  const first = feed.pump();
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(passed.splice(0), ["acme/app", "other/lib"], "both start, the slow one still running");
+  queue.push({ resource: "other/lib", kind: "status" }, { resource: "acme/app", kind: "pull_request_review.submitted" });
+  await feed.pump();
+  assert.deepEqual(passed.splice(0), ["other/lib"], "the other repo passes again while the slow one runs");
+  release();
+  await first;
+  await feed.pump();
+  assert.deepEqual(passed.splice(0), ["acme/app"], "the event that came during the slow pass passes it once it ends");
 });
 
 test("a head's checks are probed at most every five minutes however often the loop reads; a changed head or a failed read is probed again", async () => {

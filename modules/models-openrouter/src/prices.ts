@@ -1,16 +1,11 @@
-// What each model costs, from OpenRouter's public models list (GET /api/v1/models: every model and `~vendor/name-latest` alias
-// with its pricing): the gateway reserves each call at these prices before it is sent (adapter.ts price). What a call is recorded at is
-// OpenRouter's own per-call cost (usage.cost), not these. The list is held in memory, refreshed hourly; a failed refresh keeps
-// the last good one. A model the list doesn't name is looked up again (at most once a minute, so a new model works without
-// waiting for the hour); the same list feeds the board's model picker (catalog); with no list at all yet (a cold start) the fetch is retried before the call is turned away.
+// Prices from OpenRouter's public models list: the gateway reserves each call at these before it is sent (adapter.ts price); what a call is
+// recorded at is OpenRouter's own per-call cost (usage.cost). Refreshed hourly; a failed refresh keeps the last good list. A model the list
+// doesn't name is looked up again at most once a minute, so a new model works without waiting for the hour. The same list feeds the board's model picker.
 
 import type { CatalogModel, Price, PriceLookup } from "../../../kernel/sdk/src/provider.ts";
 export type { CatalogModel, Price };
 
-/**
- * The most output tokens a call is reserved for and sent with when it names no limit itself (Codex names none). The list's own
- * ceiling (top_provider.max_completion_tokens) runs to 943718 for some models; one such call would hold a whole cap's room.
- */
+// Reserved for and sent when a call names no limit (Codex names none): the list's own ceiling runs to 943718 for some models, and one such call would hold a whole cap's room.
 export const MAX_OUTPUT = 131072;
 const REFRESH_MS = 3600_000;
 const MISS_MS = 60_000;
@@ -19,7 +14,6 @@ type Pricing = Record<string, unknown> & { overrides?: Record<string, unknown>[]
 type Entry = { id?: unknown; name?: unknown; created?: unknown; context_length?: unknown; pricing?: Pricing; top_provider?: { max_completion_tokens?: unknown } | null; architecture?: { input_modalities?: unknown; output_modalities?: unknown } | null; supported_parameters?: unknown };
 
 
-/** One list entry → its catalog row, or undefined when it isn't a priced text-in, text-out model (an image model, a router's -1, a batch-only model). */
 export function catalogOf(e: Entry): CatalogModel | undefined {
   // A `:batch` model answers only the batch endpoint, which no interactive route (chat, messages, responses) reaches.
   if (typeof e.id !== "string" || e.id.endsWith(":batch")) return undefined;
@@ -31,10 +25,9 @@ export function catalogOf(e: Entry): CatalogModel | undefined {
   return { id: e.id, name: typeof e.name === "string" && e.name ? e.name : e.id, provider: e.id.replace(/^~/, "").split("/")[0]!, created: Number(e.created) || 0, context: Number(e.context_length) || 0, output: Number(e.top_provider?.max_completion_tokens) || Number(e.context_length) || 0, in: inn, cached_in: perM(e.pricing?.input_cache_read) ?? null, out, tools: params.includes("tools"), reasoning: params.includes("reasoning") };
 }
 
-/** USD per token as listed → USD per million; undefined when it isn't a price (a router's -1, a missing field). */
+// A router's -1 and a missing field aren't prices.
 const perM = (v: unknown) => { const n = Number(v); return v !== undefined && v !== null && v !== "" && Number.isFinite(n) && n >= 0 ? n * 1e6 : undefined; };
 
-/** One list entry → its reservation prices, or undefined when the list gives it no usable price (refused like an unknown id). */
 export function priceOf(e: Entry): Price | undefined {
   const tiers = [e.pricing ?? {}, ...(Array.isArray(e.pricing?.overrides) ? e.pricing.overrides : [])];
   const prompt = perM(e.pricing?.prompt), completion = perM(e.pricing?.completion);
@@ -57,7 +50,7 @@ export function createPrices({ url, now = Date.now, retryMs = [1000, 3000], log 
   let catalog: CatalogModel[] = [];
   let tried = 0;
   let pending: Promise<void> | undefined;
-  /** One fetch of the list, shared by every caller waiting on it; the last good list stays on any failure. */
+  // One fetch shared by every waiting caller; the last good list stays on any failure.
   const refresh = () => (pending ??= (async () => {
     tried = now();
     try {
@@ -83,7 +76,6 @@ export function createPrices({ url, now = Date.now, retryMs = [1000, 3000], log 
   timer.unref();
   return {
     refresh,
-    /** Each id's prices, or `missing` (ids OpenRouter doesn't list), or `unavailable` (no list could be read at all). */
     async lookup(ids: string[]): Promise<PriceLookup> {
       const absent = () => ids.filter((id) => !list.has(id));
       if (absent().length && (!list.size || now() - tried >= MISS_MS)) await refresh();
@@ -92,7 +84,6 @@ export function createPrices({ url, now = Date.now, retryMs = [1000, 3000], log 
       const missing = absent();
       return missing.length ? { missing } : { prices: ids.map((id) => list.get(id)!) };
     },
-    /** The text models of the same list (the board's model picker); a cold start reads it first (at most once a minute), [] when it can't be read. */
     async catalog(): Promise<CatalogModel[]> {
       if (!catalog.length && (pending || now() - tried >= MISS_MS)) await refresh(); // a read already under way is waited for
       return catalog;

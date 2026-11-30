@@ -1,20 +1,15 @@
 name: design
 description: "The UI/UX Designer (mockups the Engineer builds from, the design system, design advice, an audit when an app moves to the starter) and the UI Reviewer (a designer's review of a PR or an app, on request: ranked design improvements with rendered fixes, and verified bugs)."
 roles:
-  # kernel.tasks: one task per UI review pass for the holder of ui-login (passes.ts). kernel.app-tester and
-  # kernel.test-session: an AidenHQ app's pass gets a read-only test-user session through the job tool app-session
-  # (kernel/src/test-session.ts; docs/design/access.md). kernel.work-read: the scheduler reads what an app's passes billed today
-  # (GET /v1/work?spend_tasks=, its day cap) and whether a closed pass's job has ended (GET /v1/work?task=; schedule.ts).
+  # kernel.tasks: one task per UI review pass. kernel.app-tester and kernel.test-session: an AidenHQ app's pass gets a read-only test-user session through the job tool app-session. kernel.work-read: the scheduler reads what an app's passes billed today and whether a closed pass's job has ended.
   requests: [ kernel.repo-checkout, kernel.tasks, kernel.app-tester, kernel.test-session, kernel.work-read ]
   declares:
     - { id: ui-login, description: "Runs the design module's UI review passes: its pass's job tools release the app's supplied login or a read-only test-user session to the box's ui-review process, never to the model." }
 requires:
   # Any code host: UI changes are reviewed on GitHub PRs and on local change requests alike.
   - codehost
-  - board # the UI testing page (contributes.board.pages)
-# When a pass starts by itself (service/src/schedule.ts): an `after-deploy` app's healthy AidenHQ deploy (apps-platform's
-# app.deployed, by the app's name) or a push to its repo's default branch (the github change feed; optional, so the module
-# compiles on an install without GitHub).
+  - board
+# When a pass starts by itself (schedule.ts): an `after-deploy` app's healthy deploy or a push to its repo's default branch (the github feed is optional, so the module compiles without GitHub).
 subscribes:
   apps:
     kind: [ app.deployed ]
@@ -23,9 +18,7 @@ subscribes:
     kind: [ push ]
     resource: { setting: ui_testing, path: "apps[].repo" }
 contributes:
-  # The UI testing page: a module view served by the design connection, on the owner's own calls (docs/design/board-ui.md
-  # "Modules"): the apps under test, their settings (its write proposes settings.ui_testing, filed on the owner's Save), Run now and
-  # Stop, runs with their images and recordings.
+  # The UI testing page: a module view served by the design connection (docs/design/board-ui.md "Modules"); its write proposes settings.ui_testing, filed on the owner's Save.
   board.pages:
     - id: ui-testing
       title: UI testing
@@ -53,11 +46,10 @@ agents:
     reports_to: chief-of-staff
     department: engineering
     skills: [ apps-platform.design-system, engineering.supply-chain, engineering.write-code, tasks.delegate-work ]
-    max_parallel: 2 # mockups are independent; each run gets its own box
+    max_parallel: 2
     # Mockups and design work delegated to it carry a rubric: its done report is checked against it after the task closes.
     graded: true
-    # Looks at screenshots: DeepSeek Flash takes images on OpenRouter (input_modalities text, image). The owner's blind UI
-    # bake-off (2026-11-13) ranked it first at high effort, and every objective check agreed; Kimi was dropped ("lacked taste").
+    # Looks at screenshots: DeepSeek Flash takes images on OpenRouter and ranked first in the owner's blind UI bake-off (2026-11-13).
     model: ~deepseek/deepseek-flash-latest
     reasoning_effort: high
     timeout_sec: 4800 # a full mockup (data, three screens built from the starter, screenshots) ran past 40 minutes
@@ -70,7 +62,6 @@ agents:
       # fleet_catalog: which agent owns an app, so a redesign or a review brings that agent in.
       paperclip_tasks: [ task_current, task_get, task_comments, task_files, task_file_read, task_search, task_list, task_approvals, task_team, task_delegate, task_comment, task_handoff, task_block, task_cancel, task_file_upload, task_finish, fleet_catalog ]
     heartbeat: true
-    # repo-checkout: a commit of an agents-org repo in its computer.
     roles: [ kernel.repo-checkout ]
   ui-reviewer:
     name: UI Reviewer
@@ -79,9 +70,8 @@ agents:
     reports_to: chief-of-staff
     department: engineering
     skills: [ design.ui-review, apps-platform.design-system, engineering.write-code, tasks.delegate-work ]
-    max_parallel: 2 # reviews are independent; each run gets its own box
-    # Judges each changed page's before|after pictures: the provider's strongest model (on OpenRouter GPT Sol; 2026-11-26 spike:
-    # 7 of 10 planted UI bugs, Luna 4); users pick their own per agent (instance.yaml overrides.agents.ui-reviewer.model).
+    max_parallel: 2
+    # Judges each changed page's before|after pictures with the provider's strongest model (2026-11-26 spike: GPT Sol found 7 of 10 planted UI bugs, Luna 4); users pick their own per agent.
     model: role:advisor
     reasoning_effort: medium
     timeout_sec: 2400
@@ -89,13 +79,11 @@ agents:
     connections:
       owner_channel: [ notify ]
       apps: [ app_list, app_status, app_view, app_check, web_view ]
-      # Its runs and their evidence (the design service below); the engine's own model calls are made per call by `ui-review`.
       # design_image: a pass restores the previous pass's coverage queue (`ui-review get`); design_issue_note: the issue it filed per marker.
       design: [ design_run_start, design_evidence_put, design_run_finish, design_runs, design_run, design_image, design_apps, design_pass_start, design_issue_note ]
       # Reads the PR it is asked to review and posts its one comment; it sets no status. A pass files or refreshes its app's one
       # design issue and an issue per verified bug (AI-reviewed writes).
       github?: [ github_whoami, github_issue_read, github_search_issues, github_issue_comment, github_issue_create, github_issue_update ]
-      # fleet_catalog: which agent owns an app, so a redesign or a review brings that agent in.
       paperclip_tasks: [ task_current, task_get, task_comments, task_files, task_file_read, task_search, task_list, task_approvals, task_team, task_delegate, task_comment, task_handoff, task_block, task_cancel, task_file_upload, task_finish, fleet_catalog ]
     # Woken only by a request, never by a schedule or a PR event.
     # repo-checkout: a PR's head and base in its computer. ui-login: its passes' job tools (the supplied login). app-tester: a
@@ -111,15 +99,11 @@ connections:
     auth: design_service_key
     returns: untrusted
     tools:
-      # design_evidence_put, design_run_finish and design_issue_note write only into this module's own store (no outside
-      # effect): reads, so the images and the report never enter the kernel's permanent write records or an approval's arguments,
-      # and an issue's number is kept the moment GitHub confirms it, never waiting on an approval of its own.
+      # design_evidence_put, design_run_finish and design_issue_note write only into this module's own store, so they are reads: images and the report never enter the kernel's write records or an approval's arguments, and an issue number is kept the moment GitHub confirms it.
       read: [ design_runs, design_run, design_image, design_evidence_put, design_run_finish, design_apps, design_issue_note, design_overview ]
       # design_configure only proposes (the owner's Save files it); design_pass_stop closes a pass's task.
       write: [ design_run_start, design_pass_start, design_configure, design_pass_stop ]
-# The job tools a pass's box calls (the kernel's POST /v1/jobtools/module/design/<op> forwards { op, body, caller } here with the
-# service key): login releases the app's supplied login to the pass's own ui-review process; app-session gets an AidenHQ app's
-# read-only test-user session from the kernel for it (service/src/jobtools.ts).
+# Job tools a pass's box calls (the kernel's POST /v1/jobtools/module/design/<op> forwards { op, body, caller } with the service key, jobtools.ts): login releases the app's supplied login to the pass's ui-review process; app-session gets an AidenHQ app's read-only test-user session for it.
 providers:
   jobtools:
     url: http://design:8099/jobtools
@@ -173,4 +157,4 @@ services:
 generated_secrets:
   - design_service_key
   - design_token
-data_version: 3 # its data dir's format: 1 adds a pass's depth, mode and source to runs; 2 its trigger, why it failed, its stop, and one running pass per app; 3 the issues table (store.ts)
+data_version: 3

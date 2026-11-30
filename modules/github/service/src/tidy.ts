@@ -1,4 +1,11 @@
-// The code host's tidying: a job's head kept in the cache clone (refs/ws/<task>/<branch>, which outlives the task's workspace; fromWorkspace notes each in an index with the date) is dropped after REVIEWED_RETENTION_DAYS, as is a note whose ref is gone. A merged or closed PR's branch is Ship's daily sweep's to delete (branch-sweep.ts). Started by main.ts.
+// The code host's tidying (W11, the codehost half; the runner's pruneReviewedRefs, moved): a job's head the service kept in its cache
+// clone (refs/ws/<task>/<branch>, which outlives the task's workspace; fromWorkspace notes each in an index with the date) is dropped
+// after REVIEWED_RETENTION_DAYS, and so is a note whose ref is already gone. Nothing else deletes them; a merged or closed PR's branch is
+// Ship's daily sweep's to delete (branch-sweep.ts).
+//
+// Started by main.ts.
+// closeReviewedTasks lives in the Fleet Steward's owner-task recheck (fleet-steward detector.ts ownerRecheck, skill owner-triage):
+// a review-request task closes once the owner reviewed its PR at or after the ask, and cancels when the PR closed unmerged.
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

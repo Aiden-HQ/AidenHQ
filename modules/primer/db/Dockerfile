@@ -1,18 +1,5 @@
-# The upstream postgres 17.12 image on a trixie base from 2026-11-04. Its Debian packages are already current for the
-# 2026-11-26 scan (krb5 1.21.3-5+deb13u2, glibc 2.41-12+deb13u5, openssl 3.5.9-1~deb13u1), so unlike
-# modules/warehouse/apps/warehouse/Dockerfile this installs no apt upgrades. What remains is the image's own
-# /usr/local/bin/gosu, its prebuilt 1.20 release (2026-10-25) cut with go1.24.6: 3 critical and 29 high stdlib rows in the
-# 2026-11-26 scan. gosu 1.20 is the newest release and its assets still carry go1.24.6, so this replaces
-# /usr/local/bin/gosu with one built from gosu 1.20's source by Go 1.26.11 (2026-11-10), the release that clears the
-# stdlib advisories. Both downloads are verified by sha256, per architecture: the base is multi-arch and the documented
-# hosts are amd64 and arm64. This stays in the final stage: a golang build stage would add that image to image-scan's
-# registry scan. The toolchain, sources and downloader are deleted before the layer ends, so the image keeps only the
-# rebuilt binary. .github/image-scan-exceptions.yaml ignores this path when the final `RUN gosu --version` is present.
-# PostgreSQL stays 17.12 and the upstream entrypoint, locale and uid are unchanged, so the existing db volume needs no
-# upgrade.
-# ca-certificates and curl stay unpinned: they ride on the base image's digest (scripts/supply-chain/pins.ts), and an
-# apt pin in a Dockerfile with no release arm is dated against noble, which lists no Debian revision, so it would fail
-# the 7-day rule rather than pin anything real. modules/warehouse/apps/warehouse/Dockerfile installs them the same way.
+# The upstream postgres 17.12 image on a trixie base; its Debian packages are current, so no apt upgrades. The image's own /usr/local/bin/gosu (prebuilt 1.20, cut with go1.24.6) carries critical and high stdlib findings, so it is replaced by gosu 1.20 built from source with Go 1.26.11, which clears them. Both downloads are verified by sha256 per architecture (amd64 and arm64). The build stays in the final stage (a golang stage would add that image to image-scan's registry scan); toolchain, sources and downloader are deleted in the same layer. .github/image-scan-exceptions.yaml ignores this path when the final `RUN gosu --version` is present. PostgreSQL, entrypoint, locale and uid are unchanged, so the existing db volume needs no upgrade.
+# ca-certificates and curl stay unpinned: they ride on the base image's digest (scripts/supply-chain/pins.ts), and an apt pin without a release arm is dated against noble, which has no Debian revision, so it would fail the 7-day rule rather than pin anything real.
 FROM postgres:17.12@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf
 RUN set -eux; \
     savedAptMark="$(apt-mark showmanual)"; \

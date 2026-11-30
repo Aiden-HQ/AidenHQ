@@ -3,7 +3,6 @@
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const rec = (v: unknown): Record<string, any> => (v && typeof v === "object" ? (v as Record<string, any>) : {});
 
-/** The owner's message in an update, as the lane takes it: plain text, or a forward fenced as information. null otherwise. */
 export function ownerText(update: unknown, ownerChatId: string): string | null {
   const msg = rec(rec(update).message);
   const text = str(msg.text) || str(msg.caption);
@@ -18,7 +17,6 @@ export function ownerText(update: unknown, ownerChatId: string): string | null {
 }
 
 const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-/** Escaped text with bold, italics, headings, code and bullets rendered. */
 export function toTelegramHtml(text: string): string {
   return escape(text)
     .split(/```(?:[a-z]*)\n?([\s\S]*?)\n?```/)

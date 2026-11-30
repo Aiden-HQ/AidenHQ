@@ -1,8 +1,4 @@
-// whatsapp-live: the user's own WhatsApp account as a linked device, the only client of it (the Go child `wa`). It serves the
-// board's QR or phone-code sign-in (/auth/*), keeps src_whatsapp current and sends routines' events (ingest.ts), runs the chat
-// with Aiden as a channel of the owner's router (/transport/send, channel.ts), serves the agent tools (/mcp), the summon calls
-// and the whatsapp.send executor. Not signed in, it still starts and stays idle (modules/AGENTS.md); a dead `wa` exits the
-// service and the container restarts.
+// whatsapp-live: the user's own WhatsApp account as a linked device, its only client (the Go child `wa`). Serves the board's QR or phone-code sign-in (/auth/*), keeps src_whatsapp current and sends routines' events (ingest.ts), runs the Aiden chat as a channel of owner-channel (/transport/send), the agent tools (/mcp), the summon calls and the whatsapp.* executor. Not signed in, it idles (modules/AGENTS.md); a dead `wa` exits the service and the container restarts.
 import { timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -69,12 +65,10 @@ ingest.startDrains({ warehouse: SourceStore.fromEnv("whatsapp"), kernel, owner: 
 auth.setProgress((): string | undefined => ingest.historyLine());
 void auth.resume();
 
-// The executor of the whatsapp.* write kinds, made on first use (the kernel calls it with the service key).
 let executor: ReturnType<typeof serveExecutor> | undefined;
 let send: ReturnType<typeof sender> | undefined;
 const senderOnce = () => (send ??= sender({ wa: auth.wa, store, aliases: names, excluded: settings.exclude }));
 const executorFor = () => (executor ??= serveExecutor(senderOnce(), { key: serviceKey, kernelUrl, log: (msg, f) => log.warn(f ?? {}, msg) }));
-// The summon contract's three calls (module.yaml summon:), made by the kernel with the same service key.
 const summon = createSummon({ wa: auth.wa, store, aliases: names, settings, run: (rec) => senderOnce().run(rec) });
 const jwks = kernelJwks();
 
@@ -95,7 +89,6 @@ async function body(req: IncomingMessage): Promise<any> {
   return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
 }
 
-/** The board's sign-in routes (bearer whatsapp_auth_token): status, check, the QR device flow, the phone code, disconnect. */
 async function authRoute(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
   if (!bearer(req, authToken)) return json(res, 401, { error: "unauthorized" });
   const route = `${req.method} ${path}`;

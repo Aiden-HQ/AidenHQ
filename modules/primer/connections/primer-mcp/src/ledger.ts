@@ -1,6 +1,4 @@
-// What a private report's publication has already done, by its key (publish.ts: the repo and the report's own version note, which
-// names its batch): { [key]: text }. A report is a document of its own, so a write filed again (its first answer lost, a restart)
-// must find the document it made, never make another. The file is `published.json` in primer-mcp's state dir (PRIMER_STATE_DIR, /state).
+// What a private report's publication already did, by key (publish.ts: repo plus the report's version note naming its batch): { [key]: text } in `published.json` of primer-mcp's state dir (PRIMER_STATE_DIR, /state). A report is a document of its own, so a write filed again (first answer lost, a restart) must find the document it made, never make another.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 

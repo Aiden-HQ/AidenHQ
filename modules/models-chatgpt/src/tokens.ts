@@ -3,6 +3,7 @@
 // reads or refreshes it. Refresh tokens rotate and are single-use (a second refresh with the old one revokes the login), so a
 // refresh runs under one lock: in this process (a promise) and across processes (an exclusive lock file beside the vault). The
 // rotated set is written in place (the vault writer truncates the file; a rename would leave a bind mount on the old one).
+import { randomUUID } from "node:crypto";
 import { closeSync, openSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -19,13 +20,16 @@ export type TokenSet = {
   refresh_token: string;
   id_token: string;
   expires_at: number; // ms
-  /** The ChatGPT account (workspace) the calls go to: the token's chatgpt_account_id. */
   account_id: string;
-  /** The signed-in user (the token's subject): one workspace has many members. */
+  /** The token's subject: one workspace has many members. */
   user: string;
   email?: string;
   plan?: string;
   saved_at: string;
+  /** The login this set belongs to: a new value on each device sign-in, kept unchanged across a refresh (a refresh is the same
+   * login). Pauses are fenced by it, so one login's failure never pauses or resumes another's. A set saved before generations
+   * existed has none: its pauses are unfenced, as before, until the owner signs in again. */
+  generation?: string;
   /** The login is unusable (revoked, or its refresh token expired): sign in again. */
   revoked?: boolean;
 };
@@ -54,7 +58,7 @@ export function accountHeaders(t: Pick<TokenSet, "access_token" | "account_id">)
   return h;
 }
 
-/** A token endpoint's answer → the token set (`prior`: the refresh's, whose refresh and id tokens stay when none came back). */
+// `prior`'s refresh and id tokens stay when the answer carries none.
 export function tokenSet(j: Record<string, unknown>, now: number, prior?: TokenSet): TokenSet | undefined {
   if (typeof j.access_token !== "string" || !j.access_token) return undefined;
   const refresh = typeof j.refresh_token === "string" && j.refresh_token ? j.refresh_token : prior?.refresh_token;
@@ -71,6 +75,9 @@ export function tokenSet(j: Record<string, unknown>, now: number, prior?: TokenS
     account_id: account, user, ...(typeof email === "string" ? { email } : prior?.email ? { email: prior.email } : {}),
     ...(typeof plan === "string" ? { plan: plan.toLowerCase() } : prior?.plan ? { plan: prior.plan } : {}),
     saved_at: new Date(now).toISOString(),
+    // A refresh (prior) is the same login, and keeps its generation exactly (a set saved before generations existed stays without
+    // one: a refresh is not a new login); a fresh sign-in gets a new generation.
+    ...(prior ? (prior.generation ? { generation: prior.generation } : {}) : { generation: randomUUID() }),
   };
 }
 
@@ -136,7 +143,5 @@ export function refresh(s: Store, o: Opts, stale: string): Promise<TokenSet> {
   inProcess.set(stale, p);
   return p;
 }
-/** The member a token set is for: its saved user, else its access token's subject. */
 const member = (t: Pick<TokenSet, "user" | "access_token">) => t.user || String(claims(t.access_token).sub ?? "");
-/** The same login: the workspace and its member. */
 export const same = (a: Pick<TokenSet, "account_id" | "user" | "access_token">, b: Pick<TokenSet, "account_id" | "user" | "access_token">) => a.account_id === b.account_id && member(a) === member(b);

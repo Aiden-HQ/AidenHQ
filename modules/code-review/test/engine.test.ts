@@ -19,7 +19,7 @@ function world(settings = {}) {
   const results = new Map();
   const outcomes = new Map();
   const rewritten = new Set(), closed = [], fails = [], notes = [];
-  const posts = { pending: false };
+  const posts = { pending: false, noComments: false };
   // A post this fake refuses directly (the executor's answer), by the run it is for: { state: "refused", why, need }.
   const refusals = new Map();
   const threads = new Map(), commits = new Map(), patches = new Map(), bases = new Map();
@@ -62,7 +62,7 @@ function world(settings = {}) {
       result: async (c) => results.get(c) ?? { state: "running" },
     },
     // A post lands at once unless the test makes it wait (`posts.pending`): only a posted finding gates.
-    poster: { post: async (p) => (posted.push(p), refusals.get(p.run) ?? { state: posts.pending ? "pending" : "posted", write: `k-${posted.length}` }), ack: async (a) => { if (a.state === "classified") return void classifieds.push(a); if (w.ackErr) throw Object.assign(new Error(w.ackErr), w.ackStatus ? { status: w.ackStatus } : {}); if (w.acksDown) { w.acksDown--; throw new Error("kernel 502"); } acks.push(a); return w.ackPending ? { state: "pending" as const, write: w.ackPending } : w.ackId ? { state: "posted" as const, ack: w.ackId } : undefined; }, reply: async (r) => (replied.push(r), { state: "posted", write: `r-${replied.length}` }), outcome: async (id) => outcomes.get(id) ?? (id.startsWith("s-") ? { state: "posted" } : { state: "pending" }), close: async (...a) => { if (perms.closeDown) { perms.closeDown = false; throw new Error("kernel 502"); } closed.push(a); }, status: async (st) => (statuses.push(st), { state: "pending", write: `s-${statuses.length}` }),
+    poster: { post: async (p) => (posted.push(p), refusals.get(p.run) ?? { state: posts.pending ? "pending" : "posted", write: `k-${posted.length}`, ...(posts.noComments ? {} : { comments: [41], run: p.run }) }), ack: async (a) => { if (a.state === "classified") return void classifieds.push(a); if (w.ackErr) throw Object.assign(new Error(w.ackErr), w.ackStatus ? { status: w.ackStatus } : {}); if (w.acksDown) { w.acksDown--; throw new Error("kernel 502"); } acks.push(a); return w.ackPending ? { state: "pending" as const, write: w.ackPending } : w.ackId ? { state: "posted" as const, ack: w.ackId } : undefined; }, reply: async (r) => (replied.push(r), { state: "posted", write: `r-${replied.length}` }), outcome: async (id) => outcomes.get(id) ?? (id.startsWith("s-") ? { state: "posted" } : { state: "pending" }), close: async (...a) => { if (perms.closeDown) { perms.closeDown = false; throw new Error("kernel 502"); } closed.push(a); }, status: async (st) => (statuses.push(st), { state: "pending", write: `s-${statuses.length}` }),
       notify: async (n) => { if (perms.notifyDown) throw new Error("kernel 502"); notes.push(n); return n.task && perms.taskClosed ? "closed" : "sent"; },
     },
     agents: async () => [{ name: "Engineer", model: "~deepseek/deepseek-flash-latest" }, { name: "Checker", model: "~openai/gpt-luna-latest" }],
@@ -757,6 +757,38 @@ test("an agent's `fixed: …` closes the finding at once, with no GitHub write; 
   assert.deepEqual(w.started[1].previous.map((x) => [x.id, x.claim]).sort(), [["f1", "fixed: moved the lock into pay.ts (abc1234)"], ["n1", "won't fix: style only, left as is"]], "answers go to the next review as claims, checked only for an unsafe fix or reason");
 });
 
+test("a finding open at merge keeps that outcome when a later review of the same finding finishes after the merge", async () => {
+  // A repo that doesn't require a review before merging: the PR merges while its push review is still running.
+  const w = world();
+  await opened(w, 2, sha("2"));
+  w.finish(0); await w.tick(); // f1 open; the opening review posts
+  w.pr(2, sha("3")); await w.tick(); w.later(DEBOUNCE + 1); await w.tick(); // a push starts a second, incremental review still running
+  assert.equal(w.started.length, 2);
+  w.prs.set(2, { ...w.prs.get(2), open: false, merged: true }); await w.tick(); // merged: f1 is open at merge
+  const rows = () => w.db.prepare("SELECT outcome FROM findings WHERE repo = ? AND number = 2 AND id = 'f1' ORDER BY rowid").all(REPO).map((r) => r.outcome);
+  assert.deepEqual(rows(), ["open_at_merge"], "the merge closed it");
+  // The second review finishes after the merge and reports the same finding again: its new row keeps the merge outcome.
+  w.finish(1); await w.tick();
+  assert.deepEqual(rows(), ["open_at_merge", "open_at_merge"], "the late result inherits open at merge, never a null (Open) row");
+});
+
+test("a finding first reported by a review that finishes after the merge is open at merge, never a null (Open) row", async () => {
+  // A repo that doesn't require a review before merging: the PR merges while its only review is still running, before any row exists.
+  const w = world();
+  await opened(w, 2, sha("2"));
+  assert.equal(w.started.length, 1);
+  w.prs.set(2, { ...w.prs.get(2), open: false, merged: true }); await w.tick(); // merged: no finding yet, so closePr marks nothing
+  // The review finishes after the merge and reports f1, which has no earlier row to inherit from.
+  w.finish(0); await w.tick();
+  assert.deepEqual(w.db.prepare("SELECT outcome FROM findings WHERE repo = ? AND number = 2 AND id = 'f1' ORDER BY rowid").all(REPO).map((r) => r.outcome), ["open_at_merge"], "a newly found late finding takes the PR's merged outcome, not Open");
+  // A PR closed unmerged with no review yet: the same late finding is open at close.
+  const c = world();
+  await opened(c, 2, sha("2"));
+  c.prs.set(2, { ...c.prs.get(2), open: false, merged: false }); await c.tick();
+  c.finish(0); await c.tick();
+  assert.deepEqual(c.db.prepare("SELECT outcome FROM findings WHERE repo = ? AND number = 2 AND id = 'f1'").all(REPO).map((r) => r.outcome), ["open_at_close"], "a closed unmerged PR's newly found late finding is open at close");
+});
+
 test("the owner's dismissal of the last open finding refreshes the head's commit status to a pass", async () => {
   const w = gatedWorld();
   await opened(w, 2, sha("2"));
@@ -765,6 +797,55 @@ test("the owner's dismissal of the last open finding refreshes the head's commit
   w.engine.dismiss({ repo: REPO, number: 2, id: "f1", reason: "intended", by: "owner" });
   await w.tick({ github: false });
   assert.deepEqual([w.statuses.at(-1).head, w.statuses.at(-1).reason, w.statuses.at(-1).important], [sha("2"), "pass", 0]);
+});
+
+test("a reply on a lookalike thread carrying a copied finding marker doesn't close the finding; Aiden's own thread still does", async () => {
+  const w = gatedWorld();
+  await opened(w, 2, sha("2"));
+  w.finish(0); await w.tick(); // f1 open, gating; its post opened thread 41, recorded from the outcome
+  // A daemon or a person opened thread 99 quoting the same finding marker, and a writer replies "fixed" there: not Aiden's own thread,
+  // so it clears nothing. A reply on Aiden's own thread 41, worded the same way, still closes the finding.
+  w.threads.set(2, [
+    { finding: "f1", comment: 99, replies: [{ id: 70, author: "bob", body: "fixed: the lock is taken first" }] },
+    { finding: "f1", comment: 41, replies: [] },
+  ]);
+  await w.tick();
+  assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "wait", "a copied marker on a thread the service never recorded as Aiden's closes nothing");
+  assert.equal(w.db.prepare("SELECT count(*) n FROM findings WHERE id = 'f1' AND outcome IS NOT NULL").get().n, 0, "the finding is still open");
+  w.threads.set(2, [{ finding: "f1", comment: 41, replies: [{ id: 71, author: "bob", body: "fixed: the lock is taken first" }] }]);
+  await w.tick();
+  assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "pass", "a reply on Aiden's own thread still closes the finding");
+});
+
+test("a legacy thread the service never recorded is Aiden's own only when the code host verifies Aiden posted it; a lookalike is not", async () => {
+  const w = gatedWorld();
+  await opened(w, 2, sha("2"));
+  w.posts.noComments = true; // its post recorded no thread id (a legacy post)
+  w.finish(0); await w.tick();
+  w.threads.set(2, [{ finding: "f1", comment: 41, ours: false, replies: [{ id: 70, author: "bob", body: "fixed: the lock is taken first" }] }]);
+  await w.tick();
+  assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "wait", "an unverified lookalike thread clears nothing");
+  w.threads.set(2, [{ finding: "f1", comment: 41, ours: true, replies: [{ id: 70, author: "bob", body: "fixed: the lock is taken first" }] }]);
+  await w.tick();
+  assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "pass", "the code host verified it: a legacy thread still answers");
+});
+
+test("a thread an agent posted as the App with a copied marker, carrying another run's id, doesn't close the finding", async () => {
+  // Code review's post opened thread 41 for f1 (recorded, and its run marker names the run it posted): its replies answer the finding.
+  const w = gatedWorld();
+  await opened(w, 2, sha("2"));
+  w.finish(0); await w.tick();
+  const postedRun = w.posted[0].run;
+  // An agent job with the repo-scoped GitHub App token opened thread 99 quoting f1's marker, with its own run marker: the code host
+  // says `ours` (posted as the App), but the run is not one this service posted and the thread is not recorded, so it is a lookalike.
+  w.threads.set(2, [{ finding: "f1", comment: 99, run: "cr-agentjob", ours: true, replies: [{ id: 70, author: "bob", body: "fixed: the lock is taken first" }] }]);
+  await w.tick();
+  assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "wait", "an App-posted lookalike clears nothing");
+  assert.equal(w.db.prepare("SELECT count(*) n FROM findings WHERE id = 'f1' AND outcome IS NOT NULL").get().n, 0, "the finding is still open");
+  // A reply on code review's own thread (recorded, and its marker names the run it posted) still closes it.
+  w.threads.set(2, [{ finding: "f1", comment: 41, run: postedRun, replies: [{ id: 71, author: "bob", body: "fixed: the lock is taken first" }] }]);
+  await w.tick();
+  assert.equal(w.engine.verdict(REPO, 2, sha("2")).verdict, "pass", "a reply on code review's own thread still closes the finding");
 });
 
 test("an answer on a gating finding's thread closes it: fixed, disputed, by design or won't fix with a reason, from the PR's author or a writer, on a thread code review posted", async () => {

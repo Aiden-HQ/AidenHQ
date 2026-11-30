@@ -126,15 +126,16 @@ function fake(opts: {
       if (fail) return fail;
       posted.push({ path: u.pathname, body });
       const n = Number(one[1]);
+      // GitHub applies `state_reason` only on a PATCH that actually changes the state; on an already-closed issue it is ignored.
       if (body.state && stateOf[n] !== body.state) {
         stateOf[n] = body.state;
         const at = nextAt();
         const events = (opts.timelines ??= {});
         (events[n] ??= []).push({ event: body.state === "closed" ? "closed" : "reopened", created_at: at });
+        if (body.state_reason) reasonOf[n] = body.state_reason;
       }
-      if (body.state_reason) reasonOf[n] = body.state_reason;
       if (opts.losePatchAnswer) throw new TypeError("fetch failed");
-      return json(200, { state: body.state ?? stateOf[n] ?? "open", state_reason: reasonOf[n] ?? null });
+      return json(200, { state: stateOf[n] ?? "open", state_reason: reasonOf[n] ?? null });
     }
     if (u.pathname.endsWith("/comments") && method === "POST") {
       const n = Number(u.pathname.match(/issues\/(\d+)\/comments$/)![1]);
@@ -364,9 +365,9 @@ it("a close with a note posts the note as one comment first, then closes with th
   expect(f.posted[1]!.body).toEqual({ state: "closed", state_reason: "not_planned" });
 });
 
-it("a close of an issue already closed with another reason still sends the PATCH, so the reason is recorded", async () => {
-  // A not_planned issue whose fix shipped: the caller asks for completed. GitHub accepts that reason change on an issue, so
-  // skipping it would report a resolution GitHub never recorded.
+it("a close of an issue already closed with another reason reopens it and closes it again, so the reason is recorded", async () => {
+  // A not_planned issue whose fix shipped: the caller asks for completed. GitHub ignores state_reason on an already-closed
+  // issue, so the reason only lands by reopening it and closing it again with the requested one.
   const f = fake({
     issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
     timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
@@ -374,7 +375,132 @@ it("a close of an issue already closed with another reason still sends the PATCH
     reasons: { 1: "not_planned" },
   });
   expect(await maintainer(f).state(PRODUCT, 1, "closed", "completed")).toMatchObject({ state: "closed", state_reason: "completed" });
-  expect(f.posted.filter((p) => p.path.endsWith("/issues/1")).map((p) => p.body)).toEqual([{ state: "closed", state_reason: "completed" }]);
+  expect(f.posted.filter((p) => p.path.endsWith("/issues/1")).map((p) => p.body)).toEqual([{ state: "open" }, { state: "closed", state_reason: "completed" }]);
+  expect(f.stateOf[1]).toBe("closed");
+});
+
+it("a closed issue asked to be not_planned reports not_planned, not the completed reason it already carried", async () => {
+  // A merged fix PR closed it completed and a maintainer wants it not_planned: the answer must be the reason GitHub recorded.
+  const f = fake({
+    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
+    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
+    states: { 1: "closed" },
+    reasons: { 1: "completed" },
+  });
+  expect(await maintainer(f).state(PRODUCT, 1, "closed", "not_planned")).toMatchObject({ state: "closed", state_reason: "not_planned" });
+  expect(f.posted.filter((p) => p.path.endsWith("/issues/1")).map((p) => p.body)).toEqual([{ state: "open" }, { state: "closed", state_reason: "not_planned" }]);
+});
+
+it("a close whose answer still reports the old reason throws rather than reporting a reason GitHub did not record", async () => {
+  const f = fake({
+    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
+    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
+    states: { 1: "closed" },
+    reasons: { 1: "completed" },
+    // The reopen lands, then GitHub answers every close with the old reason (as it would if it ignored the change).
+    patch: (body) => (reopened && body.state === "closed" ? new Response(JSON.stringify({ state: "closed", state_reason: "completed" }), { status: 200 }) : undefined),
+  });
+  let reopened = false;
+  const original = f.fetchFn;
+  f.fetchFn = (async (url: string, init: RequestInit) => {
+    const r = await original(url, init);
+    if ((init.method ?? "GET") === "PATCH" && JSON.parse(String(init.body)).state === "open") reopened = true;
+    return r;
+  }) as typeof fetch;
+  const err = await maintainer(f).state(PRODUCT, 1, "closed", "not_planned").catch((e) => e);
+  expect(reopened).toBe(true);
+  expect((err as Error).message).toMatch(/answered the close of acme\/product#1 as "completed", not the requested "not_planned", after reopening it/);
+});
+
+it("a reclose refused after the reopen says the issue is open now", async () => {
+  // The reason change reopened the issue, then GitHub refused the close (a 422): the caller must not hear only that the change to
+  // closed failed and go on believing the issue it asked about is still closed.
+  const f = fake({
+    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
+    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
+    states: { 1: "closed" },
+    reasons: { 1: "completed" },
+    patch: (body) => (body.state === "closed" ? new Response(JSON.stringify({ message: "Validation Failed" }), { status: 422 }) : undefined),
+  });
+  const note = "Fixed by acme/product#7, merge 0ba0db1.";
+  const err = await maintainer(f).state(PRODUCT, 1, "closed", "not_planned", note).catch((e) => e);
+  expect((err as Error).message).toMatch(/refused the state change \(422 Validation Failed\).*this call reopened acme\/product#1 before that close: the issue is open now/);
+  expect(f.stateOf[1]).toBe("open");
+  expect(f.posted.map((p) => p.body)).toContainEqual({ state: "open" });
+});
+
+it("a reclose rate limited after the reopen keeps the typed need and says the issue is open now", async () => {
+  const f = fake({
+    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
+    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
+    states: { 1: "closed" },
+    reasons: { 1: "completed" },
+  });
+  const original = f.fetchFn;
+  f.fetchFn = (async (url: string, init: RequestInit) => {
+    if ((init.method ?? "GET") === "PATCH" && JSON.parse(String(init.body)).state === "closed")
+      return new Response(JSON.stringify({ message: "You have exceeded a secondary rate limit." }), { status: 403, headers: { "retry-after": "600" } });
+    return original(url, init);
+  }) as typeof fetch;
+  const err = await maintainer(f).state(PRODUCT, 1, "closed", "not_planned").catch((e) => e);
+  expect(err).toBeInstanceOf(GitHubNeed);
+  expect(err.need.cause).toBe("rate_limited");
+  expect((err as Error).message).toMatch(/this call reopened acme\/product#1 before that close: the issue is open now/);
+});
+
+it("a reclose whose answer was lost after the reopen says the issue is open unless that close landed", async () => {
+  const f = fake({
+    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
+    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
+    states: { 1: "closed" },
+    reasons: { 1: "completed" },
+  });
+  const original = f.fetchFn;
+  // The reopen lands cleanly; only the close is applied and then its answer lost.
+  f.fetchFn = (async (url: string, init: RequestInit) => {
+    if ((init.method ?? "GET") === "PATCH" && JSON.parse(String(init.body)).state === "closed") {
+      f.opts.losePatchAnswer = true;
+      const r = await original(url, init);
+      f.opts.losePatchAnswer = false;
+      return r;
+    }
+    return original(url, init);
+  }) as typeof fetch;
+  const err = await maintainer(f).state(PRODUCT, 1, "closed", "not_planned").catch((e) => e);
+  expect((err as Error).message).toMatch(/this call reopened acme\/product#1 before that close: the issue is open unless that close landed/);
+  expect((err as any).mayHaveApplied).toBe(true);
+});
+
+it("a retried reason change on a closed issue reuses its note instead of reading the internal reopen as a new close", async () => {
+  const f = fake({
+    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
+    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
+    states: { 1: "closed" },
+    reasons: { 1: "completed" },
+  });
+  const note = "Fixed by acme/product#7, merge 0ba0db1.";
+  const m = maintainer(f);
+  expect(await m.state(PRODUCT, 1, "closed", "not_planned", note)).toMatchObject({ state: "closed", state_reason: "not_planned" });
+  // The reopen this call made sits after the note in the timeline; a retry must still reuse the note, not post it again.
+  expect(await m.state(PRODUCT, 1, "closed", "not_planned", note)).toMatchObject({ state: "closed", state_reason: "not_planned" });
+  expect(f.posted.filter((p) => p.path.endsWith("/comments"))).toHaveLength(1);
+  expect(f.posted.filter((p) => p.path.endsWith("/issues/1")).map((p) => p.body)).toEqual([{ state: "open" }, { state: "closed", state_reason: "not_planned" }]);
+});
+
+it("a reopen after the note that someone else made still posts the note again on a new close", async () => {
+  const f = fake({
+    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
+    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
+    states: { 1: "closed" },
+    reasons: { 1: "completed" },
+  });
+  const note = "Fixed by acme/product#7, merge 0ba0db1.";
+  const m = maintainer(f);
+  expect(await m.state(PRODUCT, 1, "closed", "not_planned", note)).toMatchObject({ state: "closed", state_reason: "not_planned" });
+  // A maintainer reopens it, then the fix ships again: this is a new close, with its own note.
+  f.opts.timelines![1]!.push({ event: "reopened", created_at: "2026-01-05T00:00:00Z" });
+  expect(await m.state(PRODUCT, 1, "closed", "completed", note)).toMatchObject({ state: "closed", state_reason: "completed" });
+  expect(f.posted.filter((p) => p.path.endsWith("/comments"))).toHaveLength(2);
 });
 
 it("a close rechecks the trusted label once it has the lock, so a label untrusted while it queued stops it", async () => {

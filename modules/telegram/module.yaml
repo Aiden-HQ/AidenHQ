@@ -3,9 +3,7 @@ description: "Your own Telegram account: every chat in the warehouse (src_telegr
 requires:
   - warehouse # src_telegram lives in the shared warehouse
   - board # its sign-in and setup flow
-# Its sign-in on the board (the board's point, modules/board/schemas/signins.json): a QR code to scan in Telegram, then a
-# 2FA password if the account has one, and a Disconnect. `secrets`: Connect asks for the app's api_id and api_hash inline, so
-# a fresh install (no api_id yet) still offers Connect instead of a dead "not set up". Its setup flow below says the same in steps.
+# Its board sign-in: a QR code to scan in Telegram, then a 2FA password if any, and a Disconnect. `secrets`: Connect asks for the app's api_id and api_hash inline, so a fresh install still offers Connect.
 contributes:
   board.signins:
     - { id: telegram, label: Telegram, mode: qr, disconnect: true, status_url: "http://telegram-live:8090/auth/status", connect_url: /telegram/connect, callback: /telegram/callback,
@@ -24,7 +22,6 @@ contributes:
         2. Press **Connect**. In Telegram open **Settings, Devices, Link Desktop Device** and scan the QR code.
         3. If your account has a two-step password, enter it when asked.
         4. AidenHQ now shows in Telegram's Devices list, where you can end it any time. **Disconnect** here signs it out too.
-  # Its schema and the views agents read with source_new (the warehouse's point, modules/warehouse/schemas/sources.json).
   warehouse.sources:
     - schema: src_telegram
       writer: telegram-live
@@ -34,19 +31,14 @@ contributes:
         - { name: messages, time: ingested_at, channel: chat_id, tsv: true }
         - { name: chats, time: ingested_at, channel: chat_id }
         - { name: changes, time: observed_at, channel: chat_id }
-# kernel.events: telegram-live posts each kept message, edit, delete and backfilled message from its outbox to the kernel's event log
-# (POST /v1/events, in batches, removed once the kernel answered; PUT /v1/events/scope names the chats it stores) with this module's own
-# token. kernel.owner-notice: it tells the owner when Telegram signs the account out (POST /v1/connections/need).
-# kernel.attest-owner: it marks which of those messages the owner wrote (from_owner: TDLib's outgoing), so the owner's
-# `cc <teammate>` summons one.
+# kernel.events: telegram-live posts each kept message, edit, delete and backfilled message from its outbox to the kernel's event log (POST /v1/events in batches, removed once answered; PUT /v1/events/scope names the stored chats) with the module's own token.
+# kernel.owner-notice: tells the owner when Telegram signs the account out (POST /v1/connections/need). kernel.attest-owner: marks which messages the owner wrote (from_owner: TDLib's outgoing), so the owner's `cc <teammate>` summons one.
 roles:
   requests: [ kernel.events, kernel.owner-notice, kernel.attest-owner ]
-# The kernel's calls for a summoned conversation (kernel/src/summon.ts): its recent messages, a reply as the owner, the 👀 reaction.
 summon:
   connection: telegram_account
   url: http://telegram-live:8090/summon
   auth: telegram_live_service_key
-# The kernel calls the telegram write kinds' plan, execute and status here, with the connection's key (executor@1).
 providers:
   executor:
     url: http://telegram-live:8090/aidenhq/v1/executor
@@ -57,18 +49,13 @@ connections:
     guide: "Your Telegram as you: chats, history, search, a message with its reply context; drafts; reviewed sends. Search src_telegram in the warehouse for older or cross-chat questions."
     url: http://telegram-live:8090/mcp
     auth: telegram_live_service_key
-    # Reads touch no read state (nothing is marked read). telegram_save_draft is the one plain write. Every send, reply, reaction,
-    # forward, edit and delete acts as the owner: `destructive`, so only a grant naming one reaches it and each is a record the
-    # AI reviewer decides first (the writes below, one kind per action).
+    # Reads touch no read state. telegram_save_draft is the one plain write; every send, reply, reaction, forward, edit and delete acts as the owner: `destructive` (only a named grant reaches it) and a record the AI reviewer decides first.
     tools:
       read: [ telegram_list_chats, telegram_read_chat, telegram_search, telegram_get_message, telegram_chat_info, telegram_owner ]
       write: [ telegram_save_draft ]
       destructive: [ telegram_send, telegram_reply, telegram_react, telegram_forward, telegram_edit_own, telegram_delete_own ]
-    # Routines' events (kernel events.ts): a routine subscribes to a chat its agent's telegram_read_chat reaches.
     events: { resource: "chat id", kinds: [ message ], filter: [ kind, author, label, bot ], reads: [ telegram_read_chat ] }
-# Every agent send is a kernel record the AI reviewer reads first (floor 1). One kind per Telegram action, each routing exactly
-# one tool: the kernel authorises a kind by the tools a caller holds, so a send grant can never file a delete, and the executor's
-# plan refuses a record whose args are another action's.
+# Every agent send is a kernel record the AI reviewer reads first (floor 1). One kind per action, each routing one tool: the kernel authorises a kind by the tools a caller holds, so a send grant can never file a delete, and the executor's plan refuses a record whose args are another action's.
 writes:
   send:
     args: schemas/send.json
@@ -144,7 +131,6 @@ settings:
     pattern: '^-?[0-9]{1,20}$'
 secrets:
   provided:
-    # The Telegram app's id and hash from my.telegram.org, saved by the setup flow (or Connect); empty: Telegram is idle.
     - name: telegram_api_id
       setup:
         label: Telegram api_id
@@ -161,8 +147,7 @@ optional_secrets:
 services:
   data: true
   run:
-    # The one TDLib client of the account: sign-in, live ingest, the warehouse writer, the tools and the send executor.
-    # It idles until an api_id is saved and the QR is scanned.
+    # The one TDLib client of the account: sign-in, live ingest, warehouse writer, tools and send executor. Idles until an api_id is saved and the QR scanned.
     telegram-live:
       build: ./connections/telegram-live
       tmp: 16m
@@ -170,12 +155,10 @@ services:
       egress: true
       data: ["telegram-live:/data"]
       env:
-        # Its database (telegram-live.sqlite) and TDLib's files (tdlib/) live under this dir, the data volume.
         TELEGRAM_DATA_DIR: /data
         TELEGRAM_MUTED: "${settings.telegram_muted}"
         TELEGRAM_EXCLUDE_CHATS: "${settings.telegram_exclude_chats}"
         MCP_BEARER_TOKEN_FILE: ${secrets.telegram_live_service_key}
-        # The board's bearer on /auth/*, and this module's own token at the kernel (events, notices).
         AUTH_TOKEN_FILE: ${secrets.telegram_auth_token}
         MODULE_TOKEN_FILE: ${secrets.telegram_token}
         TDLIB_KEY_FILE: ${secrets.telegram_tdlib_key}

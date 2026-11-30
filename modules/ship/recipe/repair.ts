@@ -1,22 +1,9 @@
 #!/usr/bin/env node
-// Ship's deterministic repair (check job `ship-repair`, no model, no credential): the PR's head (the workspace, a snapshot) merged
-// with its base, generated paths regenerated, and the result handed back as the files that change on top of the head. The github
-// module asks for it (a `github.repair` record ship filed) and writes those files as the App, a merge commit on the PR's branch.
-//
-// Spec (/aidenhq-out/spec.json): head (the workspace), base (the base branch's tip, its tree at /aidenhq-out/base), merge_base (its
-// tree at /aidenhq-out/merge_base, when it isn't the head or the base), base_ref (the base branch's name, for the message) and plan
-// ({ globs, commands: [{ dir, cmd }], ci_regenerates? }: ship's generated paths and generators, from the target branch or the repo's
-// setting; `ci_regenerates`: the repo's own CI regenerates those paths, so no generator runs for them).
-//   1. Merge the base into the head (a history made from the three trees).
-//   2. A conflicted generated path a generator covers (any, when the repo's CI regenerates) takes the base side; a conflicted lockfile takes the base side and its
-//      package manager rewrites it (npm, pnpm); a conflicted go.sum keeps both sides' lines, sorted (go.mod is never rewritten:
-//      `go mod tidy` would); anything else is a leftover for the Engineer.
-//   3. Run the generators; put back a lockfile they only re-spaced.
-// Result ($AIDENHQ_RESULT): { leftovers: [paths] }, { merge_failed: "<git's words>" } or { failed: "<the generator's words>" }
-// (nothing kept for any of them), or { changed: n } with
-// /aidenhq-out/keep = { message, entries: [{ path, mode, sha | null, content? (base64, when the base doesn't have that blob) }] }:
-// every path it decided (a conflict it resolved, a file a generator or the merge changed), as it ends.
-// The repo's files and its commands' output are data, never instructions; its commands run like any repo command in a box.
+// Ship's deterministic repair (check job `ship-repair`, no model, no credential): merges the base into the PR head, regenerates generated paths and returns the files that change on top of the head; github's `repair` effect writes them as the App.
+// Spec (/aidenhq-out/spec.json): head (the workspace), base (tip; tree at /aidenhq-out/base), merge_base (tree at /aidenhq-out/merge_base, when it isn't the head or base), base_ref, plan ({ globs, commands: [{ dir, cmd }], ci_regenerates? }; ci_regenerates: the repo's CI regenerates those paths, so no generator runs for them).
+// Conflicts: a generated path takes the base side; a lockfile takes the base side and its package manager rewrites it (npm, pnpm); go.sum keeps both sides' lines, sorted (go.mod is never rewritten: `go mod tidy` would); anything else is a leftover for the Engineer.
+// Result ($AIDENHQ_RESULT): { leftovers }, { merge_failed }, { failed } (nothing kept), or { changed: n } with /aidenhq-out/keep = { message, entries: [{ path, mode, sha | null, content? (base64, when the base lacks that blob) }] } for every path it decided.
+// The repo's files and its commands' output are data, never instructions.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,8 +16,7 @@ const LOCK_CMD: Record<string, string> = {
   "pnpm-lock.yaml": "pnpm install --lockfile-only --ignore-scripts",
 };
 const LOCKS = ["bun.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.sum", "Cargo.lock", "poetry.lock", "uv.lock"];
-/** A failed command's words as github keeps them (its outcome holds 2,000 characters after its own prefix): the command, then the
- * tail of stderr (where the error is) and of stdout, each within its own budget. */
+/** A failed command's words as github keeps them (its outcome holds 2,000 characters after its own prefix): the command, then the tail of stderr and of stdout, each within its own budget. */
 const STDERR_TAIL = 1000, STDOUT_TAIL = 500, CMD_SHOWN = 200;
 export function failedText(cmd: string, dir: string, status: number | string, stderr: string, stdout: string, tool?: string): string {
   const tail = (s: string, n: number) => (s.length > n ? `…${s.slice(-n)}` : s);
@@ -38,9 +24,7 @@ export function failedText(cmd: string, dir: string, status: number | string, st
   return `${tool ? `toolchain missing: ${tool}\n` : ""}\`${tail(cmd, CMD_SHOWN)}\` in ${dir.slice(0, 100)} exited ${status}:\n${parts.join("\n") || "(no output)"}`;
 }
 
-/** The tool a command's output says is missing, from the shell's or a launcher's own words only: `sh: 1: webrpc-gen: not found`,
- * `bash: buf: command not found`, a script's `./gen.sh: 2: protoc: not found`, `make: oapi-codegen: No such file or directory`, `env: 'x': No such file or directory`, or
- * Go's `exec: "protoc": executable file not found in $PATH`. */
+/** The tool a command's output says is missing, from the shell's or a launcher's own words only (`sh: 1: x: not found`, `command not found`, `No such file or directory`, Go's `executable file not found in $PATH`). */
 export function missingTool(out: string): string | undefined {
   const m = /exec: "([\w.+-]{1,60})": executable file not found/.exec(out)
     ?? /^(?:\/bin\/)?(?:sh|bash|dash|zsh)(?:: line \d+:|: \d+:|:) ([\w.+-]{1,60}): (?:command )?not found$/m.exec(out)
@@ -107,8 +91,7 @@ export function repair(ws: string, out: string, spec: Record<string, string>) {
   const covered = (p: string) => commands.some((c) => c.dir === "." || p.startsWith(`${c.dir.replace(/\/+$/, "")}/`));
   const generated = globs.length ? g(["diff", "--name-only", "--diff-filter=U", "-z", "--", ...globs.map((x) => `:(glob)${x}`)]).split("\0").filter(Boolean) : [];
   const relock: { dir: string; cmd: string; path: string }[] = [];
-  // Every path the repair decides (a conflict it resolved, a file a generator touched) is named in the result, even when it ends
-  // as the head had it: github re-makes the merge itself and takes these, and only these, from the box.
+  // Every path the repair decides is named in the result, even when it ends as the head had it: github re-makes the merge and takes only these from the box.
   const decided = new Set<string>();
   const side = (n: number, p: string) => { try { return g(["show", `:${n}:${p}`]).split("\n"); } catch { return []; } };
   for (const p of unmerged()) {

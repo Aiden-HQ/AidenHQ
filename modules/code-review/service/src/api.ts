@@ -1,12 +1,19 @@
-// The code-review service's HTTP API: only what other modules ask of it, each with its own token (the kernel says whose). The Reviews page and
-// the Reviewer Manager's tools are the MCP connection (mcp.ts, config-tool.ts). Errors are { error, detail }.
-//   GET  /v1/verdict?repo=&pr=&head=[&base=&association=] → { verdict: pass|wait, reasons: [{ code, text, unblock? }], requires_review, tier, policy?, reviewed, kind }
-//        for the github merge queue and ship's approval. tier: { state: classified, tier, rule, why } | { state: pending } (no current classification of that
-//        head, the live base branch differs from what it came from, or the live author association shows a loss of access) | { state: unwatched };
-//        requires_review: the head's tier has a mandatory combo; policy: the head's review policy (a label); kind: completed (head covered), exhausted
-//        (the verdict stands on `reviewed`, an earlier head), skipped, or none (its tier needs no review).
-//   POST /reviews { pr_url, task? } → { runs }: ship's ask on a fork it adopted, a one-off review whose summary goes to `task`.
-//   POST /reviews { pr_url, fresh: true, head } → { runs }: ship's gating review of the head (a writer's `aiden review`) when a model fix has no review of its own.
+// The code-review service's HTTP API: only what another module asks of it, each with its own token (the kernel says whose);
+// the Reviews page and the Reviewer Manager's tools are the MCP connection (module-mcp and config-tool.ts):
+//   GET  /v1/verdict?repo=&pr=&head=[&base=&association=]
+//                                        → { verdict: pass|wait, reasons: [{ code, text, unblock? }], requires_review, tier, policy?,
+//                                        reviewed, kind }   the github module's merge queue and ship's approval. tier: { state:
+//                                        classified, tier, rule, why } | { state: pending } (no current classification of that head,
+//                                        the caller's live base branch differs from what it came from, or the caller's live author
+//                                        association shows a loss of access from the member association it was classified with) |
+//                                        { state: unwatched }; requires_review: the head's tier has a mandatory combo; policy: the
+//                                        head's review policy (a label); kind: completed (the head is covered), exhausted (the
+//                                        verdict stands on `reviewed`, an earlier head), skipped, or none (its tier needs no review)
+//   POST /reviews { pr_url, task? }      → { runs }   the ship module's ask on a fork it adopted: a one-off review of that PR,
+//                                        its summary on `task` (the adoption's)
+//   POST /reviews { pr_url, fresh: true, head } → { runs }   ship's gating review of the head (a writer's `aiden review`), when a
+//                                        model fix has no review of its own
+// Errors are { error, detail }.
 //   GET  /healthz
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { RequestError, type Engine } from "./engine.ts";

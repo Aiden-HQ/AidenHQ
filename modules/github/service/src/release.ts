@@ -28,11 +28,13 @@ export function trainStep({ tip, green, pinned, lastTried, open, flight, now, wi
 /** instance.yaml with its `product:` pin moved, every other byte kept; throws when that line isn't in the plain form (a `release:` instance, say). */
 export function bumpInstance(text: unknown, { product }: { product: string }) {
   if (!SHA.test(product)) throw new Error("a pin is a full commit sha");
-  const lines = String(text).split("\n");
-  const hits = lines.flatMap((l, i) => (/^product:[ \t]*["']?[0-9a-f]{40}["']?[ \t]*(#.*)?$/.test(l) ? [i] : []));
+  // Split into each line's body and its own ending (\n or \r\n), so a CRLF file's `\r` never rides onto the next line:
+  // the pin matches on the body alone and the file comes back with every other byte as it was.
+  const lines = String(text).split(/(\r?\n)/);
+  const hits = lines.flatMap((l, i) => (i % 2 === 0 && /^product:[ \t]*["']?[0-9a-f]{40}["']?[ \t]*(#.*)?$/.test(l) ? [i] : []));
   if (hits.length !== 1) throw new Error(`instance.yaml has ${hits.length} \`product: <sha>\` lines, not one`);
   lines[hits[0]!] = lines[hits[0]!]!.replace(/[0-9a-f]{40}/, product);
-  return lines.join("\n");
+  return lines.join("");
 }
 
 export function trainDescription({ what, carries, windowMinutes, marker }: { what: string; carries: { repo: string; sha: string; subject: string }[]; windowMinutes: number; marker: string }) {

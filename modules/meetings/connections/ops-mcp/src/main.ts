@@ -13,7 +13,6 @@ import { startMeetingsSync } from "./warehouse.js";
 const cfg = loadConfig(process.env.OPS_MCP_CONFIG ?? "/config/system.yaml");
 const log = createLogger(cfg.logging.level);
 const app = createApp(cfg, log);
-// Who is calling: the kernel's signed assertion (the kernel enforces grants).
 const jwks = kernelJwks();
 async function authorize(req: IncomingMessage, body: unknown): Promise<{ ok: true; caller?: Caller } | { ok: false; body: unknown }> {
   const msgs = (Array.isArray(body) ? body : [body]) as { id?: unknown; method?: unknown }[];
@@ -28,7 +27,6 @@ async function authorize(req: IncomingMessage, body: unknown): Promise<{ ok: tru
   }
 }
 
-// The kernel's bearer (ops_service_key) required on /mcp.
 const tokenFile = process.env.OPS_MCP_TOKEN_FILE;
 const token = tokenFile && existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : undefined;
 
@@ -70,7 +68,6 @@ const http = createServer(async (req, res) => {
       const body = await readBody(req);
       const auth = await authorize(req, body);
       if (!auth.ok) return send(res, 200, auth.body);
-      // Stateless mode: a fresh server and transport per request.
       const server = buildServer({ meetings: app.meetings, vault: app.vault, knowledge: app.knowledge, voice: app.voice, log });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on("close", () => {
@@ -96,7 +93,6 @@ const warehouse = SourceStore.fromEnv("meetings");
 if (warehouse) startMeetingsSync(warehouse, { db: app.db, vault: app.vault }, log);
 else log.warn("warehouse not configured; src_meetings is off");
 
-// Apply the user's replies on review tasks within a minute, without waiting for a scan.
 if (app.paperclip) {
   setInterval(() => {
     app.meetings.syncReviews().then(

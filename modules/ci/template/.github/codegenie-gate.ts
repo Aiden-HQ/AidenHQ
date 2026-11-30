@@ -22,7 +22,7 @@ interface Review {
   needsHumanAttention?: { question?: string; files?: string[] }[];
 }
 interface Opts { mode?: string; from?: string; n?: string | number; tier?: string; why?: string; effort?: string; failure?: string; cause?: string; attempts?: string | number; lines?: string | number }
-interface Verdict { block: boolean; body: string; short?: boolean; partial?: boolean; quiet?: boolean }
+interface Verdict { block: boolean; body: string; short?: boolean; partial?: boolean; quiet?: boolean; reuse?: boolean }
 interface Comment { id: number; user?: { login?: string }; body?: string }
 
 // Everything posted goes through clip: the comment is public to the repo and GitHub masks secrets only in job logs, so secret-shaped text (API keys, bearer tokens, key=/token= values) is masked first.
@@ -48,7 +48,7 @@ export function verdict(exitCode: number, stdout: string, sha = "", opts: Opts =
   const { mode, from, n, tier, why, effort } = opts;
   const at = sha ? ` on \`${sha.slice(0, 7)}\`` : "";
   const old = `\`${String(from).slice(0, 7)}\``;
-  if (mode === "reuse") return { block: false, quiet: true, body: `${MARKER}\n**Code review reused${at}** from ${old}: the PR's patch is the same as at that green review (a rebase), so it isn't reviewed again.` };
+  if (mode === "reuse") return { block: false, quiet: true, reuse: true, body: `${MARKER}\n**Code review reused${at}** from ${old}: the PR's patch is the same as at that green review (a rebase), so it isn't reviewed again.` };
   const v = judge(exitCode, stdout, sha, opts);
   const scope = v.short ? "" : mode === "delta" ? `_Reviewed only the changes since ${old}, this PR's last green review (delta ${n} of at most 3 before a full review)._`
     : mode === "full" ? "_Reviewed the whole PR._" : "";
@@ -103,7 +103,11 @@ function judge(exitCode: number, stdout: string, sha: string, { failure, cause, 
   return { block: blocking.length > 0, partial, body: parts.join("\n\n"), quiet };
 }
 
-async function upsertComment(body: string, { quiet }: { quiet?: boolean }) {
+/** Posts or updates the one findings comment. A reused verdict has nothing new to say (`reuse`: the patch is the same as at that green
+ * review of `from`), so its comment is kept as long as it is still that review's: one that names a later head published another
+ * review's findings (a finding on a commit since reverted), and the status-only line replaces it. A first clean review stays quiet
+ * (`quiet`, like any other): it posts only when a comment from an earlier review is already there. */
+export async function upsertComment(body: string, { quiet, reuse, from }: { quiet?: boolean; reuse?: boolean; from?: string }) {
   const { GITHUB_TOKEN: token, GITHUB_REPOSITORY: repo, PR_NUMBER: pr } = process.env;
   const api = process.env.GITHUB_API_URL || "https://api.github.com";
   const gh = async (method: string, path: string, payload?: unknown) => {
@@ -121,8 +125,14 @@ async function upsertComment(body: string, { quiet }: { quiet?: boolean }) {
     mine = comments.find((c) => c.user?.login === BOT && c.body?.includes(MARKER));
     if (comments.length < 100) break;
   }
+  // The head a findings comment's heading names (`_on \`abcdef1\`_`): the review it published. A reuse's own comment is the one
+  // from its green review at `from`; another head's is not, and the reused verdict says so in its place.
+  const at = (c: Comment) => /\bon `([0-9a-f]{7})`/.exec(c.body ?? "")?.[1];
+  const from7 = reuse && from ? String(from).slice(0, 7) : undefined;
+  if (reuse && (!mine || at(mine) === from7)) return;
   if (mine) await gh("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body });
-  else if (!quiet) await gh("POST", `/repos/${repo}/issues/${pr}/comments`, { body });
+  else if (quiet) return;
+  else await gh("POST", `/repos/${repo}/issues/${pr}/comments`, { body });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
@@ -139,6 +149,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   // A partial or no-verdict pass is no baseline for the next push's delta (the workflow's Record step).
   if (v.partial && process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, "CODE_REVIEW_PARTIAL=1\n");
   // The comment is a courtesy: failing to post it never changes the verdict.
-  try { await upsertComment(v.body, v); } catch (err) { console.error(`couldn't update the PR comment: ${(err as Error).message}`); }
+  try { await upsertComment(v.body, { ...v, from: process.env.REVIEW_FROM }); } catch (err) { console.error(`couldn't update the PR comment: ${(err as Error).message}`); }
   process.exit(v.block ? 1 : 0);
 }

@@ -1,6 +1,4 @@
-// opencode's /event stream (1.19.6) as engine events: tool calls become steps, finished text parts become the job's words,
-// each finished assistant message its token use; endTurn() gives a finished turn's last words as a `reply` with the turn's start and
-// end (the kernel drops it when the job commented on its own task in between). Events of other sessions on the same server are ignored.
+// endTurn() gives a finished turn's last words as a `reply` (the kernel drops it when the job commented on its own task in between).
 import type { EngineEvent, JobSpec } from "../sdk/types.ts";
 import { tracker, withArg } from "../sdk/progress.ts";
 
@@ -8,13 +6,11 @@ export function sseEvents(spec: JobSpec, emit: (e: EngineEvent) => void, session
   const p = tracker();
   const started = new Set<string>();
   const billed = new Set<string>();
-  // The turn in progress: its last finished text, and when it started.
   let last: { id: string; text: string } | undefined;
   let start = Date.now();
   return {
-    /** A turn the engine starts: nothing of an earlier one (a turn typed in the terminal) carries into it. */
+    /** Nothing of an earlier turn (one typed in the terminal) carries into it. */
     beginTurn() { last = undefined, start = Date.now(); },
-    /** The turn ended: its last words go on the task as the agent's reply, unless the turn was silent (the kernel skips one the job already posted itself). */
     endTurn() {
       const reply = last;
       last = undefined;
