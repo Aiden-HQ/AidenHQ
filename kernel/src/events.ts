@@ -354,7 +354,7 @@ export function createEvents(o: {
         const seen = await store.call<number | undefined>("seen", { connections: r.grants.map((g) => g.connection) });
         const w = await store.call<{ n: number; oldest: number | null; scanned_to: number }>("waiting", pageArgs(r, cur.acked, undefined, WAITING_SCAN, 0, 0));
         out.push({
-          reader: r.id, ...(r.module ? { module: r.module } : {}), ...(r.routine ? { routine: r.routine.key } : {}), connection: r.sel.connection, ...(seen ? { seen_at: iso(seen) } : {}),
+          reader: r.id, ...(r.module ? { module: r.module } : {}), ...(r.routine ? { routine: r.routine.key } : {}), connection: r.sel.connection, ...(seen !== undefined || (cur.gap_at && cur.gap_why !== "retention") ? { seen_at: iso(seen ?? 0) } : {}),
           after: cur.acked, read_at: iso(cur.at), waiting: w.n, waiting_scanned_to: w.scanned_to, oldest: w.oldest ? iso(w.oldest) : null,
           ...(cur.gap_at ? { gap: { at: iso(cur.gap_at), why: cur.gap_why ?? "" } } : {}), skipped: cur.skipped,
         });

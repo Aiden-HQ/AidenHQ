@@ -33,8 +33,6 @@ const db = new DatabaseSync(file);
 db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;
   CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, connection TEXT NOT NULL, resource TEXT NOT NULL, id TEXT NOT NULL, object TEXT NOT NULL, kind TEXT NOT NULL, author TEXT, bot INTEGER NOT NULL, held INTEGER NOT NULL, release TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE (connection, id, release));
   CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);
-  CREATE TABLE IF NOT EXISTS seen (connection TEXT PRIMARY KEY, at INTEGER NOT NULL);
-  INSERT OR IGNORE INTO seen SELECT connection, max(at) FROM events GROUP BY connection;
   CREATE TABLE IF NOT EXISTS readers (reader TEXT PRIMARY KEY, sel TEXT, acked INTEGER NOT NULL, at INTEGER NOT NULL, gap_at INTEGER, gap_why TEXT, skipped INTEGER NOT NULL DEFAULT 0);
   CREATE TABLE IF NOT EXISTS ranges (id TEXT PRIMARY KEY, reader TEXT NOT NULL, from_seq INTEGER NOT NULL, to_seq INTEGER NOT NULL, acked INTEGER NOT NULL, served INTEGER NOT NULL, task TEXT, tries INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, at INTEGER NOT NULL, why TEXT);
   CREATE UNIQUE INDEX IF NOT EXISTS ranges_live ON ranges (reader) WHERE state IN ('open', 'dispatching', 'fired');
@@ -48,6 +46,12 @@ const setMeta = (k: string, v: unknown) => db.prepare("INSERT INTO meta (k, v) V
 /** The newest seq ever given (AUTOINCREMENT's own counter: pruning never lowers it). */
 const tail = () => Number((db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'events'").get() as { seq: number } | undefined)?.seq ?? 0);
 const pruned = () => Number(meta("pruned_through") ?? 0);
+// Per-connection delivery evidence. A log that had already pruned events when this table began cannot show a connection never
+// delivered (`seen_complete` 0): `seen` then answers the newest event it knows, else the pruned history itself.
+if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'seen'").get()) {
+  db.exec("CREATE TABLE seen (connection TEXT PRIMARY KEY, at INTEGER NOT NULL); INSERT INTO seen SELECT connection, max(at) FROM events GROUP BY connection");
+  setMeta("seen_complete", pruned() === 0 ? 1 : 0);
+}
 const tx = <T>(f: () => T): T => {
   db.exec("BEGIN IMMEDIATE");
   try { const out = f(); db.exec("COMMIT"); return out; } catch (e) { db.exec("ROLLBACK"); throw e; }
@@ -134,8 +138,11 @@ const READER_FIELDS = ["sel", "acked", "at", "gap_at", "gap_why"], RANGE_FIELDS 
 const ops: Record<string, (a: any) => unknown> = {
   append: (a: { rows: AppendRow[] }) => append(a.rows),
   tail: () => ({ tail: tail(), pruned: pruned() }),
-  /** When any of the connections last delivered an event, even one retention has since pruned (undefined: none ever, e.g. a source never linked). */
-  seen: (a: { connections: string[] }) => a.connections.length ? (db.prepare(`SELECT max(at) AS at FROM seen WHERE connection IN (${a.connections.map(() => "?").join(",")})`).get(...a.connections) as { at: number | null }).at ?? undefined : undefined,
+  /** When any of the connections last delivered an event, even one retention has since pruned (undefined: none ever, e.g. a source never linked; 0: unknown, the log was already pruned before this record began). */
+  seen: (a: { connections: string[] }) => {
+    const at = a.connections.length ? (db.prepare(`SELECT max(at) AS at FROM seen WHERE connection IN (${a.connections.map(() => "?").join(",")})`).get(...a.connections) as { at: number | null }).at : null;
+    return at ?? (meta("seen_complete") ? undefined : 0);
+  },
   page,
   waiting,
   prune: () => prune(),
@@ -198,7 +205,9 @@ const ops: Record<string, (a: any) => unknown> = {
       db.prepare("INSERT INTO sqlite_sequence (name, seq) SELECT 'events', ? WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'events')").run(top);
       db.prepare("UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = 'events'").run(top);
     }
+    for (const r of a.rows) touch.run(r.connection, r.at);
     setMeta("pruned_through", Math.max(pruned(), a.pruned));
+    if (a.pruned) setMeta("seen_complete", 0);
     for (const r of a.readers) db.prepare("INSERT INTO readers (reader, sel, acked, at) VALUES (?, NULL, ?, ?) ON CONFLICT (reader) DO UPDATE SET acked = excluded.acked, sel = NULL").run(r.reader, r.acked, now());
     for (const g of a.ranges) {
       const seqs = g.rows.map((r) => { const res = insert.run(r.connection, r.resource, r.id, r.object, r.kind, r.author, r.bot ? 1 : 0, 0, `only:${g.reader}`, r.body, r.at); return Number(res.lastInsertRowid); });
