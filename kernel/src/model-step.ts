@@ -169,7 +169,7 @@ export function createModelStep(o: {
         const r = x?.poll ? await x.poll(d.account, d.code).catch((e: Error) => fail(`The sign-in failed: ${e.message}`)) : fail("That provider has no device sign-in.");
         // A newer attempt began in this session while the vendor answered: this answer is the old one's; the page follows the new one.
         const cur = devices.get(session);
-        if (cur !== d) return cur ? { state: "pending", attempt: cur } : { state: "none" };
+        if (cur !== d) return { state: "none" };
         if (r === "pending") return { state: "pending", attempt: d };
         devices.delete(session);
         return { state: "done", id: d.id, outcome: await took(d.id, r) };
