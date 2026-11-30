@@ -37,7 +37,7 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
       .max(RECURRENCE_LINES)
       .optional()
       .describe(
-        "RFC 5545 recurrence lines that make the event a series: RRULE:FREQ=WEEKLY;BYDAY=MO (also EXRULE:, RDATE:, EXDATE:); start and end are the first occurrence. On update passes the master's id and replaces the rule (an empty list makes it a single event)",
+        "RFC 5545 recurrence lines that make the event a series: RRULE:FREQ=WEEKLY;BYDAY=MO (also EXRULE:, RDATE:, EXDATE:, parameters kept as read). start and end are the first occurrence; the free-time check covers only those, so check later occurrences yourself with calendar_find_times. On update pass the master's id and it replaces the rule (an empty list makes it a single event)",
       ),
   };
 
@@ -45,7 +45,7 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
     "calendar_create_event",
     {
       description:
-        "Create an event on your calendar and invite attendees (Google emails them per send_updates). meet: add a Google Meet link. recurrence (an RRULE and the like) makes it a recurring series. A time another event holds is refused (nothing is created) unless allow_conflict. request_key makes a retried call create one event: the same key answers the event it made. Reviewed before it runs.",
+        "Create an event on your calendar and invite attendees (Google emails them per send_updates). meet: add a Google Meet link. recurrence (an RRULE and the like) makes it a recurring series; start and end are its first occurrence. A time another event holds is refused (nothing is created) unless allow_conflict: for a series this checks the first occurrence, not later ones. request_key makes a retried call create one event: the same key answers the event it made. Reviewed before it runs.",
       inputSchema: { title: z.string().min(1).max(500), start: time, end: time, attendees: guests.optional(), meet: z.boolean().optional(), ...eventFields, request_key: z.string().min(1).max(200).describe("One fixed string per booking you intend (e.g. the task id and the slot); reuse it when retrying"), allow_conflict: allowConflict, send_updates: sendUpdates, account: writeAccount },
       annotations: rw,
     },
