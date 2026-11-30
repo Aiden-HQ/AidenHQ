@@ -104,6 +104,6 @@ test("a card's button starts the sign-in: a paste opens in a new tab, a key's fl
   // An attempt the kernel no longer holds (a restart drops them): said so, with one button that starts a new one.
   const lost = await call("GET", "/setup/model?device=WDJB-MJHT&provider=device", jar);
   assert.equal(lost.status, 200);
-  assert.match(lost.body, /This sign-in was interrupted/);
+  assert.match(lost.body, /This sign-in is no longer available/);
   assert.match(lost.body, /name="provider" value="device"><input type="hidden" name="action" value="begin">/);
 });

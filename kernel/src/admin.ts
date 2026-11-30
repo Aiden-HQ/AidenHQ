@@ -561,7 +561,7 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
               // The attempt is gone (AidenHQ restarted mid-sign-in): say so, with one button that starts a new one.
               if (p.state === "lost") {
                 const x = md.signin(url.searchParams.get("provider"));
-                return send(res, 200, modelDoc("Sign-in interrupted", `${backLink(all)}${hd("This sign-in was interrupted", "AidenHQ restarted while you were signing in. Start again for a new code.")}<section class="card form">${x ? begin(s, x, "Start again", true, all) : `<a class="btn primary" href="/setup/model${all ? "?switch=1" : ""}">Start again</a>`}</section>`, s));
+                return send(res, 200, modelDoc("Sign-in interrupted", `${backLink(all)}${hd("This sign-in is no longer available", "It may have been interrupted (AidenHQ restarted) or already finished. Start again for a new code.")}<section class="card form">${x ? begin(s, x, "Start again", true, all) : `<a class="btn primary" href="/setup/model${all ? "?switch=1" : ""}">Start again</a>`}</section>`, s));
               }
               if (p.state === "pending") return send(res, 200, modelDevice(s, md.signin(p.attempt.id)!, p.attempt, all));
               if (p.outcome.ok) return redirect(res, done(p.id, p.outcome));
