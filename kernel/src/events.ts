@@ -325,7 +325,8 @@ export function createEvents(o: {
     /** The resources a source module should watch on its connection: every reader's on it ("*" for all). */
     resources(module: string, connection: string): string[] {
       ownerOf(module, connection);
-      const sels = [...Object.values(routines()).map((s) => s.selector), ...Object.values(modSubs()).flatMap((m) => Object.values(m))];
+      // A routine entry without a selector is the previous setup's shape, carried until this pass's routines are written (paperclip-setup writeGrants): no reader yet.
+      const sels = [...Object.values(routines()).flatMap((s) => (s.selector ? [s.selector] : [])), ...Object.values(modSubs()).flatMap((m) => Object.values(m))];
       const on = sels.filter((s) => s.connection === connection || (s.connection === "*" && (s.connections ?? [connection]).includes(connection)));
       return [...new Set(on.flatMap((s) => (s.resource === "*" ? ["*"] : s.resource.map((r) => r.toLowerCase()))))];
     },

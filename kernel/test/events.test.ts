@@ -237,3 +237,12 @@ test("a coalesced cancel releases the range without a try", async () => {
     assert.equal(r.runs.length, 2);
   } finally { await r.done(); }
 });
+
+test("a source's watched set skips a routine still in the previous setup's shape (no selector)", async () => {
+  const r = await rig();
+  try {
+    r.grants.routine_events!["33333333-3333-4333-8333-333333333333"] = { key: "old", agent: "a1", live: true } as never;
+    assert.deepEqual(r.events.resources("slack", "slack"), ["*", "c1"]);
+    assert.deepEqual(r.events.resources("github", "github"), ["*"]);
+  } finally { await r.done(); }
+});
