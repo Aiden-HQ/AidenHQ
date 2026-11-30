@@ -166,6 +166,28 @@ export function minGapOf(crons: string[]): number | null {
   return coincide(crons) ? 0 : gapOf(times);
 }
 
+/**
+ * The longest gap, in minutes, between two consecutive fires of a set of cron lines (a day of the month and a weekday must both
+ * match), read over 800 days of a leap-year calendar so a monthly or yearly line shows its real gap. Infinity when a line fires
+ * fewer than twice in that time; null when one isn't a valid cron line. Clock times only: a daylight-saving hour is not counted.
+ */
+export function maxGapMinutes(crons: string[]): number | null {
+  const lines = crons.map((c) => c.trim().split(/\s+/)).map((f) => (f.length === 5 ? f.map((x, i) => expand(x, i)) : null));
+  if (!lines.length || lines.some((l) => !l || l.some((x) => !x))) return null;
+  const fires: number[] = [];
+  for (let i = 0; i < 800; i++) {
+    const day = new Date(Date.UTC(2024, 0, 1 + i));
+    const at = new Set<number>();
+    for (const l of lines as number[][][]) {
+      const [mins, hours, doms, mons, dows] = l as [number[], number[], number[], number[], number[]];
+      if (doms.includes(day.getUTCDate()) && mons.includes(day.getUTCMonth() + 1) && dows.some((w) => w % 7 === day.getUTCDay())) for (const h of hours) for (const m of mins) at.add(h * 60 + m);
+    }
+    for (const t of [...at].sort((a, b) => a - b)) fires.push(i * 1440 + t);
+  }
+  if (fires.length < 2) return Infinity;
+  return Math.max(...fires.slice(1).map((t, i) => t - fires[i]!));
+}
+
 function measured(crons: string[], words: string): Parsed | Refusal {
   const times = timesOf(crons);
   if (!times?.length) return refuse("that isn't a schedule a cron line can say");

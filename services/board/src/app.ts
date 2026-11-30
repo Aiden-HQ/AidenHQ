@@ -1724,7 +1724,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       const r = rows.get(id);
       const ev = routine_events[id];
       const next = r && nextRunOf(r);
-      return r || ev ? [[k, { ...(r ? { id, paused: r.status === "paused" } : {}), ...(next ? { next } : {}), ...(ev ? { wakes: { connection: ev.connection, resource: ev.resource, filter: ev.filter } } : {}) }]] : [];
+      return r || ev ? [[k, { ...(r ? { id, paused: r.status === "paused" } : {}), ...(next ? { next } : {}), ...(ev ? { wakes: { selector: ev.selector, live: ev.live } } : {}) }]] : [];
     }));
     // Recurring tasks are routines the board made (recurring.ts): listed on the agent that runs them, beside its compiled routines.
     const recurring = [...store.allRecurring().values()].flatMap((rec) => {

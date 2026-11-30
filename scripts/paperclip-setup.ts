@@ -495,10 +495,12 @@ function writeGrants(agents: Record<string, Obj>, reviewLogs: Record<string, str
   // queued meanwhile is unresolved at admission (no tools), never its agent's full grants. Sync still reads the whole map.
   table.routine_keys = Object.fromEntries(Object.entries<string>(routineKeys).filter(([, key]) => cfg.routines?.[key] != null));
   // Each event routine's subscription (kernel events.ts), by its Paperclip id: the key it was compiled under and its assignee.
-  // Until this pass's routines are written (their batch and count declared, their description told to read the batch), the
-  // last published subscriptions stand: a new or changed one is published only once Paperclip has the routine as compiled.
-  const events = !routinesReady ? Object.entries<Obj>(lastGrants.routine_events ?? {}) : Object.entries<string>(routineKeys).flatMap(([id, key]) => { const r = cfg.routines?.[key]; return r?.event && agents[r.agent] ? [[id, { key, agent: agents[r.agent]!.id, connection: r.event.connection, resource: r.event.resource, filter: r.event.filter }]] : []; });
+  // Until this pass's routines are written (their description told to read its events), the last published subscriptions
+  // stand: a new or changed one is published only once Paperclip has the routine as compiled.
+  const events = !routinesReady ? Object.entries<Obj>(lastGrants.routine_events ?? {}) : Object.entries<string>(routineKeys).flatMap(([id, key]) => { const r = cfg.routines?.[key]; return r?.event && agents[r.agent] ? [[id, { key, agent: agents[r.agent]!.id, selector: r.event, live: r.live === true }]] : []; });
   if (events.length) table.routine_events = Object.fromEntries(events);
+  // The grants this table writes are the reader contract's (selectors, ranges): the kernel's cutover gate (events.ts activation) reads it.
+  table.events_contract = 2;
   // Each fleet-audit agent's review log issue id (ensureReviewLogs): the tasks bridge's coach_record writes there, coach_due reads it.
   for (const [key, a] of Object.entries(agents)) if (reviewLogs[key]) table.agents[a.id].review_log = reviewLogs[key];
   // Each lane agent's chat task (ensureChatTasks): the kernel writes the fast lane's turns there, and only there; and its lane
