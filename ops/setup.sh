@@ -340,11 +340,13 @@ setup_link() {
   if [ "$DRY" = 1 ]; then [ "$LINK_ONLY" = 1 ] && link_tunnel; loopback_link_note; echo "  + kernel: the first-run page's $( [ -n "$SETUP_HASH" ] && echo 'preset token, last: AIDENHQ_SETUP_PRESET=ok' || echo 'one-time link, last: AIDENHQ_SETUP_URL=<url>')"; return 0; fi
   for _ in $(seq 60); do curl -fsS -o /dev/null "http://${AIDENHQ_KERNEL_BACKPLANE:-10.231.0.1:3130}/healthz" 2>/dev/null && break; sleep 2; done
   # Unattended installs before 2026-11-30 moved the recovery key into the vault for a page that showed it once: one never
-  # shown goes back to root's home, root-only.
-  if [ -s "$SECRETS/vault_recovery_key" ]; then
-    [ -e /root/aidenhq-vault-recovery.txt ] || (umask 077; tr -d '[:space:]' < "$SECRETS/vault_recovery_key" > /root/aidenhq-vault-recovery.txt)
-    shred -u "$SECRETS/vault_recovery_key"
-  fi
+  # shown goes back to root's home, root-only (an apply already moved it out of the vault to the instance user's home).
+  local rk
+  for rk in "$SECRETS/vault_recovery_key" "$H/aidenhq-vault-recovery.txt"; do
+    [ -s "$rk" ] || continue
+    [ -e /root/aidenhq-vault-recovery.txt ] || (umask 077; tr -d '[:space:]' < "$rk" > /root/aidenhq-vault-recovery.txt)
+    shred -u "$rk"
+  done
   local resp code url admin body=""
   [ -z "$SETUP_HASH" ] || body="{\"hash\":\"$SETUP_HASH\"}"
   resp="$(operator setup_token "$body" -w '\n%{http_code}' 2>/dev/null || true)"

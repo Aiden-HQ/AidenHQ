@@ -22,7 +22,7 @@ const signin = (id: string, label: string, paste: "code" | "key" | "address") =>
 });
 let approved = false;
 const device = {
-  id: "device", label: "Device", blurb: "Device sign-in",
+  id: "device", label: "Device", blurb: "Device sign-in", privacy: { text: "Your prompts go to Device Inc.", links: [{ label: "Its terms", href: "https://device.example/terms" }] },
   signedIn: () => approved,
   begin: async () => ({ url: "https://device.example/activate", paste: null, device: { code: "WDJB-MJHT", expiresAt: Date.now() + 900_000 } }),
   poll: async () => (approved ? { ok: true as const, account: "acct" } : "pending" as const),
@@ -82,6 +82,8 @@ test("a card's button starts the sign-in: a paste opens in a new tab, a key's fl
   const page = await call("GET", "/setup/model", jar);
   assert.equal(page.status, 200, page.body);
   assert.match(page.body, /Recommended/);
+  // A privacy notice shows on the card under the button whose click starts the sign-in (that click is the consent).
+  assert.match(page.body, /value="device"><input type="hidden" name="action" value="begin">[^]*?<\/form><p class="foot small">Your prompts go to Device Inc\./);
   const csrf = encodeURIComponent(csrfOf(page.body));
   for (const [id, newTab] of [["claude", true], ["codex", true], ["chatgpt", false]] as const) {
     const began = await call("POST", "/setup/model", jar, `provider=${id}&action=begin&csrf=${csrf}`);

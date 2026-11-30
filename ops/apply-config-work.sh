@@ -1029,6 +1029,14 @@ switchOver() {
   node scripts/host-serve.ts prune
   # In tailscale exposure the host's name also carries the module door (8447 → the gate; docs/design/app-doors.md).
   [ "$(cat config/exposure 2>/dev/null)" != tailscale ] || node scripts/host-serve.ts door
+  # Unattended installs before 2026-11-30 moved the vault's recovery key into the vault, for a page that showed it once (gone):
+  # one never shown leaves the vault it unlocks, once, for the instance user's home (0600; the installer's rerun moves it to /root).
+  local rk="${AIDENHQ_SECRETS_DIR:-$HOME/.config/aidenhq}/vault_recovery_key"
+  if [ -s "$rk" ]; then
+    [ -e "$HOME/aidenhq-vault-recovery.txt" ] || (umask 077; tr -d '[:space:]' < "$rk" > "$HOME/aidenhq-vault-recovery.txt")
+    shred -u "$rk"
+    echo "NOTICE: the vault recovery key moved out of the vault to $HOME/aidenhq-vault-recovery.txt (only you can read it): store it in your password manager, then: sudo mv $HOME/aidenhq-vault-recovery.txt /root/"
+  fi
   # The root-owned firewall files are installed only by ops/vm/setup.sh (the installer's rerun): an older one has no door flag.
   # Only an installed firewall in public mode opens 8447 (its EXPOSURE, which setup.sh writes; unset is tailscale).
   if [ -e /etc/systemd/system/aidenhq-public-fw.service ] && [ ! -e /etc/systemd/system/aidenhq-public-fw.path ] && grep -qx 'EXPOSURE=public' /etc/default/aidenhq-public-fw 2>/dev/null; then
