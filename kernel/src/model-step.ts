@@ -41,7 +41,7 @@ export function createModelStep(o: {
   const notices = new Map<string, { id: string; outcome: Outcome; at: number }>();
   // Device sign-ins, by the admin session that began each (only that session's page polls it), and the poll running for one.
   const devices = new Map<string, DeviceAttempt>();
-  const polling = new Map<string, Promise<DevicePoll>>();
+  const polling = new WeakMap<DeviceAttempt, Promise<DevicePoll>>();
 
   /**
    * Signed in, its probe passed and the step finished (latched), or an install from before the model step whose metered key
@@ -144,19 +144,23 @@ export function createModelStep(o: {
     },
     /** The device sign-in this session began: still waiting, finished (the step's outcome), or none (never begun, expired, or done). */
     poll(session: string): Promise<DevicePoll> {
-      const run = polling.get(session) ?? (async (): Promise<DevicePoll> => {
-        const d = devices.get(session);
-        if (!d) return { state: "none" };
-        if (now() > d.expiresAt) { devices.delete(session); return { state: "done", id: d.id, outcome: fail("The code expired before it was approved. Start again for a new one.") }; }
+      const d = devices.get(session);
+      if (!d) return Promise.resolve({ state: "none" });
+      // One vendor poll at a time per attempt (a newer attempt in this session polls on its own).
+      const running = polling.get(d);
+      if (running) return running;
+      const run = (async (): Promise<DevicePoll> => {
+        if (now() > d.expiresAt) { if (devices.get(session) === d) devices.delete(session); return { state: "done", id: d.id, outcome: fail("The code expired before it was approved. Start again for a new one.") }; }
         const x = signin(d.id);
         const r = x?.poll ? await x.poll(d.account).catch((e: Error) => fail(`The sign-in failed: ${e.message}`)) : fail("That provider has no device sign-in.");
+        // A newer attempt began in this session while the vendor answered: this answer is the old one's; the page follows the new one.
+        const cur = devices.get(session);
+        if (cur !== d) return cur ? { state: "pending", attempt: cur } : { state: "none" };
         if (r === "pending") return { state: "pending", attempt: d };
-        // A newer attempt began in this session while the vendor answered: this answer is the old one's, dropped.
-        if (devices.get(session) !== d) return { state: "none" };
         devices.delete(session);
         return { state: "done", id: d.id, outcome: await took(d.id, r) };
-      })().finally(() => polling.delete(session));
-      polling.set(session, run);
+      })().finally(() => polling.delete(d));
+      polling.set(d, run);
       return run;
     },
     /**
