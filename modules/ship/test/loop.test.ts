@@ -24,7 +24,7 @@ const notePrTask = (dir, url, v) => writeFileSync(prTasks(dir), JSON.stringify({
 const decisionOf = (reviewGate) => async (repo, number, head, { pr, main, stackedOn }) => {
   const rollup = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup;
   const checks = namedChecks(rollup);
-  const data = { repository: { defaultBranchRef: { name: main.name }, pullRequest: { ...pr, state: "OPEN", baseRefName: pr.baseRefName ?? main.name, reviews: { nodes: [] }, baseRef: { compare: { behindBy: 0 }, target: { oid: main.oid, statusCheckRollup: main.rollup } } } } };
+  const data = { repository: { defaultBranchRef: { name: main.name }, pullRequest: { ...pr, state: "OPEN", baseRefName: pr.baseRefName ?? main.name, reviews: { nodes: [] }, baseRef: { target: { oid: main.oid, statusCheckRollup: main.rollup } } } } };
   const g = reviewGate ? await reviewGate(repo, number, head) : undefined;
   // `requiredChecks` on the node stands in for branch protection: only those names are required (the product requires
   // `ci-required` alone), while every named check is still read from the rollup.

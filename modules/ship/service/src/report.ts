@@ -68,7 +68,7 @@ export function waitFacts(why = ""): Facts {
   if (stacked) return { kind: "stacked", text: `Waiting for #${stacked}, the PR below it in the stack, to merge.` };
   if (/^non-default base unsupported/.test(why)) return { kind: "base" };
   if (/^in the merge queue/.test(why)) return { kind: "queued" };
-  if (/checks are still running|no checks on its head yet|title check the edit re-ran|^CI is running on/.test(why)) return { kind: "checks_running" };
+  if (/checks are still running|no checks on its head yet|title check the edit re-ran/.test(why)) return { kind: "checks_running" };
   return { kind: "active" };
 }
 

@@ -23,6 +23,7 @@ export interface GEvent {
   end?: { dateTime?: string; date?: string; timeZone?: string };
   attendees?: { email?: string; displayName?: string; self?: boolean; responseStatus?: string; resource?: boolean; comment?: string; optional?: boolean }[];
   location?: string;
+  description?: string;
   hangoutLink?: string;
   conferenceData?: { entryPoints?: { entryPointType?: string; uri?: string }[] };
   attachments?: { fileId?: string; title?: string; fileUrl?: string }[];
@@ -46,6 +47,8 @@ export interface NormalizedEvent {
   attendees: { name?: string; email?: string; self?: boolean; response_status?: string }[];
   organizer?: { email?: string; self?: boolean };
   location?: string;
+  /** The event's agenda or notes, exactly as Google holds them; `""` when it has none. calendar_update_event replaces it whole. */
+  description: string;
   meet_link?: string;
   attachments: { file_id?: string; title?: string; url?: string }[];
   html_link?: string;
@@ -80,6 +83,7 @@ export function normalizeEvent(e: GEvent): NormalizedEvent {
       .map((a) => ({ name: a.displayName, email: a.email, self: a.self, response_status: a.responseStatus })),
     organizer: e.organizer ? { email: e.organizer.email, self: e.organizer.self } : undefined,
     location: e.location,
+    description: e.description ?? "",
     meet_link: meet,
     attachments: (e.attachments ?? []).map((a) => ({ file_id: a.fileId, title: a.title, url: a.fileUrl })),
     html_link: e.htmlLink,
@@ -122,7 +126,7 @@ function eventFields(e: EventInput): Record<string, unknown> {
 }
 
 const EVENT_FIELDS =
-  "items(id,recurringEventId,recurrence,summary,status,start,end,attendees(email,displayName,self,responseStatus,resource),organizer(email,self),location,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attachments(fileId,title,fileUrl),htmlLink,etag),nextPageToken";
+  "items(id,recurringEventId,recurrence,summary,status,start,end,attendees(email,displayName,self,responseStatus,resource),organizer(email,self),location,description,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),attachments(fileId,title,fileUrl),htmlLink,etag),nextPageToken";
 
 export class EventConflict extends Error {}
 export class EventChanged extends Error {

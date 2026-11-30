@@ -12,7 +12,7 @@ export class FixtureWorkspace {
   private readonly docs: FixtureDoc[];
 
   constructor(dir: string) {
-    this.events = readJsonArrays<Partial<NormalizedEvent>>(join(dir, "calendar")).map((e) => ({ all_day: false, attendees: [], attachments: [], ...e }) as NormalizedEvent);
+    this.events = readJsonArrays<Partial<NormalizedEvent>>(join(dir, "calendar")).map((e) => ({ all_day: false, attendees: [], attachments: [], description: "", ...e }) as NormalizedEvent);
     this.docs = readJsonArrays<FixtureDoc>(join(dir, "drive"));
   }
 
