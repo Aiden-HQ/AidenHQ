@@ -301,10 +301,12 @@ export class MeetingService {
         this.linkMeeting(s.id, chosen, decision.score, "auto");
         this.sources.setStatus(s.id, "matched", noText ? "no usable text; publishes a stub note" : undefined);
       } else if (decision.status === "unmatched" && noText) {
-        // A permanently empty source with no meeting has nothing left to give: one terminal disposition,
-        // not a failed row re-listed by every scan.
+        // An empty source whose document can never match is given one terminal disposition once its
+        // match attempts are used, instead of a failed row re-listed by every scan. Until then it stays
+        // unmatched: a calendar event the first scan could not see may still appear.
         this.sources.bumpAttempts(s.id);
-        this.sources.setStatus(s.id, "failed", NO_CONTENT_DETAIL);
+        if (s.attempts + 1 >= this.cfg.transcripts.max_match_attempts) this.sources.setStatus(s.id, "failed", NO_CONTENT_DETAIL);
+        else this.sources.setStatus(s.id, "unmatched", decision.explanation.slice(0, 500));
       } else {
         if (decision.status === "unmatched") this.sources.bumpAttempts(s.id);
         this.sources.setStatus(s.id, decision.status === "needs_review" ? "needs_review" : "unmatched", decision.explanation.slice(0, 500));

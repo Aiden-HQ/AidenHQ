@@ -77,8 +77,13 @@ describe("empty recording keeps the meeting in the record", () => {
     env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
     // No calendar event in the window, so an empty document can never match.
     const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_lost_empty", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", content: " \n " }) as { source_id: string };
-    const first = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] }, source_text: " \n " })) as { status: string };
-    expect(first.status).toBe("unmatched");
+    // It stays eligible while its match attempts are unused: a calendar event the scan could not see yet may appear.
+    const match = () => env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] }, source_text: " \n " }) as Promise<{ status: string }>;
+    expect((await match()).status).toBe("unmatched");
+    expect((env.app.db.prepare("SELECT status FROM sources WHERE id = ?").get(reg.source_id) as { status: string }).status).toBe("unmatched");
+    expect((await match()).status).toBe("unmatched");
+    // Attempts used: one terminal disposition, not another failed row re-listed each scan.
+    expect((await match()).status).toBe("unmatched");
     const src = env.app.db.prepare("SELECT status, status_detail FROM sources WHERE id = ?").get(reg.source_id) as { status: string; status_detail: string };
     expect(src).toEqual({ status: "failed", status_detail: "no usable content" });
 
