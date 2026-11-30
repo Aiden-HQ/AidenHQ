@@ -253,7 +253,7 @@ export function watchSet(o: { repos: string[]; settings: (repo: string) => { ena
 }
 
 /** One event of the kernel's log (kernel/src/events.ts LoggedEvent): the repo it names is what ship reads of it. */
-export type FeedPage = { events: { seq: number; resource: string; kind: string }[]; next: number; gap: boolean };
+export type FeedPage = { events: { seq: number; resource: string; kind: string }[]; next: number; gap: boolean; more?: boolean };
 /** How often the kernel's log is read (a local call, no GitHub cost), and when a repo that couldn't be read is read again. */
 export const FEED_MS = 5_000, RETRY_MS = 60_000;
 
@@ -278,10 +278,14 @@ export function followFeed(loop: ReturnType<typeof startLoop>, o: { feed(after?:
       if (o.paused()) { held = true; return; }
       if (held) { held = false; everyRepo(); }
       if (after === undefined) { after = (await o.feed()).next; everyRepo(); }
-      const page = await o.feed(after);
-      if (page.gap) everyRepo();
-      for (const e of page.events) { const r = byName.get(e.resource.toLowerCase()); if (r) due.set(r, 0); }
-      after = page.next;
+      // Pages until the reader has caught up (`more`: a short page is not the end of the log).
+      let page: FeedPage;
+      do {
+        page = await o.feed(after);
+        if (page.gap) everyRepo();
+        for (const e of page.events) { const r = byName.get(e.resource.toLowerCase()); if (r) due.set(r, 0); }
+        after = page.next;
+      } while (page.more);
       said = "";
     } catch (e) {
       const msg = String((e as Error).message).slice(0, 200);

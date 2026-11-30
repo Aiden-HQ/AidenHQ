@@ -53,14 +53,14 @@ events instead of polling.
 - **Durable.** A pass saves snapshots, cursors and the new events (an outbox) in one atomic write (`/cache/feed.json`), then sends
   them to the kernel (`POST /v1/events`) oldest first; no answer or `5xx` retries next pass, a refusal (`422`) is dropped and
   recorded. A repo's first read, or one whose state was lost, emits only `github.resync`: each consumer re-reads that repo.
-- **Delivery.** The kernel appends events that a module subscribes to into `event_log` (kept 3 days) beside routines' own
-  delivery. A module declares `subscribes: github: { kinds, resources }` in its `module.yaml` (the declaration is the grant;
-  `resources` is a setting path or `"*"`) and reads `GET /v1/events/log?connection=github&after=<seq>` with its own committed
-  cursor, at least once; `gap: true` means retention passed its cursor, and it re-reads from the source. Code review, ship,
-  the Maintainer and design subscribe; routines subscribe through `events:` as before. In-process, Flow's facts and the release
-  train take the same events.
+- **Delivery.** The kernel appends every event to one log (kept 3 days). A module declares `subscribes: github: { kind, resource }`
+  in its `module.yaml` (a selector; the declaration is the grant; `resource` is a setting path, a list or `"*"`) and reads
+  `GET /v1/events/log?connection=github&after=<seq>` with its own committed cursor, page by page until `more` is false, at least
+  once; `gap: true` means retention passed its cursor, and it re-reads from the source. Code review, ship, the Maintainer, design
+  and sessions subscribe; routines read the same log through `event:` (a selector) with `routine_events`. In-process, Flow's facts
+  and the release train take the same events.
 - **Health.** The feed records `src_meta.ingest_run` runs (`github_feed`, one per repo every 5 minutes, failed on a loss or a
-  stalled outbox); the Fleet Steward flags a stale feed and, from `GET /v1/events/readers`, a subscriber behind with events waiting.
+  stalled outbox); the Fleet Steward flags a stale feed and, from `GET /v1/events/readers`, a subscriber or routine behind with events waiting, one that skipped a range, or one that met a gap.
 
 Reads an event triggers (one PR, one issue's label timeline) and the merge queue's read of a PR it is merging remain.
 

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { alertIncidents, parseAlerts, receiveAlerts } from "../service/src/alerts.ts";
 import { coachReads, dueList } from "../service/src/coach.ts";
-import { checks, detectorState, failingScopes, gateActivity, ownerRecheck, reviewStalls, shortScopes, spendSpike, staleSources, stewardOn, tick, unresumedWaits } from "../service/src/detector.ts";
+import { checks, detectorState, failingScopes, gateActivity, ownerRecheck, reviewStalls, shortScopes, spendSpike, staleSources, stewardOn, tick, unresumedWaits, feedLag } from "../service/src/detector.ts";
 import { createMcp, fleetTools } from "../service/src/mcp.ts";
 import { scorecard } from "../service/src/scorecard.ts";
 
@@ -465,6 +465,13 @@ test("a scope failing every pass is one finding naming source, scope and its fen
 });
 
 const minAgo = (m) => new Date(NOW - m * 60_000).toISOString();
+
+test("feedLag flags a routine reader behind and a skipped range", () => {
+  const old = minAgo(30);
+  assert.deepEqual(feedLag([{ reader: "routine:slack-triage", connection: "slack", waiting: 5, oldest: old, read_at: old, after: 1, skipped: 1 }], NOW).map((x) => x.key), ["routine:slack-triage", "routine:slack-triage:skipped"]);
+  assert.deepEqual(feedLag([{ reader: "module:ship:github", connection: "github", waiting: 0, oldest: null, read_at: old, after: 9, gap: { at: minAgo(60), why: "rows pruned past its cursor" } }], NOW).map((x) => x.key), ["module:ship:github:gap"]);
+  assert.deepEqual(feedLag([{ reader: "module:ship:github", connection: "github", waiting: 3, oldest: minAgo(2), read_at: old, after: 9 }], NOW), []);
+});
 
 test("a failing slack row 61 minutes after its last good pass raises one source incident", () => {
   const [f, ...rest] = staleSources([{ source: "slack", last_ok: minAgo(61), failing: true }], NOW);

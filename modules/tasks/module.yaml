@@ -3,8 +3,8 @@ requires: [ grading ] # task_delegate files rubrics with it (its network)
 roles:
   # kernel.wake: task_wait and task_handoff record the job's own task's wait (POST /v1/wait, kernel idle.ts); kernel.flow-read:
   # each task's one state (GET /v1/tasks/state); kernel.memory: the memory tools reach the calling agent's own memory (POST
-  # /v1/memory/<op>, kernel memory.ts); kernel.events: routine_events reads the run's own batch (GET /v1/events/batch/<id>,
-  # kernel events.ts); kernel.settings: self_change files the calling agent's change to itself (POST /v1/settings/agent,
+  # /v1/memory/<op>, kernel memory.ts); kernel.events: routine_events reads the run's own range of events and acknowledges what it finished
+  # (GET /v1/events/range, POST /v1/events/range/ack, kernel events.ts); kernel.settings: self_change files the calling agent's change to itself (POST /v1/settings/agent,
   # kernel settings-change.ts)
   requests: [ kernel.wake, kernel.flow-read, kernel.memory, kernel.events, kernel.settings ]
 description: "Task tools for every agent: read, create, delegate, comment on and close Paperclip tasks, as the calling agent."
@@ -40,7 +40,7 @@ connections:
       # advisor_ask, fanout_map (models.ts): model calls billed to the caller's run through the gateway; they change nothing.
       # memory_note, memory_forget, memory_read, memory_rewrite: the caller's own memory document, written by the kernel at once
       # (runtime state, never a write record); memory_read and memory_rewrite are named (a librarian's grant names them too).
-      # routine_events: an event routine run's batch, for that run's own job only (the kernel binds it).
+      # routine_events: an event routine run's events (read a page, ack it), for that run's own job only (the kernel binds it).
       # self_change: the caller's change to itself, written and filed by the kernel as a kernel.apply (that record is its only one).
       # coach_record: the kernel.fleet-audit role's (the Fleet Steward); its coach_due and coach_evidence reads are the fleet-steward module's.
       read: [ task_current, task_get, task_search, task_list, task_team, task_comments, task_files, task_file_read, task_approvals, fleet_status, fleet_costs, fleet_catalog, handbook_list, handbook_read, advisor_ask, fanout_map, memory_note, memory_forget, memory_read, memory_rewrite, routine_events, self_change ]
@@ -90,7 +90,7 @@ default_grants:
   - { tools: [ paperclip_tasks.memory_note, paperclip_tasks.memory_forget, paperclip_tasks.memory_read, paperclip_tasks.memory_rewrite ], when: { fields: { profile: crew }, modules: [ memory ] } }
   # conversation: every teammate can be summoned from the owner's chats (kernel/src/summon.ts), so each reads and replies there.
   - { tools: [ conversation.conversation_context, conversation.conversation_reply ], when: { fields: { teammate: true } } }
-  # routine_events: every crew agent reads the batch its event routine's run was fired with.
+  # routine_events: every crew agent reads the events its event routine's run was started for.
   - { tools: [ paperclip_tasks.routine_events ], when: { fields: { profile: crew } } }
   # self_change: every crew agent changes its own handbook, skills and routines (reviewed at apply).
   - { tools: [ paperclip_tasks.self_change ], when: { fields: { profile: crew } }, unless: { fields: { isolation: untrusted } } }
