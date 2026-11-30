@@ -39,7 +39,9 @@ RUN case "$(dpkg --print-architecture)" in \
     && echo "$sum  /tmp/gh.deb" | sha256sum -c - \
     && apt-get install -y --no-install-recommends /tmp/gh.deb && rm -f /tmp/gh.deb && rm -rf /var/lib/apt/lists/* \
     && /usr/bin/gh --version | grep -q 2.105.0
-COPY --chmod=755 git-credential-aidenhq gh /opt/aidenhq/bin/
+# Layer order: slow, stable layers first (installs, downloads, lockfile installs); the files that change often (the wrappers, configs,
+# ui-review's sources, the starter, the design system) come last. A change then re-runs only the layers below it, and the engineer
+# and session images, built FROM this one, still rebuild whole when this one changes, so keep this tail small.
 # The `aidenhq` commands of a kernel job (bin/aidenhq: calls to the kernel with the job's own token; each is refused by the kernel
 # unless the job's grants allow it, and alone it lists them): job logs, 2026-11: `aidenhq` missing in 49 runs. The CLI imports the box's one MCP
 # client beside its folder (../lib/tools.ts), which code mode's tool files import too; on PATH through the link (Node resolves it
@@ -50,11 +52,8 @@ COPY --chmod=755 git-credential-aidenhq gh /opt/aidenhq/bin/
 # starts with its sandbox and gives each renderer its pid and user namespace and a seccomp filter (ui-review launches Chrome in
 # the box the same way, with no `--no-sandbox`); only `--disable-dev-shm-usage` (the box's /dev/shm may be read-only) and the
 # headless flag are the box's, and a caller keeps its other flags.
-COPY lib/tools.ts /opt/aidenhq/lib/tools.ts
-COPY --chmod=755 bin/aidenhq /opt/aidenhq/bin/aidenhq
-RUN ln -s /opt/aidenhq/bin/aidenhq /usr/local/bin/aidenhq \
+RUN mkdir -p /opt/aidenhq/bin && ln -s /opt/aidenhq/bin/aidenhq /usr/local/bin/aidenhq \
     && for c in chromium google-chrome; do printf '#!/bin/sh\nexec /opt/chrome/chrome --headless=new --disable-dev-shm-usage --disable-gpu "$@"\n' > /opt/aidenhq/bin/$c && chmod 755 /opt/aidenhq/bin/$c; done
-COPY gitconfig /etc/gitconfig
 # Installs a job makes itself land under its own HOME, with no root: uv 0.13.8 (checksummed) for Python tools and venvs, and the
 # package-age defaults as config files, so npm, pnpm, bun, uv and pip take only versions published 7+ days ago (Go modules
 # have no age gate: the checksum database verifies them). uv and pip read theirs from /etc; npm, pnpm and bun read theirs from
@@ -69,16 +68,6 @@ RUN case "$(dpkg --print-architecture)" in \
     && echo "$sum  /tmp/uv.tgz" | sha256sum -c - \
     && tar -xzf /tmp/uv.tgz -C /usr/local/bin --strip-components=1 && rm /tmp/uv.tgz \
     && chmod 755 /usr/local/bin/uv /usr/local/bin/uvx && uv --version | grep -q '^uv 0\.13\.8'
-COPY uv.toml /etc/uv/uv.toml
-COPY pip.conf /etc/pip.conf
-COPY home/npmrc /etc/aidenhq/home/.npmrc
-COPY home/bunfig.toml /etc/aidenhq/home/.bunfig.toml
-COPY home/pnpm-rc /etc/aidenhq/home/.config/pnpm/rc
-RUN chmod -R a+rX /etc/aidenhq /etc/uv /etc/pip.conf \
-    && UV_CACHE_DIR=/tmp/uv-cache uv pip list --python /usr/bin/python3 >/dev/null && rm -rf /tmp/uv-cache \
-    && python3 -m venv /tmp/pv && v="$(/tmp/pv/bin/pip --version | cut -d' ' -f2)" \
-    && { dpkg --compare-versions "$v" ge 26.1 || { echo "a fresh venv's pip is $v: uploaded-prior-to needs 26.1+" >&2; exit 1; }; } \
-    && /tmp/pv/bin/pip config list | grep -qx "install.uploaded-prior-to='P7D'" && rm -rf /tmp/pv
 # Claude Code 2.1.330 (published 2026-11-20, at least 7 days old; every dependency resolved as of 2026-11-21): code review's
 # Claude Code engine (modules/code-review/recipe/engines.ts), engine-claude's jobs and the claude box (modules/models-claude),
 # where it runs signed in with the owner's own Claude plan. Its postinstall copies its native binary into place; it is run
@@ -120,11 +109,8 @@ WORKDIR /workspace
 # (the build context design-system: modules/apps-platform/design-system) as the review reference; the app starter (the build context
 # app-starter: modules/apps-platform/starter, shadcn/ui on Vite + React) to scaffold new apps and mockups from, and to serve /catalog.
 # Its dependencies come from the checked-in lockfile (exact pins, nothing new); the build checks Chrome launches through playwright-core.
-COPY ui-review /opt/aidenhq/ui-review
-RUN cd /opt/aidenhq/ui-review && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm \
-    && printf '#!/bin/sh\nexec node /opt/aidenhq/ui-review/main.ts "$@"\n' > /usr/local/bin/ui-review && chmod 755 /usr/local/bin/ui-review \
-    && node -e 'require("/opt/aidenhq/ui-review/node_modules/playwright-core").chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH }).then((b) => b.close())' \
-    && ui-review --help >/dev/null
+COPY ui-review/package.json ui-review/bun.lock ui-review/bunfig.toml /opt/aidenhq/ui-review/
+RUN cd /opt/aidenhq/ui-review && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm
 # Mailpit v1.34.0 (released 2026-11-17; MIT, its licence beside it): the local mail server `ui-review login signup` reads a
 # sign-up's confirmation mail from (SMTP 127.0.0.1:1025, API :8025), started only by that rung. Checksummed per architecture.
 RUN case "$(dpkg --print-architecture)" in \
@@ -142,16 +128,38 @@ RUN mkdir /tmp/ab && cd /tmp/ab && git init -q && git fetch -q --depth 1 https:/
     && git checkout -q FETCH_HEAD && test "$(git rev-parse HEAD)" = d52a5e90c372ec4710c69adc3837ac14bbd852aa \
     && mkdir -p /opt/aidenhq/skills && cp -r skill-data/dogfood /opt/aidenhq/skills/dogfood && cp LICENSE /opt/aidenhq/skills/dogfood/LICENSE \
     && cd / && rm -rf /tmp/ab && test -f /opt/aidenhq/skills/dogfood/SKILL.md
+# The starter's dependencies, installed once from its lockfile (exact pins, nothing new), so a mockup or a review's
+# `cp -r /opt/aidenhq/app-starter …` carries node_modules and can build at once, with no download. Only its manifest, lockfile and
+# bunfig are copied first, so a source change does not re-run the install.
+# Its Playwright Test (`bun run screens`) drives the image's pinned Chrome (AGENT_BROWSER_EXECUTABLE_PATH): no browser
+# download, ever. The build checks that it launches.
+COPY --from=app-starter /package.json /bun.lock /bunfig.toml /opt/aidenhq/app-starter/
+RUN cd /opt/aidenhq/app-starter && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm \
+    && node -e 'require("@playwright/test").chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH }).then((b) => b.close())'
+# ui-review's sources (its dependencies are installed above), then the checks: Chrome launches through playwright-core and the CLI runs.
+COPY ui-review /opt/aidenhq/ui-review
+RUN printf '#!/bin/sh\nexec node /opt/aidenhq/ui-review/main.ts "$@"\n' > /usr/local/bin/ui-review && chmod 755 /usr/local/bin/ui-review \
+    && node -e 'require("/opt/aidenhq/ui-review/node_modules/playwright-core").chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH }).then((b) => b.close())' \
+    && ui-review --help >/dev/null
 COPY --from=design-system / /opt/aidenhq/design-system
 COPY --from=app-starter / /opt/aidenhq/app-starter
 # The UI review's regression set (modules/design/eval): `node /opt/aidenhq/design-eval/run.ts <suite>`, on request only. It needs no install.
 COPY --from=design-eval / /opt/aidenhq/design-eval
-# The starter's dependencies, installed once from its lockfile (exact pins, nothing new), so a mockup or a review's
-# `cp -r /opt/aidenhq/app-starter …` carries node_modules and can build at once, with no download.
-# Its Playwright Test (`bun run screens`) drives the image's pinned Chrome (AGENT_BROWSER_EXECUTABLE_PATH): no browser
-# download, ever. The build checks that it launches.
-RUN cd /opt/aidenhq/app-starter && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm \
-    && node -e 'require("@playwright/test").chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH }).then((b) => b.close())'
+# The wrappers, config and defaults (see the notes above): small and changing, so they come last.
+COPY --chmod=755 git-credential-aidenhq gh /opt/aidenhq/bin/
+COPY lib/tools.ts /opt/aidenhq/lib/tools.ts
+COPY --chmod=755 bin/aidenhq /opt/aidenhq/bin/aidenhq
+COPY gitconfig /etc/gitconfig
+COPY uv.toml /etc/uv/uv.toml
+COPY pip.conf /etc/pip.conf
+COPY home/npmrc /etc/aidenhq/home/.npmrc
+COPY home/bunfig.toml /etc/aidenhq/home/.bunfig.toml
+COPY home/pnpm-rc /etc/aidenhq/home/.config/pnpm/rc
+RUN chmod -R a+rX /etc/aidenhq /etc/uv /etc/pip.conf \
+    && UV_CACHE_DIR=/tmp/uv-cache uv pip list --python /usr/bin/python3 >/dev/null && rm -rf /tmp/uv-cache \
+    && python3 -m venv /tmp/pv && v="$(/tmp/pv/bin/pip --version | cut -d' ' -f2)" \
+    && { dpkg --compare-versions "$v" ge 26.1 || { echo "a fresh venv's pip is $v: uploaded-prior-to needs 26.1+" >&2; exit 1; }; } \
+    && /tmp/pv/bin/pip config list | grep -qx "install.uploaded-prior-to='P7D'" && rm -rf /tmp/pv
 # The shell tools this image offers, as an OCI label the launcher reads with the image (services/computer/lib.ts builtImage) and the
 # kernel puts at the head of each job's prompt (kernel/src/boxes.ts): what is here and how to install the rest. Each command in
 # backticks (its first word) must exist, or the build fails. engineer, built FROM this, sets its own.

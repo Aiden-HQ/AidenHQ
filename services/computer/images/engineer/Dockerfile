@@ -44,10 +44,6 @@ RUN cd /opt/gitleaks \
     && gitleaks dir /tmp/gl-smoke/clean --no-banner --redact --exit-code 1 \
     && rm -rf /tmp/gl-smoke
 RUN npm i -g pnpm@10.34.9 typescript@7.0.2 && npm cache clean --force
-COPY --chmod=755 bin/sleep bin/aidenhq-browse /opt/aidenhq/bin/
-# Self-review engine and brief, synced from modules/code-review/recipe by scripts/sync-shared.ts.
-COPY code-review/ /opt/aidenhq/code-review/
-
 # Code review tools (catalog.json, recipe/tools.ts): pinned and checksummed or resolved as of 2026-11-14 (7-day rule); nothing downloads at review time except govulncheck's vuln database.
 RUN UV_CACHE_DIR=/tmp/uv-cache uv venv --python /usr/bin/python3 /opt/review-py \
     && UV_CACHE_DIR=/tmp/uv-cache uv pip install --python=/opt/review-py/bin/python --exclude-newer=2026-11-14T23:59:59Z vulture==2.16 ruff==0.17.5 \
@@ -112,6 +108,12 @@ RUN set -eu; mkdir -p /opt/review/skills /opt/review/plugins; \
     test -f /opt/review/plugins/compound-engineering/.claude-plugin/plugin.json; \
     test -f /opt/review/plugins/insecure-defaults/commands/audit.md; \
     test -f /opt/review/skills/mattpocock__skills/skills/engineering/codebase-design/SKILL.md
+# The files that change often come last, so a change to one re-runs nothing above (the toolchains and review tools).
+# Job wrappers first on its PATH (/opt/aidenhq/bin, beside agent-base's gh and `aidenhq`): a capped sleep and aidenhq-browse.
+COPY --chmod=755 bin/sleep bin/aidenhq-browse /opt/aidenhq/bin/
+# The self-review engine and brief (synced from modules/code-review/recipe by scripts/sync-shared.ts), run before a publish.
+COPY code-review/ /opt/aidenhq/code-review/
+# The shell tools this image offers (the label agent-base sets, replaced; see there): checked the same way.
 ARG AIDENHQ_TOOLS="`gh` (GitHub CLI, signed in per call for the repos the code host reaches, reads and writes: `gh -R org/repo pr view 12 --comments`), \
 `aidenhq` (your kernel commands: clone, publish, ship and more; alone it lists them), `aidenhq-browse` (screenshots of the app you build), \
 scanners `gitleaks`, `govulncheck`, `ruff`, `vulture`, `squawk`, `scc`, `deepsec`, and `git`, `jq`, `yq`, `rg`, `fdfind`, `psql`, `sqlite3`, \
