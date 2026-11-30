@@ -299,7 +299,7 @@ export function createFlow({ db, file, stages, journeys = () => [], now = () => 
   const all = (sql: string, ...args: (string | number)[]) => (conn.prepare(sql).all(...args) as any[]).map(row);
   const chunked = (sql: (marks: string) => string, ids: string[], ...after: string[]) => {
     const out: FactRow[] = [];
-    for (let i = 0; i < ids.length; i += 400) { const c = ids.slice(i, i + 400); out.push(...all(sql(c.map(() => "?").join(",")), ...c, ...after)); }
+    for (let i = 0; i < ids.length; i += 400) { const c = ids.slice(i, i + 400); for (const r of all(sql(c.map(() => "?").join(",")), ...c, ...after)) out.push(r); }
     return out;
   };
   const parentOf = (task: string) => str(all("SELECT * FROM facts WHERE type = 'task.created' AND subject = ? ORDER BY seq DESC LIMIT 1", `task:${task}`)[0]?.data.parent);
@@ -555,7 +555,7 @@ export function createFlow({ db, file, stages, journeys = () => [], now = () => 
     /** The work item: the root of the task's tree and every descendant. */
     item(id: string): Waterfall {
       const root = rootOf(id), tasks = [root];
-      for (let level = [root]; level.length && tasks.length < 500; ) { level = childrenOf(level).filter((c) => !tasks.includes(c)); tasks.push(...level); }
+      for (let level = [root]; level.length && tasks.length < 500; ) { level = childrenOf(level).filter((c) => !tasks.includes(c)); for (const t of level) tasks.push(t); }
       return { ...waterfall(root, tasks.slice(0, 500)), task: id };
     },
 
