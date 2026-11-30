@@ -245,20 +245,21 @@ export class Projects {
 
   async read(a: { org: string; number: number; query?: string; limit: number; cursor?: string }) {
     if (!NAME.test(a.org)) throw new Error("invalid org");
-    const gql = async (after: string | null) => {
-      const r = await this.access.graphql(QUERY, { org: a.org, number: a.number, first: 100, after });
+    const gql = async (after: string | null, first: number) => {
+      const r = await this.access.graphql(QUERY, { org: a.org, number: a.number, first, after });
       const bad = fatalErrors(r?.errors);
       if (bad.length) throw new Error(`GitHub GraphQL failed: ${JSON.stringify(bad).slice(0, 500)}`);
       const p = r?.data?.organization?.projectV2;
       if (!p) throw new Error(`project ${a.number} not found in ${a.org} (or your account can't read it)`);
       return p;
     };
-    // GraphQL pages hold at most 100 items: fetch pages until `limit` items are in hand.
-    const p = await gql(a.cursor ?? null);
+    // GraphQL pages hold at most 100 items: ask for exactly what is left of `limit` (at least 1, so a cursor still advances),
+    // so the reply holds no more items than were asked for and its cursor points just past the last one delivered.
+    const p = await gql(a.cursor ?? null, Math.min(100, a.limit));
     const nodes: any[] = [...p.items.nodes];
     let page = p;
     while (page.items.pageInfo.hasNextPage && nodes.length < a.limit) {
-      page = await gql(page.items.pageInfo.endCursor);
+      page = await gql(page.items.pageInfo.endCursor, Math.min(100, Math.max(1, a.limit - nodes.length)));
       nodes.push(...page.items.nodes);
     }
     const fields = p.fields.nodes.filter((f: any) => f?.name).map((f: any) => ({
