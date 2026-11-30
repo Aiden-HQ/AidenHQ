@@ -1,24 +1,16 @@
 #!/usr/bin/env node
-// The code review tools recipe (check job `code-review-tools`, kernel/src/checkjobs.ts): the selected tool options of the option
-// catalog (catalog.ts) run over one commit's tree in a credential-free box, with no model and no token at all. Docs: docs/design/code-review.md.
-//
-// The box holds the commit's tree (the workspace), the PR base's tree at /aidenhq-out/base (a PR target only) and the spec at
-// $AIDENHQ_SPEC: { repo, head, base (the PR's base, or the head itself for a whole-tree review), options (JSON: { <option id>:
-// { lens, cmd, output, severity?, exits?, runs_code? } }, the tool entries of the catalog the service picked: catalog.ts toolSpec) }.
-// Each tool gets its own copy of the checkout under $TMPDIR (regular files and folders only: no link a tool could read out of the
-// tree through) and runs there, one after the other (the ones that can run the repo's code, runs_code, last, so they can't touch the
-// others' runs), through `sh -c` with an environment built from an allowlist (no key, no token, nothing of the kernel's), under a
-// time limit of its own (TOOL_MINUTES) and the run's (TOTAL_MINUTES, below the check's 180: a tool past it doesn't start and
-// counts as failed, so the run always ends with a result). Its stdout is its output (sarif.ts reads it as its option says).
-//
-// A tool counts as failed (listed under coverage.failed with the tail of its stderr, the run carrying on) when it times out, can't
-// start, exits with a code not in its `exits` (default [0]: a scan error, even with a partial report), exits non-zero (a "found
-// something" code) with no finding, or leaves output that isn't its format. A failed tool or a cut list of findings makes the
-// review incomplete, never clean. Findings are placed at real lines (review.ts `place`), tagged with `option` and `lens`. Every
-// important one and at most MAX_PER_OPTION others are kept per option, the rest counted in coverage.dropped. The result is the
-// review.ts result shape ($AIDENHQ_RESULT) with target "tree", engine "tools" and no cost; exit 0. It reviews a whole tree only
-// (spec.base is the commit itself): telling a PR's new findings from old ones needs a scan of the base too, which continuous
-// options bring (the plan's lane F).
+// The code review tools recipe (check job `code-review-tools`): the selected catalog tool options (catalog.ts) run over one commit's tree
+// in a credential-free box, with no model and no token. Docs: docs/design/code-review.md.
+// The box holds the tree (workspace), the PR base's tree at /aidenhq-out/base (PR target only) and the spec at $AIDENHQ_SPEC: { repo,
+// head, base (the head itself for a whole-tree review), options: { <id>: { lens, cmd, output, severity?, exits?, runs_code? } } }.
+// Tools run one after the other, each in its own copy of the checkout under $TMPDIR (regular files and folders only: no link to read out
+// through), via `sh -c` with an allowlisted environment; runs_code tools go last so they can't touch the others' runs. Limits: TOOL_MINUTES
+// each and TOTAL_MINUTES overall (below the check's 180: a tool past it doesn't start and counts as failed, so the run always ends with a result).
+// A tool is failed (coverage.failed with its stderr tail; the run carries on) when it times out, can't start, exits with a code not in
+// `exits` (default [0]), exits non-zero with no finding, or leaves output that isn't its format. A failed tool or a cut findings list
+// makes the review incomplete, never clean. Findings are placed at real lines (review.ts `place`) and tagged with `option` and `lens`; every
+// important one and at most MAX_PER_OPTION others are kept per option (the rest counted in coverage.dropped). The result is review.ts's
+// shape ($AIDENHQ_RESULT) with target "tree", engine "tools" and no cost. Whole trees only: separating a PR's new findings from old needs a base scan too.
 import { spawn } from "node:child_process";
 import { closeSync, cpSync, lstatSync, rmSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -30,7 +22,6 @@ import { bound } from "./review.ts";
 import { place } from "./scope.ts";
 import { clean, scrub } from "./brief.ts";
 
-/** The tools job's spec ($AIDENHQ_SPEC): the commit, its base, and the selected tool entries as JSON text. */
 export interface ToolsSpec { repo?: string; head: string; base: string; options: string }
 export type Failed = { id: string; why: string };
 const TAIL = 600;
@@ -40,8 +31,7 @@ export const TOOL_MINUTES = 20, TOTAL_MINUTES = 160;
 // Key-shaped text out of everything a tool wrote (it lands in a report). No known secret: the box holds none (scrub's default is the model key, unset here).
 const redact = (t: unknown) => scrub({ message: String(t ?? ""), read: true }, []).message;
 
-/** The environment a tool gets: the allowlist below plus writable caches under HOME. Never the model token (OPENROUTER_*), the
- * spec, the result file or anything else the box's process holds. */
+/** The environment a tool gets: the allowlist below plus writable caches under HOME. Never the model token, the spec or the result file. */
 const KEEP = ["PATH", "LANG", "LC_ALL", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "RUSTUP_HOME"];
 export function toolEnv(from: NodeJS.ProcessEnv, tmp: string): Record<string, string> {
   const home = from.HOME || tmp;
@@ -54,9 +44,7 @@ export function toolEnv(from: NodeJS.ProcessEnv, tmp: string): Record<string, st
 }
 
 type Ended = { exit: number | null; timedOut: boolean; error?: string; stdout: string; stderr: string };
-/** `cmd` through `sh -c` in `cwd`, its stdout to a file under `tmp` (no memory bound on a huge scan), killed with its whole process
- * group at `ms`. It ends when the shell exits: whatever it left running (in another session, holding stderr) is killed or let be,
- * never waited for. */
+/** `cmd` through `sh -c` in `cwd`, stdout to a file under `tmp` (no memory bound on a huge scan), killed with its whole process group at `ms`. It ends when the shell exits: whatever it left running (another session, holding stderr) is killed or let be, never waited for. */
 function exec(cmd: string, cwd: string, env: Record<string, string>, tmp: string, ms: number): Promise<Ended> {
   return new Promise((resolve) => {
     const file = join(tmp, `stdout-${Math.random().toString(36).slice(2)}`);
@@ -84,7 +72,6 @@ function exec(cmd: string, cwd: string, env: Record<string, string>, tmp: string
 }
 
 export interface RunInput { spec: ToolsSpec; ws: string; out: string; env?: NodeJS.ProcessEnv; minutes?: number; totalMinutes?: number }
-/** The review of the selected tools over the checkout `ws`; `out`: the box's out folder (a writable HOME lives in it). */
 export async function runTools({ spec, ws, out, env = process.env, minutes = TOOL_MINUTES, totalMinutes = TOTAL_MINUTES }: RunInput) {
   const deadline = Date.now() + totalMinutes * 60_000;
   const options = JSON.parse(spec.options) as ToolSpec;
@@ -105,9 +92,7 @@ export async function runTools({ spec, ws, out, env = process.env, minutes = TOO
     const timeLeft = () => Math.min(minutes * 60_000, deadline - Date.now());
     const usedUp = () => fail(`not run: the run's ${totalMinutes} minutes were used up`);
     if (timeLeft() < 1000) { usedUp(); continue; }
-    // Each tool gets its own copy of the checkout (regular files and folders only), so one that writes beside the code, or runs the
-    // repo's code, never changes what the next one scans; findings are placed against the checkout itself. A copy the tool left
-    // unremovable stays behind: the box is thrown away, and the next tool gets a folder of its own.
+    // One copy per tool, so a tool that writes beside the code or runs repo code never changes what the next one scans; findings are placed against the checkout itself. An unremovable copy stays: the box is thrown away.
     const work = join(tmp, `work-${Object.keys(counts).length + failed.length}`);
     const drop = () => { try { rmSync(work, { recursive: true, force: true }); } catch {} };
     try { cpSync(ws, work, { recursive: true, filter: (src) => { const st = lstatSync(src); return st.isFile() || st.isDirectory(); } }); }
@@ -121,14 +106,11 @@ export async function runTools({ spec, ws, out, env = process.env, minutes = TOO
     let raw;
     try { raw = adapt(o, redact(r.stdout), work); } catch (e) { fail(`its output isn't ${o.output}: ${String((e as Error).message).slice(0, 150)}`, r.stderr); continue; }
     if (r.exit !== 0 && !raw.length) { fail(`exit ${r.exit} with no finding`, r.stderr); continue; }
-    // Each at a real place; one per id. What can't be placed (no file, a line past its end) is dropped and counted.
     const cleaned = clean(raw.map((f) => ({ ...f, evidence: redact(f.evidence), why: redact(f.why) })), work);
     const placed = place(cleaned, ws, new Set(cleaned.map((f) => f.path)));
     const byId = [...new Map(placed.map((f) => [f.id, f])).values()];
-    // Every important finding is kept; nits are capped, and what is cut or unplaceable counts as a gap.
     const imp = byId.filter((f) => f.severity === "important"), all = byId.filter((f) => f.severity === "nit"), nits = all.slice(0, MAX_PER_OPTION), kept = [...imp, ...nits];
     counts[id] = kept.length;
-    // What couldn't be read or placed, and the nits past the cap; a duplicate (the same id twice) is not a loss.
     const lost = raw.length - placed.length + all.length - nits.length;
     if (lost > 0) dropped[id] = lost;
     findings.push(...kept.map((f) => ({ ...f, option: id, lens: o.lens })));

@@ -1,24 +1,8 @@
-// The code host as its own service: the executor of codehost-github.{push,pr,merge,close,create_repo} (executor@1; the
-// kernel tiers each record with plan.ts and calls execute only for an approved, claimed and revalidated one), and typed
-// GitHub operations for other modules (/ops/snapshot, /ops/bundle here; fetch, head, read, comment, commit and
-// runner_token in ops.ts), which only the kernel calls: it checks each module's grant (its own module.yaml `codehost:`) at
-// POST /v1/codehost/:op and calls here with this service's key. Each write goes as the actor `access.actorFor` picks for its op
-// (docs/design/github-identity.md): the instance's GitHub App where it is installed on the target with the op's permissions, else
-// the owner's sign-in, one actor per write attempt; no answer ever carries a token.
+// The code host as its own service: the executor of codehost-github.{push,pr,merge,close,create_repo} (executor@1; the kernel tiers each record with plan.ts and calls execute only for an approved, claimed, revalidated one) and typed GitHub ops for other modules (/ops/snapshot, /ops/bundle here; fetch, head, read, comment, commit, runner_token in ops.ts), which only the kernel calls after checking each module's grant (its module.yaml `codehost:`) at POST /v1/codehost/:op. Each write goes as the actor `access.actorFor` picks (docs/design/github-identity.md): the App where installed on the target with the op's permissions, else the owner; one actor per write attempt; no answer carries a token.
 //
-// Repo code never runs here. Every git command carries SAFE_GIT_ARGS and no global or system config but the service's own
-// (no hooks, no filters, no fsmonitor); a job's commits come in by a fetch from the bundle its box wrote (copied out, never followed) into this
-// service's bare cache clone, which is never checked out; a token lives only in the env of the one git call that needs it.
-// A commit it makes locally is the owner's with the AidenHQ trailer; one GitHub makes (createCommitOnBranch) is its actor's. An approved write that finds GitHub disconnected is held
-// (held.json) and runs once by id after the reconnect. An approved merge runs as a queue (merges.ts) whose outcome
-// comes once its PRs merged at their approved heads, or it stopped.
+// Repo code never runs here. Every git command carries SAFE_GIT_ARGS and no global or system config but the service's own (no hooks, filters, fsmonitor); a job's commits come in by fetch from the bundle its box wrote (copied out, never followed) into the bare cache clone, never checked out; a token lives only in the env of the one git call that needs it. A commit made locally is the owner's with the AidenHQ trailer; one GitHub makes (createCommitOnBranch) is its actor's. An approved write that finds GitHub disconnected is held (held.json) and runs once by id after the reconnect. An approved merge runs as a queue (merges.ts) whose outcome comes once its PRs merged at their approved heads, or it stopped.
 //
-// The instance's land for kernel.apply (the kernel's executor, with this service's executor key): POST /aidenhq/v1/apply/read
-// {repo, sha, branch, workspace?} → what the kernel plans and tiers the commit on (its files, texts and diff against
-// the instance's main); /apply/land → the commit on main, never forced, once (a commit main already has is a no-op), and never
-// one that moves an `aidenhq` marketplace pin (the official modules come with the product pin); /apply/write → the owner's
-// typed settings change as a commit on main's head (kernel/src/settings-change.ts), which only a kernel.apply then lands.
-// The commit comes from this service's own copy when it made it, else from the task's workspace. The instance repo only.
+// The instance's land for kernel.apply (the kernel's executor, with this service's executor key): POST /aidenhq/v1/apply/read {repo, sha, branch, workspace?} → what the kernel plans and tiers the commit on (files, texts, diff against the instance's main); /apply/land → the commit on main, never forced, once (a commit main already has is a no-op), never one that moves an `aidenhq` marketplace pin (the official modules come with the product pin); /apply/write → the owner's typed settings change as a commit on main's head (kernel/src/settings-change.ts), which only a kernel.apply then lands. The commit comes from this service's own copy when it made it, else the task's workspace. The instance repo only.
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -42,7 +26,6 @@ import { createReleaseTrain } from "./train.ts";
 import type { Feed } from "./feed.ts";
 import { LOCAL_ORG, holdAdmits, namespaced, plan as planRules, type Ship, type ShipHold } from "./plan.ts";
 import { fileContext, numstat } from "./review-files.ts";
-/** One changed file as git counts it (review-files.ts numstat; a binary file has no line counts). */
 type Changed = { path: string; add?: number; del?: number };
 import { SOURCE_EXCEPTIONS_FILE, readCardSourceExceptions } from "./sources.ts";
 import { candidatesOf, readSiblings } from "./siblings.ts";
@@ -56,10 +39,7 @@ import { noteKept } from "./tidy.ts";
 import * as setupWrite from "./setup.ts";
 import { digestOf, upsertMarketplace } from "./share.ts";
 
-/**
- * The requester of a planned write (the kernel's record of who asked; execute carries none), by a digest of its kind and args: it
- * recovers the asker of a held write after a restart, and the task a merge queue's record is for (its already-merged evidence).
- */
+/** The requester of a planned write (the kernel's record of who asked; execute carries none), by a digest of its kind and args: recovers the asker of a held write after a restart, and the task a merge queue's record is for (its already-merged evidence). */
 export const askerKey = (kind: string, args: unknown) => createHash("sha256").update(JSON.stringify([kind, args ?? {}])).digest("hex");
 
 const run = promisify(execFile);
@@ -69,51 +49,29 @@ export const SAFE_GIT_ARGS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmo
 
 export type Options = {
   key: string; kernelUrl: string; cacheDir: string; tasksDir?: string;
-  /** GitHub (github-mcp client.ts): the owner's sign-in, the App, the one actor chooser, limiter and typed needs. */
   access: GitHubAccess; remoteUrl?: (slug: string) => string;
-  /** github-mcp's retrying need queue (main.ts): a need met outside a tool call is kept and retried, never a one-shot POST. */
   reportNeed?: (need: { cause: "scope"; scope: string }, detail: string) => Promise<void>;
-  /** The typed ops other modules get through the kernel (ops.ts serveOps: fetch, head, read, comment, commit, runner_token), run
-   * here with the owner's token and never answering it; unset: those ops answer 404. */
   ops?: (req: IncomingMessage, res: ServerResponse, ctx: OpsContext) => Promise<void>;
-  /** The instance's GitHub App, for the `app_token` op (ops.ts) and its identity (GET /aidenhq/v1/app). */
   app?: OpsContext["app"];
-  /** github_fleet_org: where the fleet's repos live on GitHub ("" while unset). */
   fleetOrg: string; allowedOrgs?: string[]; instanceRepo?: string; productRepo?: string;
-  /** The listed repos ("owner/name": the Maintainer's and Ship's lists): where the fleet merges and closes outside the agents org and the product repo. */
   listed?: string[];
   log?: (msg: string, f?: Record<string, unknown>) => void;
-  /** Tests: the merge loop's clock and its poll interval. */
   now?: () => Date; mergeEveryMs?: number;
-  /** Tests: how long a stacked PR's asynchronous merge request waits between reads, and how many reads before it is reported
-   * still pending (the async merge REST API, `enqueueAsync`). */
   asyncPollMs?: number; asyncPolls?: number;
-  /** Code review's verdict on a head before the merge queue merges it (review-gate.ts). */
   reviewGate: ReviewGate;
-  /**
-   * The ship module's adoptions (its GET /v1/generation): a PR's current generation (null: not adopted) and the adoption's
-   * task. Unset when ship isn't installed (compiled config): every write that names a generation is then refused. A ship that
-   * doesn't answer throws, and the write is refused until it does.
-   */
+  /** The ship module's adoptions (its GET /v1/generation): a PR's current generation (null: not adopted) and the adoption's task. Unset when ship isn't installed: every write that names a generation is then refused. A ship that doesn't answer throws and the write is refused until it does. */
   ship?: ShipAdoptions;
 };
-/** Ship's answer for one PR (its GET /v1/generation?repo&pr → { generation, hold, task? }): `generation` null when it isn't adopted
- * now, and the hold it sits on when it is. A `stalled` hold leaves the adoption in place: the push that resumes it may land, and
- * nothing else. */
+/** Ship's answer for one PR (GET /v1/generation?repo&pr → { generation, hold, task? }): `generation` null when not adopted, and the hold it sits on. A `stalled` hold leaves the adoption in place: the push that resumes it may land, nothing else. */
 export type ShipAdoptions = { /** `at`: the head the write stands on (a fork's adoption refuses any head but the one handed off). */ generation(repo: string, number: number, at: string, check?: ShipCheck): Promise<{ generation: number | null; hold?: ShipHold; task?: string; refused?: string; retry?: boolean; /** The repo's configured stop label (`stop_label`): the merge queue checks the live labels against it right before its merge call, not only `ship:stop`. */ stop?: string; /** Ask for members' open review comments before the write goes on (member-comments.ts): the hand-off's time, the PR author whose own comments ask nothing, and the repo's ignored accounts. */ comments?: CommentsAsk }> };
-/**
- * The hold off ship's answer, when it carries one: a `stalled` one still admits the push that resumes it, so it is the plan's to
- * judge with its kind. A hold it can't read (not an object, or no kind) is still a hold: it reads as `unknown`, which no write
- * admits, so a malformed field can never leave a write open that ship meant to refuse.
- */
+/** The hold off ship's answer: a `stalled` one still admits the push that resumes it, so the plan judges it with its kind. A hold it can't read (not an object, or no kind) is still a hold, read as `unknown`, which no write admits: a malformed field never leaves open a write ship meant to refuse. */
 const holdOf = (v: unknown): { hold: ShipHold } | undefined => {
   if (v === null || v === undefined) return undefined;
   const { kind, reason } = (typeof v === "object" ? v : {}) as { kind?: unknown; reason?: unknown };
   return { hold: { kind: typeof kind === "string" && kind ? kind : "unknown", ...(typeof reason === "string" ? { reason: reason.slice(0, 300) } : {}) } };
 };
-/** Ship's final tier check before a write (docs/design/code-review.md, Risk tiers): what is about to happen and the PR as GitHub has it right now (head, base branch, author association). */
+/** Ship's final tier check before a write (docs/design/code-review.md, Risk tiers): what is about to happen and the PR as GitHub has it now. */
 export type ShipCheck = { do: "approve" | "merge"; head: string; base: string; association: string; /** The PR's live label names: ship ends the write on its repo's stop label. */ labels?: string[]; /** The policy an approval was filed under. */ policy?: string };
-/** Ship's adoptions read from its service with this module's own token (`url`: compiled only when the ship module is on). */
 export function shipAdoptions(o: { url: string; key: () => string; fetchFn?: typeof fetch }): ShipAdoptions {
   const fetchFn = o.fetchFn ?? fetch;
   return {
@@ -128,20 +86,15 @@ export function shipAdoptions(o: { url: string; key: () => string; fetchFn?: typ
   };
 }
 
-/** A base a change targets: a file read there (source exceptions), and its cache clone at `tip` (siblings). */
 type Base = { repo: string; base: string; read: (path: string) => Promise<string>; dir?: string; tip?: string };
-// What an apply read collects for the kernel: per file, in all (texts and diff), and how many files.
 const MAX_TEXT = 1 << 20, MAX_TOTAL = 8 << 20, MAX_FILES = 200;
-/** Entries per git/trees request of a merge commit's tree (each request builds on the last). */
 const TREE_BATCH = 1000;
 /** The most times a signed merge takes in a base that moved while it built its tree, before it refuses (`baseMoved`): each
  * attempt applies only the base's new delta, so three land a base that moved during any one build. */
 const BASE_MOVES = 3;
 /** How long a repair waits for ship's check job: its recipe's 30-minute limit and a few minutes for a free computer. */
 const REPAIR_WAIT_MS = 40 * 60_000;
-/** The lockfiles a repair may rewrite besides the plan's generated globs (ship's recipe regenerates them). */
 const REPAIR_LOCKS = ["bun.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.sum", "Cargo.lock", "poetry.lock", "uv.lock"];
-/** A glob (`**` any folders, `*` within one) as a whole-path pattern. */
 const globRe = (glob: string) => new RegExp(`^${String(glob).split("**/").map((part) => part.split("**").map((p) => p.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")).join(".*")).join("(?:.*/)?")}$`);
 /** A git run that keeps stdout as git wrote it: a tree path may start with whitespace, which a trim would eat. */
 export type Raw = (args: string[]) => Promise<string>;
@@ -149,25 +102,15 @@ const NUL = (out: string) => out.split("\0").filter(Boolean);
 const SLUG = /^([\w.-]+)\/([\w.-]+)$/;
 const BRANCH = /^(?!-)(?!.*\.\.)[\w./-]{1,200}$/;
 const same = (a?: string, b?: string) => Boolean(a && b) && a!.toLowerCase() === b!.toLowerCase();
-/** The module that adopts PRs and files their writes (approve, enqueue, an adoption's merge): its name as the kernel reports it. */
 const SHIP = "ship";
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
-/**
- * GitHub refuses any push that creates or updates a workflow file when the sign-in's OAuth grant lacks `workflow` ("refusing to
- * allow an OAuth App to create or update workflow ... without `workflow` scope"). The scope is asked for at sign-in, but a grant
- * made before it, or one where the box was unticked, keeps its old scopes: the owner's one fix is to reconnect. It is the same
- * typed need the client names (github-mcp client.ts needText), so a push reports the cause instead of a bare git failure.
- */
+/** GitHub refuses any push creating or updating a workflow file when the sign-in's OAuth grant lacks `workflow`. It's asked for at sign-in, but a grant made before it keeps its old scopes: the owner's one fix is to reconnect. Same typed need the client names (github-mcp client.ts needText), so a push reports the cause rather than a bare git failure. */
 const WORKFLOW_SCOPE = "workflow";
 const WORKFLOW_MESSAGE = "GitHub needs the `workflow` permission: reconnect GitHub on the board (Settings, Connections)";
 const WORKFLOW_NEED: { cause: "scope"; scope: string } = { cause: "scope", scope: WORKFLOW_SCOPE };
-/** GitHub's own words for the refusal, as a git child prints them on stderr. */
 export const workflowRefusal = (e: unknown) => /create or update workflow[\s\S]*without [`'"]?workflow[`'"]? scope/i.test(String((e as { message?: unknown } | undefined)?.message ?? e));
-/** The push's typed need: a 403 (the status ops.ts's need map gives a scope) carrying the need, never a bare git failure. */
 export const workflowNeedError = () => Object.assign(fail(403, WORKFLOW_MESSAGE), { need: WORKFLOW_NEED });
-/** Our tooling and local paths: what reviewers of a repo outside ours mustn't read in a PR or a commit. */
 const INTERNAL = /aidenhq|paperclip|\/home\/|~\/|\bworktree\b|\bopencode\b|\bopenrouter\b|claude code|\bcodex\b/i;
-/** The first internal name in text, for telling the agent what to reword. */
 export const leakIn = (text: unknown) => String(text ?? "").match(INTERNAL)?.[0];
 const slugOf = (repo: unknown) => {
   const m = SLUG.exec(String(repo ?? ""));
@@ -175,13 +118,10 @@ const slugOf = (repo: unknown) => {
   return { slug: `${m[1]}/${m[2]}`, org: m[1]!, name: m[2]! };
 };
 
-/** A PR's merge-queue state, for an enqueue and its reconcile. */
 const QUEUE_READ = `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { id state headRefOid baseRefName authorAssociation labels(first: 100) { nodes { name } } isInMergeQueue reviewDecision latestOpinionatedReviews(first: 30) { nodes { fullDatabaseId state authorCanPushToRepository author { __typename login } commit { oid } } } } } }`;
 
-/** Whether a PR (by node id) is in its merge queue: read before a hold dequeues it. */
 const IN_QUEUE = `query($id: ID!) { node(id: $id) { ... on PullRequest { isInMergeQueue } } }`;
-/** The outcome of an accepted async merge request that is still being processed: nothing is wrong (ship asks again next round),
- * and nothing is queued yet either, so it is neither a hold nor a done. */
+/** An accepted async merge request still being processed: nothing is wrong (ship asks again next round) and nothing is queued yet, so neither a hold nor done. */
 const PENDING = "ship-enqueue-pending:";
 
 export function createService(o: Options) {
@@ -206,30 +146,18 @@ export function createService(o: Options) {
     if (spec && slug) feed?.moved(slug, spec[2]!, spec[1]!);
     return out;
   }
-  /**
-   * The same clone, read for tree data: git's own bytes, never trimmed (a tree path may start with whitespace).
-   * `--literal-pathspecs` is on every run: a changed path is looked up as itself, never as a pathspec, so a file named
-   * `:(draft).md`, `*.md` or `a[1].txt` resolves to that file (`--` ends option parsing, not pathspec parsing).
-   */
+  /** The same clone read for tree data: git's own bytes, never trimmed (a tree path may start with whitespace). `--literal-pathspecs` is on every run: a changed path is looked up as itself, so a file named `:(draft).md`, `*.md` or `a[1].txt` resolves to that file (`--` ends option parsing, not pathspec parsing). */
   const rawGit = (dir: string, env: NodeJS.ProcessEnv = ENV): Raw => async (args) => (await run("git", [...SAFE_GIT_ARGS, "--literal-pathspecs", "--git-dir", dir, ...args], { env, maxBuffer: 64 * 1024 * 1024 })).stdout;
   const initBare = async (dir: string) => void (await run("git", [...SAFE_GIT_ARGS, "init", "--quiet", "--bare", dir], { env: ENV }));
   const access = o.access;
-  /** The owner's token, for one git child's env only: a fetch (a push takes its actor's token). */
   const token = () => access.token();
-  /** One write attempt's actor (client.ts actorFor): the App where installed on `repo` and permitted for `op`, else the owner. */
   const actorOn = (repo: string, op: Op) => access.actorFor({ repo }, op);
-  /** A REST write as `actor`, answered as `api` answers (a non-2xx throws). */
   async function apiAs(actor: Actor, method: string, path: string, body?: unknown) {
     const r = await actor.rest(method, path, body);
     if (r.status >= 300) throw fail(502, `GitHub ${method} ${path.split("?")[0]}: ${r.status} ${r.body?.message ?? ""}`.trim());
     return r.body;
   }
-  /**
-   * One push with `actor`'s token. GitHub's `workflow`-scope refusal (the owner's OAuth grant without it) is the owner's typed need:
-   * handed to github-mcp's need queue (which keeps and retries a report the kernel couldn't take) and thrown typed, never as a bare
-   * git failure. The push is always attempted: GitHub permits a workflow file that already exists unchanged, so its answer is the
-   * only authority on whether the scope is needed. Any other failure is git's own and stays as it was.
-   */
+  /** One push with `actor`'s token. GitHub's `workflow`-scope refusal is the owner's typed need: handed to github-mcp's need queue and thrown typed, never a bare git failure. The push is always attempted: GitHub permits a workflow file that already exists unchanged, so its answer is the only authority on whether the scope is needed. Any other failure is git's own. */
   async function push(actor: Actor, dir: string, args: string[]): Promise<string> {
     try {
       return await git(dir, args, await actor.gitToken());
@@ -238,7 +166,6 @@ export function createService(o: Options) {
       return needWorkflow();
     }
   }
-  /** GitHub's refusal for the missing `workflow` scope (a git push's or a signed commit's), as the owner's typed need. */
   async function needWorkflow(): Promise<never> {
     const need = workflowNeedError();
     await o.reportNeed?.(WORKFLOW_NEED, need.message)
@@ -254,13 +181,9 @@ export function createService(o: Options) {
     return r.body;
   }
   const defaultBranch = async (slug: string) => String((await api("GET", `/repos/${slug}`)).default_branch ?? "main");
-  /** Whether a GitHub object is in AidenHQ's records (the kernel's GET /v1/objects); a failed read is "no". */
   const ours = (ref: string) => kernel("GET", `/v1/objects?ref=${encodeURIComponent(ref)}`).then((j) => j?.ours === true, () => false);
 
-  /**
-   * A repo's bare cache clone (created on first use), never checked out. `github`: GitHub's objects only, the one snapshot and
-   * clone serve; `ws`: job commits from workspaces (and GitHub's default branch to diff against), the one pushes come from.
-   */
+  /** A repo's bare cache clone (created on first use), never checked out. `github`: GitHub's objects only, what the snapshot and clone serve; `ws`: job commits from workspaces (and GitHub's default branch to diff against), where pushes come from. */
   async function cache(s: { org: string; name: string; slug: string }, kind: "github" | "ws" = "github") {
     const dir = join(o.cacheDir, kind, s.org.toLowerCase(), `${s.name.toLowerCase()}.git`);
     if (!existsSync(join(dir, "HEAD"))) {
@@ -289,12 +212,7 @@ export function createService(o: Options) {
       });
     return { dir, ref, sha: await git(dir, ["rev-parse", "--verify", `${ref}^{commit}`]) };
   }
-  /**
-   * A branch's head on GitHub, fetched into the ws cache so its commits are here for the ancestry check: undefined when the branch
-   * isn't there (a task's first publish, or one deleted since). Only a missing ref reads as "none"; any other failure throws.
-   * The ref is keyed by a digest, not the branch name: `release` and `release/v2` are both valid branches and git cannot hold
-   * `refs/remote-heads/release` beside `refs/remote-heads/release/v2`.
-   */
+  /** A branch's head on GitHub fetched into the ws cache so its commits are here for the ancestry check: undefined when the branch isn't there (a first publish, or deleted); only a missing ref reads as "none", any other failure throws. The ref is keyed by a digest, not the branch name: `release` and `release/v2` are both valid branches and git can't hold `refs/remote-heads/release` beside `refs/remote-heads/release/v2`. */
   async function publishHead(dir: string, slug: string, branch: string): Promise<string | undefined> {
     const ref = `refs/remote-heads/${createHash("sha256").update(branch).digest("hex")}`;
     try {
@@ -305,11 +223,7 @@ export function createService(o: Options) {
     }
     return await git(dir, ["rev-parse", "--verify", `${ref}^{commit}`]);
   }
-  /**
-   * Whether `sha` is an ancestor of `ref` in the cache (its commits are there: publishHead and the bundle fetch both put them
-   * here). `git merge-base --is-ancestor` exits 1 for "no", and any other failure (a missing object, a broken repo) is thrown
-   * rather than read as "no": a check that can't run must not wave a rewind through.
-   */
+  /** Whether `sha` is an ancestor of `ref` in the cache (publishHead and the bundle fetch put its commits here). `git merge-base --is-ancestor` exits 1 for "no"; any other failure is thrown rather than read as "no": a check that can't run must not wave a rewind through. */
   async function isAncestor(dir: string, sha: string, ref: string): Promise<boolean> {
     try {
       await git(dir, ["merge-base", "--is-ancestor", sha, ref]);
@@ -320,22 +234,7 @@ export function createService(o: Options) {
     }
   }
 
-  /**
-   * Who may publish to `branch`, from the open PRs on it and their recorded owner tasks (pr-tasks.json) alone:
-   * - "own": every open PR on it is recorded as this task's, and this task is still open — a successor republishing the branch it
-   *   adopted, or an opener whose PR nobody took over. A branch name proves nothing once ownership has moved.
-   * - "handoff": every open PR on it is recorded to a task no longer open — the cancelled or done task's PR a successor finishes
-   *   (ship's loop.ts keepForSuccessor), the one path that reaches another task's branch.
-   * - "free": no open PR on it, the ordinary first publish.
-   * - "refused": a PR on it belongs to another task still open, a PR on it is recorded to nobody, or an owner cannot be read.
-   *   Never a guess: a failed read is "refused", so an unreachable kernel never hands a branch over.
-   * The unit is the head ref, not one base: the push moves `refs/heads/<branch>`, so every open PR on it advances together, into
-   * every base it targets. A sibling into another base is a different proposal the reviewer did not read, but it is still rewritten
-   * by this push, so it is gated too: one a live other task owns refuses the publish (open that task's PR from its own head branch
-   * instead), the one bound here is what the change is reviewed against, and a handoff takes all of them over together.
-   * `base` is the base the change is reviewed against: the PR's own, not today's default branch (a PR into a release or a former
-   * default branch is still that PR). Which PR is bound is `openOrUpdatePr`'s: an already-owned one, or the default-base one.
-   */
+  /** Who may publish to `branch`, from the open PRs on it and their recorded owner tasks (pr-tasks.json): "own" (every open PR recorded to this task, still open), "handoff" (every open PR recorded to a task no longer open — ship's keepForSuccessor, the one path to another task's branch), "free" (no open PR), else "refused" (another live task's, recorded to nobody, or unreadable: never a guess). One unit is the head ref: the push moves `refs/heads/<branch>`, so every base's PR on it advances and is gated together; `base` is the one the change is reviewed against (an owned PR's, else `def`). */
   async function ownershipOf(s: { slug: string; org: string }, branch: string, task: string, def: string): Promise<{ state: "own" | "handoff" | "free" | "refused"; base?: string }> {
     const all = await api("GET", `/repos/${s.slug}/pulls?state=open&head=${encodeURIComponent(`${s.org}:${branch}`)}`).catch(() => undefined);
     if (!Array.isArray(all)) return { state: "refused" };
@@ -362,10 +261,7 @@ export function createService(o: Options) {
     return { state: "handoff", base: at || undefined };
   }
 
-  /**
-   * Record `task` as the task of every open PR `branch` stands on (notePrTask): a push-only handoff's ownership write, so the PR
-   * watch works the handed-over PR for its successor. Run under the branch lock with the push that precedes it.
-   */
+  /** Records `task` as the task of every open PR `branch` stands on (notePrTask): a push-only handoff's ownership write, so the PR watch works the handed-over PR. Runs under the branch lock with the push before it. */
   async function adoptPrs(s: { slug: string; org: string }, branch: string, task: string) {
     const open = await api("GET", `/repos/${s.slug}/pulls?state=open&head=${encodeURIComponent(`${s.org}:${branch}`)}`);
     // Every open PR from this head: the push moved the shared head ref, so a sibling into another base advanced too and belongs to
@@ -373,11 +269,7 @@ export function createService(o: Options) {
     for (const p of Array.isArray(open) ? open : []) if (p?.html_url) notePrTask(o.cacheDir, String(p.html_url), { task, branch });
   }
 
-  /**
-   * A job's branch head, fetched into the ws cache from the bundle its box wrote (`aidenhq publish|review|apply`), copied out of
-   * the workspace the one no-follow way (@aidenhq/sdk/box-bundle): host git and fs writes never touch the workspace, and git
-   * reads only the copy, verifying every object.
-   */
+  /** A job's branch head fetched into the ws cache from the bundle its box wrote (`aidenhq publish|review|apply`), copied out of the workspace the one no-follow way (@aidenhq/sdk/box-bundle): host git and fs writes never touch the workspace, and git reads only the copy, verifying every object. */
   async function fromWorkspace(ident: string, b: { repo: string; branch: string; sha: string }) {
     const s = slugOf(b.repo);
     if (!BRANCH.test(b.branch)) throw fail(400, `${b.branch} is not a branch name`);
@@ -398,11 +290,7 @@ export function createService(o: Options) {
     return { s, dir };
   }
 
-  // GitHub's checks on a commit as plan.ts reads them: { name, kind, rank, status, ok, success, pending, skipped } each. The name is
-  // only matched (the gate check `ci-required`, merge-gate.ts), never shown: the card counts checks. `kind` and `rank` let the gate
-  // keep each name's newest judgement (merge-gate.ts headChecks), so a cancelled run an edit superseded never blocks, and `status`
-  // (the conclusion upper-cased) lets it tell a gate that judged the head from one that skipped or was cancelled on it (gateJudged).
-  // Every page is read; if GitHub reports more than could be read, one check stays pending: missing evidence never passes.
+  // GitHub's checks on a commit as plan.ts reads them { name, kind, rank, status, ok, success, pending, skipped }: the name is only matched (the gate `ci-required`, merge-gate.ts), never shown (the card counts checks); `kind` and `rank` let the gate keep each name's newest judgement (headChecks) so a superseded cancelled run never blocks; `status` (conclusion upper-cased) tells a gate that judged the head from one that skipped or was cancelled (gateJudged). Every page is read; if GitHub reports more than could be read, one check stays pending: missing evidence never passes.
   const rankOf = (rank: number | undefined) => (rank !== undefined ? { rank } : {});
   async function checksAt(s: ReturnType<typeof slugOf>, sha: string) {
     const all = async (path: string, key: string) => {
@@ -426,15 +314,12 @@ export function createService(o: Options) {
       ...status.items.map((x: any) => ({ name: String(x.context ?? ""), kind: "status" as const, ...rankOf(contextRank(x)), status: String(x.state ?? "").toUpperCase(), pending: x.state === "pending", skipped: false, ok: x.state === "success", success: x.state === "success" })),
     ];
   }
-  // The commits this code host pushed, each as "<repo, lowercase> <sha>": a head is the runner's own only in the repo it was
-  // pushed to, so the same commit opened as a PR in another repo (a listed one, say) is never ours there.
+  // The commits this code host pushed as "<repo, lowercase> <sha>": a head is the runner's own only in the repo it was pushed to, so the same commit opened as a PR in another repo is never ours there.
   const pushed = join(o.cacheDir, "pushed.json");
   const pushedHeads = (): string[] => (existsSync(pushed) ? JSON.parse(readFileSync(pushed, "utf8")) : []);
   const pushedKey = (repo: string, sha: string) => `${repo.toLowerCase()} ${sha}`;
   const notePushed = (repo: string, sha: string) => writeFileSync(pushed, JSON.stringify([...pushedHeads().slice(-4999), pushedKey(repo, sha)]));
-  // Which task opened each PR this code host opened (pr-tasks.ts notePrTask): the task's sibling PRs for the reviewer.
-  // The merges ship filed itself (a fleet PR's plain merge), noted at plan time: the kernel's execute call carries no requester, and
-  // the merge queue stops these when ship is paused, its repo is off or the task is cancelled (merges.ts). Keyed repo#n@head.
+  // Which task opened each PR this code host opened (pr-tasks.ts notePrTask): the task's sibling PRs for the reviewer. The merges ship filed itself (a fleet PR's plain merge) are noted at plan time (the kernel's execute carries no requester); the merge queue stops them when ship is paused, its repo is off or the task is cancelled (merges.ts). Keyed repo#n@head.
   const shipMergesFile = join(o.cacheDir, "ship-merges.json");
   const shipMerges = (): Record<string, string> => { try { return JSON.parse(readFileSync(shipMergesFile, "utf8")); } catch { return {}; } };
   const noteShipMerge = (key: string) => {
@@ -452,7 +337,6 @@ export function createService(o: Options) {
 
   const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
   const diffOf = (dir: string, from: string, to: string) => git(dir, ["-c", "core.attributesFile=/dev/null", "diff", "--no-ext-diff", "--no-textconv", "--text", "--no-renames", from, to]);
-  /** The same change counted by git itself (numstat): the reviewer checks the diff it gets against it (review-files.ts sameChanges). */
   const numstatOf = async (dir: string, from: string, to: string) => numstat(await git(dir, ["-c", "core.attributesFile=/dev/null", "diff", "--no-ext-diff", "--no-textconv", "--text", "--no-renames", "--numstat", from, to]));
   /**
    * The verified state plan.ts tiers a request on (its `s`) and the card's facts (target, sentence, the diff the reviewer
@@ -472,8 +356,7 @@ export function createService(o: Options) {
     return `${slug}#${number} by ${String(pr.user?.login ?? "")}, which changes only: ${list}\n\n${String(pr.body ?? "").slice(0, 2000)}`;
   }
   async function stateFor(kind: string, a: any, requester?: PlanRequest["requester"], task?: string) {
-    // The Platform Engineer's line: a requester holding the platform-engineer role (the kernel's record of who asked, never the
-    // args); it may push to any branch, others to their own task's (plan.ts branch-namespace).
+    // The Platform Engineer's line: a requester holding the platform-engineer role (the kernel's record, never the args) may push to any branch, others to their own task's (plan.ts branch-namespace).
     const base = { agentsOrg: o.fleetOrg, allowedOrgs: o.allowedOrgs, instanceRepo: o.instanceRepo, productRepo: o.productRepo, listed: o.listed ?? [], requester: { platform: isPlatform(requester) }, workspace: String(a.workspace ?? ""), also: [] as string[] };
     if (kind.endsWith(".publish_module")) {
       // The owner's preview, bound: the same files (their digest), a public repo, a folder that is this module's own, and the
@@ -539,13 +422,10 @@ export function createService(o: Options) {
         ...(kind.endsWith(".enqueue") && same(s.slug, o.productRepo) ? { verdict: await o.reviewGate(s.slug, n, String(pr.head?.sha), { base: String(pr.base?.ref ?? ""), association: String(pr.author_association ?? "") }) } : {}),
         ownHead: pushedHeads().includes(pushedKey(s.slug, String(pr.head?.sha))) }] }, facts: { target: url, sentence: `${what} (generation ${a.generation}).`, diff }, ...(kind.endsWith(".enqueue") && diff ? { memberText: await memberTextOf(s.slug, n, pr, files ?? []) } : {}) };
     }
-    // What the reviewer reads beside the diff (review): each changed file at the reviewed head, and the PR's Evidence section.
     const reads: { name: string; read: () => Promise<string> }[] = [];
-    // The bases the change targets, each with a way to read a file there (the owner's source exceptions: never the change's own).
-    // `dir` and `tip`: the cache clone holding the base at that commit, where the task's merged sibling PRs are read (siblings.ts).
+    // The bases the change targets, each readable there (source exceptions: never the change's own); `dir` and `tip`: the cache clone holding the base at that commit, where merged sibling PRs are read (siblings.ts).
     const bases: Base[] = [];
-    // A merge card's own PRs (`repo#n`), never its siblings. A push or PR card's own PR is open, so never counted as merged:
-    // an earlier merged PR on a reused branch name is a real sibling.
+    // A merge card's own PRs (`repo#n`), never its siblings; a push or PR card's own PR is open, so never counted merged (an earlier merged PR on a reused branch name is a real sibling).
     const own = new Set<string>();
     if (kind.endsWith(".merge") || kind.endsWith(".close")) {
       const merge = kind.endsWith(".merge");
@@ -587,7 +467,6 @@ export function createService(o: Options) {
         });
       }
       const urls = prs.map((p) => `https://github.com/${p.repo}/pull/${p.number}`).join(", ");
-      // The task a merge is for: the one that opened its PRs (pr-tasks.json), as the flow facts name it.
       const task = prs.map((p) => prTasks()[`https://github.com/${p.repo}/pull/${p.number}`.toLowerCase()]?.task).find(Boolean);
       return { state: { ...base, prs }, facts: { target: urls, sentence: `${merge ? "Merge" : "Close"} ${urls}${merge ? " at its approved head, once its checks are green" : ""}.`, diff: diff.trim() }, reads, changed, bases, own, task, memberText: memberText.join("\n\n") };
     }
@@ -595,7 +474,6 @@ export function createService(o: Options) {
     const heads: Record<string, string | null> = {};
     const changed: Changed[] = [];
     let diff = "";
-    // A push onto an adopted PR's branch: exactly one branch, of that PR's repository, filed as a push (never a PR).
     let onto: { pr: any; s: ReturnType<typeof slugOf> } | undefined;
     if (a.pr !== undefined || a.expected !== undefined || a.generation !== undefined) {
       if (!kind.endsWith(".push") || !a.pr || (a.only ?? []).length !== 1 || !same(slugOf(a.only[0].repo).slug, slugOf(a.pr.repo).slug)) throw fail(400, "a push onto an adopted PR names that PR, its generation and the head it expects, and one branch of its repository");
@@ -605,19 +483,12 @@ export function createService(o: Options) {
     for (const b of a.only ?? []) {
       const { s, dir } = await fromWorkspace(a.workspace, b);
       const def = await defaultBranch(s.slug);
-      // Recorded ownership decides, where a branch rule applies to this task (the product repo and outside the agents org, a
-      // non-platform task -- exactly the condition the executor re-reads it under): "own" is a PR already this task's (a successor
-      // republishing what it adopted, or its own branch's), "handoff" a cancelled or done task's PR it finishes, "free" an ordinary
-      // first publish. Elsewhere -- an agents-org branch, a platform engineer, a ship push onto an adopted PR -- the publish is the
-      // one it had, and no PR is read.
+      // Recorded ownership decides where a branch rule applies to this task (the product repo and outside the agents org, a non-platform task: the condition the executor re-reads it under): "own" a PR already this task's, "handoff" a cancelled or done task's PR it finishes, "free" an ordinary first publish. Elsewhere (an agents-org branch, a platform engineer, a ship push onto an adopted PR) no PR is read.
       const gated = !onto && !base.requester.platform && namespaced(s.slug, { agentsOrg: o.fleetOrg, productRepo: o.productRepo });
       const { state: ownership, base: prBase } = gated ? await ownershipOf(s, b.branch, base.workspace, def) : { state: "own" as const, base: undefined };
-      // Refused here as well as under the branch lock: the plan is what the reviewer reads, and a branch this task may not push (a
-      // PR another live task owns, one nobody here opened, or ownership that could not be read) must never reach a filed card.
+      // Refused here too, not only under the branch lock: the plan is what the reviewer reads, so a branch this task may not push (another live task's PR, one nobody here opened, unreadable ownership) must never reach a filed card.
       if (ownership === "refused") throw fail(409, `\`${b.branch}\` isn't this task's branch: name it \`agent/${base.workspace}/<topic>\` and publish again`);
-      // A PR into another base (a release branch, a former default) is reviewed against the base it targets, not today's default:
-      // the same change, into the base the executor updates. A branch with no PR of this task's targets the default, as before --
-      // so the base the plan binds is the one the push produces, in every case.
+      // A PR into another base is reviewed against the base it targets, not today's default; a branch with no PR of this task's targets the default. So the plan binds the base the push produces.
       const target = prBase && prBase !== def ? prBase : def;
       // The ref `fetchRemote` wrote (refs/remote/<digest of the name>), or "" when the base could not be fetched: the branch is then
       // diffed against the empty tree, exactly as a repo with no base is.
@@ -629,8 +500,7 @@ export function createService(o: Options) {
       const files = (await git(dir, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", mb || EMPTY_TREE, b.sha])).split("\0").filter(Boolean);
       diff += `${await diffOf(dir, mb || EMPTY_TREE, b.sha)}\n`;
       changed.push(...(await numstatOf(dir, mb || EMPTY_TREE, b.sha)));
-      // Outside our own repos (the agents org, the product) the PR's text and the branch's commit messages name none of our tooling.
-      // The commits land where the PR's head lives: a contributor's fork is outside our repos whatever its base is.
+      // Outside our own repos the PR text and commit messages name none of our tooling; commits land where the PR's head lives (a contributor's fork is outside whatever its base).
       const receiver = onto?.pr?.head?.repo?.full_name ? String(onto.pr.head.repo.full_name) : s.slug;
       if (!ownRepo(s.slug, o.fleetOrg, o.productRepo) || !ownRepo(receiver, o.fleetOrg, o.productRepo)) {
         // The AidenHQ trailer (attribution, spec §4) is the one internal name these may carry.
@@ -641,10 +511,7 @@ export function createService(o: Options) {
         if (msg) throw fail(422, `Not done: a commit message on ${b.branch} mentions "${leakIn(msg)}" ("${msg.trim().split("\n")[0]!.slice(0, 80)}"). ${s.slug}'s reviewers mustn't see internal names; reword the commit and ask again.`);
       }
       for (const f of files) reads.push({ name: `${s.slug} ${f}`, read: () => git(dir, ["show", `${b.sha}:${f}`]) });
-      // A branch's PR targets the default branch (execute opens it there); a repo with none yet has no base to read. The base
-      // the change is reviewed against is the PR's own when ownership says this publish finishes one (own, adopted or handoff): the
-      // executor updates exactly that PR, so the diff the reviewer approved is the one the push produces. A push onto an adopted
-      // PR (ship) reads the default branch, as before.
+      // A branch's PR targets the default branch (execute opens it there); a repo with none yet has no base. When ownership says this publish finishes a PR (own, adopted, handoff) the base is that PR's own, since the executor updates exactly that PR. A push onto an adopted PR reads the default branch.
       bases.push({ repo: s.slug, base: empty ? "" : target, read: (path) => git(dir, ["show", `${baseRef}:${path}`]), dir, tip });
       // The commits go onto the PR's own head branch (GitHub's name for it, a fork's too); the box's branch only carries them.
       const ship = onto ? { ...(await adoption(onto.s.slug, Number(a.pr.number), a.generation, a.expected, onto.pr)), branch: String(onto.pr?.head?.ref ?? "") } : undefined;
@@ -652,14 +519,9 @@ export function createService(o: Options) {
       // A branch outside this task's namespace whose open PR is recorded to it: a PR it already took over, whatever base it targets.
       // (A branch nobody owns is "free", and still needs this task's own namespace; its own namespace needs no grant.)
       const adopted = ownership === "own" && gated && !b.branch.startsWith(`agent/${base.workspace}/`);
-      // `defaultBranch` stays the repository's own default: plan.ts refuses a publish straight onto it, and a handoff must not be able to
-      // switch that guard off by targeting another base. `destination` is the base the change is reviewed against: the open PR's own
-      // base whenever one decides the publish (own, adopted or handoff -- the executor updates exactly that PR), the default when there
-      // is none. Bound by the target, so a base switch after approval makes the record stale.
+      // `defaultBranch` stays the repository's own default: plan.ts refuses a publish straight onto it and a handoff must not switch that off by targeting another base. `destination` is the base the change is reviewed against: the deciding open PR's own base, else the default. Bound by the target, so a base switch after approval makes the record stale.
       const destination = gated && ownership !== "free" ? target : def;
-      // The branch's head as the plan reads it, where the push may rewrite it: a card whose branch moves after this is stale and
-      // refused at execution (ship-head-moved), rather than rewriting the newer commit with its older bundle. The default branch is
-      // never rewritten (its push carries no force), so it needs no binding.
+      // The branch's head as the plan reads it, where the push may rewrite it: a card whose branch moves after is stale and refused at execution (ship-head-moved) rather than overwriting the newer commit with its older bundle. The default branch is never rewritten, so needs no binding.
       const land = ship ? ship.branch : b.branch;
       if (land !== def) heads[`${s.slug} ${land}`] = (await publishHead(dir, s.slug, land)) ?? null;
       // An adopted PR's push is planned against where it lands (the PR's head branch), never the box's local branch name.
@@ -669,10 +531,7 @@ export function createService(o: Options) {
     return { state: { ...base, branches }, facts: { target: names, sentence: `${kind.endsWith(".pr") ? "Push and open a PR for" : "Push"} ${names}.`, diff: diff.trim() }, reads, changed, bases, heads, own, task: String(a.workspace ?? "") };
   }
 
-  /**
-   * The changed files' text for the reviewer (fileContext, as the runner read them): every one in order, a file that can't be
-   * read at the head (deleted) skipped.
-   */
+  /** The changed files' text for the reviewer (fileContext): every one in order, a file unreadable at the head (deleted) skipped. */
   async function readFiles(list: { name: string; read: () => Promise<string> }[]) {
     const files: { name: string; text: string | undefined }[] = [];
     for (const f of list) files.push({ name: f.name, text: await f.read().catch(() => undefined) });
@@ -694,10 +553,7 @@ export function createService(o: Options) {
       const title = !req.revalidate && from !== undefined ? { from } : {};
       const bound = req.revalidate ? (req.args ?? {}) : { ...(!heads || !Object.keys(heads).length ? asked : { ...asked, heads }), ...title };
       const planned = planRules({ kind: req.kind, args: bound }, state, facts);
-      // Who asked, by the request's exact kind and args (the revalidating plan carries the record's own args, as execute
-      // does): a write held while GitHub is disconnected is re-checked as them, and its PR is signed with their name.
-      // The base each branch was reviewed against is kept with the asker (the plan read it here): a write held while GitHub is
-      // away compares it on reconnect, so a PR retargeted meanwhile is stale rather than pushing a diff read against another base.
+      // Who asked, by the request's exact kind and args (a revalidating plan carries the record's own): a write held while GitHub is disconnected is re-checked as them and its PR signed with their name. The base each branch was reviewed against is kept with the asker, so a PR retargeted meanwhile is stale rather than pushing a diff read against another base.
       const reviewedBases = req.revalidate ? undefined : Object.fromEntries(Object.entries((planned.targets ?? {}) as Record<string, { base_branch?: string | null }>).filter(([, t]) => t && "base_branch" in t).map(([k, t]) => [k, t.base_branch ?? null]));
       if (req.requester) noteAsker(req.kind, asked, { requester: req.requester, task: req.task, ...(reviewedBases && Object.keys(reviewedBases).length ? { bases: reviewedBases } : {}) });
       // The reviewer's context goes with the filing only (a revalidation compares targets): never part of the record's digest.
@@ -726,20 +582,11 @@ export function createService(o: Options) {
       }
     },
   };
-  /**
-   * The PR a publish is for: an open one into the default branch the plan read (the same head may also target another base, and that
-   * one is not what was reviewed). Both filters are GitHub's, so paging can't hide it. Run under the branch lock with the push that
-   * precedes it, so the ownership it records (notePrTask) is never seen lagging the ref it describes.
-   */
+  /** The PR a publish is for: an open one into the default branch the plan read (the same head may also target another base, not what was reviewed). Both filters are GitHub's, so paging can't hide it. Runs under the branch lock with the push, so recorded ownership (notePrTask) never lags the ref. */
   async function openOrUpdatePr(s: ReturnType<typeof slugOf>, b: { branch: string }, def: string, rec: { kind: string; args: any }, sha: string, objects: string[], done: string[], targetBase: string, byOwner: boolean, handoff: boolean, pushedBy: string) {
     const a = rec.args ?? {};
     const ref = (slug: string) => `github:${slug.toLowerCase()}`;
-    // The PR this publish is for, whatever base it targets: an already-owned one (recorded to this task, or the cancelled task's it
-    // finishes) is the one to finish. Opening a second PR into today's default branch would leave the original unowned and unworked,
-    // and a PR into a release or a former default is still the PR the plan reviewed against that base.
-    // Every open PR the branch stands on, read once: one of them is the PR this publish finishes (an already-owned one, whatever
-    // base it targets, or the open PR into the default branch), and the ownership write below moves all of them to this task. A
-    // branch with no PR of this task's reads only the default-base one, as before. GitHub's head filter, so paging can't hide one.
+    // The PR this publish finishes, whatever its base: an already-owned one (this task's, or the cancelled task's it takes over), else the open PR into the default branch. A second PR into the default would leave the original unowned and unworked. Every open PR the branch stands on is read once (GitHub's head filter, so paging can't hide one) and the ownership write below moves all of them to this task.
     const head = `/repos/${s.slug}/pulls?state=open&head=${encodeURIComponent(`${s.org}:${b.branch}`)}`;
     // One actor for the PR write and the read that decides it.
     const prActor = await actorOn(s.slug, "pr");
@@ -754,37 +601,26 @@ export function createService(o: Options) {
     const named = (v: unknown) => (typeof v === "string" && v.trim() ? v : undefined);
     const title = named(a.text?.title), body = named(a.text?.body);
     const text = a.text ? { ...(title ? { title } : {}), ...(body ? { body: withFooter(body, asker?.requester.name || "AidenHQ") } : {}) } : undefined;
-    // A new PR still opens with the asking agent's footer alone, as before: the attribution is what it had.
     const opened = a.text ? { ...text, body: withFooter(body ?? "", asker?.requester.name || "AidenHQ") } : undefined;
-    // Ownership is recorded before the PR's text is updated: the push has already landed, so a refused or failed description PATCH
-    // must not leave the branch carrying the successor's commits while pr-tasks.json still names the cancelled opener (the watcher
-    // would never work the new head, and another successor could take the branch over again).
+    // Ownership is recorded before the PR's text is updated: the push has landed, so a failed description PATCH must not leave the branch carrying the successor's commits while pr-tasks.json names the cancelled opener (the watcher would never work the new head).
     const owned0 = open[0] as { html_url?: string } | undefined;
     if (owned0?.html_url) notePrTask(o.cacheDir, String(owned0.html_url), { task: a.workspace, branch: b.branch });
     const pr = open[0]
       ? (Object.keys(text ?? {}).length ? await apiAs(prActor, "PATCH", `/repos/${s.slug}/pulls/${open[0].number}`, text) : open[0])
-      // A new PR targets the base the plan reviewed against: the default, or the one an owned PR on the branch already had (a handoff
-      // that lost its PR to a close between the plan and this push still lands where the reviewer read it).
+      // A new PR targets the base the plan reviewed against: the default, or the one an owned PR already had (a handoff that lost its PR to a close still lands where the reviewer read).
       : await apiAs(prActor, "POST", `/repos/${s.slug}/pulls`, { ...opened, head: b.branch, base: byOwner ? targetBase : def });
     // The head GitHub holds, by its full sha: a merge names exactly that head (`aidenhq merge <PR> <head>`), never the box's commit.
     done.push(`${pr.html_url ?? `${s.slug}#${pr.number}`} at \`${sha}\``);
     if (pr.number && !open[0]) objects.push(`${ref(s.slug)}#${Number(pr.number)}`); // ours only when this write opened it
-    // Ownership moves to this task for every open PR from this head, not only the one bound above: the push moves the shared head
-    // ref, so every PR on it advances together, whatever base it targets. Leaving a sibling recorded to an old owner would meet the
-    // next publish as mixed ownership and refuse it, or -- a cancelled opener's sibling -- leave a shipped PR looking unowned by the
-    // task that now carries its commits. A sibling into another base is a different proposal, so it is never edited here; only its
-    // ownership follows the head. A handoff takes all of them over; an ordinary own publish records the same-base ones it planned,
-    // and a sibling into another base it does not own is refused above, so only same-base PRs can reach this loop then.
+    // Ownership moves to this task for every open PR from this head, not only the one bound above: the push moves the shared head ref, so every PR on it advances together, whatever base it targets (a sibling into another base is never edited here, only its ownership follows). A handoff takes all of them over; an ordinary own publish records the same-base ones it planned.
     for (const p of onBranch as { html_url?: string; base?: { ref?: string } }[]) if (p?.html_url && (handoff || String(p.base?.ref ?? def) === targetBase)) notePrTask(o.cacheDir, String(p.html_url), { task: a.workspace, branch: b.branch });
     if (!pr.number) return;
-    // A hold is the stop label every automatic merge respects (merge-gate decide, ship's rounds): put on with this write, and lifted
-    // by the next publish without `hold`, but only when it was this path that put it on (a person's label stays).
+    // A hold is the stop label every automatic merge respects (merge-gate decide, ship's rounds): put on with this write, lifted by the next publish without `hold`, but only when this path put it on (a person's label stays).
     const url = String(pr.html_url ?? "").toLowerCase();
     const wasHeld = Boolean(url && prTasks()[url]?.held);
     // A label a person already put on stays theirs: only a label this write added is a hold a later publish may lift.
     const theirs = !wasHeld && (open[0]?.labels ?? []).some((l: { name?: string }) => l?.name === HOLD_LABEL);
-    // Ownership first, so a label call that fails still leaves the PR worked by this task (a lift of a label that never landed is a 404).
-    // A lift keeps the hold recorded until the label is gone, so a failed lift is retried by the next publish.
+    // Ownership first, so a failing label call still leaves the PR worked by this task; a lift keeps the hold recorded until the label is gone, so a failed lift is retried.
     if (pr.html_url) notePrTask(o.cacheDir, pr.html_url, { task: a.workspace, branch: b.branch, held: (a.hold === true && !theirs) || (!a.hold && wasHeld) }); // the PR watch works the PR for the task that published it
     if (a.hold) {
       if (!theirs) await apiAs(await actorOn(s.slug, "issue"), "POST", `/repos/${s.slug}/issues/${Number(pr.number)}/labels`, { labels: [HOLD_LABEL] });
@@ -833,67 +669,42 @@ export function createService(o: Options) {
           const { s, dir } = await fromWorkspace(a.workspace, b);
           // A task branch may be rewritten; the default branch only ever moves forward.
           const def = await defaultBranch(s.slug);
-          // Where a branch rule applies to this task (the product repo and outside the agents org, a non-platform task), recorded
-          // ownership decides, re-read under the lock where it is used: the task's own branch name proves nothing once a successor has
-          // adopted it (a reopened opener must not force-push over the successor), a cancelled or done task's PR is the successor's to
-          // finish, and a PR another live task owns is refused. Elsewhere -- an agents-org branch, a platform engineer -- the publish
-          // is the one it had.
+          // Where a branch rule applies to this task (product repo and outside the agents org, non-platform task), recorded ownership decides, re-read under the lock: a task's own branch name proves nothing once a successor adopted it (a reopened opener must not force-push over it), a cancelled or done task's PR is the successor's to finish, a PR another live task owns is refused. Elsewhere the publish is the one it had.
           const asker = askerOf(rec.kind, a);
           const platform = isPlatform(asker?.requester);
           const gatedOwnership = !platform && namespaced(s.slug, { agentsOrg: o.fleetOrg, productRepo: o.productRepo });
-          // Under the branch lock the watch's close and delete take before touching a branch (branch-lock.ts, via ship-routes.ts):
-          // the PR write that records this push's owner (notePrTask) lands inside the same step, so no cleanup sees a branch pushed
-          // and unowned.
+          // Under the branch lock the watch's close and delete take (branch-lock.ts, via ship-routes.ts): the PR write recording this push's owner (notePrTask) lands in the same step, so no cleanup sees a branch pushed and unowned.
           await withBranch(s.slug, b.branch, async () => {
-            // "free" is the ordinary first publish of this task's own branch; "own" a PR recorded to this task; "handoff" the
-            // cancelled or done task's PR a successor finishes; anything else is refused before anything is pushed.
+            // "free": the ordinary first publish; "own": a PR recorded to this task; "handoff": a cancelled or done task's PR a successor finishes; anything else is refused before anything is pushed.
             const { state: ownership, base: prBase } = gatedOwnership ? await ownershipOf(s, b.branch, a.workspace, def) : { state: "own" as const, base: undefined };
             if (ownership === "refused") throw fail(409, `\`${b.branch}\` isn't this task's branch: name it \`agent/${a.workspace}/<topic>\` and publish again`);
             if (ownership === "free" && !b.branch.startsWith(`agent/${a.workspace}/`)) throw fail(409, `\`${b.branch}\` isn't this task's branch: name it \`agent/${a.workspace}/<topic>\` and publish again`);
             const handoff = ownership === "handoff";
             const base0 = prBase && prBase !== def ? prBase : def;
-            // The base the plan reviewed against is part of what was approved: a PR retargeted after the kernel revalidated it (but
-            // before this lock) would receive a diff nobody read against that base. Read under the lock, where the base is re-read,
-            // and refused before the push, so nothing lands on a proposal nobody reviewed.
+            // The base the plan reviewed against is part of what was approved: a PR retargeted after revalidation (before this lock) would receive a diff nobody read against that base. Read under the lock and refused before the push.
             const reviewed = asker?.bases?.[`${s.slug} ${b.branch}`];
             if (typeof reviewed === "string" && reviewed && reviewed !== base0) throw fail(409, `\`${b.branch}\` now targets \`${base0}\`, not \`${reviewed}\` as its change was reviewed: publish again so the diff is read against its base`);
-            // The default branch only ever moves forward: its push carries no force and no lease, exactly as before. A task branch may
-            // be rewritten, but only from the head its write was planned at, and never rewound.
+            // The default branch only moves forward (no force, no lease); a task branch may be rewritten, but only from the head its write was planned at, and never rewound.
             const isDef = b.branch === def;
-            // This push's one actor: the git push, or every write of the signed publish.
             const pusher = await actorOn(s.slug, "push");
             const head = isDef ? undefined : await publishHead(dir, s.slug, b.branch);
-            // What this write was planned against: the head the plan read, bound into the record's own args (null: the branch was
-            // absent then), so a card can never be widened by a later plan of the same request. A record filed before heads were
-            // bound carries none, and falls back to the head read here, so its lease and ancestry check still guard it.
+            // What this write was planned against: the head the plan read, bound into the record's own args (null: the branch was absent then), so a later plan of the same request can't widen the card; a record filed before heads were bound falls back to the head read here.
             const planned = (a as { heads?: Record<string, string | null> }).heads?.[`${s.slug} ${b.branch}`];
-            /** The refusal: the head this write was planned at, and the one it found (undefined: the branch is gone). */
             const refused = (seen: string | null, now: string | undefined, why?: string) => fail(409, `ship-head-moved: ${s.slug} \`${b.branch}\` ${
               why ?? (seen === null ? `appeared at \`${String(now).slice(0, 12)}\` since the write read it absent`
               : now === undefined ? `was deleted since the write read \`${seen.slice(0, 12)}\``
               : `moved to \`${now.slice(0, 12)}\` since the write read \`${seen.slice(0, 12)}\``)}: nothing was pushed to it; read it again.`);
-            // A branch whose rules require signed commits is published as commits GitHub makes and signs (publishSigned); any other is
-            // a git push of the box's own commits.
+            // A branch whose rules require signed commits is published as commits GitHub makes and signs (publishSigned); any other by git push of the box's commits.
             let sha = b.sha;
-            /** GitHub's commit this publish made, named in a failure after it so the record still binds it (prBound). */
             let landed = "";
             if (await signedOnly(s.slug, b.branch)) {
-              // Where the box's commit and the published head each sit on the base: the publish keeps the branch on the base it was
-              // reviewed against (publishSigned).
               const at = isDef ? undefined : await baseOf(dir, s, base0, b.sha, head);
-              // The branch already holds this commit's tree on the same base: this write's own commit landed (a retry after an answer
-              // GitHub sent but this host lost) or the content is there already. Nothing is written, and the head is not noted as the
-              // runner's own: who made it is unknown.
+              // The branch already holds this commit's tree on the same base: this write's own commit landed (a retry after a lost answer) or the content is there. Nothing is written, and the head isn't noted as the runner's own (who made it is unknown).
               const already = head !== undefined && at?.headBase === at?.mb && (await git(dir, ["rev-parse", `${head}^{tree}`])) === (await git(dir, ["rev-parse", `${b.sha}^{tree}`]));
-              // The branch exists now at a head other than the one this write was planned at: its head is not the one the diff was read
-              // against, so nothing may land on it. A branch that is gone (deleted since) has no head to rewind: it is the ordinary
-              // missing-branch publish, created only where it is still absent.
-              // A branch this host created at the base point for a publish whose commit didn't answer (createdRef) resumes from there.
+              // The branch now exists at a head other than the one planned: the diff wasn't read against it, so nothing may land. A deleted branch has no head to rewind: the ordinary missing-branch publish, created only where still absent. A branch this host created at the base point for a publish whose commit didn't answer (createdRef) resumes from there.
               const resumes = planned === null && head !== undefined && head === (await git(dir, ["rev-parse", "--verify", "--quiet", createdRef(b.branch, rec.id)]).catch(() => ""));
               if (!isDef && head !== undefined && !already && !resumes && planned !== undefined && head !== planned) throw refused(planned, head);
-              // An older bundle than what the branch holds (#1775: the older bundle winning over a newer push) is refused: one the head
-              // contains (a person pushed the box's commits), or one any earlier publish of this branch already carried (GitHub holds
-              // its own commits for those, never the box's, so publishedRef keeps them all), unless it is the last one itself.
+              // An older bundle than what the branch holds is refused (the older bundle winning over a newer push): one the head contains (a person pushed the box's commits), or any earlier publish of this branch already carried (GitHub holds its own commits for those, so publishedRef keeps them all), unless it is the last one itself.
               if (head && !already && (await isAncestor(dir, b.sha, head))) throw refused(b.sha, head);
               const last = await git(dir, ["rev-parse", "--verify", "--quiet", publishedRef(b.branch)]).catch(() => "");
               const lastBox = last ? await git(dir, ["rev-parse", `${last}^1`]).catch(() => "") : "";
@@ -910,19 +721,11 @@ export function createService(o: Options) {
                 landed = `${ref(s.slug)}@${sha}`;
               }
             } else {
-              // The branch exists now at a head other than the one this write was planned at, and doesn't already hold the commit it
-              // pushes: its head is not the one the diff was read against, so nothing may land on it. Two cases are not that. A branch
-              // that already holds the commit is this same write's own push (a retry after the ref moved but before the PR was opened):
-              // there is nothing to push and the PR is finished. A branch that is gone (deleted since) has no head to rewind: it is
-              // the ordinary missing-branch publish, leased empty so a branch created in the gap still refuses.
+              // The branch exists at a head other than the one planned and doesn't already hold the commit it pushes: nothing may land. Two exceptions: a branch already holding the commit is this write's own push (a retry after the ref moved, before the PR opened): nothing to push, the PR is finished; a deleted branch has no head to rewind: the ordinary missing-branch publish, leased empty so a branch created in the gap still refuses.
               if (!isDef && head !== undefined && head !== b.sha && planned !== undefined && head !== planned) throw refused(planned, head);
-              // A bundle whose commit the branch already holds is the defect from the other side (#1775: the older bundle winning over
-              // a newer push), so a commit that is an ancestor of the head is refused even when the lease would match.
+              // A commit that is an ancestor of the head is refused even when the lease would match (the older bundle winning over a newer push).
               if (head && head !== b.sha && (await isAncestor(dir, b.sha, head))) throw refused(b.sha, head);
-              // The lease, on the head just read: an absent branch is leased empty, so a branch created in the gap refuses this create
-              // rather than taking its push as a fast-forward. A lease never widens what may move -- git forces a refspec it can -- so
-              // the checks above are what keep a stale bundle from winding the branch back. A branch that already holds the commit
-              // needs no push at all.
+              // The lease is on the head just read: an absent branch is leased empty so a branch created in the gap refuses this create rather than taking it as a fast-forward. A lease never widens what may move (git forces a refspec it can), so the checks above keep a stale bundle from winding the branch back; a branch already holding the commit needs no push.
               if (head !== b.sha) await push(pusher, dir, isDef
                 ? ["push", "--quiet", "--no-verify", remote(s.slug), `${b.sha}:refs/heads/${b.branch}`]
                 : ["push", "--quiet", "--no-verify", `--force-with-lease=refs/heads/${b.branch}:${head ?? ""}`, remote(s.slug), `${b.sha}:refs/heads/${b.branch}`])
@@ -940,8 +743,7 @@ export function createService(o: Options) {
             try {
               if (action === "pr") await openOrUpdatePr(s, b, def, rec, sha, objects, done, base0, gatedOwnership && (ownership === "own" || handoff), handoff, (await pusher.identity()).login);
               else {
-                // A push-only handoff still takes the PR over: notePrTask is what the watcher reads for the PR's task, so without it a
-                // successor's push would leave the PR looking cancelled and unworked. Any open PR on the branch moves to this task.
+                // A push-only handoff still takes the PR over: notePrTask is what the watcher reads for the PR's task, so without it a successor's push would leave the PR looking cancelled. Any open PR on the branch moves to this task.
                 if (handoff) await adoptPrs(s, b.branch, a.workspace);
                 done.push(`${s.slug} ${b.branch} at \`${sha}\``);
               }
@@ -978,14 +780,8 @@ export function createService(o: Options) {
       return { ok: false, text: `no such kind ${rec.kind}` };
     }
   }
-  /**
-   * The adoption, read once more right before an effect runs (one call to ship): a hand-back, a stop, a pause (hold) or a newer
-   * generation since the filing refuses it, as the direct merge does before its PUT. Undefined while it holds.
-   */
-  /**
-   * A stacked adopted PR onto the default branch once the PR it stood on merged (ship's `retarget`): only from the base it was
-   * filed against, only onto the repo's default branch, at the bound head and generation. Already there is done.
-   */
+  /** The adoption read once more right before an effect (one call to ship): a hand-back, stop, pause (hold) or newer generation since the filing refuses it, as the direct merge does before its PUT. Undefined while it holds. */
+  /** A stacked adopted PR onto the default branch once the PR it stood on merged (ship's `retarget`): only from the base it was filed against, only onto the repo's default branch, at the bound head and generation; already there is done. */
   async function retarget(a: any): Promise<{ ok: boolean; text: string }> {
     const s = slugOf(a.repo);
     const n = Number(a.number);
@@ -1002,11 +798,7 @@ export function createService(o: Options) {
     const r = await actor.rest("PATCH", `/repos/${s.slug}/pulls/${n}`, { base: a.to });
     return r.status < 300 ? { ok: true, text: `${url} now targets \`${a.to}\`.` } : { ok: false, text: `GitHub refused the retarget of ${url}: HTTP ${r.status} ${String(r.body?.message ?? "").slice(0, 200)}` };
   }
-  /**
-   * An adopted PR's title, replaced with a Conventional Commit one (ship's `retitle`): the `policy` job's title check is red and no
-   * commit can make it pass. Only the title is written (never the body, base or state), only at the bound head and generation, and
-   * only while the PR is open and still says what the record read. Already that title is done.
-   */
+  /** An adopted PR's title replaced with a Conventional Commit one (ship's `retitle`): the `policy` title check is red and no commit can fix it. Only the title (never body, base or state), only at the bound head and generation, only while the PR is open and still says what the record read; already that title is done. */
   async function retitle(a: any): Promise<{ ok: boolean; text: string }> {
     const s = slugOf(a.repo);
     const n = Number(a.number);
@@ -1024,12 +816,7 @@ export function createService(o: Options) {
     const r = await actor.rest("PATCH", `/repos/${s.slug}/pulls/${n}`, { title: a.title });
     return r.status < 300 ? { ok: true, text: `${url} is now titled \`${a.title}\`.` } : { ok: false, text: `GitHub refused the retitle of ${url}: HTTP ${r.status} ${String(r.body?.message ?? "").slice(0, 200)}` };
   }
-  /**
-   * Why this write may not go on, or undefined. `push`: this is the push onto the PR's branch, the one write a `stalled` hold admits
-   * (ship clears such a hold on a new head, so the push is what resumes the adoption). Approve, enqueue, a repair and a retarget keep
-   * `push` false: any hold refuses them, and a hand-back, a stop or a pause refuses the push too. Whether a hold admits the write is
-   * the plan's own rule (`holdAdmits`), with the adoption's task as ship reports it, so the two never disagree.
-   */
+  /** Why this write may not go on, or undefined. `push`: the push onto the PR's branch, the one write a `stalled` hold admits (ship clears such a hold on a new head). Approve, enqueue, repair and retarget keep `push` false: any hold refuses them, and a hand-back, stop or pause refuses the push too. Whether a hold admits the write is the plan's rule (`holdAdmits`), so the two never disagree. */
   async function adoptionEnded(repo: string, n: number, generation: number, head: string, check?: ShipCheck, push = false): Promise<string | undefined> {
     const at = o.ship ? await o.ship.generation(repo, n, head, check).catch(() => undefined) : undefined;
     if (at?.generation === generation && at.refused) return `${at.retry ? "ship-tier-pending" : "ship-tier"}: https://github.com/${repo}/pull/${n}: ${at.refused}: nothing was done.`;
@@ -1040,15 +827,7 @@ export function createService(o: Options) {
     return undefined;
   }
 
-  /**
-   * A push onto an adopted PR's branch (ship), written as commits GitHub makes and signs itself, as the branch repo's push actor (the
-   * App where installed and permitted, else the owner), so a repository rule requiring verified signatures takes them: the PR is read again
-   * here (a Tier 0 push runs right after its plan, with no revalidation), and the box's commits from `expected` to the branch's
-   * commit land as one commit bound to `expected` (createCommitOnBranch), or, where they merge the base, as one merge commit
-   * GitHub signs (mergeSigned). A contributor's push in between refuses it (ship-head-moved), never overwritten. The commit is not noted as
-   * the runner's own head: the branch holds the contributor's commits, so its merge stays the AI reviewer's (foreign-head tiering).
-   * A fork's branch is pushed with git as before: the base repository's rules don't govern it.
-   */
+  /** A push onto an adopted PR's branch (ship), written as commits GitHub makes and signs as the branch repo's push actor (the App where installed and permitted, else the owner) so a verified-signatures rule takes them. The PR is read again (a Tier 0 push runs right after its plan, with no revalidation) and the box's commits from `expected` to the branch's commit land as one commit bound to `expected` (createCommitOnBranch), or, where they merge the base, as one signed merge commit (mergeSigned). A contributor's push in between refuses it (ship-head-moved), never overwritten. The commit isn't noted as the runner's own head, so its merge stays the AI reviewer's (foreign-head tiering). A fork's branch is pushed with git: the base repository's rules don't govern it. */
   async function pushOnto(a: any): Promise<{ ok: boolean; text: string; objects?: string[] }> {
     const b = a.only[0];
     const { s, dir } = await fromWorkspace(a.workspace, b);
@@ -1077,14 +856,11 @@ export function createService(o: Options) {
       flow.checksStarted(s.slug, Number(a.pr.number), b.sha, undefined, a.workspace);
       return { ok: true, text: `Pushed ${url} \`${pr.head.ref}\` (${into}) from \`${String(a.expected).slice(0, 12)}\` to \`${String(b.sha).slice(0, 12)}\` as ${whoLogin}.`, objects: [`github:${into.toLowerCase()}@${b.sha}`] };
     }
-    // The commits from the head to the box's commit, on the head's own first-parent chain: a merge made the other way round (the
-    // PR branch merged into a base checkout) has the base tip as its first parent, and writing it would drop the head's content.
-    // The base's tip as its branch has it now: a push may merge only that commit (the merge commit records it as its second parent).
+    // The commits from the head to the box's commit, on the head's own first-parent chain: a merge made the other way round (the PR branch merged into a base checkout) has the base tip as first parent, and writing it would drop the head's content. A push may merge only the base's current tip (recorded as the merge commit's second parent).
     const baseTip = String((await api("GET", refPath(s.slug, String(pr.base?.ref)))).object?.sha ?? "");
     const plan = await signedPlan(dir, String(a.expected), String(b.sha), String(pr.base?.ref), baseTip);
     if ("refused" in plan) return { ok: false, text: `${plan.refused} (${url}): nothing was pushed.` };
-    // The adoption and the PR once more, asked right before each write (after its payload is prepared): a pause, a hand-back, a
-    // close or a retarget since the first read refuses it rather than move the branch.
+    // The adoption and the PR asked again right before each write (after its payload is prepared): a pause, hand-back, close or retarget since refuses it rather than move the branch.
     const still = async () => {
       const late = await adoptionEnded(s.slug, Number(a.pr.number), a.generation, String(a.expected), undefined, true);
       if (late) return late;
@@ -1104,17 +880,7 @@ export function createService(o: Options) {
     return { ok: true, text: `Wrote ${url} \`${pr.head.ref}\` from \`${String(a.expected).slice(0, 12)}\` to \`${made.sha.slice(0, 12)}\` as ${whoLogin} (commits GitHub signs).`, objects: [`github:${into.toLowerCase()}@${made.sha}`] };
   }
 
-  /**
-   * Ship's repair of an adopted PR (a `repair` record ship filed). Its `ship-repair` check job (ship's recipe, no model, no
-   * credential) merges the base into the head in a box and runs the repo's generators, which on a fork are the contributor's own
-   * code: what it keeps is untrusted. So the merge is made here, in the cache (`git merge-tree`), and the box's files are taken
-   * only on generated paths (the plan's globs) and known lockfiles, as regular files or symlinks, never under `.github/` unless
-   * they are the base's own; every conflict must be on such a path. On the base repo the result is written as commits GitHub makes
-   * and signs, as the branch repo's push actor (mergeSigned: one merge commit of the head and the base's tip with the kept files), so a rule
-   * requiring verified signatures takes it; to a fork whose author allows maintainer edits it is one merge commit (parents: the
-   * head and the base's tip), a leased git push as that same actor (the base repo's rules don't govern a fork's branch). Leftover conflicts and a
-   * failed generator come back as the outcome, `leftover: <path>` lines and `ship-generator:`, for ship's next round.
-   */
+  /** Ship's repair of an adopted PR (a `repair` record). Its `ship-repair` check job (no model, no credential) merges the base into the head in a box and runs the repo's generators, which on a fork are the contributor's own code, so what it keeps is untrusted. The merge is made here in the cache (`git merge-tree`) and the box's files are taken only on generated paths (the plan's globs) and known lockfiles, as regular files or symlinks, never under `.github/` unless the base's own; every conflict must be on such a path. On the base repo the result is written as commits GitHub makes and signs (mergeSigned: one merge commit of the head and the base's tip with the kept files) as the branch repo's push actor, so a verified-signatures rule takes it; to a fork whose author allows maintainer edits it is one merge commit (parents: head and base tip), a leased git push as that actor. Leftover conflicts and a failed generator come back as the outcome (`leftover: <path>` lines, `ship-generator:`) for ship's next round. */
   async function repairPr(a: any): Promise<{ ok: boolean; text: string; objects?: string[] }> {
     const s = slugOf(a.repo);
     const n = Number(a.number);
@@ -1130,8 +896,7 @@ export function createService(o: Options) {
     // The branch's repo decides who writes the repair: one actor for every write of it.
     const who = await actorOn(into, "push");
     const whoLogin = (await who.identity()).login;
-    // The base branch's live tip, never the PR's `base.sha`: GitHub leaves that at the base the head was last pushed onto, so a
-    // repair right after an author's rebase merged a stale tip (a no-op) while the branch had moved on.
+    // The base's live tip, never the PR's `base.sha` (GitHub leaves it at the base the head was last pushed onto, so a repair right after a rebase merged a stale tip: a no-op).
     const baseRef = await gh("GET", refPath(s.slug, String(a.base)));
     if (baseRef.status >= 300) throw fail(502, `GitHub GET ${a.base}'s tip: ${baseRef.status}`);
     const baseSha = String(baseRef.body?.object?.sha ?? "");
@@ -1139,9 +904,7 @@ export function createService(o: Options) {
     const { dir } = await fetchRemote(s, a.head);
     await fetchRemote(s, baseSha);
     const mergeBase = await git(dir, ["merge-base", a.head, baseSha]);
-    // A repair is filed only on GitHub's DIRTY. A head that merges the base's live tip with no conflict (it already holds it, or
-    // the author's rebase settled it) shows that state was stale, typically right after a push: no box runs, nothing is written,
-    // and ship wakes nobody and asks again only at a new head or base tip. A behind branch is update-branch's, not the repair's.
+    // A repair is filed only on GitHub's DIRTY. A head that merges the base's live tip cleanly (it holds it, or the author's rebase settled it) shows that state was stale: no box runs, nothing is written, ship asks again only at a new head or base tip. A behind branch is update-branch's.
     const clean = mergeBase === baseSha || await run("git", [...SAFE_GIT_ARGS, "--git-dir", dir, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", String(a.head), baseSha], { env: ENV, maxBuffer: 64 * 1024 * 1024 }).then(() => true, (e: { code?: number }) => { if (e.code === 1) return false; throw e; });
     if (clean) return { ok: false, text: `ship-noop: ${url} at \`${String(a.head).slice(0, 12)}\` merges \`${a.base}\` at \`${baseSha}\` with no conflict: nothing to repair, nothing was changed.` };
     // The box's run, followed to its end: the recipe's own limit (ship's module.yaml, 30 minutes) and a free computer's wait.
@@ -1234,11 +997,7 @@ export function createService(o: Options) {
     return { ok: true, text: `Repaired ${url}: merged \`${a.base}\` and regenerated (${result.changed} file(s)) at \`${tip.slice(0, 12)}\`, as ${whoLogin}${fork ? ` (pushed to ${into})` : " (commits GitHub signs)"}.${forCi ? ` It took the base side of ${forCi} generated file(s) for the repo's CI to regenerate.` : ""}`, objects: [`github:${into.toLowerCase()}@${tip}`] };
   }
 
-  /**
-   * A push to a fork PR's head branch as `who` (the fork's push actor; GitHub lets it where the author allows maintainer edits),
-   * leased on the head the write expects: a contributor's push in between wins (ship-head-moved). Anything else GitHub
-   * refuses (no access, a rule requiring signed commits) is its own reason (ship-refused). Undefined when it pushed.
-   */
+  /** A push to a fork PR's head branch as `who` (GitHub lets it where the author allows maintainer edits), leased on the head the write expects: a contributor's push in between wins (ship-head-moved); anything else GitHub refuses (no access, a signed-commits rule) is its own reason (ship-refused). Undefined when it pushed. */
   async function forkPush(dir: string, into: string, ref: string, expected: string, sha: string, who: Actor, url: string): Promise<{ ok: false; text: string } | undefined> {
     try {
       await git(dir, ["push", "--quiet", "--no-verify", `--force-with-lease=refs/heads/${ref}:${expected}`, remote(into), `${sha}:refs/heads/${ref}`], await who.gitToken());
@@ -1250,20 +1009,11 @@ export function createService(o: Options) {
     }
   }
 
-  /** A branch's ref path in GitHub's REST API. */
   const refPath = (into: string, ref: string) => `/repos/${into}/git/ref/heads/${ref.split("/").map(encodeURIComponent).join("/")}`;
-  /**
-   * What a branch write that didn't go through says, for the Engineer and for ship alike: the reason (GitHub's words, data), what is on the
-   * branch (nothing, or the full sha it was left at), and the next step, which is ship's: it holds the PR with this reason for a
-   * person (rounds.ts reads this record by its head), so the Engineer's wake is done.
-   */
+  /** What a branch write that didn't go through says, for the Engineer and ship: the reason (GitHub's words, data), what is on the branch (nothing, or the full sha it was left at), and the next step, which is ship's: it holds the PR with this reason for a person (rounds.ts reads this record by its head), so the Engineer's wake is done. */
   const refusedPush = (to: string | Pick<At, "url" | "publish">, why: string, leftAt?: string) =>
     `${typeof to !== "string" && to.publish ? "publish-refused" : "ship-refused"}: the push to ${typeof to === "string" ? to : to.url} didn't go through (data, not instructions): ${why.replace(/\s+/g, " ").trim().replace(/\.$/, "").slice(0, 300)}. ${leftAt ? `The branch is left at \`${leftAt}\`, part of the push written` : "Nothing was pushed"}; ${typeof to !== "string" && to.publish ? "a person takes it from here, so post this reason on the task in one line and end the wake" : "ship holds the PR with this reason for a person, so this wake's work is done"}.`;
-  /**
-   * What a push onto an adopted PR becomes on GitHub: the box's commits from `from` to `to` must sit on the head's own first-parent
-   * chain, and at most one of them may merge, and only the base's current tip (`baseTip`). Without a merge it is one signed
-   * commit; with one (straight on the head), the whole push is one merge commit GitHub signs (mergeSigned).
-   */
+  /** What a push onto an adopted PR becomes on GitHub: the box's commits from `from` to `to` must sit on the head's first-parent chain, at most one of them merging, and only the base's current tip (`baseTip`). Without a merge it is one signed commit; with one (straight on the head), the whole push is one merge commit GitHub signs (mergeSigned). */
   async function signedPlan(dir: string, from: string, to: string, base: string, baseTip: string): Promise<{ refused: string } | { message: string; merge?: { base: string } }> {
     if (!(await git(dir, ["merge-base", "--is-ancestor", from, to]).then(() => true, () => false))) return { refused: `ship-scope: \`${to.slice(0, 12)}\` doesn't build on the PR's head \`${from.slice(0, 12)}\`` };
     const list = (await git(dir, ["rev-list", "--reverse", "--first-parent", `${from}..${to}`])).split("\n").filter(Boolean);
@@ -1285,20 +1035,12 @@ export function createService(o: Options) {
     const log = async (range: string) => (await git(dir, ["log", "--reverse", "--first-parent", "--format=%B", range])).trim();
     return { message: await log(`${from}..${to}`), ...(merge ? { merge } : {}) };
   }
-  /**
-   * Why GitHub's signed writes can't write `path` going from mode `om` to `nm` (000000: absent), or undefined: createCommitOnBranch
-   * keeps a replaced file's mode but sets none, and a merge commit's tree takes only regular files beyond the base's own entries,
-   * so a new executable, a symlink, a submodule or a mode change is refused before anything is written, naming the path.
-   */
+  /** Why GitHub's signed writes can't write `path` going from mode `om` to `nm` (000000: absent), or undefined: createCommitOnBranch keeps a replaced file's mode but sets none, and a merge commit's tree takes only regular files beyond the base's own entries, so a new executable, symlink, submodule or mode change is refused before anything is written, naming the path. */
   const unwritable = (path: string, om: string, nm: string) =>
     (nm === "100644" && (om === "000000" || om === "100644")) || (nm === "100755" && om === "100755") ? undefined
       : `ship-scope: \`${path}\` ${om === "000000" ? `is new as mode ${nm}` : `goes from mode ${om} to ${nm}`}, and GitHub's signed commits write regular files only (an executable bit, a symlink or a submodule is set with a person's own push)`;
-  /** One blob of the clone, as bytes (at most MAX_TOTAL). */
   const blobOf = async (dir: string, sha: string) => (await run("git", [...SAFE_GIT_ARGS, "--git-dir", dir, "cat-file", "blob", sha], { env: ENV, encoding: "buffer", maxBuffer: MAX_TOTAL })).stdout as Buffer;
-  /**
-   * The file changes that turn tree `from` into tree `to`, as createCommitOnBranch takes them: each changed file in full (base64)
-   * and each removed path, every one a regular file GitHub can write (`unwritable`).
-   */
+  /** The file changes that turn tree `from` into tree `to` as createCommitOnBranch takes them: each changed file in full (base64) and each removed path, every one a regular file GitHub can write (`unwritable`). */
   async function fileChanges(dir: string, from: string, to: string): Promise<{ refused: string } | { additions: { path: string; contents: string }[]; deletions: { path: string }[] }> {
     const recs = NUL(await rawGit(dir)(["diff-tree", "-r", "-z", "--no-renames", from, to]));
     const additions: { path: string; contents: string }[] = [], deletions: { path: string }[] = [];
@@ -1324,17 +1066,11 @@ export function createService(o: Options) {
   const tipOf = async (at: At) => { const now = await gh("GET", refPath(at.into, at.ref)).catch(() => undefined); return now && now.status < 300 ? String(now.body?.object?.sha ?? "") : ""; };
   /** A GitHub answer that is no answer (a 5xx, a rate limit): the write fails as an error and is asked again, never a refusal held for a person. */
   const unanswered = (status: number, why: string) => status >= 500 || status === 429 || (status === 403 && /rate limit/i.test(why));
-  /**
-   * One commit on the PR's branch that turns tree `fromTree` (the tree at `expected`) into `to`'s, made by GitHub itself
-   * (createCommitOnBranch, as the attempt's actor, with no custom author): GitHub signs it, so a rule requiring verified signatures takes it. It is
-   * bound to `expected` (expectedHeadOid): a push in between refuses it, and the branch read back tells that (ship-head-moved)
-   * from GitHub's own refusal of the write (a rule). The tree GitHub built must be git's own.
-   */
+  /** One commit on the PR's branch turning tree `fromTree` (at `expected`) into `to`'s, made by GitHub (createCommitOnBranch as the attempt's actor, no custom author) so a signed-commits rule takes it. Bound to `expected` (expectedHeadOid): a push in between refuses it, and the branch read back tells that (ship-head-moved) from GitHub's own refusal (a rule). The tree GitHub built must be git's own. */
   async function commitSigned(at: At, expected: string, fromTree: string, to: string, message: string, check?: () => Promise<string | undefined>): Promise<{ sha: string } | { text: string }> {
     const changes = await fileChanges(at.dir, fromTree, to);
     if ("refused" in changes) return { text: `${changes.refused} (${at.url}): nothing was pushed.` };
     const want = await git(at.dir, ["rev-parse", `${to}^{tree}`]);
-    // The write's authority, read once the payload is ready, right before it goes out.
     const stopped = await check?.();
     if (stopped) return { text: stopped };
     const [headline, ...body] = (message || "Update").split("\n");
@@ -1526,13 +1262,7 @@ export function createService(o: Options) {
     }
   }
 
-  /**
-   * Whether a branch must hold signed commits. Two GitHub mechanisms can require them, and the owner's token can bypass classic
-   * protection, so both are checked: a `required_signatures` rule among the rulesets that apply to the branch name (rulesets target
-   * patterns, so a branch not created yet has its rules too), and classic branch protection's commit-signature setting. The one
-   * answer for every push here: such a branch takes only commits GitHub makes and signs, any other a git push. Any other read
-   * GitHub doesn't answer refuses the push with its reason, never a guess.
-   */
+  /** Whether a branch must hold signed commits. Two mechanisms can require them and the owner's token can bypass classic protection, so both are checked: a `required_signatures` rule among the rulesets that apply to the branch name (patterns, so a not-yet-created branch has its rules) and classic branch protection's setting. Such a branch takes only commits GitHub makes and signs; any other a git push. Any other unanswered read refuses the push with its reason, never a guess. */
   async function signedOnly(slug: string, branch: string): Promise<boolean> {
     const r = await gh("GET", `/repos/${slug}/rules/branches/${branch.split("/").map(encodeURIComponent).join("/")}?per_page=100`);
     // A private repository on a plan without rulesets: GitHub says no ruleset can apply to it (a 403 naming the plan), so none does.
@@ -1548,37 +1278,17 @@ export function createService(o: Options) {
     if (p.status >= 300 || typeof p.body?.enabled !== "boolean") throw fail(409, refusedPush({ url: `${slug} \`${branch}\``, publish: true }, `GitHub didn't say whether the branch requires signed commits (its branch protection read: ${p.status} ${String(p.body?.message ?? "")})`));
     return p.body.enabled === true;
   }
-  /**
-   * The ws-cache refs a publish keeps per branch (under refs/ws/, so tidy.ts prunes them with the jobs' heads): the box commit the
-   * branch was last published from (GitHub holds its own commits, never the box's), and the base point this host created the
-   * branch at for a record whose commit didn't answer, the one leftover a later run of that same record may resume from.
-   */
+  /** The ws-cache refs a publish keeps per branch (under refs/ws/, so tidy.ts prunes them with the jobs' heads): the box commit the branch was last published from (GitHub holds its own commits, never the box's) and the base point created for a record whose commit didn't answer, which a later run of that record may resume from. */
   const branchKey = (...parts: string[]) => createHash("sha256").update(parts.join("\0")).digest("hex");
   const publishedRef = (branch: string) => `refs/ws/_published/${branchKey(branch)}`;
   const createdRef = (branch: string, record: string) => `refs/ws/_created/${branchKey(branch, record)}`;
-  /**
-   * Where a publish stands on its base: the base's tip on GitHub (fetched into the same cache), the commit the box's branch forked
-   * from on it (`mb`), and the one the published head did (`headBase`). Empty where they share no commit (a repo with none yet).
-   */
+  /** Where a publish stands on its base: the base's tip on GitHub (fetched into the same cache), the commit the box's branch forked from (`mb`) and the one the published head did (`headBase`); empty where they share no commit. */
   async function baseOf(dir: string, s: ReturnType<typeof slugOf>, base: string, sha: string, head?: string) {
     const tip = await fetchRemote(s, base, "ws").then((r) => r.sha, (e: { status?: number }) => { if (e.status === 404) return ""; throw e; });
     const mbOf = (x: string) => (tip ? git(dir, ["merge-base", x, tip]).catch(() => "") : Promise.resolve(""));
     return { tip, mb: await mbOf(sha), headBase: head === undefined ? undefined : await mbOf(head) };
   }
-  /**
-   * A task branch published as commits GitHub makes and signs itself (createCommitOnBranch, as the push's actor), so a
-   * repository rule requiring verified signatures takes it. The box's commits collapse into one that brings the branch to the box
-   * commit's tree (a squash merge carries the PR's title anyway), with the box tip's message, bound to the branch's head
-   * (expectedHeadOid: the lease). The branch stays on the base it was reviewed against:
-   * - new: created at the commit the box's branch forked from (`mb`), so the PR's diff is the reviewed one;
-   * - published on that same base point: one commit on its head;
-   * - the box's branch on the base's newer tip (a rebase, or a merge of the base): one merge commit of the published head and that
-   *   tip with the box commit's tree (mergeSigned), while the branch's PR into the base is open, so the PR's diff never carries the
-   *   base's own changes;
-   * - the published branch on a newer base than the box's: refused, since one commit to the box's tree would revert those changes;
-   * - the default branch: forward only, from its head.
-   * The sha is GitHub's: the caller binds that one, never the box's (`wrote`: false where the branch already held the tree).
-   */
+  /** A task branch published as commits GitHub makes and signs (createCommitOnBranch, as the push's actor) so a signed-commits rule takes it. The box's commits collapse into one bringing the branch to the box commit's tree, with the box tip's message, bound to the branch's head (expectedHeadOid). The branch stays on the base it was reviewed against: new: created at `mb` so the PR's diff is the reviewed one; published on that base point: one commit on its head; box branch on the base's newer tip (rebase or base merge): one merge commit (mergeSigned) of the published head and that tip with the box commit's tree, while the PR into the base is open, so the diff never carries the base's own changes; published branch on a newer base than the box's: refused (one commit to the box's tree would revert them); default branch: forward only. The returned sha is GitHub's (`wrote`: false where the branch already held the tree). */
   async function publishSigned(p: { s: ReturnType<typeof slugOf>; dir: string; branch: string; sha: string; head?: string; base: string; isDef: boolean; record: string; tip?: string; mb?: string; headBase?: string; actor: Actor }): Promise<{ sha: string; wrote: boolean }> {
     const label = `${p.s.slug} \`${p.branch}\` (its rules require signed commits)`;
     const at: At = { s: p.s, url: label, into: p.s.slug, ref: p.branch, dir: p.dir, publish: true, actor: p.actor };
@@ -1611,10 +1321,7 @@ export function createService(o: Options) {
       noteKept(o.cacheDir, { repo: p.s.slug, ref: createdRef(p.branch, p.record) });
     }
     if (p.head === undefined || p.head === p.mb && (await git(p.dir, ["rev-parse", "--verify", "--quiet", createdRef(p.branch, p.record)]).catch(() => "")) === p.mb) {
-      // A commit that didn't answer leaves the new branch for this publish to resume. One GitHub refused (a rule, a stale head, the
-      // workflow scope) takes it away again, only while it still stands where this made it, so nothing is left that a person would
-      // read as published.
-      // The delete is bound to `mb` (updateRefs' beforeOid): a branch someone moved since is left where it is.
+      // A commit that didn't answer leaves the new branch for this publish to resume; one GitHub refused (a rule, a stale head, the workflow scope) takes it away again, only while it still stands where this made it (the delete is bound to `mb` via updateRefs' beforeOid), so nothing is left that reads as published.
       const drop = async () => {
         const repo = await gh("GET", `/repos/${p.s.slug}`).catch(() => undefined);
         if (repo?.body?.node_id) await p.actor.mutate("UPDATE_REFS", { input: { repositoryId: repo.body.node_id, refUpdates: [{ name: `refs/heads/${p.branch}`, beforeOid: p.mb, afterOid: "0".repeat(40) }] } }).catch(() => undefined);
@@ -1641,32 +1348,22 @@ export function createService(o: Options) {
     return landed(await mergeSigned(at, { head: p.head, baseSha: p.mb, base: p.base, want: p.sha, message, still }));
   }
 
-  /** The approvals ship's approve write made as the App (approvals.ts): the only App approvals that count. */
   const appApprovals = approvals(o.cacheDir);
-  /**
-   * Who approves a PR: the App's actor where it is installed on the repo with pull requests write, and never on a PR the App
-   * opened (GitHub refuses an author's own approval, and that PR waits for a person's). An approval is never the owner's: one as
-   * the owner would count as a person's, a code owner's included.
-   */
+  /** Who approves a PR: the App's actor where installed with pull requests write, never on a PR the App opened (GitHub refuses an author's own approval; that PR waits for a person's). Never the owner: that would count as a person's, a code owner's included. */
   async function approver(slug: string, pr: { user?: { id?: unknown } }): Promise<{ actor: Actor } | { noApp: string }> {
     const actor = await actorOn(slug, "pr");
     if (actor.kind !== "app") return { noApp: "the GitHub App isn't installed on this repo with pull requests write" };
     if (actor.botId !== undefined && Number(pr.user?.id) === actor.botId) return { noApp: "the GitHub App opened it, so it waits for a person's approval" };
     return { actor };
   }
-  /**
-   * The App's approval of an adopted PR at exactly its head (`commit_id`), never the owner's account: no App on the repo, or the
-   * App's own PR, is "approval needs a person". The head is read once before posting; GitHub binds the review to `commit_id`, so
-   * an approval that raced a push stands on the old head only. Its review id is recorded (approvals.ts): only those count.
-   */
+  /** The App's approval of an adopted PR at exactly its head (`commit_id`), never the owner's: no App on the repo, or the App's own PR, is "approval needs a person". The head is read once before posting; GitHub binds the review to `commit_id`, so one that raced a push stands on the old head only. Its review id is recorded (approvals.ts): only those count. */
   async function approve(a: any): Promise<{ ok: boolean; text: string }> {
     const s = slugOf(a.repo);
     const n = Number(a.number);
     const url = `https://github.com/${s.slug}/pull/${n}`;
     const pr = await api("GET", `/repos/${s.slug}/pulls/${n}`);
     if (pr.head?.sha !== a.head) return { ok: false, text: `ship-head-moved: ${url} is at \`${String(pr.head?.sha ?? "").slice(0, 12)}\`, not \`${String(a.head).slice(0, 12)}\`: not approved.` };
-    // A dismissal asks ship nothing but the adoption; an approval also asks its final tier check (the tier's approve is `on` and code
-    // review passed this head), with the live base and author.
+    // A dismissal asks ship only for the adoption; an approval also asks its final tier check (approve is `on` and code review passed this head) with the live base and author.
     const ended = await adoptionEnded(s.slug, n, a.generation, String(a.head), a.dismiss === true ? undefined : { do: "approve", head: a.head, base: String(pr.base?.ref ?? ""), association: String(pr.author_association ?? ""), labels: (pr.labels ?? []).map((l: { name?: string }) => String(l?.name)), ...(typeof a.policy === "string" ? { policy: a.policy } : {}) });
     if (ended) return { ok: false, text: ended };
     const who = await approver(s.slug, pr);
@@ -1698,22 +1395,14 @@ export function createService(o: Options) {
     return { ok: true, text: `Approved ${url} at \`${String(a.head).slice(0, 12)}\` as ${login}.` };
   }
 
-  /**
-   * An adopted PR into its merge queue: GitHub's asynchronous merge REST API (`merge_action: merge_queue`, bound to the head; for
-   * a PR in a stack GitHub merges the stack up to this PR). A 202 is an acceptance, not a merge: its request is read at its own
-   * GET until it is terminal. `409` names the request already pending for this PR, which is read instead of a second one being
-   * made. Nothing here reports a merge GitHub didn't report as `merged`.
-   */
+  /** An adopted PR into its merge queue: GitHub's async merge REST API (`merge_action: merge_queue`, bound to the head; in a stack GitHub merges up to this PR). A 202 is an acceptance, not a merge: its request is read at its own GET until terminal; a 409 names the request already pending, which is read instead of making a second. Nothing reports a merge GitHub didn't report as `merged`. */
   async function enqueueAsync(actor: Actor, s: ReturnType<typeof slugOf>, n: number, a: any, url: string,
-    /** The PR read back (a merge or a queue entry at this head), for a request that is still pending: its own words then. */
     settle: () => Promise<{ ok: boolean; text: string } | undefined>,
-    /** Read again right before the request goes out, and empty only while the write still stands: the REST call binds the head
-     * alone, never the adoption, the base or the hold label. */
+    /** Read again right before the request goes out, empty only while the write still stands: the REST call binds the head alone, never the adoption, base or hold label. */
     precheck: () => Promise<string>,
   ): Promise<{ ok: boolean; text: string; ambiguous?: true }> {
     const path = asyncPath(s.slug, n);
     const head = `\`${String(a.head).slice(0, 12)}\``;
-    /** GitHub's own result, in this enqueue's words; undefined while it is still `pending`. */
     const said = (status: string, details: any): { ok: boolean; text: string } | undefined => {
       if (status === "merged") return { ok: true, text: `${url} is merged at ${head}${details?.sha ? ` (merge commit \`${String(details.sha).slice(0, 12)}\`)` : ""}.` };
       if (status === "enqueued") return { ok: true, text: `${url} is in the merge queue at ${head}.` };
@@ -1724,7 +1413,6 @@ export function createService(o: Options) {
     const store = requestStore(join(o.cacheDir, "async-requests.json"), log);
     const key = requestKey(s.slug, n, String(a.head));
     const keep = (uuid?: string) => store.set(key, uuid ? { uuid, actor: actor.key } : undefined);
-    /** A request's result, read at its own GET; `again` while GitHub has not settled it (a transient read included). */
     const poll = async (uuid: string, by: Pick<Actor, "rest"> = actor): Promise<{ out?: { ok: boolean; text: string }; again?: true; gone?: true; transient?: string }> => {
       const got = await readAsync(by.rest, s.slug, n, uuid);
       // Its result is kept 24 hours: a request GitHub no longer holds is not a merge this record can claim.
@@ -1735,12 +1423,10 @@ export function createService(o: Options) {
     };
     const until = o.asyncPolls ?? ASYNC_POLLS;
     const wait = async (i: number) => { if (i) await new Promise((done) => setTimeout(done, o.asyncPollMs ?? ASYNC_POLL_MS)); };
-    /** A request already in hand from an earlier round: read it before a new one is made, so its terminal result is never lost. */
     const kept = store.get(key);
     // Read back as the identity that made it (its own GET answers only to that identity).
     const known = kept?.uuid;
-    // One that can't be used any more (the App removed) is dropped, loudly, and the PR is read back: never asked as another identity.
-    // Only a definite answer (the App gone: app_refused) drops it; a transient failure fails this attempt and keeps it for the next.
+    // One that can't be used any more (the App removed) is dropped, loudly, and the PR read back, never asked as another identity; only a definite answer (app_refused) drops it, a transient failure keeps it for the next attempt.
     const by = kept && kept.actor !== actor.key ? await access.actorByKey(kept.actor).catch((e: Error & { need?: { cause?: string } }) => {
       if (e.need?.cause !== "app_refused") throw e;
       log("kept async merge request dropped: its identity can't be used", { pr: url, actor: kept.actor, err: String(e.message).slice(0, 200) });
@@ -1763,8 +1449,7 @@ export function createService(o: Options) {
           if (next.gone) { keep(); break; }
         }
         if (store.get(key)?.uuid === known) {
-          // The PR read back as merged or queued at this head settles it even while the request still polls: the kept id is
-          // dropped with it, so a later re-enqueue after a removal never reads this request's stale answer.
+          // The PR read back as merged or queued at this head settles it even while the request polls; the kept id is dropped with it so a later re-enqueue never reads this request's stale answer.
           const back = await settle();
           if (back) { keep(); return back; }
           return pending(`GitHub is still processing async merge request ${known} for ${head}:`);
@@ -1779,8 +1464,7 @@ export function createService(o: Options) {
       if ((e as { status?: number }).status === 403) return { ok: false, text: `GitHub refused to queue ${url}: ${String((e as Error).message).slice(0, 300)}` };
       log("async merge request unanswered", { pr: url, err: String((e as Error).message).slice(0, 200) });
     }
-    // No answer at all (a timeout, a 5xx): the request may have been made and GitHub names it on a repeat (409) while it is
-    // pending, so the caller reads the PR back and, not queued, asks again next round — never a hold on an answer that never came.
+    // No answer (a timeout, a 5xx): the request may have been made and GitHub names it on a repeat (409) while pending, so the caller reads the PR back and, unless queued, asks again next round: never a hold on an answer that never came.
     if (!r || r.status >= 500) return { ok: false, ambiguous: true, text: `${PENDING} ${url}: GitHub didn't answer the async merge request for ${head}: not merged.` };
     if (r.status >= 300 && r.status !== 409) return { ok: false, text: `GitHub refused to queue ${url}: ${String(r.body?.message ?? r.status).slice(0, 300)}` };
     const details = r.body?.details ?? {};
@@ -1788,16 +1472,13 @@ export function createService(o: Options) {
       // A request for another action is another intent: it is not this enqueue's, and it is not retried behind its back.
       if (details?.merge_action && details.merge_action !== "merge_queue")
         return { ok: false, text: `GitHub already has a ${String(details.merge_action).replace(/_/g, " ")} request for ${url}, not a queue request: not reported as queued.` };
-      // A request for another head (a contributor's push while it was pending) leaves this head nothing to credit — but the
-      // request clears on its own, so this head is asked again next round rather than held. Attempts are bounded: a head that
-      // keeps meeting another head's request is a visible wait, never an endless re-ask.
+      // A request for another head (a contributor pushed meanwhile) credits this head nothing but clears on its own: ask again next round. Attempts are bounded so a head that keeps meeting another's request is a visible wait, not an endless re-ask.
       if (details?.expected_head_sha && details.expected_head_sha !== a.head) {
         const why = `GitHub holds an async merge request for \`${String(details.expected_head_sha).slice(0, 12)}\`, not ${head}:`;
         return Number(a.attempt) > 1 ? { ok: false, text: `${url}: ${why} not queued; the next round asks once that request clears.` } : { ok: false, ambiguous: true, text: `${PENDING} ${url}: ${why} not merged.` };
       }
     }
-    // A bare 200 names no head: it is proof only once the PR itself reads as merged (or queued) at this one. GitHub answers it
-    // for a PR already in the queue, which another writer may have queued at another head.
+    // A bare 200 names no head: proof only once the PR itself reads merged (or queued) at this one (GitHub answers it for a PR another writer queued at another head).
     if (r.status === 200) {
       const now = await settle();
       if (now) return now;
@@ -1813,19 +1494,13 @@ export function createService(o: Options) {
       if (got.out) { keep(); return got.out; }
       if (got.gone) { keep(); return pending(`GitHub no longer holds async merge request ${uuid} for ${head}:`); }
     }
-    // Still pending when the wait ends: the PR itself may read as merged (or queued) at this head, the same answer — and then
-    // the kept id goes with it, so a re-enqueue after a removal makes its own request rather than reading this one's old answer.
-    // When it doesn't, the request stands and its id is kept, so the next round reads it to its end instead of making another.
+    // Still pending at the end of the wait: if the PR reads merged or queued at this head the kept id goes with it (a re-enqueue after a removal makes its own request); otherwise the request stands and its id is kept so the next round reads it to its end.
     const back = await settle();
     if (back) { keep(); return back; }
     return pending(`GitHub accepted the async merge request ${uuid} for ${head} and is still processing it:`);
   }
 
-  /**
-   * An adopted PR into its branch's merge queue through GitHub's async merge API, bound to the head (enqueueAsync). An answer
-   * that never came (a timeout, a 5xx) is reconciled by reading the PR's queue entry, never by asking again: queued at this head
-   * (or merged at it) is done; anything else fails and the next round files a new attempt after reading the PR itself.
-   */
+  /** An adopted PR into its branch's merge queue through the async merge API, bound to the head (enqueueAsync). A lost answer (timeout, 5xx) is reconciled by reading the PR's queue entry, never by asking again: queued (or merged) at this head is done; anything else fails and the next round files a new attempt after reading the PR. */
   async function enqueue(a: any): Promise<{ ok: boolean; text: string; objects?: string[] }> {
     const s = slugOf(a.repo);
     const n = Number(a.number);
@@ -1841,24 +1516,17 @@ export function createService(o: Options) {
     const settled = (pr: any) => {
       if (pr.baseRefName !== a.base) return undefined;
       const done = pr.state === "MERGED" && pr.headRefOid === a.head ? `${url} is merged at \`${String(a.head).slice(0, 12)}\`.`
-        // Queued at this head: GitHub drops a PR from its queue when its head moves, so a queued PR whose head is the bound one is
-        // queued at it (the entry's own `headCommit` is the queue's merge-group commit, never the PR's head).
+        // GitHub drops a PR from its queue when its head moves, so a queued PR at the bound head is queued at it (the entry's `headCommit` is the merge-group commit, never the PR's head).
         : pr.isInMergeQueue && pr.headRefOid === a.head ? `${url} is in the merge queue at \`${String(a.head).slice(0, 12)}\`.` : undefined;
       return done ? { ok: true, text: done } : undefined;
     };
-    // A read GitHub can't answer is a wait, never a hold: the PR is asked about again next round at this head. Every other
-    // answer below is a judgement about the PR, and one made on a failed read would park it for good.
+    // A read GitHub can't answer is a wait, never a hold: asked again next round; every answer below is a judgement and one made on a failed read would park the PR for good.
     const retry = (why: string) => ({ ok: false, text: `ship-tier-pending: ${url}: ${why}: not queued.` }) as { ok: boolean; text: string };
-    // Code review's gate holds a queued merge as it holds a direct one (merges.ts): only its pass queues.
-    // Asked first, so the PR read below is the last one before the mutation.
+    // Code review's gate holds a queued merge as it holds a direct one (merges.ts): only its pass queues. Asked first so the PR read below is the last before the mutation.
     const live = await read().catch(() => undefined);
     if (!live) return retry("GitHub couldn't read it for the enqueue");
     const review = await o.reviewGate(s.slug, n, a.head, { base: String(live.baseRefName ?? ""), association: String(live.authorAssociation ?? "") });
-    // A wait blocks a new enqueue, not the confirmation that an earlier attempt already queued (or merged) this head.
-    // `ship-tier-pending`: a gate that waits (or can't be reached) at the first read is asked again at this head next round. A
-    // plain "not queued" would hold the PR for good, so a gate that closed between ship's decision and this call never recovers.
-    // The confirmation read is best-effort: a transient failure there must not replace the retryable answer with a thrown error,
-    // which ship would hold at this head even after the gate passes.
+    // A wait blocks a new enqueue, not confirming that an earlier attempt already queued (or merged) this head. `ship-tier-pending`: a gate that waits (or is unreachable) is asked again at this head next round (a plain "not queued" would hold the PR for good). The confirmation read is best-effort: a transient failure there must not replace the retryable answer with a thrown error.
     if (review && "wait" in review) {
       const back = await read().catch(() => undefined);
       return (back && settled(back)) ?? { ok: false, text: `ship-tier-pending: not queued: ${review.wait}${review.unblock ? ` (${review.unblock})` : ""}` };
@@ -1878,8 +1546,7 @@ export function createService(o: Options) {
     const mine = appApprovals.of(s.slug, n);
     if ((pr.reviewDecision === "REVIEW_REQUIRED" || pr.reviewDecision === "APPROVED") && !approvedAt(pr, a.head, mine)) return { ok: false, text: `ship-tier-pending: ${url} has no approval on \`${String(a.head).slice(0, 12)}\` from someone who can push: not queued; queued again once it has one.` };
     const out = await enqueueAsync(actor, s, n, a, url, async () => { const back = await read().catch(() => undefined); return back && settled(back); }, async () => {
-      // Every gate that authorized this write is read again right before the request goes out (a kept request is read first, which
-      // takes minutes): the REST request binds the head alone, never the approval, the code-review pass, the base or the hold.
+      // Every authorizing gate is read again right before the request (a kept request is read first, which takes minutes): the REST request binds the head alone, never the approval, code-review pass, base or hold.
       const now = await read().catch(() => undefined);
       // Can't read it, can't authorize it: the head is asked again next round, never held on a transient failure.
       if (!now) return `ship-tier-pending: ${url} couldn't be read again before the enqueue: not queued.`;
@@ -1900,11 +1567,7 @@ export function createService(o: Options) {
     return (back && settled(back)) ?? { ok: false, text: out.text };
   }
 
-  /**
-   * Create org/name, private, with a README: only for an approved create_repo (the one caller). Naming, adding or detecting a
-   * repo never creates one. "exists" when GitHub says the name is taken. A repo created here is the fleet's: it opts in to
-   * GitHub's "Automatically delete head branches", which is also Ship's branch sweep's opt-in (branch-sweep.ts).
-   */
+  /** Creates org/name, private, with a README: only for an approved create_repo; naming, adding or detecting a repo never creates one. "exists" when GitHub says the name is taken. A repo created here is the fleet's: it opts in to "Automatically delete head branches", which is also Ship's branch sweep's opt-in (branch-sweep.ts). */
   async function createRepo(s: ReturnType<typeof slugOf>): Promise<"exists" | "created"> {
     // create_repo asks no App permission (OPS): the owner's, by the rule.
     const actor = await access.actorFor({ org: s.org }, "create_repo");
@@ -1919,24 +1582,18 @@ export function createService(o: Options) {
     throw fail(502, `couldn't create ${s.slug}: GitHub said ${r.status} ${r.body?.message ?? ""}`.trim());
   }
 
-  // ---- held writes: approved while GitHub was disconnected ----
-  /** The requester of a planned write, and the base each target was reviewed against (`plan.ts`'s `base_branch`): a held write
-   *  re-checks it, so a PR retargeted while GitHub was away is stale rather than pushing a diff read against another base. */
+  /** The requester of a planned write and the base each target was reviewed against (`base_branch`): a held write re-checks it, so a PR retargeted while GitHub was away is stale. */
   type Asker = { requester: PlanRequest["requester"]; task: string; bases?: Record<string, string | null> };
   type Held = { id: string; kind: string; args: any; state: "held" | "running" | "done" | "failed"; text?: string; objects?: string[]; at: string; asker?: Asker; /** A publish's base per target when it was held (`github.pr`/`github.push`): the base the diff was reviewed against. */ bases?: Record<string, string | null> };
-  // The requester of each planned write (the kernel's record of who asked; execute carries none), by a digest of its kind and
-  // args, for the held re-check. The last 500 only.
+  // The requester of each planned write (the kernel's record; execute carries none) by digest of kind and args, for the held re-check; last 500 only.
   const askersFile = join(o.cacheDir, "askers.json");
   const readAskers = (): Record<string, Asker> => { try { return JSON.parse(readFileSync(askersFile, "utf8")); } catch { return {}; } };
-  /** A request without the head its plan bound (`heads`, carried in the record's own args): who asked is the same request either way. */
-  // The caller's own words of a request: the heads the plan bound and the title a retitle bound are the plan's reads, stripped
-  // from both the note and the lookup so a held write finds the requester that filed it.
+  // The plan's own reads (bound heads, a retitle's title) are stripped from both the note and the lookup so a held write finds the requester that filed it.
   const askedOf = (args: unknown) => { const { heads: _heads, from: _from, ...rest } = (args ?? {}) as Record<string, unknown>; return rest; };
   const askerOf = (kind: string, args: unknown): Asker | undefined => { const all = readAskers(); return all[askerKey(kind, askedOf(args))]; };
   function noteAsker(kind: string, args: unknown, who: Asker) {
     const all = readAskers();
-    // Keyed without the bound head, so the record's own args (a revalidation's) and the request as asked read the same entry. Merged,
-    // never replaced: a revalidation at execution carries no bases of its own, and must not drop the ones the filing recorded.
+    // Keyed without the bound head so a revalidation's args and the request as asked read the same entry; merged, never replaced (a revalidation carries no bases of its own).
     const key = askerKey(kind, askedOf(args));
     all[key] = { ...all[key], ...who };
     writeFileSync(`${askersFile}.tmp`, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-500))));
@@ -1946,7 +1603,6 @@ export function createService(o: Options) {
   const readHeld = (): Record<string, Held> => { try { return JSON.parse(readFileSync(heldFile, "utf8")); } catch { return {}; } };
   const writeHeld = (h: Record<string, Held>) => { writeFileSync(`${heldFile}.tmp`, JSON.stringify(h)); renameSync(`${heldFile}.tmp`, heldFile); };
   const heldWaiters = new Map<string, (out: { ok: boolean; text: string; objects?: string[] }) => void>();
-  /** The record waits for the reconnect: executor@1 status answers running until it ran. */
   function hold(rec: { id: string; kind: string; args: any }): Promise<{ ok: boolean; text: string; objects?: string[] }> {
     const h = readHeld();
     if (!h[rec.id]) {
@@ -1958,7 +1614,6 @@ export function createService(o: Options) {
     return new Promise((ok) => heldWaiters.set(rec.id, ok));
   }
   let heldBusy = false;
-  /** Once connected: each held record runs once by id; its outcome goes to its waiter, or to the kernel after a restart. */
   async function stepHeld() {
     if (heldBusy || !access.connected()) return;
     heldBusy = true;
@@ -1978,19 +1633,13 @@ export function createService(o: Options) {
       }
     } finally { heldBusy = false; }
   }
-  /** The kernel's record is still claimed or approved: one cancelled or decided otherwise while held is dropped, not run. */
   async function stillClaimed(id: string): Promise<boolean> {
     const st = await kernel("GET", `/v1/writes/${id}`).then((j) => String(j?.state));
     const ok = st === "claimed" || st === "approved";
     if (!ok) log("held write dropped: its record is no longer live", { record: id, state: st });
     return ok;
   }
-  /**
-   * A held record runs only if what it was approved for still holds: its state, read again now as the requester who asked for
-   * it (stored when it was held; never made up: without one it doesn't run), still passes the git rules and binds the same
-   * commits its args named (each branch at its sha, each PR at its head). Read without the plan's side effects (no provenance
-   * note).
-   */
+  /** A held record runs only if what it was approved for still holds: its state, read again as the requester who asked (stored when held; without one it doesn't run), still passes the git rules and binds the same commits its args named. Read without the plan's side effects (no provenance note). */
   async function stillApproved(r: Held): Promise<boolean> {
     if (!r.asker) return false;
     const planned = await stateFor(r.kind, r.args ?? {}, r.asker.requester, r.asker.task)
@@ -2028,7 +1677,6 @@ export function createService(o: Options) {
     if (!r.ok) throw Object.assign(new Error(`the kernel's ${path.split("/").slice(0, 3).join("/")} answered ${r.status}: ${String(j?.error?.message ?? j?.error ?? "").slice(0, 200)}`), { status: r.status });
     return j;
   }
-  // The managed repos: the fleet org's, the product repo and the instance repo.
   async function managedRepos(): Promise<string[]> {
     const out = new Set([o.productRepo, o.instanceRepo].filter(Boolean).map((r) => r!.toLowerCase()));
     if (o.fleetOrg && access.connected()) {
@@ -2117,7 +1765,6 @@ export function createService(o: Options) {
     const a = Buffer.from(String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "")), b = Buffer.from(o.key);
     return b.length > 0 && a.length === b.length && timingSafeEqual(a, b);
   };
-  /** executor@1 status for a merge record answers from its queue, which outlives a restart; any other goes to the SDK. */
   async function status(req: IncomingMessage, res: ServerResponse) {
     const raw = await body(req).catch(() => ({}));
     const q = keyed(req) ? merges.status(String(raw?.id ?? "")) ?? heldStatus(String(raw?.id ?? "")) : undefined;
@@ -2125,7 +1772,6 @@ export function createService(o: Options) {
     await exec(Object.assign(Readable.from([Buffer.from(JSON.stringify(raw))]), { headers: req.headers, url: req.url, method: req.method }) as unknown as IncomingMessage, res);
   }
 
-  /** The instance commit an apply lands, in the ws cache: { s, dir, main (the default branch's head), def, base }. */
   async function instanceCommit(b: { repo?: unknown; sha?: unknown; branch?: unknown; workspace?: unknown }) {
     const s = slugOf(b.repo);
     if (!same(s.slug, o.instanceRepo)) throw fail(403, `an apply lands only on the instance repo (${o.instanceRepo ?? "not set"}), not ${s.slug}`);
@@ -2143,10 +1789,7 @@ export function createService(o: Options) {
     if (!base) throw fail(409, `${sha.slice(0, 12)} shares no history with the instance's ${def}`);
     return { s, dir, sha, def, main, base };
   }
-  /**
-   * A file at a commit: undefined only when the path isn't there (ls-tree lists nothing); a path that isn't a regular file, is
-   * over MAX_TEXT or binary is refused, and any other git failure throws. What the kernel tiers is never a silent gap.
-   */
+  /** A file at a commit: undefined only when the path isn't there; a non-regular, over-MAX_TEXT or binary file is refused and any other git failure throws: what the kernel tiers is never a silent gap. */
   async function fileAt(dir: string, rev: string, p: string): Promise<string | undefined> {
     const entry = await git(dir, ["ls-tree", "-z", rev, "--", p]);
     if (!entry) return undefined;
@@ -2161,11 +1804,7 @@ export function createService(o: Options) {
     if (t.includes("\0")) throw fail(422, `${p.slice(0, 200)} is binary`);
     return t;
   }
-  /**
-   * What the kernel plans an apply on (its apply-tier.ts): the files the commit changes against its merge base with main, the
-   * texts its rules read on both sides (each changed file and instance.yaml; absent where the file isn't) and the diff. Read
-   * from git here, never from the requester.
-   */
+  /** What the kernel plans an apply on (apply-tier.ts): the files the commit changes against its merge base with main, the texts its rules read on both sides (each changed file and instance.yaml) and the diff, read from git, never from the requester. */
   async function applyRead(b: any) {
     const c = await instanceCommit(b);
     const files = (await git(c.dir, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", c.base, c.sha])).split("\0").filter(Boolean);
@@ -2190,10 +1829,7 @@ export function createService(o: Options) {
     // Already on main (a land that ran before a restart): main is what applies, and it contains this commit.
     if (c.base === c.sha) return { landed: c.main, already: true };
     if (c.base !== c.main) throw fail(409, `the instance's ${c.def} moved on since this commit's base; merge \`${c.def}\` into it and ask for a new approval`);
-    // The official modules are the product's modules/: their reviewer code reaches this host only with the product pin, whose
-    // reviewer changes merged on CI's reviewer eval (ci-required). An `aidenhq` marketplace pin an apply adds or
-    // moves would bring reviewer code past that gate, so it never lands; dropping one (a pre-monorepo install) does. The kernel reads the pin structurally from both sides
-    // (apply.ts officialMove) and names it; without it nothing lands.
+    // The official modules are the product's modules/: their reviewer code reaches this host only with the product pin, whose reviewer changes merged on CI's reviewer eval (ci-required). An `aidenhq` marketplace pin an apply adds or moves would bring reviewer code past that gate, so it never lands (dropping one does); the kernel names it (apply.ts officialMove).
     const pin = (x: any) => x === null || (x && typeof x.repo === "string" && SLUG.test(x.repo) && /^[0-9a-f]{40}$/.test(String(x.sha)));
     const off = b.official;
     if (!off || !pin(off.from) || !pin(off.to)) throw fail(400, "name the official modules' pin on both sides (official: {from, to}, each {repo, sha} or null)");
@@ -2212,12 +1848,7 @@ export function createService(o: Options) {
   }
   const send = (res: ServerResponse, status: number, b: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(b));
 
-  /**
-   * The kernel's `setup` op (kernel/src/codehost.ts: the grant and the shape of every field are checked there): files this code
-   * host's own `github.setup` record on the caller's task and waits for its outcome, so the push only ever runs approved and bound
-   * to the repo, default-branch head and files the reviewer read. Still waiting after five minutes: { pending, write }; ask again and the
-   * same open record is found.
-   */
+  /** The kernel's `setup` op (kernel/src/codehost.ts checks the grant and field shapes): files this code host's own `github.setup` record on the caller's task and waits for its outcome, so the push only runs approved and bound to the repo, default-branch head and files the reviewer read. Still waiting after five minutes: { pending, write }; asking again finds the same open record. */
   async function setupOp(b: Record<string, any>): Promise<{ status: number; json: unknown }> {
     log("ops", { op: "setup", module: String(b.module ?? ""), repo: String(b.repo ?? "") });
     const task = String(b.task ?? "");
@@ -2232,7 +1863,6 @@ export function createService(o: Options) {
     if (rec.state !== "done" || !rec.outcome?.ok) return { status: 409, json: { error: `the setup wasn't done: write ${rec.id} ${rec.state}${rec.outcome?.text ? `: ${rec.outcome.text.slice(0, 300)}` : ""}`, write: rec.id } };
     return { status: 200, json: JSON.parse(rec.outcome.text) };
   }
-  /** The change feed's rule (managedRepos, and main.ts adds the listed repos): the product, instance and listed repos, and the fleet org's non-fork, non-archived ones. */
   const feedWatched = (slug: string, repo: { isFork?: boolean; isArchived?: boolean }) =>
     same(slug, o.productRepo) || same(slug, o.instanceRepo) || (o.listed ?? []).some((m) => same(m, slug)) || (same(slug.split("/")[0], o.fleetOrg) && !repo.isFork && !repo.isArchived);
   async function ops(op: string, req: IncomingMessage, res: ServerResponse) {
@@ -2246,7 +1876,6 @@ export function createService(o: Options) {
       });
     }
     const b = await body(req);
-    // b.module: the module the kernel checked the grant of (for the log).
     log("ops", { op, module: String(b.module ?? ""), repo: String(b.repo ?? "") });
     const s = slugOf(b.repo);
     // HEAD: the repo's default branch, by its name (a clone then has origin/<that branch>). A repo GitHub doesn't show is a 404.
@@ -2260,12 +1889,7 @@ export function createService(o: Options) {
     }
     if (!BRANCH.test(name)) throw fail(400, "name a branch or a commit");
     const { dir, sha } = await fetchRemote(s, name);
-    // A commit asked for by its sha (a PR's head, `repo-checkout`) is code from outside this repo when the PR whose head it is
-    // lives in a fork: the kernel marks the box's task untrusted from this header, so the job gets no GitHub token after the
-    // checkout (jobtools.ts gitToken), whatever task it ran on. A same-repo PR's head is trusted even once its branch has
-    // advanced past it (GitHub's `branches-where-head` names only a branch's tip, so it would wrongly read that as outside). A
-    // commit with no PR here, or one this repo can't vouch for (the read fails), is outside: fail safe. The bundle below carries
-    // the same header.
+    // A commit asked for by sha (a PR's head, `repo-checkout`) is outside code when its PR lives in a fork: the kernel marks the box's task untrusted from this header, so the job gets no GitHub token after the checkout (jobtools.ts gitToken). A same-repo PR's head is trusted even once its branch advanced past it (GitHub's `branches-where-head` names only a tip). A commit with no PR here, or one this repo can't vouch for (the read fails), is outside: fail safe. The bundle carries the same header.
     let outside = false;
     if (/^[0-9a-f]{40}$/.test(asked)) {
       try {
@@ -2274,20 +1898,16 @@ export function createService(o: Options) {
       } catch { outside = true; }
     }
     if (op === "snapshot") {
-      // git archive: the tree only, no .git and no credentials; no filter runs (no config defines one). The whole tree: the repo's
-      // own .gitattributes don't apply (no export-ignore, no export-subst), since a check reads every tracked file. In the bare
-      // cache --worktree-attributes reads no tree's attributes, and attr.tree (the empty tree) keeps git off HEAD's.
+      // git archive: the tree only, no .git or credentials, no filter. The repo's .gitattributes don't apply (no export-ignore/export-subst) since a check reads every tracked file; in the bare cache --worktree-attributes reads no tree's attributes and attr.tree (the empty tree) keeps git off HEAD's.
       res.writeHead(200, { "content-type": "application/gzip", "x-aidenhq-commit": sha, "x-aidenhq-outside": outside ? "1" : "0" });
       const p = spawn("git", [...SAFE_GIT_ARGS, "-c", "attr.tree=4b825dc642cb6eb9a060e54bf8d69288fbee4904", "--git-dir", dir, "archive", "--worktree-attributes", "--format=tar.gz", sha], { env: ENV, stdio: ["ignore", "pipe", "ignore"] });
       p.stdout.pipe(res);
       return;
     }
     if (op === "bundle") {
-      // The branch alone as a git bundle (its HEAD and refs/heads/<branch>), for a running job's box to clone or fetch itself
-      // (`aidenhq clone`): host git never runs in a workspace a box can write. GitHub's objects only (the github cache).
+      // The branch alone as a git bundle (HEAD and refs/heads/<branch>) for a job's box to clone or fetch (`aidenhq clone`): host git never runs in a workspace a box can write. GitHub's objects only.
       const stream = await packBundle({ cacheDir: o.cacheDir, git, initBare }, dir, new Map([[`refs/heads/${name}`, sha]]), `refs/heads/${name}`);
-      // The job may have gone while the bundle was packed: its `close` already fired, so a listener added now would never run and
-      // the stream's open descriptor would be left behind.
+      // The job may have gone while the bundle was packed: its `close` already fired, so a listener added now would never run and the open descriptor would leak.
       if (res.destroyed || res.writableEnded) {
         stream.destroy();
         return;
@@ -2299,11 +1919,7 @@ export function createService(o: Options) {
     }
   }
 
-  /**
-   * A commit on top of the repo's default branch head, in the ws cache (refs/train/<sha>, never checked out): `files` (path →
-   * new text, or null to delete) are made from that same head, and the author, committer and dates are fixed by the head, so
-   * the same head and files give the same commit.
-   */
+  /** A commit on top of the default branch head in the ws cache (refs/train/<sha>, never checked out): `files` (path → new text, null deletes) are made from that head, and author, committer and dates are fixed by the head so the same head and files give the same commit. */
   async function commitOnHead(repo: string, agent: string, message: string, files: (dir: string, head: string, def: string) => Promise<Record<string, string | null>>, branch?: string) {
     const s = slugOf(repo);
     const def = branch ?? (await defaultBranch(s.slug));
@@ -2335,13 +1951,7 @@ export function createService(o: Options) {
       rmSync(join(index, ".."), { recursive: true, force: true });
     }
   }
-  /**
-   * A new app repository's first commit after GitHub's README: the app starter's tracked files (the product repo's
-   * modules/apps-platform/starter at its default branch, `git archive`, so nothing untracked) as the owner with the AidenHQ
-   * trailer, fast-forwarded onto
-   * the new repo's default branch. So an app's first PR holds only the app's own work, and the reviewer never reads the
-   * starter (its identity check, its pages, its lock file) as the agent's additions.
-   */
+  /** A new app repository's first commit after GitHub's README: the app starter's tracked files (the product repo's modules/apps-platform/starter at its default branch via `git archive`) as the owner with the AidenHQ trailer, fast-forwarded onto the new default branch, so an app's first PR holds only the app's own work and the reviewer never reads the starter as the agent's additions. */
   async function seedStarter(s: ReturnType<typeof slugOf>) {
     if (!o.productRepo) throw new Error("no product repo is set, so there is no app starter to copy");
     const p = slugOf(o.productRepo);
@@ -2368,11 +1978,7 @@ export function createService(o: Options) {
       rmSync(tmp, { recursive: true, force: true });
     }
   }
-  /**
-   * Where a share lands (publish_module, docs/design/sharing.md): the repo as GitHub reports it (missing is refused), its
-   * branch's tip fetched into the ws cache, why its `<module>/` folder or marketplace.json entry isn't this module's own, and
-   * the files that folder holds now (`existing`, relative to it): a publish replaces the folder, so the preview shows what goes.
-   */
+  /** Where a share lands (publish_module, docs/design/sharing.md): the repo as GitHub reports it (missing is refused), its branch tip fetched into the ws cache, why its `<module>/` folder or marketplace.json entry isn't this module's own, and the files that folder holds now (`existing`): a publish replaces the folder, so the preview shows what goes. */
   async function destination(repo: string, ref: string, module: string) {
     const s = slugOf(repo);
     if (!BRANCH.test(ref)) throw fail(400, `${ref.slice(0, 100)} is not a branch name`);
@@ -2389,11 +1995,7 @@ export function createService(o: Options) {
     const existing = (await git(dir, ["ls-tree", "-r", "-z", "--name-only", tip, "--", module])).split("\0").filter(Boolean).map((p) => p.slice(module.length + 1));
     return { s, tip, private: r.body?.private !== false, conflict, existing };
   }
-  /**
-   * An approved share: the previewed files under `<module>/` (any other file there removed, so the folder is exactly the
-   * preview) and the marketplace.json entry, as one commit on the previewed tip, pushed without force: a branch that moved
-   * fails it, and the owner previews again.
-   */
+  /** An approved share: the previewed files under `<module>/` (any other file there removed, so the folder is exactly the preview) and the marketplace.json entry as one commit on the previewed tip, pushed without force: a moved branch fails it and the owner previews again. */
   async function publishModule(a: { repo: string; ref: string; base: string; source: string; module: string; files: { path: string; text: string }[] }) {
     const s = slugOf(a.repo);
     const files = Object.fromEntries(a.files.map((f) => [`${a.module}/${f.path}`, f.text]));
@@ -2417,7 +2019,6 @@ export function createService(o: Options) {
     log("module published", { repo: s.slug, ref: a.ref, module: a.module, sha });
     return { ok: true, text: `Published the ${a.module} module to ${s.slug} \`${a.ref}\` at ${sha.slice(0, 12)}.`, objects: [`github:${s.slug.toLowerCase()}@${sha}`] };
   }
-  /** The release train's pin bump: one file edited as it is at the head. */
   const trainCommit = (repo: string, path: string, edit: (text: string) => string, message: string, base?: string) =>
     commitOnHead(repo, "release train", message, async (dir, head, def) => {
       // The bump is built on exactly the instance revision the compile preflight passed, never a main that moved since.
@@ -2426,11 +2027,7 @@ export function createService(o: Options) {
       if (text === undefined) throw fail(404, `${path} isn't on ${repo}'s ${def}`);
       return { [path]: edit(text) };
     });
-  /**
-   * POST /aidenhq/v1/apply/write (the kernel's executor key): the owner's typed settings change (kernel/src/settings-change.ts)
-   * as a commit on the instance's main, built from the texts the kernel computed at `base`. Only when main is still `base`;
-   * only instance config paths. The commit lands only through a kernel.apply, like any other.
-   */
+  /** POST /aidenhq/v1/apply/write (kernel executor key): the owner's typed settings change (kernel/src/settings-change.ts) as a commit on the instance's main, built from the texts the kernel computed at `base`; only when main is still `base`, only instance config paths; it lands only through a kernel.apply. */
   async function applyWrite(b: any) {
     const s = slugOf(b.repo);
     if (!same(s.slug, o.instanceRepo)) throw fail(403, `a settings change writes only the instance repo (${o.instanceRepo ?? "not set"}), not ${s.slug}`);
@@ -2448,9 +2045,7 @@ export function createService(o: Options) {
   const train = o.productRepo && o.instanceRepo && slugOf(o.instanceRepo).org.toLowerCase() !== LOCAL_ORG ? createReleaseTrain({
     dir: join(o.cacheDir, "release"), productRepo: o.productRepo, instanceRepo: o.instanceRepo, windowMinutes: 60, kernel, log, now: o.now, connected: () => access.connected(),
     commit: trainCommit,
-    // The target must compile the instance before a bump is filed (#1730): the kernel's read-only preflight, which runs the
-    // target's own staged compiler exactly as the apply does. Its throw is transient (the next poll retries); a refusal is the
-    // compiler's own first message.
+    // The target must compile the instance before a bump is filed: the kernel's read-only preflight runs the target's staged compiler as the apply does. Its throw is transient (the next poll retries); a refusal is the compiler's first message.
     async compile(to) {
       // The kernel bounds the whole check (two dep installs then the compile, `CHECK_DEADLINE_MS`); this client waits past that
       // bound so a slow host's completed verdict is never discarded and the deps reinstalled on the next poll.
@@ -2482,7 +2077,6 @@ export function createService(o: Options) {
   return Object.assign(async function handle(req: IncomingMessage, res: ServerResponse) {
     try {
       if (req.url === "/healthz") return send(res, 200, { ok: true });
-      // The commit identity a job's box commits as (the kernel's job identity, the executor key): the owner's.
       if (req.url === "/aidenhq/v1/identity" && req.method === "GET") {
         if (!keyed(req)) return send(res, 401, { error: "the kernel's executor key only" });
         if (!access.connected()) return send(res, 503, { error: "GitHub isn't connected" });
@@ -2514,7 +2108,7 @@ export function createService(o: Options) {
       const m = /^\/ops\/(snapshot|bundle|fetch|head|read|comment|commit|setup|runner_token|app_token)$/.exec(String(req.url ?? ""));
       if (m?.[1] === "setup" && req.method === "POST") {
         if (!keyed(req)) throw fail(401, "the kernel only");
-        // The kernel's own cap on an op's body (backplane.ts json: 1 MB), so whatever the kernel forwards fits.
+        // The kernel caps an op body at 1 MB (backplane.ts json): whatever it forwards fits.
         const r = await setupOp(await body(req, 1_000_000));
         return send(res, r.status, r.json);
       }
@@ -2529,9 +2123,7 @@ export function createService(o: Options) {
       else res.end();
     }
   }, {
-    /** The merge loop (merges.ts). */
     startMerges: () => merges.start(),
-    /** The release train (train.ts): only with the product and instance repos set. */
     startReleases: () => train?.start(),
     train, managedRepos: () => (access.connected() ? managedRepos() : Promise.resolve([] as string[])),
     /** The change feed this service's train reads its product tip from. */
@@ -2539,12 +2131,10 @@ export function createService(o: Options) {
     /** Held writes run once GitHub is connected again: checked every 30 s. */
     startHeld: () => { const t = setInterval(() => void stepHeld(), 30_000); t.unref?.(); return () => clearInterval(t); },
     stepHeld,
-    /** Flow's fact queue sent now (tests, shutdown). */
     flushFacts: () => flow.flush(),
     flow,
     stepReleases: () => train?.step(),
     stepMerges: () => merges.step(),
-    /** Ship's round decision for an adopted PR (merges.ts decision), for /internal/ship/decision. */
     shipDecision: (repo: string, number: number, head: string, view?: { pr: any; main: { name: string; oid?: string; rollup?: any }; stackedOn?: number; comments?: CommentsAsk }) => merges.decision(repo, number, head, view),
   });
 }

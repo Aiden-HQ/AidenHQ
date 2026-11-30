@@ -56,6 +56,9 @@ Part 2 of 2; [conventions-design.md](conventions-design.md) comes first.
   common path and let rare cases fail loudly. Between designs, choose the one simplest to maintain long term (fewer
   paths, credentials, setup steps and special cases), decide it yourself and state why in one line; ask the owner only
   what is theirs to decide (money, credentials they must create, security trade-offs, what users see).
+- **Comments say only what the code can't.** A non-obvious why in one line: an invariant, trust boundary, API quirk, ordering trap. No
+  restating, narration, excuses, history or commented-out code. Rationale goes to the module README or `docs/design/`, a still-true TODO to
+  a GitHub issue.
 - **No owner data in the product.** Real names, emails, IPs, hostnames, org names and ids belong in the instance repo
   or `CLAUDE.local.md`. Tests use neutral examples (`acme`, `acme-agents`, `example.com`, documentation IP ranges).
 - **A write's card states facts** (who asked, the ask fenced, what will happen) and never addresses the reviewer; the

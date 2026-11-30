@@ -1,9 +1,8 @@
 name: grading
 description: "Completion checks as housekeeping: a delegated task's rubric, one check of it after the task closes (read from the agent's own report), and the result on the board. Nothing is held or sent back. In the default bundle."
 license: MIT
-# The service polls its open rubrics (service/src/check.ts): once a task is done, one model pass reads the rubric and the agent's
-# report (kernel.cp-read), with a grader token billed to the task (kernel.grader); an unmet criterion sends the delegating agent one
-# wake notice (kernel.wake). It never writes to the control plane itself.
+# The service polls its open rubrics (service/src/check.ts): once a task is done, one model pass reads the rubric and the agent's report (kernel.cp-read), with a
+# grader token billed to the task (kernel.grader); an unmet criterion sends the delegating agent one wake notice (kernel.wake). It never writes to the control plane.
 roles:
   requests: [ kernel.cp-read, kernel.grader, kernel.wake ]
 # A task a module files with {deliverable, rubric} (POST /v1/tasks): the kernel files its rubric here (kernel/src/modtasks.ts).
@@ -23,7 +22,7 @@ services:
       build: ./service
       tmp: 16m
       port: 8096
-      # The kernel's listener is a host address: reached the way every module with no legacy link reaches it.
+      # The kernel's listener is a host address.
       egress: true
       links: [ board ] # the board's reads (until the board is a module)
       data: ["grades:/data"]

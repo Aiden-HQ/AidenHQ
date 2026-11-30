@@ -1,12 +1,8 @@
 import { createHmac } from "node:crypto";
 import { GitHubRefused } from "./github.js";
 
-// The owner-data scrub (spec §6.9a): an upstream issue is public, so nothing naming the instance's owner, its hosts or its
-// accounts leaves. Two layers: the instance's own literals (compile's owner_terms: the owner's names, email and orgs, and
-// every host and email an instance setting holds), and classes of data no product issue needs (any email, any IP outside
-// loopback, documentation ranges and the product's backplane, control-plane and chat ids, credentials). Outgoing issue text
-// is rewritten with those matches replaced (scrubText); anything the rewrite can't reach — data hidden behind entities,
-// tags or look-alikes — still refuses the whole write, so nothing leaks.
+// The owner-data scrub (spec §6.9a): an upstream issue is public, so nothing naming the owner, their hosts or accounts may leave. Two layers: the instance's own literals (compile's owner_terms) and classes of data no product issue needs (emails, IPs outside loopback/documentation/backplane ranges, control-plane and chat ids, credentials).
+// scrubText rewrites matches; anything it can't reach (entities, tags, look-alikes) still refuses the whole write.
 
 export const SECRETS: [string, RegExp][] = [
   ["a GitHub token", /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})/g],
@@ -16,7 +12,7 @@ export const SECRETS: [string, RegExp][] = [
   ["a Google key", /\bAIza[0-9A-Za-z_-]{35}/g],
   ["a bot token", /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g],
   ["a JWT", /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g],
-  // The header alone is no use: the key is the body under it, so the whole block goes, to its matching END or the end.
+  // The key is the body under the header, so the whole block goes, to its END or the end.
   ["a private key", /-----BEGIN ([A-Z ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----\n?|$)/g],
 ];
 const CLASSES: [string, RegExp][] = [
@@ -33,10 +29,7 @@ const ALLOWED = [/@example\.(com|org|net)$/i, /^127\./, /^0\.0\.0\.0$/, /^10\.23
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
-/**
- * The text as GitHub renders it, for matching: HTML entities decoded, comments and tags dropped, format characters
- * (zero-width and the like) removed, NFKC look-alikes folded, Markdown escapes and emphasis marks dropped.
- */
+/** The text as GitHub renders it, for matching: entities decoded, comments, tags and format characters dropped, NFKC folded, Markdown escapes and emphasis removed. */
 export function rendered(text: string): string {
   let t = text;
   for (let i = 0; i < 3; i++) // nested entities (&amp;#65;) decode in a few rounds
@@ -50,17 +43,13 @@ export function rendered(text: string): string {
     .replace(/[*_~`]/g, "");
 }
 
-/**
- * Opaque, stable ids for where a report came from: the instance and the agent, keyed by this instance's own origin key
- * (github_origin_key, used for nothing else). Without a key nothing is filed: throws.
- */
+/** Opaque, stable ids for the instance and agent, keyed by github_origin_key (used for nothing else); throws without a key, so nothing is filed. */
 export function originIds(secret: string, agent: string): { instance: string; agent: string } {
   if (secret.length < 16) throw new Error("no origin key (github_origin_key) is mounted, so nothing is filed upstream; the next apply generates it");
   const id = (s: string) => createHmac("sha256", secret).update(s).digest("hex").slice(0, 12);
   return { instance: id("aidenhq-instance"), agent: id(`aidenhq-agent:${agent}`) };
 }
 
-/** What in `text` (as written, and as GitHub renders it) is owner data, as `kind: match` lines (credentials masked); empty when it may go out. */
 export function scrubProblems(raw: string, terms: string[]): string[] {
   const out = new Set<string>();
   const text = `${raw}\n${rendered(raw)}`;
@@ -74,7 +63,6 @@ export function scrubProblems(raw: string, terms: string[]): string[] {
   return [...out];
 }
 
-/** `text` with every piece of owner data replaced by `[redacted]`, matched by the same rules as scrubProblems. */
 export function scrubText(raw: string, terms: string[]): string {
   let text = raw;
   for (const [, re] of SECRETS) text = text.replace(re, "[redacted]");
@@ -84,20 +72,13 @@ export function scrubText(raw: string, terms: string[]): string {
   return text;
 }
 
-/**
- * The instance's literals from OWNER_TERMS (comma-separated, compiled from its settings), without the upstream's own org and
- * host (they name the product, not the owner) and anything too short to match safely.
- */
+/** OWNER_TERMS literals minus the upstream's own org and host (they name the product) and anything too short to match safely. */
 export function ownerTerms(list: string, upstream: string): string[] {
   const org = upstream.split("/")[0]!.toLowerCase();
   return [...new Set(list.split(",").map((t) => t.trim()).filter((t) => t.length >= 3 && ![org, "github.com", "www.github.com"].includes(t.toLowerCase())))];
 }
 
-/**
- * The one gate for text posted in public as the owner (a comment, a thread reply): owner data rewritten out (scrubText), then
- * checked raw and as GitHub renders it (scrubProblems); anything left refuses the post. The refusal names only the kinds found,
- * never the values, so the logs that carry it hold no owner data.
- */
+/** The one gate for text posted publicly as the owner: scrubText, then scrubProblems on the raw and rendered text; anything left refuses, naming only kinds, never values (logs carry it). */
 export function publicText(body: string, terms: string[], what: string): string {
   const text = scrubText(body, terms);
   const left = scrubProblems(text, terms);

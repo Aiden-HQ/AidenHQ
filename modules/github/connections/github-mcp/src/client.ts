@@ -1,19 +1,6 @@
-// The one client every GitHub call in this process goes through (docs/design/github-identity.md). Every write names its actor,
-// chosen by `actorFor(target, op)`: the instance's GitHub App where it is installed on the target and its installation has
-// accepted every permission the op needs (OPS), else the owner's sign-in; nothing else switches it (no fallback on an error or a
-// rate limit, and a broken App throws). A write with no actor, or a GraphQL mutation outside MUTATIONS, is refused. Reads go as the
-// App where its installation holds the read's permission (readerFor), else as the owner. One rate limiter: a call issued
-// interactively (from a tool) fails at once as a typed
-// `rate_limited` need when a limit blocks it, because a tool call can't sleep past its timeout; a background call (a job) waits
-// while REST or GraphQL is below a 20% reserve. Content-creating writes go one at a time per identity (the owner, or one App
-// installation: each has its own limits and queue), at least a second apart, and wait out
-// GitHub's secondary limit, as its guidance asks, but only inside the write's budget: the writes of one tool invocation share
-// one 240 s budget, fixed when the invocation starts so its own reads spend it too (below the kernel's 300 s allowance), and a
-// write that cannot start in what is left fails at once, `rate_limited` (with its `until`) or `write_busy` for a queue that is
-// too deep. A background write (a job's) is not on that clock and keeps waiting a limit out, as before.
-// Typed needs name the cause and the one fix: a refusal the owner can fix (connect, reconnect, a scope, an org's SSO or app
-// restriction) is needs_owner (vendor/needs.ts), which the kernel routes to the owner or the digest. The token never leaves this
-// process: token() is for git children here only, and no answer carries it.
+// The one client for every GitHub call in this process (docs/design/github-identity.md). Every write names its actor, chosen by `actorFor(target, op)`: the instance's App where installed on the target with every permission the op needs accepted (OPS), else the owner's sign-in; nothing else switches it (no fallback on an error or rate limit; a broken App throws). A write with no actor, or a GraphQL mutation outside MUTATIONS, is refused. Reads go as the App where its installation holds the read's permission (readerFor), else the owner.
+// One rate limiter: an interactive call (a tool) fails at once as a typed `rate_limited` need when a limit blocks it, since a tool can't sleep past its timeout; a background call (a job) waits while REST or GraphQL is below a 20% reserve and keeps waiting a limit out. Content-creating writes go one at a time per identity (the owner, or one App installation: separate limits and queues), at least a second apart, waiting out GitHub's secondary limit only inside the write's budget: one tool invocation's writes share one 240 s budget fixed at its start (so its reads spend it too; below the kernel's 300 s allowance), and a write that can't start in what is left fails at once as `rate_limited` (with `until`) or `write_busy` (queue too deep).
+// Typed needs name the cause and the one fix: an owner-fixable refusal (connect, reconnect, a scope, an org's SSO or app restriction) is needs_owner (vendor/needs.ts), routed by the kernel. The token never leaves this process: token() is for git children only.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { needsOwner } from "@aidenhq/sdk/vendor/needs";
 import type { Auth } from "@aidenhq/sdk/vendor/oauth";
@@ -21,11 +8,7 @@ import { AppError, AppGone, covers as levelCovers, type GitHubApp, type Installa
 
 const API = "https://api.github.com";
 
-/**
- * What a write does, and the installation permissions it needs to go as the App (GitHub's "Permissions required for GitHub Apps").
- * `null`: never the App (no permission is asked for it), so always the owner. `push` always needs `workflows`, so who pushes
- * depends on the repo, never on the diff.
- */
+/** What a write does and the installation permissions it needs to go as the App (GitHub's "Permissions required for GitHub Apps"). `null`: never the App, always the owner. `push` always needs `workflows`, so who pushes depends on the repo, never on the diff. */
 export const OPS = {
   push: { contents: "write", workflows: "write" },
   merge: { contents: "write" },
@@ -46,7 +29,6 @@ export const OPS = {
   runner_token: null,
 } as const satisfies Record<string, Record<string, "read" | "write"> | null>;
 export type Op = keyof typeof OPS;
-/** Where a write lands: a repository (`owner/name`), or an account (an org's project, repo creation, runner registration). */
 export type Target = { repo: string } | { org: string };
 
 /** The GraphQL mutations this process may send, each with the variable that names its target (the write's actor is chosen for it). */
@@ -63,7 +45,6 @@ export const MUTATIONS = {
   SET_PROJECT_FIELD: `mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) { updateProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field, value: { singleSelectOptionId: $option } }) { projectV2Item { id } } }`,
 } as const;
 export type Mutation = keyof typeof MUTATIONS;
-/** The most review threads one RESOLVE_THREAD request resolves. */
 export const RESOLVE_MAX = 100;
 /** RESOLVE_THREAD for `n` threads (target: the threads' PR): aliased mutations `t0..t<n-1>`, each with its own `$t<i>`. */
 export const resolveThreadsDoc = (n: number) => `mutation(${Array.from({ length: n }, (_, i) => `$t${i}: ID!`).join(", ")}) { ${Array.from({ length: n }, (_, i) => `t${i}: resolveReviewThread(input: { threadId: $t${i} }) { thread { id isResolved } }`).join(" ")} }`;
@@ -78,14 +59,12 @@ export type Need =
   | { cause: "unreachable"; repo: string }
   | { cause: "rate_limited"; until: string; /** GitHub itself refused the request (not this process's reserve). */ by?: "github" }
   | { cause: "write_busy" }
-  /** The App is set up but doesn't work (its saved files, its key, a suspension, GitHub's refusal or outage). Never the owner instead. */
   | { cause: "app_broken"; detail: string }
   /** GitHub refused the App a call its installation's accepted permissions should allow: the installation is read again next time. */
   | { cause: "app_refused"; target: string; message: string };
 
 const OWNER_FIXABLE = new Set<Need["cause"]>(["not_connected", "expired", "scope", "sso", "restricted"]);
 
-/** The cause and its fix, in one sentence. */
 export function needText(n: Need): string {
   switch (n.cause) {
     case "not_connected": return "GitHub isn't connected";
@@ -101,13 +80,11 @@ export function needText(n: Need): string {
   }
 }
 
-/** The plain error word a tool or route answers for a need nobody can fix by signing in. */
 export const needError = (n: Need) => (n.cause === "rate_limited" ? "github_rate_limited" : n.cause === "write_busy" ? "github_write_busy" : n.cause === "app_broken" ? "github_app_broken" : n.cause === "app_refused" ? "github_app_refused" : "github_unreachable");
 
 export class GitHubNeed extends Error {
   readonly need: Need;
   readonly ownerFixable: boolean;
-  /** `detail` adds what a caller should know about this particular call (the cause and its fields are kept). */
   constructor(need: Need, detail?: string) {
     super(detail ?? needText(need));
     this.need = need;
@@ -115,7 +92,6 @@ export class GitHubNeed extends Error {
   }
 }
 
-/** A tool's answer for a need: an owner-fixable one is needs_owner (the kernel tells whoever should hear it); the rest plain. */
 export function needResult(e: GitHubNeed): { isError: true; content: { type: "text"; text: string }[] } {
   const n = e.need;
   if (n.cause === "unreachable" || n.cause === "rate_limited" || n.cause === "write_busy" || n.cause === "app_broken" || n.cause === "app_refused") {
@@ -124,12 +100,7 @@ export function needResult(e: GitHubNeed): { isError: true; content: { type: "te
   return needsOwner({ cause: n.cause, detail: e.message, ...(n.cause === "scope" ? { scope: n.scope } : {}), ...(n.cause === "sso" || n.cause === "restricted" ? { org: n.org, url: n.url } : {}) });
 }
 
-/**
- * One row of the board's sign-in card (what works, or what is wrong and its one fix). The board renders these as given. `time` is
- * an ISO instant the board shows after `value` in the viewer's local time; an `href` is GitHub's page or a board path (`#/...`),
- * an `admin` path a page on the kernel's admin listener. A suggestion (`hint` and its action) carries a `dismiss` key: once the
- * owner dismisses it, the board drops both from the row for good.
- */
+/** One row of the board's sign-in card (what works, or what is wrong and its one fix), rendered as given. `time`: ISO instant shown after `value` in local time; `href`: GitHub's page, a board path (`#/...`) or an `admin` path on the kernel's admin listener. A suggestion (`hint` and its action) carries a `dismiss` key: once dismissed the board drops both for good. */
 export type StatusLine = { label: string; value: string; time?: string; state: "ok" | "warn" | "error"; hint?: string; dismiss?: string; action?: { label: string; href?: string; admin?: string; reconnect?: true } };
 
 export type GitHubStatus = {
@@ -137,61 +108,41 @@ export type GitHubStatus = {
   scopes: string[];
   problems: { org: string; cause: "sso" | "restricted"; url: string; message?: string }[];
   rate?: { remaining: number; limit: number; reset: string };
-  /** The card's rows; empty while not connected. */
   lines: StatusLine[];
 };
 
-/** An App installation's calls (inside this module): its own token, pacing and rate limits; never the sign-in's state. */
 type Identity = {
   key: string;
   token(fresh?: boolean): Promise<string>;
-  /** The repo or account its installation was looked up for: evicted when GitHub refuses it a permission. */
   target: string;
-  /** Each call as it was answered: a refusal (its words) or a success (undefined), so the card sees when it stops working. */
+  /** Each call's outcome (a refusal's words, or undefined), so the card sees when it stops working. */
   wrote?(refusal?: string): void;
 };
 type Rest = (method: string, path: string, body?: unknown, o?: Omit<CallOpts, "actor">) => Promise<{ status: number; body: any; headers: Headers }>;
-/**
- * Who one write attempt goes as (actorFor): every call of the attempt (the reads that decide it, the git token, the mutation and
- * the reads after it) goes through it, so the attempt never changes identity part-way.
- */
+/** Who one write attempt goes as (actorFor): every call of the attempt (deciding reads, git token, mutation, later reads) goes through it, so the identity never changes part-way. */
 export type Actor = {
   kind: "app" | "owner";
-  /** The pacing key: `owner`, or `app:<installation id>`. */
   key: string;
-  /** The App's bot user id (GitHub's `user.id` on what it writes); the owner has none here. */
   botId?: number;
-  /** Its login and git identity: the owner's account, or the App's bot (`<slug>[bot]`). */
   identity(): Promise<{ login: string; name: string; email: string }>;
   rest: Rest;
-  /** The whole GraphQL answer ({data, errors}); a mutation must be one of MUTATIONS. */
   graphql(query: string, variables: Record<string, unknown>, o?: { background?: boolean; deadline?: number }): Promise<any>;
-  /** A registered mutation (MUTATIONS) by name, answered as REST answers (status and the whole GraphQL body). */
   mutate(name: Mutation, variables: Record<string, unknown>, o?: { deadline?: number }): Promise<{ status: number; body: any; headers: Headers }>;
   /** A token for one git child's env here (never returned by any route). */
   gitToken(): Promise<string>;
 };
 type CallOpts = {
   background?: boolean; accept?: string;
-  /** Who the call goes as; required for a write (a write with none is refused). */
   actor?: Actor;
-  /** A conditional read with the caller's own ETag (the change feed keeps its own): a 304 is answered as the 304. Every other GET
-   * goes through the shared ETag cache instead (`cached`), which answers an unchanged read from the body it kept. */
+  /** A conditional read with the caller's own ETag (the change feed's): a 304 is answered as the 304. Every other GET goes through the shared ETag cache (`cached`). */
   etag?: string;
-  /** Who is calling, for the hourly count of calls by caller and status (the change feed, the sync, …). The change feed ("feed")
-   * skips the background reserve down to a small floor: its 304s are free and its 200s are the changes every consumer needs. */
+  /** Who is calling, for the hourly count by caller and status. The change feed ("feed") skips the background reserve down to a small floor: its 304s are free and its 200s are the changes every consumer needs. */
   caller?: string;
-  /** The latest this call may spend waiting out a rate limit (a read) or waiting out a quota before its write is retried.
-   * Past it the call refuses at once as a typed rate_limited need instead of sleeping until the reset, which is what a
-   * background scan wants for work it can defer to its next pass. On a read it bounds the wait, not the request: a read that
-   * starts at the deadline still gets its own attempt timeout. A write that cannot see its attempt through inside it fails
-   * (a write must never land after its caller was told it failed). */
+  /** The latest this call may spend waiting out a rate limit (read) or quota (write retry); past it the call refuses at once as a typed rate_limited need, for background scans that can defer. On a read it bounds the wait, not the request. A write that can't see its attempt through inside it fails: a write must never land after its caller was told it failed. */
   deadline?: number;
-  /** The owner's own sign-in, never the App: a read that probes what the owner's credential reaches (a failed git fetch's cause). */
   owner?: true;
 };
 
-/** The instance's optional GitHub App as this client uses it (github-app.ts). */
 export type AppSource = Pick<GitHubApp, "installed" | "installedOn" | "evict" | "token" | "identity" | "wrote">;
 
 export interface GitHubAccess {
@@ -199,13 +150,9 @@ export interface GitHubAccess {
   identity(): Promise<{ login: string; name: string; email: string }>;
   /** The owner's token, for git children inside this process only (a fetch; a push takes its actor's gitToken). */
   token(): Promise<string>;
-  /** The one chooser: the App where installed on `target` with every permission `op` needs, else the owner. A broken App throws. */
   actorFor(target: Target, op: Op): Promise<Actor>;
-  /** The actor a pacing key names (an async merge request read back as the identity that made it). */
   actorByKey(key: string): Promise<Actor>;
-  /** A read (as the App where it can, else the owner), or a write as `actor`, which a write must name. */
   rest(method: string, path: string, body?: unknown, o?: CallOpts): Promise<{ status: number; body: any; headers: Headers }>;
-  /** The whole GraphQL answer ({data, errors}): a query; a mutation goes through an actor. */
   graphql(query: string, variables: Record<string, unknown>, o?: { background?: boolean; actor?: Actor; deadline?: number }): Promise<any>;
   scopes(): string[];
   status(): GitHubStatus;
@@ -216,7 +163,6 @@ export interface GitHubAccess {
   withCaller<T>(caller: string, fn: () => T): T;
 }
 
-/** Scopes that include others (GitHub's OAuth scope tree). */
 const IMPLIES: Record<string, string[]> = {
   repo: ["repo:status", "repo_deployment", "public_repo", "repo:invite", "security_events"],
   "admin:org": ["write:org", "read:org", "manage_runners:org"],
@@ -226,15 +172,9 @@ const IMPLIES: Record<string, string[]> = {
 };
 const covers = (have: string[], want: string) => have.some((h) => h === want || IMPLIES[h]?.includes(want));
 const split = (h: string | null) => (h ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-/** The repo a path names when the path is the repository itself (`/repos/o/r`); its sub-resources' 404s are answers. */
 const repoOf = (path: string) => /^\/repos\/([^/?#]+)\/([^/?#]+)(?:[?#].*)?$/.exec(path);
-/** A repo-scoped path: the repo and the rest of the path (no query). */
 const inRepo = (path: string) => /^\/repos\/([\w.-]+)\/([\w.-]+)(\/[^?#]*)?(?:[?#].*)?$/.exec(path);
-/**
- * The installation permission a repo read needs, by the path after `/repos/o/r` (GitHub's per-endpoint permission tables); none: a
- * path not listed here, which the owner reads. An installation without the permission would not see the read at all, or (an issue
- * list without `issues`) would see a filtered list, so a read goes as the App only where the installation holds it.
- */
+/** The installation permission a repo read needs, by the path after `/repos/o/r` (GitHub's per-endpoint tables); none: the owner reads. An installation without it would not see the read, or (an issue list without `issues`) a filtered list, so a read goes as the App only where it holds it. */
 const PERMISSIONS: [RegExp, string][] = [
   [/^$/, "metadata"],
   [/^\/collaborators\//, "metadata"],
@@ -248,35 +188,26 @@ const PERMISSIONS: [RegExp, string][] = [
   [/^\/(?:contents|git|commits|compare|branches|readme|tags|releases)\b/, "contents"],
 ];
 const permissionOf = (rest: string) => PERMISSIONS.find(([re]) => re.test(rest))?.[1];
-/** GitHub's words for a call its installation's permissions don't allow. */
 const NOT_ACCESSIBLE = /not accessible by integration/i;
-/** The shared ETag cache's bounds: its whole size, and the largest answer it keeps. */
 const CACHE_BYTES = 32 * 1024 * 1024, CACHE_ENTRY_BYTES = 1024 * 1024;
 const ownerOf = (path: string) => /^\/(?:repos|orgs)\/([^/?#]+)/.exec(path)?.[1];
 
 type Rate = { remaining: number; limit: number; reset: number };
-/**
- * One identity's limits (the owner, or one App installation): GitHub counts each separately, so each has its own rate limits,
- * its own serial write queue and its own secondary-limit backoff; a new installation token keeps its identity's.
- */
+/** One identity's limits (the owner, or one App installation): GitHub counts each separately, so each has its own rate limits, serial write queue and secondary-limit backoff; a new installation token keeps its identity's. */
 type Pace = {
   rates: Map<string, Rate>;
-  /** After a rate-limit refusal: no call goes before this (epoch ms). */
   blockedUntil: number;
   /** After a secondary-limit refusal: no content-creating call goes before this (epoch ms); reads are unaffected. */
   writeBlockedUntil: number;
   secondaryStreak: number;
   lastWriteEnd: number;
   writeTail: Promise<unknown>;
-  /** Content-creating writes sent this hour (the log's per-identity count). */
   hour: { at: number; writes: number };
 };
 const newPace = (): Pace => ({ rates: new Map(), blockedUntil: 0, writeBlockedUntil: 0, secondaryStreak: 0, lastWriteEnd: 0, writeTail: Promise.resolve(), hour: { at: 0, writes: 0 } });
 type Sleep = (ms: number) => Promise<void>;
-/** Calls `fire` after `ms`; the returned function cancels it. */
 type Timer = (ms: number, fire: () => void) => () => void;
 
-/** The change feed's reads stop only this close to empty (the rest of the reserve is theirs). */
 const FEED_FLOOR = 100;
 /** GitHub: content-creating requests go serially, at least this far apart (its secondary-limit guidance). */
 const WRITE_GAP_MS = 1000;
@@ -284,41 +215,30 @@ const WRITE_GAP_MS = 1000;
 const SECONDARY_BASE_MS = 60_000;
 /** One attempt's own fetch limit; a write starts no attempt with less than this left in its budget. */
 const ATTEMPT_TIMEOUT_MS = 30_000;
-/** A content-creating call's whole budget, fixed when the call starts: the kernel gives a tool 300 s by default and then
- * allows 30 s more (kernel/src/proxy.ts:156,239), and the caller's own tool timeout is 300 s (services/computer/lib.ts:28), so
- * a write waits and retries only inside this, comfortably before either cuts the call off. The module can't read its own
- * allowance, so this is the conservative constant, fixed against that 300 s default. */
+/** A content-creating call's whole budget, fixed at its start: the kernel gives a tool 300 s plus 30 s more (kernel/src/proxy.ts:156,239) and the tool timeout is 300 s (services/computer/lib.ts:28), so a write waits and retries only inside this. The module can't read its own allowance: this is the conservative constant. */
 const WRITE_BUDGET_MS = 240_000;
 const SECONDARY = /secondary rate limit|abuse detection|submitted too quickly/i;
-/** One tool invocation's writes share one budget: the store holds the deadline, fixed at the invocation's entry. */
 const invocation = new AsyncLocalStorage<{ deadline: number; owner: boolean }>();
-/** Who the calls in this async context are for (the hourly count's caller): a tool, a route, a loop. */
 const callers = new AsyncLocalStorage<string>();
 
-/** Runs `fn` as one tool invocation (main.ts's tool wrapper): every write it makes shares one 240 s budget, fixed when the
- * invocation starts, so a preflight read and a second write both spend that same budget and no write is sent after it. */
+/** Runs `fn` as one tool invocation (main.ts's tool wrapper): its writes share one 240 s budget fixed at the start, so a preflight read and a later write spend the same budget and no write is sent after it. */
 export function withWriteBudget<T>(fn: () => Promise<T>, at: () => number = Date.now): Promise<T> {
   return invocation.run({ deadline: at() + WRITE_BUDGET_MS, owner: false }, fn);
 }
-/** Runs `fn` as one tool invocation (withWriteBudget) and says whether the owner's sign-in answered any of its calls: a tool
- * whose every read the App served proves nothing about the sign-in, so it must not mark it working. */
+/** Runs `fn` as one tool invocation (withWriteBudget) and says whether the owner's sign-in answered any call: a tool whose reads the App all served proves nothing about the sign-in. */
 export async function withOwnerTrace<T>(fn: () => Promise<T>, at: () => number = Date.now): Promise<{ value: T; owner: boolean }> {
   const store = { deadline: at() + WRITE_BUDGET_MS, owner: false };
   const value = await invocation.run(store, fn);
   return { value, owner: store.owner };
 }
-/** The deadline of the tool invocation this call belongs to, or undefined outside a tool call. */
 export function writeBudgetDeadline(): number | undefined {
   return invocation.getStore()?.deadline;
 }
-/** Whether what is left of this tool invocation's budget can still start a write's attempt. A caller that waits for another
- * write past this point must fail fast instead: its own reads and writes would otherwise run after the caller was told it
- * failed. Outside a tool call there is no budget, so this is false. */
+/** Whether what is left of this invocation's budget can still start a write attempt. A caller waiting on another write past this point must fail fast: its reads and writes would run after it was told it failed. False outside a tool call (no budget). */
 export function writeBudgetSpent(at: number = Date.now()): boolean {
   const deadline = writeBudgetDeadline();
   return deadline !== undefined && at + ATTEMPT_TIMEOUT_MS > deadline;
 }
-/** Whether a request creates content: any non-read method, except a GraphQL query. */
 const createsContent = (method: string, path: string, body: unknown) =>
   !["GET", "HEAD", "OPTIONS"].includes(method) && (path !== "/graphql" || /^\s*mutation\b/.test(String((body as { query?: unknown } | undefined)?.query ?? "")));
 
@@ -330,15 +250,10 @@ export function createAccess(o: {
   now?: () => number;
   sleep?: Sleep;
   timer?: Timer;
-  /** Background calls wait while `remaining` is below this share of `limit`. */
   reserve?: number;
-  /** GITHUB_FLEET_ORG and GITHUB_CI, for the status card. */
   env?: Record<string, string | undefined>;
-  /** Each content-creating write, by identity (how much of the owner's limit the App takes off it). */
   log?: (msg: string, f: Record<string, unknown>) => void;
-  /** The owner's GraphQL org query answered with no errors: the org's sso/restricted need is the owner's fix made. */
   onOrgOk?: (org: string) => void;
-  /** The instance's optional GitHub App: writes go as it where actorFor picks it, repo reads where `readerFor` can. */
   app?: AppSource;
 }): GitHubAccess {
   const fetchImpl = o.fetchImpl ?? fetch;
@@ -361,7 +276,6 @@ export function createAccess(o: {
 
   const connected = () => o.auth.signedIn() && o.auth.status().state !== "expired";
 
-  /** An org's GraphQL answer came back with no errors: the restriction is lifted, so the card's warning and the kernel's row go. */
   const orgOk = (org: string) => {
     problems.delete(org.toLowerCase());
     try { o.onOrgOk?.(org); } catch { /* a report never breaks the call it reports */ }
@@ -382,10 +296,7 @@ export function createAccess(o: {
     throw new GitHubNeed(n, (n.cause === "sso" || n.cause === "restricted") && n.message ? `${needText(n)}. GitHub said: ${n.message}` : undefined);
   }
 
-  /** Waits out a rate-limit refusal (background), or refuses (interactive: a tool call can't sleep past its timeout).
-   * A background call sleeps on the reserve and on a refusal alike, but only where a write can still see its attempt through
-   * inside its budget; anything it cannot wait out is the same typed need as an interactive call's. A read's `deadline` bounds
-   * the wait itself (`read`), never the attempt: a read that starts just before it still gets its own fetch timeout. */
+  /** Waits out a rate-limit refusal (background) or refuses (interactive: a tool can't sleep past its timeout). A background call sleeps on the reserve and on a refusal alike, only where a write can still see its attempt through inside its budget; anything it can't wait out is the same typed need. A read's `deadline` bounds the wait, never the attempt. */
   async function admit(p: Pace, resource: string, background: boolean, deadline?: number, read = false, feed = false): Promise<void> {
     for (;;) {
       const t = now();
@@ -399,10 +310,7 @@ export function createAccess(o: {
     }
   }
 
-  /**
-   * `sentFor`: the sign-in's scopes when the request went out. A call that started under the old grant and answered after a
-   * reconnect still carries the old grant's header, so it is labelled with the sign-in it was sent under, never the current one.
-   */
+  /** `sentFor`: the sign-in's scopes when the request went out: a call started under the old grant and answered after a reconnect still carries the old grant's header, so it is labelled with the sign-in it was sent under. */
   function observe(p: Pace, res: Response, sentFor: string): void {
     const s = res.headers.get("x-oauth-scopes");
     if (s !== null && p === owner) {
@@ -417,10 +325,7 @@ export function createAccess(o: {
     }
   }
 
-  /**
-   * The need a refusal means, or undefined when the answer is just an answer. For another identity (`app`) only the rate limits
-   * are needs: its 401 and 403s are its own errors, never the owner's sign-in to fix.
-   */
+  /** The need a refusal means, or undefined when it's just an answer. For another identity (`app`) only rate limits are needs: its 401/403s are its own errors, never the owner's sign-in to fix. */
   function classify(p: Pace, path: string, res: Response, body: any, app: boolean): Need | undefined {
     if (res.status === 401 && !app) return { cause: "expired" };
     if (res.status !== 403 && res.status !== 404 && res.status !== 429) return undefined;
@@ -456,11 +361,9 @@ export function createAccess(o: {
     return undefined;
   }
 
-  /** Whether an attempt that can only start at `at` still sees its 30 s through inside the write's budget. A background
-   * write has no deadline: it is a job, not a tool call, so it may wait as long as it must (as it always has). */
+  /** Whether an attempt starting at `at` still sees its 30 s through inside the write's budget. A background write has no deadline: it is a job and may wait as long as it must. */
   const fits = (deadline: number | undefined, at = now()) => deadline === undefined || at + ATTEMPT_TIMEOUT_MS <= deadline;
 
-  /** Fails a write that cannot start in budget: the real limit when one blocks it, the queue when that is the reason. */
   function noBudget(p: Pace): never {
     if (p.writeBlockedUntil > now()) fail({ cause: "rate_limited", until: new Date(p.writeBlockedUntil).toISOString() });
     fail({ cause: "write_busy" });
@@ -469,11 +372,7 @@ export function createAccess(o: {
   function send(method: string, path: string, body: unknown, resource: string, background: boolean, accept?: string, as?: Identity, etag?: string, readDeadline?: number, caller?: string, ownerOnly = false) {
     const p = paceOf(as);
     if (!createsContent(method, path, body)) return read(method, path, body, resource, background, accept, as, etag, readDeadline, caller, ownerOnly);
-    // One budget for the tool invocation this write belongs to, fixed at its entry so preflight reads and earlier writes
-    // have already spent it (and before the queue: a write that waited behind others has spent that wait too); outside a
-    // tool call, each write gets its own. A background write (a job's, never a tool's) is not on a caller's clock: it keeps
-    // the patience it always had and waits a limit out, inside the queue like every other write — unless its caller gave one
-    // (a recovery write that must not hold the scan), which bounds that wait the same way a tool's budget does.
+    // One budget per tool invocation, fixed at its entry so preflight reads and earlier writes (and the queue wait) have already spent it; outside a tool call each write gets its own. A background write waits a limit out inside the queue unless its caller gave a `deadline` (a recovery write that must not hold the scan).
     const deadline = readDeadline ?? (background ? undefined : invocation.getStore()?.deadline ?? now() + WRITE_BUDGET_MS);
     return queued(p, deadline, () => paced(p, deadline, () => attempt(p, method, path, body, resource, background, accept, deadline, as, false, undefined, caller)));
   }
@@ -487,14 +386,9 @@ export function createAccess(o: {
       throw e;
     }
   };
-  /** An installation's identity for this client's calls (its own pacing key and token). */
   const installationOf = (app: AppSource, inst: Installation, target: string): Identity => ({ key: `app:${inst.id}`, target, token: (fresh) => app.token(inst.id, fresh), wrote: (refusal) => app.wrote(refusal) });
 
-  /**
-   * Who reads a repo when the caller named nobody: the App's installation where the App is installed on the repo and its
-   * installation holds the permission the read needs (PERMISSIONS), else the owner (undefined). REST only: GraphQL reads stay the
-   * owner's unless an actor makes them. A broken App throws (app_broken), and a read GitHub refuses the App is `app_refused`.
-   */
+  /** Who reads a repo when the caller named nobody: the App's installation where installed on the repo and holding the read's permission (PERMISSIONS), else the owner (undefined). REST only: GraphQL reads stay the owner's unless an actor makes them. A broken App throws (app_broken); a read GitHub refuses the App is `app_refused`. */
   async function readerFor(method: string, path: string): Promise<Identity | undefined> {
     if (!o.app || method !== "GET") return undefined;
     const m = inRepo(path);
@@ -507,13 +401,11 @@ export function createAccess(o: {
     return installationOf(app, inst, r);
   }
 
-  /** A read, as the caller's identity (an actor's), else as the App where it can (readerFor), else as the owner. */
   async function read(method: string, path: string, body: unknown, resource: string, background: boolean, accept?: string, as?: Identity, etag?: string, deadline?: number, caller?: string, ownerOnly = false) {
     const who = as ?? (ownerOnly ? undefined : await readerFor(method, path));
     return cached(method, path, body, resource, background, accept, who, etag, deadline, caller);
   }
 
-  /** The owner's sign-in as an actor. */
   const ownerActor: Actor = {
     kind: "owner", key: "owner",
     identity: () => identity(),
@@ -536,7 +428,6 @@ export function createAccess(o: {
       gitToken: () => appCall(() => app.token(inst.id)),
     };
   };
-  /** The one chooser (docs/design/github-identity.md): the App iff set up, installed on `target`, and every permission `op` needs accepted. */
   async function actorFor(target: Target, op: Op): Promise<Actor> {
     const needs = OPS[op];
     const app = o.app;
@@ -558,10 +449,7 @@ export function createAccess(o: {
   const etags = new Map<string, { etag: string; status: number; text: string }>();
   let etagBytes = 0;
   const forget = (k: string) => { const e = etags.get(k); if (e) { etagBytes -= e.text.length; etags.delete(k); } };
-  /**
-   * A GET through the shared ETag cache: sent with the ETag of the answer kept for it, and a 304 (free of the rate limit) answers
-   * with that kept body (parsed afresh, so no caller shares an object). A call with its own `etag` (the change feed's) bypasses it.
-   */
+  /** A GET through the shared ETag cache: sent with the kept ETag, a 304 (free of the rate limit) answers with the kept body (parsed afresh, so no caller shares an object). A call with its own `etag` bypasses it. */
   async function cached(method: string, path: string, body: unknown, resource: string, background: boolean, accept: string | undefined, as: Identity | undefined, etag: string | undefined, deadline: number | undefined, caller: string | undefined) {
     const p = paceOf(as);
     if (method !== "GET" || etag !== undefined) return attempt(p, method, path, body, resource, background, accept, deadline, as, false, etag, caller);
@@ -586,10 +474,7 @@ export function createAccess(o: {
     return r;
   }
 
-  /** Runs a write behind its identity's queue: one at a time, a gap apart, and the whole queue waits out a refusal. A write that is
-   * still queued at the deadline fails there and is marked dead (the pre-attempt check keeps it from being sent), so no write
-   * lands after its caller was told it failed. Once the entry takes its turn, its own budget checks and its fetch's 30 s
-   * timeout govern it: the timer never reports a failure for a request already in flight, which GitHub may have completed. */
+  /** Runs a write behind its identity's queue: one at a time, a gap apart, the whole queue waiting out a refusal. A write still queued at the deadline fails there and is marked dead (the pre-attempt check keeps it from being sent), so none lands after its caller was told it failed. Once it takes its turn its own budget checks and fetch timeout govern: the timer never reports a failure for a request already in flight, which GitHub may have completed. */
   function queued<T>(p: Pace, deadline: number | undefined, go: () => Promise<T>): Promise<T> {
     let expired = false;
     let cancel = () => {};
@@ -653,15 +538,12 @@ export function createAccess(o: {
   async function attempt(p: Pace, method: string, path: string, body: unknown, resource: string, background: boolean, accept?: string, deadline?: number, as?: Identity, retried = false, etag?: string, caller?: string, since?: number): Promise<{ status: number; body: any; headers: Headers }> {
     // Only the path asked for: a `.` or `..` segment (encodeURIComponent leaves them) would move the request elsewhere.
     if (!path.startsWith("/") || new URL(path, API).pathname !== path.split("?")[0]) throw new Error(`refused a GitHub path that resolves elsewhere: ${path.slice(0, 200)}`);
-    // A read's `deadline` bounds only its rate-limit wait (admit): the attempt that follows has its own timeout, and a read
-    // creates nothing, so nothing lands after a caller was told it failed.
+    // A read's `deadline` bounds only its rate-limit wait (admit); the attempt has its own timeout, and a read creates nothing, so nothing lands after a caller was told it failed.
     const read = !createsContent(method, path, body);
     await admit(p, resource, background, deadline, read, caller === "feed");
-    // The sign-in this request belongs to: a 401 is retried only within it (see `replaced` below). A retry keeps the count its
-    // first attempt captured, so a sign-in that lands between the two is not mistaken for the same one.
+    // The sign-in this request belongs to: a 401 is retried only within it (see `replaced`); a retry keeps the count its first attempt captured, so a sign-in landing between the two isn't mistaken for the same one.
     const signedInAt = as ? undefined : (since ?? o.auth.signInCount?.());
     const t = as ? await appCall(() => as.token(retried)) : await token();
-    // The sign-in the request goes out under, kept for the header it may answer with (see `observe`).
     const sentFor = signInScopes();
     // Never a fetch once the write's budget has run out: nothing lands after the caller was told it failed.
     if (!read && deadline !== undefined && !fits(deadline)) noBudget(p);
@@ -688,9 +570,7 @@ export function createAccess(o: {
     // The owner's 401 is a refusal only when GitHub refuses the token itself: a stray 401 (another resource, a blip) is an answer.
     let stray = false;
     if (!as && res.status === 401) {
-      // Another call (or a refresh) replaced the token this one was sent with: its 401 is the old token's, so send again with the
-      // new one. Only within the same sign-in: a different account's sign-in is a new identity, and resending would return its
-      // private data to the caller who asked under the old one, so the request fails instead.
+      // Another call or a refresh replaced the token this was sent with: its 401 is the old token's, so send again with the new one, only within the same sign-in: a different account's sign-in is a new identity, and resending would return its private data to the caller who asked under the old one, so the request fails.
       const replaced = async () => {
         if (signedInAt !== undefined && o.auth.signInCount?.() !== signedInAt) return false;
         const now = String((await o.auth.headers().catch(() => ({}) as Record<string, string>)).authorization ?? "").replace(/^Bearer\s+/i, "");
@@ -712,19 +592,16 @@ export function createAccess(o: {
         stray = true;
         o.log?.("github 401 on a token GitHub still accepts; sign-in kept", { method, path: path.replace(/\/[0-9]+/g, "/:n").split("?")[0] });
       } else if (!retried) {
-        // A different account signed in while this request ran: its answer belongs to the owner who asked, so it is not refreshed
-        // or resent under the new account. The 401 is the old sign-in's, and nothing about the saved one is decided here.
+        // A different account signed in while this ran: its answer belongs to the owner who asked, so it isn't refreshed or resent under the new account; the 401 is the old sign-in's and nothing about the saved one is decided.
         if (signedInAt !== undefined && o.auth.signInCount?.() !== signedInAt) {
           stray = true;
           o.log?.("github 401 on a token a different sign-in replaced; not retried", { method, path: path.replace(/\/[0-9]+/g, "/:n").split("?")[0] });
         } else {
-          // A token that ran out: refresh once and send again. A refusal marks the sign-in expired inside the refresh; any other
-          // failure (the token endpoint's 5xx) is passed on as it is, so the next call tries again and nothing is marked.
+          // A token that ran out: refresh once and resend. A refusal marks the sign-in expired inside the refresh; any other failure (the token endpoint's 5xx) passes through so the next call retries and nothing is marked.
           try { await o.auth.refresh(); } catch (err) {
             if (o.auth.status().state !== "expired") throw err;
           }
-          // A different account signed in while the refresh ran: the retry would go out under it, and its answer (private data
-          // included) would reach the caller who asked under the old one, so the 401 stays the answer instead.
+          // A different account signed in while the refresh ran: the retry would go out under it and its answer (private data included) would reach the caller who asked under the old one, so the 401 stays the answer.
           if (signedInAt !== undefined && o.auth.signInCount?.() !== signedInAt) {
             stray = true;
             o.log?.("github 401 on a sign-in a refresh replaced; not retried", { method, path: path.replace(/\/[0-9]+/g, "/:n").split("?")[0] });
@@ -747,7 +624,6 @@ export function createAccess(o: {
       return { status: res.status, body: parsed, headers: res.headers };
     }
     if (res.ok) o.auth.mark("ok"); // the sign-in's state starts "unknown" after every restart; a call that worked settles it
-    // This tool invocation's own sign-in answered (withOwnerTrace): what lets the tool say the sign-in works.
     const inv = invocation.getStore();
     if (inv && (res.ok || res.status === 304)) inv.owner = true;
     return { status: res.status, body: parsed, headers: res.headers };
@@ -760,13 +636,11 @@ export function createAccess(o: {
     throw Object.assign(new GitHubNeed({ cause: "app_refused", target: as.target || as.key, message: message.slice(0, 200) }), { status: 403 });
   }
 
-  /** A REST call as `as` (an App installation) or the owner (undefined). */
   function restAs(as: Identity | undefined, method: string, path: string, body: unknown, opts: Omit<CallOpts, "actor">) {
     const m = method.toUpperCase();
     if (path === "/graphql") registered(body);
     return send(m, path, body, path === "/graphql" ? "graphql" : path.startsWith("/search/") ? "search" : "core", Boolean(opts.background), opts.accept, as, opts.etag, opts.deadline, opts.caller, opts.owner === true);
   }
-  /** A mutation must be one of MUTATIONS: anything else is refused before it leaves the process. */
   function registered(body: unknown) {
     const q = String((body as { query?: unknown } | undefined)?.query ?? "");
     if (/^\s*mutation\b/.test(q) && !REGISTERED.has(q)) throw new Error("refused a GraphQL mutation that isn't one of the registered ones (client.ts MUTATIONS)");
@@ -801,15 +675,12 @@ export function createAccess(o: {
     return { login: me.login, name: me.name, email: me.email };
   }
 
-  /** The sign-in's own scopes as one comparable string: empty when the sign-in doesn't record any (a pasted service token). */
   function signInScopes(): string {
     return split((o.auth.status().scope ?? "").replace(/\s+/g, ",")).sort().join(",");
   }
 
   function scopes(): string[] {
-    // The header names the grant GitHub saw, but GitHub fixes a grant at sign-in: after the owner reconnects with different scopes,
-    // the cached header still names the old grant and would keep a fixed gap (the `workflow` row) on the board. The sign-in's
-    // current scopes win once they differ from the ones the header was read under; an unreadable sign-in keeps the header.
+    // GitHub fixes a grant at sign-in: after a reconnect with different scopes the cached header still names the old grant and would keep a fixed gap (the `workflow` row) on the board, so the sign-in's current scopes win once they differ from those the header was read under; an unreadable sign-in keeps the header.
     if (granted && signInScopes() === grantedFor) return granted;
     return split((o.auth.status().scope ?? "").replace(/\s+/g, ","));
   }
@@ -853,12 +724,7 @@ export function createAccess(o: {
   };
 }
 
-/**
- * The need a GraphQL `FORBIDDEN` error means: single sign-on (GitHub flags it), or an org that restricts OAuth apps (its message
- * opens "Although you appear to have the correct authorization credentials"; an IP allow list sets its own flag and is no
- * sign-in problem). The org is the one the message names (as REST's classifier reads it), else the one asked about. Any other
- * error is just an error. The full message is kept. `fatal`: the refusal hit the read itself, not one item's `content`.
- */
+/** The need a GraphQL `FORBIDDEN` means: single sign-on (GitHub flags it) or an org restricting OAuth apps (message opens "Although you appear to have the correct authorization credentials"; an IP allow list sets its own flag and isn't a sign-in problem). The org is the one the message names (as REST's classifier reads it), else the one asked about; any other error is just an error. `fatal`: the refusal hit the read itself, not one item's `content`. */
 function graphqlNeeds(errors: unknown, org: string, clientId?: string): { need: Extract<Need, { cause: "sso" | "restricted" }>; fatal: boolean }[] {
   const out: { need: Extract<Need, { cause: "sso" | "restricted" }>; fatal: boolean }[] = [];
   for (const e of Array.isArray(errors) ? errors : []) {
@@ -879,14 +745,12 @@ const PROBLEM_TTL_MS = 2 * 60 * 60_000;
 
 const RECONNECT = { label: "Reconnect", reconnect: true } as const;
 
-/** The board card's rows from the token's scopes, the orgs that refused it, the fleet org and the rate limit (spec §8). */
 function statusLines(have: string[], problems: GitHubStatus["problems"], rate: GitHubStatus["rate"], fleetOrg: string, ci: boolean): StatusLine[] {
   const needs = (label: string, scope: string): StatusLine => (covers(have, scope) ? { label, value: "working", state: "ok" } : { label, value: "needs permission", state: "warn", action: RECONNECT });
   const lines: StatusLine[] = [
     needs("Reads, issues, comments", "repo"),
     needs("Pull requests and merges", "repo"),
-    // A push that creates or updates `.github/workflows/` is refused without this grant (GitHub's OAuth workflow scope), and a
-    // grant made before the sign-in asked for it keeps its old scopes: the row is how the owner sees the gap before a push.
+    // A push touching `.github/workflows/` is refused without the workflow grant, and a grant made before the sign-in asked for it keeps its old scopes: this row shows the gap before a push.
     needs("Workflow files", "workflow"),
     { label: "Fleet repos", value: fleetOrg ? `in ${fleetOrg}` : "on this server", state: "ok", action: { label: "Change", href: "#/team/modules/github/settings" } },
     ...(ci ? [needs("CI runners", "admin:org")] : []),

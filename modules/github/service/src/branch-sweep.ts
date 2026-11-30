@@ -1,12 +1,9 @@
-// Ship's branch sweep, run here (the credential holder) at ship's request, once a day (modules/ship/service/src/loop.ts sweepDaily):
-// the head branches of closed or merged PRs go when that loses nothing. A branch is deleted only when all of these hold:
-//   1. the repo's own "Automatically delete head branches" (deleteBranchOnMerge) is on: the repo owner's switch, no new setting;
-//   2. it is in this repo (never a fork's) and is not the default branch;
-//   3. no open PR uses it as a head (same repo) or as a base (deleting a base closes its children);
-//   4. its tip equals the head of a closed or merged PR from it. The delete is a compare-and-swap on that oid (updateRefs
-//      beforeOid), so a push after the read keeps the branch, and a PR opened on it after the read is caught by the re-read of
-//      the open PRs under the branch lock, right before the delete.
-// It loses nothing: the deleted tip is a closed PR's head, which GitHub keeps at refs/pull/<n>/head ("Restore branch").
+// Ship's branch sweep, run here (the credential holder) at ship's request once a day (ship loop.ts sweepDaily): a closed or merged PR's head branch goes only when all hold:
+//   1. the repo's "Automatically delete head branches" (deleteBranchOnMerge) is on;
+//   2. it is in this repo (not a fork's) and not the default branch;
+//   3. no open PR uses it as a head (same repo) or base (deleting a base closes its children);
+//   4. its tip equals a closed or merged PR's head from it: the delete is a compare-and-swap on that oid (updateRefs beforeOid), so a later push keeps the branch, and a PR opened after the read is caught by the re-read of open PRs under the branch lock.
+// Nothing is lost: that tip stays at refs/pull/<n>/head ("Restore branch").
 import { withBranch } from "./branch-lock.ts";
 
 type Json = any;
@@ -29,7 +26,6 @@ export type SweepView = {
   branches: { name: string; tip: string; closed: { number: number; head: string; fork: boolean }[] }[];
   open: { head: string; base: string; fork: boolean }[];
 };
-/** The branches the rule lets go, each with the oid it is bound to and the closed PR whose head that is. Pure. */
 export function sweepable(v: SweepView): { branch: string; tip: string; pr: number }[] {
   if (!v.deleteOnMerge) return [];
   const used = new Set(v.open.flatMap((p) => [p.base, ...(p.fork ? [] : [p.head])]));
@@ -40,8 +36,7 @@ export function sweepable(v: SweepView): { branch: string; tip: string; pr: numb
 }
 
 type Rest = (method: string, path: string, body?: unknown, o?: { background?: boolean; deadline?: number }) => Promise<{ status: number; body: any }>;
-/** Reads the repo's branches and open PRs (every page: an incomplete list never reads as "no open PR"), then deletes each
- *  sweepable branch by compare-and-swap under its branch lock. A read error throws before anything is deleted. */
+/** Reads branches and open PRs (every page: an incomplete list never reads as "no open PR"), then deletes each sweepable branch by compare-and-swap under its branch lock. A read error throws before anything is deleted. */
 /** Ship's request gives up at 300 s (ship main.ts): no delete starts after this, so a sweep never outlives the request it answers. */
 export const SWEEP_MS = 270_000;
 export async function sweep(repo: string, o: {
@@ -49,7 +44,6 @@ export async function sweep(repo: string, o: {
   actor: { rest: Rest; mutate: (name: "UPDATE_REFS", vars: Record<string, unknown>, o?: { deadline?: number }) => Promise<{ status: number; body: any }> };
   log?: (msg: string, f?: Record<string, unknown>) => void;
   now?: () => number;
-  /** The asker hung up: nothing more is deleted. */
   stopped?: () => boolean;
 }): Promise<{ deleted: string[]; kept: { branch: string; why: string }[] }> {
   const [owner, name] = repo.split("/");
@@ -61,7 +55,7 @@ export async function sweep(repo: string, o: {
     const r = g?.data?.repository;
     if (g?.errors?.length || !r?.refs || !r?.pullRequests) throw new Error(`sweep read of ${repo} incomplete: ${String(g?.errors?.[0]?.message ?? "no repository").slice(0, 200)}`);
     id = r.id; view.deleteOnMerge = r.deleteBranchOnMerge === true; view.defaultBranch = r.defaultBranchRef?.name ?? "";
-    if (!view.deleteOnMerge) return { deleted: [], kept: [] }; // not opted in: one read, nothing more
+    if (!view.deleteOnMerge) return { deleted: [], kept: [] };
     for (const b of r.refs.nodes ?? []) view.branches.push({ name: b.name, tip: String(b.target?.oid ?? ""), closed: (b.associatedPullRequests?.nodes ?? []).map((c: Json) => ({ number: c.number, head: c.headRefOid, fork: c.isCrossRepository !== false })) });
     for (const p of r.pullRequests.nodes ?? []) view.open.push({ head: p.headRefName, base: p.baseRefName, fork: p.isCrossRepository === true });
     // A finished connection is asked again at its last cursor (an empty page) until the other one ends too.

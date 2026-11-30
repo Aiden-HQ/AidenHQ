@@ -1,23 +1,8 @@
-// Flow facts from the code host (docs/design/flow.md, module.yaml `facts:`): PRs, CI per head, merge-queue waits and merges, and
-// the churn of merged code. Facts go to the kernel through the one fact emitter and never block or fail the action they describe;
-// a fact's id is type, subject and version, so a re-send, a restart or the owner's backfill never records one twice.
-//
-// Subjects: pr:<repo>#<n>, CI per head pr:<repo>#<n>@<head>, issue:<repo>#<n> (repos in lower case). `task` is the task that opened
-// the PR, from pr-tasks.json (pr-tasks.ts notePrTask). Every `at` is UTC with a Z.
-//
-// Authors: `author_kind` is "agent" for an object in AidenHQ's records (the kernel's /v1/objects), or (records pruned, a crash,
-// a restore) one whose text carries the AidenHQ footer or whose head commit carries the AidenHQ trailer: the fleet acts as the
-// owner's login, so the login alone tells nothing. The markers are forgeable, which is fine: attribution carries no authority.
-// "owner" for the signed-in owner's login without them, GitHub's author_association OWNER, MEMBER or COLLABORATOR, or anyone with
-// write on the repo (GitHub shows a private org member as CONTRIBUTOR), "outside" for anyone else. A push (`pr.pushed`, version = the new head) is a head change after the PR opened.
-//
-// The churn pass (every 15 minutes on the change feed's scheduler, feed.ts; a cursor per repo in the data dir) reads each repo's
-// merged commits from its cache clone, never the GitHub API. The first pass also runs the GitHub backfill once (no route, no
-// button): the managed repos' history through the API within the owner's rate budget. It stops when GitHub says little is left and
-// the next pass goes on; done is recorded in the data dir.
-//
-// Live PR and issue facts come from the change feed's events (feed.ts's in-process hook, `observe` below), with the ids the
-// backfill uses, so a repeat records once.
+// Flow facts from the code host (docs/design/flow.md, module.yaml `facts:`): PRs, CI per head, merge-queue waits and merges, and the churn of merged code. Facts go to the kernel through the one fact emitter and never block or fail the action they describe; an id is type, subject and version, so a re-send, a restart or the backfill never records one twice.
+// Subjects: pr:<repo>#<n>, CI per head pr:<repo>#<n>@<head>, issue:<repo>#<n> (repos lower case); `task` is the task that opened the PR (pr-tasks.ts notePrTask); every `at` is UTC with a Z.
+// `author_kind`: "agent" for an object in AidenHQ's records (the kernel's /v1/objects) or, when records are gone, one whose text carries the AidenHQ footer or whose head commit carries the AidenHQ trailer (the fleet acts as the owner's login, so the login tells nothing; the markers are forgeable, which is fine: attribution carries no authority); "owner" for the owner's login without them, an OWNER, MEMBER or COLLABORATOR association, or write on the repo (a private org member shows as CONTRIBUTOR); "outside" otherwise. A push (`pr.pushed`, version = the new head) is a head change after the PR opened.
+// The churn pass (every 15 minutes on the feed's scheduler, feed.ts; a cursor per repo in the data dir) reads merged commits from the cache clone, never the GitHub API. The first pass also runs the GitHub backfill once (no route, no button): managed repos' history through the API within the owner's rate budget, stopping when little is left and continuing next pass; done is recorded in the data dir.
+// Live PR and issue facts come from the feed's events (feed.ts's in-process hook, `observe`) with the backfill's ids, so a repeat records once.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { churnFromGit, DEFAULT_CHURN_EXCLUDE } from "@aidenhq/sdk/churn";
@@ -27,7 +12,6 @@ import type { Hook } from "./feed.ts";
 import { judgedOnHead, latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
 
 type Json = any;
-/** GitHub as the owner, background (git-auth.ts Gh). */
 type Gh = (method: string, path: string, o?: { etag?: string }) => Promise<{ status: number; body: any; headers?: Headers }>;
 const WINDOW_DAYS = 30;
 const DAY = 86_400_000;
@@ -41,7 +25,6 @@ export const PR_OPENED_VERSION = "3";
 const BACKFILL_VERSION = 3;
 const WRITERS = new Set(["admin", "maintain", "write"]);
 const MAX_COMMITS = 60;
-/** Any ISO time as UTC with a Z. */
 export const utc = (at: string | number | Date): string => new Date(at).toISOString();
 /** A GitHub login as bots appear in REST (`slug[bot]`), GraphQL (`slug`) and gh (`app/slug`): one lower-case name. */
 const login = (l?: string | null) => String(l ?? "").toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, "");
@@ -52,9 +35,7 @@ const issueSubject = (repo: string, n: number) => `issue:${repo.toLowerCase()}#$
 const readJson = (f: string, empty: Json): Json => { try { return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : empty; } catch { return empty; } };
 /** A state file written whole: tmp then rename, so a crash never leaves half a file. */
 const writeJson = (f: string, v: Json) => { writeFileSync(`${f}.tmp`, JSON.stringify(v)); renameSync(`${f}.tmp`, f); };
-/** The wait reason (module.yaml `work.waiting` reasons) of a merge queue's wait key (merge-gate.ts `why`, or merges.ts's own). */
 export const waitReason = (key: string): string => (key === "review" ? "code_review" : key === "retry" || key === "error" || key === "put" ? "retry" : "checks");
-/** A reverting PR's target, from its title and body (GitHub's and git's own revert texts): { of_pr?, of_sha? } or undefined. */
 export function revertOf(repo: string, title: string, body: string): { of_pr?: string; of_sha?: string } | undefined {
   if (!/^Revert\b/i.test(title)) return undefined;
   const pr = /Reverts\s+(?:([\w.-]+\/[\w.-]+))?#(\d+)/i.exec(body);
@@ -66,16 +47,11 @@ export function revertOf(repo: string, title: string, body: string): { of_pr?: s
 export type FlowDeps = {
   kernelUrl: string; key: string; cacheDir: string; log: (msg: string, f?: Record<string, unknown>) => void;
   now?: () => Date;
-  /** The repos the instance manages: the agents org's, the product repo and the instance repo. */
   repos?: () => Promise<string[]>;
   gh?: Gh;
-  /** The signed-in owner's login: without AidenHQ's record or marks, what it wrote is the owner's. */
   self?: () => Promise<string | undefined>;
-  /** The instance's GitHub App's bot login (`<slug>[bot]`, read from GitHub), or undefined without an App: what it does is AidenHQ's. */
   bot?: () => Promise<string | undefined>;
-  /** Whether a GitHub object (`github:<repo>#<n>`) is in AidenHQ's records. */
   ours?: (ref: string) => Promise<boolean>;
-  /** The repo's default branch fetched into the cache clone: its git dir and branch tip. */
   fetchDefault?: (repo: string) => Promise<{ dir: string; sha: string }>;
   git?: (dir: string, args: string[]) => Promise<string>;
 };
@@ -85,7 +61,6 @@ export function createFlow(d: FlowDeps) {
   const client = kernelClient(d.kernelUrl, d.key);
   const emitter = factEmitter(client, d.log);
   const prTasks = () => readJson(join(d.cacheDir, "pr-tasks.json"), {});
-  /** The task that opened `repo#n`, when this service opened it. */
   const taskOf = (repo: string, n: number | string) => (prTasks()[`https://github.com/${repo}/pull/${n}`.toLowerCase()]?.task as string | undefined) ?? null;
   // The owner's backfill sends its facts straight to the kernel in batches (it stops and says so on a failure); every other fact queues.
   const emit = (x: FactIn) => { const y = { ...x, at: utc(x.at) }; return y.source === "backfill" ? backfillSend(y) : emitter.emit(y); };
@@ -101,13 +76,11 @@ export function createFlow(d: FlowDeps) {
     }
     return writers.get(k)!.write;
   }
-  /** Whether `who` is our App's bot, by its REST login (`<slug>[bot]`, which no person's login can be: GitHub names a person's
-   * without brackets). A bare GraphQL login is never taken for it: a person may hold the slug as their own login. */
+  /** Whether `who` is our App's bot by its REST login (`<slug>[bot]`: no person's login has brackets). A bare GraphQL login never counts: a person may hold the slug. */
   async function isBot(who?: string | null): Promise<boolean> {
     const bot = String((await d.bot?.().catch(() => undefined)) ?? "").toLowerCase();
     return Boolean(bot.endsWith("[bot]") && String(who ?? "").toLowerCase() === bot);
   }
-  /** Whether GitHub itself says `who` belongs to the repo: the owner's login, an OWNER, MEMBER or COLLABORATOR association, or write on `repo`. */
   async function isMember(who?: string | null, association?: string | null, repo?: string): Promise<boolean> {
     // A failed lookup is retried at the next author.
     if (!selfName) selfName = login(await d.self?.().catch(() => undefined));
@@ -116,18 +89,13 @@ export function createFlow(d: FlowDeps) {
     if (["OWNER", "MEMBER", "COLLABORATOR"].includes(String(association ?? "").toUpperCase())) return true;
     return Boolean(repo && who && d.gh && (await canWrite(repo, String(who))));
   }
-  /**
-   * Who an author is: AidenHQ's (agent) when the object is in our records or carries our marks (`seen`: its number, its text and
-   * its head commit's message, where known), else the owner (their login, an OWNER, MEMBER or COLLABORATOR association, or write
-   * on `repo`), else outside.
-   */
+  /** Who an author is: agent when the object is in our records or carries our marks (`seen`: its number, text and head commit message, where known), else owner, else outside (see the header). */
   async function kindOf(who?: string | null, association?: string | null, repo?: string, seen: { number?: number; body?: string; message?: string } = {}): Promise<Kind> {
     if (repo && seen.number && (await d.ours?.(`github:${repo.toLowerCase()}#${seen.number}`).catch(() => false))) return "agent";
     if (hasFooter(String(seen.body ?? "")) || hasTrailer(String(seen.message ?? ""))) return "agent";
     if (await isBot(who)) return "agent";
     return (await isMember(who, association, repo)) ? "owner" : "outside";
   }
-  /** `author` and `author_kind` for a fact's data; `association` is GitHub's author_association (REST) or authorAssociation (GraphQL). */
   const authored = async (who?: string | null, association?: string | null, repo?: string, seen?: { number?: number; body?: string; message?: string }) => ({ author: who ? String(who) : "ghost", author_kind: await kindOf(who, association, repo, seen) });
 
   const f = {
@@ -135,10 +103,8 @@ export function createFlow(d: FlowDeps) {
     kindOf, isMember, authored,
     opened: (repo: string, n: number, head: string, branch: string, at = now().toISOString(), task = taskOf(repo, n), source?: "backfill", extra: Json = {}) =>
       emit({ type: "pr.opened", subject: prSubject(repo, n), version: PR_OPENED_VERSION, at, task, data: { repo: repo.toLowerCase(), number: n, head, branch, ...extra }, ...(source ? { source } : {}) }),
-    /** A head change after the PR opened: version is the new head, so a repeat from another path records once. */
     pushed: (repo: string, n: number, head: string, before: string, forced: boolean, author: string, at = now().toISOString(), task = taskOf(repo, n), source?: "backfill") =>
       emit({ type: "pr.pushed", subject: prSubject(repo, n), version: head, at, task, data: { head, before, forced, author }, ...(source ? { source } : {}) }),
-    /** A PR closed without merging. */
     closed: (repo: string, n: number, head: string, at = now().toISOString(), task = taskOf(repo, n), source?: "backfill") =>
       emit({ type: "pr.closed", subject: prSubject(repo, n), version: head, at, task, data: { merged: false }, ...(source ? { source } : {}) }),
     checksStarted: (repo: string, n: number, head: string, at = now().toISOString(), task = taskOf(repo, n), source?: "backfill") =>
@@ -158,14 +124,9 @@ export function createFlow(d: FlowDeps) {
     resumed: (repo: string, n: number, reason: string, since: string, at = now().toISOString()) => emit({ type: "work.resumed", subject: prSubject(repo, n), version: since, at, task: taskOf(repo, n), data: { reason } }),
   };
 
-  // ---- churn ----
   const cursorFile = join(d.cacheDir, "churn.json");
   const exclude = DEFAULT_CHURN_EXCLUDE;
-  /**
-   * One repo's churn from its default branch's merged commits (a squash or merge commit whose subject names its PR): everything
-   * on a first pass, later the last window before the cursor, so lines added shortly before it keep their owner. Facts only for PRs
-   * merged after the cursor; with `all` every one (the backfill). Returns the facts emitted.
-   */
+  /** One repo's churn from its default branch's merged commits (a squash or merge commit whose subject names its PR): everything on a first pass, later the last window before the cursor so lines added shortly before keep their owner. Facts only for PRs merged after the cursor, or every one with `all` (the backfill). Returns the facts emitted. */
   async function churnRepo(repo: string, { all = false, source }: { all?: boolean; source?: "backfill" } = {}): Promise<number> {
     if (!d.fetchDefault || !d.git) return 0;
     const state = readJson(cursorFile, {});
@@ -203,7 +164,6 @@ export function createFlow(d: FlowDeps) {
     } finally { churning = false; }
   }
 
-  // ---- backfill ----
   type Status = { state: "idle" | "running" | "paused" | "done" | "failed"; repo?: string; emitted: number; message?: string };
   const progressFile = join(d.cacheDir, "backfill.json");
   // A recorded backfill of an older version starts over (its facts are idempotent: the new ones record, the old ones don't repeat).
@@ -255,11 +215,7 @@ export function createFlow(d: FlowDeps) {
     }
   }
   type Head = { sha: string; at: string; forced: boolean; author: string; starts: number[]; ends: number[]; failed: string[] };
-  /**
-   * A PR's heads, oldest first, from its timeline: each commit GitHub still holds check runs for, each force-push, and the current
-   * head. Each carries its CI (a head's check runs: started with its first, ended with its last). A commit pushed in the same push as
-   * a later one has no runs of its own and is no head.
-   */
+  /** A PR's heads, oldest first, from its timeline: each commit GitHub still holds check runs for, each force-push and the current head, each with its CI (check runs: started with the first, ended with the last). A commit pushed together with a later one has no runs and is no head. */
   async function headsOf(repo: string, n: number, current: string, currentAt: string): Promise<Head[]> {
     const events: Json[] = [];
     await pages(repo, `/repos/${repo}/issues/${n}/timeline`, (e) => { if (e.event === "committed" || e.event === "head_ref_force_pushed") events.push(e); });
@@ -334,7 +290,7 @@ export function createFlow(d: FlowDeps) {
     done[key] = FINISHED;
   }
   let running: Promise<void> | undefined;
-  /** The GitHub backfill, once: on the first pass (nothing recorded as done in the data dir). Idempotent, resumable after a pause, one at a time. */
+  /** The GitHub backfill, once (nothing recorded done in the data dir); idempotent, resumable after a pause. */
   function backfill(): Promise<void> {
     if (running) return running;
     if (status.state === "done" || !d.repos || !d.gh) return Promise.resolve();
@@ -357,13 +313,9 @@ export function createFlow(d: FlowDeps) {
     })();
     return running;
   }
-  /**
-   * The change feed's events as Flow's facts (feed.ts hooks): issues opened and labelled, PRs opened, pushed, closed or merged,
-   * and a PR head's CI completed (its start comes from the feed's `started` callback; its check runs, newest per suite and name, as the feed holds them).
-   */
+  /** The feed's events as Flow's facts (feed.ts hooks): issues opened and labelled, PRs opened, pushed, closed or merged, and a head's CI completed (start from the feed's `started` callback; check runs newest per suite and name as the feed holds them). */
   const observe = (feed: { runs(repo: string, sha: string): { completed: string | null }[]; rollup(repo: string, sha: string): unknown }): Hook => {
-  /** The head's named checks, check runs and commit statuses alike (the design and code reviews left out): once none is pending, CI
-   * completed for each PR on it, at the later of the last run's completion and the last status's time. */
+  /** Once none of the head's named checks (check runs and statuses; design and code reviews left out) is pending, CI completed for each PR on it, at the later of the last run's completion and the last status's time. */
   const ciDone = (repo: string, head: string, prs: number[]) => {
     // Each name's newest judgement at the head: a cancelled run an edit superseded is settled, not a check still running, and an
     // edit that planned no suite posts skips newer than the run that tested the head (judgedOnHead), which are no verdict either.

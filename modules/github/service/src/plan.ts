@@ -1,12 +1,5 @@
-// The code host's git rules: which tier a push, PR, merge, close or create_repo is on its merits, from verified state only
-// (the requester the runner looked up, the repos, branches, files, heads and checks git and GitHub report). Pure: no I/O.
-// Code refuses (`reject`) what nobody may do and the agent can fix (the instance repo, a default branch outside the agents
-// org, a head that moved); Tier 0 runs at once, Tier 1 goes to the AI reviewer.
-// `plan` returns the files each push, PR and merge changes (`paths`), and the kernel runs the platform check
-// (modules/platform/src/check.ts) on them (writes.ts).
-//
-// `plan` is these rules in executor@1's shape (kernel/sdk/src/executor.ts) for the github kinds, with the targets the kernel
-// revalidates. codehost-local (the org `local`, repos on this server) tiers through these same rules: it only adds `local-merge`.
+// The code host's git rules: which tier a push, PR, merge, close or create_repo is on its merits, from verified state only (the requester, repos, branches, files, heads and checks git and GitHub report). Pure: no I/O. Code refuses (`reject`) what nobody may do and the agent can fix (the instance repo, a default branch outside the agents org, a head that moved); Tier 0 runs at once, Tier 1 goes to the AI reviewer.
+// `plan` is these rules in executor@1's shape (kernel/sdk/src/executor.ts) for the github kinds, returning the files each push, PR and merge changes (`paths`; the kernel runs the platform check on them, writes.ts) and targets the kernel revalidates. codehost-local (org `local`) tiers through the same rules and only adds `local-merge`.
 
 import { headChecks, productMergeEligible, type Verdict } from "./merge-gate.ts";
 
@@ -14,38 +7,22 @@ interface Part { tier: 0 | 1 | 2; rule: string; reason: string; reject?: boolean
 interface Check { name?: string; kind?: "run" | "status"; rank?: number; ok?: boolean; pending?: boolean; skipped?: boolean }
 interface Branch { repo: string; branch: string; files?: string[]; empty?: boolean; defaultBranch?: string; deployBranch?: string; ciTemplate?: boolean; sha?: string; base?: string; /** A push onto an adopted PR's branch (ship). */ ship?: Ship; /** An explicit handoff: an open PR on this branch whose recorded owner task is no longer open (service.ts reads both facts). */ handoff?: boolean; /** A PR on this branch already recorded to this task (a successor republishing what it adopted): the branch name is the old task's. */ adopted?: boolean; /** The base the change is reviewed against (the PR's own base); `defaultBranch` stays the repo's, so the default-branch guard still holds. */ destination?: string }
 interface Pr { repo: string; number?: number; files?: string[]; headMatches?: boolean; checks: Check[]; ciTemplate?: boolean; sensitive?: boolean; ownHead?: boolean; dependabot?: boolean; head?: string; base?: string; /** Code review's verdict for the head (product merges). */ verdict?: Verdict; /** A merge the ship module filed for an adoption. */ ship?: Ship }
-/** A hold ship reports on an adoption: `stalled` (a repair or a check stopped it), `handed_back` or `stopped` (a pause reads as
- * `stopped`), with the reason it gives. */
+/** A hold ship reports on an adoption: `stalled` (a repair or check stopped it), `handed_back` or `stopped` (a pause reads as `stopped`), with its reason. */
 export type ShipHold = { kind: string; reason?: string };
-/**
- * A write for one adopted PR (the ship module's), as the code host read it now: what the record names (`generation`,
- * `expected` head) beside GitHub's PR and ship's adoption. Every such write is refused on any mismatch (ship-scope,
- * ship-head-moved, ship-generation, ship-fork), so a contributor's push or a newer hand-off always wins over an older write.
- */
+/** A write for one adopted PR (ship's), as the code host read it now: the record's `generation` and `expected` head beside GitHub's PR and ship's adoption. Any mismatch refuses it (ship-scope, ship-head-moved, ship-generation, ship-fork), so a contributor's push or a newer hand-off always wins over an older write. */
 export interface Ship {
   number: number; generation: number; expected: string;
-  /** The PR's head now: its commit, the repository it lives in (null: a deleted fork), its branch, and whether its author lets
-   * maintainers push to a fork's branch (`maintainer_can_modify`). */
+  /** The PR's head now: commit, repository (null: a deleted fork), branch, and whether its author lets maintainers push to a fork's branch (`maintainer_can_modify`). */
   head?: string; headRepo?: string | null; headRef?: string; canModify?: boolean;
   /** A push's branch (args.only): it must be the PR's own head branch. */
   branch?: string;
-  /** The base the write was filed against (args `base`) and the PR's base now: a change refuses it (ship-scope). */
   bound?: string; baseRef?: string;
-  /** Ship's adoption: its current generation (null: not adopted, undefined: ship isn't installed) and the adoption's task. */
   current?: number | null; task?: string;
-  /**
-   * The adoption's hold, when it has one (`stalled`, `handed_back` or `stopped`; a pause reads as `stopped`), with ship's reason.
-   * A `stalled` hold still lets the push that resumes it land (the new head is what clears it); every other write stays refused.
-   */
+  /** The adoption's hold, if any, with ship's reason. A `stalled` hold still lets the push that resumes it land (the new head clears it); every other write stays refused. */
   hold?: ShipHold;
-  /** The record's task, its id and identifier: an adoption's write is filed on that adoption's task. */
   filedOn?: string[];
-  /** Filed by the ship module itself (its module token; github's `filed_by` lets it). */
   byShip?: boolean;
-  /**
-   * Why the App can't approve this PR (none installed on the repo, or the App opened it), or undefined. An approval is only ever
-   * the App's: one under the owner's account would count as a person's (a code owner's included), which stays human.
-   */
+  /** Why the App can't approve this PR (none installed, or the App opened it), or undefined. An approval is only ever the App's: one under the owner's account would count as a person's (a code owner's included). */
   noApp?: string;
 }
 interface State {
@@ -53,7 +30,6 @@ interface State {
   agentsOrg?: string;
   instanceRepo?: string;
   productRepo?: string;
-  /** The listed repos ("owner/name": the Maintainer's and Ship's lists): merged and closed as in the agents org. */
   listed?: string[];
   requester?: { platform?: boolean };
   workspace?: string;
@@ -61,7 +37,6 @@ interface State {
   prs?: Pr[];
   repo?: string;
   allowedOrgs?: string | string[];
-  /** A publish's branch and the tip the owner previewed (publish_module). */
   ref?: string;
   base?: string;
 }
@@ -75,20 +50,13 @@ const GITHUB = /(^|\/)\.github\//;
 /** The org codehost-local owns (docs/design/codehost-local.md §2): its repos are bare repos on this server. */
 export const LOCAL_ORG = "local";
 const isLocal = (repo: unknown) => same(orgOf(repo), LOCAL_ORG);
-/** The agents orgs, one per enabled code host (`agentsOrgs`; `agentsOrg` alone is the GitHub-only state). */
 const agentsOrgs = (s: State) => [s.agentsOrgs ?? s.agentsOrg].flat().filter(Boolean);
 const inAgentsOrg = (repo: unknown, s: State) => agentsOrgs(s).some((o) => same(orgOf(repo), o));
-/**
- * A repo the owner listed for the Maintainer or Ship outside the agents org (`listed`, compile's listed_repos): the fleet
- * merges and closes there as in the agents org (owner, 2026-11-20). The owner's account reaching a repo never counts by itself.
- */
+/** A repo the owner listed for the Maintainer or Ship outside the agents org (`listed`, compile's listed_repos): the fleet merges and closes there as in the agents org (owner, 2026-11-20). The owner's account reaching a repo never counts by itself. */
 const inListed = (repo: unknown, s: State) => !inAgentsOrg(repo, s) && (s.listed ?? []).some((r) => same(r, repo));
 const LISTED = "the owner listed it for the Maintainer or Ship";
 
-/**
- * Each item's parts (a branch of a push or PR, a PR of a merge or close; create_repo is one item), in the request's order.
- * `s` as tiers.mjs classify documents it. An item code refuses carries only that refusal.
- */
+/** Each item's parts (a branch of a push or PR, a PR of a merge or close; create_repo is one item), in the request's order; an item code refuses carries only that refusal. */
 export function planParts(action: string, s: State) {
   if (action === "push" || action === "pr") return (s.branches ?? []).map((b) => publishParts(action, b, s));
   if (action === "merge") return (s.prs ?? []).map((p) => mergeParts(p, s));
@@ -100,25 +68,12 @@ export function planParts(action: string, s: State) {
   return [];
 }
 
-/**
- * Whether a hold admits this write: a `stalled` one admits only the push that resumes the adoption — the PR's own branch, with the
- * adoption's task to file it on — and every other hold (a `handed_back`, a `stopped`, a pause) refuses every write. Shared by the
- * plan and the executor's re-read, so the two can't drift. The push's scope and head are judged by the callers' own checks.
- */
+/** Whether a hold admits this write: a `stalled` one admits only the push that resumes the adoption (the PR's own branch, with the adoption's task to file it on); every other hold refuses every write. Shared by the plan and the executor's re-read so they can't drift; the push's scope and head are judged by the callers. */
 export function holdAdmits(hold: ShipHold, w: { push: boolean; task?: string }): boolean {
   return hold.kind === "stalled" && w.push && Boolean(w.task);
 }
 
-/**
- * Why a write for an adopted PR is refused, or undefined: ship isn't installed or the adoption is gone or newer
- * (ship-generation), the adoption is on a hold that doesn't admit this write (ship-generation), the write isn't for that PR's own
- * branch or task (ship-scope), the PR's head lives in a fork (ship-fork), or its head moved off the one the write names
- * (ship-head-moved). Refusals, never waits: the next round reads the PR again.
- *
- * A `stalled` hold is the one exception, and only for the push that resumes it: ship clears a stalled hold on a new head, so a push
- * at the head the write expects, onto the PR's own branch, filed on the adoption's task, is what lifts it. Approve, enqueue and a
- * merge stay refused on any hold, a stalled one included, as does every push on a hand-back or a stop (a pause reads as a stop).
- */
+/** Why a write for an adopted PR is refused, or undefined: ship isn't installed or the adoption is gone or newer (ship-generation), a hold doesn't admit it (ship-generation), it isn't for the PR's own branch or task (ship-scope), the head lives in a fork (ship-fork), or the head moved off the one the write names (ship-head-moved). Refusals, never waits: the next round reads the PR again. A `stalled` hold is the one exception, only for the push that resumes it (at the expected head, onto the PR's own branch, filed on the adoption's task); approve, enqueue and merge stay refused on any hold. */
 export function shipRefusal(x: Ship, ref: string): Part | undefined {
   if (x.current === undefined) return REJECT("ship-generation", `${ref}: the ship module isn't installed, so no adoption can be checked`);
   if (x.current === null) return REJECT("ship-generation", `${ref} isn't adopted by ship (handed back, stopped or never handed over)`);
@@ -135,14 +90,7 @@ export function shipRefusal(x: Ship, ref: string): Part | undefined {
   return undefined;
 }
 
-/**
- * approve, enqueue and repair: Tier 0 when the adoption, its generation, the target and the head all match, else refused. A
- * repair's commit is the base merged in plus the repo's own generators' output (ship's check job, no model): on a fork too, it
- * carries nothing of the fleet's own.
- * Only the ship module files them (its `approve` setting is what lets a PR be approved: an agent's job can't go around it),
- * only where the fleet may merge, and never an approval GitHub would refuse as the PR author's own. An enqueue is a merge by
- * GitHub's queue, so a head the runner didn't push goes to the AI reviewer first, as a direct merge's does.
- */
+/** approve, enqueue and repair: Tier 0 when the adoption, generation, target and head all match, else refused. A repair's commit is the base merged in plus the repo's own generators' output (ship's check job, no model); on a fork too it carries nothing of the fleet's own. Only ship files them (its `approve` setting is what lets a PR be approved: an agent's job can't go around it), only where the fleet may merge, never an approval GitHub would refuse as the author's own. An enqueue is a merge by GitHub's queue, so a head the runner didn't push goes to the AI reviewer first, as a direct merge's does. */
 function shipEffectParts(action: "approve" | "enqueue" | "repair" | "retarget", p: Pr, s: State): Part[] {
   const part = shipEffectPart(action, p, s);
   // An enqueue is the queue's merge: it takes every merge rule's tier (a foreign head, .github/, the product's eligibility).
@@ -162,11 +110,7 @@ function shipEffectPart(action: "approve" | "enqueue" | "repair" | "retarget", p
   return T(0, `ship-${action}`, `${ref}: adopted at generation ${p.ship.generation}, at its head \`${p.ship.expected.slice(0, 12)}\``);
 }
 
-/**
- * retitle: an adopted PR's title, replaced so the `policy` job's Conventional Commit check can pass (no commit can fix it). The
- * same adoption, generation and head binding as the other effects, but filed by the Engineer's `aidenhq ship title` (a title is
- * a judgement: ship never invents one), so it is not `byShip`.
- */
+/** retitle: an adopted PR's title, replaced so the `policy` job's Conventional Commit check can pass (no commit can fix it). Same adoption, generation and head binding as the other effects, but filed by the Engineer's `aidenhq ship title` (a title is a judgement: ship never invents one), so not `byShip`. */
 function retitlePart(p: Pr, s: State): Part {
   const ref = `${p.repo}#${p.number ?? "?"}`;
   if (same(p.repo, s.instanceRepo)) return REJECT("core-repo-merge", `${ref} is the instance repo: it changes only through apply`);
@@ -180,10 +124,7 @@ function retitlePart(p: Pr, s: State): Part {
   return T(0, "ship-retitle", `${ref}: adopted at generation ${p.ship.generation}, at its head \`${p.ship.expected.slice(0, 12)}\``);
 }
 
-/**
- * Where a non-platform task's branch is confined to its own namespace (agent/<task>/…): the product repo and any repo outside the
- * agents org. The publish executor re-asks it to decide whether a push needs the handoff grant, so the two can never disagree.
- */
+/** Where a non-platform task's branch is confined to its own namespace (agent/<task>/…): the product repo and any repo outside the agents org. The publish executor re-asks it to decide whether a push needs the handoff grant, so they can't disagree. */
 export function namespaced(repo: string, s: State): boolean {
   return same(repo, s.productRepo) || !inAgentsOrg(repo, s);
 }
@@ -195,32 +136,24 @@ function publishParts(action: string, b: Branch, s: State): Part[] {
   const inAgents = inAgentsOrg(b.repo, s);
   if (same(b.repo, s.instanceRepo)) return [REJECT("instance-repo", "the instance repo changes only through apply")];
   if (!Array.isArray(b.files)) return [REJECT("unknown-files", `couldn't tell which files ${b.repo} \`${b.branch}\` changes; try again`)];
-  // A job without the platform role pushes only its own task's branches (agent/<task>/…): never a branch another
-  // requester's PR stands on, a protected or deploy branch, or the default branch.
-  // A push onto an adopted PR's branch is checked against the adoption first: when it holds, that one ref is the task's.
+  // A job without the platform role pushes only its own task's branches (agent/<task>/…): never another requester's PR branch, a protected or deploy branch, or the default branch. A push onto an adopted PR's branch is checked against the adoption first: when it holds, that ref is the task's.
   if (b.ship) {
     const refused = shipRefusal(b.ship, `${b.repo}#${b.ship.number}`);
     if (refused) return [refused];
     // A contributor's fork receives the commits: an outside push, whatever its base repo is.
     if (b.ship.headRepo && !same(b.ship.headRepo, b.repo)) return [T(1, "outside-push", `a push to ${b.ship.headRepo}, a contributor's fork of ${b.repo} (outside the agents org)`)];
   }
-  // Ship's scratch branch is never a publish target: publishing it opens a duplicate PR nobody reviews, which ship then read as a
-  // successor and used to retire the real PR. Checked after the adoption above and before every other branch rule, so no
-  // requester role or `adopted`/`handoff` flag reaches a publish part -- but a ship push that validates against its adoption is
-  // the one path that may land there (`pushOnto` moves that PR's own head), so it is not refused by name.
+  // Ship's scratch branch is never a publish target: publishing it opens a duplicate PR nobody reviews, which ship read as a successor and used to retire the real PR. Checked after the adoption above and before every other branch rule, so no requester role or `adopted`/`handoff` flag reaches it; a ship push that validates against its adoption may land there (`pushOnto` moves that PR's own head), so it isn't refused by name.
   if (!b.ship && SHIP_SCRATCH.test(b.branch)) return [REJECT("ship-scratch-branch", `\`${b.branch}\` is ship's own scratch branch for an adoption: push the fix with \`aidenhq ship push <PR link> <head sha> <n>\`, never publish it`)];
   const foreign = !b.ship && !b.adopted && !s.requester?.platform && !b.branch.startsWith(`agent/${s.workspace}/`);
   const namespace = () => REJECT("branch-namespace", `\`${b.branch}\` isn't this task's branch: name it \`agent/${s.workspace}/<topic>\` and publish again`);
-  // A branch whose recorded owner is a task no longer open (cancelled, done) is an explicit handoff: a successor finishes that PR
-  // by publishing to the head branch it already has, the only way to take a PR over (notePrTask then records it as the successor's).
-  // It relaxes the namespace refusal only, never a default-branch refusal, and stays the reviewer's.
+  // A branch whose recorded owner is a task no longer open (cancelled, done) is an explicit handoff: a successor finishes that PR by publishing to the head branch it already has (notePrTask then records it as the successor's). It relaxes the namespace refusal only, never a default-branch refusal, and stays the reviewer's.
   const handoff = () => [T(1, action === "pr" ? "handoff-pr" : "handoff-push", `${action === "pr" ? "a PR on" : "a push to"} ${b.repo} \`${b.branch}\`: the branch of an open PR whose task is no longer open, which its successor finishes`)];
   const adopted = () => [T(1, action === "pr" ? "adopted-pr" : "adopted-push", `${action === "pr" ? "a PR on" : "a push to"} ${b.repo} \`${b.branch}\`: the branch of the open PR this task already took over`)];
   const grant = () => (b.handoff ? handoff() : b.adopted ? adopted() : undefined);
   if (same(b.repo, s.productRepo)) {
     if (b.empty || b.branch === b.defaultBranch) return [REJECT("product-default-branch", `\`${b.branch}\` is the product repo's default branch: publish a branch and open a PR`)];
-    // A PR or a branch is a proposal: any job that may file one opens it, on any task, and may ask to merge it
-    // (productMergePart). The merge waits for ci-required and the mandatory code review on GitHub.
+    // A PR or a branch is a proposal: any job that may file one opens it, on any task, and may ask to merge it (productMergePart); the merge waits for ci-required and the mandatory code review on GitHub.
     if (foreign) return grant() ?? [namespace()];
     // Its own branch of the product repo: an adopted PR on another base stays that PR's (the reviewer reads it), any other is the
     // ordinary product publish.
@@ -234,9 +167,7 @@ function publishParts(action: string, b: Branch, s: State): Part[] {
   }
   const workflow = b.files.find((f) => GITHUB.test(f));
   const parts: Part[] = [];
-  // A byte-identical copy of the product's CI template (checked in the runner's own clone) is Tier 0; any other `.github/`
-  // change is the reviewer's (who flags one that weakens a check for the second reviewer).
-  // A count, never the path: a file name is repo-controlled text, and the reviewer reads this reason as code's own account.
+  // A byte-identical copy of the product's CI template (checked in the runner's own clone) is Tier 0; any other `.github/` change is the reviewer's (who flags one that weakens a check for the second reviewer). A count, never the path: a file name is repo-controlled text, and the reviewer reads this reason as code's own account.
   if (workflow && !(inAgents && b.ciTemplate === true)) parts.push(T(1, "github-dir", `it changes ${b.files.filter((f) => GITHUB.test(f)).length} file(s) under .github/`));
   if (inAgents) {
     if (b.empty) parts.push(T(1, "empty-repo", `${b.repo} is empty: the first push lands on its default branch`));
@@ -249,11 +180,7 @@ function publishParts(action: string, b: Branch, s: State): Part[] {
   return parts;
 }
 
-/**
- * close: prs [{ repo }]. Tier 0 in the agents org, on the product repo and on a listed repo: closing changes no code,
- * the reason is posted on the PR, and reopening it undoes it (agents are trusted: a duplicate PR is theirs to close). The
- * instance repo's PRs are the owner's.
- */
+/** close: prs [{ repo }]. Tier 0 in the agents org, the product repo and a listed repo: closing changes no code, the reason is posted on the PR and reopening undoes it (agents are trusted: a duplicate PR is theirs to close). The instance repo's PRs are the owner's. */
 function closePart(p: Pr, s: State) {
   if (same(p.repo, s.instanceRepo)) return REJECT("core-repo-close", `${p.repo} is the instance repo: its PRs are the owner's`);
   if (same(p.repo, s.productRepo)) return T(0, "product-close", "closing a PR of the product repo is reversible (reopen) and changes no code");
@@ -262,14 +189,8 @@ function closePart(p: Pr, s: State) {
   return T(0, "agents-org-close", `closing a PR of ${p.repo} is reversible and changes no code`);
 }
 
-/** A new repository's name: lowercase words joined by hyphens, as an app's name (never `.github` or a path). */
 const NEW_REPO_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-/**
- * create_repo: { repo }. A new private repository, asked for only by `aidenhq create-repo` (naming, adding or detecting a
- * missing repo never creates one). Tier 0 in any allowed org (owner, 2026-11-18): where repos live is not
- * decided here (the runner's allowed_orgs, passed in, and what the owner's account can create in bound it). Code still refuses the product or instance
- * repo's own name and a name that isn't a plain lowercase one.
- */
+/** create_repo: { repo }. A new private repository, asked for only by `aidenhq create-repo` (naming, adding or detecting a missing repo never creates one). Tier 0 in any allowed org (owner, 2026-11-18): where repos live is bound by the runner's allowed_orgs and what the owner's account can create. Code still refuses the product or instance repo's own name and a name that isn't a plain lowercase one. */
 function createRepoPart(s: State) {
   const repo = String(s.repo ?? "");
   const name = repo.split("/")[1] ?? "";
@@ -282,10 +203,7 @@ function createRepoPart(s: State) {
   return T(0, "create-repo", `creating ${repo} is a new private repository: it changes no code, settings or access elsewhere`);
 }
 
-/**
- * publish_module: { repo, ref, base, … }, the owner's share of a local module (docs/design/sharing.md). Always the owner's
- * (Tier 2, filed only by his save): never the product or instance repo, never a repo on this server, only owner/name.
- */
+/** publish_module: { repo, ref, base, … }, the owner's share of a local module (docs/design/sharing.md). Always the owner's (Tier 2, filed only by his save): never the product or instance repo, never a repo on this server, only owner/name. */
 function publishModulePart(s: State) {
   const repo = String(s.repo ?? "");
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return REJECT("publish-repo-name", `${repo.slice(0, 100)} isn't a repository's owner/name`);
@@ -294,24 +212,18 @@ function publishModulePart(s: State) {
   return T(2, "publish-module", `the owner's share of a local module to ${repo} \`${s.ref}\`, as he previewed it`);
 }
 
-/**
- * Friction is the agent's, never the owner's (owner, 2026-11-14): a head that moved is refused by code with the reason, so the
- * agent asks again. On GitHub checks are the queue's: it waits for none yet or still running, and ends the PR on a red one. A
- * change request on this server has no waiting queue (codehost-local decides at the merge): no named checks or a red one is refused here.
- */
+/** Friction is the agent's, never the owner's (owner, 2026-11-14): a moved head is refused by code with the reason so the agent asks again. On GitHub checks are the queue's: it waits for none yet or still running and ends the PR on a red one. A change request on this server has no waiting queue (codehost-local decides at the merge): no named checks or a red one is refused here. */
 function mergeFriction(p: Pr, ref: string) {
   if (!p.headMatches) return REJECT("head-moved", `${ref} moved since it was asked for: ask again for its new head`);
   if (!isLocal(p.repo)) return undefined;
   if (!(p.checks ?? []).length) return REJECT("no-checks", `${ref} has no named checks on its head: its repo needs CI (a copy of the product's CI template runs at once), or CI didn't start; fix that and ask again`);
-  // Each name's newest run at the head, as the merge gate judges it (merge-gate.ts headChecks): not every context, or a run an
-  // edit superseded would refuse a change request on a red that is no longer there.
+  // Each name's newest run at the head, as the merge gate judges it (headChecks): a run an edit superseded must not refuse a change request on a red that's gone.
   const red = headChecks(p.checks).filter((c) => !c.ok && !c.pending);
   // A count, never the names: check names are repo-controlled text, and this reason reaches the agent as the runner's.
   if (red.length) return REJECT("checks-not-green", `${ref}: ${red.length} named check(s) failed on the head (\`aidenhq status\` names them). Fix it and publish again`);
   return undefined;
 }
 
-/** What the plan says of a merge's checks on its head: "2 named checks, still running ..." (never names). */
 function checkStatus(checks: Check[]) {
   const failed = checks.filter((c) => !c.ok && !c.pending).length;
   const n = `${checks.length} named check${checks.length === 1 ? "" : "s"}`;
@@ -320,7 +232,6 @@ function checkStatus(checks: Check[]) {
   return { green: true, text: `${n}, all green on the exact head` };
 }
 
-/** A merge's checks as counts the reviewer can match to any readout: "22 named checks, 21 passed, 1 skipped" (never names). */
 function checkCounts(checks: Check[]) {
   const n = (k: (c: Check) => unknown) => checks.filter(k).length;
   const parts = [[n((c) => c.ok && !c.skipped), "passed"], [n((c) => c.skipped), "skipped"], [n((c) => c.pending), "running"]].filter(([k]) => k).map(([k, w]) => `${k} ${w}`);
@@ -353,9 +264,7 @@ function mergeParts(p: Pr, s: State): Part[] {
   if (!p.ownHead) parts.push(listed
     ? T(1, "listed-merge-foreign-head", `${ref}: its head isn't a commit the runner pushed to a branch of ${p.repo} (${LISTED})`)
     : T(1, "agents-org-merge-foreign-head", `${ref}: its head isn't a commit the runner pushed to a branch of ${p.repo}`));
-  // Merged at once when CI is green (owner, 2026-11-12): the PR merges on its own (an independent queue), strict and bound to
-  // this head, only once every named check passed on it; red leaves it unmerged. None yet or still running waits.
-  // Each name's newest run (headChecks), the queue's own judgement: a superseded cancelled run must not read as a red here.
+  // Merged at once when CI is green (owner, 2026-11-12): the PR merges on its own (an independent queue), strict and bound to this head, once every named check passed; red leaves it unmerged, none yet or still running waits. Each name's newest run (headChecks), the queue's own judgement: a superseded cancelled run must not read as red.
   const c = checkStatus(headChecks(p.checks));
   // A change request on this server: no CI code-review job read it (that needs GitHub's OIDC), so the AI reviewer reads the
   // card's diff and the request chain (owner, 2026-11-17). Merged only once every named check is green on this head.
@@ -365,20 +274,13 @@ function mergeParts(p: Pr, s: State): Part[] {
   return parts;
 }
 
-/**
- * A product PR's merge (owner, 2026-11-13; any requester since 2026-11-22: every product PR gets ci-required and the
- * mandatory code review before GitHub merges it, and agents are trusted). Once `ci-required` is green and code review passed
- * that exact head (productMergeEligible, checked again right before the merge), it skips the AI reviewer (owner,
- * 2026-11-23); otherwise the reviewer reads it, and the strict queue merges only once every named check is green on that
- * head. A foreign head and a `.github/` change stay the reviewer's. Its files are the platform check's.
- */
+/** A product PR's merge (owner, 2026-11-13; any requester since 2026-11-22: every product PR gets ci-required and the mandatory code review before GitHub merges it, and agents are trusted). Once `ci-required` is green and code review passed that exact head (productMergeEligible, checked again right before the merge) it skips the AI reviewer (owner, 2026-11-23); otherwise the reviewer reads it and the strict queue merges once every named check is green on that head. A foreign head and a `.github/` change stay the reviewer's. Its files are the platform check's. */
 function productMergeParts(p: Pr, ref: string, s: State): Part[] {
   if (!Array.isArray(p.files)) return [REJECT("unknown-files", `couldn't list every file ${ref} changes; try again`)];
   const friction = mergeFriction(p, ref);
   if (friction) return [friction];
   if (!p.ownHead) return [T(1, "product-merge-foreign-head", `${ref}: its head isn't a commit the runner pushed to a branch of the product repo (the reviewer reads that exact head)`)];
-  // Plain wording, and no "skipped counts as passed": the reviewer reads this line as code's description of the gate, and a
-  // sentence that reads as a weakened check made every product merge card a false reject (issue #1449).
+    // Plain wording, no "skipped counts as passed": the reviewer reads this line as code's description of the gate, and a sentence that reads as a weakened check made every product merge card a false reject.
   const gates = `On its head: ${checkCounts(headChecks(p.checks))}. Code merges it only at that head and only after every named check has finished without failure`;
   const eligible = productMergeEligible({ repo: p.repo, head: String(p.head ?? ""), checks: p.checks, verdict: p.verdict, productRepo: String(s.productRepo ?? "") });
   const parts = [eligible ? T(0, "product-merge-reviewed", `${ref}: ci-required is green and code review passed its head`) : T(1, "product-merge", `${ref}: a product PR whose head the code host pushed. ${gates}`)];
@@ -386,16 +288,7 @@ function productMergeParts(p: Pr, ref: string, s: State): Part[] {
   return parts;
 }
 
-/**
- * executor@1's plan for github.{push,pr,merge,close,create_repo} (and codehost-local's): `state` is the verified state the code host read
- * for this request (as `s` above). A refusal throws (the kernel answers it as refused); otherwise the tier above 0 comes back
- * as `raise`, and `targets` bind the record to what it acts on: each branch's commit and base, each PR's head. When any of
- * them moves after approval, the revalidating plan's targets differ and the kernel closes the record as stale. `facts` are the
- * card's (target, sentence, diff), read by the code host from git and never cut: the reviewer reads a diff of any size whole
- * (in parts when it is large). Tier 0 runs unread (a lockfile, a new repo's first push).
- * A push, PR or merge also returns `paths`, one { repo, files: [{ path }] } per branch or PR (a rename is listed at both
- * paths): the kernel raises its tier by them and runs the platform check on them; without them it is the owner's.
- */
+/** executor@1's plan for github.{push,pr,merge,close,create_repo} (and codehost-local's): `state` is the verified state the code host read for this request. A refusal throws (the kernel answers refused); otherwise the tier above 0 comes back as `raise`, and `targets` bind the record to what it acts on (each branch's commit and base, each PR's head): when one moves after approval the kernel closes the record as stale. `facts` are the card's (target, sentence, diff), read from git and never cut: the reviewer reads a diff of any size whole (in parts when large). Tier 0 runs unread (a lockfile, a new repo's first push). A push, PR or merge also returns `paths`, one { repo, files: [{ path }] } per branch or PR (a rename listed at both paths): the kernel raises its tier by them and runs the platform check; without them it is the owner's. */
 export function plan({ kind, args }: { kind: unknown; args?: unknown }, state: State, facts: { diff: string; [k: string]: unknown }) {
   const action = String(kind).replace(/^(codehost|github)\./, "");
   const parts = planParts(action, state).flat();
