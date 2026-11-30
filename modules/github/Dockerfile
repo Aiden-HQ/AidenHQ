@@ -57,5 +57,5 @@ COPY service/src ./service/src
 # The sign-in's token lives in the vault dir mounted at /state (official.ts); the cache clones and held writes in /cache.
 USER 1000:1000
 EXPOSE 8086 8087 8100
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:8100/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=2s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:8100/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 CMD ["node", "--disable-warning=ExperimentalWarning", "service/src/main.ts"]

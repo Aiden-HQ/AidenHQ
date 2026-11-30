@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type GoogleClient, GoogleApiError } from "./google.js";
+import { type GoogleClient, GoogleApiError, GoogleAuthError } from "./google.js";
 import { blocksOf, conflictWith } from "./find-times.js";
 import { type DocsOp, docsWrite, type SheetsOp, SHEETS, sheetIdFrom, sheetsWrite, type SlidesOp, slidesWrite } from "./docs-writes.js";
 import { dateIn, renderInZone, wallInstant, zoneOrUtc } from "./zones.js";
@@ -160,6 +160,8 @@ export function eventIdFor(calendar: string, key: string): string {
 }
 
 const MAX_RAW_EVENTS = 2500;
+/** Series masters read at once when a listing answers each occurrence's rule. */
+const SERIES_READS = 5;
 const OFFSET = /(?:[zZ]|[+-]\d\d(?::?\d\d)?)$/;
 /** [start, end) in epoch ms of a timed change, or null for an all-day one; a time with no offset needs `timezone`. */
 function conflictRange(e: { start: string; end: string; timezone?: string }): [number, number] | null {
@@ -182,15 +184,6 @@ export class Workspace {
 
   async listEvents(start: string, end: string, query?: string, max = 100): Promise<NormalizedEvent[]> {
     const out: NormalizedEvent[] = [];
-    // An expanded occurrence carries no rule (`recurrence` is the master's alone): each series is answered from its master.
-    const masters = new Map<string, Promise<GEvent>>();
-    const withRule = async (e: NormalizedEvent): Promise<NormalizedEvent> => {
-      if (!e.series_id) return e;
-      const master = masters.get(e.series_id) ?? this.rawEvent(e.series_id);
-      masters.set(e.series_id, master);
-      const rule = (await master).recurrence;
-      return rule ? { ...e, recurrence: rule } : e;
-    };
     let pageToken: string | undefined;
     do {
       const page = await this.g.get<{ items?: GEvent[]; nextPageToken?: string }>(`${CAL}/calendars/${encodeURIComponent(this.calendarId)}/events`, {
@@ -206,7 +199,18 @@ export class Workspace {
       out.push(...(page.items ?? []).map(normalizeEvent));
       pageToken = page.nextPageToken;
     } while (pageToken && out.length < max);
-    return Promise.all(out.slice(0, max).map(withRule));
+    const events = out.slice(0, max);
+    // An expanded occurrence carries no rule (`recurrence` is the master's alone): each series is answered from its master,
+    // a few reads at a time. A master that can't be read (a rate limit, a series deleted since) leaves its rows without a rule.
+    const ids = [...new Set(events.flatMap((e) => (e.series_id ? [e.series_id] : [])))];
+    const rules = new Map<string, string[] | undefined>();
+    for (let i = 0; i < ids.length; i += SERIES_READS) {
+      await Promise.all(ids.slice(i, i + SERIES_READS).map(async (id) => rules.set(id, await this.rawEvent(id).then((m) => m.recurrence, (err) => (err instanceof GoogleAuthError && err.expired ? Promise.reject(err) : undefined)))));
+    }
+    return events.map((e) => {
+      const rule = e.series_id ? rules.get(e.series_id) : undefined;
+      return rule ? { ...e, recurrence: rule } : e;
+    });
   }
 
   async getEvent(id: string): Promise<NormalizedEvent> {
@@ -390,11 +394,22 @@ export class Workspace {
     if (!Object.keys(body).length && !e.add_attendees?.length && !e.remove_attendees?.length) throw new Error("nothing to change: pass a new title, time, description, location, recurrence or attendees");
     const held = await this.rawEvent(id);
     if (e.etag && held.etag && e.etag !== held.etag) throw new EventChanged();
+    // Turning a timed event into a series: Google expands it from a zone, so start and end go out zoned, built from the held times.
+    if (e.recurrence?.length && !held.recurrence?.length) {
+      const [s0, e0] = [e.start ?? held.start?.dateTime, e.end ?? held.end?.dateTime];
+      if (s0?.includes("T") && e0?.includes("T")) {
+        const zone = e.timezone ?? held.start?.timeZone ?? held.end?.timeZone;
+        if (!zone) throw new Error("this event has no time zone on record: to make it a series pass timezone (an IANA zone, e.g. Asia/Dubai), or start and end with timezone");
+        body.start = when(s0, zone);
+        body.end = when(e0, zone);
+      }
+    }
     // A partial time change is checked as the whole interval it makes with the event's other boundary.
     const [start, end] = [e.start ?? held.start?.dateTime, e.end ?? held.end?.dateTime];
     if ((e.start || e.end) && start && end) {
       await this.assertFree({ start, end, timezone: e.timezone }, held.id, e.allow_conflict);
-      if (held.recurrence?.length) await this.assertSeriesFree(held, { start, end, timezone: e.timezone }, e.allow_conflict);
+      // Clearing the rule (recurrence: []) leaves no occurrences to shift.
+      if (held.recurrence?.length && e.recurrence?.length !== 0) await this.assertSeriesFree(held, { start, end, timezone: e.timezone }, e.allow_conflict);
     }
     if (e.add_attendees?.length || e.remove_attendees?.length) {
       const gone = new Set((e.remove_attendees ?? []).map((a) => a.toLowerCase()));

@@ -184,5 +184,9 @@ the model page's ChatGPT card reads "Reconnect ChatGPT". Nothing breaks silently
   - Task search drops to keyword-only without an embedding provider.
 - Effort per model is not validated. The backend's own 400 names a bad one, and the picks' efforts are `""` or `high`.
 - To verify live (owner check): an Engineer turn with tools, resume and compaction on `codex-openrouter`; an opencode
-  session; the `codex` and `codex-native` review recipes; the device-login settings link
-  (`https://chatgpt.com/#settings/Security` is a best guess: neither reference links one).
+  session; the `codex` and `codex-native` review recipes.
+- Decision (2026-11-30): device-code sign-in being off is explained in the message, not by a deep link. There is no guessed
+  settings URL: the 404 says "Turn on device code sign-in in ChatGPT's settings (Settings → Security); on a Business
+  workspace, ask an admin to grant Workspace permissions", and a refused poll carries the same sentence with a link to
+  OpenAI's Codex auth page (`https://developers.openai.com/codex/auth`), which documents the device-code flow and the
+  workspace-permission case.

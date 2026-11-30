@@ -166,6 +166,18 @@ const ops: Record<string, (a: any) => unknown> = {
     return reader(a.reader);
   },
   "reader.drop": (a: { reader: string }) => void db.prepare("DELETE FROM readers WHERE reader = ?").run(a.reader),
+  /**
+   * Drops every reader not in `keep` (one no config declares any more) with its ranges and dispatches, but not a range whose run is
+   * still out (`fired`: the kernel's settings gate knows the run by it; the sweep ends it and the next tidy drops it). Clears the gaps recorded before `gapsBefore`. */
+  "reader.tidy": (a: { keep: string[]; gapsBefore: number }) => tx(() => {
+    const keep = JSON.stringify(a.keep), gone = "SELECT value FROM json_each(?)";
+    const stale = db.prepare(`SELECT reader FROM readers WHERE reader NOT IN (${gone})`).all(keep).map((r) => (r as { reader: string }).reader);
+    db.prepare(`DELETE FROM dispatches WHERE range IN (SELECT id FROM ranges WHERE reader NOT IN (${gone}) AND state != 'fired')`).run(keep);
+    db.prepare(`DELETE FROM ranges WHERE reader NOT IN (${gone}) AND state != 'fired'`).run(keep);
+    db.prepare(`DELETE FROM readers WHERE reader NOT IN (${gone})`).run(keep);
+    db.prepare("UPDATE readers SET gap_at = NULL, gap_why = NULL WHERE gap_at < ?").run(a.gapsBefore);
+    return stale;
+  }),
   "range.cut": (a: { id: string; reader: string; from: number; to: number; state?: string; task?: string }) => {
     db.prepare("INSERT INTO ranges (id, reader, from_seq, to_seq, acked, served, state, task, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(a.id, a.reader, a.from, a.to, a.from - 1, a.from - 1, a.state ?? "open", a.task ?? null, now());
     return range(a.id);

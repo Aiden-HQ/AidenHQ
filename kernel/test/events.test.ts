@@ -298,3 +298,29 @@ test("a source's watched set is retryable (503) while a routine is still in the 
     assert.equal(await status(() => r.events.resources("slack", "slack")), 503);
   } finally { await r.done(); }
 });
+
+test("a reader no config declares is dropped on the next sync; a gap clears after its day", async () => {
+  const r = await rig();
+  try {
+    const rows = () => r.store.call<{ reader: string; gap_at: number | null }[]>("reader.list");
+    assert.ok((await rows()).some((x) => x.reader === "routine:digest"));
+    await r.post("slack", ev("a"));
+    await r.events.range({ task: "t1", agent: "a2", routine: "digest" });
+    // The routine is removed from the config: its row (and range) goes on the next sync.
+    delete r.grants.routine_events![R2];
+    await r.events.sync();
+    assert.ok((await rows()).some((x) => x.reader === "routine:digest"), "kept while an apply might still roll back");
+    r.tick(3600_000);
+    await r.events.sync();
+    assert.ok(!(await rows()).some((x) => x.reader === "routine:digest"));
+    assert.ok((await rows()).some((x) => x.reader === "routine:slack-triage"));
+    // A gap shows for its day, then clears by itself.
+    await r.store.call("reader.put", { reader: "routine:slack-triage", set: { gap_at: Date.parse("2026-11-30T10:00:00Z"), gap_why: "retention" } });
+    r.tick(1000);
+    await r.events.sync();
+    assert.ok((await rows()).find((x) => x.reader === "routine:slack-triage")!.gap_at);
+    r.tick(24 * 3600_000);
+    await r.events.sync();
+    assert.equal((await rows()).find((x) => x.reader === "routine:slack-triage")!.gap_at, null);
+  } finally { await r.done(); }
+});

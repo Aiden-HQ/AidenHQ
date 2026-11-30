@@ -3,6 +3,7 @@
 //    (costReport: POST /v1/costs/<report>, kernel/src/gateway/costs.ts);
 //  - the kernel's spend summary: the install's day and month against its spend limits, as the gateway enforces them (spendSummary);
 //  - the provider's list prices, from the gateway's model catalog (modelCatalog). Costs read the ledger only: no vendor's own figures.
+import { kernelCall } from "./kernel-client.js";
 import { BadRequest } from "./board.js";
 import type { CatalogModel } from "./model-catalog.js";
 
@@ -13,7 +14,7 @@ export type CostReport = <T>(name: "summary" | "top" | "runs" | "issues" | "dail
 export function costReport(gateway: { url: string; token: string } | undefined): CostReport {
   return async <T>(name: string, body: Record<string, unknown>) => {
     if (!gateway) throw new Error("the board has no model gateway configured (AIDENHQ_GATEWAY_URL, gateway_board_key)");
-    const res = await fetch(`${gateway.url}/v1/costs/${name}`, { method: "POST", headers: { authorization: `Bearer ${gateway.token}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
+    const res = await kernelCall(gateway, `/v1/costs/${name}`, { body, ms: 20_000 });
     if (res.status === 400) throw new BadRequest(((await res.json().catch(() => ({}))) as { error?: { message?: string } }).error?.message ?? "bad cost report request");
     if (!res.ok) throw new Error(`the kernel's ${name} cost report answered ${res.status}`);
     return (await res.json()) as T;
@@ -36,7 +37,7 @@ export interface SpendSummary {
 export async function spendSummary(gateway: { url: string; token: string } | undefined): Promise<SpendSummary | null> {
   if (!gateway) return null;
   try {
-    const res = await fetch(`${gateway.url}/v1/spend/summary`, { headers: { authorization: `Bearer ${gateway.token}` }, signal: AbortSignal.timeout(3_000) });
+    const res = await kernelCall(gateway, "/v1/spend/summary", { ms: 3_000 });
     return res.ok ? ((await res.json()) as SpendSummary) : null;
   } catch {
     return null;
@@ -61,7 +62,7 @@ function readCatalog(gateway: { url: string; token: string }): Promise<CatalogMo
   catalogTried = Date.now();
   return (catalogPending ??= (async () => {
     try {
-      const res = await fetch(`${gateway.url}/v1/models/catalog`, { headers: { authorization: `Bearer ${gateway.token}` }, signal: AbortSignal.timeout(25_000) });
+      const res = await kernelCall(gateway, "/v1/models/catalog", { ms: 25_000 });
       const body = res.ok ? ((await res.json()) as { models: CatalogModel[]; provider?: string }) : undefined;
       const models = body?.models ?? null;
       if (models?.length) catalogCache = { at: Date.now(), models, ...(body?.provider ? { provider: body.provider } : {}) };

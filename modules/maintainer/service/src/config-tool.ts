@@ -8,7 +8,7 @@ import type { Tool } from "./mcp.ts";
 
 type Dict = Record<string, unknown>;
 /** The entry fields the page edits (everything but `repo`, which `add` sets); parseRepos checks each value. */
-export const FIELDS = ["fixes", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "fix_label", "trusted", "protected_labels"] as const;
+export const FIELDS = ["fixes", "security_prs", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "fix_label", "trusted", "protected_labels"] as const;
 
 /** maintainer_repos as the instance holds it: its entries, a bare "owner/name" or a map. */
 export function rawRepos(text: string): Dict[] {
@@ -51,7 +51,7 @@ export function configTools(d: { repos: () => string }): Tool[] {
   return [
     {
       name: "maintainer_config",
-      description: "What the Maintainer does on each repo in maintainer_repos: the entry as the instance sets it (`set`), what applies (`effective`: fixes, triage, features, what each verdict does, no-reply and inactive-issue days, fix label, trusted roles, protected labels), and the defaults (`defaults`).",
+      description: "What the Maintainer does on each repo in maintainer_repos: the entry as the instance sets it (`set`), what applies (`effective`: fixes, security fix PRs, triage, features, what each verdict does, no-reply and inactive-issue days, fix label, trusted roles, protected labels), and the defaults (`defaults`).",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       run: async () => {
         const set = rawRepos(d.repos());

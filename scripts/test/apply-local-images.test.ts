@@ -24,8 +24,8 @@ function runValidate({ fail }: { fail: boolean }) {
   exe(join(bin, "node"), `#!/usr/bin/env bash\necho "node $*" >> ${calls}\n[ "$1" = kernel/src/local-images.ts ] || exit 0\n[ -z "${fail ? "x" : ""}" ] && exit 0\necho "local image: echo-svc: the build failed: #7 RUN make" >&2\necho "E: make: no rule" >&2\nexit 1\n`);
   exe(join(bin, "docker"), `#!/usr/bin/env bash\necho "docker $*" >> ${calls}\n`);
   const work = join(repo, "ops/apply-config-work.sh");
-  const fns = ["validateChecks", "localImages", "composeFiles", "stagedComposeFiles", "stepRun"].map((f) => `/^${f}() {/,/^}/p`).join(";");
-  const r = spawnSync("bash", ["-c", `source <(sed -n '${fns}' ${work}); imageInputs() { echo x; }; GEN_DIR=${dir}/gen inst=${inst} why=""; validateChecks; echo "rc=$? why=$why"`], { cwd: dir, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COMPOSE_FILE: "compose.yaml:compose.modules.yaml" } });
+  const fns = ["validateChecks", "localImages", "composeFiles", "stagedComposeFiles"].map((f) => `/^${f}() {/,/^}/p`).join(";");
+  const r = spawnSync("bash", ["-c", `source <(sed -n '${fns}' ${work}); lap() { :; }; buildImages() { docker compose build; }; GEN_DIR=${dir}/gen inst=${inst} why=""; validateChecks; echo "rc=$? why=$why"`], { cwd: dir, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COMPOSE_FILE: "compose.yaml:compose.modules.yaml" } });
   return { out: r.stdout, calls: readFileSync(calls, "utf8").trim().split("\n"), head: execFileSync("git", ["-C", inst, "rev-parse", "HEAD"], { encoding: "utf8" }).trim() };
 }
 

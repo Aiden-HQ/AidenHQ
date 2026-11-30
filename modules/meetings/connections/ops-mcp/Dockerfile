@@ -41,5 +41,5 @@ RUN mkdir -p /vault /config /data/ops-mcp /sources/transcripts && chown 1000:100
 # Runs as the host user's uid (compose `user:`), so vault files keep their owner.
 USER 1000:1000
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=2s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"]
 CMD ["node", "--disable-warning=ExperimentalWarning", "dist/src/main.js"]

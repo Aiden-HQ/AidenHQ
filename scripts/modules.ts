@@ -1100,10 +1100,6 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   settings.listed_repos = listedRepos.join(",");
   // Derived, for the kernel: each repo the Maintainer lists and whether security work may push and open PRs there (its entry's
   // security_prs; kernel/src/security-prs.ts). Without the maintainer module no repo is listed.
-  // The Maintainer service and github-mcp still read maintainer_repos with an SDK whose parser refuses the key, which would stop
-  // every Maintainer tool: an entry carrying it is refused here until they read SDK 0.5.4 (the follow-up that moves both pins and
-  // adds the page row deletes this line), so until then every repo is off.
-  if ([settings.maintainer_repos ?? []].flat().some((e: unknown) => typeof e === "object" && e !== null && "security_prs" in e)) fail("settings.maintainer_repos: security_prs can't be set yet: the Maintainer and github-mcp read it from SDK 0.5.4, which their pins don't take yet (every repo is off until they do)");
   const securityPrs = enabled.includes("maintainer") ? Object.fromEntries(parseRepos(JSON.stringify([settings.maintainer_repos ?? []].flat())).map((r) => [r.repo, r.security_prs])) : {};
   // An old per-repo shape (approve, merge or safe) fails the compile before anything is written, never half-read (docs/design/code-review.md, Risk tiers).
   // Ship's entries grant listed-repo authority (listed_repos, above): a value Ship's own editor would refuse fails here too.

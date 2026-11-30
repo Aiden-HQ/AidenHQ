@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { usePoll } from "./settings-ui";
 import type { AppAdmins } from "./api";
 import { openAsk } from "./AskAiden";
 import { QUERIES, useQuery } from "./queries";
@@ -37,10 +37,7 @@ const DEPLOY_WORD: Record<string, string> = { healthy: "Healthy", failed: "Faile
 export function AppsView({ app, onSignIn }: { app?: string; onSignIn: () => void }) {
   const { data, stale, error, reload } = useQuery(QUERIES.apps, onSignIn);
   const { data: acc } = useQuery(QUERIES.appAccess, onSignIn);
-  useEffect(() => {
-    const poll = setInterval(() => document.visibilityState === "visible" && void reload(), 10_000);
-    return () => clearInterval(poll);
-  }, [reload]);
+  usePoll(reload, 10_000);
   const admins = (name: string) => acc?.apps.find((x) => x.app === name);
   if (app) {
     const a = data?.apps.find((x) => x.name === app);

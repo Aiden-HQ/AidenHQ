@@ -307,7 +307,7 @@ function readResult(file: string, cases: string[], refused: string[] = []): Eval
   const cap = cut ? capOf(refused) : CAP_SCOPES.includes(String(r?.capScope)) ? String(r.capScope) : "unknown";
   // Each case counts once, capped or failed: a capped case's line may sit in `failed` beside the `capped` list. A duplicate
   // row in `failed` is malformed, never counted twice into the pass rule.
-  const failedFiles = failed.map((f) => f.file), namedFiles = rows.map((f) => f.file);
+  const namedFiles = rows.map((f) => f.file);
   // What the eval says it didn't pass, by its own rows and list — not the set the ledger's refusal lifts, which only decides the
   // verdict: its counts must agree with what it wrote, whatever the ledger adds.
   const notPassed = new Set([...namedFiles, ...(cappedOk ? (named as string[]) : [])]);

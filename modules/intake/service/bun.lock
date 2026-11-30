@@ -5,11 +5,11 @@
     "": {
       "name": "intake-service",
       "dependencies": {
-        "@aidenhq/sdk": "0.5.0",
+        "@aidenhq/sdk": "0.5.3",
       },
     },
   },
   "packages": {
-    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.0", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-OSaMKPwvWRL79xUjA30sEadq1cEsMKwaySekDxh0XQdfBwEQVdfQjrdbw1VEInVi+vhnr2Kq7DlBJpXBi9V1bg=="],
+    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.3", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-poFhKzKN/B/IoXMlPKxXOZ2nNhxvx76omuh90bXTy6gblKJXbxLyIkEehZaycdlTi0HUxwUQVl0ZGq9arir9BA=="],
   }
 }
